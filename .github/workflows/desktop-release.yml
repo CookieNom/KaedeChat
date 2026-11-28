@@ -571,6 +571,7 @@ jobs:
         working-directory: ${{ runner.temp }}
         run: |
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git flutter
+          git -C flutter apply "$GITHUB_WORKSPACE/mobile/tool/flutter-gradle-repositories.patch"
           echo "${{ runner.temp }}/flutter/bin" >> "$GITHUB_PATH"
       - name: Install Java 21 for WebRTC
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
