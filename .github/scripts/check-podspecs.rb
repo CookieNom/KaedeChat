@@ -1,4 +1,5 @@
 # Check vendored iOS specs before spending time building native dependencies.
+require_relative 'cocoapods-json'
 require 'cocoapods-core'
 require 'digest'
 

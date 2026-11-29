@@ -760,9 +760,11 @@ jobs:
       - name: Install pinned CocoaPods
         run: |
           gem_home="$RUNNER_TEMP/cocoapods-gems"
+          GEM_HOME="$gem_home" GEM_PATH="$gem_home" gem install json --version 2.10.2 --no-document
           GEM_HOME="$gem_home" GEM_PATH="$gem_home" gem install cocoapods --version "$COCOAPODS_VERSION" --no-document
           echo "GEM_HOME=$gem_home" >> "$GITHUB_ENV"
           echo "GEM_PATH=$gem_home" >> "$GITHUB_ENV"
+          echo "RUBYOPT=-r$GITHUB_WORKSPACE/.github/scripts/cocoapods-json.rb" >> "$GITHUB_ENV"
           echo "$gem_home/bin" >> "$GITHUB_PATH"
           GEM_HOME="$gem_home" GEM_PATH="$gem_home" "$gem_home/bin/pod" --version
       - name: Install pinned Rust toolchain

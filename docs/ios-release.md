@@ -1,5 +1,11 @@
 # iOS release setup
 
+When refreshing `mobile/ios/Podfile.lock` locally, use CocoaPods 1.16.2 and
+`gem install json --version 2.10.2 --no-document`. From the repository root,
+set `export RUBYOPT="-r$PWD/.github/scripts/cocoapods-json.rb"` before running
+CocoaPods. Its local podspec checksums depend on JSON formatting; CI uses this
+same pinned serializer.
+
 The repository is configured for Apple team `6Q44L7WH4U`, App Store Connect
 app `6808771548`, and these identifiers:
 

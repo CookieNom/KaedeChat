@@ -1075,13 +1075,13 @@ async fn swap_playback_device(
             Ok(playback) => Ok(playback),
             Err(error) => {
                 let restored = NativePlayback::open(fallback_device.as_deref()).ok();
-                Err((VoiceError::from(error), restored))
+                Err(Box::new((VoiceError::from(error), restored)))
             }
         }
     })
     .await
     {
-        Ok(result) => result,
+        Ok(result) => result.map_err(|error| *error),
         Err(join_error) => {
             tracing::error!(%join_error, "audio output hot-swap task failed");
             Err((
@@ -1104,13 +1104,13 @@ async fn swap_capture_device(
             Ok(capture) => Ok(capture),
             Err(error) => {
                 let restored = NativeCapture::open_with_gate(&fallback_settings, gate).ok();
-                Err((VoiceError::from(error), restored))
+                Err(Box::new((VoiceError::from(error), restored)))
             }
         }
     })
     .await
     {
-        Ok(result) => result,
+        Ok(result) => result.map_err(|error| *error),
         Err(join_error) => {
             tracing::error!(%join_error, "audio input hot-swap task failed");
             Err((
