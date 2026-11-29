@@ -48,6 +48,10 @@ post_install do |installer|
   installer.pods_project.targets.each do |target|
     flutter_additional_ios_build_settings(target)
     target.build_configurations.each do |config|
+      # Xcode 27 rejects older pod targets; the app already requires iOS 15.
+      minimum_ios = Gem::Version.new('15.0')
+      pod_ios = Gem::Version.new(config.build_settings.fetch('IPHONEOS_DEPLOYMENT_TARGET', '15.0'))
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = [pod_ios, minimum_ios].max.to_s
       # permission_handler compiles out these iOS permission requests by default.
       config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= ['$(inherited)']
       config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] += [

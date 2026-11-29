@@ -62,6 +62,7 @@ jobs:
           gem install json --version 2.10.2 --no-document
           gem install cocoapods-core --version 1.16.2 --no-document
           ruby .github/scripts/check-podspecs.rb
+          ruby .github/scripts/test-podfile.rb
 
   backend:
     needs: release-inputs
