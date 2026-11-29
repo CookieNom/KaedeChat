@@ -192,3 +192,65 @@ it('lets desktop users pre-mute and pre-deafen without a call and restores that 
     target.remove();
   }
 });
+
+it('shows switching feedback and ignores duplicate device changes while a switch is in flight', async () => {
+  for (const [method, newState] of [
+    ['showPopover', 'open'],
+    ['hidePopover', 'closed']
+  ]) {
+    Object.defineProperty(HTMLElement.prototype, method, {
+      configurable: true,
+      value() {
+        this.dispatchEvent(Object.assign(new Event('toggle'), { newState }));
+      }
+    });
+  }
+  let finishSwitch!: () => void;
+  invoke.mockReset().mockImplementation(async (command: string) => {
+    if (command === 'native_audio_devices') {
+      return {
+        inputs: [
+          { id: 'mic-1', label: 'Desk mic' },
+          { id: 'mic-2', label: 'Headset mic' }
+        ],
+        outputs: []
+      };
+    }
+    if (command === 'native_preferences_get') return { input_device: null, output_device: null };
+    if (command === 'native_preferences_set') {
+      return new Promise<void>((resolve) => {
+        finishSwitch = resolve;
+      });
+    }
+  });
+  const target = document.createElement('div');
+  document.body.append(target);
+  const component = mount(VoiceQuickControls, { target });
+  try {
+    flushSync();
+    flushSync(() =>
+      target.querySelector<HTMLButtonElement>('[aria-label="Choose microphone"]')!.click()
+    );
+    await vi.waitFor(() => expect(target.querySelector('input[value="mic-1"]')).not.toBeNull());
+
+    const first = target.querySelector<HTMLInputElement>('input[value="mic-1"]')!;
+    const second = target.querySelector<HTMLInputElement>('input[value="mic-2"]')!;
+    flushSync(() => first.click());
+    await vi.waitFor(() =>
+      expect(target.querySelector('[role="status"]')?.textContent).toBe('Switching audio device…')
+    );
+    expect(target.querySelector('fieldset')!.disabled).toBe(true);
+
+    // Even a synthetic change event while switching must not issue a concurrent save.
+    flushSync(() => second.dispatchEvent(new Event('change', { bubbles: true })));
+    expect(invoke.mock.calls.filter(([name]) => name === 'native_preferences_set')).toHaveLength(1);
+
+    finishSwitch();
+    await vi.waitFor(() => expect(target.querySelector('fieldset')!.disabled).toBe(false));
+    expect(target.querySelector('[role="status"]')).toBeNull();
+    expect(first.checked).toBe(true);
+  } finally {
+    await unmount(component);
+    target.remove();
+  }
+});

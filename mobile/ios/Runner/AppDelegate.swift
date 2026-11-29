@@ -2,6 +2,7 @@ import Flutter
 import FirebaseCore
 import FirebaseMessaging
 import firebase_messaging
+import livekit_client
 import UIKit
 import CallKit
 import AVFAudio
@@ -190,12 +191,21 @@ import CryptoKit
         guard let uuid = self.callIDs[callID] else { result(nil); return }
         if let answer = self.answerActions.removeValue(forKey: uuid) {
           self.activeCalls.insert(uuid)
+          self.configureCallAudioSession()
           answer.fulfill(withDateConnected: Date())
         } else if !self.activeCalls.contains(uuid) {
           self.activeCalls.insert(uuid)
+          self.externalAudio = true
+          self.reportCallAudio()
           self.callController.request(CXTransaction(action: CXAnswerCallAction(call: uuid))) { error in
             DispatchQueue.main.async {
-              if error != nil { self.activeCalls.remove(uuid) }
+              if error != nil {
+                self.activeCalls.remove(uuid)
+                if self.activeCalls.isEmpty && self.answerActions.isEmpty {
+                  self.externalAudio = false
+                  self.reportCallAudio()
+                }
+              }
             }
           }
         }
@@ -389,7 +399,26 @@ import CryptoKit
     if activeCalls.isEmpty && answerActions.isEmpty { externalAudio = false; reportCallAudio() }
   }
 
+  private func configureCallAudioSession() {
+    let session = AVAudioSession.sharedInstance()
+    do {
+      try session.setCategory(
+        .playAndRecord,
+        mode: .voiceChat,
+        options: [.allowBluetooth, .allowBluetoothA2DP, .allowAirPlay]
+      )
+    } catch {
+      recordDebugEvent("callkit_audio_session_failed code=\((error as NSError).code)")
+    }
+  }
+
   private func reportCallAudio() {
+    let available = !externalAudio || callAudioActive
+    if !available || systemCallChannel == nil {
+      // Gate the engine off synchronously before Flutter or WebRTC can start it,
+      // and sync availability directly during killed-state wakes without a channel.
+      LiveKitPlugin.setEngineAvailability(isInputAvailable: available, isOutputAvailable: available)
+    }
     systemCallChannel?.invokeMethod("audio", arguments: ["external": externalAudio, "active": callAudioActive])
   }
 }
@@ -592,7 +621,11 @@ extension AppDelegate: CXProviderDelegate {
     }
     externalAudio = true
     reportCallAudio()
-    if activeCalls.contains(action.callUUID) { action.fulfill(withDateConnected: Date()); return }
+    if activeCalls.contains(action.callUUID) {
+      configureCallAudioSession()
+      action.fulfill(withDateConnected: Date())
+      return
+    }
     answerActions[action.callUUID] = action
     if callDetails[callID] != nil { emitCallAction("answer", callID: callID) }
     else { pendingCallActions[action.callUUID] = "answer" }

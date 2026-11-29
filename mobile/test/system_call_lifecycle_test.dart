@@ -1,3 +1,8 @@
+// CallKit audio ownership tests exercise the vendored LiveKit audio-session API.
+// ignore_for_file: experimental_member_use
+
+import 'dart:async';
+
 import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -13,6 +18,7 @@ import 'package:kaede_mobile/src/gateway/gateway_client.dart';
 import 'package:kaede_mobile/src/platform/push_service.dart';
 import 'package:kaede_mobile/src/platform/system_call_service.dart';
 import 'package:kaede_mobile/src/storage/local_database.dart';
+import 'package:livekit_client/livekit_client.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:sqflite/sqflite.dart';
 
@@ -198,5 +204,92 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(controller.currentState.incomingCall, same(incoming));
     expect(native.last.arguments, {'callId': '70@other.example'});
+  });
+
+  test(
+      'call audio restores automatic management after availability setup fails and preserves latest transition',
+      () async {
+    const channel = MethodChannel('chat.kaede.mobile/system_calls');
+    const codec = StandardMethodCodec();
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final modes = <AudioSessionManagementMode>[];
+    final availabilities = <AudioEngineAvailability>[];
+    var failFirstNone = true;
+    Completer<void>? pendingGate;
+
+    final service = SystemCallService(
+      setAudioSessionManagementMode: (mode) async {
+        modes.add(mode);
+      },
+      setEngineAvailability: (availability) async {
+        availabilities.add(availability);
+        if (pendingGate != null &&
+            !availability.isInputAvailable &&
+            !availability.isOutputAvailable) {
+          final gate = pendingGate!;
+          pendingGate = null;
+          await gate.future;
+        }
+        if (failFirstNone &&
+            !availability.isInputAvailable &&
+            !availability.isOutputAvailable) {
+          failFirstNone = false;
+          throw PlatformException(
+            code: 'setEngineAvailability',
+            message: 'audio device module is unavailable',
+          );
+        }
+      },
+    );
+    addTearDown(service.dispose);
+
+    Future<bool> sendAudio(
+        {required bool external, required bool active}) async {
+      bool? result;
+      await messenger.handlePlatformMessage(
+        channel.name,
+        codec.encodeMethodCall(MethodCall('audio', {
+          'external': external,
+          'active': active,
+        })),
+        (reply) {
+          result = codec.decodeEnvelope(reply!) as bool;
+        },
+      );
+      return result!;
+    }
+
+    // Initial non-CallKit state before any external call does not touch AudioManager.
+    expect(await sendAudio(external: false, active: false), isTrue);
+    expect(modes, isEmpty);
+    expect(availabilities, isEmpty);
+
+    // Incoming CallKit answer enters externalCallSystem even if gating throws.
+    expect(await sendAudio(external: true, active: false), isTrue);
+    expect(modes, [AudioSessionManagementMode.externalCallSystem]);
+    expect(availabilities, [AudioEngineAvailability.none]);
+
+    // Ending that call must still restore automatic management and default availability.
+    expect(await sendAudio(external: false, active: false), isTrue);
+    expect(modes, [
+      AudioSessionManagementMode.externalCallSystem,
+      AudioSessionManagementMode.automatic,
+    ]);
+    expect(availabilities, [
+      AudioEngineAvailability.none,
+      AudioEngineAvailability.defaultAvailability,
+    ]);
+
+    // Rapid (true, false) -> (true, true) ends with default availability active.
+    modes.clear();
+    availabilities.clear();
+    pendingGate = Completer<void>();
+    final first = sendAudio(external: true, active: false);
+    final second = sendAudio(external: true, active: true);
+    pendingGate!.complete();
+    await Future.wait([first, second]);
+    expect(modes.last, AudioSessionManagementMode.externalCallSystem);
+    expect(availabilities.last, AudioEngineAvailability.defaultAvailability);
   });
 }

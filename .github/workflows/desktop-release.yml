@@ -718,10 +718,8 @@ jobs:
     needs: [preflight, ci]
     name: iOS IPA
     if: needs.preflight.outputs.ios == 'true' && vars.IOS_RELEASE_ENABLED == 'true'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 90
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     defaults:
       run:
         working-directory: mobile
@@ -733,8 +731,8 @@ jobs:
           xcodebuild -version
           sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
           echo "iOS SDK: $sdk_version"
-          if (( ${sdk_version%%.*} < 26 )); then
-            echo "App Store Connect requires the iOS 26 SDK or later" >&2
+          if (( ${sdk_version%%.*} < 27 )); then
+            echo "Kaede iOS releases require the iOS 27 SDK or later" >&2
             exit 1
           fi
           version="${GITHUB_REF_NAME#desktop-v}"
@@ -841,6 +839,12 @@ jobs:
           mkdir -p release-assets
           ipa="$(find build/ios/ipa -maxdepth 1 -type f -name '*.ipa' -print -quit)"
           test -n "$ipa"
+          built_sdk="$(unzip -p "$ipa" Payload/Runner.app/Info.plist | plutil -extract DTSDKName raw -)"
+          expected_sdk="iphoneos$(xcrun --sdk iphoneos --show-sdk-version)"
+          if [[ "$built_sdk" != "$expected_sdk" ]]; then
+            echo "Signed IPA records $built_sdk, expected $expected_sdk" >&2
+            exit 1
+          fi
           unzip -p "$ipa" Payload/Runner.app/Runner > "$RUNNER_TEMP/Runner.ipa-executable"
           bash tool/check_ios_e2ee_exports.sh "$RUNNER_TEMP/Runner.ipa-executable"
           destination="release-assets/Kaede-Chat-${GITHUB_REF_NAME}-ios.ipa"
@@ -885,10 +889,8 @@ jobs:
       needs.publish.result == 'success' &&
       needs.ios.result == 'success' &&
       vars.IOS_TESTFLIGHT_UPLOAD_ENABLED == 'true'
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 45
-    env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - name: Download signed iOS release

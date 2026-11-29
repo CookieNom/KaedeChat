@@ -49,7 +49,10 @@ def main():
     rust = any(
         p.startswith("desktop/") and p.endswith((".rs", ".toml")) for p in changed
     )
-    workflows = any(p.startswith(".github/workflows/") for p in changed)
+    workflows = any(
+        p.startswith(".github/workflows/") or p == ".github/actionlint.yaml"
+        for p in changed
+    )
     release = any(
         p.startswith(("desktop/", "mobile/", "frontend/", ".github/")) for p in changed
     )
@@ -151,6 +154,7 @@ def main():
             if files:
                 run(
                     actionlint,
+                    "-config-file", ".github/actionlint.yaml",
                     "-shellcheck=",
                     "-pyflakes=",
                     *map(str, files),

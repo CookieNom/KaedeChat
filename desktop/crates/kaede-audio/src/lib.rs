@@ -117,8 +117,12 @@ impl CaptureGate {
         self.priority_push_to_talk.store(active, Ordering::Release);
     }
     pub fn set_mode(&self, mode: InputMode) {
+        let use_push_to_talk = mode == InputMode::PushToTalk;
         self.use_push_to_talk
-            .store(mode == InputMode::PushToTalk, Ordering::Release);
+            .store(use_push_to_talk, Ordering::Release);
+        if use_push_to_talk {
+            self.vad_hangover.store(0, Ordering::Release);
+        }
     }
     pub fn set_vad_threshold(&self, threshold: f32) {
         self.vad_threshold_bits
@@ -463,6 +467,21 @@ impl NativeCapture {
     /// Returns [`AudioError`] when the device is absent, its format is not
     /// supported, or the platform audio backend cannot create the stream.
     pub fn open(settings: &CaptureSettings) -> Result<Self, AudioError> {
+        Self::open_with_gate(settings, Arc::new(CaptureGate::new(settings)))
+    }
+
+    /// Opens the selected native input while preserving an existing
+    /// [`CaptureGate`] so mute, push-to-talk, and speech-frame state survive
+    /// device hot-swaps.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`AudioError`] when the device is absent, its format is not
+    /// supported, or the platform audio backend cannot create the stream.
+    pub fn open_with_gate(
+        settings: &CaptureSettings,
+        gate: Arc<CaptureGate>,
+    ) -> Result<Self, AudioError> {
         let host = cpal::default_host();
         let device = select_input(&host, settings.device_id.as_deref())?;
         let supported = device.default_input_config()?;
@@ -471,7 +490,6 @@ impl NativeCapture {
         let source_rate = config.sample_rate;
         let channels = config.channels as usize;
         let queue = Arc::new(ArrayQueue::new(source_rate as usize * QUEUE_SECONDS));
-        let gate = Arc::new(CaptureGate::new(settings));
         let failed = Arc::new(AtomicBool::new(false));
         let stream_failed = failed.clone();
         let error_callback = move |error| {
@@ -491,6 +509,8 @@ impl NativeCapture {
             other => return Err(AudioError::UnsupportedFormat(other)),
         };
         stream.play()?;
+        gate.set_mode(settings.mode);
+        gate.set_vad_threshold(settings.vad_threshold);
         Ok(Self {
             _stream: stream,
             failed,
@@ -1338,5 +1358,26 @@ mod tests {
         mixer.push("priority", &[0.25], VOICE_SAMPLE_RATE, 1);
         mixer.push("normal", &[0.5], VOICE_SAMPLE_RATE, 1);
         assert!((mixer.drain(1)[0] - 0.75 / 2.0_f32.sqrt()).abs() < 0.000_01);
+    }
+
+    #[test]
+    fn capture_gate_mode_switch_clears_vad_hangover_and_preserves_state() {
+        let gate = CaptureGate::new(&CaptureSettings {
+            mode: InputMode::VoiceActivity,
+            vad_threshold: 0.02,
+            ..CaptureSettings::default()
+        });
+        assert!(gate.permits(0.05));
+        assert_eq!(gate.speech_frames(), 1);
+        assert!(gate.permits(0.001));
+
+        gate.set_mode(InputMode::PushToTalk);
+        assert!(!gate.permits(0.05));
+        gate.set_push_to_talk(true);
+        assert!(gate.permits(0.05));
+        assert_eq!(gate.speech_frames(), 2);
+
+        gate.set_mode(InputMode::VoiceActivity);
+        assert!(!gate.permits(0.001));
     }
 }

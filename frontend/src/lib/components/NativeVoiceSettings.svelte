@@ -358,8 +358,16 @@
         {/if}
         <fieldset class="native-device-grid">
           <legend>Global shortcuts</legend>
-          <ShortcutRecorder label="Toggle mute" bind:value={preferences.toggle_mute_hotkey} />
-          <ShortcutRecorder label="Toggle deafen" bind:value={preferences.toggle_deafen_hotkey} />
+          <ShortcutRecorder
+            label="Toggle mute"
+            bind:value={preferences.toggle_mute_hotkey}
+            disabled={saving}
+          />
+          <ShortcutRecorder
+            label="Toggle deafen"
+            bind:value={preferences.toggle_deafen_hotkey}
+            disabled={saving}
+          />
           <small
             >Works while another app is focused. Clear a shortcut to disable it. Some Wayland
             desktops restrict global shortcuts.</small

@@ -79,6 +79,14 @@ typedef void (^CapturerStopHandler)(CompletionHandler _Nonnull handler);
 /// slot; when unset, the plugin's default observer behavior is unchanged.
 + (void)setAudioDeviceModuleObserver:(id<RTCAudioDeviceModuleDelegate> _Nullable)observer;
 
+/// Register a callback invoked synchronously when the peer connection factory
+/// creates its audio device module, right after `setAudioDeviceModuleObserver:`
+/// is attached. Intended for embedding plugins (e.g. livekit_client) that need
+/// to apply deferred engine availability before any audio operation can start
+/// the engine.
++ (void)setAudioDeviceModuleCreatedHandler:
+    (void (^_Nullable)(RTCAudioDeviceModule* _Nonnull))handler;
+
 @property(nonatomic) BOOL _usingFrontCamera;
 @property(nonatomic) NSInteger _lastTargetWidth;
 @property(nonatomic) NSInteger _lastTargetHeight;

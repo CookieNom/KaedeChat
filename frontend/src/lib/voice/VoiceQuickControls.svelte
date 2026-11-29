@@ -15,7 +15,9 @@
   let selected = $state('');
   let kind = $state<'audioinput' | 'audiooutput'>('audioinput');
   let error = $state('');
-  let busy = $state(false);
+  let loadingDevices = $state(false);
+  let switchingDevice = $state(false);
+  const busy = $derived(loadingDevices || switchingDevice);
   let menu = $state<HTMLElement>();
   let menuOpen = $state(false);
   let menuLeft = $state(16);
@@ -100,7 +102,7 @@
     devices = [];
     kind = next;
     error = '';
-    busy = true;
+    loadingDevices = true;
     try {
       if (isNativeDesktop()) {
         const [available, preferences] = await Promise.all([
@@ -128,7 +130,7 @@
         error = 'Could not list audio devices. Check device permissions and try again.';
     } finally {
       if (current === request) {
-        busy = false;
+        loadingDevices = false;
         await tick();
         const height = menu?.getBoundingClientRect().height ?? 240;
         menuBottom =
@@ -140,7 +142,8 @@
   }
 
   async function select(value: string) {
-    busy = true;
+    if (busy) return;
+    switchingDevice = true;
     error = '';
     const selectedKind = kind;
     const previous = selected;
@@ -160,7 +163,7 @@
       if (kind === selectedKind) selected = previous;
       error = 'Could not switch audio devices. Your previous device is still selected.';
     } finally {
-      busy = false;
+      switchingDevice = false;
     }
   }
 </script>
@@ -217,7 +220,11 @@
       >{kind === 'audioinput' ? 'Input device' : 'Output device'}</strong
     >
   </header>
-  {#if busy}<p class="device-status" role="status">Loading audio devices…</p>{/if}
+  {#if switchingDevice}
+    <p class="device-status" role="status">Switching audio device…</p>
+  {:else if loadingDevices}
+    <p class="device-status" role="status">Loading audio devices…</p>
+  {/if}
   <fieldset
     disabled={busy || (!isNativeDesktop() && !connected)}
     aria-label={kind === 'audioinput' ? 'Microphone' : 'Speakers'}
@@ -344,7 +351,7 @@
   .device-option:has(input:checked) :global(svg) {
     opacity: 1;
   }
-  .device-option:hover {
+  .device-option:has(input:not(:disabled)):hover {
     background: var(--surface-hover);
   }
   .device-option:has(input:focus-visible),
@@ -354,6 +361,9 @@
   }
   fieldset:disabled {
     opacity: 0.5;
+  }
+  fieldset:disabled .device-option {
+    cursor: default;
   }
   .device-status {
     padding: 8px;

@@ -26,11 +26,21 @@ final class SystemCallEvent {
 /// only report user intent back to the controller, which performs the REST
 /// transition before joining or ending media.
 final class SystemCallService {
-  SystemCallService() {
+  SystemCallService({
+    Future<void> Function(AudioSessionManagementMode)?
+        setAudioSessionManagementMode,
+    Future<void> Function(AudioEngineAvailability)? setEngineAvailability,
+  })  : _setAudioSessionManagementMode = setAudioSessionManagementMode ??
+            AudioManager.instance.setAudioSessionManagementMode,
+        _setEngineAvailability = setEngineAvailability ??
+            AudioManager.instance.setEngineAvailability {
     _channel.setMethodCallHandler(_handleNativeAction);
   }
 
   static const _channel = MethodChannel('chat.kaede.mobile/system_calls');
+  final Future<void> Function(AudioSessionManagementMode)
+      _setAudioSessionManagementMode;
+  final Future<void> Function(AudioEngineAvailability) _setEngineAvailability;
   Future<bool> Function(SystemCallEvent)? _onAction;
   String? _accountKey;
 
@@ -112,27 +122,14 @@ final class SystemCallService {
   }
 
   Future<void> _audioUpdate = Future.value();
-  (bool, bool)? _audioState;
+  (bool, bool)? _desiredAudioState;
+  (bool, bool)? _appliedAudioState;
+  bool _audioManagedExternally = false;
   Future<bool> _handleNativeAction(MethodCall call) async {
     final args = call.arguments;
     if (call.method == 'audio' && args is Map) {
       final state = (args['external'] == true, args['active'] == true);
-      if (state == _audioState || (_audioState == null && !state.$1)) {
-        return true;
-      }
-      _audioState = state;
-      _audioUpdate = _audioUpdate.then((_) async {
-        final manager = AudioManager.instance;
-        await manager.setAudioSessionManagementMode(state.$1
-            ? AudioSessionManagementMode.externalCallSystem
-            : AudioSessionManagementMode.automatic);
-        await manager.setEngineAvailability(!state.$1 || state.$2
-            ? AudioEngineAvailability.defaultAvailability
-            : AudioEngineAvailability.none);
-      }).catchError((Object _) {
-        _audioState = null;
-      });
-      await _audioUpdate;
+      await _applyAudioState(state);
       return true;
     }
     final handle = _onAction;
@@ -152,6 +149,46 @@ final class SystemCallService {
     return handle(SystemCallEvent(callId, action,
         channelRef: args['channelRef'] as String?,
         callerName: args['callerName'] as String?));
+  }
+
+  Future<void> _applyAudioState((bool, bool) state) async {
+    if (state == _appliedAudioState && state == _desiredAudioState) {
+      return;
+    }
+    if (!_audioManagedExternally && !state.$1 && _appliedAudioState == null) {
+      return;
+    }
+    _desiredAudioState = state;
+    if (state.$1) _audioManagedExternally = true;
+    final update = _audioUpdate.then((_) async {
+      if (_desiredAudioState != state) return;
+      final mode = state.$1
+          ? AudioSessionManagementMode.externalCallSystem
+          : AudioSessionManagementMode.automatic;
+      final availability = !state.$1 || state.$2
+          ? AudioEngineAvailability.defaultAvailability
+          : AudioEngineAvailability.none;
+      Object? firstError;
+      try {
+        await _setAudioSessionManagementMode(mode);
+      } on Object catch (error) {
+        firstError ??= error;
+      }
+      try {
+        await _setEngineAvailability(availability);
+      } on Object catch (error) {
+        firstError ??= error;
+      }
+      if (_desiredAudioState != state) return;
+      if (firstError != null) {
+        _appliedAudioState = null;
+        return;
+      }
+      _appliedAudioState = state;
+      if (!state.$1) _audioManagedExternally = false;
+    });
+    _audioUpdate = update;
+    await update;
   }
 
   Future<void> dispose() async {

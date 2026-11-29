@@ -891,7 +891,7 @@ export class VoiceSession extends EventTarget {
       const spoke =
         status.speech_frames === undefined
           ? (status.input_level ?? 0) >= 0.015
-          : status.speech_frames !== this.#nativeSpeechFrames;
+          : status.speech_frames > 0 && status.speech_frames !== this.#nativeSpeechFrames;
       if (this.microphone && spoke) {
         this.#nativeSpeakingUntil = Date.now() + 350;
       } else if (!this.microphone) {

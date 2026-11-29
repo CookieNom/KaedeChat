@@ -47,13 +47,15 @@ tagged releases that select iOS build a signed IPA for the official
 [Client releases](../desktop/docs/releasing.md) explains which changes select
 iOS and how failed store uploads are retried.
 
-The iOS job selects Xcode 26.3 on `macos-15` and checks for an iOS 26 or newer
-SDK before building. App Store Connect has required this SDK since April 28,
-2026, and the runner's default Xcode 16.4 is too old. App and extension
-versions come from the numeric tag (`v0.1.38` becomes `0.1.38`). The build
-number is `GITHUB_RUN_NUMBER.GITHUB_RUN_ATTEMPT`, so retries get a new one. The
-IPA and checksum are kept as Actions artifacts even if Apple rejects the upload,
-and a retry reuses that signed IPA.
+The unsigned CI build and signed release use GitHub's `xcode-27` runner.
+Both require the iOS 27 SDK or later, and the release checks that the signed
+IPA records the selected SDK. Kaede supports devices running iOS 15 or later.
+This meets [Apple's April 2027 submission requirements](https://developer.apple.com/app-store/submitting/).
+
+App and extension versions come from the numeric tag (`v0.1.38` becomes
+`0.1.38`). The build number is `GITHUB_RUN_NUMBER.GITHUB_RUN_ATTEMPT`, so
+retries get a new one. The IPA and checksum are kept as Actions artifacts even
+if Apple rejects the upload, and a retry reuses that signed IPA.
 
 Keep `desktop/rust-toolchain.toml` in step with the release workflow's
 `RUST_VERSION` and installed targets, since native mobile builds use that

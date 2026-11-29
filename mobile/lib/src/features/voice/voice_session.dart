@@ -776,7 +776,7 @@ final class VoiceSession extends ChangeNotifier {
       if (generation != _generation) return;
       final room = candidate = Room(
         roomOptions: RoomOptions(
-          e2eeOptions: e2eeOptions,
+          encryption: e2eeOptions,
           defaultScreenShareCaptureOptions: _mediaQuality.screenCaptureOptions(
             useIosBroadcastExtension:
                 !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS,
@@ -880,6 +880,18 @@ final class VoiceSession extends ChangeNotifier {
               false;
           if (!_screen) unawaited(_backgroundService.screenCaptureStopped());
           notifyListeners();
+        })
+        ..on<TrackE2EEStateEvent>((event) {
+          if (_room != room ||
+              event.state == E2EEState.kOk ||
+              event.state == E2EEState.kNew ||
+              event.state == E2EEState.kKeyRatcheted) {
+            return;
+          }
+          DebugLog.instance.record(
+            DebugEvent.voiceEncryptionError,
+            step: event.state.name,
+          );
         });
 
       await room.connect(url, token,

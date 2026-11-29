@@ -37,6 +37,7 @@ enum DebugEvent {
   encryptionSetupFailed,
   encryptedHistoryFailed,
   voiceJoinFailed,
+  voiceEncryptionError,
 }
 
 /// Device-local, opt-in diagnostics. Never accepts messages, URLs or payloads.

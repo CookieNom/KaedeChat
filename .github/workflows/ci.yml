@@ -219,10 +219,9 @@ jobs:
 
   mobile-ios:
     needs: [mobile-check, mobile-webrtc-ios]
-    runs-on: macos-15
+    runs-on: xcode-27
     timeout-minutes: 60
     env:
-      DEVELOPER_DIR: /Applications/Xcode_26.3.app/Contents/Developer
       COCOAPODS_VERSION: "1.16.2"
     defaults:
       run:
@@ -233,7 +232,8 @@ jobs:
         run: |
           xcodebuild -version
           sdk_version="$(xcrun --sdk iphoneos --show-sdk-version)"
-          (( ${sdk_version%%.*} >= 26 ))
+          echo "iOS SDK: $sdk_version"
+          (( ${sdk_version%%.*} >= 27 ))
       - name: Install pinned Flutter SDK
         working-directory: ${{ runner.temp }}
         run: |

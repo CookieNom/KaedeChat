@@ -51,6 +51,7 @@ use livekit::{
             CaptureError, DesktopCaptureSourceType, DesktopCapturer, DesktopCapturerOptions,
             DesktopFrame,
         },
+        native::frame_cryptor::EncryptionState,
         rtp_parameters::RtpEncodingParameters,
         video_frame::{I420Buffer, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation},
         video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
@@ -329,6 +330,12 @@ pub enum VoiceCommand {
         settings: ScreenShareSettings,
         completed: oneshot::Sender<Result<(), String>>,
     },
+    ReconfigureAudio {
+        capture: CaptureSettings,
+        output_device: Option<String>,
+        completed: oneshot::Sender<Result<(), VoiceError>>,
+    },
+    CancelRestart(oneshot::Sender<()>),
     Leave,
 }
 
@@ -445,6 +452,7 @@ pub struct VoiceHandle {
     /// Opaque broker correlation for a federated guild voice session.
     /// Replacement grants must carry the same value as the active handle.
     pub move_session_id: Option<String>,
+    restarting: Arc<AtomicBool>,
     status_control: watch::Sender<VoiceStatus>,
     task: JoinHandle<()>,
 }
@@ -474,6 +482,32 @@ impl VoiceHandle {
                 )
             })
             .collect()
+    }
+
+    /// Marks this room as being replaced by a fenced restart so the expected
+    /// duplicate-identity disconnect does not surface as a terminal failure.
+    pub fn begin_restart(&self) {
+        self.restarting.store(true, Ordering::Release);
+        let _ = self.status_control.send(VoiceStatus::Reconnecting);
+    }
+
+    /// Cancels a fenced restart when the replacement join failed.
+    ///
+    /// Returns `true` if this room is still alive and restored its connected
+    /// status, or `false` if it had already closed and was marked failed.
+    pub async fn cancel_restart(&self, failure_message: String) -> bool {
+        self.restarting.store(false, Ordering::Release);
+        let (completed, receiver) = oneshot::channel();
+        if self
+            .commands
+            .send(VoiceCommand::CancelRestart(completed))
+            .is_ok()
+            && receiver.await.is_ok()
+        {
+            return true;
+        }
+        self.mark_failed(failure_message);
+        false
     }
 
     /// Marks a still-current native room terminally failed when a fenced grant
@@ -694,6 +728,7 @@ pub async fn join(
         camera_enabled: false,
     });
     let video_degraded = Arc::new(AtomicBool::new(false));
+    let restarting = Arc::new(AtomicBool::new(false));
     let room = Arc::new(room);
     let task = tokio::spawn(run_room(
         room.clone(),
@@ -706,7 +741,8 @@ pub async fn join(
         grant.can_speak,
         grant.can_stream,
         grant.can_use_vad,
-        media.capture.mode,
+        media.capture,
+        media.output_device,
         initially_muted,
         initially_deafened,
         priority_speaker_access,
@@ -717,6 +753,7 @@ pub async fn join(
         grant_stale_tx,
         processor_chain,
         video_degraded.clone(),
+        restarting.clone(),
     ));
     Ok(VoiceHandle {
         room,
@@ -731,6 +768,7 @@ pub async fn join(
         }),
         input_level,
         move_session_id,
+        restarting,
         status_control,
         task,
     })
@@ -753,9 +791,9 @@ fn local_priority_speaker_access(
     input_mode: kaede_audio::InputMode,
 ) -> LocalPrioritySpeakerAccess {
     LocalPrioritySpeakerAccess {
-        context_allowed: allow_priority_speaker
-            && grant.can_speak
-            && input_mode == kaede_audio::InputMode::PushToTalk,
+        channel_allowed: allow_priority_speaker && grant.can_speak,
+        granted_capability: grant.can_priority_speak,
+        input_mode,
         capability: local_priority_speaker_allowed(allow_priority_speaker, grant, input_mode),
     }
 }
@@ -992,8 +1030,95 @@ async fn deactivate_local_priority_speaker(
 }
 
 struct LocalPrioritySpeakerAccess {
-    context_allowed: bool,
+    channel_allowed: bool,
+    granted_capability: bool,
+    input_mode: kaede_audio::InputMode,
     capability: bool,
+}
+
+impl LocalPrioritySpeakerAccess {
+    fn context_allowed(&self) -> bool {
+        self.channel_allowed && self.input_mode == kaede_audio::InputMode::PushToTalk
+    }
+
+    fn set_input_mode(&mut self, mode: kaede_audio::InputMode) {
+        self.input_mode = mode;
+        self.capability = self.context_allowed() && self.granted_capability;
+    }
+}
+
+fn dsp_settings_changed(previous: &CaptureSettings, next: &CaptureSettings) -> bool {
+    previous.noise_suppression != next.noise_suppression
+        || previous.echo_cancellation != next.echo_cancellation
+        || previous.automatic_gain_control != next.automatic_gain_control
+}
+
+fn validate_audio_reconfiguration(
+    can_speak: bool,
+    can_use_vad: bool,
+    mode: kaede_audio::InputMode,
+) -> Result<(), VoiceError> {
+    if can_speak && mode == kaede_audio::InputMode::VoiceActivity && !can_use_vad {
+        return Err(VoiceError::VoiceActivityDenied);
+    }
+    Ok(())
+}
+
+async fn swap_playback_device(
+    previous: Option<NativePlayback>,
+    next_device: Option<String>,
+    fallback_device: Option<String>,
+) -> Result<NativePlayback, (VoiceError, Option<NativePlayback>)> {
+    match tokio::task::spawn_blocking(move || {
+        drop(previous);
+        match NativePlayback::open(next_device.as_deref()) {
+            Ok(playback) => Ok(playback),
+            Err(error) => {
+                let restored = NativePlayback::open(fallback_device.as_deref()).ok();
+                Err((VoiceError::from(error), restored))
+            }
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(join_error) => {
+            tracing::error!(%join_error, "audio output hot-swap task failed");
+            Err((
+                VoiceError::Audio(kaede_audio::AudioError::DeviceNotFound),
+                None,
+            ))
+        }
+    }
+}
+
+async fn swap_capture_device(
+    previous: Option<NativeCapture>,
+    next_settings: CaptureSettings,
+    fallback_settings: CaptureSettings,
+    gate: Arc<CaptureGate>,
+) -> Result<NativeCapture, (VoiceError, Option<NativeCapture>)> {
+    match tokio::task::spawn_blocking(move || {
+        drop(previous);
+        match NativeCapture::open_with_gate(&next_settings, gate.clone()) {
+            Ok(capture) => Ok(capture),
+            Err(error) => {
+                let restored = NativeCapture::open_with_gate(&fallback_settings, gate).ok();
+                Err((VoiceError::from(error), restored))
+            }
+        }
+    })
+    .await
+    {
+        Ok(result) => result,
+        Err(join_error) => {
+            tracing::error!(%join_error, "audio input hot-swap task failed");
+            Err((
+                VoiceError::Audio(kaede_audio::AudioError::DeviceNotFound),
+                None,
+            ))
+        }
+    }
 }
 
 #[allow(
@@ -1006,13 +1131,14 @@ async fn run_room(
     mut events: tokio::sync::mpsc::UnboundedReceiver<RoomEvent>,
     mut commands: mpsc::UnboundedReceiver<VoiceCommand>,
     status: watch::Sender<VoiceStatus>,
-    capture: Option<NativeCapture>,
+    mut capture: Option<NativeCapture>,
     playback: NativePlayback,
     source: Option<NativeAudioSource>,
     can_speak: bool,
     can_stream: bool,
     can_use_vad: bool,
-    input_mode: kaede_audio::InputMode,
+    mut capture_settings: CaptureSettings,
+    mut output_device: Option<String>,
     initially_muted: bool,
     initially_deafened: bool,
     mut priority_speaker_access: LocalPrioritySpeakerAccess,
@@ -1023,10 +1149,14 @@ async fn run_room(
     grant_stale: watch::Sender<bool>,
     mut processor_chain: ProcessorChain,
     video_degraded: Arc<AtomicBool>,
+    restarting: Arc<AtomicBool>,
 ) {
-    let playback_sink = playback.sink();
+    let mut input_gate = capture.as_ref().map(|capture| capture.gate.clone());
+    let mut input_mode = capture_settings.mode;
+    let mut playback_sink = playback.sink();
     let playback_mixer = playback.mixer();
-    let render_reference = playback.render_reference();
+    let mut render_reference = playback.render_reference();
+    let mut playback = Some(playback);
     let mut explicitly_muted = initially_muted;
     let mut deafened = initially_deafened;
     let mut priority_push_to_talk_active = false;
@@ -1390,7 +1520,9 @@ async fn run_room(
                 }
             }
             _ = video_tick.tick() => {
-                if capture.as_ref().is_some_and(NativeCapture::has_failed) || playback.has_failed() {
+                if capture.as_ref().is_some_and(NativeCapture::has_failed)
+                    || playback.as_ref().is_none_or(NativePlayback::has_failed)
+                {
                     // Reuse the fenced restart so unplugged custom devices can
                     // fall back to the system default with current mute state.
                     restart_requested = true;
@@ -1468,7 +1600,9 @@ async fn run_room(
                     }
                     Some(VoiceCommand::SetDeafened(next_deafened)) => {
                         deafened = next_deafened;
-                        playback.set_deafened(deafened);
+                        if let Some(playback) = playback.as_ref() {
+                            playback.set_deafened(deafened);
+                        }
                         // Match the familiar voice-client behavior: deafen also
                         // suppresses local publication while it is active.
                         if let Some(capture) = capture.as_ref() {
@@ -1600,6 +1734,154 @@ async fn run_room(
                             }
                         }
                     }
+                    Some(VoiceCommand::ReconfigureAudio {
+                        capture: next_capture,
+                        output_device: next_output_device,
+                        completed,
+                    }) => {
+                        if let Err(error) = validate_audio_reconfiguration(
+                            can_speak,
+                            can_use_vad,
+                            next_capture.mode,
+                        ) {
+                            let _ = completed.send(Err(error));
+                            continue;
+                        }
+                        let output_device_changed = output_device != next_output_device
+                            || playback.as_ref().is_none_or(NativePlayback::has_failed);
+                        let input_device_changed = can_speak
+                            && (capture_settings.device_id != next_capture.device_id
+                                || capture.as_ref().is_none_or(NativeCapture::has_failed));
+                        let dsp_changed =
+                            can_speak && dsp_settings_changed(&capture_settings, &next_capture);
+
+                        let previous_output_device = output_device.clone();
+                        let mut swapped_output = false;
+                        if output_device_changed {
+                            match swap_playback_device(
+                                playback.take(),
+                                next_output_device.clone(),
+                                previous_output_device.clone(),
+                            )
+                            .await
+                            {
+                                Ok(new_playback) => {
+                                    new_playback.set_deafened(deafened);
+                                    playback_sink = new_playback.sink();
+                                    render_reference = new_playback.render_reference();
+                                    playback = Some(new_playback);
+                                    output_device = next_output_device;
+                                    swapped_output = true;
+                                }
+                                Err((error, restored)) => {
+                                    if let Some(restored) = restored {
+                                        restored.set_deafened(deafened);
+                                        playback_sink = restored.sink();
+                                        render_reference = restored.render_reference();
+                                        playback = Some(restored);
+                                    }
+                                    let _ = completed.send(Err(error));
+                                    continue;
+                                }
+                            }
+                        }
+
+                        if can_speak {
+                            if input_device_changed {
+                                let gate = input_gate
+                                    .get_or_insert_with(|| {
+                                        Arc::new(CaptureGate::new(&capture_settings))
+                                    })
+                                    .clone();
+                                match swap_capture_device(
+                                    capture.take(),
+                                    next_capture.clone(),
+                                    capture_settings.clone(),
+                                    gate,
+                                )
+                                .await
+                                {
+                                    Ok(new_capture) => {
+                                        new_capture.gate.set_muted(explicitly_muted || deafened);
+                                        capture = Some(new_capture);
+                                    }
+                                    Err((error, restored)) => {
+                                        if let Some(restored) = restored {
+                                            restored
+                                                .gate
+                                                .set_muted(explicitly_muted || deafened);
+                                            capture = Some(restored);
+                                        }
+                                        if swapped_output {
+                                            let failed_output = output_device.clone();
+                                            match swap_playback_device(
+                                                playback.take(),
+                                                previous_output_device.clone(),
+                                                failed_output,
+                                            )
+                                            .await
+                                            {
+                                                Ok(restored_output) => {
+                                                    restored_output.set_deafened(deafened);
+                                                    playback_sink = restored_output.sink();
+                                                    render_reference =
+                                                        restored_output.render_reference();
+                                                    playback = Some(restored_output);
+                                                    output_device = previous_output_device;
+                                                }
+                                                Err((_, Some(kept_output))) => {
+                                                    kept_output.set_deafened(deafened);
+                                                    playback_sink = kept_output.sink();
+                                                    render_reference =
+                                                        kept_output.render_reference();
+                                                    playback = Some(kept_output);
+                                                }
+                                                Err((_, None)) => {}
+                                            }
+                                        }
+                                        let _ = completed.send(Err(error));
+                                        continue;
+                                    }
+                                }
+                            } else if let Some(gate) = input_gate.as_ref() {
+                                gate.set_mode(next_capture.mode);
+                                gate.set_vad_threshold(next_capture.vad_threshold);
+                            }
+                        }
+
+                        if dsp_changed
+                            || input_device_changed
+                            || (can_speak && output_device_changed)
+                        {
+                            let mut next_chain = ProcessorChain::default();
+                            next_chain.push(Box::new(SpeechProcessor::from_settings(&next_capture)));
+                            processor_chain = next_chain;
+                        }
+                        capture_settings = next_capture;
+                        input_mode = capture_settings.mode;
+                        priority_speaker_access.set_input_mode(input_mode);
+                        if !priority_speaker_access.capability {
+                            deactivate_local_priority_speaker(
+                                &room,
+                                capture.as_ref(),
+                                &mut priority_push_to_talk_active,
+                                &priority_speakers,
+                                &local_identity,
+                            )
+                            .await;
+                        }
+                        let _ = completed.send(Ok(()));
+                    }
+                    Some(VoiceCommand::CancelRestart(completed)) => {
+                        let _ = status.send(VoiceStatus::Connected {
+                            room: room.name(),
+                            can_speak,
+                            can_stream,
+                            screen_sharing: screen_share.is_some(),
+                            camera_enabled: camera.is_some(),
+                        });
+                        let _ = completed.send(());
+                    }
                     Some(VoiceCommand::Leave) | None => {
                         deactivate_local_priority_speaker(
                             &room,
@@ -1615,6 +1897,39 @@ async fn run_room(
             }
             event = events.recv() => {
                 match event {
+                    Some(RoomEvent::TrackPublished { publication, .. }) => {
+                        if publication.kind() == TrackKind::Audio {
+                            let sid = publication.sid().to_string();
+                            if subscriptions.insert(sid) {
+                                publication.set_subscribed(true);
+                            }
+                        } else {
+                            video_tick.reset_immediately();
+                        }
+                    }
+                    Some(RoomEvent::E2eeStateChanged { participant, state }) => {
+                        match state {
+                            EncryptionState::Ok
+                            | EncryptionState::New
+                            | EncryptionState::KeyRatcheted => {
+                                tracing::debug!(
+                                    participant = %participant.identity(),
+                                    ?state,
+                                    "voice track encryption state changed"
+                                );
+                            }
+                            EncryptionState::EncryptionFailed
+                            | EncryptionState::DecryptionFailed
+                            | EncryptionState::MissingKey
+                            | EncryptionState::InternalError => {
+                                tracing::warn!(
+                                    participant = %participant.identity(),
+                                    ?state,
+                                    "voice track encryption error"
+                                );
+                            }
+                        }
+                    }
                     Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Audio(track), publication, participant }) => {
                         let mixer = playback_mixer.clone();
                         let priority_speakers = priority_speakers.clone();
@@ -1755,9 +2070,11 @@ async fn run_room(
                                     let _ = grant_stale.send(true);
                                     break;
                                 }
+                                priority_speaker_access.granted_capability =
+                                    participant_can_priority_speak(&identity, &metadata);
                                 let (next_capability, revoke_active) =
                                     local_priority_speaker_metadata_transition(
-                                    priority_speaker_access.context_allowed,
+                                    priority_speaker_access.context_allowed(),
                                     priority_push_to_talk_active,
                                     &identity,
                                     &metadata,
@@ -1849,13 +2166,23 @@ async fn run_room(
                         });
                     }
                     Some(RoomEvent::Disconnected { reason }) => {
+                        if restarting.load(Ordering::Acquire) {
+                            tracing::info!(?reason, "voice room disconnected during fenced restart");
+                            restart_requested = true;
+                            break;
+                        }
                         tracing::warn!(?reason, "voice room disconnected unexpectedly");
                         let _ = status.send(VoiceStatus::Failed(
                             disconnect_message(reason.into()).to_owned(),
                         ));
                         break;
                     }
-                    None => break,
+                    None => {
+                        if restarting.load(Ordering::Acquire) {
+                            restart_requested = true;
+                        }
+                        break;
+                    }
                     _ => {}
                 }
             }
@@ -5474,5 +5801,48 @@ mod tests {
         assert!(is_wayland_environment(false, Some("Wayland")));
         assert!(!is_wayland_environment(false, Some("x11")));
         assert!(!is_wayland_environment(false, None));
+    }
+
+    #[test]
+    fn audio_reconfiguration_validates_vad_and_updates_priority_access() {
+        assert!(matches!(
+            super::validate_audio_reconfiguration(
+                true,
+                false,
+                kaede_audio::InputMode::VoiceActivity
+            ),
+            Err(super::VoiceError::VoiceActivityDenied)
+        ));
+        assert!(
+            super::validate_audio_reconfiguration(true, false, kaede_audio::InputMode::PushToTalk)
+                .is_ok()
+        );
+        assert!(
+            super::validate_audio_reconfiguration(
+                false,
+                false,
+                kaede_audio::InputMode::VoiceActivity
+            )
+            .is_ok()
+        );
+
+        let base = super::CaptureSettings::default();
+        let mut changed_device = base.clone();
+        changed_device.device_id = Some("usb-mic".to_owned());
+        assert!(!super::dsp_settings_changed(&base, &changed_device));
+        let mut changed_ns = base.clone();
+        changed_ns.noise_suppression = kaede_audio::NoiseSuppression::VoiceIsolation;
+        assert!(super::dsp_settings_changed(&base, &changed_ns));
+
+        let mut access = super::LocalPrioritySpeakerAccess {
+            channel_allowed: true,
+            granted_capability: true,
+            input_mode: kaede_audio::InputMode::VoiceActivity,
+            capability: false,
+        };
+        access.set_input_mode(kaede_audio::InputMode::PushToTalk);
+        assert!(access.context_allowed() && access.capability);
+        access.set_input_mode(kaede_audio::InputMode::VoiceActivity);
+        assert!(!access.context_allowed() && !access.capability);
     }
 }

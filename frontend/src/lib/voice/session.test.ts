@@ -940,6 +940,79 @@ describe('native camera and share frame identity', () => {
     }
   });
 
+  it('keeps encrypted call state and polling alive across a native reconnecting cycle without a false speaking pulse', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
+    const moveSessionId = 'm'.repeat(32);
+    let status: Record<string, unknown> = {
+      state: 'connected',
+      can_speak: true,
+      muted: false,
+      deafened: false,
+      move_session_id: moveSessionId,
+      speech_frames: 5,
+      remote_participants: {}
+    };
+    vi.stubGlobal('window', {
+      __TAURI__: {
+        core: {
+          invoke: async (command: string) => {
+            if (command === 'native_voice_status') return { ...status };
+            if (command === 'native_voice_next_video') return new Uint8Array();
+          }
+        }
+      }
+    });
+    const voice = new VoiceSession(() => new FakeVoiceRoom() as unknown as Room);
+    await voice.connectNative(
+      '2@chat.example',
+      true,
+      grant({
+        e2ee: true,
+        channel_id: '2',
+        channel_domain: 'chat.example',
+        encryption_policy_generation: '1',
+        encryption_epoch: '1',
+        media_protocol: 'livekit-e2ee-v1',
+        media_suite: 'AES-256-GCM',
+        media_session_id: 'a'.repeat(43),
+        media_epoch: '1',
+        move_session_id: moveSessionId
+      }),
+      {
+        ...plaintextChannel,
+        encryption_mode: 'e2ee',
+        encryption_state: 'active',
+        encryption_policy_generation: '1',
+        encryption_epoch: '1'
+      },
+      new Uint8Array(32).buffer
+    );
+    try {
+      expect(voice.connected).toBe(true);
+      expect(voice.encrypted).toBe(true);
+      expect(voice.moveSessionId).toBe(moveSessionId);
+
+      status = { ...status, state: 'reconnecting', speech_frames: 5 };
+      await vi.advanceTimersByTimeAsync(75);
+      expect(voice.connected).toBe(false);
+      expect(voice.connecting).toBe(true);
+      expect(voice.encrypted).toBe(true);
+      expect(voice.moveSessionId).toBe(moveSessionId);
+
+      // Replacement room restarts its speech frame counter at 0.
+      status = { ...status, state: 'connected', speech_frames: 0 };
+      await vi.advanceTimersByTimeAsync(75);
+      expect(voice.connected).toBe(true);
+      expect(voice.connecting).toBe(false);
+      expect(voice.encrypted).toBe(true);
+      expect(voice.moveSessionId).toBe(moveSessionId);
+      expect(voice.participants().find((participant) => participant.local)?.speaking).toBe(false);
+    } finally {
+      await voice.disconnect();
+    }
+  });
+
   it('distinguishes camera and share while accepting the previous native frame format', () => {
     expect(decodeNativeVideoFrame(packet('KVD1'))).toMatchObject({
       participant: 'alice',

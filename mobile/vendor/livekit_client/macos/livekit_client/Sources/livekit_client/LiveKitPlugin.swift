@@ -100,11 +100,14 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         instance.audioEngineObserver = audioEngineObserver
         FlutterWebRTCPlugin.setAudioDeviceModuleObserver(audioEngineObserver)
 
-        // An AppDelegate may have gated engine availability before the Flutter
-        // engine existed (CallKit killed-state wake). Apply it now, before any
-        // audio operation can start the engine. This must run after the engine
-        // observer above, since applying forces creation of the peer
-        // connection factory, which attaches the observer.
+        // An AppDelegate or Dart caller may have gated engine availability before
+        // the peer connection factory existed (CallKit wake or first incoming call).
+        // Register a creation hook so the pending gate is applied synchronously as
+        // soon as flutter_webrtc constructs its audio device module, and apply it
+        // immediately if the factory already exists.
+        FlutterWebRTCPlugin.setAudioDeviceModuleCreatedHandler { adm in
+            LiveKitPlugin.applyPendingEngineAvailabilityIfNeeded(to: adm)
+        }
         applyPendingEngineAvailabilityIfNeeded()
 
         #if os(iOS)
@@ -460,6 +463,10 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
     // MARK: - Engine availability
 
     private static let engineAvailabilityLock = NSLock()
+    private static let engineAvailabilityQueue = DispatchQueue(
+        label: "io.livekit.audioEngineAvailability",
+        qos: .userInitiated
+    )
     private static var pendingEngineAvailability: RTCAudioEngineAvailability?
 
     /// Sets whether the WebRTC audio engine is allowed to run. This is the
@@ -468,8 +475,9 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
     ///
     /// Public native API so an AppDelegate can gate audio before the Flutter
     /// engine exists (e.g. a CallKit killed-state wake): when the audio device
-    /// module is not created yet, the value is stored and applied at plugin
-    /// registration, before any audio operation can start the engine.
+    /// module is not created yet, the value is stored and applied as soon as
+    /// flutter_webrtc constructs its audio device module, before any audio
+    /// operation can start the engine.
     ///
     /// Returns `false` when the value was stored for deferred application,
     /// `true` when it was applied to the live audio device module.
@@ -484,24 +492,25 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         guard let adm = FlutterWebRTCPlugin.sharedSingleton()?.peerConnectionFactory?.audioDeviceModule else {
             return false
         }
-        return adm.setEngineAvailability(availability) == 0
+        return engineAvailabilityQueue.sync {
+            adm.setEngineAvailability(availability) == 0
+        }
     }
 
-    private static func applyPendingEngineAvailabilityIfNeeded() {
+    private static func applyPendingEngineAvailabilityIfNeeded(to audioDeviceModule: RTCAudioDeviceModule? = nil) {
         engineAvailabilityLock.lock()
         let pending = pendingEngineAvailability
         engineAvailabilityLock.unlock()
         guard let pending else { return }
 
-        // Accessing peerConnectionFactory creates it (and the audio device
-        // module) if needed. That is intentional here, so the gate is in
-        // place before anything else can start the engine.
-        guard let adm = FlutterWebRTCPlugin.sharedSingleton()?.peerConnectionFactory?.audioDeviceModule else {
-            print("[LiveKit] engine availability pending but audio device module is unavailable")
+        guard let adm = audioDeviceModule ?? FlutterWebRTCPlugin.sharedSingleton()?.peerConnectionFactory?.audioDeviceModule else {
             return
         }
-        if adm.setEngineAvailability(pending) != 0 {
-            print("[LiveKit] failed to apply pending engine availability")
+        let admResult = engineAvailabilityQueue.sync {
+            adm.setEngineAvailability(pending)
+        }
+        if admResult != 0 {
+            print("[LiveKit] failed to apply pending engine availability: \(admResult)")
         }
     }
 
@@ -509,27 +518,24 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         let isInputAvailable = (args["isInputAvailable"] as? Bool) ?? true
         let isOutputAvailable = (args["isOutputAvailable"] as? Bool) ?? true
 
-        // Accessing peerConnectionFactory creates the audio device module if
-        // needed, so the gate is effective even before any track exists.
-        guard let adm = FlutterWebRTCPlugin.sharedSingleton()?.peerConnectionFactory?.audioDeviceModule else {
-            result(FlutterError(code: "setEngineAvailability", message: "audio device module is unavailable", details: nil))
-            return
-        }
-
         let availability = RTCAudioEngineAvailability(isInputAvailable: ObjCBool(isInputAvailable),
                                                       isOutputAvailable: ObjCBool(isOutputAvailable))
 
         // Keep the pending value in sync so both the native static and this
-        // channel path record the latest intent. A later plugin registration
-        // (e.g. a second Flutter engine in the same process) re-applies the
-        // pending value, so it must never lag behind a Dart-side update.
+        // channel path record the latest intent, even before flutter_webrtc has
+        // lazily constructed its peer connection factory.
         LiveKitPlugin.engineAvailabilityLock.lock()
         LiveKitPlugin.pendingEngineAvailability = availability
         LiveKitPlugin.engineAvailabilityLock.unlock()
 
+        guard let adm = FlutterWebRTCPlugin.sharedSingleton()?.peerConnectionFactory?.audioDeviceModule else {
+            result(nil)
+            return
+        }
+
         // Availability changes can stop/start the engine, so keep that work
-        // off the platform thread.
-        DispatchQueue.global(qos: .userInitiated).async {
+        // off the platform thread on a serial queue to preserve transition order.
+        LiveKitPlugin.engineAvailabilityQueue.async {
             let admResult = adm.setEngineAvailability(availability)
             DispatchQueue.main.async {
                 if admResult == 0 {

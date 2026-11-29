@@ -3,7 +3,8 @@ Runtime sources of flutter_webrtc 1.6.3 from pub.dev (upstream SHA-256
 
 Upstream supplies HKDF and RTP priority support. Kaede keeps shared capture
 clones, settings-specific hardware probes, hardware-only HEVC selection, DSCP,
-and iOS picture-in-picture. Darwin sources live under
+iOS picture-in-picture, and the audio-device-module creation callback for
+deferred engine availability. Darwin sources live under
 `ios/flutter_webrtc/Sources/flutter_webrtc` and the corresponding macOS directory;
 keep their shared changes in step with `common/darwin/Classes`.
 

@@ -297,6 +297,11 @@ static BOOL gAudioSessionManagementEnabled = YES;
 // retains it. See +setAudioDeviceModuleObserver:.
 static __weak id<RTCAudioDeviceModuleDelegate> gAudioDeviceModuleObserver = nil;
 
+// Process-global callback invoked synchronously when the factory creates its
+// audio device module, so an embedding plugin can apply deferred engine
+// availability before any audio operation starts the engine.
+static void (^gAudioDeviceModuleCreatedHandler)(RTCAudioDeviceModule* _Nonnull) = nil;
+
 // WARP (WebRTC Abridged Roundtrip Protocol, draft-uberti-tsvwg-warp) is opted
 // into through the `enableWARP` initialize() option. The part of it that
 // libwebrtc implements is `WebRTC-IceHandshakeDtls`, the DTLS handshake
@@ -378,6 +383,13 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 
 + (void)setAudioDeviceModuleObserver:(id<RTCAudioDeviceModuleDelegate>)observer {
   gAudioDeviceModuleObserver = observer;
+}
+
++ (void)setAudioDeviceModuleCreatedHandler:
+    (void (^_Nullable)(RTCAudioDeviceModule* _Nonnull))handler {
+  @synchronized([FlutterWebRTCPlugin class]) {
+    gAudioDeviceModuleCreatedHandler = [handler copy];
+  }
 }
 
 - (BOOL)audioSessionManagementEnabled {
@@ -631,6 +643,14 @@ static void FlutterWebRTCApplyFieldTrials(void) {
         // when one is registered, leaving default behavior unchanged otherwise.
         if (gAudioDeviceModuleObserver != nil) {
             _peerConnectionFactory.audioDeviceModule.observer = gAudioDeviceModuleObserver;
+        }
+        void (^audioDeviceModuleCreatedHandler)(RTCAudioDeviceModule* _Nonnull) = nil;
+        @synchronized([FlutterWebRTCPlugin class]) {
+            audioDeviceModuleCreatedHandler = gAudioDeviceModuleCreatedHandler;
+        }
+        if (audioDeviceModuleCreatedHandler != nil &&
+            _peerConnectionFactory.audioDeviceModule != nil) {
+            audioDeviceModuleCreatedHandler(_peerConnectionFactory.audioDeviceModule);
         }
 
 #if TARGET_OS_OSX

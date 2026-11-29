@@ -3212,7 +3212,10 @@ async fn join_native_voice_reserved(
     let preferences = state.preferences.read().await.clone();
     let capture = capture_settings(&preferences);
     let media = media_publish_settings(&preferences);
-    let output = preferences.output_device.map(|device| device.id);
+    let output = preferences
+        .output_device
+        .as_ref()
+        .map(|device| device.id.clone());
     let media = VoiceMediaSettings {
         capture,
         output_device: output,
@@ -3250,7 +3253,19 @@ async fn join_native_voice_reserved(
         takeover: false,
         routing: target.routing.as_ref(),
     };
-    let mut handle = if let Some(grant) = prepared {
+    let started_restart = {
+        let Some(_install_guard) = state.voice_install.lock_if_current(generation).await else {
+            return Ok(());
+        };
+        let voice = state.voice.lock().await;
+        if let Some(existing) = voice.as_ref() {
+            existing.begin_restart();
+            true
+        } else {
+            false
+        }
+    };
+    let join_result = if let Some(grant) = prepared {
         let expected_room_kind = if target.is_call { "d" } else { "g" };
         let mut parts = grant.room.split('.');
         if parts.next() != Some(expected_room_kind)
@@ -3258,19 +3273,21 @@ async fn join_native_voice_reserved(
             || parts.next() != Some(entity.id.to_string().as_str())
             || parts.next().is_some()
         {
-            return Err(NativeError::local(
+            Err(NativeError::local(
                 "INVALID_VOICE_REFERENCE",
                 "The voice grant belongs to a different room.",
-            ));
+            ))
+        } else {
+            Box::pin(kaede_voice::join(
+                grant,
+                media,
+                target.expected_policy.clone(),
+                media_key,
+                !target.is_call,
+            ))
+            .await
+            .map_err(NativeError::from)
         }
-        Box::pin(kaede_voice::join(
-            grant,
-            media,
-            target.expected_policy.clone(),
-            media_key,
-            !target.is_call,
-        ))
-        .await
     } else if target.is_call {
         kaede_voice::join_call(
             account.api.clone(),
@@ -3281,6 +3298,7 @@ async fn join_native_voice_reserved(
             grant_request,
         )
         .await
+        .map_err(NativeError::from)
     } else {
         kaede_voice::join_channel(
             account.api.clone(),
@@ -3291,8 +3309,25 @@ async fn join_native_voice_reserved(
             grant_request,
         )
         .await
-    }
-    .map_err(NativeError::from)?;
+        .map_err(NativeError::from)
+    };
+    let mut handle = match join_result {
+        Ok(handle) => handle,
+        Err(error) => {
+            if started_restart
+                && let Some(_install_guard) = state.voice_install.lock_if_current(generation).await
+            {
+                let voice = state.voice.lock().await;
+                if let Some(existing) = voice.as_ref()
+                    && existing.cancel_restart(error.message.clone()).await
+                    && let Some(installed) = state.voice_target.write().await.as_mut()
+                {
+                    installed.generation = generation;
+                }
+            }
+            return Err(error);
+        }
+    };
     let grant_stale = handle.grant_stale.clone();
     let Some(install_guard) = state.voice_install.lock_if_current(generation).await else {
         handle.leave().await;
@@ -3331,6 +3366,18 @@ async fn join_native_voice_reserved(
     let _ = handle
         .commands
         .send(VoiceCommand::SetDeafened(voice_ui.deafened));
+    let latest_preferences = state.preferences.read().await.clone();
+    if audio_capture_or_output_changed(&preferences, &latest_preferences) {
+        let (completed, _receiver) = oneshot::channel();
+        let _ = handle.commands.send(VoiceCommand::ReconfigureAudio {
+            capture: capture_settings(&latest_preferences),
+            output_device: latest_preferences
+                .output_device
+                .as_ref()
+                .map(|device| device.id.clone()),
+            completed,
+        });
+    }
     *state.push_to_talk_sender.lock() = Some(handle.commands.clone());
     *state.voice_video.lock().await = handle.video_frames.take().map(|frames| (frames, false));
     let previous = installed_voice.replace(handle);
@@ -3807,6 +3854,56 @@ async fn native_preferences_get(state: State<'_, NativeState>) -> Result<Value, 
     })
 }
 
+fn audio_capture_or_output_changed(
+    previous: &DesktopPreferences,
+    next: &DesktopPreferences,
+) -> bool {
+    previous.input_device != next.input_device
+        || previous.output_device != next.output_device
+        || previous.input_mode != next.input_mode
+        || (previous.vad_threshold - next.vad_threshold).abs() > f32::EPSILON
+        || previous.noise_suppression != next.noise_suppression
+        || previous.echo_cancellation != next.echo_cancellation
+        || previous.automatic_gain_control != next.automatic_gain_control
+}
+
+fn voice_publish_settings_changed(
+    previous: &DesktopPreferences,
+    next: &DesktopPreferences,
+) -> bool {
+    previous.audio_quality != next.audio_quality || previous.opus_dtx != next.opus_dtx
+}
+
+async fn rollback_preferences_and_hotkeys(
+    app: &AppHandle,
+    state: &NativeState,
+    previous: DesktopPreferences,
+) {
+    {
+        let mut hotkey = state.hotkey.lock();
+        if let Err(rollback_error) = replace_global_hotkeys(
+            app,
+            &mut hotkey,
+            previous.push_to_talk_hotkey.as_deref(),
+            previous.priority_push_to_talk_hotkey.as_deref(),
+            previous.toggle_mute_hotkey.as_deref(),
+            previous.toggle_deafen_hotkey.as_deref(),
+        ) {
+            tracing::error!(
+                ?rollback_error,
+                "failed to restore voice shortcuts after preference update failure"
+            );
+        }
+    }
+    if let Err(rollback_error) = previous.save(&state.paths).await {
+        tracing::error!(
+            %rollback_error,
+            "failed to roll back desktop preferences after voice update failure"
+        );
+    }
+    *state.preferences.write().await = previous;
+}
+
 #[tauri::command]
 async fn native_preferences_set(
     preferences: DesktopPreferences,
@@ -3814,15 +3911,8 @@ async fn native_preferences_set(
     state: State<'_, NativeState>,
 ) -> Result<(), NativeError> {
     let previous = state.preferences.read().await.clone();
-    let restart_voice = previous.input_device != preferences.input_device
-        || previous.output_device != preferences.output_device
-        || previous.input_mode != preferences.input_mode
-        || (previous.vad_threshold - preferences.vad_threshold).abs() > f32::EPSILON
-        || previous.noise_suppression != preferences.noise_suppression
-        || previous.echo_cancellation != preferences.echo_cancellation
-        || previous.automatic_gain_control != preferences.automatic_gain_control
-        || previous.audio_quality != preferences.audio_quality
-        || previous.opus_dtx != preferences.opus_dtx;
+    let reconfigure_audio = audio_capture_or_output_changed(&previous, &preferences);
+    let restart_voice = voice_publish_settings_changed(&previous, &preferences);
     let hotkey_result = {
         let mut hotkey = state.hotkey.lock();
         replace_global_hotkeys(
@@ -3865,17 +3955,45 @@ async fn native_preferences_set(
             error,
         ));
     }
-    *state.preferences.write().await = preferences;
-    let restart = if restart_voice {
-        state
+    *state.preferences.write().await = preferences.clone();
+    if restart_voice {
+        let restart = state
             .voice_install
             .reserve_restart(&state.voice_target)
-            .await
-    } else {
-        None
-    };
-    if let Some((generation, target)) = restart {
-        join_native_voice_reserved(target, None, &state, generation).await?;
+            .await;
+        if let Some((generation, target)) = restart
+            && let Err(error) = join_native_voice_reserved(target, None, &state, generation).await
+        {
+            rollback_preferences_and_hotkeys(&app, &state, previous).await;
+            return Err(error);
+        }
+    } else if reconfigure_audio {
+        let completion = {
+            let voice = state.voice.lock().await;
+            if let Some(handle) = voice.as_ref() {
+                let (completed, receiver) = oneshot::channel();
+                handle
+                    .commands
+                    .send(VoiceCommand::ReconfigureAudio {
+                        capture: capture_settings(&preferences),
+                        output_device: preferences
+                            .output_device
+                            .as_ref()
+                            .map(|device| device.id.clone()),
+                        completed,
+                    })
+                    .ok()
+                    .map(|()| receiver)
+            } else {
+                None
+            }
+        };
+        if let Some(receiver) = completion
+            && let Ok(Err(error)) = receiver.await
+        {
+            rollback_preferences_and_hotkeys(&app, &state, previous).await;
+            return Err(NativeError::from(error));
+        }
     }
     Ok(())
 }
@@ -4551,6 +4669,44 @@ mod tests {
         assert_eq!(first.connection_id, "connection-one");
         assert_eq!(first.routing.as_ref(), Some(&routing));
         assert!(!body.to_string().contains("server-token"));
+    }
+
+    #[test]
+    fn audio_device_changes_hot_swap_while_publish_codec_changes_restart() {
+        let base = super::DesktopPreferences::default();
+        let mut switched_devices = base.clone();
+        switched_devices.input_device = Some(super::DevicePreference {
+            id: "mic-2".to_owned(),
+            label: "USB mic".to_owned(),
+        });
+        switched_devices.output_device = Some(super::DevicePreference {
+            id: "out-2".to_owned(),
+            label: "Headphones".to_owned(),
+        });
+        assert!(super::audio_capture_or_output_changed(
+            &base,
+            &switched_devices
+        ));
+        assert!(!super::voice_publish_settings_changed(
+            &base,
+            &switched_devices
+        ));
+
+        let mut changed_quality = base.clone();
+        changed_quality.audio_quality = super::AudioQualityPreference::High;
+        assert!(!super::audio_capture_or_output_changed(
+            &base,
+            &changed_quality
+        ));
+        assert!(super::voice_publish_settings_changed(
+            &base,
+            &changed_quality
+        ));
+
+        let mut changed_dtx = base.clone();
+        changed_dtx.opus_dtx = !base.opus_dtx;
+        assert!(!super::audio_capture_or_output_changed(&base, &changed_dtx));
+        assert!(super::voice_publish_settings_changed(&base, &changed_dtx));
     }
 
     #[test]
