@@ -67,7 +67,7 @@ const mocks = vi.hoisted(() => {
     }
   }
   const instances: VoiceDouble[] = [];
-  return { VoiceDouble, instances, request: vi.fn() };
+  return { VoiceDouble, instances, request: vi.fn(), nativeDesktop: false };
 });
 vi.mock('./session', async (original) => ({
   ...(await original<typeof import('./session')>()),
@@ -79,7 +79,7 @@ vi.mock('$lib/api/client', async (original) => ({
 }));
 vi.mock('$lib/platform/native', async (original) => ({
   ...(await original<typeof import('$lib/platform/native')>()),
-  isNativeDesktop: () => false
+  isNativeDesktop: () => mocks.nativeDesktop
 }));
 vi.mock('$lib/gateway/runtime.svelte', () => ({
   authenticatedGateway: { client: { setSelfVoiceState: vi.fn() } }
@@ -123,6 +123,7 @@ async function render(permissions = basicPermissions, occupants: VoiceOccupant[]
 }
 const hold = () => document.querySelector<HTMLButtonElement>('button[aria-label="Hold to talk"]')!;
 beforeEach(() => {
+  mocks.nativeDesktop = false;
   mocks.instances.length = 0;
   mocks.request.mockReset().mockResolvedValue({
     id: '5',
@@ -373,4 +374,53 @@ it('keeps the priority cue visible in participant and video layouts', async () =
   current().dispatchEvent(new Event('change'));
   await tick();
   expect(document.querySelector('[aria-label="Priority speaker"]')).toBeNull();
+});
+
+it('shows remote speaking indicators for guild voice occupants on native desktop', async () => {
+  mocks.nativeDesktop = true;
+  chatEntities.users.upsert(user('8'));
+  const occupants: VoiceOccupant[] = [
+    {
+      identity: '7@guild.example',
+      user_id: '7',
+      user_domain: 'guild.example',
+      can_speak: true
+    } as VoiceOccupant,
+    {
+      identity: '8@guild.example',
+      user_id: '8',
+      user_domain: 'guild.example',
+      can_speak: true
+    } as VoiceOccupant
+  ];
+  await render(basicPermissions, occupants);
+  current().participantList = [
+    {
+      key: 'native-local',
+      identity: 'native-local',
+      name: 'You',
+      local: true,
+      speaking: false,
+      microphone: true,
+      camera: false,
+      screen: false
+    },
+    {
+      key: '8@guild.example',
+      identity: '8@guild.example',
+      name: 'user-8',
+      local: false,
+      speaking: true,
+      microphone: true,
+      camera: false,
+      screen: false
+    }
+  ];
+  current().dispatchEvent(new Event('change'));
+  await tick();
+  const cards = Array.from(document.querySelectorAll('article.participant-card'));
+  const localCard = cards.find((card) => card.textContent?.includes('user-7'));
+  const remoteCard = cards.find((card) => card.textContent?.includes('user-8'));
+  expect(localCard?.classList.contains('speaking')).toBe(false);
+  expect(remoteCard?.classList.contains('speaking')).toBe(true);
 });

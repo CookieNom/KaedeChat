@@ -394,25 +394,31 @@
       }));
     }
     const localParticipant = view.participants.find((participant) => participant.local);
+    const liveParticipants = new Map(
+      view.participants
+        .filter((participant) => !participant.local)
+        .map((participant) => [participant.identity, participant])
+    );
     return occupants.map((occupant) => {
       const local =
         entities.currentUser?.id === occupant.user_id &&
         entities.currentUser?.origin_domain === occupant.user_domain;
+      const liveParticipant = local ? localParticipant : liveParticipants.get(occupant.identity);
       const priority = view.prioritySpeakers.has(occupant.identity);
       return {
         key: occupant.identity,
         identity: occupant.identity,
         name: stageOccupantName(occupant),
         local,
-        speaking: priority || (local && (localParticipant?.speaking ?? false)),
+        speaking: priority || (liveParticipant?.speaking ?? false),
         microphone:
           occupant.can_speak !== false &&
           !occupant.self_mute &&
           !occupant.self_deaf &&
           !occupant.server_mute &&
           !occupant.server_deaf,
-        camera: local && (localParticipant?.camera ?? false),
-        screen: local && (localParticipant?.screen ?? false),
+        camera: liveParticipant?.camera ?? false,
+        screen: liveParticipant?.screen ?? false,
         priority
       };
     });

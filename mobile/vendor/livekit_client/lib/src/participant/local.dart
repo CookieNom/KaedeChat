@@ -196,7 +196,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         muted: track.muted,
         stream: buildStreamId(publishOptions, track.source),
         disableDtx: !publishOptions.dtx,
-        disableRed: e2ee != null ? true : publishOptions.red ?? true,
+        disableRed: e2ee != null ? true : !(publishOptions.red ?? true),
         encryption: room.roomOptions.lkEncryptionType,
       );
 

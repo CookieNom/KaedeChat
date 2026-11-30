@@ -268,6 +268,8 @@ impl SpeechProcessorCore {
                 self.apply_voice_isolation(samples);
                 return;
             }
+            // LinearPipeline zero-fills `samples` when no output frame is ready yet.
+            samples.copy_from_slice(&capture);
         }
 
         // DC blocking is cheap and stable enough to run on every 10 ms frame.
@@ -354,10 +356,18 @@ impl SpeechProcessorCore {
     }
 }
 
-enum ProcessorCommand {
-    Render(Vec<f32>, u32),
-    Capture(Vec<f32>, u32, SyncSender<Vec<f32>>),
+struct RenderFrame {
+    samples: Vec<f32>,
+    sample_rate: u32,
 }
+
+struct CaptureRequest {
+    samples: Vec<f32>,
+    sample_rate: u32,
+    reply: SyncSender<Vec<f32>>,
+}
+
+const SPEECH_PROCESS_TIMEOUT: Duration = Duration::from_millis(50);
 
 /// Send-safe handle for the native DSP worker.
 ///
@@ -366,7 +376,8 @@ enum ProcessorCommand {
 /// exchanges bounded 10 ms frames with that worker; no unsafe `Send` shim is
 /// used and the CPAL callbacks remain limited to lock-free queue operations.
 pub struct SpeechProcessor {
-    commands: Option<SyncSender<ProcessorCommand>>,
+    commands: Option<SyncSender<CaptureRequest>>,
+    latest_render: Arc<Mutex<Option<RenderFrame>>>,
     worker: Option<JoinHandle<()>>,
 }
 
@@ -374,63 +385,68 @@ impl SpeechProcessor {
     #[must_use]
     pub fn from_settings(settings: &CaptureSettings) -> Self {
         let settings = settings.clone();
-        let (commands, receiver) = sync_channel(4);
+        let (commands, receiver) = sync_channel(1);
+        let latest_render = Arc::new(Mutex::new(None));
+        let worker_render = Arc::clone(&latest_render);
         let worker = std::thread::Builder::new()
             .name("kaede-speech-dsp".to_owned())
-            .spawn(move || run_speech_processor(&receiver, &settings))
+            .spawn(move || run_speech_processor(&receiver, &worker_render, &settings))
             .ok();
         Self {
             commands: worker.as_ref().map(|_| commands),
+            latest_render,
             worker,
         }
     }
 }
 
-fn run_speech_processor(receiver: &Receiver<ProcessorCommand>, settings: &CaptureSettings) {
+fn run_speech_processor(
+    receiver: &Receiver<CaptureRequest>,
+    latest_render: &Mutex<Option<RenderFrame>>,
+    settings: &CaptureSettings,
+) {
     let mut processor = SpeechProcessorCore::from_settings(settings);
-    while let Ok(command) = receiver.recv() {
-        match command {
-            ProcessorCommand::Render(samples, sample_rate) => {
-                processor.observe_render(&samples, sample_rate);
-            }
-            ProcessorCommand::Capture(mut samples, sample_rate, reply) => {
-                processor.process(&mut samples, sample_rate);
-                let _ = reply.try_send(samples);
-            }
+    while let Ok(mut request) = receiver.recv() {
+        let render = latest_render.lock().take();
+        if let Some(render) = render {
+            processor.observe_render(&render.samples, render.sample_rate);
         }
+        processor.process(&mut request.samples, request.sample_rate);
+        let _ = request.reply.try_send(request.samples);
     }
 }
 
 impl AudioProcessor for SpeechProcessor {
     fn observe_render(&mut self, samples: &[f32], sample_rate: u32) {
-        let Some(commands) = &self.commands else {
+        if self.commands.is_none() {
             return;
-        };
-        match commands.try_send(ProcessorCommand::Render(samples.to_vec(), sample_rate)) {
-            Ok(()) | Err(TrySendError::Full(_)) => {}
-            Err(TrySendError::Disconnected(_)) => self.commands = None,
         }
+        *self.latest_render.lock() = Some(RenderFrame {
+            samples: samples.to_vec(),
+            sample_rate,
+        });
     }
 
     fn process(&mut self, samples: &mut [f32], sample_rate: u32) {
         let Some(commands) = &self.commands else {
-            samples.fill(0.0);
             return;
         };
         let (reply, processed) = sync_channel(1);
-        match commands.try_send(ProcessorCommand::Capture(
-            samples.to_vec(),
+        match commands.try_send(CaptureRequest {
+            samples: samples.to_vec(),
             sample_rate,
             reply,
-        )) {
-            Ok(()) => match processed.recv_timeout(Duration::from_millis(8)) {
-                Ok(output) if output.len() == samples.len() => samples.copy_from_slice(&output),
-                Ok(_) | Err(_) => samples.fill(0.0),
-            },
-            Err(TrySendError::Full(_)) => samples.fill(0.0),
+        }) {
+            Ok(()) => {
+                if let Ok(output) = processed.recv_timeout(SPEECH_PROCESS_TIMEOUT)
+                    && output.len() == samples.len()
+                {
+                    samples.copy_from_slice(&output);
+                }
+            }
+            Err(TrySendError::Full(_)) => {}
             Err(TrySendError::Disconnected(_)) => {
                 self.commands = None;
-                samples.fill(0.0);
             }
         }
     }
@@ -1379,5 +1395,49 @@ mod tests {
 
         gate.set_mode(InputMode::VoiceActivity);
         assert!(!gate.permits(0.001));
+    }
+
+    #[test]
+    fn speech_processor_does_not_starve_or_silence_capture_on_render_bursts() {
+        let settings = CaptureSettings {
+            echo_cancellation: false,
+            noise_suppression: NoiseSuppression::Off,
+            automatic_gain_control: false,
+            ..CaptureSettings::default()
+        };
+        let mut processor = SpeechProcessor::from_settings(&settings);
+        let render = vec![0.0_f32; nnnoiseless::DenoiseState::FRAME_SIZE];
+        for _ in 0..10 {
+            processor.observe_render(&render, VOICE_SAMPLE_RATE);
+        }
+        let mut capture: Vec<f32> = (0..nnnoiseless::DenoiseState::FRAME_SIZE)
+            .map(|index| {
+                let phase =
+                    2.0 * std::f32::consts::PI * 440.0 * index as f32 / VOICE_SAMPLE_RATE as f32;
+                0.25 * phase.sin()
+            })
+            .collect();
+        processor.process(&mut capture, VOICE_SAMPLE_RATE);
+        let peak = capture
+            .iter()
+            .fold(0.0_f32, |current, sample| current.max(sample.abs()));
+        assert!(peak > 0.1);
+    }
+
+    #[test]
+    fn speech_processor_preserves_capture_when_worker_is_unavailable() {
+        let mut processor = SpeechProcessor {
+            commands: None,
+            latest_render: Arc::new(parking_lot::Mutex::new(None)),
+            worker: None,
+        };
+        let mut capture = vec![0.25_f32; 8];
+        processor.observe_render(&[0.1; 8], VOICE_SAMPLE_RATE);
+        processor.process(&mut capture, VOICE_SAMPLE_RATE);
+        assert!(
+            capture
+                .iter()
+                .all(|sample| (*sample - 0.25).abs() < f32::EPSILON)
+        );
     }
 }
