@@ -67,10 +67,8 @@ export 'package:kaede_mobile/src/domain/application_commands.dart';
 
 final _mentionPattern = RegExp(r'<@([1-9][0-9]{0,18}@[A-Za-z0-9.-]+)>');
 final _urlPattern = RegExp(r'https?://[^\s<>"\u0027]+', caseSensitive: false);
-const _messageSpoilerPattern = r'\|\|([^|](?:(?!\|\|)[\s\S])*?)\|\|';
 const _messageTokenPattern =
     r'(<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[A-Za-z0-9.-]{1,253}>|<@&[1-9][0-9]{0,18}@[A-Za-z0-9.-]+>|<@[1-9][0-9]{0,18}(?:@[A-Za-z0-9.-]+)?>|@[A-Za-z0-9_.-]{1,64}@[A-Za-z0-9.-]+|#[A-Za-z0-9_-]{1,100})';
-final _messageSpoilerRegExp = RegExp(_messageSpoilerPattern);
 final _messageTokenRegExp = RegExp(_messageTokenPattern);
 
 String _interactionAcknowledgementRef(Map<String, Object?> acknowledged) {
@@ -602,20 +600,6 @@ List<({String name, EntityRef ref})> messageStickers(KaedeMessage message) {
   return legacy == null ? const [] : <({String name, EntityRef ref})>[legacy];
 }
 
-final class MessageSpoilerSyntax extends md.InlineSyntax {
-  MessageSpoilerSyntax()
-      : super(
-          _messageSpoilerPattern,
-          startCharacter: 0x7c,
-        );
-
-  @override
-  bool onMatch(md.InlineParser parser, Match match) {
-    parser.addNode(md.Element.text('kaede-spoiler', match.group(1)!));
-    return true;
-  }
-}
-
 final class MessageTokenSyntax extends md.InlineSyntax {
   MessageTokenSyntax()
       : super(
@@ -735,7 +719,7 @@ String renderMentionLabels(String content, MobileState state) =>
     });
 
 Uri? previewMediaUrl(String content) {
-  final visibleContent = content.replaceAll(_messageSpoilerRegExp, ' ');
+  final visibleContent = content.replaceAll(messageSpoilerRegExp, ' ');
   for (final match in _urlPattern.allMatches(visibleContent)) {
     final raw = match.group(0)!.replaceFirst(RegExp(r'[),.!?:;\]}]+$'), '');
     final uri = Uri.tryParse(raw);
@@ -763,7 +747,7 @@ Uri? automaticMessageMediaPreview(
 
 String? previewableMessageLink(String? content) {
   if (content == null) return null;
-  final visibleContent = content.replaceAll(_messageSpoilerRegExp, ' ');
+  final visibleContent = content.replaceAll(messageSpoilerRegExp, ' ');
   for (final match in _urlPattern.allMatches(visibleContent)) {
     final raw = match.group(0)!.replaceFirst(RegExp(r'[),.!?:;\]}]+$'), '');
     final uri = Uri.tryParse(raw);
@@ -789,7 +773,7 @@ String? automaticMessageLinkPreview(
     encrypted ? null : previewableMessageLink(content);
 
 String spoilerSafeReplyPreview(String content) =>
-    content.replaceAll(_messageSpoilerRegExp, 'Spoiler');
+    content.replaceAll(messageSpoilerRegExp, 'Spoiler');
 
 String replyReferencePreview(KaedeMessage? referenced) {
   if (referenced == null) return 'Tap to load message';
@@ -802,7 +786,7 @@ String replyReferencePreview(KaedeMessage? referenced) {
 String _withoutVisibleMediaUrl(String content, Uri mediaUrl) {
   final target = mediaUrl.toString();
   var cursor = 0;
-  for (final spoiler in _messageSpoilerRegExp.allMatches(content)) {
+  for (final spoiler in messageSpoilerRegExp.allMatches(content)) {
     final before = content.substring(cursor, spoiler.start);
     final relative = before.indexOf(target);
     if (relative >= 0) {
@@ -909,12 +893,14 @@ final class KaedeMessageMarkdown extends StatelessWidget {
     required this.content,
     required this.state,
     this.omitMediaUrl,
+    this.allowExternalMedia = true,
     super.key,
   });
 
   final String content;
   final MobileState state;
   final Uri? omitMediaUrl;
+  final bool allowExternalMedia;
 
   // Single shared instance: the markdown body re-parses when the style sheet
   // is not equal, and value-comparing this on every row rebuild would be
@@ -954,8 +940,14 @@ final class KaedeMessageMarkdown extends StatelessWidget {
             : _withoutVisibleMediaUrl(content, omitMediaUrl!))
         .trim();
     return MarkdownBody(
-      key: ValueKey<int>(_messageMarkdownRevision(data, state)),
+      key:
+          ValueKey((_messageMarkdownRevision(data, state), allowExternalMedia)),
       data: data,
+      sizedImageBuilder: allowExternalMedia
+          ? null
+          : (image) => Text(image.alt?.isNotEmpty == true
+              ? image.alt!
+              : image.uri.toString()),
       inlineSyntaxes: <md.InlineSyntax>[
         MessageSpoilerSyntax(),
         MessageTokenSyntax(),
@@ -3922,8 +3914,9 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         builder: (context) => _InteractionModalDialog(
           modal: modal,
           state: state,
-          encrypted: state.activeChannel?.ref == request.channel &&
-              state.activeChannel?.encryptionMode == 'e2ee',
+          encrypted: request.encryptionChannel != null ||
+              (state.activeChannel?.ref == request.channel &&
+                  state.activeChannel?.encryptionMode == 'e2ee'),
           onSubmit: (submission) async {
             final channel = ref.read(mobileControllerProvider).activeChannel;
             if (channel == null || channel.ref != request.channel) {
@@ -7579,6 +7572,7 @@ final class _MessageTile extends StatelessWidget {
                       content: content,
                       state: state,
                       omitMediaUrl: mediaPreview,
+                      allowExternalMedia: !encrypted,
                     ),
                   if (!deleted &&
                       richPresentationVerified &&
@@ -7637,23 +7631,7 @@ final class _MessageTile extends StatelessWidget {
                       allowExternalMedia: !encrypted,
                       onInvoke: onComponent,
                     ),
-                  if (!deleted && !displayedMessage.contentUnavailable)
-                    for (final reference in messageInviteReferences(
-                      displayedMessage.content,
-                      encrypted: encrypted,
-                    ))
-                      InviteCard(
-                          key: ValueKey(reference), reference: reference),
-                  if (!deleted && !displayedMessage.contentUnavailable)
-                    for (final link in messageApplicationInvites(
-                      displayedMessage.content,
-                      encrypted: encrypted,
-                    ))
-                      ApplicationInviteCard(
-                        key: ValueKey(
-                            '${link.application!.wire}/${link.templateSlug}'),
-                        link: link,
-                      ),
+                  ...messageInviteCards(displayedMessage, row: message.ref),
                   if (!deleted &&
                       displayedMessage.e2ee == null &&
                       mediaPreview == null &&
@@ -8252,6 +8230,7 @@ final class _InteractionModalDialogState
                         child: KaedeMessageMarkdown(
                           content: row.content ?? '',
                           state: widget.state,
+                          allowExternalMedia: !widget.encrypted,
                         ),
                       )
                     else
@@ -8534,7 +8513,11 @@ final class _EphemeralInteractionResponseState
                 fontWeight: FontWeight.w800)),
         if (content.isNotEmpty) ...[
           SizedBox(height: 8),
-          KaedeMessageMarkdown(content: content, state: widget.state),
+          KaedeMessageMarkdown(
+            content: content,
+            state: widget.state,
+            allowExternalMedia: widget.allowExternalMedia,
+          ),
         ],
         for (final embed in embeds)
           _RichEmbedCard(
@@ -8813,7 +8796,11 @@ final class _RichEmbedCard extends StatelessWidget {
                   SizedBox(height: 5),
                 ],
                 if (embed.description case final description?)
-                  KaedeMessageMarkdown(content: description, state: state),
+                  KaedeMessageMarkdown(
+                    content: description,
+                    state: state,
+                    allowExternalMedia: allowExternalMedia,
+                  ),
                 if (embed.fields.isNotEmpty) ...[
                   SizedBox(height: 9),
                   LayoutBuilder(builder: (context, constraints) {
@@ -8836,7 +8823,10 @@ final class _RichEmbedCard extends StatelessWidget {
                                         fontWeight: FontWeight.w800)),
                                 SizedBox(height: 2),
                                 KaedeMessageMarkdown(
-                                    content: field.value, state: state),
+                                  content: field.value,
+                                  state: state,
+                                  allowExternalMedia: allowExternalMedia,
+                                ),
                               ],
                             ),
                           ),
@@ -9809,6 +9799,7 @@ final class _RichV2Layout extends StatelessWidget {
         return KaedeMessageMarkdown(
           content: '${raw['content'] ?? ''}',
           state: state,
+          allowExternalMedia: allowExternalMedia,
         );
       case 9:
         final accessory = _richObject(raw['accessory']);
@@ -9828,6 +9819,7 @@ final class _RichV2Layout extends StatelessWidget {
                     KaedeMessageMarkdown(
                       content: '${item['content'] ?? ''}',
                       state: state,
+                      allowExternalMedia: allowExternalMedia,
                     ),
                 ],
               ),
@@ -10152,7 +10144,11 @@ final class _ForwardedMessageCardState
                 if (source.content case final content?
                     when content.isNotEmpty) ...[
                   SizedBox(height: 3),
-                  KaedeMessageMarkdown(content: content, state: widget.state),
+                  KaedeMessageMarkdown(
+                    content: content,
+                    state: widget.state,
+                    allowExternalMedia: widget.message.e2ee == null,
+                  ),
                 ],
                 if (source.stickerItems.isNotEmpty)
                   Padding(
@@ -10234,7 +10230,11 @@ final class _NestedForwardSnapshot extends StatelessWidget {
               ),
             ),
             if (snapshot.content case final content? when content.isNotEmpty)
-              KaedeMessageMarkdown(content: content, state: state),
+              KaedeMessageMarkdown(
+                content: content,
+                state: state,
+                allowExternalMedia: !encrypted,
+              ),
             for (final embed in snapshot.embeds)
               _RichEmbedCard(
                 embed: embed,

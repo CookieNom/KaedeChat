@@ -1386,6 +1386,32 @@ void main() {
       );
     });
 
+    testWidgets('encrypted Markdown keeps image links on this device',
+        (tester) async {
+      const url = 'https://guild.example/invite/Ab12Cd34';
+      Widget message({required bool allowExternalMedia}) => MaterialApp(
+            home: Scaffold(
+              body: KaedeMessageMarkdown(
+                content: '![Guild invitation]($url)',
+                state: const MobileState(),
+                allowExternalMedia: allowExternalMedia,
+              ),
+            ),
+          );
+
+      await tester.pumpWidget(message(allowExternalMedia: false));
+      expect(find.text('Guild invitation'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+
+      await tester.pumpWidget(message(allowExternalMedia: true));
+      expect(tester.widget<Image>(find.byType(Image)).image,
+          const NetworkImage(url));
+
+      await tester.pumpWidget(message(allowExternalMedia: false));
+      expect(find.text('Guild invitation'), findsOneWidget);
+      expect(find.byType(Image), findsNothing);
+    });
+
     test('reply previews redact all spoiler contents', () {
       final preview = spoilerSafeReplyPreview(
         'Before ||classified|| and ||second\nsecret|| after',

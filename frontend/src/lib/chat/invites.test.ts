@@ -24,6 +24,7 @@ describe('normalizeInviteReference', () => {
   it('rejects ambiguous or unsafe URLs', () => {
     expect(normalizeInviteReference('https://user@chat.example/invite/Ab12Cd34')).toBeNull();
     expect(normalizeInviteReference('https://chat.example:8443/invite/Ab12Cd34')).toBeNull();
+    expect(normalizeInviteReference('https://chat.example/invite/Ab12Cd34%40')).toBeNull();
     expect(
       normalizeInviteReference('https://chat.example/invite/Ab12Cd34@other.example')
     ).toBeNull();

@@ -358,8 +358,11 @@ Servers authorize, quota, store, federate, cache, and delete ciphertext. They
 don't MIME-sniff, decode, derive previews, or claim to malware-scan it. Clients
 don't yet label encrypted files as unscanned or warn before opening risky
 ones, so only open attachments from sources you trust. Automatic link previews
-are off for decrypted text. A future manual preview must disclose that it
-reveals the URL to the instance.
+are off for decrypted text. Your device can recognize a guild or application
+invitation and show its home domain. Opening its preview shares the invite
+reference with your server, which can contact the invitation's home server.
+For a federated guild invitation, that server can also receive your account ID.
+Joining a guild or installing an application takes a separate action.
 
 ## Voice and video
 

@@ -17,7 +17,7 @@
   import { chatEntities } from '$lib/stores/entities.svelte';
   import Icon from './Icon.svelte';
 
-  let { reference }: { reference: string } = $props();
+  let { reference, showIcon = true }: { reference: string; showIcon?: boolean } = $props();
   let preview = $state<InvitePreview | null>(null);
   let unavailable = $state(false);
   let unavailableError = $state('');
@@ -83,7 +83,7 @@
       <p>{$t('ui_guild_invitation_b70f19ee')}</p>
       <div>
         <span class="invite-embed-icon" aria-hidden="true">
-          {#if preview.guild.icon_hash}
+          {#if showIcon && preview.guild.icon_hash}
             <img src={assetUrl(preview.guild.icon_hash, 'thumbnail_128', preview.guild)} alt="" />
           {:else}
             {preview.guild.name.slice(0, 2).toUpperCase()}
@@ -182,8 +182,8 @@
     place-items: center;
     overflow: hidden;
     border-radius: 15px;
-    color: white;
-    background: var(--accent-deep);
+    color: var(--on-pine);
+    background: var(--pine);
     font-weight: 800;
   }
 

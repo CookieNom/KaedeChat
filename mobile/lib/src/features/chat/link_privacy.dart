@@ -1,6 +1,20 @@
 import 'package:flutter/material.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:markdown/markdown.dart' as md;
 import 'package:shared_preferences/shared_preferences.dart';
+
+const _messageSpoilerPattern = r'\|\|([^|](?:(?!\|\|)[\s\S])*?)\|\|';
+final messageSpoilerRegExp = RegExp(_messageSpoilerPattern);
+
+final class MessageSpoilerSyntax extends md.InlineSyntax {
+  MessageSpoilerSyntax() : super(_messageSpoilerPattern, startCharacter: 0x7c);
+
+  @override
+  bool onMatch(md.InlineParser parser, Match match) {
+    parser.addNode(md.Element.text('kaede-spoiler', match.group(1)!));
+    return true;
+  }
+}
 
 String stripLinkTracking(String content) => content.replaceAllMapped(
       RegExp(r'''https?://[^\s<>"`]+''', caseSensitive: false),

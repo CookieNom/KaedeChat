@@ -87,7 +87,7 @@ final class MobileDeepLink {
         return MobileDeepLink(
           kind: MobileLinkKind.applicationInstall,
           instance: instance,
-          application: EntityRef.parse(parts[1]),
+          application: EntityRef.parse(parts[1], localDomain: instance),
           templateSlug: parts[3],
         );
       }

@@ -89,6 +89,125 @@ const noExternalActivity = () => {
   expect(calls.decrypt).not.toHaveBeenCalled();
 };
 describe('encrypted rich media privacy', () => {
+  it('loads only the selected invitation and requests consent again for another message or edit', async () => {
+    const decrypted = {
+      ...message,
+      e2ee: {},
+      e2ee_verified: true,
+      content: 'https://forged.example/invite/Ab12Cd34',
+      decrypted_content: [
+        'https://guild.example/invite/Ab12Cd34',
+        'https://home.example/applications/123%40apps.example/install/weather',
+        '||Join https://spoiler.example/invite/Hidd3n01 ||',
+        'https://example.org/article'
+      ].join('\n'),
+      embeds: [],
+      components: []
+    };
+    calls.api.mockImplementation(async (path) => {
+      if (path === '/invites/Ab12Cd34%40guild.example')
+        return {
+          guild: { name: 'Garden', origin_domain: 'guild.example', icon_hash: 'a'.repeat(64) },
+          channel_id: null
+        };
+      if (path === '/bot-invites/123%40apps.example/weather')
+        return {
+          application: {
+            name: 'Weather',
+            origin_domain: 'apps.example',
+            bot_user: { avatar_hash: 'b'.repeat(64), origin_domain: 'apps.example' }
+          },
+          template: { name: 'Forecast', scopes: [], e2ee_mode: 'disabled' }
+        };
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    component = createClassComponent({
+      component: MessageRow,
+      target: document.body,
+      props: { message: decrypted }
+    });
+    flushSync();
+    const prompts = () => [...document.querySelectorAll<HTMLElement>('.invite-prompt')];
+    expect(prompts()).toHaveLength(2);
+    expect(prompts()[0].textContent).toContain('guild.example');
+    expect(prompts()[1].textContent).toContain('apps.example');
+    for (const card of prompts()) {
+      card.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+      card.querySelector('button')!.focus();
+    }
+    await tick();
+    expect(calls.api).not.toHaveBeenCalled();
+    noExternalActivity();
+    prompts()[0].querySelector('button')!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('.invite-join')?.textContent).toContain('Join')
+    );
+    expect(prompts()).toHaveLength(1);
+    expect(calls.api.mock.calls).toEqual([['/invites/Ab12Cd34%40guild.example']]);
+    prompts()[0].querySelector('button')!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('.bot-invite')?.textContent).toContain('Weather')
+    );
+    expect(calls.api.mock.calls).toEqual([
+      ['/invites/Ab12Cd34%40guild.example'],
+      ['/bot-invites/123%40apps.example/weather']
+    ]);
+    noExternalActivity();
+    calls.api.mockClear();
+    const second = { ...decrypted, id: '4' };
+    component.$set({ message: second });
+    await tick();
+    expect(prompts()).toHaveLength(2);
+    expect(calls.api).not.toHaveBeenCalled();
+    prompts()[1].querySelector('button')!.click();
+    await vi.waitFor(() =>
+      expect(document.querySelector('.bot-invite')?.textContent).toContain('Weather')
+    );
+    calls.api.mockClear();
+    component.$set({
+      message: { ...second, decrypted_content: second.decrypted_content + '\nEdit' }
+    });
+    await tick();
+    expect(prompts()).toHaveLength(2);
+    expect(calls.api).not.toHaveBeenCalled();
+  });
+
+  it('suppresses encrypted invitations in unavailable messages and preserves automatic plaintext invitations', async () => {
+    const content = 'https://guild.example/invite/Publ1c02';
+    const encrypted = {
+      ...message,
+      e2ee: {},
+      e2ee_verified: true,
+      decrypted_content: content,
+      embeds: [],
+      components: []
+    };
+    component = createClassComponent({
+      component: MessageRow,
+      target: document.body,
+      props: { message: { ...encrypted, e2ee_verified: false } }
+    });
+    flushSync();
+    expect(document.querySelector('.invite-prompt')).toBeNull();
+    for (const restricted of [
+      { flags: 4 },
+      { safety_hidden: true },
+      { content_unavailable: true },
+      { deleted_at: message.created_at }
+    ]) {
+      component.$set({ message: { ...encrypted, ...restricted } });
+      await tick();
+      expect(document.querySelector('.invite-prompt')).toBeNull();
+    }
+    expect(calls.api).not.toHaveBeenCalled();
+    calls.api.mockRejectedValue(new Error('Invite no longer available'));
+    component.$set({ message: { ...message, content, embeds: [], components: [] } });
+    await vi.waitFor(() =>
+      expect(document.querySelector('.invite-embed.unavailable')).not.toBeNull()
+    );
+    expect(calls.api.mock.calls).toEqual([['/invites/Publ1c02%40guild.example']]);
+  });
+
   it('shows Spotify only for unencrypted messages with previews enabled', async () => {
     const content = 'https://open.spotify.com/track/11dFghVXANMlKmJXsNCbNl?si=tracking';
     const spotifyMessage = { ...message, content, embeds: [], components: [] };

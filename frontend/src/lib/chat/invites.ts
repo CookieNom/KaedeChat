@@ -16,7 +16,7 @@ function normalizedCode(value: string, fallbackDomain?: string): string | null {
     domain = value.slice(separator + 1);
   }
   if (!INVITE_CODE.test(code)) return null;
-  if (!domain) return code;
+  if (domain === undefined) return code;
   const normalizedDomain = domain.toLowerCase().replace(/\.$/, '');
   if (fallbackDomain && normalizedDomain !== fallbackDomain.toLowerCase().replace(/\.$/, '')) {
     return null;

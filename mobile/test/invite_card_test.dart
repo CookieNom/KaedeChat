@@ -1,7 +1,24 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kaede_mobile/src/core/refs.dart';
+import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/chat/invite_card.dart';
+
+KaedeMessage _message(String content,
+        {String id = '1', bool encrypted = false}) =>
+    KaedeMessage(
+      ref: EntityRef.parse('$id@chat.example'),
+      channelRef: EntityRef.parse('2@chat.example'),
+      authorRef: EntityRef.parse('3@chat.example'),
+      createdAt: DateTime.utc(2026),
+      content: content,
+      e2ee: encrypted ? const {'version': 2} : null,
+      e2eeVerified: encrypted,
+    );
+
+Iterable<Widget> _cards(KaedeMessage message) =>
+    messageInviteCards(message, row: message.ref);
 
 void main() {
   test('invite previews qualify, deduplicate, and limit references', () {
@@ -10,7 +27,6 @@ void main() {
         'https://kaede.chat/invite/6eaJyk5M '
         'kaede.chat/invite/6eaJyk5M. '
         'https://remote.example/invite/Ab12Cd34%40remote.example',
-        encrypted: false,
       ),
       ['6eaJyk5M@kaede.chat', 'Ab12Cd34@remote.example'],
     );
@@ -22,15 +38,13 @@ void main() {
       references
           .map((ref) => 'https://kaede.chat/invite/${ref.split('@').first}')
           .join(' '),
-      encrypted: false,
     );
     expect(previews, isNotEmpty);
     expect(previews.length, lessThan(references.length));
     expect(previews, references.take(previews.length).toList());
   });
-  test('private and invalid links never trigger invite previews', () {
+  test('spoilers and invalid links never trigger invite previews', () {
     const url = 'https://kaede.chat/invite/6eaJyk5M';
-    expect(messageInviteReferences(url, encrypted: true), isEmpty);
     for (final content in [
       '||$url||',
       '$url?query=1',
@@ -40,7 +54,7 @@ void main() {
       'https://kaede.chat/invite/6eaJyk5M%40other.example',
       'https://kaede.chat/invite/invalid',
     ]) {
-      expect(messageInviteReferences(content, encrypted: false), isEmpty);
+      expect(_cards(_message(content)), isEmpty);
     }
   });
 
@@ -48,12 +62,17 @@ void main() {
       () {
     const url =
         'https://kaede.chat/applications/91287871893315584@kaede.chat/install/install';
-    final links = messageApplicationInvites('$url $url.', encrypted: false);
+    final links = messageApplicationInvites('$url $url.');
     expect(links, hasLength(1));
     expect(links.single.application!.wire, '91287871893315584@kaede.chat');
     expect(links.single.templateSlug, 'install');
-    expect(messageApplicationInvites(url, encrypted: true), isEmpty);
-    expect(messageApplicationInvites('||$url||', encrypted: false), isEmpty);
+    expect(
+        applicationInviteLink(
+                'https://apps.example/applications/99/install/weather')
+            ?.application
+            ?.wire,
+        '99@apps.example');
+    expect(_cards(_message('||$url||')), isEmpty);
     for (final invalid in [
       '$url?query=1',
       '$url#fragment',
@@ -61,9 +80,93 @@ void main() {
       url.replaceFirst('kaede.chat/', 'user@kaede.chat/'),
       url.replaceFirst('kaede.chat/', 'kaede.chat:8443/'),
       url.replaceFirst('/install/install', '/install/invalid!slug'),
+      url.replaceFirst('@kaede.chat', '@invalid'),
     ]) {
       expect(applicationInviteLink(invalid), isNull);
     }
+  });
+
+  test('only visible invitations in verified decrypted text produce cards', () {
+    const guild = 'https://guild.example/invite/Ab12Cd34';
+    const app =
+        'https://chat.example/applications/99%40apps.example/install/weather';
+    final message = _message('$guild $app', encrypted: true);
+    expect(_cards(message), hasLength(2));
+    for (final hidden in [
+      message.copyWith(e2eeVerified: false),
+      message.copyWith(contentUnavailable: true),
+      message.copyWith(deletedAt: DateTime.utc(2026)),
+      message.copyWith(safetyState: 'blocked'),
+      message.copyWith(safetyLocked: true),
+      message.copyWith(flags: 4),
+      message.copyWith(content: '||$guild $app||'),
+      message.copyWith(content: '`$guild`\n\n```\n$app\n```'),
+      message.copyWith(
+          content: '![$guild]($app)\n[$app](https://elsewhere.example)'),
+    ]) {
+      expect(_cards(hidden), isEmpty);
+    }
+    final namedLink = message.copyWith(content: '[$guild]($app)');
+    expect(_cards(namedLink).single, isA<ApplicationInviteCard>());
+  });
+
+  testWidgets(
+      'loading a guild preview applies only to the selected encrypted card',
+      (tester) async {
+    const reference = 'Ab12Cd34@guild.example';
+    const other = 'Ot12Hd34@guild.example';
+    const content = 'https://guild.example/invite/Ab12Cd34\n'
+        'https://guild.example/invite/Ot12Hd34\n'
+        'https://chat.example/applications/99%40apps.example/install/weather';
+    final message = ValueNotifier(_message(content, encrypted: true));
+    addTearDown(message.dispose);
+    final requests = <String>[];
+    await tester.pumpWidget(ProviderScope(
+      overrides: [
+        for (final ref in [reference, other])
+          inviteCardPreviewProvider(ref).overrideWith((_) async {
+            requests.add(ref);
+            return {
+              'guild': {'name': 'Garden', 'origin_domain': 'guild.example'}
+            };
+          }),
+      ],
+      child: MaterialApp(
+          home: Scaffold(
+        body: SingleChildScrollView(
+            child: SizedBox(
+                width: 300,
+                child: ValueListenableBuilder<KaedeMessage>(
+                  valueListenable: message,
+                  builder: (_, current, __) =>
+                      Column(children: _cards(current).toList()),
+                ))),
+      )),
+    ));
+    final load = find.text('Load preview');
+    expect(load, findsNWidgets(2));
+    expect(
+        find.textContaining('Your server and guild.example'), findsNWidgets(2));
+    expect(find.textContaining('details from apps.example'), findsOneWidget);
+    expect(requests, isEmpty);
+    await tester.tap(load.first);
+    await tester.pumpAndSettle();
+    expect(requests, [reference]);
+    expect(find.text('Garden'), findsOneWidget);
+    expect(load, findsOneWidget);
+
+    message.value = _message(content, id: '4', encrypted: true);
+    await tester.pumpAndSettle();
+    expect(load, findsNWidgets(2));
+    expect(requests, [reference]);
+    await tester.tap(load.last);
+    await tester.pumpAndSettle();
+    expect(requests, [reference, other]);
+    message.value = message.value.copyWith(content: 'Edited\n$content');
+    await tester.pumpAndSettle();
+    expect(load, findsNWidgets(2));
+    expect(requests, [reference, other]);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('application invite card fits phone and desktop widths',
@@ -98,10 +201,13 @@ void main() {
               };
             }),
           ],
-          child: const MaterialApp(
+          child: MaterialApp(
             home: Scaffold(
                 body: SizedBox(
-                    width: 260, child: InviteCard(reference: reference))),
+                    width: 260,
+                    child:
+                        _cards(_message('https://kaede.chat/invite/6eaJyk5M'))
+                            .single)),
           ),
         );
     await tester.pumpWidget(app(fail: false));

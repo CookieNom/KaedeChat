@@ -10,6 +10,16 @@
   "device_search": "Search on this device",
   "device_search_hint": "Search messages loaded in this conversation. Your search stays on this device.",
   "device_search_none": "No matching messages",
+  "application_invitation": "Application invitation",
+  "invite_load_preview": "Load preview",
+  "guild_invite_disclosure": "Your server and {domain} can see which invitation your account previews.",
+  "@guild_invite_disclosure": {
+    "placeholders": { "domain": { "type": "String" } }
+  },
+  "application_invite_disclosure": "Your server sees which application invitation you view and may request its details from {domain}.",
+  "@application_invite_disclosure": {
+    "placeholders": { "domain": { "type": "String" } }
+  },
   "friends_push_open": "Open Friends to view this update.",
   "dm_privacy_new_messages": "New messages can be read by participating servers.",
   "dm_privacy_divider": "End-to-end encryption was turned off. Servers can read messages sent from here.",

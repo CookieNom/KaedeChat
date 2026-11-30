@@ -6,7 +6,8 @@
   import type { BotInviteReference } from '$lib/chat/bot-invites';
   import { assetUrl } from '$lib/media/assets';
 
-  let { reference }: { reference: BotInviteReference } = $props();
+  let { reference, showIcon = true }: { reference: BotInviteReference; showIcon?: boolean } =
+    $props();
   interface Invite {
     application: {
       id: string;
@@ -57,7 +58,7 @@
   <aside class="bot-invite" aria-label={`Bot invitation for ${invite.application.name}`}>
     <div class="identity">
       <span class="avatar">
-        {#if invite.application.bot_user.avatar_hash}
+        {#if showIcon && invite.application.bot_user.avatar_hash}
           <img
             src={assetUrl(
               invite.application.bot_user.avatar_hash,
@@ -151,8 +152,8 @@
     overflow: hidden;
     place-items: center;
     border-radius: 15px;
-    color: white;
-    background: var(--accent-deep);
+    color: var(--on-accent);
+    background: var(--accent);
     font-weight: 800;
   }
   .avatar img {

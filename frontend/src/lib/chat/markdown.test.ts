@@ -1,3 +1,4 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
 import {
   customEmojiTokenFromMailto,
@@ -6,8 +7,10 @@ import {
   roleMentionTokenFromMailto,
   splitSpoilers,
   tokenizeText,
-  tokenKind
+  tokenKind,
+  visibleInviteContent
 } from './markdown';
+import { inviteReferencesInMessage } from './invites';
 import type { Role } from './types';
 
 describe('message markdown tokenization', () => {
@@ -49,6 +52,27 @@ describe('message markdown tokenization', () => {
       ' middle ',
       '||second line\ncontinues||',
       ' after'
+    ]);
+  });
+
+  it('recognizes visible invite destinations while leaving hidden or illustrative links alone', () => {
+    const link = 'https://guild.example/invite/Ab12Cd34';
+    const content = [
+      'local.example/invite/PuBlic42',
+      `[alias.example/invite/Wr0ng123](${link})`,
+      '||spoiler.example/invite/Hidd3n01||',
+      '`code.example/invite/C0de1234`',
+      '![image.example/invite/Image123](https://picture.example/cat.jpg)'
+    ].join('\n');
+    expect(inviteReferencesInMessage(visibleInviteContent(content))).toEqual([
+      'PuBlic42@local.example',
+      'Ab12Cd34@guild.example'
+    ]);
+    expect(
+      inviteReferencesInMessage(visibleInviteContent(`Example <script>${link}</script>`))
+    ).toEqual([]);
+    expect(inviteReferencesInMessage(visibleInviteContent(`<em>Join us</em> ${link}`))).toEqual([
+      'Ab12Cd34@guild.example'
     ]);
   });
 

@@ -43,6 +43,7 @@
   } from '$lib/chat/users';
   import { entityRef } from '$lib/chat/refs';
   import { inviteReferencesInMessage } from '$lib/chat/invites';
+  import { visibleInviteContent } from '$lib/chat/markdown';
   import { interactionAttributionText } from '$lib/chat/interaction-metadata';
   import { messagePollResult } from '$lib/chat/rich-content';
   import { botInvitesInMessage } from '$lib/chat/bot-invites';
@@ -78,8 +79,7 @@
   } from '$lib/media/authenticated';
   import { onDestroy, tick } from 'svelte';
   import Markdown from './Markdown.svelte';
-  import InviteEmbed from './InviteEmbed.svelte';
-  import BotInviteEmbed from './BotInviteEmbed.svelte';
+  import MessageInvite from './MessageInvite.svelte';
   import DirectoryApplicationEmbed from './DirectoryApplicationEmbed.svelte';
   import LinkPreview from './LinkPreview.svelte';
   import ForwardedMessage from './ForwardedMessage.svelte';
@@ -382,15 +382,19 @@
       !message.pending &&
       !message.queued
   );
-  // Content-derived network requests are intentionally disabled for E2EE.
-  // A manual, disclosed preview flow may be added later, but decrypted URLs
-  // must never be submitted to the server implicitly.
+  // Automatic previews may only use plaintext. Encrypted invitations are recognized locally.
   const previewableContent = $derived(presentedMessage.e2ee ? null : renderedContent);
-  const inviteReferences = $derived(
-    previewableContent ? inviteReferencesInMessage(previewableContent) : []
+  const inviteContent = $derived(
+    presentedMessage.e2ee && renderedContent && !(presentedMessage.flags & 4)
+      ? visibleInviteContent(renderedContent)
+      : previewableContent
   );
-  const botInviteReferences = $derived(
-    previewableContent ? botInvitesInMessage(previewableContent) : []
+  const inviteReferences = $derived(inviteContent ? inviteReferencesInMessage(inviteContent) : []);
+  const botInviteReferences = $derived(inviteContent ? botInvitesInMessage(inviteContent) : []);
+  const inviteConsentScope = $derived(
+    presentedMessage.e2ee
+      ? `${entityRef(message)}:${entityRef(presentedMessage)}:${presentedMessage.edited_at ?? ''}:${renderedContent}`
+      : null
   );
   const directoryProductReferences = $derived(
     previewableContent ? directoryProductLinksInMessage(previewableContent) : []
@@ -1146,12 +1150,14 @@
         </div>
       {:else if renderedContent && !legacySticker}
         <Markdown content={renderedContent} {mentionUsers} {mentionRoles} />
-        {#each inviteReferences as reference (reference)}
-          <InviteEmbed {reference} />
-        {/each}
-        {#each botInviteReferences as reference (`${reference.applicationRef}/${reference.templateSlug}`)}
-          <BotInviteEmbed {reference} />
-        {/each}
+        {#key inviteConsentScope}
+          {#each inviteReferences as reference (reference)}
+            <MessageInvite {reference} requireConsent={Boolean(presentedMessage.e2ee)} />
+          {/each}
+          {#each botInviteReferences as reference (`${reference.applicationRef}/${reference.templateSlug}`)}
+            <MessageInvite {reference} requireConsent={Boolean(presentedMessage.e2ee)} />
+          {/each}
+        {/key}
         {#each directoryProductReferences as reference (reference.applicationRef)}
           <DirectoryApplicationEmbed {reference} />
         {/each}

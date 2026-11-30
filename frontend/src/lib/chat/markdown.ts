@@ -20,6 +20,24 @@ export function splitSpoilers(value: string): string[] {
   return value.split(SPOILER).filter(Boolean);
 }
 
+/** Eligible link destinations and visible text, without rendering any remote assets. */
+export function visibleInviteContent(content: string): string {
+  if (!content.includes('/invite/') && !content.includes('/install/')) return '';
+  const fragment = sanitizedMessageTemplate(content.replace(SPOILER, ' ')).content;
+  for (const element of fragment.querySelectorAll('pre, code, script, style, template')) {
+    element.remove();
+  }
+  // A Markdown link's label can name a different server from its destination.
+  for (const anchor of fragment.querySelectorAll('a')) {
+    const href = anchor.getAttribute('href') ?? '';
+    anchor.replaceWith(/^https?:\/\//i.test(href) ? href : '');
+  }
+  const candidates: string[] = [];
+  const walker = document.createTreeWalker(fragment, NodeFilter.SHOW_TEXT);
+  while (walker.nextNode()) candidates.push((walker.currentNode as Text).data);
+  return candidates.join('\n');
+}
+
 export function tokenKind(token: string): 'mention' | 'channel' | 'emoji' {
   if (token.startsWith('@') || token.startsWith('<@')) return 'mention';
   if (token.startsWith('#')) return 'channel';
@@ -219,12 +237,7 @@ function replaceLegacyMentionLinks(
   }
 }
 
-export function renderMessageMarkdown(
-  content: string,
-  users: UserSummary[] = [],
-  localDomain = '',
-  roles: Role[] = []
-): string {
+function sanitizedMessageTemplate(content: string): HTMLTemplateElement {
   const parsed = marked.parse(content, { async: false, breaks: true, gfm: true });
   const sanitized = DOMPurify.sanitize(parsed, {
     ALLOWED_TAGS: [
@@ -260,6 +273,16 @@ export function renderMessageMarkdown(
   });
   const template = document.createElement('template');
   template.innerHTML = sanitized;
+  return template;
+}
+
+export function renderMessageMarkdown(
+  content: string,
+  users: UserSummary[] = [],
+  localDomain = '',
+  roles: Role[] = []
+): string {
+  const template = sanitizedMessageTemplate(content);
   replaceLegacyMentionLinks(template.content, users, localDomain, roles);
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];

@@ -326,10 +326,10 @@ application description, the number of requested API scopes, and the E2EE mode.
 There are no counts, reviews, or verification badges. **Review and add** opens
 the full consent page; it never installs immediately.
 
-In an E2EE conversation the server can't see invite links. The client shows a
-normal link and resolves a preview only after a user action or a user-enabled
-preview policy. Resolving reveals the application ID to the relevant instance,
-never room content or keys.
+In an E2EE conversation the client shows the application's home domain from
+the decrypted invite. Choosing to view the invitation sends the application
+reference and template to your server, which can look them up on the
+application's home server.
 
 ## Federation policy
 
