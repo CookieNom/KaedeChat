@@ -664,7 +664,7 @@ async def _fetch_tracker_snapshot_once(
         if response.status_code != 200:
             raise RuntimeError("tracker snapshot fetch failed")
         total_bytes += len(response.content)
-        payload = decode_federation_response_json(response)
+        payload = decode_federation_response_json(response, allow_floats=True)
         if not isinstance(payload, dict):
             raise RuntimeError("tracker snapshot page is invalid")
         raw_board = payload.get("board")

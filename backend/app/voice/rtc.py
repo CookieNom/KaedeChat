@@ -117,6 +117,13 @@ class RoutingHints(UnambiguousInputModel):
     )
     probe_ticket: str | None = Field(default=None, max_length=64)
 
+    def federation_payload(self) -> dict[str, object]:
+        # Signed federation JSON represents probe times in whole milliseconds.
+        return {
+            **self.model_dump(),
+            "latency": {k: max(1, round(ms)) for k, ms in self.latency.items()},
+        }
+
     @field_validator("latency")
     @classmethod
     def valid_latency(cls, value: dict[str, float]) -> dict[str, float]:

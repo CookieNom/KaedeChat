@@ -3623,7 +3623,7 @@ async def _remote_guild_application_commands(
     )
     if upstream.status_code != 200:
         raise HTTPException(status_code=503, detail={"code": "FEDERATED_COMMANDS_UNAVAILABLE"})
-    raw = decode_federation_response_json(upstream)
+    raw = decode_federation_response_json(upstream, allow_floats=True)
     if not isinstance(raw, list) or len(raw) > 130:
         raise HTTPException(status_code=502, detail={"code": "FEDERATED_COMMANDS_INVALID"})
     commands: list[dict[str, object]] = []

@@ -1170,7 +1170,9 @@ async def call_voice_token(
                 "takeover": takeover,
                 "client_kind": client_kind,
                 **(
-                    {"routing": payload.routing.model_dump()} if payload and payload.routing else {}
+                    {"routing": payload.routing.federation_payload()}
+                    if payload and payload.routing
+                    else {}
                 ),
             },
             request_timeout=5,

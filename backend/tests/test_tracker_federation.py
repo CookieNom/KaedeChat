@@ -124,10 +124,16 @@ def tracker_rows(
     return board, lane, task, creator, assignee
 
 
-def test_tracker_snapshot_validates_historical_creator_and_current_assignee() -> None:
+@pytest.mark.asyncio
+async def test_tracker_snapshot_validates_historical_creator_and_current_assignee(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     board, lane, task, creator, assignee = tracker_rows()
-    board.custom_fields = [{"id": "reviewer", "name": "Reviewer", "type": "users", "options": []}]
-    task.custom_values = {"reviewer": [f"{assignee.id}@{assignee.origin_domain}"]}
+    board.custom_fields = [
+        {"id": "reviewer", "name": "Reviewer", "type": "users", "options": []},
+        {"id": "hours", "name": "Hours", "type": "number", "options": []},
+    ]
+    task.custom_values = {"reviewer": [f"{assignee.id}@{assignee.origin_domain}"], "hours": 1.25}
     snapshot = tracker_snapshot_page_payload(
         settings(),
         board,
@@ -137,10 +143,16 @@ def test_tracker_snapshot_validates_historical_creator_and_current_assignee() ->
         task_count=1,
         has_more=False,
     )
-    validate_tracker_snapshot(
-        snapshot,
-        expected_guild=(10, "remote.example"),
-        expected_channel=(20, "remote.example"),
+    monkeypatch.setattr(
+        tracker_federation,
+        "signed_request",
+        AsyncMock(return_value=httpx.Response(200, json=snapshot)),
+    )
+    snapshot = await tracker_federation.fetch_tracker_snapshot(
+        cast(Any, object()),
+        settings(),
+        cast(Guild, SimpleNamespace(id=10, origin_domain="remote.example")),
+        cast(Channel, SimpleNamespace(id=20, origin_domain="remote.example")),
     )
 
     assert snapshot["board"]["custom_fields"] == board.custom_fields

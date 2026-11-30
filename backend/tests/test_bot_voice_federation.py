@@ -11,9 +11,11 @@ from pydantic import ValidationError
 
 from app.api.bot_voice import bot_channel_voice_token, bot_disconnect_voice
 from app.api.calls import bot_call_response
+from app.core.federation import canonical_json
 from app.core.settings import Settings
 from app.core.types import EntityRef
 from app.voice.broker import request_remote_guild_voice_token
+from app.voice.rtc import RoutingHints
 from app.voice.schemas import (
     BotCallResponse,
     BotVoiceTokenRequest,
@@ -213,10 +215,13 @@ async def test_human_broker_session_binding(
         connection_id="c" * 43,
         takeover=False,
         client_kind="web",
+        routing=RoutingHints(region="west", latency={"west": 0.4, "east": 22.8}),
     )
 
     assert result == grant
     sent = signed.await_args.kwargs["payload"]
+    received = VoiceBrokerRequest.model_validate_json(canonical_json(sent))
+    assert received.routing == RoutingHints(region="west", latency={"west": 1, "east": 23})
     assert sent["client_kind"] == "web"
     assert sent["allow_listen"] is True
     assert sent["allow_speak"] is True

@@ -1107,6 +1107,13 @@ verifies the home signature, authority, freshness, request and requester
 bindings, schema, filters, cursors, ordering, and response size before exposing
 the page. Audit pages MUST NOT be persisted in a shared cache or redistributed.
 
+A caller can add `?entry_format=json` to preserve decimal values and distinguish
+them from numeric-looking text. With this option, the guild home encodes each
+entry containing a decimal as a JSON string inside the signed `entries` array.
+Other entries are objects. Callers verify the envelope before decoding these
+strings and apply the federation JSON limits to the expanded page. Without the
+option, entries are objects and the guild home renders decimal values as text.
+
 When home is unavailable, replicas stay mounted and readable and emit availability
 and peer-status updates. Writes remain visibly pending. Unavailability never means
 guild deletion.

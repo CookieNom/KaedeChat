@@ -1,11 +1,12 @@
 from __future__ import annotations
 
+import json
 import secrets
 import time
 from dataclasses import dataclass
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime, timedelta
-from typing import cast
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response
 from pydantic import ConfigDict, Field, ValidationError, model_validator
@@ -67,6 +68,8 @@ from app.chat.thread_membership import (
     cleanup_guild_member_threads,
     publish_guild_thread_member_cleanup,
 )
+from app.core.federation import canonical_json
+from app.core.json_limits import FEDERATION_JSON_LIMITS, strict_json_loads, validate_json_tree
 from app.core.model_validation import UnambiguousInputModel
 from app.core.permission_contract import required_permissions
 from app.core.permissions import Permission
@@ -190,6 +193,33 @@ class AuditLogFederationPage(UnambiguousInputModel):
 
     request: AuditLogFederationRequest
     entries: list[AuditLogEntryPayload] = Field(max_length=100)
+
+    def signed_content(self, *, json_entries: bool) -> dict[str, Any]:
+        content = self.model_dump(mode="json")
+        # Audit values can contain arbitrary JSON, including decimal-looking strings.
+        # Older peers can display decimals as text. New peers recover the exact JSON types.
+        for index, entry in enumerate(content["entries"]):
+            encoded = canonical_json(entry, allow_floats=True)
+            legacy = json.loads(encoded, parse_float=str)
+            if entry != legacy:
+                content["entries"][index] = encoded.decode() if json_entries else legacy
+        return content
+
+    @classmethod
+    def from_signed_content(cls, content: dict[str, Any]) -> AuditLogFederationPage:
+        entries = content.get("entries")
+        if isinstance(entries, list) and any(isinstance(entry, str) for entry in entries):
+            content = {
+                **content,
+                "entries": [
+                    strict_json_loads(entry, allow_floats=True) if isinstance(entry, str) else entry
+                    for entry in entries
+                ],
+            }
+            validate_json_tree(
+                content, limits=FEDERATION_JSON_LIMITS, label="audit log page", allow_floats=True
+            )
+        return cls.model_validate(content)
 
 
 async def queue_moderation_push(
@@ -1804,6 +1834,7 @@ async def request_remote_audit_log_page(
             guild.origin_domain,
             f"/_kaede/v1/guilds/{guild.id}/audit-logs",
             payload=request.model_dump(mode="json"),
+            query={"entry_format": "json"},
             request_timeout=AUDIT_LOG_FEDERATION_DEADLINE_SECONDS,
             max_response_bytes=AUDIT_LOG_FEDERATION_MAX_RESPONSE_BYTES,
         )
@@ -1864,7 +1895,7 @@ async def request_remote_audit_log_page(
             raise ValueError("audit log response was signed outside its request window")
         if int(time.time()) >= request.deadline:
             raise ValueError("audit log response arrived after its request deadline")
-        page = AuditLogFederationPage.model_validate(envelope.content)
+        page = AuditLogFederationPage.from_signed_content(envelope.content)
         return validate_audit_log_federation_page(page, request)
     except (FederationNetworkError, ValidationError, TypeError, ValueError):
         raise HTTPException(
@@ -1946,6 +1977,7 @@ async def federation_guild_audit_logs(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    entry_format: Literal["json"] | None = None,
 ) -> dict[str, object]:
     """Authorize and sign one non-replicated audit page at the guild home."""
 
@@ -2033,6 +2065,6 @@ async def federation_guild_audit_logs(
         guild,
         AUDIT_LOG_FEDERATION_EVENT_TYPE,
         owner,
-        page.model_dump(mode="json"),
+        page.signed_content(json_entries=entry_format == "json"),
         context={"guild_id": str(guild.id), "guild_domain": guild.origin_domain},
     )

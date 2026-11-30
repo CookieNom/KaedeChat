@@ -8,8 +8,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 
 import app.api.moderation as moderation_api
-from app.chat.audit_payloads import AuditLogEntryPayload
-from app.core.federation import FEDERATION_CAPABILITIES
+from app.chat.audit_payloads import AuditLogChangePayload, AuditLogEntryPayload
+from app.core.federation import FEDERATION_CAPABILITIES, canonical_json
 from app.core.permissions import Permission
 from app.core.types import EntityRef
 from app.db.models import Guild, GuildMember, User
@@ -68,6 +68,37 @@ def test_federated_audit_entry_rejects_ambiguous_action_type() -> None:
     payload = audit_entry("1")
     with pytest.raises(ValidationError):
         AuditLogEntryPayload.model_validate({**payload.model_dump(), "action_type": True})
+
+
+def test_signed_audit_page_preserves_nested_decimal_values_and_text() -> None:
+    entry = audit_entry()
+    entry.changes = [AuditLogChangePayload(key="volume", old_value="0.5", new_value=[0.5, 1.0])]
+    page = moderation_api.AuditLogFederationPage(
+        request=audit_request(), entries=[entry, audit_entry("799")]
+    )
+    for json_entries in (False, True):
+        content = page.signed_content(json_entries=json_entries)
+        canonical_json(content)
+        assert isinstance(content["entries"][1], dict)
+        decoded = moderation_api.AuditLogFederationPage.from_signed_content(content)
+        change = decoded.entries[0].changes[0]
+        assert change.old_value == "0.5"
+        if json_entries:
+            assert decoded == page
+        else:
+            assert change.new_value == ["0.5", "1.0"]
+            assert moderation_api.AuditLogFederationPage.model_validate(content) == decoded
+
+
+@pytest.mark.parametrize(
+    ("encoded", "reason"),
+    [('{"id":"1","id":"2"}', "duplicate object key"), ('{"value":NaN}', "non-finite number")],
+)
+def test_signed_audit_page_rejects_ambiguous_embedded_json(encoded: str, reason: str) -> None:
+    with pytest.raises(ValueError, match=reason):
+        moderation_api.AuditLogFederationPage.from_signed_content(
+            {"request": audit_request().model_dump(mode="json"), "entries": [encoded]}
+        )
 
 
 def test_audit_log_federation_surface_is_advertised_and_silence_blocked() -> None:
@@ -342,6 +373,7 @@ async def test_bounded_signed_response_verification_delegation(
     assert [entry.id for entry in result] == ["800"]
     assert captured["max_response_bytes"] == moderation_api.AUDIT_LOG_FEDERATION_MAX_RESPONSE_BYTES
     assert captured["request_timeout"] == moderation_api.AUDIT_LOG_FEDERATION_DEADLINE_SECONDS
+    assert captured["query"] == {"entry_format": "json"}
     payload = captured["payload"]
     assert isinstance(payload, dict)
     assert payload["requester"] == {"id": "9", "domain": "alpha.example"}

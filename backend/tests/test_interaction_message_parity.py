@@ -5,6 +5,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
+import httpx
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -677,11 +678,10 @@ def test_interaction_names_locales_and_autocomplete_numbers_match_discord_contra
 async def test_remote_command_page_accepts_130_and_rejects_more(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    upstream = SimpleNamespace(status_code=200)
-    request = AsyncMock(return_value=upstream)
     page: list[dict[str, object]] = [{"name": f"command-{index}"} for index in range(130)]
+    page[0]["options"] = [{"type": "number", "name": "scale", "min_value": 0.25}]
+    request = AsyncMock(side_effect=lambda *args, **kwargs: httpx.Response(200, json=page))
     monkeypatch.setattr(interactions, "signed_request", request)
-    monkeypatch.setattr(interactions, "decode_federation_response_json", lambda _value: page)
 
     result = await interactions._remote_guild_application_commands(
         cast(Any, SimpleNamespace()),
@@ -693,7 +693,7 @@ async def test_remote_command_page_accepts_130_and_rejects_more(
         ),
         channel=cast(Any, SimpleNamespace(id=3)),
     )
-    assert len(result) == 130
+    assert result == page
     request_call = request.await_args
     assert request_call is not None
     assert request_call.kwargs["query"] == {

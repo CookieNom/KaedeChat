@@ -112,7 +112,7 @@ async def request_remote_guild_voice_token(
                 "connection_id": connection_id,
                 "takeover": takeover,
                 "client_kind": client_kind,
-                **({"routing": routing.model_dump()} if routing else {}),
+                **({"routing": routing.federation_payload()} if routing else {}),
                 "allow_listen": allow_listen,
                 "allow_speak": allow_speak,
                 "allow_stream": allow_stream,
