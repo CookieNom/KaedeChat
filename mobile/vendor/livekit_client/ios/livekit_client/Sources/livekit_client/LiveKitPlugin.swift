@@ -639,8 +639,9 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         }
 
         // Changing the mode while muted can rebuild the audio engine, so keep
-        // that work off the platform thread.
-        DispatchQueue.global(qos: .userInitiated).async {
+        // that work off the platform thread on the same serial queue as engine
+        // availability and local recording changes.
+        LiveKitPlugin.engineAvailabilityQueue.async {
             let admResult = adm.setMuteMode(mode)
             DispatchQueue.main.async {
                 if admResult == 0 {
@@ -670,7 +671,7 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         }
 
         let options = LiveKitPlugin.audioProcessingOptions(from: args)
-        DispatchQueue.global(qos: .userInitiated).async {
+        LiveKitPlugin.engineAvailabilityQueue.async {
             let admResult = adm.initAndStartRecording(audioProcessingOptions: options)
             DispatchQueue.main.async {
                 if admResult == 0 {
@@ -691,7 +692,7 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
             return
         }
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        LiveKitPlugin.engineAvailabilityQueue.async {
             let admResult = adm.stopRecording()
             DispatchQueue.main.async {
                 if admResult == 0 {
@@ -907,7 +908,11 @@ extension LiveKitPlugin {
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
         do {
-            if isActive {
+            // RTCAudioSession reference-counts setActive(true); only activate
+            // when the session is not already active so repeated reconfigures
+            // (playout/recording transitions, route changes) do not strand the
+            // activation count above zero on teardown.
+            if isActive && !rtcSession.isActive {
                 try rtcSession.setConfiguration(configuration, active: true)
             } else {
                 // Configure-only variant. setConfiguration(_:active:) always
@@ -947,7 +952,10 @@ extension LiveKitPlugin {
         rtcSession.lockForConfiguration()
         defer { rtcSession.unlockForConfiguration() }
         do {
-            try rtcSession.setActive(false)
+            let remainingActivations = max(Int(rtcSession.activationCount), rtcSession.isActive ? 1 : 0)
+            for _ in 0..<remainingActivations {
+                try rtcSession.setActive(false)
+            }
             return nil
         } catch {
             return error
@@ -1207,9 +1215,11 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
 
             if shouldManageSession, let error = LiveKitPlugin.deactivateAudioSession() {
                 // Leave sessionActive unchanged (still true) so cached state
-                // keeps reflecting the live session. Flipping it to false here
-                // would make a later configureNativeAudio(automatic:) cache-only
-                // while the session is in fact still active.
+                // keeps reflecting the live session, while clearing the stale
+                // recording flag now that recording has stopped.
+                lock.lock()
+                lastIsRecordingEnabled = false
+                lock.unlock()
                 print("[LiveKit] AudioEngine didDisable: failed to deactivate audio session: \(error)")
                 resultCode = LiveKitPlugin.kAudioEngineErrorFailedToConfigureAudioSession
             }

@@ -2901,8 +2901,6 @@ static void FlutterWebRTCApplyFieldTrials(void) {
 - (RTCRtpEncodingParameters*)mapToEncoding:(NSDictionary*)map {
   RTCRtpEncodingParameters* encoding = [[RTCRtpEncodingParameters alloc] init];
   encoding.isActive = YES;
-  encoding.scaleResolutionDownBy = [NSNumber numberWithDouble:1.0];
-  encoding.numTemporalLayers = [NSNumber numberWithInt:1];
   encoding.networkPriority = RTCPriorityLow;
   encoding.bitratePriority = 1.0;
   [encoding setRid:map[@"rid"]];
@@ -2950,7 +2948,7 @@ static void FlutterWebRTCApplyFieldTrials(void) {
   NSArray<NSDictionary*>* encodingsParams = map[@"sendEncodings"];
   NSString* direction = map[@"direction"];
 
-  RTCRtpTransceiverInit* init = [RTCRtpTransceiverInit alloc];
+  RTCRtpTransceiverInit* init = [[RTCRtpTransceiverInit alloc] init];
 
   if (direction != nil) {
     init.direction = [self stringToTransceiverDirection:direction];

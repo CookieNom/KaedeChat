@@ -164,6 +164,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     LocalAudioTrack track, {
     AudioPublishOptions? publishOptions,
   }) async {
+    if (isDisposed || room.isDisposed || room.engine.isClosed) {
+      throw UnexpectedConnectionState('cannot publish track when not connected');
+    }
     if (audioTrackPublications.any(
       (e) => e.track?.mediaStreamTrack.id == track.mediaStreamTrack.id,
     )) {
@@ -187,6 +190,9 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       // Start capture before signaling so create-time audio processing failures
       // abort publish without creating a server-side publication.
       await track.start();
+      if (isDisposed || room.isDisposed || room.engine.isClosed) {
+        throw UnexpectedConnectionState('cannot publish track when not connected');
+      }
 
       final req = lk_rtc.AddTrackRequest(
         cid: track.getCid(),
@@ -927,10 +933,18 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         }
         return publication;
       } else if (enabled) {
+        if (isDisposed || room.isDisposed || room.engine.isClosed) {
+          throw UnexpectedConnectionState('cannot publish track when not connected');
+        }
         if (source == TrackSource.camera) {
           final CameraCaptureOptions captureOptions =
               cameraCaptureOptions ?? room.roomOptions.defaultCameraCaptureOptions;
           final track = await LocalVideoTrack.createCameraTrack(captureOptions);
+          if (isDisposed || room.isDisposed || room.engine.isClosed) {
+            await track.stop();
+            await track.dispose();
+            throw UnexpectedConnectionState('cannot publish track when not connected');
+          }
           return await _publishVideoTrack(
             track,
             publishOptions: videoPublishOptions,
@@ -938,6 +952,11 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         } else if (source == TrackSource.microphone) {
           final AudioCaptureOptions captureOptions = audioCaptureOptions ?? room.roomOptions.defaultAudioCaptureOptions;
           final track = await LocalAudioTrack.create(captureOptions);
+          if (isDisposed || room.isDisposed || room.engine.isClosed) {
+            await track.stop();
+            await track.dispose();
+            throw UnexpectedConnectionState('cannot publish track when not connected');
+          }
           return await _publishAudioTrack(track);
         } else if (source == TrackSource.screenShareVideo) {
           ScreenShareCaptureOptions captureOptions =

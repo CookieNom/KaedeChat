@@ -70,7 +70,6 @@
     reconcileChannelPinsUpdate,
     type ChannelPinsUpdate
   } from '$lib/chat/pins';
-  import { guildInviteUrl } from '$lib/chat/invites';
   import {
     applyBulkMessageDelete,
     bulkDeletedMessageKeys,
@@ -202,6 +201,7 @@
   import ComposerActionMenu from '$lib/components/ComposerActionMenu.svelte';
   import CreatePollDialog from '$lib/components/CreatePollDialog.svelte';
   import CreateThreadDialog from '$lib/components/CreateThreadDialog.svelte';
+  import GuildInviteDialog from '$lib/components/GuildInviteDialog.svelte';
   import ForwardMessageDialog from '$lib/components/ForwardMessageDialog.svelte';
   import ForumTagEmoji from '$lib/components/ForumTagEmoji.svelte';
   import ForumView from '$lib/components/ForumView.svelte';
@@ -261,10 +261,6 @@
   } from '$lib/voice/occupancy';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
-
-  interface CreatedInvite {
-    code: string;
-  }
 
   let nativeThreadOptions = $derived([
     {
@@ -475,13 +471,7 @@
   let channelDeleteReturnFocus: HTMLElement | null = null;
   let channelDeleteGeneration = 0;
   let inviteDialogOpen = $state(false);
-  let inviteDialogBusy = $state(false);
-  let inviteDialogError = $state('');
-  let inviteLink = $state('');
-  let inviteDialogElement = $state<HTMLElement | null>(null);
-  let inviteDialogClose = $state<HTMLButtonElement | null>(null);
   let inviteDialogReturnFocus: HTMLElement | null = null;
-  let inviteDialogGeneration = 0;
   let draggedChannelKey = $state<string | null>(null);
   let dragOverChannelKey = $state<string | null>(null);
   let reorderingChannels = $state(false);
@@ -1292,7 +1282,6 @@
     channelDialogTarget = null;
     channelDeleteTarget = null;
     inviteDialogOpen = false;
-    inviteLink = '';
     profile = null;
     moderationDialog = null;
     moderationBusy = false;
@@ -1533,88 +1522,18 @@
     );
   }
 
-  async function openQuickInvite(invoker: HTMLElement) {
-    if (!guild || !channel || !canCreateCurrentChannelInvite || inviteDialogBusy) return;
-    const targetGuild = entityRef(guild);
-    const targetChannel = channel;
-    const routeGeneration = loadGeneration;
-    const dialogGeneration = ++inviteDialogGeneration;
+  function openQuickInvite(invoker: HTMLElement) {
+    if (!guild || !channel || !canCreateCurrentChannelInvite || inviteDialogOpen) return;
     inviteDialogReturnFocus = mobileNavigationOpen ? mobileNavigationToggle : invoker;
     if (mobileNavigationOpen) closeMobileNavigation(false);
     inviteDialogOpen = true;
-    inviteDialogBusy = true;
-    inviteDialogError = '';
-    inviteLink = '';
-    await tick();
-    inviteDialogClose?.focus();
-    try {
-      const created = await api<CreatedInvite>(
-        `/guilds/${encodeURIComponent(targetGuild)}/invites`,
-        {
-          method: 'POST',
-          body: JSON.stringify({ channel_id: entityRef(targetChannel) })
-        }
-      );
-      if (
-        dialogGeneration !== inviteDialogGeneration ||
-        routeGeneration !== loadGeneration ||
-        !inviteDialogOpen
-      )
-        return;
-      inviteLink = guildInviteUrl(
-        created.code,
-        targetGuild.split('@').at(-1) ?? guild.origin_domain,
-        window.location.origin
-      );
-    } catch (caught) {
-      if (dialogGeneration !== inviteDialogGeneration || !inviteDialogOpen) return;
-      inviteDialogError = userErrorMessage(
-        caught,
-        $t('ui_could_not_create_an_invite_try_again_c9c4878d')
-      );
-    } finally {
-      if (dialogGeneration === inviteDialogGeneration) inviteDialogBusy = false;
-    }
   }
 
-  function closeQuickInvite(restoreFocus = true) {
+  function closeQuickInvite() {
     const returnFocus = inviteDialogReturnFocus;
-    inviteDialogGeneration += 1;
     inviteDialogOpen = false;
-    inviteDialogBusy = false;
-    inviteDialogError = '';
-    inviteLink = '';
-    inviteDialogElement = null;
-    inviteDialogClose = null;
     inviteDialogReturnFocus = null;
-    if (restoreFocus && returnFocus?.isConnected) {
-      void tick().then(() => returnFocus.focus());
-    }
-  }
-
-  async function copyQuickInvite() {
-    if (!inviteLink) return;
-    try {
-      await navigator.clipboard.writeText(inviteLink);
-      closeQuickInvite();
-    } catch {
-      inviteDialogError = $t('ui_clipboard_access_was_denied_select_and_copy_t_e1c98e9e');
-    }
-  }
-
-  function inviteDialogKeydown(event: KeyboardEvent) {
-    if (!inviteDialogOpen || !inviteDialogElement) return;
-    if (event.key === 'Escape') {
-      event.preventDefault();
-      closeQuickInvite();
-      return;
-    }
-    if (event.key !== 'Tab') return;
-    trapDialogFocus(
-      event,
-      inviteDialogElement,
-      'button:not([disabled]), input:not([disabled]), [tabindex]:not([tabindex="-1"])'
-    );
+    if (returnFocus?.isConnected) void tick().then(() => returnFocus.focus());
   }
 
   function requestChannelDeletion(target: Channel) {
@@ -3642,13 +3561,7 @@
       channelDeleteDialog = null;
       channelDeleteCancel = null;
       channelDeleteReturnFocus = null;
-      inviteDialogGeneration += 1;
       inviteDialogOpen = false;
-      inviteDialogBusy = false;
-      inviteDialogError = '';
-      inviteLink = '';
-      inviteDialogElement = null;
-      inviteDialogClose = null;
       inviteDialogReturnFocus = null;
       draggedChannelKey = null;
       dragOverChannelKey = null;
@@ -6461,10 +6374,6 @@
       closeModerationDialog();
       return;
     }
-    if (inviteDialogOpen) {
-      inviteDialogKeydown(event);
-      return;
-    }
     if (channelDeleteTarget) {
       channelDeleteDialogKeydown(event);
       return;
@@ -6661,7 +6570,7 @@
             <button
               class="guild-quick-invite"
               type="button"
-              onclick={(event) => void openQuickInvite(event.currentTarget)}
+              onclick={(event) => openQuickInvite(event.currentTarget)}
             >
               <Icon name="plus" size={13} strokeWidth={2.2} />{$t('ui_invite_people_27bf0f2d')}
             </button>
@@ -8259,64 +8168,8 @@
   </div>
 {/if}
 
-{#if inviteDialogOpen}
-  <div class="channel-dialog-layer">
-    <button
-      class="channel-dialog-backdrop"
-      type="button"
-      aria-label={$t('ui_close_invite_dialog_321cafb2')}
-      onclick={() => closeQuickInvite()}
-    ></button>
-    <div
-      bind:this={inviteDialogElement}
-      class="channel-dialog quick-invite-dialog"
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="quick-invite-title"
-      aria-busy={inviteDialogBusy}
-    >
-      <header>
-        <div>
-          <p>{$t('ui_invite_people_27bf0f2d')}</p>
-          <h2 id="quick-invite-title">
-            {$t('ui_invite_people_to_value0_f3229b9a', { value0: String(guild?.name) })}
-          </h2>
-        </div>
-        <button
-          bind:this={inviteDialogClose}
-          type="button"
-          aria-label={$t('ui_close_7d9eb7ac')}
-          onclick={() => closeQuickInvite()}>×</button
-        >
-      </header>
-      <div class="quick-invite-content">
-        <p>
-          {$t('ui_this_link_opens_fb8b9aa5')} <strong>#{channel?.name}</strong>
-          {$t('ui_after_the_person_joins_it_expires_in_24_hours_03bdacf3')}
-        </p>
-        {#if inviteDialogBusy}
-          <p class="quick-invite-status" role="status">
-            {$t('ui_creating_a_secure_invite_f6ee8ece')}
-          </p>
-        {:else if inviteLink}
-          <label class="channel-dialog-field">
-            {$t('ui_invite_link_826c2722')}
-            <div class="quick-invite-link">
-              <input
-                value={inviteLink}
-                readonly
-                onclick={(event) => event.currentTarget.select()}
-              />
-              <button class="primary-button" type="button" onclick={() => void copyQuickInvite()}>
-                <Icon name="copy" size={16} />{$t('ui_copy_e21f935f')}
-              </button>
-            </div>
-          </label>
-        {/if}
-        {#if inviteDialogError}<p class="form-error" role="alert">{inviteDialogError}</p>{/if}
-      </div>
-    </div>
-  </div>
+{#if inviteDialogOpen && guild && channel}
+  <GuildInviteDialog {guild} {channel} sender={currentUser} onClose={closeQuickInvite} />
 {/if}
 
 {#if channelDeleteTarget}

@@ -64,9 +64,30 @@ void main() {
     expect(legacy.screen, ScreenShareQuality.sharp);
     expect(legacy.audio, VoiceAudioQuality.studio);
     expect((await MobileMediaQuality.load()).dtx, isTrue);
+    expect(legacy.noiseSuppression, VoiceNoiseSuppression.voiceIsolation);
 
-    await const MobileMediaQuality(dtx: false).save();
-    expect((await MobileMediaQuality.load()).dtx, isFalse);
+    await const MobileMediaQuality(
+      dtx: false,
+      noiseSuppression: VoiceNoiseSuppression.standard,
+    ).save();
+    final updated = await MobileMediaQuality.load();
+    expect(updated.dtx, isFalse);
+    expect(updated.noiseSuppression, VoiceNoiseSuppression.standard);
+  });
+
+  test('noise suppression modes map to microphone capture options', () {
+    final isolation =
+        VoiceNoiseSuppression.voiceIsolation.toAudioCaptureOptions();
+    expect(isolation.noiseSuppression, isTrue);
+    expect(isolation.voiceIsolation, isTrue);
+
+    final standard = VoiceNoiseSuppression.standard.toAudioCaptureOptions();
+    expect(standard.noiseSuppression, isTrue);
+    expect(standard.voiceIsolation, isFalse);
+
+    final none = VoiceNoiseSuppression.none.toAudioCaptureOptions();
+    expect(none.noiseSuppression, isFalse);
+    expect(none.voiceIsolation, isFalse);
   });
 
   test('caps microphone publish and republish settings to channel bitrate', () {

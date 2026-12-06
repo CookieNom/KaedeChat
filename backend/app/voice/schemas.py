@@ -534,7 +534,7 @@ class CallCreate(StrictVoiceModel):
 class CallAction(StrictVoiceModel):
     model_config = ConfigDict(extra="forbid")
 
-    action: Literal["accept", "decline", "end"]
+    action: Literal["accept", "decline", "leave", "end"]
 
 
 class CallResponse(StrictVoiceModel):
@@ -599,7 +599,7 @@ class CallFederationRequest(StrictVoiceModel):
     authority_domain: FederationDomain
     actor_id: SnowflakeString
     actor_domain: FederationDomain
-    action: Literal["create", "ring", "accept", "decline", "end"]
+    action: Literal["create", "ring", "accept", "decline", "leave", "end"]
     created_at: int = Field(ge=0)
     state_version: SnowflakeString | None = None
     ring: bool = True
@@ -625,6 +625,7 @@ class ActiveCallResponse(StrictVoiceModel):
 
     call: CallResponse | None
     joined: bool = False
+    connected: bool = False
 
 
 class BotActiveCallResponse(StrictVoiceModel):

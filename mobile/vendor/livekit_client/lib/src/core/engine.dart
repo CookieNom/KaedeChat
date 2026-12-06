@@ -136,6 +136,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   DateTime? _reconnectStart;
 
   bool _isClosed = false;
+  bool _awaitingServerLeave = false;
 
   bool get isClosed => _isClosed;
 
@@ -221,6 +222,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     onDispose(() async {
       _isClosed = true;
+      _awaitingServerLeave = false;
       await cleanUp();
       await events.dispose();
       await _signalListener.dispose();
@@ -249,6 +251,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     //reset state
     _isClosed = false;
+    _awaitingServerLeave = false;
 
     final connectStopwatch = Stopwatch()..start();
 
@@ -320,6 +323,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     fullReconnectOnNext = false;
     _attemptingReconnect = false;
+    _awaitingServerLeave = false;
 
     // Reset reliability state
     _reliableDataSequence = 1;
@@ -1526,6 +1530,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
           ClientDisconnectReason.signal,
           reconnectReason: lk_models.ReconnectReason.RR_SIGNAL_DISCONNECTED,
         );
+      } else if (_isClosed && _awaitingServerLeave) {
+        _awaitingServerLeave = false;
+        await cleanUp();
+        events.emit(EngineDisconnectedEvent(reason: DisconnectReason.clientInitiated));
       }
       // signalingConnectionFailure is intentionally not relayed as
       // EngineDisconnectedEvent here. The signal client emits it while the
@@ -1609,6 +1617,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
         await handleReconnect(ClientDisconnectReason.leaveReconnect);
       } else {
         // DISCONNECT or v12 server with canReconnect=false
+        _awaitingServerLeave = false;
         await signalClient.cleanUp();
         fullReconnectOnNext = false;
         await disconnect(reason: event.reason.toSDKType());
@@ -1631,8 +1640,10 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     _isClosed = true;
     events.emit(EngineClosingEvent());
     if (connectionState == ConnectionState.connected) {
+      _awaitingServerLeave = true;
       await signalClient.sendLeave();
     } else {
+      _awaitingServerLeave = false;
       if (isPendingReconnect) {
         logger.fine('disconnect: Cancel the reconnection processing!');
         await signalClient.cleanUp();

@@ -53,6 +53,7 @@ abstract class Track extends DisposableChangeNotifier with EventsEmittable<Track
 
   // started / stopped
   bool _active = false;
+  bool _startCancelled = false;
   bool get isActive => _active;
 
   bool _muted = false;
@@ -108,9 +109,13 @@ abstract class Track extends DisposableChangeNotifier with EventsEmittable<Track
       return false;
     }
 
+    _startCancelled = false;
     logger.fine('$objectId.start()');
 
     await startCapture();
+    if (_startCancelled || isDisposed) {
+      return false;
+    }
 
     _active = true;
     startMonitor();
@@ -121,6 +126,7 @@ abstract class Track extends DisposableChangeNotifier with EventsEmittable<Track
   /// Returns true if stopped, false if already stopped
   @mustCallSuper
   Future<bool> stop() async {
+    _startCancelled = true;
     if (!_active) {
       // already stopped
       return false;

@@ -83,6 +83,11 @@ class _FrameKeyOptions extends rtc.KeyProviderOptions {
 
 enum VoiceAudioRoute { phone, speaker, bluetooth }
 
+typedef VoiceAudioOutputOption = ({
+  VoiceAudioRoute route,
+  String? deviceLabel,
+});
+
 enum VoiceConnectionPhase { idle, connecting, reconnecting, connected }
 
 enum VoiceResumeAction {
@@ -257,17 +262,28 @@ Future<VoiceMediaRestoreResult> restoreVoiceMediaIntent({
 }
 
 @visibleForTesting
-Future<List<Object>> disposeTerminalVoiceResources({
-  required Future<void> Function() stopBackgroundService,
-  required Future<void> Function() disposeEvents,
-  required Future<void> Function() disposeRoom,
+Future<List<Object>> disposeVoiceRoomResources({
+  Future<void> Function()? stopSoundboard,
+  Future<void> Function()? finishCues,
+  Future<void> Function()? stopBroadcastExtension,
+  Future<void> Function()? stopBackgroundService,
+  Future<void> Function()? stopMicrophone,
+  Future<void> Function()? disconnectRoom,
+  Future<void> Function()? disposeEvents,
+  Future<void> Function()? disposeRoom,
 }) async {
   final errors = <Object>[];
-  for (final operation in <Future<void> Function()>[
+  for (final operation in <Future<void> Function()?>[
+    stopSoundboard,
+    finishCues,
+    stopBroadcastExtension,
     stopBackgroundService,
+    stopMicrophone,
+    disconnectRoom,
     disposeEvents,
     disposeRoom,
   ]) {
+    if (operation == null) continue;
     try {
       await operation();
     } on Object catch (error) {
@@ -276,6 +292,18 @@ Future<List<Object>> disposeTerminalVoiceResources({
   }
   return List.unmodifiable(errors);
 }
+
+@visibleForTesting
+Future<List<Object>> disposeTerminalVoiceResources({
+  required Future<void> Function() stopBackgroundService,
+  required Future<void> Function() disposeEvents,
+  required Future<void> Function() disposeRoom,
+}) =>
+    disposeVoiceRoomResources(
+      stopBackgroundService: stopBackgroundService,
+      disposeEvents: disposeEvents,
+      disposeRoom: disposeRoom,
+    );
 
 @visibleForTesting
 bool voiceBluetoothPermissionsGranted(
@@ -417,15 +445,32 @@ final class VoiceSession extends ChangeNotifier {
     }
   }
 
-  Future<void> _finishRoomCues({bool silent = false}) async {
-    if (_audibleRoom == null) return;
-    _audibleRoom = null;
-    if (!_disposed && !_deafened && !silent) await _playCue('leave');
+  Future<void> _stopMicrophoneCapture(Room room) async {
+    final participant = room.localParticipant;
+    if (participant == null) return;
+    try {
+      await participant.setMicrophoneEnabled(
+        false,
+        audioCaptureOptions: const AudioCaptureOptions(
+          stopAudioCaptureOnMute: true,
+        ),
+      );
+    } on Object {
+      // Fall through to stop any local audio tracks directly.
+    }
+    for (final publication in participant.audioTrackPublications.toList()) {
+      try {
+        await publication.track?.stop();
+      } on Object {
+        // Continue stopping remaining local audio tracks.
+      }
+    }
   }
 
-  final AudioPlayer _soundboardPlayer = AudioPlayer();
+  AudioPlayer? _soundboardPlayer;
   String? _connectionId;
   String? _activeElsewhereClient;
+  EntityRef? _endedCallRef;
   static const _backgroundServiceError =
       'Voice is connected, but Android could not keep the call active in the background.';
   Room? _room;
@@ -496,6 +541,7 @@ final class VoiceSession extends ChangeNotifier {
       _canSpeak && !_muted && (!_pushToTalk || _pushHeld);
   String? get error => _error;
   String? get activeElsewhereClient => _activeElsewhereClient;
+  EntityRef? get endedCallRef => _endedCallRef;
   Map<String, Object?>? occupant(String identity) => _occupants[identity];
   double streamVolume(String identity) => _streamVolumes[identity] ?? 1;
 
@@ -517,6 +563,7 @@ final class VoiceSession extends ChangeNotifier {
   /// device microphone.
   Future<void> playSoundboardEvent(Map<String, Object?> data) async {
     final target = _channel;
+    final generation = _generation;
     if (!joined || target == null || !target.type.isVoiceLike) return;
     final channelId = '${data['channel_id'] ?? ''}';
     final channelDomain = '${data['channel_domain'] ?? ''}';
@@ -551,19 +598,41 @@ final class VoiceSession extends ChangeNotifier {
       final actual = digest.bytes
           .map((value) => value.toRadixString(16).padLeft(2, '0'))
           .join();
-      if (actual != expectedHash || !joined || _channel?.ref != target.ref) {
+      if (actual != expectedHash ||
+          generation != _generation ||
+          !joined ||
+          _channel?.ref != target.ref) {
         return;
       }
-      await _soundboardPlayer.stop();
+      final soundboardPlayer = _soundboardPlayer ??= AudioPlayer();
+      await soundboardPlayer.stop();
       if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-        await _soundboardPlayer.setAudioContext(AudioContext(
+        await soundboardPlayer.setAudioContext(AudioContext(
           android: const AudioContextAndroid(
             usageType: AndroidUsageType.voiceCommunication,
             audioFocus: AndroidAudioFocus.none,
           ),
         ));
+      } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS) {
+        await soundboardPlayer.setAudioContext(AudioContext(
+          iOS: AudioContextIOS(
+            category: AVAudioSessionCategory.playAndRecord,
+            options: const {
+              AVAudioSessionOptions.mixWithOthers,
+              AVAudioSessionOptions.allowBluetooth,
+              AVAudioSessionOptions.allowBluetoothA2DP,
+              AVAudioSessionOptions.allowAirPlay,
+            },
+          ),
+        ));
       }
-      await _soundboardPlayer.play(
+      if (generation != _generation ||
+          !joined ||
+          _channel?.ref != target.ref ||
+          !identical(_soundboardPlayer, soundboardPlayer)) {
+        return;
+      }
+      await soundboardPlayer.play(
         BytesSource(Uint8List.fromList(bytes)),
         volume: volume,
       );
@@ -635,6 +704,7 @@ final class VoiceSession extends ChangeNotifier {
     _connecting = true;
     _error = null;
     _activeElsewhereClient = null;
+    _endedCallRef = null;
     _recoverableDisconnect = false;
     _retryJoinOnResume = false;
     _canUseVad = callRef != null || voiceChannelCanUseVad(target);
@@ -791,15 +861,8 @@ final class VoiceSession extends ChangeNotifier {
             encrypted: encryptedGrant,
             supportedCodecs: videoCodecs,
           ),
-          defaultAudioCaptureOptions: const AudioCaptureOptions(
-            echoCancellation: true,
-            noiseSuppression: true,
-            autoGainControl: true,
-            highPassFilter: true,
-            voiceIsolation: true,
-            typingNoiseDetection: true,
-            stopAudioCaptureOnMute: false,
-          ),
+          defaultAudioCaptureOptions:
+              _mediaQuality.noiseSuppression.toAudioCaptureOptions(),
           adaptiveStream: false,
           dynacast: true,
         ),
@@ -961,7 +1024,7 @@ final class VoiceSession extends ChangeNotifier {
               _microphoneShouldPublish,
             );
             if (generation != _generation || _room != room) {
-              await room.localParticipant?.setMicrophoneEnabled(false);
+              await _stopMicrophoneCapture(room);
               return;
             }
           } else if (!_appActive) {
@@ -994,7 +1057,11 @@ final class VoiceSession extends ChangeNotifier {
       }
     } on Object catch (exception) {
       if (generation == _generation) {
-        if (exception is KaedeException &&
+        if (callRef != null &&
+            exception is KaedeException &&
+            exception.code == 'CALL_NOT_FOUND') {
+          _endedCallRef = callRef;
+        } else if (exception is KaedeException &&
             exception.code == 'VOICE_ACTIVE_ELSEWHERE') {
           final kind = '${exception.details['active_client'] ?? ''}';
           _activeElsewhereClient = switch (kind) {
@@ -1016,9 +1083,13 @@ final class VoiceSession extends ChangeNotifier {
       }
     } finally {
       if (candidate != null) {
-        await candidate.disconnect();
-        await candidateEvents?.dispose();
-        await candidate.dispose();
+        final staleRoom = candidate;
+        await disposeVoiceRoomResources(
+          stopMicrophone: () => _stopMicrophoneCapture(staleRoom),
+          disconnectRoom: staleRoom.disconnect,
+          disposeEvents: candidateEvents?.dispose,
+          disposeRoom: staleRoom.dispose,
+        );
       }
       if (generation == _generation) {
         if (!connectedSuccessfully && backgroundServiceStarted) {
@@ -1091,6 +1162,12 @@ final class VoiceSession extends ChangeNotifier {
     notifyListeners();
   }
 
+  void setPreJoinMuted(bool muted) {
+    if (joined || _connecting || _muted == muted) return;
+    _muted = muted;
+    notifyListeners();
+  }
+
   Future<void> toggleMute() async {
     if (!_canSpeak || !connected || _microphoneBusy) return;
     _microphoneBusy = true;
@@ -1123,11 +1200,19 @@ final class VoiceSession extends ChangeNotifier {
       }
       if (!current()) return;
       try {
-        await room?.localParticipant?.setMicrophoneEnabled(publish);
+        await room?.localParticipant?.setMicrophoneEnabled(
+          publish,
+          audioCaptureOptions:
+              _mediaQuality.noiseSuppression.toAudioCaptureOptions(),
+        );
         if (!current()) {
-          await room?.localParticipant?.setMicrophoneEnabled(false);
-          if (identical(room, _room)) {
-            await _voiceStatePublisher(selfMute: true, selfDeaf: _deafened);
+          if (room != null) {
+            if (identical(room, _room)) {
+              await room.localParticipant?.setMicrophoneEnabled(false);
+              await _voiceStatePublisher(selfMute: true, selfDeaf: _deafened);
+            } else {
+              await _stopMicrophoneCapture(room);
+            }
           }
           return;
         }
@@ -1142,8 +1227,14 @@ final class VoiceSession extends ChangeNotifier {
         rethrow;
       }
       if (!current()) {
-        await room?.localParticipant?.setMicrophoneEnabled(false);
-        if (identical(room, _room)) await _setRemoteDeafened(_deafened);
+        if (room != null) {
+          if (identical(room, _room)) {
+            await room.localParticipant?.setMicrophoneEnabled(false);
+            await _setRemoteDeafened(_deafened);
+          } else {
+            await _stopMicrophoneCapture(room);
+          }
+        }
         return;
       }
       _muted = next;
@@ -1332,11 +1423,7 @@ final class VoiceSession extends ChangeNotifier {
   Future<void> setOpusDtx(bool enabled) async {
     final previous = _mediaQuality;
     final stored = await MobileMediaQuality.load();
-    final next = MobileMediaQuality(
-      screen: stored.screen,
-      audio: stored.audio,
-      dtx: enabled,
-    );
+    final next = stored.copyWith(dtx: enabled);
     _mediaQuality = next;
     try {
       await next.save();
@@ -1346,6 +1433,50 @@ final class VoiceSession extends ChangeNotifier {
       if (publication?.track case final LocalAudioTrack track) {
         track.lastPublishOptions =
             next.audioPublishOptionsForChannel(_voiceMediaPolicy.bitrate);
+      }
+      notifyListeners();
+    } on Object {
+      _mediaQuality = previous;
+      rethrow;
+    }
+  }
+
+  Future<void> setAudioQuality(VoiceAudioQuality quality) async {
+    if (_mediaQuality.audio == quality) return;
+    final previous = _mediaQuality;
+    final stored = await MobileMediaQuality.load();
+    final next = stored.copyWith(audio: quality);
+    _mediaQuality = next;
+    try {
+      await next.save();
+      final participant = _room?.localParticipant;
+      if (participant != null) {
+        await _applyAudioQuality(participant);
+      }
+      notifyListeners();
+    } on Object {
+      _mediaQuality = previous;
+      rethrow;
+    }
+  }
+
+  Future<void> setNoiseSuppression(VoiceNoiseSuppression mode) async {
+    if (_mediaQuality.noiseSuppression == mode) return;
+    final previous = _mediaQuality;
+    final stored = await MobileMediaQuality.load();
+    final next = stored.copyWith(noiseSuppression: mode);
+    final options = mode.toAudioCaptureOptions();
+    _mediaQuality = next;
+    try {
+      await next.save();
+      final publication = _room?.localParticipant?.getTrackPublicationBySource(
+        TrackSource.microphone,
+      );
+      if (publication?.track case final LocalAudioTrack track) {
+        track.currentOptions = options;
+        if (!track.muted) {
+          await track.restartTrack(options);
+        }
       }
       notifyListeners();
     } on Object {
@@ -1398,24 +1529,41 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   Future<List<VoiceAudioRoute>> availableAudioRoutes() async {
-    final routes = <VoiceAudioRoute>[
-      VoiceAudioRoute.phone,
-      VoiceAudioRoute.speaker,
+    final options = await availableAudioOutputOptions();
+    return options.map((option) => option.route).toList(growable: false);
+  }
+
+  Future<List<VoiceAudioOutputOption>> availableAudioOutputOptions() async {
+    final options = <VoiceAudioOutputOption>[
+      (route: VoiceAudioRoute.phone, deviceLabel: null),
+      (route: VoiceAudioRoute.speaker, deviceLabel: null),
     ];
-    if (!(await _ensureBluetoothPermission())) return routes;
+    if (!(await _ensureBluetoothPermission())) return options;
     try {
       final devices = await rtc.navigator.mediaDevices.enumerateDevices();
-      final hasBluetooth = devices.any((device) {
-        final label = device.label.toLowerCase();
-        return (device.kind == 'audiooutput' || device.kind == 'audioinput') &&
+      var hasBluetooth = false;
+      String? bluetoothLabel;
+      for (final device in devices) {
+        final rawLabel = device.label.trim();
+        final label = rawLabel.toLowerCase();
+        if ((device.kind == 'audiooutput' || device.kind == 'audioinput') &&
             (label.contains('bluetooth') ||
                 label.contains('headset') ||
                 label.contains('airpod') ||
                 label.contains('buds') ||
                 label.contains('wh-') ||
-                label.contains('wf-'));
-      });
-      if (hasBluetooth) routes.add(VoiceAudioRoute.bluetooth);
+                label.contains('wf-'))) {
+          hasBluetooth = true;
+          if (rawLabel.isNotEmpty) bluetoothLabel = rawLabel;
+          break;
+        }
+      }
+      if (hasBluetooth) {
+        options.add((
+          route: VoiceAudioRoute.bluetooth,
+          deviceLabel: bluetoothLabel,
+        ));
+      }
     } on Object {
       if (defaultTargetPlatform == TargetPlatform.android) {
         _error = L10n
@@ -1423,7 +1571,7 @@ final class VoiceSession extends ChangeNotifier {
         notifyListeners();
       }
     }
-    return routes;
+    return options;
   }
 
   Future<void> selectAudioRoute(VoiceAudioRoute route,
@@ -1509,11 +1657,15 @@ final class VoiceSession extends ChangeNotifier {
         } else if (gainedSpeak) {
           final microphone = await permissions.Permission.microphone.request();
           if (_channel?.ref != target.ref || _room != room) return;
-          if (microphone.isGranted) {
-            await room?.localParticipant?.setMicrophoneEnabled(
+          if (microphone.isGranted && room != null) {
+            await room.localParticipant?.setMicrophoneEnabled(
               _microphoneShouldPublish,
             );
-          } else {
+            if (_channel?.ref != target.ref || _room != room) {
+              await _stopMicrophoneCapture(room);
+              return;
+            }
+          } else if (!microphone.isGranted) {
             _muted = true;
             _error = L10n.current
                 .ui_microphone_access_was_denied_you_re_connected_ff4a5275;
@@ -1636,11 +1788,16 @@ final class VoiceSession extends ChangeNotifier {
           room,
           microphone: true,
         );
+        if (_room != room) return;
         if (defaultTargetPlatform == TargetPlatform.android && !protected) {
           return;
         }
+        await room.localParticipant?.setMicrophoneEnabled(true);
+        if (_room != room) {
+          await _stopMicrophoneCapture(room);
+          return;
+        }
       }
-      await _room?.localParticipant?.setMicrophoneEnabled(true);
     }
     _pushToTalk = next;
     _pushHeld = false;
@@ -1675,6 +1832,10 @@ final class VoiceSession extends ChangeNotifier {
         }
       }
       await room.localParticipant?.setMicrophoneEnabled(held);
+      if (held && room != _room) {
+        await _stopMicrophoneCapture(room);
+        return;
+      }
       if (!held && room == _room && !_pushHeld && _appActive) {
         await _activateBackgroundService(room, microphone: false);
       }
@@ -1771,6 +1932,10 @@ final class VoiceSession extends ChangeNotifier {
         await room.localParticipant?.setMicrophoneEnabled(
           _microphoneShouldPublish,
         );
+        if (!isCurrent()) {
+          await _stopMicrophoneCapture(room);
+          return;
+        }
       } on Object {
         deviceRestoreFailed = true;
       }
@@ -1879,11 +2044,17 @@ final class VoiceSession extends ChangeNotifier {
     Room room,
     DisconnectReason? reason,
   ) async {
-    if (_room != room) return;
-    await _finishRoomCues();
     if (_room != room || _pendingDisposal != null) return;
+    ++_microphoneGeneration;
     _generation += 1;
     final events = _events;
+    final soundboardPlayer = _soundboardPlayer;
+    final stopScreen =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && _screen;
+    final audible = _audibleRoom != null;
+    final deafened = _deafened;
+    _audibleRoom = null;
+    _soundboardPlayer = null;
     _adaptiveVideo?.close();
     _adaptiveVideo = null;
     videoPip.configure(null);
@@ -1911,16 +2082,32 @@ final class VoiceSession extends ChangeNotifier {
     _recoverableDisconnect = false;
     _retryJoinOnResume = false;
     _activeElsewhereClient = null;
+    _endedCallRef = null;
     _connectionId = null;
     _error = voiceDisconnectMessage(reason);
     _notify();
-    await disposeTerminalVoiceResources(
-      stopBackgroundService: () async {
-        await _backgroundService.setActive(false);
+    await disposeVoiceRoomResources(
+      stopSoundboard: soundboardPlayer == null
+          ? null
+          : () async {
+              try {
+                await soundboardPlayer.stop();
+              } finally {
+                await soundboardPlayer.dispose();
+              }
+            },
+      finishCues: () async {
+        if (audible && !_disposed && !deafened) {
+          await _playCue('leave');
+        } else {
+          await _playCue('stop');
+        }
       },
-      disposeEvents: () async {
-        await events?.dispose();
-      },
+      stopBroadcastExtension:
+          stopScreen ? _mediaQuality.stopIosBroadcastExtension : null,
+      stopBackgroundService: () => _backgroundService.setActive(false),
+      stopMicrophone: () => _stopMicrophoneCapture(room),
+      disposeEvents: events?.dispose,
       // The room has already emitted its terminal disconnect. Calling
       // disconnect() here can recursively emit the same event; dispose the
       // detached owner directly instead.
@@ -1947,6 +2134,7 @@ final class VoiceSession extends ChangeNotifier {
     _recoverableDisconnect = false;
     _retryJoinOnResume = false;
     _activeElsewhereClient = null;
+    _endedCallRef = null;
     _connectionId = null;
     _error = reason;
     notifyListeners();
@@ -1989,13 +2177,18 @@ final class VoiceSession extends ChangeNotifier {
 
   Future<void> _releaseRoom(
       {required bool notify, required bool silent}) async {
-    await _finishRoomCues(silent: silent);
-    await _soundboardPlayer.stop();
     _occupancyTimer?.cancel();
     _occupancyTimer = null;
     _occupants.clear();
     final room = _room;
     final events = _events;
+    final soundboardPlayer = _soundboardPlayer;
+    final stopScreen =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && _screen;
+    final audible = _audibleRoom != null;
+    final deafened = _deafened;
+    _audibleRoom = null;
+    _soundboardPlayer = null;
     _adaptiveVideo?.close();
     _adaptiveVideo = null;
     videoPip.configure(null);
@@ -2004,14 +2197,40 @@ final class VoiceSession extends ChangeNotifier {
     _events = null;
     _voiceMediaPolicy = VoiceMediaPolicy.defaults;
     room?.removeListener(_notifyRoomChanged);
-    if (!kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && _screen) {
-      await _mediaQuality.stopIosBroadcastExtension();
+    // Silence outgoing voice immediately while any leave cue finishes playing.
+    if (room?.localParticipant case final participant?) {
+      for (final publication in participant.audioTrackPublications) {
+        final track = publication.track;
+        if (track != null && !track.muted) {
+          track.mediaStreamTrack.enabled = false;
+        }
+      }
     }
-    await _backgroundService.setActive(false);
-    await room?.localParticipant?.setMicrophoneEnabled(false);
-    await room?.disconnect();
-    await events?.dispose();
-    await room?.dispose();
+    await disposeVoiceRoomResources(
+      stopSoundboard: soundboardPlayer == null
+          ? null
+          : () async {
+              try {
+                await soundboardPlayer.stop();
+              } finally {
+                await soundboardPlayer.dispose();
+              }
+            },
+      finishCues: () async {
+        if (audible && !_disposed && !deafened && !silent) {
+          await _playCue('leave');
+        } else {
+          await _playCue('stop');
+        }
+      },
+      stopBroadcastExtension:
+          stopScreen ? _mediaQuality.stopIosBroadcastExtension : null,
+      stopBackgroundService: () => _backgroundService.setActive(false),
+      stopMicrophone: room == null ? null : () => _stopMicrophoneCapture(room),
+      disconnectRoom: room?.disconnect,
+      disposeEvents: events?.dispose,
+      disposeRoom: room?.dispose,
+    );
     if (notify) notifyListeners();
   }
 
@@ -2037,7 +2256,9 @@ final class VoiceSession extends ChangeNotifier {
     _occupancyTimer?.cancel();
     _generation += 1;
     unawaited(_disposeRoom(notify: false));
-    unawaited(_soundboardPlayer.dispose());
+    final soundboardPlayer = _soundboardPlayer;
+    _soundboardPlayer = null;
+    if (soundboardPlayer != null) unawaited(soundboardPlayer.dispose());
     super.dispose();
   }
 }

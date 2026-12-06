@@ -13,6 +13,8 @@ import CryptoKit
 @objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
   private static let appGroup = "group.chat.kaede.mobile"
   private var voiceCuePlayer: AVAudioPlayer?
+  private var voiceCueFinish: (() -> Void)?
+  private var voiceCueTimeout: DispatchWorkItem?
   private var screenShareChannel: FlutterMethodChannel?
   private var systemCallChannel: FlutterMethodChannel?
   private var nativeRelayDisabled = false
@@ -93,25 +95,49 @@ import CryptoKit
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     cues.setMethodCallHandler { [weak self] call, result in
+      guard let self else { result(nil); return }
+      if call.method == "stop" {
+        self.finishVoiceCue()
+        result(nil)
+        return
+      }
       guard ["join", "leave"].contains(call.method) else {
         result(FlutterMethodNotImplemented)
         return
       }
+      self.finishVoiceCue()
       let key = FlutterDartProject.lookupKey(forAsset: "assets/sounds/\(call.method).wav")
       guard let path = Bundle.main.path(forResource: key, ofType: nil) else {
         result(FlutterError(code: "MISSING_CUE", message: nil, details: nil))
         return
       }
       do {
-        // LiveKit owns the recording session and its route.
+        // LiveKit owns the recording session and its route. Stop and release
+        // the player before resolving "leave" so AVAudioSession deactivation
+        // is never blocked by a still-playing cue.
         let player = try AVAudioPlayer(contentsOf: URL(fileURLWithPath: path))
-        self?.voiceCuePlayer = player
-        if player.play(), call.method == "leave" {
-          DispatchQueue.main.asyncAfter(deadline: .now() + min(player.duration, 0.8)) { result(nil) }
+        player.delegate = self
+        self.voiceCuePlayer = player
+        if player.play() {
+          if call.method == "leave" {
+            self.voiceCueFinish = { result(nil) }
+            let timeout = DispatchWorkItem { [weak self] in
+              self?.finishVoiceCue()
+            }
+            self.voiceCueTimeout = timeout
+            DispatchQueue.main.asyncAfter(
+              deadline: .now() + min(player.duration + 0.2, 1.0),
+              execute: timeout
+            )
+          } else {
+            result(nil)
+          }
         } else {
+          self.finishVoiceCue()
           result(nil)
         }
       } catch {
+        self.finishVoiceCue()
         result(FlutterError(code: "CUE_FAILED", message: nil, details: nil))
       }
     }
@@ -201,7 +227,7 @@ import CryptoKit
             DispatchQueue.main.async {
               if error != nil {
                 self.activeCalls.remove(uuid)
-                if self.activeCalls.isEmpty && self.answerActions.isEmpty {
+                if self.activeCalls.isEmpty && self.answerActions.isEmpty && !self.callAudioActive {
                   self.externalAudio = false
                   self.reportCallAudio()
                 }
@@ -390,13 +416,29 @@ import CryptoKit
     result(nil)
   }
 
+  private func finishVoiceCue() {
+    voiceCueTimeout?.cancel()
+    voiceCueTimeout = nil
+    if let player = voiceCuePlayer {
+      player.delegate = nil
+      player.stop()
+      voiceCuePlayer = nil
+    }
+    let completion = voiceCueFinish
+    voiceCueFinish = nil
+    completion?()
+  }
+
   private func releaseCall(_ uuid: UUID, callID: String) {
     answerActions.removeValue(forKey: uuid)?.fail()
     pendingCallActions.removeValue(forKey: uuid)
     callDetails.removeValue(forKey: callID)
     callAccounts.removeValue(forKey: uuid)
     activeCalls.remove(uuid)
-    if activeCalls.isEmpty && answerActions.isEmpty { externalAudio = false; reportCallAudio() }
+    if activeCalls.isEmpty && answerActions.isEmpty && !callAudioActive {
+      externalAudio = false
+      reportCallAudio()
+    }
   }
 
   private func configureCallAudioSession() {
@@ -663,7 +705,28 @@ extension AppDelegate: CXProviderDelegate {
   }
   func provider(_ provider: CXProvider, didDeactivate audioSession: AVAudioSession) {
     callAudioActive = false
+    if activeCalls.isEmpty && answerActions.isEmpty {
+      externalAudio = false
+    }
     reportCallAudio()
+  }
+}
+
+extension AppDelegate: AVAudioPlayerDelegate {
+  func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+    let complete = { [weak self] in
+      guard let self, player === self.voiceCuePlayer else { return }
+      self.finishVoiceCue()
+    }
+    if Thread.isMainThread { complete() } else { DispatchQueue.main.async(execute: complete) }
+  }
+
+  func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+    let complete = { [weak self] in
+      guard let self, player === self.voiceCuePlayer else { return }
+      self.finishVoiceCue()
+    }
+    if Thread.isMainThread { complete() } else { DispatchQueue.main.async(execute: complete) }
   }
 }
 

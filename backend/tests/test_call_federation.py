@@ -639,3 +639,96 @@ async def test_group_call_accept_only_marks_answering_recipient(
         True,
         False,
     ]
+
+
+@pytest.mark.asyncio
+async def test_leave_keeps_call_active_while_other_participant_remains(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = call_record(state="active")
+    monkeypatch.setattr("app.api.calls.get_call", AsyncMock(return_value=current))
+    monkeypatch.setattr(
+        "app.api.calls.transition_call", AsyncMock(return_value=(True, False, current))
+    )
+    clear_participant = AsyncMock()
+    monkeypatch.setattr("app.api.calls.clear_participant_call_voice_projection", clear_participant)
+    project = AsyncMock()
+    monkeypatch.setattr("app.api.calls.project_call_transition", project)
+
+    response = await act_on_call(
+        EntityRef("56"),
+        CallAction(action="leave"),
+        auth=cast(Any, SimpleNamespace(user=user(1, "alpha.localhost"))),
+        session=cast(Any, object()),
+        redis=cast(Any, object()),
+        settings=settings(),
+    )
+
+    assert response.state == "active"
+    assert response.ended_at is None
+    clear_participant.assert_awaited_once()
+    project.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_leave_ends_call_when_last_participant_leaves(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = call_record(state="active")
+    terminal = call_record(state="ended", ended_at=250)
+    monkeypatch.setattr("app.api.calls.get_call", AsyncMock(return_value=current))
+    monkeypatch.setattr(
+        "app.api.calls.transition_call", AsyncMock(return_value=(True, True, terminal))
+    )
+    clear_participant = AsyncMock()
+    monkeypatch.setattr("app.api.calls.clear_participant_call_voice_projection", clear_participant)
+    project = AsyncMock()
+    monkeypatch.setattr("app.api.calls.project_call_transition", project)
+
+    response = await act_on_call(
+        EntityRef("56"),
+        CallAction(action="leave"),
+        auth=cast(Any, SimpleNamespace(user=user(1, "alpha.localhost"))),
+        session=cast(Any, object()),
+        redis=cast(Any, object()),
+        settings=settings(),
+    )
+
+    assert response.state == "ended"
+    assert response.ended_at == 250
+    clear_participant.assert_not_awaited()
+    project.assert_awaited_once()
+    assert project.await_args.args[4] == "CALL_END"
+
+
+@pytest.mark.asyncio
+async def test_remote_leave_keeps_call_active_when_authority_keeps_it_open(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    current = call_record(authority="alpha.localhost", state="active")
+
+    async def fake_signed_request(*_args: object, **_kwargs: object) -> httpx.Response:
+        return httpx.Response(200, json=current)
+
+    monkeypatch.setattr("app.api.calls.get_call", AsyncMock(return_value=current))
+    monkeypatch.setattr("app.api.calls.signed_request", fake_signed_request)
+    clear_participant = AsyncMock()
+    monkeypatch.setattr("app.api.calls.clear_participant_call_voice_projection", clear_participant)
+    apply_state = AsyncMock()
+    monkeypatch.setattr("app.api.calls.apply_authoritative_call", apply_state)
+    project = AsyncMock()
+    monkeypatch.setattr("app.api.calls.project_call_transition", project)
+
+    response = await act_on_call(
+        EntityRef("56@alpha.localhost"),
+        CallAction(action="leave"),
+        auth=cast(Any, SimpleNamespace(user=user(2, "beta.localhost"))),
+        session=cast(Any, object()),
+        redis=cast(Any, object()),
+        settings=settings("beta.localhost"),
+    )
+
+    assert response.state == "active"
+    clear_participant.assert_awaited_once()
+    apply_state.assert_not_awaited()
+    project.assert_not_awaited()

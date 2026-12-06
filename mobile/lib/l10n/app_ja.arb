@@ -5513,6 +5513,7 @@
   "encrypted_voice_setup_failed": "この通話の暗号鍵を開けませんでした。暗号化された会話を開いて、もう一度通話に参加してください。",
   "voice_encryption_changed": "通話の暗号化設定が変更されました。もう一度参加してください。",
   "voice_shared_screen": "{name}さんの共有画面",
+  "voice_shared_screens_count": "共有画面（{count}）",
   "voice_screen_waiting": "共有画面の映像を待っています…",
   "ui_voice_connection_interrupted_reconnecting_6458068c": "音声接続が中断されました。再接続中…",
   "@ui_voice_connection_interrupted_reconnecting_6458068c": {
@@ -8383,5 +8384,17 @@
   "profile_friends_since": "フレンド登録日",
   "profile_friends_days": "{days, plural, =0 {フレンドになって1日未満} other {フレンドになって{days}日}}",
   "profile_load_failed": "プロフィールを更新できませんでした。閉じてからもう一度お試しください。",
-  "message_retrying": "自動的に再試行します。"
+  "message_retrying": "自動的に再試行します。",
+  "dmOpenQueued": "相手のサーバーが会話を開くのを待っています。しばらくしてからもう一度お試しください。",
+  "inviteChoosePeople": "最大5人まで選択",
+  "inviteSearchPeople": "ユーザーを検索",
+  "inviteNoPeople": "招待できるフレンドやダイレクトメッセージの相手はまだいません。",
+  "inviteNoMatches": "一致するユーザーがいません",
+  "inviteSend": "招待を送信",
+  "inviteSent": "招待を送信しました",
+  "inviteQueued": "招待を送信待ちです",
+  "invitePersonUnavailable": "このユーザーには現在送信できません。",
+  "voiceRosterRetry": "参加者リストの読み込みを再試行",
+  "voiceRosterMuted": "マイクをミュート中",
+  "voiceRosterDeafened": "スピーカーをミュート中"
 }

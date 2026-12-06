@@ -765,13 +765,37 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     final bool isPendingReconnect = engine.isPendingReconnect;
     if (engine.isClosed && !isPendingReconnect && engine.connectionState == ConnectionState.disconnected) {
       logger.warning('Engine is already closed');
+      await _cleanUp();
       return;
     }
-    await engine.disconnect();
+    Completer<void>? disconnected;
+    CancelListenFunc? cancelDisconnected;
+    Timer? disconnectTimeout;
     if (!isPendingReconnect) {
-      await _engineListener.waitFor<EngineDisconnectedEvent>(duration: const Duration(seconds: 10));
+      final completer = Completer<void>();
+      disconnected = completer;
+      cancelDisconnected = _engineListener.once<EngineDisconnectedEvent>((_) {
+        if (!completer.isCompleted) {
+          completer.complete();
+        }
+      });
     }
-    await _cleanUp();
+    try {
+      await engine.disconnect();
+      if (disconnected != null && !disconnected.isCompleted) {
+        final completer = disconnected;
+        disconnectTimeout = Timer(const Duration(seconds: 10), () {
+          if (!completer.isCompleted) {
+            completer.complete();
+          }
+        });
+        await completer.future;
+      }
+    } finally {
+      disconnectTimeout?.cancel();
+      await cancelDisconnected?.call();
+      await _cleanUp();
+    }
   }
 
   Future<void> setE2EEEnabled(bool enabled) async {

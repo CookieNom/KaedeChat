@@ -84,15 +84,36 @@ class LocalAudioTrack extends LocalTrack with AudioTrack, LocalAudioManagementMi
 
   AudioSenderStats? prevStats;
 
+  static int _activeNativeRecordings = 0;
+
+  @visibleForTesting
+  static bool? debugSupportsExplicitAudioRecordingStart;
+
+  @visibleForTesting
+  static void resetNativeRecordingStateForTest() {
+    _activeNativeRecordings = 0;
+    debugSupportsExplicitAudioRecordingStart = null;
+  }
+
+  static bool get _supportsExplicitAudioRecordingStart =>
+      debugSupportsExplicitAudioRecordingStart ?? lkPlatformSupportsExplicitAudioRecordingStart();
+
+  bool _nativeRecordingStarted = false;
+  bool _nativeRecordingCancelled = false;
+
   @override
   Future<void> startCapture() async {
+    _nativeRecordingCancelled = false;
     await super.startCapture();
-    if (lkPlatformSupportsExplicitAudioRecordingStart()) {
+    if (_supportsExplicitAudioRecordingStart) {
       // Recording can start before any policy push (pre-connect audio,
       // pre-join mic). Hand native the resolved Dart policy first — cache-only
       // while the engine is idle — so the session is not left to the native
       // built-in preset.
       await AudioManager.instance.ensureAppleAudioSessionPolicy();
+      if (_nativeRecordingCancelled) {
+        return;
+      }
       try {
         // Match Swift: start the ADM before publishing so capture-time audio
         // processing options are applied before WebRTC opens the microphone.
@@ -107,6 +128,39 @@ class LocalAudioTrack extends LocalTrack with AudioTrack, LocalAudioManagementMi
               error.message ?? '',
             );
       }
+      if (_nativeRecordingCancelled) {
+        if (_activeNativeRecordings == 0) {
+          await Native.stopLocalRecording();
+        }
+        return;
+      }
+      _nativeRecordingStarted = true;
+      _activeNativeRecordings += 1;
+    }
+  }
+
+  @override
+  Future<void> stopCapture() async {
+    await super.stopCapture();
+    await _stopNativeRecording();
+  }
+
+  @override
+  Future<bool> stop() async {
+    _nativeRecordingCancelled = true;
+    final didStop = await super.stop();
+    await _stopNativeRecording();
+    return didStop;
+  }
+
+  Future<void> _stopNativeRecording() async {
+    if (!_nativeRecordingStarted) return;
+    _nativeRecordingStarted = false;
+    if (_activeNativeRecordings > 0) {
+      _activeNativeRecordings -= 1;
+    }
+    if (_activeNativeRecordings == 0 && _supportsExplicitAudioRecordingStart) {
+      await Native.stopLocalRecording();
     }
   }
 

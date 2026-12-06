@@ -1063,8 +1063,18 @@ typedef _ActiveEphemeralResponse = ({
 });
 
 final class ChannelView extends ConsumerStatefulWidget {
-  const ChannelView({this.callActive = false, super.key});
+  const ChannelView({
+    this.callActive = false,
+    this.onVoiceMinimize,
+    this.onVoiceInvite,
+    this.onVoiceChannelSettings,
+    super.key,
+  });
+
   final bool callActive;
+  final VoidCallback? onVoiceMinimize;
+  final Future<void> Function()? onVoiceInvite;
+  final Future<void> Function()? onVoiceChannelSettings;
 
   @override
   ConsumerState<ChannelView> createState() => _ChannelViewState();
@@ -1234,6 +1244,9 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         onApps: state.user == null
             ? null
             : () => _showApplicationCommandLauncher(channel),
+        onMinimize: widget.onVoiceMinimize,
+        onInvite: widget.onVoiceInvite,
+        onChannelSettings: widget.onVoiceChannelSettings,
       );
     }
     final moderationStatus = state.activeModerationStatus;

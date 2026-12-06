@@ -4,11 +4,13 @@ import 'dart:convert';
 import 'package:cryptography/cryptography.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kaede_mobile/src/api/api_client.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
+import 'package:kaede_mobile/src/app/providers.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -17,6 +19,7 @@ import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/chat/channel_view.dart';
 import 'package:kaede_mobile/src/features/chat/message_search_screen.dart';
 import 'package:kaede_mobile/src/features/home/mobile_shell.dart';
+import 'package:kaede_mobile/src/features/voice/channel_voice_roster.dart';
 import 'package:kaede_mobile/src/features/voice/voice_room.dart';
 import 'package:kaede_mobile/src/features/voice/voice_session.dart';
 import 'package:kaede_mobile/src/gateway/gateway_client.dart';
@@ -2485,31 +2488,154 @@ void main() {
     });
   });
 
-  test('a DM shows one announced share first while its video is pending', () {
-    final first = _CallParticipant();
-    final sharing = _CallParticipant();
-    final baseline = _ScreenPublication();
-    final alternate = _ScreenPublication();
-    when(() => first.videoTrackPublications).thenReturn([]);
-    for (final publication in [baseline, alternate]) {
-      when(() => publication.source).thenReturn(TrackSource.screenShareVideo);
-      when(() => publication.muted).thenReturn(false);
-    }
-    when(() => sharing.videoTrackPublications)
-        .thenReturn([baseline, alternate]);
-    final participants = [first, sharing];
-    final cameras = [
-      (participant: first, source: TrackSource.camera),
-      (participant: sharing, source: TrackSource.camera),
+  for (final size in [const Size(320, 568), const Size(1200, 900)]) {
+    testWidgets('active shared screens are reachable above the roster at $size',
+        (tester) async {
+      await tester.binding.setSurfaceSize(size);
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final participants = List.generate(24, (i) {
+        final participant = _CallParticipant();
+        when(() => participant.name).thenReturn('Person $i');
+        when(() => participant.videoTrackPublications).thenReturn([]);
+        return participant;
+      });
+      final publications = [_ScreenPublication(), _ScreenPublication()];
+      for (final publication in publications) {
+        when(() => publication.source).thenReturn(TrackSource.screenShareVideo);
+        when(() => publication.muted).thenReturn(false);
+      }
+      Future<void> showRoom() async {
+        await tester.pumpWidget(MaterialApp(
+          home: Scaffold(
+            body: VoiceRoomMedia(
+              participants: participants,
+              tileBuilder: (participant, source) => Center(
+                child: Text(source == TrackSource.camera
+                    ? participant.name
+                    : '${participant.name} is sharing'),
+              ),
+            ),
+          ),
+        ));
+        await tester.pumpAndSettle();
+      }
+
+      await showRoom();
+      expect(find.byType(TabBar), findsNothing);
+      await tester.drag(find.byType(GridView), const Offset(0, -480));
+      await tester.pumpAndSettle();
+
+      // Both codec variants are announced before a video track arrives.
+      when(() => participants.last.videoTrackPublications)
+          .thenReturn(publications);
+      await showRoom();
+      expect(find.text('1 shared screen').hitTestable(), findsOneWidget);
+      expect(find.text('Person 23 is sharing').hitTestable(), findsOneWidget);
+      await tester.tap(find.text('People'));
+      await tester.pumpAndSettle();
+      await tester.drag(
+          find.byType(GridView).hitTestable(), const Offset(0, -480));
+      await tester.pumpAndSettle();
+
+      when(() => participants.first.videoTrackPublications)
+          .thenReturn([publications.first]);
+      await showRoom();
+      await tester.tap(find.text('2 shared screens'));
+      await tester.pumpAndSettle();
+      expect(find.text('Person 0 is sharing').hitTestable(), findsOneWidget);
+      expect(find.text('Person 23 is sharing').hitTestable(), findsOneWidget);
+
+      for (final publication in publications) {
+        when(() => publication.muted).thenReturn(true);
+      }
+      await showRoom();
+      expect(find.byType(TabBar), findsNothing);
+      expect(find.byType(GridView), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  test('voice roster refreshes follow the room and its home server', () {
+    final guild = EntityRef.parse('10@chat.example');
+    final channel = EntityRef.parse('14@chat.example');
+    bool refreshes(Map<String, Object?> change) => voiceRosterNeedsRefresh(
+          GatewayEvent('VOICE_STATE_UPDATE', change, 1),
+          guild: guild,
+          channel: channel,
+        );
+    expect(refreshes({'room': 'g.10.14', 'channel_domain': 'chat.example'}),
+        isTrue);
+    expect(refreshes({'room': 'g.10.14', 'channel_domain': 'other.example'}),
+        isFalse);
+    expect(refreshes({'room': 'g.10.15'}), isFalse);
+    expect(refreshes({'room': 'g.10.14', 'self_mute': true}), isTrue);
+    expect(refreshes({'room': 'd.10.14'}), isFalse);
+  });
+
+  testWidgets('a voice channel shows its occupants before joining',
+      (tester) async {
+    final guild = EntityRef.parse('10@chat.example');
+    final channel = KaedeChannel(
+      ref: EntityRef.parse('14@chat.example'),
+      guildRef: guild,
+      type: ChannelType.voice,
+      position: 0,
+      permissions: BigInt.from(Permission.viewChannel),
+    );
+    final remote = KaedeUser(
+      ref: EntityRef.parse('42@remote.example'),
+      username: 'remote',
+      handle: 'remote@remote.example',
+    );
+    final occupants = [
+      {
+        'channel_id': '14',
+        'user_id': '42',
+        'user_domain': 'remote.example',
+        'user': remote.toJson(),
+        'nickname': 'Cookie',
+        'self_mute': true,
+      },
     ];
-    expect(voiceVideoTiles(participants, directCall: true), [
-      (participant: sharing, source: TrackSource.screenShareVideo),
-      ...cameras,
+    final dio = Dio()
+      ..interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
+        expect(
+            request.path, '/api/v1/channels/14@chat.example/voice/occupancy');
+        expect(request.queryParameters['include_members'], true);
+        handler.resolve(Response(
+          requestOptions: request,
+          statusCode: 200,
+          data: {'participants': occupants},
+        ));
+      }));
+    final container = ProviderContainer(overrides: [
+      apiClientProvider.overrideWithValue(
+          KaedeApiClient(vault: const SessionVault(), httpClient: dio)),
     ]);
-    for (final publication in [baseline, alternate]) {
-      when(() => publication.muted).thenReturn(true);
+    addTearDown(container.dispose);
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    for (final size in [const Size(320, 568), const Size(1200, 900)]) {
+      await tester.binding.setSurfaceSize(size);
+      await tester.pumpWidget(UncontrolledProviderScope(
+        container: container,
+        child: MaterialApp(
+          home: Scaffold(
+            body: ChannelVoiceRoster(
+                channel: channel, state: const MobileState()),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+      expect(find.text('Cookie').hitTestable(), findsOneWidget);
+      expect(find.byIcon(Icons.mic_off_rounded), findsOneWidget);
+      expect(tester.takeException(), isNull);
     }
-    expect(voiceVideoTiles(participants, directCall: true), cameras);
+    occupants.clear();
+    container.invalidate(
+        channelVoiceRosterProvider((guild: guild, channel: channel.ref)));
+    await tester.pumpAndSettle();
+    expect(find.text('Cookie'), findsNothing);
+    expect(find.byIcon(Icons.mic_off_rounded), findsNothing);
   });
 
   group('voice participant labels', () {

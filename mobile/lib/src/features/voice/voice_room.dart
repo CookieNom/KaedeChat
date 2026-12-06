@@ -1,7 +1,10 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:ui' show lerpDouble;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart' hide ConnectionState;
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kaede_mobile/src/api/guild_admin_repository.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
@@ -17,34 +20,17 @@ import 'package:kaede_mobile/src/domain/stage_instances.dart';
 import 'package:kaede_mobile/src/domain/stage_permissions.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:kaede_mobile/src/features/shared/remote_media.dart';
+import 'package:kaede_mobile/src/features/voice/channel_voice_roster.dart';
 import 'package:kaede_mobile/src/features/voice/media_quality.dart';
 import 'package:kaede_mobile/src/features/voice/soundboard_access.dart';
 import 'package:kaede_mobile/src/features/voice/voice_elapsed.dart';
 import 'package:kaede_mobile/src/features/voice/voice_session.dart';
+import 'package:kaede_mobile/src/features/voice/voice_sheets.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 import 'package:livekit_client/livekit_client.dart';
-
-// One presentation per source, regardless of the number of codec variants.
-List<({Participant participant, TrackSource source})> voiceVideoTiles(
-  List<Participant> participants, {
-  bool directCall = false,
-}) {
-  final tiles = <({Participant participant, TrackSource source})>[];
-  final shares = <({Participant participant, TrackSource source})>[];
-  for (final participant in participants) {
-    tiles.add((participant: participant, source: TrackSource.camera));
-    if (participant.videoTrackPublications.any((p) =>
-        p.source == TrackSource.screenShareVideo &&
-        !p.muted &&
-        (directCall || p.track != null))) {
-      (directCall ? shares : tiles).add(
-          (participant: participant, source: TrackSource.screenShareVideo));
-    }
-  }
-  return [...shares, ...tiles];
-}
 
 String voiceParticipantLabel({
   required String liveName,
@@ -92,6 +78,8 @@ String? _knownVoiceParticipantName(MobileState state, String identity) {
     return null;
   }
   if (state.user?.ref == reference) return state.user!.name;
+  final profile = state.userProfiles[reference];
+  if (profile != null) return profile.name;
   for (final dm in state.dms) {
     for (final user in dm.recipients) {
       if (user.ref == reference) return user.name;
@@ -102,6 +90,33 @@ String? _knownVoiceParticipantName(MobileState state, String identity) {
       if (message.author case final author? when author.ref == reference) {
         return author.name;
       }
+    }
+  }
+  return null;
+}
+
+KaedeUser? _knownVoiceParticipantUser(
+  MobileState state,
+  KaedeChannel channel,
+  GuildMember? targetMember,
+  String identity,
+) {
+  EntityRef reference;
+  try {
+    reference = EntityRef.parse(identity);
+  } on Object {
+    return null;
+  }
+  if (state.user?.ref == reference) return state.user;
+  final profile = state.userProfiles[reference];
+  if (profile != null) return profile;
+  if (targetMember != null) return targetMember.user;
+  for (final user in channel.recipients) {
+    if (user.ref == reference) return user;
+  }
+  for (final dm in state.dms) {
+    for (final user in dm.recipients) {
+      if (user.ref == reference) return user;
     }
   }
   return null;
@@ -178,28 +193,50 @@ Future<List<_SoundboardGroup>> _loadSoundboardGroups(
 /// LiveKit owns capture and playback on mobile so the operating system's AEC,
 /// noise suppression, audio routing and call lifecycle remain coherent.
 final class VoiceRoom extends ConsumerStatefulWidget {
-  const VoiceRoom(
-      {required this.channel, this.callRef, this.onApps, super.key});
+  const VoiceRoom({
+    required this.channel,
+    this.callRef,
+    this.onApps,
+    this.onMinimize,
+    this.onOpenChat,
+    this.onInvite,
+    this.onChannelSettings,
+    this.onLeaveCall,
+    super.key,
+  });
 
   final KaedeChannel channel;
   final EntityRef? callRef;
   final Future<void> Function()? onApps;
+  final VoidCallback? onMinimize;
+  final VoidCallback? onOpenChat;
+  final Future<void> Function()? onInvite;
+  final Future<void> Function()? onChannelSettings;
+  final Future<void> Function()? onLeaveCall;
 
   @override
   ConsumerState<VoiceRoom> createState() => _VoiceRoomState();
 }
 
 final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
+  static const double _dockHeaderHeight = 84;
+
   StageInstance? _stageInstance;
   var _stageLoading = false;
   var _stageLoaded = false;
   String? _voiceStatus;
   int? _voiceStartedAt;
   var _voiceStatusBusy = false;
+  var _onlyShowVideos = false;
+  var _showMyOwnCamera = true;
+  var _rtcPreparing = false;
+  var _drawerExtent = 0.0;
   Timer? _voiceElapsedTimer;
   StreamSubscription<Map<String, Object?>>? _stageSubscription;
   StreamSubscription<Map<String, Object?>>? _voiceStatusSubscription;
   StreamSubscription<Map<String, Object?>>? _voiceChannelInfoSubscription;
+  final DraggableScrollableController _drawerController =
+      DraggableScrollableController();
 
   KaedeChannel get channel => widget.channel;
   EntityRef? get callRef => widget.callRef;
@@ -209,6 +246,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
   @override
   void initState() {
     super.initState();
+    _drawerController.addListener(_onDrawerScrolled);
     if (callRef != null) Future<void>.microtask(_join);
     if (channel.type == ChannelType.voice) {
       Future<void>.microtask(_loadVoiceStatus);
@@ -245,11 +283,45 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
 
   @override
   void dispose() {
+    _drawerController.removeListener(_onDrawerScrolled);
+    _drawerController.dispose();
     _voiceElapsedTimer?.cancel();
     unawaited(_stageSubscription?.cancel());
     unawaited(_voiceStatusSubscription?.cancel());
     unawaited(_voiceChannelInfoSubscription?.cancel());
     super.dispose();
+  }
+
+  void _onDrawerScrolled() {
+    if (!mounted || !_drawerController.isAttached) return;
+    final next = _drawerController.size;
+    if ((next - _drawerExtent).abs() > 0.002) {
+      setState(() => _drawerExtent = next);
+    }
+  }
+
+  void _toggleDrawer(double minSize, double maxSize) {
+    if (!_drawerController.isAttached) return;
+    final midpoint = (minSize + maxSize) / 2;
+    final target = _drawerController.size > midpoint ? minSize : maxSize;
+    unawaited(
+      _drawerController.animateTo(
+        target,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
+      ),
+    );
+  }
+
+  void _collapseDrawer(double minSize) {
+    if (!_drawerController.isAttached) return;
+    unawaited(
+      _drawerController.animateTo(
+        minSize,
+        duration: const Duration(milliseconds: 220),
+        curve: Curves.easeOutCubic,
+      ),
+    );
   }
 
   @override
@@ -260,6 +332,8 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
       _voiceStartedAt = null;
       _voiceElapsedTimer?.cancel();
       _voiceElapsedTimer = null;
+      _onlyShowVideos = false;
+      _drawerExtent = 0.0;
       if (channel.type == ChannelType.voice) {
         Future<void>.microtask(_loadVoiceStatus);
       }
@@ -276,8 +350,6 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     }
   }
 
-  bool _rtcPreparing = false;
-
   Future<void> _join() async {
     if (!mounted || _rtcPreparing) return;
     setState(() => _rtcPreparing = true);
@@ -292,8 +364,65 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     }
   }
 
+  String _roomTitle(BuildContext context) {
+    if (channel.type == ChannelType.stage) {
+      return _stageInstance?.topic ?? channel.name ?? 'Stage channel';
+    }
+    if (callRef != null) {
+      if (channel.name?.trim().isNotEmpty == true) return channel.name!.trim();
+      if (channel.recipients.isNotEmpty) {
+        return channel.recipients.map((user) => user.name).take(2).join(', ');
+      }
+      return L10n.of(context).ui_call_341dd0c9;
+    }
+    return channel.name ?? L10n.of(context).ui_voice_channel_d243a4f2;
+  }
+
+  String? _roomSubtitle(
+    BuildContext context, {
+    required bool thisRoom,
+    required bool connected,
+    required bool reconnecting,
+    required bool connecting,
+    required String? voiceElapsed,
+  }) {
+    if (channel.type == ChannelType.stage && !_stageLoaded) {
+      return 'Loading Stage…';
+    }
+    if (channel.type == ChannelType.stage && _stageInstance == null) {
+      return 'The Stage has not started';
+    }
+    if (connecting) return L10n.of(context).ui_connecting_4d2cf951;
+    if (reconnecting) return 'Reconnecting…';
+    if (channel.type == ChannelType.voice && _voiceStatus?.isNotEmpty == true) {
+      return voiceElapsed == null
+          ? _voiceStatus!
+          : '$_voiceStatus · $voiceElapsed';
+    }
+    if (connected && voiceElapsed != null) return voiceElapsed;
+    if (!connected && voiceElapsed != null) return 'Active for $voiceElapsed';
+    return null;
+  }
+
+  bool _supportsSoundboard() =>
+      soundboardChannelSupported(
+        channelType: channel.type == ChannelType.voice ? 2 : 13,
+        directCall: callRef != null,
+      ) &&
+      channel.allows(Permission.speak) &&
+      channel.allows(Permission.useSoundboard);
+
+  Future<void> _leaveCall(VoiceSession session) async {
+    if (widget.onLeaveCall case final leaveCall?) {
+      await leaveCall();
+      return;
+    }
+    await session.leave();
+  }
+
   @override
   Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
     final session = ref.watch(voiceSessionProvider);
     final mobile = ref.watch(mobileControllerProvider);
     final guild = mobile.activeGuild;
@@ -302,195 +431,959 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
         session.channel?.ref == channel.ref && session.callRef == callRef;
     final connected = thisRoom && session.connected;
     final joined = thisRoom && session.joined;
+    final connecting = _rtcPreparing || (thisRoom && session.connecting);
     final canSetVoiceStatus =
         canSetVoiceChannelStatusNow(channel, joined: joined);
     final reconnecting = thisRoom && session.reconnecting;
-    final participants = joined ? session.participants : const <Participant>[];
-    final videoTiles =
-        voiceVideoTiles(participants, directCall: callRef != null);
+    final allParticipants =
+        joined ? session.participants : const <Participant>[];
+    final filteredParticipants = _onlyShowVideos
+        ? allParticipants
+            .where((participant) => participant.videoTrackPublications.any(
+                  (publication) =>
+                      !publication.muted && publication.track != null,
+                ))
+            .toList(growable: false)
+        : allParticipants;
     final voiceElapsed = voiceElapsedLabel(_voiceStartedAt);
-    final roomSummary = channel.type == ChannelType.stage && !_stageLoaded
-        ? 'Loading Stage…'
-        : channel.type == ChannelType.stage && _stageInstance == null
-            ? 'The Stage has not started'
-            : _rtcPreparing || (thisRoom && session.connecting)
-                ? L10n.of(context).ui_connecting_4d2cf951
-                : connected
-                    ? '${participants.length} connected'
-                    : reconnecting
-                        ? 'Reconnecting… your place in the call is being kept'
-                        : 'Join to talk, listen, and share video';
-    final roomSummaryWithElapsed = voiceElapsed == null ||
-            (channel.type == ChannelType.stage && _stageInstance == null)
-        ? roomSummary
-        : connected
-            ? '$roomSummary · $voiceElapsed'
-            : 'Active for $voiceElapsed · $roomSummary';
+    final subtitle = _roomSubtitle(
+      context,
+      thisRoom: thisRoom,
+      connected: connected,
+      reconnecting: reconnecting,
+      connecting: connecting,
+      voiceElapsed: voiceElapsed,
+    );
     if (thisRoom && callRef == null) {
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        session.reconcilePermissions(channel);
+        unawaited(session.reconcilePermissions(channel));
       });
     }
 
-    return SafeArea(
+    final bottomSafeArea = MediaQuery.paddingOf(context).bottom;
+    final collapsedBottomGap = math.max(12.0, bottomSafeArea);
+    final collapsedDockSpace = _dockHeaderHeight + collapsedBottomGap;
+
+    return ColoredBox(
+      color: palette.canvas,
       child: Column(
         children: [
-          Padding(
-            padding: EdgeInsets.fromLTRB(16, 14, 16, 8),
-            child: Row(
-              children: [
-                CircleAvatar(
-                  backgroundColor: context.kaede.coralDark,
-                  child: Icon(Icons.graphic_eq_rounded),
+          _buildTopBar(
+            context,
+            palette: palette,
+            session: session,
+            title: _roomTitle(context),
+            subtitle: subtitle,
+          ),
+          Expanded(
+            child: LayoutBuilder(
+              builder: (context, constraints) {
+                final availableHeight = math.max(240.0, constraints.maxHeight);
+                final minSize =
+                    (collapsedDockSpace / availableHeight).clamp(0.12, 0.44);
+                final maxSize = math.min(0.95, math.max(minSize + 0.25, 0.90));
+                final attachedExtent =
+                    _drawerController.isAttached ? _drawerExtent : minSize;
+                final currentSize = attachedExtent <= minSize
+                    ? minSize
+                    : attachedExtent.clamp(minSize, maxSize);
+                final progress = maxSize > minSize
+                    ? ((currentSize - minSize) / (maxSize - minSize))
+                        .clamp(0.0, 1.0)
+                    : 0.0;
+
+                return Stack(
+                  children: [
+                    Positioned.fill(
+                      child: Padding(
+                        padding: EdgeInsets.only(
+                          bottom: joined ? collapsedDockSpace + 6 : 0,
+                        ),
+                        child: Column(
+                          children: [
+                            if (channel.type == ChannelType.stage && !joined)
+                              _stageControls(context, session, guild),
+                            if (!canConnect)
+                              const _VoiceNotice(
+                                icon: Icons.lock_outline_rounded,
+                                text:
+                                    'You do not have permission to join this voice channel.',
+                              ),
+                            if (thisRoom)
+                              if (session.activeElsewhereClient
+                                  case final activeClient?)
+                                _VoiceTakeoverNotice(
+                                  activeClient: activeClient,
+                                  moving: session.connecting,
+                                  onMove: () => session.connect(
+                                    channel,
+                                    callRef: callRef,
+                                    force: true,
+                                    takeover: true,
+                                  ),
+                                  onCancel: () => session.leave(),
+                                )
+                              else if (session.error case final error?)
+                                _VoiceNotice(
+                                  icon: Icons.error_outline_rounded,
+                                  text: error,
+                                ),
+                            if (thisRoom && session.videoNotice != null)
+                              _VoiceNotice(
+                                icon: Icons.videocam_outlined,
+                                text: session.videoNotice!,
+                              ),
+                            Expanded(
+                              child: !joined
+                                  ? connecting
+                                      ? Center(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const CircularProgressIndicator(),
+                                              const SizedBox(height: 14),
+                                              Text(
+                                                L10n.of(context)
+                                                    .ui_connecting_4d2cf951,
+                                                style: TextStyle(
+                                                  color: palette.textMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      : _UnjoinedStageBody(
+                                          channel: channel,
+                                          mobile: mobile,
+                                          canConnect: canConnect,
+                                          stageUnstarted: channel.type ==
+                                                  ChannelType.stage &&
+                                              _stageLoaded &&
+                                              _stageInstance == null,
+                                          canManageStage: _canManageStage,
+                                          stageLoading: _stageLoading,
+                                          onStartStage: _startStage,
+                                        )
+                                  : reconnecting
+                                      ? Center(
+                                          child: Column(
+                                            mainAxisSize: MainAxisSize.min,
+                                            children: [
+                                              const CircularProgressIndicator(),
+                                              const SizedBox(height: 14),
+                                              Text(
+                                                L10n.of(context)
+                                                    .ui_restoring_voice_connection_7ca9f98c,
+                                                style: TextStyle(
+                                                  color: palette.textMuted,
+                                                ),
+                                              ),
+                                            ],
+                                          ),
+                                        )
+                                      : _onlyShowVideos &&
+                                              filteredParticipants.isEmpty
+                                          ? _NoActiveVideosState(
+                                              onShowAll: () => setState(
+                                                () => _onlyShowVideos = false,
+                                              ),
+                                            )
+                                          : VoiceRoomMedia(
+                                              key: PageStorageKey(channel.ref),
+                                              participants:
+                                                  filteredParticipants,
+                                              singleHero: true,
+                                              stageSession: channel.type ==
+                                                      ChannelType.stage
+                                                  ? session
+                                                  : null,
+                                              tileBuilder:
+                                                  (participant, source) {
+                                                final targetMember = guild ==
+                                                        null
+                                                    ? null
+                                                    : guildMemberByIdentity(
+                                                        mobile.guildMembers[
+                                                                guild.ref] ??
+                                                            const <GuildMember>[],
+                                                        participant.identity,
+                                                      );
+                                                return _ParticipantTile(
+                                                  participant: participant,
+                                                  source: source,
+                                                  knownName:
+                                                      _knownVoiceParticipantName(
+                                                    mobile,
+                                                    participant.identity,
+                                                  ),
+                                                  knownUser:
+                                                      _knownVoiceParticipantUser(
+                                                    mobile,
+                                                    channel,
+                                                    targetMember,
+                                                    participant.identity,
+                                                  ),
+                                                  showLocalCamera:
+                                                      _showMyOwnCamera,
+                                                  session: session,
+                                                  guild: guild,
+                                                  actorRef: mobile.user?.ref,
+                                                  targetMember: targetMember,
+                                                  channel: channel,
+                                                );
+                                              },
+                                            ),
+                            ),
+                            if (joined &&
+                                allParticipants.length == 1 &&
+                                callRef == null &&
+                                widget.onInvite != null)
+                              _AddPeoplePromptRow(
+                                onTap: () => unawaited(widget.onInvite!()),
+                              ),
+                            if (joined && session.canSpeak && session.canUseVad)
+                              _VoiceInputModePill(
+                                pushToTalk: session.pushToTalk,
+                                onToggle: () => _runVoiceAction(
+                                  context,
+                                  session.toggleInputMode,
+                                ),
+                              ),
+                            if (joined && session.pushToTalk)
+                              _PushToTalkBar(
+                                session: session,
+                                onRunAction: (operation) =>
+                                    _runVoiceAction(context, operation),
+                              ),
+                            if (!joined)
+                              _buildUnjoinedDock(
+                                context,
+                                palette: palette,
+                                session: session,
+                                canConnect: canConnect,
+                                connecting: connecting,
+                                stageUnstarted:
+                                    channel.type == ChannelType.stage &&
+                                        _stageInstance == null,
+                                bottomSafeArea: bottomSafeArea,
+                              ),
+                          ],
+                        ),
+                      ),
+                    ),
+                    if (joined) ...[
+                      if (progress > 0.02)
+                        Positioned.fill(
+                          child: GestureDetector(
+                            behavior: HitTestBehavior.opaque,
+                            onTap: () => _collapseDrawer(minSize),
+                            child: ColoredBox(
+                              color: Colors.black.withValues(
+                                alpha: 0.56 * progress,
+                              ),
+                            ),
+                          ),
+                        ),
+                      DraggableScrollableSheet(
+                        controller: _drawerController,
+                        initialChildSize: minSize,
+                        minChildSize: minSize,
+                        maxChildSize: maxSize,
+                        snap: true,
+                        snapSizes: <double>[minSize, maxSize],
+                        builder: (sheetContext, scrollController) {
+                          final horizontalMargin =
+                              lerpDouble(14, 0, progress) ?? 14;
+                          final bottomMargin =
+                              lerpDouble(collapsedBottomGap, 0, progress) ??
+                                  collapsedBottomGap;
+                          final bottomRadius =
+                              lerpDouble(24, 0, progress) ?? 24;
+                          final background = Color.lerp(
+                              palette.dock, palette.sheet, progress)!;
+                          final borderAlpha = (1.0 - progress).clamp(0.0, 1.0);
+                          final settingsOpacity =
+                              ((progress - 0.08) / 0.35).clamp(0.0, 1.0);
+
+                          return Padding(
+                            padding: EdgeInsets.fromLTRB(
+                              horizontalMargin,
+                              0,
+                              horizontalMargin,
+                              bottomMargin,
+                            ),
+                            child: DecoratedBox(
+                              decoration: BoxDecoration(
+                                color: background,
+                                borderRadius: BorderRadius.vertical(
+                                  top: const Radius.circular(24),
+                                  bottom: Radius.circular(bottomRadius),
+                                ),
+                                border: Border.all(
+                                  color: palette.dockBorder.withValues(
+                                    alpha: palette.dockBorder.a * borderAlpha,
+                                  ),
+                                ),
+                                boxShadow: [
+                                  BoxShadow(
+                                    color: Colors.black.withValues(alpha: 0.36),
+                                    blurRadius: 20,
+                                    offset: const Offset(0, 8),
+                                  ),
+                                ],
+                              ),
+                              child: ClipRRect(
+                                borderRadius: BorderRadius.vertical(
+                                  top: const Radius.circular(24),
+                                  bottom: Radius.circular(bottomRadius),
+                                ),
+                                child: CustomScrollView(
+                                  controller: scrollController,
+                                  physics:
+                                      const AlwaysScrollableScrollPhysics(),
+                                  slivers: [
+                                    SliverPersistentHeader(
+                                      pinned: true,
+                                      delegate: _VoiceDockHeaderDelegate(
+                                        height: _dockHeaderHeight,
+                                        background: background,
+                                        child: _buildDockHeader(
+                                          context,
+                                          palette: palette,
+                                          mobile: mobile,
+                                          session: session,
+                                          onToggleDrawer: () => _toggleDrawer(
+                                            minSize,
+                                            maxSize,
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                    SliverToBoxAdapter(
+                                      child: ExcludeSemantics(
+                                        excluding: settingsOpacity < 0.25,
+                                        child: IgnorePointer(
+                                          ignoring: settingsOpacity < 0.25,
+                                          child: Opacity(
+                                            opacity: settingsOpacity,
+                                            child: _buildDrawerSettings(
+                                              context,
+                                              palette: palette,
+                                              session: session,
+                                              guild: guild,
+                                              canSetVoiceStatus:
+                                                  canSetVoiceStatus,
+                                              bottomSafeArea: bottomSafeArea,
+                                              onCollapse: () =>
+                                                  _collapseDrawer(minSize),
+                                            ),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                          );
+                        },
+                      ),
+                    ],
+                  ],
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildTopBar(
+    BuildContext context, {
+    required VoiceUiPalette palette,
+    required VoiceSession session,
+    required String title,
+    required String? subtitle,
+  }) {
+    final canTapTitle = widget.onChannelSettings != null;
+    return SafeArea(
+      bottom: false,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(8, 8, 12, 8),
+        child: Row(
+          children: [
+            if (widget.onMinimize case final onMinimize?)
+              IconButton(
+                tooltip: 'Minimize',
+                onPressed: onMinimize,
+                icon: Icon(
+                  Icons.keyboard_arrow_down_rounded,
+                  color: palette.text,
+                  size: 28,
                 ),
-                SizedBox(width: 12),
-                Expanded(
+              )
+            else
+              const SizedBox(width: 8),
+            Expanded(
+              child: InkWell(
+                borderRadius: BorderRadius.circular(10),
+                onTap: canTapTitle
+                    ? () => unawaited(widget.onChannelSettings!())
+                    : null,
+                child: Padding(
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
                     children: [
-                      Text(
-                          channel.type == ChannelType.stage
-                              ? (_stageInstance?.topic ??
-                                  channel.name ??
-                                  'Stage channel')
-                              : channel.name ??
-                                  (callRef == null
-                                      ? L10n.of(context)
-                                          .ui_voice_channel_d243a4f2
-                                      : L10n.of(context).ui_call_341dd0c9),
-                          style: Theme.of(context).textTheme.titleLarge),
-                      if (channel.type == ChannelType.voice &&
-                          _voiceStatus?.isNotEmpty == true)
-                        Text(
-                          _voiceStatus!,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(color: context.kaede.muted),
-                        ),
-                      Text(
-                        roomSummaryWithElapsed,
-                        style: TextStyle(color: context.kaede.muted),
+                      Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          Flexible(
+                            child: Text(
+                              title,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                              style: TextStyle(
+                                color: palette.text,
+                                fontSize: 16.5,
+                                fontWeight: FontWeight.w700,
+                                letterSpacing: -0.2,
+                              ),
+                            ),
+                          ),
+                          if (channel.encryptionMode == 'e2ee') ...[
+                            const SizedBox(width: 5),
+                            Icon(
+                              Icons.lock_rounded,
+                              size: 13.5,
+                              color: palette.textMuted,
+                            ),
+                          ],
+                          if (canTapTitle) ...[
+                            const SizedBox(width: 2),
+                            Icon(
+                              Icons.chevron_right_rounded,
+                              size: 19,
+                              color: palette.textMuted,
+                            ),
+                          ],
+                        ],
                       ),
+                      if (subtitle != null)
+                        Text(
+                          subtitle,
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            color: palette.textMuted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
                     ],
                   ),
                 ),
-                if (canSetVoiceStatus)
-                  ActionButton(
-                    kind: ActionButtonKind.icon,
-                    tooltip:
-                        L10n.of(context).ui_set_voice_channel_status_ee4e27cc,
-                    onPressed: _voiceStatusBusy ? null : _editVoiceStatus,
-                    icon: Icon(Icons.edit_note_rounded),
+              ),
+            ),
+            const SizedBox(width: 6),
+            VoiceAudioRouteButton(
+              route: session.audioRoute,
+              size: 40,
+              onPressed: () =>
+                  unawaited(showVoiceAudioOutputSheet(context, session)),
+            ),
+            if (widget.onInvite case final onInvite?) ...[
+              const SizedBox(width: 8),
+              _TopBarIconButton(
+                icon: Icons.person_add_alt_1_rounded,
+                tooltip: L10n.of(context).ui_invite_people_a3ce4cb3,
+                onPressed: () => unawaited(onInvite()),
+              ),
+            ],
+            if (widget.onOpenChat case final onOpenChat?) ...[
+              const SizedBox(width: 8),
+              _TopBarIconButton(
+                icon: Icons.chat_bubble_rounded,
+                tooltip: 'Show chat',
+                onPressed: onOpenChat,
+              ),
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDockHeader(
+    BuildContext context, {
+    required VoiceUiPalette palette,
+    required MobileState mobile,
+    required VoiceSession session,
+    required VoidCallback onToggleDrawer,
+  }) {
+    final showSoundboard = _supportsSoundboard();
+    final soundboardUnavailable =
+        showSoundboard ? _soundboardUnavailableReason(session) : null;
+    final leaveTooltip = callRef != null
+        ? 'Leave call'
+        : channel.type == ChannelType.stage
+            ? 'Exit quietly'
+            : L10n.of(context).ui_leave_voice_dc19c17a;
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(12, 8, 12, 10),
+      child: Column(
+        mainAxisAlignment: MainAxisAlignment.spaceBetween,
+        children: [
+          GestureDetector(
+            behavior: HitTestBehavior.opaque,
+            onTap: onToggleDrawer,
+            child: Semantics(
+              button: true,
+              label: 'Voice settings drawer',
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 28, vertical: 3),
+                child: Container(
+                  width: 38,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: palette.handle,
+                    borderRadius: BorderRadius.circular(2),
                   ),
-                if (!joined &&
-                    (channel.type != ChannelType.stage ||
-                        _stageInstance != null))
-                  ActionButton(
-                    onPressed:
-                        canConnect && !session.connecting && !_rtcPreparing
-                            ? _join
-                            : null,
-                    icon: session.connecting && thisRoom
-                        ? SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2),
-                          )
-                        : Icon(Icons.call_rounded),
-                    label:
-                        Text(_rtcPreparing || (session.connecting && thisRoom)
-                            ? L10n.of(context).ui_connecting_4d2cf951
-                            : callRef != null
-                                ? L10n.of(context).ui_retry_8036af59
-                                : channel.type == ChannelType.stage
-                                    ? L10n.of(context).ui_join_audience_49b9c9c9
-                                    : L10n.of(context).ui_join_voice_f86abe8f),
+                ),
+              ),
+            ),
+          ),
+          Row(
+            mainAxisAlignment: MainAxisAlignment.spaceBetween,
+            children: [
+              _DockControlButton(
+                icon: session.camera
+                    ? Icons.videocam_rounded
+                    : Icons.videocam_off_rounded,
+                tooltip: session.camera ? 'Turn off camera' : 'Turn on camera',
+                highlighted: session.camera,
+                onPressed: session.canStream
+                    ? () => unawaited(
+                        _runVoiceAction(context, session.toggleCamera))
+                    : null,
+              ),
+              _DockControlButton(
+                icon: session.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                tooltip: session.muted
+                    ? L10n.of(context).ui_unmute_bb6972bb
+                    : L10n.of(context).ui_mute_3f609f74,
+                highlighted: session.muted,
+                onPressed: session.canSpeak
+                    ? () =>
+                        unawaited(_runVoiceAction(context, session.toggleMute))
+                    : null,
+              ),
+              _DockControlButton(
+                icon: session.screen
+                    ? Icons.stop_screen_share_rounded
+                    : Icons.mobile_screen_share_rounded,
+                tooltip: session.screen
+                    ? 'Stop sharing screen'
+                    : L10n.of(context).ui_share_your_screen_2fbd40bd,
+                highlighted: session.screen,
+                accentHighlight: session.screen,
+                onPressed: session.canStream
+                    ? () => unawaited(_runVoiceAction(
+                          context,
+                          session.screen
+                              ? session.stopScreenShare
+                              : () => _showScreenShare(context, session),
+                        ))
+                    : null,
+              ),
+              if (showSoundboard)
+                _DockControlButton(
+                  icon: Icons.campaign_rounded,
+                  tooltip: soundboardUnavailable ??
+                      L10n.of(context).ui_soundboard_5a91f77c,
+                  onPressed: soundboardUnavailable == null
+                      ? () => unawaited(_showSoundboard(
+                            context,
+                            ref,
+                            mobile,
+                            session,
+                          ))
+                      : null,
+                )
+              else
+                _DockControlButton(
+                  icon: session.deafened
+                      ? Icons.headset_off_rounded
+                      : Icons.headphones_rounded,
+                  tooltip: session.deafened ? 'Undeafen' : 'Deafen',
+                  highlighted: session.deafened,
+                  onPressed: () => unawaited(
+                    _runVoiceAction(context, session.toggleDeafen),
                   ),
+                ),
+              _DockControlButton(
+                icon: Icons.call_end_rounded,
+                tooltip: leaveTooltip,
+                destructive: true,
+                onPressed: () => unawaited(
+                  _runVoiceAction(context, () => _leaveCall(session)),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDrawerSettings(
+    BuildContext context, {
+    required VoiceUiPalette palette,
+    required VoiceSession session,
+    required KaedeGuild? guild,
+    required bool canSetVoiceStatus,
+    required double bottomSafeArea,
+    required VoidCallback onCollapse,
+  }) {
+    final quickActions = <Widget>[
+      if (widget.onApps case final onApps?)
+        _DrawerActionRow(
+          icon: Icons.grid_view_rounded,
+          title: 'Apps',
+          onTap: () {
+            onCollapse();
+            unawaited(onApps());
+          },
+        ),
+      if (widget.onOpenChat case final onOpenChat?)
+        _DrawerActionRow(
+          icon: Icons.chat_bubble_rounded,
+          title: 'Show Chat',
+          onTap: () {
+            onCollapse();
+            onOpenChat();
+          },
+        ),
+      if (canSetVoiceStatus)
+        _DrawerActionRow(
+          icon: Icons.edit_note_rounded,
+          title: L10n.of(context).ui_voice_channel_status_7c33c678,
+          subtitle: _voiceStatus?.isNotEmpty == true ? _voiceStatus : null,
+          enabled: !_voiceStatusBusy,
+          onTap: () => unawaited(_editVoiceStatus()),
+        ),
+      if (widget.onChannelSettings case final onChannelSettings?)
+        _DrawerActionRow(
+          icon: Icons.tune_rounded,
+          title: L10n.of(context).ui_channel_settings_635bf631,
+          onTap: () {
+            onCollapse();
+            unawaited(onChannelSettings());
+          },
+        ),
+    ];
+
+    final currentRouteName = voiceAudioRouteLabel(context, session.audioRoute);
+    final currentNoise = session.mediaQuality.noiseSuppression;
+    final currentAudio = session.mediaQuality.audio;
+
+    return Padding(
+      padding:
+          EdgeInsets.fromLTRB(16, 6, 16, math.max(24, bottomSafeArea + 16)),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          if (quickActions.isNotEmpty) ...[
+            VoiceSettingsGroupCard(children: quickActions),
+            const SizedBox(height: 20),
+          ],
+          if (channel.type == ChannelType.stage) ...[
+            _stageControls(context, session, guild),
+            const SizedBox(height: 12),
+          ],
+          _DrawerSectionLabel('Voice & Video Settings'),
+          VoiceSettingsGroupCard(
+            children: [
+              _DrawerSwitchRow(
+                icon: session.deafened
+                    ? Icons.headset_off_rounded
+                    : Icons.headphones_rounded,
+                title: 'Deafen',
+                subtitle: 'Disables all sound',
+                value: session.deafened,
+                onChanged: (_) => unawaited(
+                  _runVoiceAction(context, session.toggleDeafen),
+                ),
+              ),
+              _DrawerActionRow(
+                icon: voiceAudioRouteIcon(session.audioRoute),
+                title: 'Change Audio Output',
+                subtitle: currentRouteName,
+                trailing: Icon(
+                  Icons.chevron_right_rounded,
+                  color: palette.textMuted,
+                  size: 22,
+                ),
+                onTap: () => unawaited(
+                  showVoiceAudioOutputSheet(context, session),
+                ),
+              ),
+              if (session.canSpeak && session.canUseVad)
+                _DrawerSwitchRow(
+                  icon: session.pushToTalk
+                      ? Icons.touch_app_rounded
+                      : Icons.graphic_eq_rounded,
+                  title: L10n.of(context).ui_push_to_talk_40dec4c0,
+                  subtitle: 'Hold button to transmit voice',
+                  value: session.pushToTalk,
+                  onChanged: (_) => unawaited(
+                    _runVoiceAction(context, session.toggleInputMode),
+                  ),
+                ),
+              _DrawerSwitchRow(
+                icon: Icons.videocam_rounded,
+                title: 'Only Show Videos',
+                subtitle: "We won't show non-video participants",
+                value: _onlyShowVideos,
+                onChanged: (value) => setState(() => _onlyShowVideos = value),
+              ),
+              _DrawerSwitchRow(
+                icon: Icons.portrait_rounded,
+                title: 'Show My Own Camera',
+                subtitle: 'Show your camera preview in the call',
+                value: _showMyOwnCamera,
+                onChanged: (value) => setState(() => _showMyOwnCamera = value),
+              ),
+              if (widget.onInvite case final onInvite?)
+                _DrawerActionRow(
+                  icon: Icons.person_add_alt_1_rounded,
+                  title: 'Invite a friend',
+                  trailing: Icon(
+                    Icons.chevron_right_rounded,
+                    color: palette.textMuted,
+                    size: 22,
+                  ),
+                  onTap: () {
+                    onCollapse();
+                    unawaited(onInvite());
+                  },
+                ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _DrawerSectionLabel('Noise Suppression'),
+          VoiceSettingsGroupCard(
+            children: [
+              for (final mode in VoiceNoiseSuppression.values)
+                InkWell(
+                  onTap: () => unawaited(
+                    _runVoiceAction(
+                      context,
+                      () => session.setNoiseSuppression(mode),
+                    ),
+                  ),
+                  child: Padding(
+                    padding: const EdgeInsets.symmetric(
+                      horizontal: 16,
+                      vertical: 14,
+                    ),
+                    child: Row(
+                      children: [
+                        Expanded(
+                          child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Text(
+                                mode.label,
+                                style: TextStyle(
+                                  color: palette.text,
+                                  fontSize: 15,
+                                  fontWeight: FontWeight.w600,
+                                ),
+                              ),
+                              const SizedBox(height: 2),
+                              Text(
+                                mode.subtitle,
+                                style: TextStyle(
+                                  color: palette.textMuted,
+                                  fontSize: 12.5,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                        const SizedBox(width: 12),
+                        VoiceRadioIndicator(selected: currentNoise == mode),
+                      ],
+                    ),
+                  ),
+                ),
+            ],
+          ),
+          const SizedBox(height: 20),
+          _DrawerSectionLabel(L10n.of(context).ui_outgoing_audio_4b8c2905),
+          VoiceSettingsGroupCard(
+            children: [
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 14, 16, 12),
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    for (final quality in VoiceAudioQuality.values)
+                      ChoiceChip(
+                        selected: quality == currentAudio,
+                        onSelected: (_) => unawaited(
+                          _runVoiceAction(
+                            context,
+                            () => session.setAudioQuality(quality),
+                          ),
+                        ),
+                        label: Text(
+                          L10n.of(context).ui_value0_value1_kbps_278fa6b3(
+                            quality.label,
+                            '${quality.bitrate ~/ 1000}',
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              _DrawerSwitchRow(
+                icon: Icons.data_saver_on_rounded,
+                title: 'Opus DTX',
+                subtitle: 'Save bandwidth during silence',
+                value: session.mediaQuality.dtx,
+                onChanged: (value) => unawaited(
+                  _runVoiceAction(
+                    context,
+                    () => session.setOpusDtx(value),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildUnjoinedDock(
+    BuildContext context, {
+    required VoiceUiPalette palette,
+    required VoiceSession session,
+    required bool canConnect,
+    required bool connecting,
+    required bool stageUnstarted,
+    required double bottomSafeArea,
+  }) {
+    final canPreMute =
+        channel.type != ChannelType.stage && channel.allows(Permission.speak);
+    final canJoinNow = canConnect && !connecting && !stageUnstarted;
+    final joinText = connecting
+        ? L10n.of(context).ui_connecting_4d2cf951
+        : callRef != null
+            ? L10n.of(context).ui_join_call_a0c061ab
+            : channel.type == ChannelType.stage
+                ? L10n.of(context).ui_join_audience_49b9c9c9
+                : L10n.of(context).ui_join_voice_f86abe8f;
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(14, 8, 14, math.max(12, bottomSafeArea)),
+      child: Container(
+        padding: const EdgeInsets.fromLTRB(12, 10, 12, 12),
+        decoration: BoxDecoration(
+          color: palette.dock,
+          borderRadius: BorderRadius.circular(24),
+          border: Border.all(color: palette.dockBorder),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 36,
+              height: 4,
+              decoration: BoxDecoration(
+                color: palette.handle,
+                borderRadius: BorderRadius.circular(2),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Row(
+              children: [
+                _DockControlButton(
+                  icon:
+                      session.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
+                  tooltip: session.muted
+                      ? L10n.of(context).ui_unmute_bb6972bb
+                      : L10n.of(context).ui_mute_3f609f74,
+                  highlighted: session.muted,
+                  onPressed: canPreMute && !connecting && !session.joined
+                      ? () => session.setPreJoinMuted(!session.muted)
+                      : null,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: SizedBox(
+                    height: 48,
+                    child: FilledButton(
+                      onPressed: canJoinNow ? () => unawaited(_join()) : null,
+                      style: FilledButton.styleFrom(
+                        backgroundColor: palette.joinGreen,
+                        foregroundColor: Colors.white,
+                        disabledBackgroundColor: palette.subtlePillBg,
+                        disabledForegroundColor: palette.textMuted,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(24),
+                        ),
+                        textStyle: const TextStyle(
+                          fontSize: 15.5,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                      child: connecting
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2.2,
+                                color: Colors.white,
+                              ),
+                            )
+                          : Text(
+                              joinText,
+                              maxLines: 1,
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                    ),
+                  ),
+                ),
+                const SizedBox(width: 12),
+                VoiceAudioRouteButton(
+                  route: session.audioRoute,
+                  size: 46,
+                  onPressed: () =>
+                      unawaited(showVoiceAudioOutputSheet(context, session)),
+                ),
+                if (callRef != null && widget.onLeaveCall != null) ...[
+                  const SizedBox(width: 10),
+                  _DockControlButton(
+                    icon: Icons.call_end_rounded,
+                    tooltip: 'Leave call',
+                    destructive: true,
+                    onPressed: () => unawaited(
+                      _runVoiceAction(context, () => _leaveCall(session)),
+                    ),
+                  ),
+                ],
               ],
             ),
-          ),
-          if (channel.type == ChannelType.stage)
-            _stageControls(context, session, guild),
-          if (!canConnect)
-            const _VoiceNotice(
-              icon: Icons.lock_outline_rounded,
-              text: 'You do not have permission to join this voice channel.',
-            ),
-          if (thisRoom)
-            if (session.activeElsewhereClient case final activeClient?)
-              _VoiceTakeoverNotice(
-                activeClient: activeClient,
-                moving: session.connecting,
-                onMove: () => session.connect(
-                  channel,
-                  callRef: callRef,
-                  force: true,
-                  takeover: true,
-                ),
-                onCancel: () => session.leave(),
-              )
-            else if (session.error case final error?)
-              _VoiceNotice(icon: Icons.error_outline_rounded, text: error),
-          if (thisRoom && session.videoNotice != null)
-            _VoiceNotice(
-                icon: Icons.videocam_outlined, text: session.videoNotice!),
-          Expanded(
-            child: !joined
-                ? _rtcPreparing || (thisRoom && session.connecting)
-                    ? const Center(child: CircularProgressIndicator())
-                    : _VoiceEmpty(canConnect: canConnect)
-                : reconnecting
-                    ? Center(
-                        child: Column(
-                          mainAxisSize: MainAxisSize.min,
-                          children: [
-                            CircularProgressIndicator(),
-                            SizedBox(height: 14),
-                            Text(L10n.of(context)
-                                .ui_restoring_voice_connection_7ca9f98c),
-                          ],
-                        ),
-                      )
-                    : channel.type == ChannelType.stage
-                        ? _StageParticipantRoster(
-                            participants: participants,
-                            session: session,
-                            mobile: mobile,
-                            guild: guild,
-                            channel: channel,
-                          )
-                        : GridView.builder(
-                            padding: EdgeInsets.all(12),
-                            gridDelegate:
-                                SliverGridDelegateWithMaxCrossAxisExtent(
-                              maxCrossAxisExtent: 420,
-                              childAspectRatio: 16 / 10,
-                              crossAxisSpacing: 10,
-                              mainAxisSpacing: 10,
-                            ),
-                            itemCount: videoTiles.length,
-                            itemBuilder: (context, index) => _ParticipantTile(
-                              participant: videoTiles[index].participant,
-                              source: videoTiles[index].source,
-                              knownName: _knownVoiceParticipantName(
-                                mobile,
-                                videoTiles[index].participant.identity,
-                              ),
-                              session: session,
-                              guild: guild,
-                              actorRef: mobile.user?.ref,
-                              targetMember: guild == null
-                                  ? null
-                                  : guildMemberByIdentity(
-                                      mobile.guildMembers[guild.ref] ??
-                                          const <GuildMember>[],
-                                      videoTiles[index].participant.identity,
-                                    ),
-                              channel: channel,
-                            ),
-                          ),
-          ),
-          if (joined) _controls(context, ref, mobile, session),
-        ],
+          ],
+        ),
       ),
     );
   }
@@ -522,7 +1415,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                     ),
                   ActionChip(
                     label: Text(L10n.of(context).ui_more_06a440fc),
-                    avatar: Icon(Icons.emoji_emotions_outlined, size: 18),
+                    avatar: const Icon(Icons.emoji_emotions_outlined, size: 18),
                     onPressed: () async {
                       final emoji = await showComposerEmojiPicker(
                         dialogContext,
@@ -643,7 +1536,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
       _voiceStartedAt = startedAt;
     }
     if (startedAt != null) {
-      _voiceElapsedTimer = Timer.periodic(Duration(seconds: 1), (_) {
+      _voiceElapsedTimer = Timer.periodic(const Duration(seconds: 1), (_) {
         if (mounted) setState(() {});
       });
     }
@@ -667,10 +1560,10 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     VoiceSession session,
     KaedeGuild? guild,
   ) {
-    if (!_stageLoaded) return SizedBox.shrink();
+    if (!_stageLoaded) return const SizedBox.shrink();
     if (_stageInstance == null) {
       return Padding(
-        padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
         child: Row(
           children: [
             Expanded(
@@ -682,7 +1575,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
             if (_canManageStage)
               ActionButton(
                 onPressed: _stageLoading ? null : _startStage,
-                icon: Icon(Icons.mic_rounded),
+                icon: const Icon(Icons.mic_rounded),
                 label: Text(L10n.of(context).ui_start_stage_1d128645),
               ),
           ],
@@ -697,64 +1590,57 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     final suppressed = localOccupancy?['suppressed'] == true;
     final requested = localOccupancy?['request_to_speak_timestamp'] != null;
     if (!_canManageStage && (!session.joined || guild == null)) {
-      return SizedBox.shrink();
+      return const SizedBox.shrink();
     }
-    return Padding(
-      padding: EdgeInsets.fromLTRB(16, 0, 16, 8),
-      child: Wrap(
-        alignment: WrapAlignment.end,
-        spacing: 8,
-        children: [
-          if (session.joined && guild != null)
-            if (suppressed)
-              ActionButton(
-                kind: ActionButtonKind.text,
-                onPressed:
-                    requested || channel.allows(Permission.requestToSpeak)
-                        ? () => _runVoiceAction(
-                              context,
-                              () => session.requestToSpeak(
-                                guild.ref,
-                                requested: !requested,
-                              ),
-                            )
-                        : null,
-                icon: Icon(requested
-                    ? Icons.pan_tool_alt_outlined
-                    : Icons.front_hand_outlined),
-                label: Text(requested
-                    ? L10n.of(context).ui_cancel_request_28568fb6
-                    : L10n.of(context).ui_request_to_speak_1e2c1da5),
-              )
-            else
-              ActionButton(
-                kind: ActionButtonKind.text,
-                onPressed: () => _runVoiceAction(
+    return VoiceSettingsGroupCard(
+      children: [
+        if (session.joined && guild != null)
+          if (suppressed)
+            _DrawerActionRow(
+              icon: requested
+                  ? Icons.pan_tool_alt_outlined
+                  : Icons.front_hand_outlined,
+              title: requested
+                  ? L10n.of(context).ui_cancel_request_28568fb6
+                  : L10n.of(context).ui_request_to_speak_1e2c1da5,
+              enabled: requested || channel.allows(Permission.requestToSpeak),
+              onTap: () => unawaited(
+                _runVoiceAction(
+                  context,
+                  () => session.requestToSpeak(
+                    guild.ref,
+                    requested: !requested,
+                  ),
+                ),
+              ),
+            )
+          else
+            _DrawerActionRow(
+              icon: Icons.hearing_outlined,
+              title: L10n.of(context).ui_move_to_audience_de051085,
+              onTap: () => unawaited(
+                _runVoiceAction(
                   context,
                   () => session.moveSelfToStageAudience(guild.ref),
                 ),
-                icon: Icon(Icons.hearing_outlined),
-                label: Text(L10n.of(context).ui_move_to_audience_de051085),
-              ),
-          if (_canManageStage) ...[
-            ActionButton(
-              kind: ActionButtonKind.text,
-              onPressed: _stageLoading ? null : _editStage,
-              icon: Icon(Icons.edit_rounded),
-              label: Text(L10n.of(context).ui_edit_topic_93089e9e),
-            ),
-            ActionButton(
-              kind: ActionButtonKind.text,
-              onPressed: _stageLoading ? null : _endStage,
-              icon: Icon(Icons.stop_circle_outlined),
-              label: Text(L10n.of(context).ui_end_stage_2bd54b88),
-              style: TextButton.styleFrom(
-                foregroundColor: Theme.of(context).colorScheme.error,
               ),
             ),
-          ],
+        if (_canManageStage) ...[
+          _DrawerActionRow(
+            icon: Icons.edit_rounded,
+            title: L10n.of(context).ui_edit_topic_93089e9e,
+            enabled: !_stageLoading,
+            onTap: () => unawaited(_editStage()),
+          ),
+          _DrawerActionRow(
+            icon: Icons.stop_circle_outlined,
+            title: L10n.of(context).ui_end_stage_2bd54b88,
+            destructive: true,
+            enabled: !_stageLoading,
+            onTap: () => unawaited(_endStage()),
+          ),
         ],
-      ),
+      ],
     );
   }
 
@@ -1046,172 +1932,6 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     );
   }
 
-  Widget _controls(
-    BuildContext context,
-    WidgetRef ref,
-    MobileState mobile,
-    VoiceSession session,
-  ) {
-    final soundboardUnavailable = _soundboardUnavailableReason(session);
-    return Material(
-      color: context.kaede.panel,
-      child: SafeArea(
-        top: false,
-        child: Padding(
-          padding: EdgeInsets.fromLTRB(12, 10, 12, 12),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              if (session.pushToTalk)
-                Padding(
-                  padding: EdgeInsets.only(bottom: 8),
-                  child: SizedBox(
-                    width: double.infinity,
-                    child: Listener(
-                      onPointerDown: (_) => unawaited(_runVoiceAction(
-                        context,
-                        () => session.setPushHeld(true),
-                      )),
-                      onPointerUp: (_) => unawaited(_runVoiceAction(
-                        context,
-                        () => session.setPushHeld(false),
-                      )),
-                      onPointerCancel: (_) => unawaited(_runVoiceAction(
-                        context,
-                        () => session.setPushHeld(false),
-                      )),
-                      child: ActionButton(
-                        kind: ActionButtonKind.tonal,
-                        onPressed: () {},
-                        icon: Icon(session.pushHeld
-                            ? Icons.mic_rounded
-                            : Icons.mic_off_rounded),
-                        label: Text(session.pushHeld
-                            ? L10n.of(context)
-                                .ui_transmitting_release_to_stop_a7501aad
-                            : L10n.of(context).ui_hold_to_talk_957f6511),
-                      ),
-                    ),
-                  ),
-                ),
-              Row(
-                children: [
-                  if (widget.onApps case final onApps?)
-                    Expanded(
-                      child: _control(
-                        context,
-                        Icons.apps_rounded,
-                        'Apps',
-                        onApps,
-                      ),
-                    ),
-                  Expanded(
-                      child: _control(
-                    context,
-                    session.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                    session.muted ? 'Unmute' : 'Mute',
-                    session.canSpeak ? session.toggleMute : null,
-                    selected: session.muted,
-                  )),
-                  Expanded(
-                      child: _control(
-                    context,
-                    session.deafened
-                        ? Icons.headset_off_rounded
-                        : Icons.headphones_rounded,
-                    session.deafened ? 'Undeafen' : 'Deafen',
-                    session.toggleDeafen,
-                    selected: session.deafened,
-                  )),
-                  Expanded(
-                      child: _control(
-                    context,
-                    session.camera
-                        ? Icons.videocam_rounded
-                        : Icons.videocam_off,
-                    session.camera ? 'Camera off' : 'Camera',
-                    session.canStream ? session.toggleCamera : null,
-                    selected: session.camera,
-                  )),
-                  Expanded(
-                      child: _control(
-                    context,
-                    Icons.screen_share_rounded,
-                    session.screen ? 'Stop sharing' : 'Share',
-                    session.canStream
-                        ? session.screen
-                            ? session.stopScreenShare
-                            : () => _showScreenShare(context, session)
-                        : null,
-                    selected: session.screen,
-                  )),
-                  if (soundboardChannelSupported(
-                        channelType: channel.type == ChannelType.voice ? 2 : 13,
-                        directCall: callRef != null,
-                      ) &&
-                      channel.allows(Permission.speak) &&
-                      channel.allows(Permission.useSoundboard))
-                    Expanded(
-                        child: _control(
-                      context,
-                      Icons.music_note_rounded,
-                      'Sounds',
-                      soundboardUnavailable == null
-                          ? () => _showSoundboard(
-                                context,
-                                ref,
-                                mobile,
-                                session,
-                              )
-                          : null,
-                      tooltip: soundboardUnavailable,
-                    )),
-                  Expanded(
-                      child: _control(
-                    context,
-                    session.audioRoute == VoiceAudioRoute.bluetooth
-                        ? Icons.bluetooth_audio_rounded
-                        : session.audioRoute == VoiceAudioRoute.speaker
-                            ? Icons.volume_up_rounded
-                            : Icons.phone_android_rounded,
-                    'Audio',
-                    () => _showAudioRoutes(context, session),
-                  )),
-                  if (callRef == null)
-                    Expanded(
-                      child: _control(
-                        context,
-                        Icons.call_end_rounded,
-                        channel.type == ChannelType.stage
-                            ? 'Exit quietly'
-                            : 'Leave',
-                        () => session.leave(),
-                        destructive: true,
-                      ),
-                    ),
-                ],
-              ),
-              if (session.canSpeak && session.canUseVad)
-                ActionButton(
-                  kind: ActionButtonKind.text,
-                  onPressed: () => _runVoiceAction(
-                    context,
-                    session.toggleInputMode,
-                  ),
-                  icon: Icon(session.pushToTalk
-                      ? Icons.touch_app_rounded
-                      : Icons.graphic_eq_rounded),
-                  label: Text(session.pushToTalk
-                      ? L10n.of(context).ui_push_to_talk_40dec4c0
-                      : L10n.of(context).ui_voice_activity_88bfed22),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
   Future<void> _showSoundboard(
     BuildContext context,
     WidgetRef ref,
@@ -1275,7 +1995,6 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
   ) async {
     var screen = session.mediaQuality.screen;
     var audio = session.mediaQuality.audio;
-    final dtx = session.mediaQuality.dtx;
     var starting = false;
     await showModalBottomSheet<void>(
       context: context,
@@ -1308,7 +2027,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                       color: context.kaede.coralText,
                     ),
                   ),
-                  SizedBox(width: 12),
+                  const SizedBox(width: 12),
                   Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1325,18 +2044,18 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                   ),
                 ],
               ),
-              SizedBox(height: 22),
+              const SizedBox(height: 22),
               Text(L10n.of(context).ui_video_quality_7fef5a25,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: context.kaede.muted,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.8,
                       )),
-              SizedBox(height: 8),
+              const SizedBox(height: 8),
               GridView.count(
                 crossAxisCount: 2,
                 shrinkWrap: true,
-                physics: NeverScrollableScrollPhysics(),
+                physics: const NeverScrollableScrollPhysics(),
                 mainAxisSpacing: 8,
                 crossAxisSpacing: 8,
                 childAspectRatio: 2.35,
@@ -1351,14 +2070,14 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                     ),
                 ],
               ),
-              SizedBox(height: 20),
+              const SizedBox(height: 20),
               Text(L10n.of(context).ui_outgoing_audio_4b8c2905,
                   style: Theme.of(context).textTheme.labelSmall?.copyWith(
                         color: context.kaede.muted,
                         fontWeight: FontWeight.w800,
                         letterSpacing: 0.8,
                       )),
-              SizedBox(height: 8),
+              const SizedBox(height: 8),
               Wrap(
                 spacing: 7,
                 runSpacing: 7,
@@ -1374,15 +2093,15 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                     ),
                 ],
               ),
-              SizedBox(height: 8),
+              const SizedBox(height: 8),
               Text(
                 L10n.of(context)
                     .ui_bitrate_is_an_upper_target_opus_automatically_3a7120a2,
                 style: TextStyle(fontSize: 12, color: context.kaede.muted),
               ),
-              SizedBox(height: 16),
+              const SizedBox(height: 16),
               Container(
-                padding: EdgeInsets.all(13),
+                padding: const EdgeInsets.all(13),
                 decoration: BoxDecoration(
                   color: context.kaede.panel,
                   borderRadius: BorderRadius.circular(12),
@@ -1392,7 +2111,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                   children: [
                     Icon(Icons.shield_outlined,
                         size: 20, color: context.kaede.muted),
-                    SizedBox(width: 9),
+                    const SizedBox(width: 9),
                     Expanded(
                       child: Text(
                         L10n.of(context)
@@ -1406,18 +2125,19 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                   ],
                 ),
               ),
-              SizedBox(height: 18),
+              const SizedBox(height: 18),
               ActionButton(
                 onPressed: starting
                     ? null
                     : () async {
                         setSheetState(() => starting = true);
                         try {
-                          await session.startScreenShare(MobileMediaQuality(
-                            screen: screen,
-                            audio: audio,
-                            dtx: dtx,
-                          ));
+                          await session.startScreenShare(
+                            session.mediaQuality.copyWith(
+                              screen: screen,
+                              audio: audio,
+                            ),
+                          );
                           final chooserWasPresented = !kIsWeb &&
                               defaultTargetPlatform == TargetPlatform.iOS;
                           if (sheetContext.mounted &&
@@ -1430,7 +2150,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                               SnackBar(
                                 content: Text(userFacingError(
                                   error,
-                                  summary: L10n.of(context)
+                                  summary: L10n.of(sheetContext)
                                       .ui_could_not_start_screen_sharing_a459a6a5,
                                 )),
                               ),
@@ -1442,7 +2162,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                           }
                         }
                       },
-                icon: Icon(Icons.screen_share_rounded),
+                icon: const Icon(Icons.screen_share_rounded),
                 label: Text(starting
                     ? L10n.of(context).ui_starting_73727cef
                     : L10n.of(context).ui_choose_what_to_share_66a4c034),
@@ -1473,7 +2193,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
         child: InkWell(
           onTap: onTap,
           child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
             child: Row(
               children: [
                 Expanded(
@@ -1484,7 +2204,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                       Text(title,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
-                          style: TextStyle(fontWeight: FontWeight.w700)),
+                          style: const TextStyle(fontWeight: FontWeight.w700)),
                       Text(subtitle,
                           maxLines: 1,
                           overflow: TextOverflow.ellipsis,
@@ -1500,92 +2220,6 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
             ),
           ),
         ),
-      );
-
-  Future<void> _showAudioRoutes(
-    BuildContext context,
-    VoiceSession session,
-  ) async {
-    final routes = await session.availableAudioRoutes();
-    if (!context.mounted) return;
-    final selected = await showModalBottomSheet<VoiceAudioRoute>(
-      context: context,
-      showDragHandle: true,
-      builder: (context) => SafeArea(
-        child: RadioGroup<VoiceAudioRoute>(
-          groupValue: session.audioRoute,
-          onChanged: (value) => Navigator.pop(context, value),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Padding(
-                padding: EdgeInsets.fromLTRB(20, 2, 20, 10),
-                child: Text(L10n.of(context).ui_select_audio_output_a5576730,
-                    style: Theme.of(context).textTheme.titleLarge),
-              ),
-              for (final route in routes)
-                RadioListTile<VoiceAudioRoute>(
-                  value: route,
-                  secondary: Icon(switch (route) {
-                    VoiceAudioRoute.phone => Icons.phone_android_rounded,
-                    VoiceAudioRoute.speaker => Icons.volume_up_rounded,
-                    VoiceAudioRoute.bluetooth => Icons.bluetooth_audio_rounded,
-                  }),
-                  title: Text(switch (route) {
-                    VoiceAudioRoute.phone => L10n.of(context).ui_phone_4930944f,
-                    VoiceAudioRoute.speaker =>
-                      L10n.of(context).ui_speaker_6c7955e2,
-                    VoiceAudioRoute.bluetooth =>
-                      L10n.of(context).ui_bluetooth_headset_a4c74b8b,
-                  }),
-                ),
-            ],
-          ),
-        ),
-      ),
-    );
-    if (selected != null) await session.selectAudioRoute(selected);
-  }
-
-  Widget _control(BuildContext context, IconData icon, String label,
-          Future<void> Function()? tap,
-          {bool selected = false, bool destructive = false, String? tooltip}) =>
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          IconButton.filledTonal(
-            tooltip: tooltip ?? label,
-            onPressed: tap == null ? null : () => _runVoiceAction(context, tap),
-            style: IconButton.styleFrom(
-              backgroundColor: destructive
-                  ? context.kaede.dangerSoft
-                  : selected
-                      ? context.kaede.coralSoft
-                      : context.kaede.raised,
-              foregroundColor: destructive
-                  ? context.kaede.danger
-                  : selected
-                      ? context.kaede.coralText
-                      : context.kaede.text,
-              disabledBackgroundColor: context.kaede.panel,
-              disabledForegroundColor: context.kaede.muted,
-            ),
-            icon: Icon(icon, size: 21),
-          ),
-          SizedBox(height: 3),
-          Text(label,
-              maxLines: 1,
-              overflow: TextOverflow.ellipsis,
-              style: TextStyle(
-                fontSize: 10,
-                fontWeight: FontWeight.w600,
-                color: destructive
-                    ? context.kaede.danger
-                    : tap == null
-                        ? context.kaede.muted
-                        : context.kaede.textSoft,
-              )),
-        ],
       );
 
   Future<void> _runVoiceAction(
@@ -1607,20 +2241,935 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
   }
 }
 
+final class _VoiceDockHeaderDelegate extends SliverPersistentHeaderDelegate {
+  const _VoiceDockHeaderDelegate({
+    required this.height,
+    required this.background,
+    required this.child,
+  });
+
+  final double height;
+  final Color background;
+  final Widget child;
+
+  @override
+  double get minExtent => height;
+
+  @override
+  double get maxExtent => height;
+
+  @override
+  Widget build(
+    BuildContext context,
+    double shrinkOffset,
+    bool overlapsContent,
+  ) =>
+      ColoredBox(
+        color: background,
+        child: SizedBox(height: height, child: child),
+      );
+
+  @override
+  bool shouldRebuild(covariant _VoiceDockHeaderDelegate oldDelegate) => true;
+}
+
+final class _TopBarIconButton extends StatelessWidget {
+  const _TopBarIconButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(12),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed,
+          child: SizedBox.square(
+            dimension: 40,
+            child: Icon(icon, size: 22, color: palette.text),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _DockControlButton extends StatelessWidget {
+  const _DockControlButton({
+    required this.icon,
+    required this.tooltip,
+    required this.onPressed,
+    this.highlighted = false,
+    this.accentHighlight = false,
+    this.destructive = false,
+  });
+
+  final IconData icon;
+  final String tooltip;
+  final VoidCallback? onPressed;
+  final bool highlighted;
+  final bool accentHighlight;
+  final bool destructive;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    final enabled = onPressed != null;
+    final Color background;
+    final Color foreground;
+    if (destructive) {
+      background = palette.hangUpRed;
+      foreground = Colors.white;
+    } else if (!enabled) {
+      background = Colors.transparent;
+      foreground = palette.textMuted.withValues(alpha: 0.42);
+    } else if (accentHighlight) {
+      background = palette.joinGreen;
+      foreground = Colors.white;
+    } else if (highlighted) {
+      background = palette.activePillBg;
+      foreground = palette.activePillFg;
+    } else {
+      background = Colors.transparent;
+      foreground = palette.text;
+    }
+
+    return Tooltip(
+      message: tooltip,
+      child: Material(
+        color: background,
+        borderRadius: BorderRadius.circular(16),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onPressed,
+          child: SizedBox.square(
+            dimension: 48,
+            child: Icon(icon, size: 24, color: foreground),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _DrawerSectionLabel extends StatelessWidget {
+  const _DrawerSectionLabel(this.title);
+
+  final String title;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(left: 4, bottom: 8),
+      child: Text(
+        title,
+        style: TextStyle(
+          color: palette.textMuted,
+          fontSize: 13.5,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+    );
+  }
+}
+
+final class _DrawerActionRow extends StatelessWidget {
+  const _DrawerActionRow({
+    required this.icon,
+    required this.title,
+    required this.onTap,
+    this.subtitle,
+    this.trailing,
+    this.destructive = false,
+    this.enabled = true,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final Widget? trailing;
+  final VoidCallback onTap;
+  final bool destructive;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    final color = !enabled
+        ? palette.textMuted.withValues(alpha: 0.48)
+        : destructive
+            ? palette.hangUpRed
+            : palette.text;
+    return InkWell(
+      onTap: enabled ? onTap : null,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+        child: Row(
+          children: [
+            Icon(icon, size: 22, color: color),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: TextStyle(
+                      color: color,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (subtitle case final note? when note.isNotEmpty) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      note,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: TextStyle(
+                        color: palette.textMuted,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            if (trailing case final widget?) ...[
+              const SizedBox(width: 8),
+              widget,
+            ],
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _DrawerSwitchRow extends StatelessWidget {
+  const _DrawerSwitchRow({
+    required this.icon,
+    required this.title,
+    required this.value,
+    required this.onChanged,
+    this.subtitle,
+  });
+
+  final IconData icon;
+  final String title;
+  final String? subtitle;
+  final bool value;
+  final ValueChanged<bool> onChanged;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    return InkWell(
+      onTap: () => onChanged(!value),
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(16, 10, 10, 10),
+        child: Row(
+          children: [
+            Icon(icon, size: 22, color: palette.text),
+            const SizedBox(width: 16),
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      color: palette.text,
+                      fontSize: 15,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+                  if (subtitle case final note?) ...[
+                    const SizedBox(height: 2),
+                    Text(
+                      note,
+                      style: TextStyle(
+                        color: palette.textMuted,
+                        fontSize: 12.5,
+                      ),
+                    ),
+                  ],
+                ],
+              ),
+            ),
+            const SizedBox(width: 8),
+            Switch(
+              value: value,
+              onChanged: onChanged,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _AddPeoplePromptRow extends StatelessWidget {
+  const _AddPeoplePromptRow({required this.onTap});
+
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 10),
+      child: Material(
+        color: Colors.transparent,
+        borderRadius: BorderRadius.circular(14),
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 10),
+            child: Row(
+              children: [
+                Icon(
+                  Icons.person_add_alt_1_rounded,
+                  size: 24,
+                  color: palette.text,
+                ),
+                const SizedBox(width: 14),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        'Add people to Voice Chat',
+                        style: TextStyle(
+                          color: palette.text,
+                          fontSize: 15,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 2),
+                      Text(
+                        'Let others know you are here!',
+                        style: TextStyle(
+                          color: palette.textMuted,
+                          fontSize: 12.5,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+                Icon(
+                  Icons.chevron_right_rounded,
+                  color: palette.textMuted,
+                  size: 22,
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _VoiceInputModePill extends StatelessWidget {
+  const _VoiceInputModePill({
+    required this.pushToTalk,
+    required this.onToggle,
+  });
+
+  final bool pushToTalk;
+  final Future<void> Function() onToggle;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    final foreground = pushToTalk ? context.kaede.coralText : palette.text;
+    final iconColor = pushToTalk ? context.kaede.coralText : palette.textMuted;
+    final label = pushToTalk
+        ? L10n.of(context).ui_push_to_talk_40dec4c0
+        : L10n.of(context).ui_voice_activity_88bfed22;
+    final tooltip = pushToTalk
+        ? 'Switch to ${L10n.of(context).ui_voice_activity_88bfed22}'
+        : 'Switch to ${L10n.of(context).ui_push_to_talk_40dec4c0}';
+
+    return Padding(
+      padding: EdgeInsets.fromLTRB(14, 2, 14, pushToTalk ? 8 : 10),
+      child: Center(
+        child: AsyncAction(
+          onAction: onToggle,
+          builder: (context, run, busy) => Tooltip(
+            message: tooltip,
+            child: Material(
+              color: pushToTalk ? context.kaede.coralSoft : palette.dock,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(999),
+                side: BorderSide(
+                  color: pushToTalk
+                      ? palette.accent.withValues(alpha: 0.48)
+                      : palette.dockBorder,
+                ),
+              ),
+              clipBehavior: Clip.antiAlias,
+              child: InkWell(
+                onTap: run,
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 14,
+                    vertical: 8,
+                  ),
+                  child: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      if (busy)
+                        SizedBox.square(
+                          dimension: 15,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: foreground,
+                          ),
+                        )
+                      else
+                        Icon(
+                          pushToTalk
+                              ? Icons.touch_app_rounded
+                              : Icons.graphic_eq_rounded,
+                          size: 16,
+                          color: iconColor,
+                        ),
+                      const SizedBox(width: 7),
+                      Text(
+                        label,
+                        style: TextStyle(
+                          color: foreground,
+                          fontSize: 13,
+                          fontWeight:
+                              pushToTalk ? FontWeight.w700 : FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(width: 6),
+                      Icon(
+                        Icons.swap_horiz_rounded,
+                        size: 15,
+                        color: iconColor,
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _PushToTalkBar extends StatelessWidget {
+  const _PushToTalkBar({
+    required this.session,
+    required this.onRunAction,
+  });
+
+  final VoiceSession session;
+  final Future<void> Function(Future<void> Function() operation) onRunAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    final canTransmit = session.canSpeak && !session.muted;
+    final transmitting = canTransmit && session.pushHeld;
+    final background = !canTransmit
+        ? palette.dock
+        : transmitting
+            ? palette.joinGreen
+            : context.kaede.coralSoft;
+    final borderColor = !canTransmit
+        ? palette.dockBorder
+        : transmitting
+            ? palette.joinGreen
+            : palette.accent.withValues(alpha: 0.52);
+    final foreground = !canTransmit
+        ? palette.textMuted
+        : transmitting
+            ? Colors.white
+            : context.kaede.coralText;
+    final label = !session.canSpeak
+        ? 'Speaking unavailable'
+        : session.muted
+            ? 'Unmute to use Push to Talk'
+            : transmitting
+                ? L10n.of(context).ui_transmitting_release_to_stop_a7501aad
+                : L10n.of(context).ui_hold_to_talk_957f6511;
+
+    final button = AnimatedContainer(
+      duration: const Duration(milliseconds: 110),
+      height: 50,
+      decoration: BoxDecoration(
+        color: background,
+        borderRadius: BorderRadius.circular(18),
+        border: Border.all(color: borderColor),
+        boxShadow: transmitting
+            ? [
+                BoxShadow(
+                  color: palette.joinGreen.withValues(alpha: 0.32),
+                  blurRadius: 14,
+                ),
+              ]
+            : null,
+      ),
+      child: Center(
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                !canTransmit
+                    ? Icons.mic_off_rounded
+                    : transmitting
+                        ? Icons.mic_rounded
+                        : Icons.touch_app_rounded,
+                size: 20,
+                color: foreground,
+              ),
+              const SizedBox(width: 9),
+              Flexible(
+                child: Text(
+                  label,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: foreground,
+                    fontWeight: FontWeight.w700,
+                    fontSize: 14.5,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(14, 0, 14, 10),
+      child: SizedBox(
+        width: double.infinity,
+        child: Semantics(
+          button: true,
+          enabled: canTransmit,
+          label: label,
+          child: canTransmit
+              ? Listener(
+                  onPointerDown: (_) {
+                    unawaited(HapticFeedback.selectionClick());
+                    unawaited(onRunAction(() => session.setPushHeld(true)));
+                  },
+                  onPointerUp: (_) =>
+                      unawaited(onRunAction(() => session.setPushHeld(false))),
+                  onPointerCancel: (_) =>
+                      unawaited(onRunAction(() => session.setPushHeld(false))),
+                  child: button,
+                )
+              : button,
+        ),
+      ),
+    );
+  }
+}
+
+final class _NoActiveVideosState extends StatelessWidget {
+  const _NoActiveVideosState({required this.onShowAll});
+
+  final VoidCallback onShowAll;
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(28),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Icon(
+              Icons.videocam_off_outlined,
+              size: 44,
+              color: palette.textMuted,
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'No one is sharing video right now',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: palette.text,
+                fontSize: 16,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 14),
+            OutlinedButton(
+              onPressed: onShowAll,
+              child: const Text('Show all participants'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _UnjoinedStageBody extends ConsumerWidget {
+  const _UnjoinedStageBody({
+    required this.channel,
+    required this.mobile,
+    required this.canConnect,
+    required this.stageUnstarted,
+    required this.canManageStage,
+    required this.stageLoading,
+    required this.onStartStage,
+  });
+
+  final KaedeChannel channel;
+  final MobileState mobile;
+  final bool canConnect;
+  final bool stageUnstarted;
+  final bool canManageStage;
+  final bool stageLoading;
+  final Future<void> Function() onStartStage;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final palette = VoiceUiPalette.of(context);
+    final guildRef = channel.guildRef;
+    final roster = guildRef == null
+        ? const AsyncData<List<ChannelVoiceMember>>(<ChannelVoiceMember>[])
+        : ref.watch(
+            channelVoiceRosterProvider((guild: guildRef, channel: channel.ref)),
+          );
+    final occupants = roster.asData?.value ?? const <ChannelVoiceMember>[];
+    if (!canConnect) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.lock_outline_rounded,
+                  color: palette.textMuted, size: 52),
+              const SizedBox(height: 14),
+              Text(
+                L10n.of(context).ui_voice_unavailable_d810746f,
+                style: Theme.of(context)
+                    .textTheme
+                    .headlineSmall
+                    ?.copyWith(color: palette.text),
+              ),
+              const SizedBox(height: 8),
+              Text(
+                L10n.of(context)
+                    .ui_a_guild_role_or_channel_permission_is_prevent_3514b22a,
+                textAlign: TextAlign.center,
+                style: TextStyle(color: palette.textMuted),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    if (stageUnstarted) {
+      return Center(
+        child: Padding(
+          padding: const EdgeInsets.all(32),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(Icons.record_voice_over_outlined,
+                  color: palette.textMuted, size: 52),
+              const SizedBox(height: 14),
+              Text(
+                L10n.of(context).ui_this_stage_hasn_t_started_yet_4fb4ee3f,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  color: palette.text,
+                  fontSize: 16.5,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+              if (canManageStage) ...[
+                const SizedBox(height: 16),
+                ActionButton(
+                  onPressed: stageLoading ? null : onStartStage,
+                  icon: const Icon(Icons.mic_rounded),
+                  label: Text(L10n.of(context).ui_start_stage_1d128645),
+                ),
+              ],
+            ],
+          ),
+        ),
+      );
+    }
+    if (occupants.isNotEmpty && guildRef != null) {
+      final members = <EntityRef, GuildMember>{
+        for (final member
+            in mobile.guildMembers[guildRef] ?? const <GuildMember>[])
+          member.user.ref: member,
+      };
+      return Center(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Wrap(
+                alignment: WrapAlignment.center,
+                spacing: 16,
+                runSpacing: 16,
+                children: [
+                  for (final occupant in occupants)
+                    _buildOccupantCard(
+                      context,
+                      palette,
+                      occupant,
+                      members[occupant.ref],
+                    ),
+                ],
+              ),
+              const SizedBox(height: 18),
+              Text(
+                '${occupants.length} ${occupants.length == 1 ? 'person' : 'people'} in voice',
+                style: TextStyle(
+                  color: palette.textMuted,
+                  fontSize: 13.5,
+                  fontWeight: FontWeight.w500,
+                ),
+              ),
+            ],
+          ),
+        ),
+      );
+    }
+    return Center(
+      child: Padding(
+        padding: const EdgeInsets.all(32),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              "No one's here yet!",
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: palette.text,
+                fontSize: 17,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              'When you are ready to talk, just hop in.',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                color: palette.textMuted,
+                fontSize: 14,
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOccupantCard(
+    BuildContext context,
+    VoiceUiPalette palette,
+    ChannelVoiceMember occupant,
+    GuildMember? member,
+  ) {
+    final isSelf = mobile.user?.ref == occupant.ref;
+    final user = isSelf
+        ? mobile.user
+        : mobile.userProfiles[occupant.ref] ?? member?.user ?? occupant.user;
+    final name = member?.nickname ??
+        occupant.nickname ??
+        user?.name ??
+        occupant.ref.wire.split('@').first;
+    return SizedBox(
+      width: 82,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          if (user != null)
+            UserAvatar(user: user, radius: 28)
+          else
+            CircleAvatar(
+              radius: 28,
+              backgroundColor: context.kaede.coralSoft,
+              child: Text(
+                name.isEmpty ? '?' : name.characters.first.toUpperCase(),
+                style:
+                    const TextStyle(fontSize: 22, fontWeight: FontWeight.w700),
+              ),
+            ),
+          const SizedBox(height: 8),
+          Text(
+            name,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              color: palette.text,
+              fontSize: 13,
+              fontWeight: FontWeight.w600,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class VoiceRoomMedia extends StatelessWidget {
+  const VoiceRoomMedia({
+    required this.participants,
+    required this.tileBuilder,
+    this.stageSession,
+    this.singleHero = false,
+    super.key,
+  });
+
+  final List<Participant> participants;
+  final Widget Function(Participant, TrackSource) tileBuilder;
+  final VoiceSession? stageSession;
+  final bool singleHero;
+
+  @override
+  Widget build(BuildContext context) {
+    // Codec variants of the same screen count as a single share, even while
+    // the receiver is still waiting for its first subscribed video track.
+    final sharing = participants
+        .where((participant) => participant.videoTrackPublications.any(
+            (publication) =>
+                publication.source == TrackSource.screenShareVideo &&
+                !publication.muted))
+        .toList();
+    final stage = stageSession;
+    final people = stage == null
+        ? _peopleView(participants)
+        : _StageParticipantRoster(
+            participants: participants,
+            session: stage,
+            tileBuilder: (participant) =>
+                tileBuilder(participant, TrackSource.camera),
+          );
+    if (sharing.isEmpty) return people;
+    final l10n = L10n.of(context);
+    return DefaultTabController(
+      length: 2,
+      child: Column(children: [
+        TabBar(
+          isScrollable: true,
+          tabAlignment: TabAlignment.center,
+          tabs: [
+            Tab(text: l10n.voice_shared_screens_count(sharing.length)),
+            Tab(text: l10n.ui_people_8390060e),
+          ],
+        ),
+        Expanded(
+          child: TabBarView(
+            physics: const NeverScrollableScrollPhysics(),
+            children: [_grid(sharing, TrackSource.screenShareVideo), people],
+          ),
+        ),
+      ]),
+    );
+  }
+
+  Widget _peopleView(List<Participant> items) {
+    if (singleHero && items.length == 1) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          final maxCardHeight = math.max(
+            80.0,
+            math.min(
+              constraints.maxHeight - 24,
+              math.min(constraints.maxHeight * 0.74, 460.0),
+            ),
+          );
+          final maxCardWidth = math.max(
+            80.0,
+            math.min(constraints.maxWidth - 28, 460.0),
+          );
+          return Center(
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              child: ConstrainedBox(
+                constraints: BoxConstraints(
+                  maxWidth: maxCardWidth,
+                  maxHeight: maxCardHeight,
+                ),
+                child: AspectRatio(
+                  aspectRatio: 0.92,
+                  child: tileBuilder(items.first, TrackSource.camera),
+                ),
+              ),
+            ),
+          );
+        },
+      );
+    }
+    return _grid(items, TrackSource.camera);
+  }
+
+  Widget _grid(List<Participant> items, TrackSource source) {
+    final isScreen = source == TrackSource.screenShareVideo;
+    return GridView.builder(
+      key: PageStorageKey(source),
+      padding: const EdgeInsets.all(14),
+      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
+        maxCrossAxisExtent: isScreen
+            ? 440
+            : items.length <= 2
+                ? 440
+                : 260,
+        childAspectRatio: isScreen
+            ? 16 / 10
+            : items.length <= 2
+                ? 1.18
+                : 0.88,
+        crossAxisSpacing: 12,
+        mainAxisSpacing: 12,
+      ),
+      itemCount: items.length,
+      itemBuilder: (context, index) => tileBuilder(items[index], source),
+    );
+  }
+}
+
 final class _StageParticipantRoster extends StatelessWidget {
   const _StageParticipantRoster({
     required this.participants,
     required this.session,
-    required this.mobile,
-    required this.guild,
-    required this.channel,
+    required this.tileBuilder,
   });
 
   final List<Participant> participants;
   final VoiceSession session;
-  final MobileState mobile;
-  final KaedeGuild? guild;
-  final KaedeChannel channel;
+  final Widget Function(Participant) tileBuilder;
 
   @override
   Widget build(BuildContext context) {
@@ -1639,14 +3188,14 @@ final class _StageParticipantRoster extends StatelessWidget {
       }
     }
     return ListView(
-      padding: EdgeInsets.all(12),
+      padding: const EdgeInsets.all(14),
       children: [
         _group(context, 'Speakers', speakers),
         _group(context, 'Requested to speak', requesting),
         _group(context, 'Audience', audience),
         if (participants.isEmpty)
           Padding(
-            padding: EdgeInsets.symmetric(vertical: 48),
+            padding: const EdgeInsets.symmetric(vertical: 48),
             child: Center(
               child: Text(
                 L10n.of(context)
@@ -1664,10 +3213,9 @@ final class _StageParticipantRoster extends StatelessWidget {
     String title,
     List<Participant> items,
   ) {
-    if (items.isEmpty) return SizedBox.shrink();
-    final videoTiles = voiceVideoTiles(items);
+    if (items.isEmpty) return const SizedBox.shrink();
     return Padding(
-      padding: EdgeInsets.only(bottom: 16),
+      padding: const EdgeInsets.only(bottom: 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1678,35 +3226,18 @@ final class _StageParticipantRoster extends StatelessWidget {
                   color: context.kaede.muted,
                 ),
           ),
-          SizedBox(height: 8),
+          const SizedBox(height: 8),
           GridView.builder(
             shrinkWrap: true,
-            physics: NeverScrollableScrollPhysics(),
-            gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-              maxCrossAxisExtent: 320,
-              childAspectRatio: 16 / 10,
-              crossAxisSpacing: 10,
-              mainAxisSpacing: 10,
+            physics: const NeverScrollableScrollPhysics(),
+            gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+              maxCrossAxisExtent: 260,
+              childAspectRatio: 0.92,
+              crossAxisSpacing: 12,
+              mainAxisSpacing: 12,
             ),
-            itemCount: videoTiles.length,
-            itemBuilder: (context, index) => _ParticipantTile(
-              participant: videoTiles[index].participant,
-              source: videoTiles[index].source,
-              knownName: _knownVoiceParticipantName(
-                mobile,
-                videoTiles[index].participant.identity,
-              ),
-              session: session,
-              guild: guild,
-              actorRef: mobile.user?.ref,
-              targetMember: guild == null
-                  ? null
-                  : guildMemberByIdentity(
-                      mobile.guildMembers[guild!.ref] ?? const <GuildMember>[],
-                      videoTiles[index].participant.identity,
-                    ),
-              channel: channel,
-            ),
+            itemCount: items.length,
+            itemBuilder: (context, index) => tileBuilder(items[index]),
           ),
         ],
       ),
@@ -1719,6 +3250,8 @@ final class _ParticipantTile extends StatefulWidget {
     required this.participant,
     required this.source,
     required this.knownName,
+    required this.knownUser,
+    required this.showLocalCamera,
     required this.session,
     required this.channel,
     required this.actorRef,
@@ -1729,6 +3262,8 @@ final class _ParticipantTile extends StatefulWidget {
   final Participant participant;
   final TrackSource source;
   final String? knownName;
+  final KaedeUser? knownUser;
+  final bool showLocalCamera;
   final VoiceSession session;
   final KaedeGuild? guild;
   final EntityRef? actorRef;
@@ -1765,13 +3300,18 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
 
   @override
   Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
     final publication = widget.participant.videoTrackPublications
         .where((publication) =>
             publication.source == widget.source &&
             !publication.muted &&
             publication.track != null)
         .firstOrNull;
-    final track = publication?.track;
+    final isLocal = widget.participant is LocalParticipant;
+    final hideSelfPreview = isLocal &&
+        widget.source == TrackSource.camera &&
+        !widget.showLocalCamera;
+    final track = hideSelfPreview ? null : publication?.track;
     final identity = widget.participant.identity;
     final name = voiceParticipantLabel(
       liveName: widget.participant.name,
@@ -1779,85 +3319,142 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
       knownName: widget.knownName,
     );
     final screenShare = widget.source == TrackSource.screenShareVideo;
+    final occupancy = widget.session.occupant(identity);
+    final isMuted = isLocal
+        ? widget.session.muted
+        : occupancy?['self_mute'] == true || occupancy?['server_mute'] == true;
+    final isDeafened = isLocal
+        ? widget.session.deafened
+        : occupancy?['self_deaf'] == true || occupancy?['server_deaf'] == true;
+    final speaking = widget.participant.isSpeaking;
+    final hasVideo = track is VideoTrack;
+
     Widget waitingForScreen(BuildContext context) => Center(
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(L10n.of(context).voice_screen_waiting,
-                textAlign: TextAlign.center),
+            child: Text(
+              L10n.of(context).voice_screen_waiting,
+              textAlign: TextAlign.center,
+              style: TextStyle(color: palette.textMuted),
+            ),
           ),
         );
+
     return GestureDetector(
       onTap: widget.participant is RemoteParticipant
-          ? () => _showParticipantControls(context, identity, name)
+          ? () => unawaited(_showParticipantControls(context, identity, name))
           : null,
       child: AnimatedContainer(
-        duration: Duration(milliseconds: 120),
+        duration: const Duration(milliseconds: 120),
         clipBehavior: Clip.antiAlias,
         decoration: BoxDecoration(
-          color: context.kaede.raised,
-          borderRadius: BorderRadius.circular(18),
+          color: palette.tile,
+          borderRadius: BorderRadius.circular(20),
           border: Border.all(
-            color: widget.participant.isSpeaking
-                ? context.kaede.mint
-                : context.kaede.border,
-            width: widget.participant.isSpeaking ? 3 : 1,
+            color: speaking ? palette.speaking : palette.tileBorder,
+            width: speaking ? 2.5 : 1,
           ),
+          boxShadow: speaking
+              ? [
+                  BoxShadow(
+                    color: palette.speaking.withValues(alpha: 0.22),
+                    blurRadius: 12,
+                  ),
+                ]
+              : null,
         ),
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (track is VideoTrack)
-              VideoTrackRenderer(track,
-                  placeholderBuilder: screenShare ? waitingForScreen : null)
-            else if (screenShare)
-              waitingForScreen(context)
-            else
-              Center(
-                child: CircleAvatar(
-                  radius: 36,
-                  backgroundColor: context.kaede.coralDark,
-                  child: Text(name.isEmpty ? '?' : name[0].toUpperCase(),
-                      style:
-                          TextStyle(fontSize: 28, fontWeight: FontWeight.w800)),
-                ),
-              ),
-            Align(
-              alignment: Alignment.bottomLeft,
-              child: Container(
-                margin: EdgeInsets.all(10),
-                padding: EdgeInsets.symmetric(horizontal: 10, vertical: 6),
-                decoration: BoxDecoration(
-                  color: Colors.black.withValues(alpha: .68),
-                  borderRadius: BorderRadius.circular(12),
-                ),
-                child: Row(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (screenShare) ...[
-                      Icon(Icons.screen_share_outlined,
-                          color: Colors.white, size: 16),
-                      SizedBox(width: 6),
-                    ],
-                    Flexible(
-                      child: Text(
-                        screenShare
-                            ? L10n.of(context).voice_shared_screen(name)
-                            : name,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(color: Colors.white),
-                      ),
+        child: LayoutBuilder(
+          builder: (context, constraints) {
+            final avatarRadius =
+                (math.min(constraints.maxWidth, constraints.maxHeight) * 0.16)
+                    .clamp(28.0, 46.0);
+            return Stack(
+              fit: StackFit.expand,
+              children: [
+                if (hasVideo)
+                  VideoTrackRenderer(
+                    track,
+                    placeholderBuilder: screenShare ? waitingForScreen : null,
+                  )
+                else if (screenShare)
+                  waitingForScreen(context)
+                else
+                  Center(
+                    child: widget.knownUser != null
+                        ? UserAvatar(
+                            user: widget.knownUser!,
+                            radius: avatarRadius,
+                          )
+                        : CircleAvatar(
+                            radius: avatarRadius,
+                            backgroundColor: context.kaede.coralDark,
+                            child: Text(
+                              name.isEmpty
+                                  ? '?'
+                                  : name.characters.first.toUpperCase(),
+                              style: TextStyle(
+                                fontSize: avatarRadius * 0.78,
+                                fontWeight: FontWeight.w800,
+                                color: context.kaede.coralText,
+                              ),
+                            ),
+                          ),
+                  ),
+                Align(
+                  alignment: hasVideo || screenShare
+                      ? Alignment.bottomLeft
+                      : Alignment.bottomCenter,
+                  child: Container(
+                    margin: const EdgeInsets.all(12),
+                    padding:
+                        const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                    decoration: BoxDecoration(
+                      color: palette.namePillBg,
+                      borderRadius: BorderRadius.circular(12),
                     ),
-                    if (widget.participant is RemoteParticipant) ...[
-                      SizedBox(width: 6),
-                      Icon(Icons.more_horiz_rounded,
-                          color: Colors.white70, size: 18),
-                    ],
-                  ],
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        if (screenShare) ...[
+                          const Icon(Icons.screen_share_outlined,
+                              color: Colors.white, size: 15),
+                          const SizedBox(width: 6),
+                        ],
+                        if (isDeafened) ...[
+                          const Icon(Icons.headset_off_rounded,
+                              color: Colors.white70, size: 15),
+                          const SizedBox(width: 5),
+                        ] else if (isMuted) ...[
+                          const Icon(Icons.mic_off_rounded,
+                              color: Colors.white70, size: 15),
+                          const SizedBox(width: 5),
+                        ],
+                        Flexible(
+                          child: Text(
+                            screenShare
+                                ? L10n.of(context).voice_shared_screen(name)
+                                : name,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: const TextStyle(
+                              color: Colors.white,
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w600,
+                            ),
+                          ),
+                        ),
+                        if (widget.participant is RemoteParticipant) ...[
+                          const SizedBox(width: 6),
+                          const Icon(Icons.more_horiz_rounded,
+                              color: Colors.white70, size: 17),
+                        ],
+                      ],
+                    ),
+                  ),
                 ),
-              ),
-            ),
-          ],
+              ],
+            );
+          },
         ),
       ),
     );
@@ -1908,17 +3505,20 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
           child: StatefulBuilder(
         builder: (context, setModalState) => SafeArea(
           child: Padding(
-            padding: EdgeInsets.fromLTRB(20, 4, 20, 20),
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 20),
             child: Column(
               mainAxisSize: MainAxisSize.min,
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Row(children: [
-                  CircleAvatar(
-                      radius: 24,
-                      child: Text(name.isEmpty
-                          ? '?'
-                          : name.characters.first.toUpperCase())),
+                  if (widget.knownUser != null)
+                    UserAvatar(user: widget.knownUser!, radius: 24)
+                  else
+                    CircleAvatar(
+                        radius: 24,
+                        child: Text(name.isEmpty
+                            ? '?'
+                            : name.characters.first.toUpperCase())),
                   const SizedBox(width: 12),
                   Expanded(
                       child: Column(
@@ -1946,7 +3546,7 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                   value: volume,
                   onChanged: (value) {
                     setModalState(() => volume = value);
-                    _runVolumeChange(identity, value);
+                    unawaited(_runVolumeChange(identity, value));
                   },
                 ),
                 if (hasStream) ...[
@@ -1964,12 +3564,14 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                         'Stream volume ${(value * 100).round()}%',
                     onChanged: (value) {
                       setModalState(() => streamVolume = value);
-                      _runVolumeChange(identity, value, stream: true);
+                      unawaited(
+                        _runVolumeChange(identity, value, stream: true),
+                      );
                     },
                   ),
                 ],
                 if (guild != null && user != null && canModerate) ...[
-                  Divider(),
+                  const Divider(),
                   if (canManageStageChannel(widget.channel))
                     ListTile(
                       leading: Icon(occupancy?['suppressed'] != false
@@ -1978,7 +3580,7 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                       title: Text(occupancy?['suppressed'] != false
                           ? L10n.of(context).ui_invite_to_speak_1cee4bdb
                           : L10n.of(context).ui_move_to_audience_de051085),
-                      onTap: () => _moderate(
+                      onTap: () => unawaited(_moderate(
                         sheetContext,
                         () => widget.session.setStageParticipantSuppressed(
                           guild.ref,
@@ -1988,16 +3590,16 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                         authorized: () =>
                             _canModerateTarget(user!) &&
                             canManageStageChannel(widget.channel),
-                      ),
+                      )),
                     ),
                   if (voiceChannelAllows(
                       widget.channel, Permission.muteMembers))
                     ListTile(
-                      leading: Icon(Icons.mic_off_rounded),
+                      leading: const Icon(Icons.mic_off_rounded),
                       title: Text(occupancy?['server_mute'] == true
                           ? L10n.of(context).ui_remove_server_mute_a9a2d0ad
                           : L10n.of(context).ui_server_mute_5de99007),
-                      onTap: () => _moderate(
+                      onTap: () => unawaited(_moderate(
                         sheetContext,
                         () => widget.session.setServerMute(
                           guild.ref,
@@ -2008,15 +3610,15 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                             _canModerateTarget(user!) &&
                             voiceChannelAllows(
                                 widget.channel, Permission.muteMembers),
-                      ),
+                      )),
                     ),
                   if (canServerDeafenInChannel(widget.channel))
                     ListTile(
-                      leading: Icon(Icons.headset_off_rounded),
+                      leading: const Icon(Icons.headset_off_rounded),
                       title: Text(occupancy?['server_deaf'] == true
                           ? L10n.of(context).ui_remove_server_deafen_37df1a67
                           : L10n.of(context).ui_server_deafen_5b9a5cf9),
-                      onTap: () => _moderate(
+                      onTap: () => unawaited(_moderate(
                         sheetContext,
                         () => widget.session.setServerDeaf(
                           guild.ref,
@@ -2026,17 +3628,17 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                         authorized: () =>
                             _canModerateTarget(user!) &&
                             canServerDeafenInChannel(widget.channel),
-                      ),
+                      )),
                     ),
                   if (voiceChannelAllows(
                       widget.channel, Permission.moveMembers)) ...[
                     for (final target
                         in voiceMoveDestinationChannels(guild, widget.channel))
                       ListTile(
-                        leading: Icon(Icons.drive_file_move_rounded),
+                        leading: const Icon(Icons.drive_file_move_rounded),
                         title: Text(L10n.of(context).ui_move_to_value0_5addb086(
                             (target.name ?? 'voice').toString())),
-                        onTap: () => _moderate(
+                        onTap: () => unawaited(_moderate(
                           sheetContext,
                           () => widget.session.moveParticipant(
                             guild.ref,
@@ -2049,7 +3651,7 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                                   widget.channel, Permission.moveMembers) &&
                               voiceChannelAllows(
                                   target, Permission.moveMembers),
-                        ),
+                        )),
                       ),
                     ListTile(
                       leading: Icon(Icons.call_end_rounded,
@@ -2058,7 +3660,7 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                           L10n.of(context).ui_disconnect_from_voice_a6e0e11f,
                           style: TextStyle(
                               color: Theme.of(context).colorScheme.error)),
-                      onTap: () => _moderate(
+                      onTap: () => unawaited(_moderate(
                         sheetContext,
                         () => widget.session
                             .disconnectParticipant(guild.ref, user!),
@@ -2066,7 +3668,7 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                             _canModerateTarget(user!) &&
                             voiceChannelAllows(
                                 widget.channel, Permission.moveMembers),
-                      ),
+                      )),
                     ),
                   ],
                 ],
@@ -2128,7 +3730,7 @@ final class _SoundboardPicker extends StatelessWidget {
             future: groups,
             builder: (context, snapshot) {
               if (!snapshot.hasData && !snapshot.hasError) {
-                return Center(child: CircularProgressIndicator());
+                return const Center(child: CircularProgressIndicator());
               }
               if (snapshot.hasError) {
                 return const _VoiceNotice(
@@ -2144,10 +3746,10 @@ final class _SoundboardPicker extends StatelessWidget {
                 );
               }
               return ListView(
-                padding: EdgeInsets.fromLTRB(12, 0, 12, 20),
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 20),
                 children: [
                   Padding(
-                    padding: EdgeInsets.fromLTRB(8, 0, 8, 10),
+                    padding: const EdgeInsets.fromLTRB(8, 0, 8, 10),
                     child: Text(
                       L10n.of(context).ui_soundboard_5a91f77c,
                       style: Theme.of(context).textTheme.headlineSmall,
@@ -2155,7 +3757,7 @@ final class _SoundboardPicker extends StatelessWidget {
                   ),
                   for (final group in available) ...[
                     Padding(
-                      padding: EdgeInsets.fromLTRB(8, 14, 8, 4),
+                      padding: const EdgeInsets.fromLTRB(8, 14, 8, 4),
                       child: Text(
                         group.label,
                         style: TextStyle(
@@ -2175,48 +3777,14 @@ final class _SoundboardPicker extends StatelessWidget {
                               : '♫'),
                         ),
                         title: Text(sound.name),
-                        onTap: sound.available ? () => onPlay(sound) : null,
+                        onTap: sound.available
+                            ? () => unawaited(onPlay(sound))
+                            : null,
                       ),
                   ],
                 ],
               );
             },
-          ),
-        ),
-      );
-}
-
-final class _VoiceEmpty extends StatelessWidget {
-  const _VoiceEmpty({required this.canConnect});
-
-  final bool canConnect;
-
-  @override
-  Widget build(BuildContext context) => Center(
-        child: Padding(
-          padding: EdgeInsets.all(32),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.spatial_audio_off_rounded,
-                  color: context.kaede.coral, size: 64),
-              SizedBox(height: 14),
-              Text(
-                  canConnect
-                      ? L10n.of(context).ui_ready_when_you_are_28e0532d
-                      : L10n.of(context).ui_voice_unavailable_d810746f,
-                  style: Theme.of(context).textTheme.headlineSmall),
-              SizedBox(height: 8),
-              Text(
-                canConnect
-                    ? L10n.of(context)
-                        .ui_join_the_room_to_see_and_hear_everyone_alread_69de4235
-                    : L10n.of(context)
-                        .ui_a_guild_role_or_channel_permission_is_prevent_3514b22a,
-                textAlign: TextAlign.center,
-                style: TextStyle(color: context.kaede.muted),
-              ),
-            ],
           ),
         ),
       );
@@ -2238,8 +3806,8 @@ final class _VoiceTakeoverNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         width: double.infinity,
-        margin: EdgeInsets.fromLTRB(16, 4, 16, 8),
-        padding: EdgeInsets.all(14),
+        margin: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+        padding: const EdgeInsets.all(14),
         decoration: BoxDecoration(
           color: context.kaede.raised,
           border: Border.all(color: context.kaede.coralText),
@@ -2251,14 +3819,14 @@ final class _VoiceTakeoverNotice extends StatelessWidget {
             Text(
                 L10n.of(context).ui_voice_is_active_on_value0_0e7eda95(
                     (activeClient).toString()),
-                style: TextStyle(fontWeight: FontWeight.w800)),
-            SizedBox(height: 4),
+                style: const TextStyle(fontWeight: FontWeight.w800)),
+            const SizedBox(height: 4),
             Text(
               L10n.of(context)
                   .ui_moving_voice_here_will_disconnect_that_device_f30aa710,
               style: TextStyle(color: context.kaede.textSoft),
             ),
-            SizedBox(height: 10),
+            const SizedBox(height: 10),
             Row(
               children: [
                 ActionButton(
@@ -2267,7 +3835,7 @@ final class _VoiceTakeoverNotice extends StatelessWidget {
                       ? L10n.of(context).ui_moving_voice_c3ab6c0f
                       : L10n.of(context).ui_move_voice_here_0c2d2f54),
                 ),
-                SizedBox(width: 8),
+                const SizedBox(width: 8),
                 ActionButton(
                   kind: ActionButtonKind.text,
                   onPressed: moving ? null : onCancel,
@@ -2289,8 +3857,8 @@ final class _VoiceNotice extends StatelessWidget {
   @override
   Widget build(BuildContext context) => Container(
         width: double.infinity,
-        margin: EdgeInsets.symmetric(horizontal: 16, vertical: 6),
-        padding: EdgeInsets.all(12),
+        margin: const EdgeInsets.symmetric(horizontal: 16, vertical: 6),
+        padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(
           color: Theme.of(context).colorScheme.errorContainer,
           borderRadius: BorderRadius.circular(14),
@@ -2298,7 +3866,7 @@ final class _VoiceNotice extends StatelessWidget {
         child: Row(
           children: [
             Icon(icon),
-            SizedBox(width: 10),
+            const SizedBox(width: 10),
             Expanded(child: Text(text)),
           ],
         ),

@@ -222,6 +222,16 @@ final class ThreadMember {
 
 enum AccountType { human, bot, system }
 
+KaedeUser? relationshipUser(Map<String, Object?> relationship) {
+  final raw = relationship['user'];
+  if (raw is! Map<Object?, Object?>) return null;
+  try {
+    return KaedeUser.fromJson(raw.map((key, value) => MapEntry('$key', value)));
+  } on Object {
+    return null;
+  }
+}
+
 final class KaedeUser {
   const KaedeUser({
     required this.ref,

@@ -48,6 +48,8 @@
     occupants = [],
     startedAt = null,
     onKeepCallElsewhere,
+    onLeaveCall,
+    onCallEnded,
     headerActions
   }: {
     channelRef?: string;
@@ -56,6 +58,8 @@
     occupants?: VoiceOccupant[];
     startedAt?: number | null;
     onKeepCallElsewhere?: (reference: string) => void;
+    onLeaveCall?: (reference: string) => void | Promise<void>;
+    onCallEnded?: (reference: string) => void;
     headerActions?: Snippet;
   } = $props();
   interface RTCRouting {
@@ -802,6 +806,7 @@
     joinController?.abort();
     joinController = null;
     await voice.disconnect();
+    if (callRef) await onLeaveCall?.(callRef);
   }
 
   async function requireFreshBrowserVoiceGrant() {
@@ -906,7 +911,10 @@
     } catch (caught) {
       if (mounted && connectionFence.isCurrent(generation) && !controller.signal.aborted) {
         joinedPolicy = null;
-        if (caught instanceof ApiError && caught.code === 'VOICE_ACTIVE_ELSEWHERE') {
+        if (callRef && caught instanceof ApiError && caught.code === 'CALL_NOT_FOUND') {
+          error = '';
+          onCallEnded?.(callRef);
+        } else if (caught instanceof ApiError && caught.code === 'VOICE_ACTIVE_ELSEWHERE') {
           const activeClient =
             typeof caught.detail.active_client === 'string' ? caught.detail.active_client : '';
           takeoverPrompt =
@@ -1369,11 +1377,22 @@
           {preparingRTC || view.connecting
             ? $t('ui_connecting_72021eb7')
             : callRef
-              ? $t('ui_retry_942087cc')
+              ? $t('call_join')
               : isStageChannel
                 ? $t('ui_join_audience_deb0900c')
                 : $t('ui_join_voice_201f8c4e')}
         </button>
+        {#if callRef}
+          <button
+            class="end-call"
+            aria-label={$t('call_leave')}
+            title={$t('call_leave')}
+            onclick={() => safely(leave)}
+          >
+            <Icon name="phone-off" size={19} />
+            <span>{$t('call_leave')}</span>
+          </button>
+        {/if}
       {/if}
       {@render headerActions?.()}
     </div>
@@ -1680,19 +1699,23 @@
           {/if}
         </div>
       {/if}
-      {#if !callRef}
-        <span class="control-divider" aria-hidden="true"></span>
-        <button
-          class="control-button danger"
-          aria-label={isStageChannel
+      <span class="control-divider" aria-hidden="true"></span>
+      <button
+        class="control-button danger"
+        aria-label={callRef
+          ? $t('call_leave')
+          : isStageChannel
             ? $t('ui_exit_quietly_407e6c8b')
             : $t('ui_leave_voice_ecb0fa25')}
-          title={isStageChannel ? $t('ui_exit_quietly_407e6c8b') : $t('ui_leave_voice_ecb0fa25')}
-          onclick={() => safely(leave)}
-        >
-          <Icon name="phone-off" size={21} />
-        </button>
-      {/if}
+        title={callRef
+          ? $t('call_leave')
+          : isStageChannel
+            ? $t('ui_exit_quietly_407e6c8b')
+            : $t('ui_leave_voice_ecb0fa25')}
+        onclick={() => safely(leave)}
+      >
+        <Icon name="phone-off" size={21} />
+      </button>
     </footer>
   {/if}
   <ScreenShareDialog bind:open={screenShareOpen} onShare={startScreenShare} />

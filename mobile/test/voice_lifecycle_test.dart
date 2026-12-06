@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -263,6 +265,43 @@ void main() {
 
     expect(operations, <String>['service', 'events', 'room']);
     expect(errors, [failure]);
+  });
+
+  test(
+      'room disposal isolates microphone and disconnect failures so room always disposes',
+      () async {
+    final micError = StateError('microphone already closed');
+    final disconnectError = TimeoutException('leave timed out');
+    final operations = <String>[];
+
+    final errors = await disposeVoiceRoomResources(
+      stopSoundboard: () async => operations.add('soundboard'),
+      finishCues: () async => operations.add('cues'),
+      stopBroadcastExtension: () async => operations.add('broadcast'),
+      stopBackgroundService: () async => operations.add('service'),
+      stopMicrophone: () async {
+        operations.add('microphone');
+        throw micError;
+      },
+      disconnectRoom: () async {
+        operations.add('disconnect');
+        throw disconnectError;
+      },
+      disposeEvents: () async => operations.add('events'),
+      disposeRoom: () async => operations.add('room'),
+    );
+
+    expect(operations, <String>[
+      'soundboard',
+      'cues',
+      'broadcast',
+      'service',
+      'microphone',
+      'disconnect',
+      'events',
+      'room',
+    ]);
+    expect(errors, [micError, disconnectError]);
   });
 
   test('Bluetooth routing requires the Android Nearby Devices grant', () {

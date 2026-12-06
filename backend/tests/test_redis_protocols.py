@@ -257,6 +257,57 @@ async def test_dm_call_ends_after_uninterrupted_solo_session(redis_scope) -> Non
 
 
 @pytest.mark.asyncio
+async def test_dm_call_leave_keeps_call_open_until_last_participant_leaves(redis_scope) -> None:
+    redis, domain = redis_scope
+    settings = get_settings().model_copy(update={"domain": domain})
+    room = "d.21.11"
+    caller, guest = [
+        Occupant(
+            identity=f"{user}@{domain}",
+            user_id=user,
+            user_domain=domain,
+            room=room,
+            guild_id=None,
+            channel_id="21",
+            joined_at=1000,
+        )
+        for user in ("7", "8")
+    ]
+    record = {
+        "id": "11",
+        "channel_id": "21",
+        "channel_domain": domain,
+        "authority_domain": domain,
+        "room": room,
+        "state": "active",
+        "created_at": 1000,
+        "ended_at": None,
+        "caller": caller.identity,
+        "participants": [caller.identity, guest.identity],
+    }
+    assert await create_call(redis, record, {caller.identity, guest.identity}, settings)
+    assert await admit_occupant(redis, domain, caller, user_limit=0, bypass_limit=True)
+    assert await admit_occupant(redis, domain, guest, user_limit=0, bypass_limit=True)
+
+    # Guest leaves while caller is still in the room: call stays active.
+    accepted, changed, updated = await transition_call(
+        redis, domain, 11, guest.identity, "leave", settings, now=1010
+    )
+    assert accepted and not changed
+    assert isinstance(updated, dict) and updated["state"] == "active"
+    await remove_occupant(redis, domain, room, guest.identity)
+    assert (await get_active_call(redis, domain, 21)) is not None
+
+    # Caller is the last participant and leaves: call ends immediately.
+    accepted, changed, terminal = await transition_call(
+        redis, domain, 11, caller.identity, "leave", settings, now=1020
+    )
+    assert accepted and changed
+    assert isinstance(terminal, dict) and terminal["state"] == "ended"
+    assert await get_active_call(redis, domain, 21) is None
+
+
+@pytest.mark.asyncio
 async def test_dispatch_lua_preserves_empty_arrays_in_live_and_retained_events(redis_scope) -> None:
     from app.chat.events import publish_dispatch
 

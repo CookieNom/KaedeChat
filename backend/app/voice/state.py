@@ -43,11 +43,40 @@ local actor = ARGV[2]
 local participant_key = KEYS[2]
 if redis.call('SISMEMBER', participant_key, actor) ~= 1 then return {0, 'forbidden'} end
 if call['state'] == 'ended' then
-  if action == 'end' then return {2, raw} end
+  if action == 'end' or action == 'leave' then return {2, raw} end
   if action == 'decline' and redis.call('SISMEMBER', KEYS[4], actor) == 1 then
     return {2, raw}
   end
   return {0, 'ended'}
+end
+if action == 'leave' then
+  local has_other = false
+  if KEYS[6] then
+    local occupant_keys = redis.call('HKEYS', KEYS[6])
+    for _, member in ipairs(occupant_keys) do
+      if member ~= actor then
+        has_other = true
+        break
+      end
+    end
+  end
+  if not has_other then
+    local room = call['room']
+    for index = 7, #KEYS do
+      local claim_raw = redis.call('GET', KEYS[index])
+      if claim_raw then
+        local ok, claim = pcall(cjson.decode, claim_raw)
+        if ok and type(claim) == 'table' and claim['room'] == room then
+          has_other = true
+          break
+        end
+      end
+    end
+  end
+  if has_other then
+    return {2, raw}
+  end
+  action = 'end'
 end
 if action == 'check_alone' then
   if redis.call('HLEN', KEYS[6]) ~= 1 or redis.call('HEXISTS', KEYS[6], actor) == 0 then
@@ -73,6 +102,7 @@ if action == 'accept' then
   end
   call['state'] = 'active'
   redis.call('SADD', KEYS[3], actor)
+  redis.call('SREM', KEYS[4], actor)
 elseif action == 'decline' then
   if redis.call('SISMEMBER', KEYS[4], actor) == 1 then return {2, raw} end
   redis.call('SADD', KEYS[4], actor)
@@ -1965,7 +1995,7 @@ async def transition_call(
         if existing is not None
         else f"voice:channel-call:missing:{_authority(authority_domain)}:{call_id}"
     )
-    solo_keys: list[str] = []
+    extra_keys: list[str] = []
     if action == "check_alone":
         if (
             existing is None
@@ -1974,20 +2004,31 @@ async def transition_call(
         ):
             return False, False, "missing"
         room = str(existing["room"])
-        solo_keys = [
+        extra_keys = [
             room_state_key(kind, authority_domain, room) for kind in ("occupancy", "alone")
+        ]
+    elif action == "leave" and existing is not None:
+        room = str(existing["room"])
+        participants = cast(list[str], existing.get("participants", []))
+        extra_keys = [
+            room_state_key("occupancy", authority_domain, room),
+            *(
+                voice_connection_key(authority_domain, other)
+                for other in participants
+                if other != identity
+            ),
         ]
     result = await cast(
         Awaitable[object],
         redis.eval(
             CALL_TRANSITION_LUA,
-            5 + len(solo_keys),
+            5 + len(extra_keys),
             key,
             f"{key}:participants",
             f"{key}:accepted",
             f"{key}:declined",
             active_key,
-            *solo_keys,
+            *extra_keys,
             action,
             identity,
             str(int(time.time()) if now is None else now),

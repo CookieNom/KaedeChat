@@ -294,3 +294,121 @@ it('requires a local join when another session accepted the DM call', async () =
   flushSync();
   expect(document.querySelector('#dm-call-stage')).toBeNull();
 });
+
+it('leaves a DM call without ending it for everyone and allows rejoining while active', async () => {
+  const call = {
+    id: '902',
+    channel_id: '2',
+    channel_domain: 'chat.example',
+    authority_domain: 'chat.example',
+    caller: '8@chat.example',
+    participants: ['7@chat.example', '8@chat.example'],
+    created_at: 1,
+    state: 'active',
+    room: 'd.2.902',
+    ended_at: null as number | null
+  };
+  let leaveResult = call;
+  const actions: string[] = [];
+  api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/calls/902%40chat.example/voice/token') {
+      throw new ApiError('VOICE_HOME_UNREACHABLE', 'Temporarily unavailable.', 503);
+    }
+    if (path === '/calls/902%40chat.example' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as { action: string };
+      actions.push(body.action);
+      return leaveResult;
+    }
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return [
+        {
+          id: '2',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 1,
+          recipients: [peer],
+          encryption_mode: 'plaintext'
+        }
+      ];
+    if (path === room + '/calls/active') return { call, joined: true, connected: false };
+    return [];
+  });
+  chatEntities.ingestCurrentUser(viewer);
+  component = mount(Route, { target: document.body });
+  flushSync();
+  await vi.waitFor(() => {
+    expect(document.querySelector('.call-ringing')?.textContent).toContain('Call in progress');
+    expect(document.querySelector('.call-ringing')?.textContent).toContain('Join call');
+  });
+  // Rejoin the ongoing call without calling accept or re-ringing.
+  document.querySelector<HTMLButtonElement>('.call-ringing button')!.click();
+  flushSync();
+  expect(document.querySelector('#dm-call-stage')).not.toBeNull();
+  expect(document.querySelector('#dm-call-stage')?.textContent).not.toContain(
+    'End call for everyone'
+  );
+  // Leave while the other participant stays: call stays available to rejoin.
+  await vi.waitFor(() =>
+    expect(document.querySelector<HTMLButtonElement>('#dm-call-stage .end-call')).not.toBeNull()
+  );
+  document.querySelector<HTMLButtonElement>('#dm-call-stage .end-call')!.click();
+  await vi.waitFor(() => expect(actions).toEqual(['leave']));
+  expect(document.querySelector('#dm-call-stage')).toBeNull();
+  expect(document.querySelector('.call-ringing')?.textContent).toContain('Call in progress');
+  expect(document.querySelector('.call-ringing')?.textContent).toContain('Join call');
+
+  // Rejoin again, then leave as the last participant so the call ends.
+  leaveResult = { ...call, state: 'ended', ended_at: 20 };
+  document.querySelector<HTMLButtonElement>('.call-ringing button')!.click();
+  flushSync();
+  await vi.waitFor(() =>
+    expect(document.querySelector<HTMLButtonElement>('#dm-call-stage .end-call')).not.toBeNull()
+  );
+  document.querySelector<HTMLButtonElement>('#dm-call-stage .end-call')!.click();
+  await vi.waitFor(() => expect(actions).toEqual(['leave', 'leave']));
+  expect(document.querySelector('#dm-call-stage')).toBeNull();
+  expect(document.querySelector('.call-ringing')).toBeNull();
+});
+
+it('clears the DM call stage cleanly when joining an already-ended call', async () => {
+  const call = {
+    id: '903',
+    channel_id: '2',
+    channel_domain: 'chat.example',
+    authority_domain: 'chat.example',
+    caller: '8@chat.example',
+    participants: ['7@chat.example', '8@chat.example'],
+    created_at: 1,
+    state: 'active',
+    room: 'd.2.903',
+    ended_at: null
+  };
+  api.mockImplementation(async (path: string) => {
+    if (path === '/calls/903%40chat.example/voice/token') {
+      throw new ApiError('CALL_NOT_FOUND', 'That call is no longer available.', 404);
+    }
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return [
+        {
+          id: '2',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 1,
+          recipients: [peer],
+          encryption_mode: 'plaintext'
+        }
+      ];
+    if (path === room + '/calls/active') return { call, joined: true, connected: false };
+    return [];
+  });
+  chatEntities.ingestCurrentUser(viewer);
+  component = mount(Route, { target: document.body });
+  await vi.waitFor(() => expect(document.querySelector('.call-ringing button')).not.toBeNull());
+  document.querySelector<HTMLButtonElement>('.call-ringing button')!.click();
+  await vi.waitFor(() => {
+    expect(document.querySelector('#dm-call-stage')).toBeNull();
+    expect(document.querySelector('.call-ringing')).toBeNull();
+  });
+});

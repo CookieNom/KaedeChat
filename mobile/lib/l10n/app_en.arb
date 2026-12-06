@@ -4960,6 +4960,15 @@
       }
     }
   },
+  "voice_shared_screens_count": "{count, plural, one {{count} shared screen} other {{count} shared screens}}",
+  "@voice_shared_screens_count": {
+    "description": "Call tab showing the number of screens currently being shared",
+    "placeholders": {
+      "count": {
+        "type": "int"
+      }
+    }
+  },
   "voice_screen_waiting": "Waiting for screen video…",
   "ui_voice_connection_interrupted_reconnecting_6458068c": "Voice connection interrupted. Reconnecting…",
   "@ui_voice_connection_interrupted_reconnecting_6458068c": {
@@ -9211,6 +9220,18 @@
   "@profile_friends_days": {"placeholders": {"days": {"type": "num"}}},
   "profile_load_failed": "Could not refresh this profile. Close it and try again.",
   "message_retrying": "Will retry automatically.",
+  "dmOpenQueued": "Waiting for the other server to open this conversation. Try again shortly.",
+  "inviteChoosePeople": "Choose up to 5 people",
+  "inviteSearchPeople": "Search people",
+  "inviteNoPeople": "No friends or direct messages to invite yet.",
+  "inviteNoMatches": "No matching people",
+  "inviteSend": "Send invite",
+  "inviteSent": "Invite sent",
+  "inviteQueued": "Invite queued",
+  "invitePersonUnavailable": "This person is no longer available.",
+  "voiceRosterRetry": "Retry loading participants",
+  "voiceRosterMuted": "Muted",
+  "voiceRosterDeafened": "Deafened",
   "ui_terms_of_service_4afa55bf": "Terms of Service",
   "@ui_terms_of_service_4afa55bf": {
     "description": "Interface text in lib/src/features/auth/auth_screen.dart"

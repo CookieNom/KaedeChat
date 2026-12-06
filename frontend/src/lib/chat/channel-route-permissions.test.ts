@@ -224,6 +224,91 @@ describe('live channel route permissions', () => {
     expect(document.querySelector('textarea:not(:disabled)')).toBeNull();
   });
 
+  it('sends the guild invite to selected people and retries only the failed DM', async () => {
+    guild.channels![0].permissions = (
+      BigInt(guild.channels![0].permissions!) | Permission.CREATE_INVITE
+    ).toString();
+    const people = ['Alice', 'Bob'].map((username, index) => ({
+      ...actor,
+      id: String(index + 10),
+      username,
+      handle: username + '@chat.example'
+    }));
+    const dms = people.map((user) => ({
+      ...guild.channels![0],
+      id: user.id,
+      guild_id: null,
+      guild_domain: null,
+      type: 1,
+      recipients: [user]
+    }));
+    const base = network.api.getMockImplementation()!;
+    const deliveries: Array<{ path: string; body: string }> = [];
+    let acceptAlice!: () => void;
+    network.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === root + '/invites') return { code: 'abcd1234' };
+      if (path === '/users/@me/channels') return dms;
+      if (options?.method === 'POST' && path.endsWith('/messages')) {
+        deliveries.push({ path, body: String(options.body) });
+        if (deliveries.length === 1)
+          await new Promise<void>((resolve) => {
+            acceptAlice = resolve;
+          });
+        if (path === '/channels/11%40chat.example/messages') {
+          if (deliveries.length === 2) throw new Error('Try again later.');
+          if (deliveries.length === 3) return { delivery_status: 'failed' };
+        }
+        return {};
+      }
+      return base(path, options);
+    });
+    await render();
+    document.querySelector<HTMLButtonElement>('.guild-quick-invite')!.click();
+    const pane = () => document.querySelector<HTMLDialogElement>('.quick-invite-dialog')!;
+    const select = (name: string) =>
+      [...pane().querySelectorAll<HTMLButtonElement>('[aria-pressed]')].find((button) =>
+        button.textContent?.includes(name)
+      )!;
+    const send = () => pane().querySelector<HTMLButtonElement>('.send-invite')!;
+    const link = 'https://chat.example/invite/abcd1234';
+    await vi.waitFor(() =>
+      expect(pane().querySelector<HTMLInputElement>('input[readonly]')?.value).toBe(link)
+    );
+    expect(send().disabled).toBe(true);
+    select('Alice').click();
+    const search = pane().querySelector<HTMLInputElement>('input[type="search"]')!;
+    search.value = 'bob';
+    search.dispatchEvent(new Event('input', { bubbles: true }));
+    await tick();
+    expect(select('Alice')).toBeUndefined();
+    select('Bob').click();
+    await tick();
+    send().click();
+    await tick();
+    expect(send().disabled).toBe(true);
+    expect(select('Bob').disabled).toBe(true);
+    expect(deliveries.map((item) => JSON.parse(item.body).content)).toEqual([link, link]);
+    acceptAlice();
+    await vi.waitFor(() =>
+      expect(pane().querySelector('[role="alert"]')?.textContent).toContain('Bob')
+    );
+    expect(select('Bob').getAttribute('aria-pressed')).toBe('true');
+    send().click();
+    await vi.waitFor(() =>
+      expect(pane().querySelector('[role="alert"]')?.textContent).toContain('Could not send')
+    );
+    expect(deliveries[2]).toEqual(deliveries[1]);
+    send().click();
+    await vi.waitFor(() => expect(pane().textContent).toContain('2 invites sent.'));
+    expect(deliveries).toHaveLength(4);
+    expect(deliveries[3].path).toBe(deliveries[2].path);
+    expect(JSON.parse(deliveries[3].body).client_nonce).not.toBe(
+      JSON.parse(deliveries[2].body).client_nonce
+    );
+    expect(select('Bob').disabled).toBe(true);
+    expect(network.api.mock.calls.filter(([path]) => path === root + '/invites')).toHaveLength(1);
+  });
+
   it('keeps guild navigation and members mounted while the next channel loads', async () => {
     guild.channels!.push({ ...guild.channels![0], id: '3', name: 'other' });
     const originalApi = network.api.getMockImplementation()!;

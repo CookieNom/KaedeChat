@@ -17,6 +17,7 @@ from pydantic import ValidationError
 from app.api.bot_voice import bot_disconnect_voice
 from app.api.calls import call_voice_token
 from app.api.voice import (
+    channel_voice_occupancy,
     channel_voice_token,
     federation_voice_move,
     livekit_webhook,
@@ -2091,6 +2092,45 @@ async def test_occupancy_staleness_is_explicit_not_silently_empty() -> None:
     assert (
         cast(list[dict[str, object]], snapshot["participants"])[0]["identity"] == occupant.identity
     )
+
+
+async def test_channel_roster_resolves_federated_names_only_when_requested(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    guild = SimpleNamespace(id=12, origin_domain="alpha.localhost")
+    monkeypatch.setattr(
+        "app.api.voice.load_voice_channel", AsyncMock(return_value=(SimpleNamespace(id=34), guild))
+    )
+    monkeypatch.setattr(
+        "app.api.voice.get_permissions", AsyncMock(return_value=Permission.VIEW_CHANNEL)
+    )
+    domains = ["alpha.localhost", "beta.localhost", "unknown.localhost"]
+    occupants = [{"user_id": "78", "user_domain": domain} for domain in domains]
+    monkeypatch.setattr(
+        "app.api.voice.occupancy_snapshot",
+        AsyncMock(return_value={"participants": occupants}),
+    )
+    users = [
+        User(id=78, origin_domain=domain, username=name, profile_resolved=True)
+        for domain, name in zip(domains[:2], ["Alice", "Bob"], strict=True)
+    ]
+    session = AsyncMock()
+    session.execute.return_value = [(users[1], "B"), (users[0], None)]
+    channel = EntityRef("34@alpha.localhost")
+    auth = cast(Any, SimpleNamespace(user=users[0]))
+
+    plain = await channel_voice_occupancy(channel, auth, session, AsyncMock(), settings())
+    assert plain["participants"] == [{"user_id": "78", "user_domain": domain} for domain in domains]
+    session.execute.assert_not_awaited()
+
+    roster = await channel_voice_occupancy(
+        channel, auth, session, AsyncMock(), settings(), include_members=True
+    )
+    local, remote, unknown = cast(list[dict[str, Any]], roster["participants"])
+    assert (local["user"]["username"], local["nickname"]) == ("Alice", None)
+    assert (remote["user"]["username"], remote["nickname"]) == ("Bob", "B")
+    assert "user" not in unknown
+    session.execute.assert_awaited_once()
 
 
 async def _async_value(value: object) -> object:

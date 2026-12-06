@@ -8,6 +8,52 @@ enum ScreenShareQuality { dataSaver, smooth, sharp, source }
 
 enum VoiceAudioQuality { dataSaver, standard, high, studio }
 
+enum VoiceNoiseSuppression { voiceIsolation, standard, none }
+
+extension VoiceNoiseSuppressionDetails on VoiceNoiseSuppression {
+  String get label => switch (this) {
+        VoiceNoiseSuppression.voiceIsolation => 'Voice Isolation',
+        VoiceNoiseSuppression.standard => 'Standard',
+        VoiceNoiseSuppression.none => 'None',
+      };
+
+  String get subtitle => switch (this) {
+        VoiceNoiseSuppression.voiceIsolation => 'Best for noisy backgrounds',
+        VoiceNoiseSuppression.standard => 'Balanced noise reduction',
+        VoiceNoiseSuppression.none => 'Raw microphone audio',
+      };
+
+  AudioCaptureOptions toAudioCaptureOptions() => switch (this) {
+        VoiceNoiseSuppression.voiceIsolation => const AudioCaptureOptions(
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            highPassFilter: true,
+            voiceIsolation: true,
+            typingNoiseDetection: true,
+            stopAudioCaptureOnMute: false,
+          ),
+        VoiceNoiseSuppression.standard => const AudioCaptureOptions(
+            echoCancellation: true,
+            noiseSuppression: true,
+            autoGainControl: true,
+            highPassFilter: true,
+            voiceIsolation: false,
+            typingNoiseDetection: true,
+            stopAudioCaptureOnMute: false,
+          ),
+        VoiceNoiseSuppression.none => const AudioCaptureOptions(
+            echoCancellation: true,
+            noiseSuppression: false,
+            autoGainControl: true,
+            highPassFilter: false,
+            voiceIsolation: false,
+            typingNoiseDetection: false,
+            stopAudioCaptureOnMute: false,
+          ),
+      };
+}
+
 @immutable
 final class ScreenShareQualityProfile {
   const ScreenShareQualityProfile({
@@ -94,15 +140,31 @@ final class MobileMediaQuality {
     this.screen = ScreenShareQuality.smooth,
     this.audio = VoiceAudioQuality.standard,
     this.dtx = true,
+    this.noiseSuppression = VoiceNoiseSuppression.voiceIsolation,
   });
 
   static const _screenKey = 'voice.screen_share_quality.v1';
   static const _audioKey = 'voice.audio_quality.v1';
   static const _dtxKey = 'voice.opus_dtx.v1';
+  static const _noiseSuppressionKey = 'voice.noise_suppression.v1';
 
   final ScreenShareQuality screen;
   final VoiceAudioQuality audio;
   final bool dtx;
+  final VoiceNoiseSuppression noiseSuppression;
+
+  MobileMediaQuality copyWith({
+    ScreenShareQuality? screen,
+    VoiceAudioQuality? audio,
+    bool? dtx,
+    VoiceNoiseSuppression? noiseSuppression,
+  }) =>
+      MobileMediaQuality(
+        screen: screen ?? this.screen,
+        audio: audio ?? this.audio,
+        dtx: dtx ?? this.dtx,
+        noiseSuppression: noiseSuppression ?? this.noiseSuppression,
+      );
 
   static const _iosBroadcastChannel =
       MethodChannel('chat.kaede.mobile/screen_share');
@@ -121,6 +183,11 @@ final class MobileMediaQuality {
         VoiceAudioQuality.standard,
       ),
       dtx: storage.getBool(_dtxKey) ?? true,
+      noiseSuppression: _enumByName(
+        VoiceNoiseSuppression.values,
+        storage.getString(_noiseSuppressionKey),
+        VoiceNoiseSuppression.voiceIsolation,
+      ),
     );
   }
 
@@ -130,6 +197,7 @@ final class MobileMediaQuality {
       storage.setString(_screenKey, screen.name),
       storage.setString(_audioKey, audio.name),
       storage.setBool(_dtxKey, dtx),
+      storage.setString(_noiseSuppressionKey, noiseSuppression.name),
     ]);
   }
 

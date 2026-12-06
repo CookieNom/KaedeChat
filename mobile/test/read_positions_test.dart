@@ -295,6 +295,18 @@ void main() {
       await tester.pumpAndSettle();
       final inbox = tester.getRect(find.byTooltip('Inbox'));
       final settings = tester.getRect(find.byTooltip('Settings'));
+      final dmButton = find.byTooltip('Direct messages');
+      final dmIcon = tester.getRect(dmButton);
+      final dmBadge = tester.getRect(find.descendant(
+        of: dmButton,
+        matching: find.byKey(const ValueKey('rail-badge')),
+      ));
+      final divider = tester.getRect(
+        find.byKey(const ValueKey('server-rail-divider')),
+      );
+      expect(dmBadge.top, lessThan(dmIcon.bottom));
+      expect(dmBadge.bottom, lessThan(divider.top));
+      expect(dmBadge.right, lessThanOrEqualTo(dmIcon.right + 4));
       expect(inbox.center.dy, closeTo(settings.center.dy, 1));
       expect(inbox.right, lessThanOrEqualTo(settings.left));
       expect(inbox.width, greaterThanOrEqualTo(44));

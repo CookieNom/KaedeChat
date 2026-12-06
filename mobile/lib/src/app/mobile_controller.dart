@@ -933,6 +933,9 @@ final class MobileController extends StateNotifier<MobileState> {
       StreamController<Map<String, Object?>>.broadcast();
   Stream<Map<String, Object?>> get voiceStatusEvents =>
       _voiceStatusEvents.stream;
+  final StreamController<Map<String, Object?>> _callEvents =
+      StreamController<Map<String, Object?>>.broadcast();
+  Stream<Map<String, Object?>> get callEvents => _callEvents.stream;
   final StreamController<Map<String, Object?>> _voiceChannelInfoEvents =
       StreamController<Map<String, Object?>>.broadcast();
   Stream<Map<String, Object?>> get voiceChannelInfoEvents =>
@@ -3168,6 +3171,29 @@ final class MobileController extends StateNotifier<MobileState> {
     push.setAppVisibility(active: _appActive);
   }
 
+  Future<KaedeChannel> openDmForUser(KaedeUser peer) async {
+    final account = api.tokens?.accountKey;
+    final generation = _sessionLoadGeneration;
+    if (account == null) throw StateError('No active session');
+    final channel = await repository.openDm(peer.handle);
+    if (!_sessionReadyIsCurrent(account, generation) ||
+        channel.guildRef != null ||
+        channel.type != ChannelType.dm ||
+        channel.conversationType != 'direct' ||
+        channel.recipients
+                .where((user) => user.ref != state.user?.ref)
+                .singleOrNull
+                ?.ref !=
+            peer.ref) {
+      throw UserInputException(L10n.current.invitePersonUnavailable);
+    }
+    if (!state.dms.any((dm) => dm.ref == channel.ref)) {
+      state = state.copyWith(dms: [channel, ...state.dms]);
+      _scheduleMetadataCache({'dms'});
+    }
+    return channel;
+  }
+
   Future<void> selectDm(KaedeChannel channel) {
     _beginConversationSelection();
     return _selectDm(channel);
@@ -3663,7 +3689,7 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
-  Future<void> send(
+  Future<({String nonce, String? deliveryStatus})?> send(
     EntityRef channel,
     String content, {
     List<EntityRef> attachments = const <EntityRef>[],
@@ -3681,7 +3707,7 @@ final class MobileController extends StateNotifier<MobileState> {
         attachments.isEmpty &&
         stickerIds.isEmpty &&
         stickerItems.isEmpty) {
-      return;
+      return null;
     }
     final tokens = api.tokens;
     if (tokens == null) throw StateError('No active session');
@@ -3801,7 +3827,7 @@ final class MobileController extends StateNotifier<MobileState> {
       throw StateError('The active account changed before the message sent.');
     }
     await _syncOutbox();
-    await _deliverOutboxItem(OutboxItem(
+    final deliveryStatus = await _deliverOutboxItem(OutboxItem(
       nonce: nonce,
       channelRef: channel.wire,
       payload: payload,
@@ -3809,6 +3835,7 @@ final class MobileController extends StateNotifier<MobileState> {
       state: 'pending',
       createdAt: DateTime.now(),
     ));
+    return (nonce: nonce, deliveryStatus: deliveryStatus);
   }
 
   Future<KaedeMessage> createPoll(
@@ -5516,10 +5543,18 @@ final class MobileController extends StateNotifier<MobileState> {
         break;
       case 'CALL_CREATE':
         _scheduleNavigationRefresh();
+        if (!_callEvents.isClosed) {
+          _callEvents.add(Map.unmodifiable(
+              <String, Object?>{'type': event.type, ...event.data}));
+        }
         break;
       case 'CALL_RING':
         _scheduleNavigationRefresh();
         _receiveIncomingCall(event.data);
+        if (!_callEvents.isClosed) {
+          _callEvents.add(Map.unmodifiable(
+              <String, Object?>{'type': event.type, ...event.data}));
+        }
         break;
       case 'CALL_ACCEPT':
         _scheduleNavigationRefresh();
@@ -5528,12 +5563,20 @@ final class MobileController extends StateNotifier<MobileState> {
               active: _acceptedLocalCall?.wire ==
                   "${event.data['id']}@${event.data['authority_domain']}");
         }
+        if (!_callEvents.isClosed) {
+          _callEvents.add(Map.unmodifiable(
+              <String, Object?>{'type': event.type, ...event.data}));
+        }
         break;
       case 'CALL_DECLINE' || 'CALL_END':
         _scheduleNavigationRefresh();
         if (event.data['state'] == 'ended' ||
             event.data['acted_by_me'] != false) {
           applyCallUpdate(event.data);
+        }
+        if (!_callEvents.isClosed) {
+          _callEvents.add(Map.unmodifiable(
+              <String, Object?>{'type': event.type, ...event.data}));
         }
         break;
       case 'USER_UPDATE':
@@ -6956,7 +6999,7 @@ final class MobileController extends StateNotifier<MobileState> {
           await systemCalls.end(event.callId);
           if (connected) await leaveNativeCall?.call(call);
           if (_sessionIsCurrent(account, generation)) {
-            await repository.callAction(call, connected ? 'end' : 'decline');
+            await repository.callAction(call, connected ? 'leave' : 'decline');
           }
       }
     } on Object catch (error) {
@@ -7847,7 +7890,7 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
-  Future<void> _deliverOutboxItem(
+  Future<String?> _deliverOutboxItem(
     OutboxItem item, {
     String? accountKey,
     int? generation,
@@ -7856,13 +7899,13 @@ final class MobileController extends StateNotifier<MobileState> {
     final activeGeneration = generation ?? _sessionLoadGeneration;
     if (activeAccount == null ||
         !_sessionIsCurrent(activeAccount, activeGeneration)) {
-      return;
+      return null;
     }
     final channel = EntityRef.parse(item.channelRef);
     if (_removedGuildChannels.containsKey(channel)) {
       await database.deleteOutbox(item.nonce);
       await _syncOutbox();
-      return;
+      return null;
     }
     final payload = item.payload;
     try {
@@ -7894,11 +7937,11 @@ final class MobileController extends StateNotifier<MobileState> {
         tts: payload['tts'] == true,
         voiceMessage: payload['voice_message'] == true,
       );
-      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return;
+      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return null;
       if (_removedGuildChannels.containsKey(channel)) {
         await database.deleteOutbox(item.nonce);
         await _syncOutbox();
-        return;
+        return null;
       }
       if (result['id'] != null) {
         final message = KaedeMessage.fromJson(result);
@@ -7907,19 +7950,22 @@ final class MobileController extends StateNotifier<MobileState> {
         } else {
           await _acceptRichMessage(message);
         }
-        if (!_sessionIsCurrent(activeAccount, activeGeneration)) return;
+        if (!_sessionIsCurrent(activeAccount, activeGeneration)) return null;
         _markMessageRowsDirty(channel, {message.ref.wire});
       }
       // Keep the readable outbox draft until its server message is ready.
       await database.completeOutbox(item.nonce);
-      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return;
+      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return null;
       await _syncOutbox();
       if (_isChannelVisible(channel) &&
           state.channelsWithNewerMessages.contains(channel)) {
         unawaited(jumpToLatest());
       }
+      return result['status'] == 'queued'
+          ? 'pending'
+          : result['delivery_status'] as String? ?? 'sent';
     } on KaedeException catch (error) {
-      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return;
+      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return null;
       final permanent = error.status >= 400 &&
           error.status < 500 &&
           error.status != 408 &&
@@ -7936,7 +7982,7 @@ final class MobileController extends StateNotifier<MobileState> {
       }
       await _syncOutbox();
     } on Object catch (error) {
-      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return;
+      if (!_sessionIsCurrent(activeAccount, activeGeneration)) return null;
       await database.retryOutbox(
         item.nonce,
         item.attempts + 1,
@@ -7944,6 +7990,7 @@ final class MobileController extends StateNotifier<MobileState> {
       );
       await _syncOutbox();
     }
+    return null;
   }
 
   Future<void> _syncOutbox() async {
@@ -8039,6 +8086,7 @@ final class MobileController extends StateNotifier<MobileState> {
     unawaited(_pinEvents.close());
     unawaited(_voiceStatusEvents.close());
     unawaited(_voiceChannelInfoEvents.close());
+    unawaited(_callEvents.close());
     super.dispose();
   }
 

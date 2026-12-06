@@ -430,6 +430,9 @@ final class KaedeException implements Exception {
           'The voice server is temporarily unavailable. Try again in a moment.',
       'CALL_HOME_UNREACHABLE':
           'The call server is temporarily unavailable. Try again in a moment.',
+      'CALL_NOT_FOUND': 'This call has ended.',
+      'CALL_ALREADY_ACTIVE': 'A call is already active in this conversation.',
+      'CALL_INVALID_TRANSITION': 'That call state changed. Try again.',
       'CALL_REJECTED': 'The call was declined.',
       'CALL_NOT_ACCEPTED': 'The call has not been accepted yet.',
       'FEDERATION_UNAVAILABLE':

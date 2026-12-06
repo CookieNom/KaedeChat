@@ -87,6 +87,7 @@ const relationshipKey = (item: Relationship) => entityKey(item.user);
 export class ChatEntityStore {
   guilds = new NormalizedCollection<Guild>(keyed);
   channels = new NormalizedCollection<Channel>(keyed);
+  directMessagesLoaded = $state(false);
   users = new NormalizedCollection<UserSummary>(keyed);
   messages = new NormalizedCollection<Message>(keyed);
   readStates = new NormalizedCollection<ReadStateStatus>(readStateKey);
@@ -101,6 +102,7 @@ export class ChatEntityStore {
   }
 
   ingestDirectMessages(channels: Channel[]): void {
+    this.directMessagesLoaded = true;
     this.channels.replaceWhere(channels, (channel) => channel.guild_id === null);
     this.users.upsertMany(channels.flatMap((channel) => channel.recipients ?? []));
   }
@@ -299,6 +301,7 @@ export class ChatEntityStore {
   clearSession(options: { preserveMembers?: boolean; preserveMessages?: boolean } = {}): void {
     this.guilds.clear();
     this.channels.clear();
+    this.directMessagesLoaded = false;
     this.users.clear();
     // HTTP history can arrive before the initial gateway READY for this account.
     if (!options.preserveMessages) this.messages.clear();

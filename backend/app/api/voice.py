@@ -9,7 +9,7 @@ from typing import Annotated, Any, cast
 import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request, Response, status
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.dependencies import (
@@ -28,6 +28,7 @@ from app.bots.installations import (
 from app.chat.audit import add_audit_entry, normalize_audit_reason
 from app.chat.events import guild_topic, publish_dispatch, publish_ephemeral, user_topic
 from app.chat.hierarchy import require_can_manage_member
+from app.chat.payloads import user_payload
 from app.chat.permissions import get_permissions, require_permissions
 from app.core.permissions import Permission
 from app.core.settings import Settings, get_settings
@@ -601,6 +602,7 @@ async def channel_voice_occupancy(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    include_members: bool = False,
 ) -> dict[str, object]:
     channel_id, channel_domain = channel_ref.resolve(settings.domain)
     channel, guild = await load_voice_channel(session, channel_id, channel_domain)
@@ -609,12 +611,29 @@ async def channel_voice_occupancy(
         raise HTTPException(status_code=404, detail={"code": "VOICE_CHANNEL_NOT_FOUND"})
     from app.voice.rooms import guild_room_name
 
-    return await occupancy_snapshot(
+    snapshot = await occupancy_snapshot(
         redis,
         guild.origin_domain,
         guild_room_name(guild.id, channel.id),
         settings,
     )
+    if include_members and snapshot["participants"]:
+        occupants = cast(list[dict[str, Any]], snapshot["participants"])
+        by_user = {(int(item["user_id"]), item["user_domain"]): item for item in occupants}
+        rows = await session.execute(
+            select(User, GuildMember.nickname)
+            .outerjoin(
+                GuildMember,
+                (GuildMember.user_id == User.id)
+                & (GuildMember.user_domain == User.origin_domain)
+                & (GuildMember.guild_id == guild.id)
+                & (GuildMember.guild_domain == guild.origin_domain),
+            )
+            .where(tuple_(User.id, User.origin_domain).in_(by_user.keys()))
+        )
+        for user, nickname in rows:
+            by_user[user.id, user.origin_domain].update(user=user_payload(user), nickname=nickname)
+    return snapshot
 
 
 @router.patch("/api/v1/guilds/{guild_ref}/members/{user_ref}/voice", status_code=204)
@@ -1455,6 +1474,31 @@ async def process_livekit_event(
                     finished_guild,
                     finished_channel,
                 )
+        elif kind == "d":
+            call_record = await get_call(redis, settings.domain, leaf_id)
+            if (
+                call_record is not None
+                and call_record.get("authority_domain") == settings.domain
+                and call_record.get("room") == room
+                and str(call_record.get("channel_id")) == str(scope_id)
+                and call_record.get("state") != "ended"
+            ):
+                from app.api.calls import project_call_transition
+                from app.voice.state import transition_call
+
+                actor_identity = str(call_record.get("caller", ""))
+                _, changed, terminal = await transition_call(
+                    redis,
+                    settings.domain,
+                    leaf_id,
+                    actor_identity,
+                    "end",
+                    settings,
+                )
+                if changed and isinstance(terminal, dict):
+                    await project_call_transition(
+                        redis, session, settings, terminal, "CALL_END", changed=True
+                    )
         await redis.delete(
             room_state_key("occupancy", settings.domain, room),
             room_state_key("heartbeat", settings.domain, room),

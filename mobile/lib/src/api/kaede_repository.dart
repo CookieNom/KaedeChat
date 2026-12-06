@@ -1526,10 +1526,15 @@ final class KaedeRepository {
       (await api.getList('/api/v1/users/@me/channels'))
           .map(KaedeChannel.fromJson)
           .toList();
-  Future<KaedeChannel> openDm(String handle) async => KaedeChannel.fromJson(
-        await api.sendJson('POST', '/api/v1/users/@me/channels',
-            data: <String, Object?>{'handle': handle}),
-      );
+  Future<KaedeChannel> openDm(String handle) async {
+    final result = await api.sendJson('POST', '/api/v1/users/@me/channels',
+        data: <String, Object?>{'handle': handle});
+    if (result['status'] == 'queued') {
+      throw UserInputException(L10n.current.dmOpenQueued);
+    }
+    return KaedeChannel.fromJson(result);
+  }
+
   Future<List<Map<String, Object?>>> relationships() =>
       api.getList('/api/v1/users/@me/relationships');
   Future<Map<String, Object?>> requestFriend(String handle) {
@@ -1976,8 +1981,10 @@ final class KaedeRepository {
           if (routing != null) 'routing': routing,
         },
       );
-  Future<Map<String, Object?>> voiceOccupancy(EntityRef channel) =>
-      api.getJson('/api/v1/channels/${channel.wire}/voice/occupancy');
+  Future<Map<String, Object?>> voiceOccupancy(EntityRef channel,
+          {bool includeMembers = false}) =>
+      api.getJson('/api/v1/channels/${channel.wire}/voice/occupancy',
+          query: includeMembers ? {'include_members': true} : null);
   Future<String?> voiceChannelStatus(EntityRef channel) async {
     final response =
         await api.getJson('/api/v1/channels/${channel.wire}/voice-status');

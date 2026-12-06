@@ -248,6 +248,7 @@
   let activeCall = $state<CallState | null>(null);
   let callJoined = $state(false);
   let accountJoined = $state(false);
+  let callConnectedElsewhere = $state(false);
   let conversationHeight = $state(0);
   let callFraction = $state(0.46);
   const minCallHeight = $derived(Math.min(220, Math.floor(conversationHeight * 0.6)));
@@ -408,6 +409,7 @@
   interface ActiveCallState {
     call: CallState | null;
     joined: boolean;
+    connected?: boolean;
   }
 
   const activeCallRef = $derived(
@@ -599,12 +601,24 @@
       authority: call.authority_domain
     };
     accountJoined = true;
+    callConnectedElsewhere = false;
     callJoined = true;
   }
 
   function keepCallElsewhere(reference: string) {
     if (!activeCall || reference !== activeCallRef || !ownsCall(activeCall)) return;
     authenticatedGateway.joinedDmCall = null;
+    callConnectedElsewhere = true;
+    callJoined = false;
+  }
+
+  function handleCallEnded(reference: string) {
+    if (!activeCall || reference !== activeCallRef) return;
+    if (ownsCall(activeCall)) authenticatedGateway.joinedDmCall = null;
+    callRevision += 1;
+    activeCall = null;
+    accountJoined = false;
+    callConnectedElsewhere = false;
     callJoined = false;
   }
 
@@ -923,9 +937,13 @@
       const call = dispatch.d as CallState;
       if (isCurrentChannel(call.channel_id, call.channel_domain)) {
         callRevision += 1;
-        accountJoined = callWasStartedByMe(call) || (isCurrentCall(call) && accountJoined);
+        const owned = ownsCall(call);
+        const startedByMe = callWasStartedByMe(call);
+        accountJoined = startedByMe || (isCurrentCall(call) && accountJoined);
+        callConnectedElsewhere =
+          !owned && (startedByMe || (isCurrentCall(call) && callConnectedElsewhere));
         activeCall = call;
-        callJoined = ownsCall(call);
+        callJoined = owned;
       }
     } else if (dispatch.t === 'CALL_ACCEPT') {
       const call = dispatch.d as CallState;
@@ -936,9 +954,11 @@
           (activeCall.id === call.id && activeCall.authority_domain === call.authority_domain))
       ) {
         callRevision += 1;
+        const owned = ownsCall(call);
         activeCall = call;
         accountJoined = true;
-        callJoined = ownsCall(call);
+        callConnectedElsewhere = !owned;
+        callJoined = owned;
       }
     } else if (dispatch.t === 'CALL_DECLINE' || dispatch.t === 'CALL_END') {
       const call = dispatch.d as CallState;
@@ -947,6 +967,7 @@
         if (ownsCall(call)) authenticatedGateway.joinedDmCall = null;
         activeCall = null;
         accountJoined = false;
+        callConnectedElsewhere = false;
         callJoined = false;
       }
     } else if (dispatch.t === 'PRESENCE_UPDATE') {
@@ -1117,6 +1138,7 @@
       callRevision += 1;
       activeCall = null;
       accountJoined = false;
+      callConnectedElsewhere = false;
       callJoined = false;
       profile = null;
       callBusy = false;
@@ -1186,7 +1208,8 @@
         api<ActiveCallState>(`/channels/${encodeURIComponent(targetRef)}/calls/active`).catch(
           () => ({
             call: null,
-            joined: false
+            joined: false,
+            connected: false
           })
         ),
         api<CustomEmoji[]>('/users/@me/emojis'),
@@ -1263,15 +1286,21 @@
           ? loadedCall.call
           : null;
       if (callRevision === startingCallRevision) {
+        const nextOwned = Boolean(nextCall && ownsCall(nextCall));
+        const nextConnectedElsewhere = Boolean(
+          nextCall && loadedCall.joined && loadedCall.connected !== false && !nextOwned
+        );
         const callChanged =
           activeCall?.id !== nextCall?.id ||
           activeCall?.authority_domain !== nextCall?.authority_domain ||
           activeCall?.state !== nextCall?.state ||
-          accountJoined !== Boolean(nextCall && loadedCall.joined);
+          accountJoined !== Boolean(nextCall && loadedCall.joined) ||
+          callConnectedElsewhere !== nextConnectedElsewhere;
         if (callChanged) callRevision += 1;
         activeCall = nextCall;
         accountJoined = Boolean(nextCall && loadedCall.joined);
-        callJoined = Boolean(accountJoined && nextCall && ownsCall(nextCall));
+        callConnectedElsewhere = nextConnectedElsewhere;
+        callJoined = Boolean(accountJoined && nextOwned);
       }
       const loadedChannel =
         loadedDms.find((item) => matchesEntityRef(targetRef, item, localDomain)) ?? null;
@@ -2082,13 +2111,18 @@
     event.preventDefault();
   }
 
-  async function callAction(action: 'accept' | 'decline' | 'end') {
+  async function callAction(action: 'accept' | 'decline' | 'leave' | 'end') {
     if (!activeCall || callBusy) return;
     const generation = loadGeneration;
     const routeRef = dmId;
     const selected = activeCall;
     const selectedRef = entityRef({ id: selected.id, origin_domain: selected.authority_domain });
     const revision = callRevision;
+    if (action === 'leave') {
+      if (ownsCall(selected)) authenticatedGateway.joinedDmCall = null;
+      callConnectedElsewhere = false;
+      callJoined = false;
+    }
     callBusy = true;
     error = '';
     try {
@@ -2106,15 +2140,35 @@
       if (action === 'accept') {
         activeCall = updated;
         joinHere(updated);
+      } else if (action === 'leave' && updated.state !== 'ended') {
+        activeCall = updated;
+        accountJoined = true;
+        callConnectedElsewhere = false;
+        callJoined = false;
       } else {
         if (ownsCall(selected)) authenticatedGateway.joinedDmCall = null;
         activeCall = null;
         accountJoined = false;
+        callConnectedElsewhere = false;
         callJoined = false;
       }
       callRevision += 1;
     } catch (caught) {
-      if (generation === loadGeneration && routeRef === dmId && revision === callRevision)
+      if (
+        caught instanceof ApiError &&
+        caught.code === 'CALL_NOT_FOUND' &&
+        generation === loadGeneration &&
+        routeRef === dmId &&
+        activeCall?.id === selected.id &&
+        activeCall.authority_domain === selected.authority_domain
+      ) {
+        if (ownsCall(selected)) authenticatedGateway.joinedDmCall = null;
+        activeCall = null;
+        accountJoined = false;
+        callConnectedElsewhere = false;
+        callJoined = false;
+        callRevision += 1;
+      } else if (generation === loadGeneration && routeRef === dmId && revision === callRevision)
         error = userErrorMessage(caught, $t('ui_could_not_update_the_call_try_again_0c2733c8'));
     } finally {
       if (generation === loadGeneration && routeRef === dmId) callBusy = false;
@@ -3288,10 +3342,12 @@
       {#if activeCall && !callJoined}
         <div class="call-ringing dm-call-region" role="status">
           {#if accountJoined}
-            <strong>{$t('call_active_elsewhere')}</strong>
-            <button disabled={callBusy} onclick={() => activeCall && joinHere(activeCall)}
-              >{$t('call_join_here')}</button
-            >
+            <strong>
+              {callConnectedElsewhere ? $t('call_active_elsewhere') : $t('call_in_progress')}
+            </strong>
+            <button disabled={callBusy} onclick={() => activeCall && joinHere(activeCall)}>
+              {callConnectedElsewhere ? $t('call_join_here') : $t('call_join')}
+            </button>
           {:else}
             <strong
               >{groupConversation
@@ -3312,21 +3368,10 @@
             <VoiceDock
               callRef={activeCallRef}
               onKeepCallElsewhere={keepCallElsewhere}
+              onLeaveCall={() => callAction('leave')}
+              onCallEnded={handleCallEnded}
               channelRef={channel ? entityRef(channel) : undefined}
-            >
-              {#snippet headerActions()}
-                <button
-                  class="end-call"
-                  aria-label={$t('ui_end_call_for_everyone_1dc035bc')}
-                  title={$t('ui_end_call_for_everyone_1dc035bc')}
-                  disabled={callBusy}
-                  onclick={() => callAction('end')}
-                >
-                  <Icon name="phone-off" size={19} />
-                  <span>{$t('ui_end_call_for_everyone_1dc035bc')}</span>
-                </button>
-              {/snippet}
-            </VoiceDock>
+            />
           {/key}
         </div>
         <!-- svelte-ignore a11y_no_noninteractive_tabindex, a11y_no_noninteractive_element_interactions (A focusable separator is the ARIA window splitter control.) -->

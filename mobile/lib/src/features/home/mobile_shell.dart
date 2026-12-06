@@ -5,7 +5,6 @@ import 'dart:math' show max;
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
@@ -31,6 +30,7 @@ import 'package:kaede_mobile/src/features/chat/message_search_screen.dart';
 import 'package:kaede_mobile/src/features/chat/read_inbox_screen.dart';
 import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
 import 'package:kaede_mobile/src/features/guild/announcement_management_tab.dart';
+import 'package:kaede_mobile/src/features/guild/guild_invite_dialog.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart';
 import 'package:kaede_mobile/src/features/guild/onboarding_screen.dart';
 import 'package:kaede_mobile/src/features/guild/scheduled_events_tab.dart';
@@ -40,8 +40,10 @@ import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/developer_mode.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
+import 'package:kaede_mobile/src/features/voice/channel_voice_roster.dart';
 import 'package:kaede_mobile/src/features/voice/voice_room.dart';
 import 'package:kaede_mobile/src/features/voice/voice_session.dart';
+import 'package:kaede_mobile/src/features/voice/voice_sheets.dart';
 import 'package:kaede_mobile/src/gateway/gateway_client.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
@@ -483,7 +485,11 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
           _ShellBanners(
             onOpenSettings: () => _showSection(_ShellSection.settings),
           ),
-          _VoiceStatusStrip(onOpenChannel: _openVoiceChannel),
+          _VoiceStatusStrip(
+            conversationVisible: _conversationVisible,
+            onOpenChannel: _openVoiceChannel,
+            onOpenCall: _openActiveCall,
+          ),
           Expanded(
             child: switch (_section) {
               _ShellSection.messages => PageView(
@@ -599,6 +605,15 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
       setState(() => _section = _ShellSection.messages);
     }
     _openConversation();
+  }
+
+  Future<void> _openActiveCall(KaedeChannel channel, EntityRef callRef) async {
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => _DmCallRoom(channel: channel, callRef: callRef),
+      ),
+    );
   }
 
   void _openConversation() {
@@ -757,9 +772,11 @@ final class _ConversationScreen extends ConsumerStatefulWidget {
 final class _ConversationScreenState
     extends ConsumerState<_ConversationScreen> {
   Map<String, Object?>? _activeCall;
+  var _activeCallJoined = false;
   var _callBusy = false;
   var _threadBusy = false;
   String? _disclosureInFlight;
+  StreamSubscription<Map<String, Object?>>? _callEventsSubscription;
 
   bool get _isGroup => widget.channel.conversationType == 'group';
 
@@ -775,6 +792,10 @@ final class _ConversationScreenState
   void initState() {
     super.initState();
     widget.visible.addListener(_visibilityChanged);
+    _callEventsSubscription = ref
+        .read(mobileControllerProvider.notifier)
+        .callEvents
+        .listen(_onCallEvent);
     unawaited(_loadCall());
     _scheduleEncryptedRoomDisclosure();
   }
@@ -788,6 +809,10 @@ final class _ConversationScreenState
     }
     if (oldWidget.channel.ref != widget.channel.ref ||
         !identical(oldWidget.channel, widget.channel)) {
+      if (oldWidget.channel.ref != widget.channel.ref) {
+        _activeCall = null;
+        _activeCallJoined = false;
+      }
       unawaited(_loadCall());
     }
     if (oldWidget.channel.ref != widget.channel.ref ||
@@ -799,7 +824,49 @@ final class _ConversationScreenState
   @override
   void dispose() {
     widget.visible.removeListener(_visibilityChanged);
+    unawaited(_callEventsSubscription?.cancel());
     super.dispose();
+  }
+
+  void _onCallEvent(Map<String, Object?> event) {
+    if (!mounted) return;
+    final channelId = '${event['channel_id'] ?? ''}';
+    final channelDomain = '${event['channel_domain'] ?? ''}';
+    if (channelId != widget.channel.ref.id.value ||
+        channelDomain != widget.channel.ref.domain.value) {
+      return;
+    }
+    final type = '${event['type'] ?? ''}';
+    final call = Map<String, Object?>.from(event)..remove('type');
+    final sameCall = _activeCall != null &&
+        '${_activeCall!['id'] ?? ''}' == '${call['id'] ?? ''}' &&
+        '${_activeCall!['authority_domain'] ?? ''}' ==
+            '${call['authority_domain'] ?? ''}';
+    final myRef = ref.read(mobileControllerProvider).user?.ref.wire;
+    if (type == 'CALL_CREATE' || type == 'CALL_RING') {
+      setState(() {
+        _activeCall = call;
+        _activeCallJoined = (myRef != null && call['caller'] == myRef) ||
+            (sameCall && _activeCallJoined);
+      });
+    } else if (type == 'CALL_ACCEPT') {
+      if (_activeCall == null || sameCall) {
+        setState(() {
+          _activeCall = call;
+          if (call['acted_by_me'] == true) {
+            _activeCallJoined = true;
+          }
+        });
+      }
+    } else if (type == 'CALL_DECLINE' || type == 'CALL_END') {
+      if (sameCall &&
+          (call['state'] == 'ended' || call['acted_by_me'] != false)) {
+        setState(() {
+          _activeCall = null;
+          _activeCallJoined = false;
+        });
+      }
+    }
   }
 
   void _visibilityChanged() {
@@ -889,9 +956,13 @@ final class _ConversationScreenState
           .repository
           .activeCall(widget.channel.ref);
       if (!mounted) return;
-      setState(() => _activeCall = result['call'] is Map
+      final call = result['call'] is Map
           ? Map<String, Object?>.from(result['call']! as Map)
-          : null);
+          : null;
+      setState(() {
+        _activeCall = call;
+        _activeCallJoined = call != null && result['joined'] == true;
+      });
     } on Object {
       // Chat remains usable if call presence cannot be loaded.
     }
@@ -911,27 +982,48 @@ final class _ConversationScreenState
     setState(() => _callBusy = true);
     try {
       var callRef = _callRef;
+      final myRef = ref.read(mobileControllerProvider).user?.ref.wire;
+      final alreadyJoined = _activeCallJoined ||
+          (myRef != null && _activeCall?['caller'] == myRef);
       if (callRef == null) {
         final created = await ref
             .read(mobileControllerProvider.notifier)
             .repository
             .startCall(widget.channel.ref);
         if (!mounted) return;
-        setState(() => _activeCall = created);
+        setState(() {
+          _activeCall = created;
+          _activeCallJoined = true;
+        });
         callRef = _callRef;
-      } else {
+      } else if (!alreadyJoined) {
         final accepted = await ref
             .read(mobileControllerProvider.notifier)
             .repository
             .callAction(callRef, 'accept');
         if (!mounted) return;
-        setState(() => _activeCall = accepted);
+        setState(() {
+          _activeCall = accepted;
+          _activeCallJoined = true;
+        });
       }
       if (callRef == null || !mounted) return;
       await Navigator.of(context).push(MaterialPageRoute<void>(
         builder: (_) => _DmCallRoom(channel: widget.channel, callRef: callRef!),
       ));
       await _loadCall();
+    } on KaedeException catch (error) {
+      if (error.code == 'CALL_NOT_FOUND' && mounted) {
+        setState(() {
+          _activeCall = null;
+          _activeCallJoined = false;
+        });
+      }
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(userFacingError(error))),
+        );
+      }
     } on Object catch (error) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -1196,6 +1288,27 @@ final class _ConversationScreenState
   Widget build(BuildContext context) {
     final mobile = ref.watch(mobileControllerProvider);
     final activeGuild = mobile.activeGuild;
+    if (widget.channel.type.isVoiceLike) {
+      final canInviteVoice = activeGuild != null &&
+          guildInviteCreationTargets(
+            activeGuild.channels,
+            isOwner: mobile.user?.ref == activeGuild.ownerRef,
+          ).any((candidate) => candidate.ref == widget.channel.ref);
+      return ChannelView(
+        key: ValueKey((widget.channel.ref, mobile.user?.ref)),
+        callActive: _activeCall != null,
+        onVoiceMinimize: widget.onBack,
+        onVoiceInvite: canInviteVoice
+            ? () => _createAndShowInvite(
+                  context,
+                  ref.read(mobileControllerProvider.notifier),
+                  activeGuild,
+                  widget.channel,
+                )
+            : null,
+        onVoiceChannelSettings: _showChannelSettings,
+      );
+    }
     final recipient = widget.channel.recipients.isEmpty
         ? null
         : widget.channel.recipients.first;
@@ -1435,6 +1548,12 @@ final class _ConversationScreenState
             ),
           ],
         ),
+        if (isDm && !systemConversation && _activeCall != null)
+          _ActiveCallBanner(
+            callRef: _callRef,
+            busy: _callBusy,
+            onJoin: _startOrJoinCall,
+          ),
         if (widget.channel.isThread) _ForumPostActions(thread: widget.channel),
         Expanded(
           child: widget.channel.isForum
@@ -3349,51 +3468,166 @@ final class _EmptyPinnedMessages extends StatelessWidget {
       );
 }
 
-final class _DmCallRoom extends ConsumerWidget {
+final class _ActiveCallBanner extends ConsumerWidget {
+  const _ActiveCallBanner({
+    required this.callRef,
+    required this.busy,
+    required this.onJoin,
+  });
+
+  final EntityRef? callRef;
+  final bool busy;
+  final Future<void> Function() onJoin;
+
+  @override
+  Widget build(BuildContext context, WidgetRef ref) {
+    final activeCallRef = callRef;
+    if (activeCallRef == null) return const SizedBox.shrink();
+    final incomingCall = ref.watch(
+      mobileControllerProvider.select((state) => state.incomingCall),
+    );
+    if (incomingCall?.call == activeCallRef) return const SizedBox.shrink();
+    final voice = ref.watch(voiceSessionProvider);
+    if (voice.joined && voice.callRef == activeCallRef) {
+      return const SizedBox.shrink();
+    }
+    return Material(
+      color: Theme.of(context).colorScheme.surfaceContainerLow,
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(14, 8, 12, 8),
+        child: Row(
+          children: [
+            Icon(Icons.call_rounded, color: context.kaede.mint, size: 20),
+            const SizedBox(width: 10),
+            const Expanded(
+              child: Text(
+                'Call in progress',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontWeight: FontWeight.w700),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              onPressed: busy ? null : () => unawaited(onJoin()),
+              icon: busy
+                  ? const SizedBox.square(
+                      dimension: 15,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.call_rounded, size: 17),
+              label: Text(L10n.of(context).ui_join_call_a0c061ab),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _DmCallRoom extends ConsumerStatefulWidget {
   const _DmCallRoom({required this.channel, required this.callRef});
 
   final KaedeChannel channel;
   final EntityRef callRef;
 
   @override
-  Widget build(BuildContext context, WidgetRef ref) => Scaffold(
-        appBar: AppBar(
-          title: Text(channel.name ??
-              (channel.recipients.isEmpty
-                  ? L10n.of(context).ui_conversation_call_74d80636
-                  : channel.recipients.first.name)),
-          actions: [
-            Padding(
-              padding: EdgeInsets.only(right: 10),
-              child: ActionButton(
-                kind: ActionButtonKind.text,
-                style: TextButton.styleFrom(
-                  foregroundColor: context.kaede.danger,
-                ),
-                icon: Icon(Icons.call_end_rounded, size: 18),
-                onPressed: () async {
-                  try {
-                    await ref
-                        .read(mobileControllerProvider.notifier)
-                        .repository
-                        .callAction(callRef, 'end');
-                    await ref.read(voiceSessionProvider).leave();
-                    if (context.mounted) Navigator.of(context).pop();
-                  } on Object catch (error) {
-                    if (context.mounted) {
-                      ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(userFacingError(error))),
-                      );
-                    }
-                  }
-                },
-                label: Text(L10n.of(context).ui_end_call_25446c02),
-              ),
-            ),
-          ],
-        ),
-        body: VoiceRoom(channel: channel, callRef: callRef),
-      );
+  ConsumerState<_DmCallRoom> createState() => _DmCallRoomState();
+}
+
+final class _DmCallRoomState extends ConsumerState<_DmCallRoom> {
+  StreamSubscription<Map<String, Object?>>? _callEventsSubscription;
+  var _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _callEventsSubscription = ref
+        .read(mobileControllerProvider.notifier)
+        .callEvents
+        .listen(_onCallEvent);
+  }
+
+  @override
+  void dispose() {
+    unawaited(_callEventsSubscription?.cancel());
+    super.dispose();
+  }
+
+  void _onCallEvent(Map<String, Object?> event) {
+    if (!mounted || _closing) return;
+    final id = '${event['id'] ?? ''}';
+    final domain = '${event['authority_domain'] ?? ''}';
+    if (id != widget.callRef.id.value ||
+        domain != widget.callRef.domain.value) {
+      return;
+    }
+    if (event['type'] == 'CALL_END' || event['state'] == 'ended') {
+      _closeRoom();
+    }
+  }
+
+  void _closeRoom({String? notice}) {
+    if (!mounted || _closing) return;
+    _closing = true;
+    final messenger = ScaffoldMessenger.maybeOf(context);
+    if (Navigator.of(context).canPop()) {
+      Navigator.of(context).pop();
+    }
+    if (notice != null && messenger != null) {
+      messenger.showSnackBar(SnackBar(content: Text(notice)));
+    }
+  }
+
+  Future<void> _leaveCall() async {
+    if (_closing) return;
+    _closing = true;
+    await ref.read(voiceSessionProvider).leave();
+    try {
+      await ref
+          .read(mobileControllerProvider.notifier)
+          .repository
+          .callAction(widget.callRef, 'leave');
+    } on KaedeException catch (error) {
+      if (error.code != 'CALL_NOT_FOUND' && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(userFacingError(error))),
+        );
+      }
+    } on Object catch (error) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text(userFacingError(error))),
+        );
+      }
+    } finally {
+      if (mounted && Navigator.of(context).canPop()) {
+        Navigator.of(context).pop();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final endedCallRef = ref.watch(
+      voiceSessionProvider.select((session) => session.endedCallRef),
+    );
+    if (!_closing && endedCallRef == widget.callRef) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _closeRoom(notice: 'This call has ended.');
+      });
+    }
+    return Scaffold(
+      backgroundColor: VoiceUiPalette.of(context).canvas,
+      body: VoiceRoom(
+        channel: widget.channel,
+        callRef: widget.callRef,
+        onMinimize: () => Navigator.of(context).pop(),
+        onOpenChat: () => Navigator.of(context).pop(),
+        onLeaveCall: _leaveCall,
+      ),
+    );
+  }
 }
 
 final class _GroupDmSettings extends ConsumerStatefulWidget {
@@ -4289,6 +4523,7 @@ final class _ChatBrowser extends ConsumerWidget {
           state.dms,
           state.user,
           state.userProfiles,
+          state.guildMembers,
           state.presenceByUser,
           state.presencePreference,
           state.relationships,
@@ -4383,10 +4618,14 @@ final class _ServerRail extends ConsumerWidget {
                       : context.kaede.textSoft,
                 ),
               ),
-              Container(
-                margin: EdgeInsets.fromLTRB(18, 2, 18, 8),
-                height: 1,
-                color: context.kaede.border,
+              Padding(
+                padding: const EdgeInsets.fromLTRB(18, 6, 18, 6),
+                child: SizedBox(
+                  key: const ValueKey('server-rail-divider'),
+                  width: double.infinity,
+                  height: 1,
+                  child: ColoredBox(color: context.kaede.border),
+                ),
               ),
               Expanded(
                 child: ReorderableListView.builder(
@@ -4516,6 +4755,12 @@ final class _GuildRailFolder extends StatelessWidget {
         guilds.fold(0, (total, guild) => total + _guildMentions(state, guild));
     final holdsSelection =
         guilds.any((guild) => guild.ref == state.selectedGuild);
+    final folderSurface = group.collapsed
+        ? context.kaede.rail
+        : Color.alphaBlend(
+            context.kaede.panel.withValues(alpha: .72),
+            context.kaede.rail,
+          );
     return Container(
       margin: EdgeInsets.symmetric(horizontal: 8, vertical: 2),
       padding: EdgeInsets.symmetric(vertical: 3),
@@ -4535,6 +4780,7 @@ final class _GuildRailFolder extends StatelessWidget {
             badge: group.collapsed ? mentions : 0,
             unread: group.collapsed &&
                 guilds.any((guild) => _guildUnread(state, guild)),
+            badgeCutoutColor: folderSurface,
             child: Icon(
               group.collapsed
                   ? Icons.folder_rounded
@@ -4552,6 +4798,7 @@ final class _GuildRailFolder extends StatelessWidget {
                 badge: _guildMentions(state, guild),
                 unread: _guildUnread(state, guild),
                 size: 42,
+                badgeCutoutColor: folderSurface,
                 child: GuildIcon(
                   guild: guild,
                   size: 42,
@@ -5309,30 +5556,27 @@ final class _GuildBrowser extends ConsumerWidget {
                   Spacer(),
                 if (canCreateInvite) ...[
                   SizedBox(width: 8),
-                  _SquareAction(
+                  ActionButton(
+                    kind: ActionButtonKind.icon,
                     tooltip: L10n.of(context).ui_invite_people_a3ce4cb3,
-                    icon: Icons.person_add_alt_1_rounded,
-                    size: 38,
-                    onTap: () async {
-                      final targets = inviteTargets;
-                      if (targets.isEmpty) {
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          SnackBar(
-                            content: Text(
-                              L10n.of(context)
-                                  .ui_you_do_not_have_permission_to_create_an_invit_4d051f96,
-                            ),
-                          ),
-                        );
-                        return;
-                      }
+                    icon: const Icon(Icons.person_add_alt_1_rounded, size: 19),
+                    style: IconButton.styleFrom(
+                      backgroundColor: context.kaede.panel,
+                      foregroundColor: context.kaede.textSoft,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(KaedeRadius.medium),
+                        side: BorderSide(color: context.kaede.border),
+                      ),
+                    ),
+                    onPressed: () async {
                       final channel = await showGuildChannelPicker(
                         context,
-                        channels: targets,
+                        channels: inviteTargets,
                         title: L10n.of(context).ui_invite_people_to_ad3fae84,
                       );
                       if (channel == null || !context.mounted) return;
-                      _createAndShowInvite(context, controller, guild, channel);
+                      await _createAndShowInvite(
+                          context, controller, guild, channel);
                     },
                   ),
                 ],
@@ -5382,19 +5626,30 @@ final class _GuildBrowser extends ConsumerWidget {
                             children[channel.ref] ?? const <KaedeChannel>[],
                         state: state,
                         activeThreads: activeThreads,
-                        onOpen: (child) =>
-                            _openChannel(controller, child, onOpenChannel),
+                        onOpen: (child) => unawaited(_handleGuildChannelTap(
+                          context,
+                          ref,
+                          controller,
+                          guild,
+                          child,
+                          inviteTargets: inviteTargets,
+                          onOpenChannel: onOpenChannel,
+                        )),
                       )
                     else
                       _ChannelWithThreads(
                         channel: channel,
                         threads: activeThreads[channel.ref] ?? const [],
                         state: state,
-                        onOpen: (selected) => _openChannel(
+                        onOpen: (selected) => unawaited(_handleGuildChannelTap(
+                          context,
+                          ref,
                           controller,
+                          guild,
                           selected,
-                          onOpenChannel,
-                        ),
+                          inviteTargets: inviteTargets,
+                          onOpenChannel: onOpenChannel,
+                        )),
                       ),
               ],
             ),
@@ -5629,6 +5884,40 @@ void _openChannel(MobileController controller, KaedeChannel channel,
   unawaited(controller.selectChannel(channel));
 }
 
+Future<void> _handleGuildChannelTap(
+  BuildContext context,
+  WidgetRef ref,
+  MobileController controller,
+  KaedeGuild guild,
+  KaedeChannel channel, {
+  required List<KaedeChannel> inviteTargets,
+  required VoidCallback onOpenChannel,
+}) async {
+  if (!channel.type.isVoiceLike) {
+    _openChannel(controller, channel, onOpenChannel);
+    return;
+  }
+  final voice = ref.read(voiceSessionProvider);
+  if (voice.joined && voice.channel?.ref == channel.ref) {
+    _openChannel(controller, channel, onOpenChannel);
+    return;
+  }
+  final canInvite =
+      inviteTargets.any((candidate) => candidate.ref == channel.ref);
+  final action = await showVoiceChannelPreJoinSheet(
+    context,
+    channel: channel,
+    onInvite: canInvite
+        ? () => _createAndShowInvite(context, controller, guild, channel)
+        : null,
+  );
+  if (action == null || !context.mounted) return;
+  _openChannel(controller, channel, onOpenChannel);
+  if (action == VoicePreJoinAction.join) {
+    unawaited(ref.read(voiceSessionProvider).connect(channel));
+  }
+}
+
 final class _CategoryGroup extends StatefulWidget {
   const _CategoryGroup({
     required this.category,
@@ -5729,6 +6018,8 @@ final class _ChannelWithThreads extends StatelessWidget {
             state: state,
             onTap: () => onOpen(channel),
           ),
+          if (channel.type.isVoiceLike && channel.guildRef != null)
+            ChannelVoiceRoster(channel: channel, state: state),
           for (final thread in threads)
             _ChannelRow(
               channel: thread,
@@ -5974,14 +6265,12 @@ final class _SquareAction extends StatelessWidget {
     required this.icon,
     required this.onTap,
     this.filled = false,
-    this.size = 40,
   });
 
   final String tooltip;
   final IconData icon;
   final VoidCallback onTap;
   final bool filled;
-  final double size;
 
   @override
   Widget build(BuildContext context) => Tooltip(
@@ -5993,8 +6282,8 @@ final class _SquareAction extends StatelessWidget {
             onTap: onTap,
             borderRadius: BorderRadius.circular(KaedeRadius.medium),
             child: Container(
-              width: size,
-              height: size,
+              width: 40,
+              height: 40,
               decoration: BoxDecoration(
                 borderRadius: BorderRadius.circular(KaedeRadius.medium),
                 border: filled ? null : Border.all(color: context.kaede.border),
@@ -6438,9 +6727,16 @@ final class _ShellBanners extends ConsumerWidget {
 /// Voice call strip, shown while the call is happening somewhere the reader is
 /// not currently looking.
 final class _VoiceStatusStrip extends ConsumerWidget {
-  const _VoiceStatusStrip({required this.onOpenChannel});
+  const _VoiceStatusStrip({
+    required this.conversationVisible,
+    required this.onOpenChannel,
+    required this.onOpenCall,
+  });
 
+  final ValueListenable<bool> conversationVisible;
   final void Function(KaedeChannel channel) onOpenChannel;
+  final Future<void> Function(KaedeChannel channel, EntityRef callRef)
+      onOpenCall;
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
@@ -6448,27 +6744,53 @@ final class _VoiceStatusStrip extends ConsumerWidget {
     final openChannel = ref.watch(
       mobileControllerProvider.select((state) => state.activeChannel?.ref),
     );
-    if (!voice.joined || voice.channel?.ref == openChannel) {
-      return SizedBox.shrink();
-    }
-    return _VoiceStatusBar(
-      voice: voice,
-      onOpen: () {
-        final channel = voice.channel;
-        if (channel != null) onOpenChannel(channel);
+    return ValueListenableBuilder<bool>(
+      valueListenable: conversationVisible,
+      builder: (context, visible, _) {
+        final viewingThisVoiceRoom = voice.callRef == null &&
+            visible &&
+            voice.channel?.ref == openChannel;
+        if (!voice.joined || viewingThisVoiceRoom) {
+          return const SizedBox.shrink();
+        }
+        return _VoiceStatusBar(
+          voice: voice,
+          onOpen: () {
+            final channel = voice.channel;
+            if (channel == null) return;
+            if (voice.callRef case final callRef?) {
+              unawaited(onOpenCall(channel, callRef));
+            } else {
+              onOpenChannel(channel);
+            }
+          },
+          onToggleMute: voice.canSpeak
+              ? () => _runVisibleAction(
+                    context,
+                    'Could not change the microphone state',
+                    voice.toggleMute,
+                  )
+              : null,
+          onLeave: () => _runVisibleAction(
+            context,
+            'Could not leave voice',
+            () async {
+              final dmCallRef = voice.callRef;
+              await voice.leave();
+              if (dmCallRef != null) {
+                try {
+                  await ref
+                      .read(mobileControllerProvider.notifier)
+                      .repository
+                      .callAction(dmCallRef, 'leave');
+                } on KaedeException catch (error) {
+                  if (error.code != 'CALL_NOT_FOUND') rethrow;
+                }
+              }
+            },
+          ),
+        );
       },
-      onToggleMute: voice.canSpeak
-          ? () => _runVisibleAction(
-                context,
-                'Could not change the microphone state',
-                voice.toggleMute,
-              )
-          : null,
-      onLeave: () => _runVisibleAction(
-        context,
-        'Could not leave voice',
-        voice.leave,
-      ),
     );
   }
 }
@@ -6808,8 +7130,14 @@ Future<void> _showGuildActions(BuildContext context, WidgetRef ref) async {
 
 Future<void> _createAndShowInvite(BuildContext context,
     MobileController controller, KaedeGuild guild, KaedeChannel channel) async {
+  final account = controller.currentState.user?.ref;
+  if (account == null) return;
   final restrictions = await showInviteRestrictions(context);
-  if (restrictions == null || !context.mounted) return;
+  if (restrictions == null ||
+      !context.mounted ||
+      controller.currentState.user?.ref != account) {
+    return;
+  }
   final liveGuild = liveGuildByRef(controller.currentState, guild.ref);
   final liveChannel = liveGuild?.channels
       .where((candidate) => candidate.ref == channel.ref)
@@ -6837,68 +7165,22 @@ Future<void> _createAndShowInvite(BuildContext context,
       'max_age_seconds': restrictions.$1,
       'max_uses': restrictions.$2,
     });
-    if (!context.mounted) return;
+    if (!context.mounted || controller.currentState.user?.ref != account) {
+      return;
+    }
     final code = '${result['code'] ?? ''}';
-    final link = code.isEmpty
-        ? null
-        : 'https://${liveGuild.ref.domain.value}/invite/${Uri.encodeComponent(code)}';
+    if (code.isEmpty) {
+      showActionFeedback(context, L10n.of(context).ui_invite_created_17733c5a);
+      return;
+    }
     await showDialog<void>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        icon: Icon(Icons.person_add_alt_1_rounded),
-        title: Text(L10n.of(context).ui_invite_people_a3ce4cb3),
-        content: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(L10n.of(context)
-                .ui_anyone_with_this_link_can_join_value0_2f28645d(
-                    (liveChannel.name ?? 'channel').toString())),
-            SizedBox(height: 14),
-            Container(
-              width: double.infinity,
-              padding: EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-              decoration: BoxDecoration(
-                color: context.kaede.raised,
-                borderRadius: BorderRadius.circular(KaedeRadius.medium),
-                border: Border.all(color: context.kaede.border),
-              ),
-              child: SelectableText(
-                link ??
-                    (code.isEmpty
-                        ? L10n.of(context).ui_invite_created_17733c5a
-                        : code),
-                style: TextStyle(
-                  fontFamily: 'monospace',
-                  fontSize: 13,
-                ),
-              ),
-            ),
-          ],
-        ),
-        actions: [
-          ActionButton(
-            kind: ActionButtonKind.text,
-            onPressed: () => Navigator.pop(dialogContext),
-            child: Text(L10n.of(context).ui_done_8dd31791),
-          ),
-          if (link != null || code.isNotEmpty)
-            ActionButton(
-              onPressed: () async {
-                await Clipboard.setData(ClipboardData(text: link ?? code));
-                if (dialogContext.mounted) Navigator.pop(dialogContext);
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                    SnackBar(
-                        content: Text(
-                            L10n.of(context).ui_invite_link_copied_b511318e)),
-                  );
-                }
-              },
-              icon: Icon(Icons.copy_rounded),
-              label: Text(L10n.of(context).ui_copy_link_23f990dc),
-            ),
-        ],
+      barrierDismissible: false,
+      builder: (_) => GuildInviteDialog(
+        account: account,
+        channelName: liveChannel.name ?? 'channel',
+        link:
+            'https://${liveGuild.ref.domain.value}/invite/${Uri.encodeComponent(code)}',
       ),
     );
   } on Object catch (error) {
@@ -7001,6 +7283,7 @@ final class _RailButton extends StatelessWidget {
     this.size = 48,
     this.activeColor,
     this.idleColor,
+    this.badgeCutoutColor,
     this.border = false,
   });
 
@@ -7016,6 +7299,7 @@ final class _RailButton extends StatelessWidget {
   /// unset and rely on the pill plus the squared corners instead.
   final Color? activeColor;
   final Color? idleColor;
+  final Color? badgeCutoutColor;
   final bool border;
 
   @override
@@ -7043,43 +7327,110 @@ final class _RailButton extends StatelessWidget {
           ),
           Tooltip(
             message: label,
-            child: Badge(
-              isLabelVisible: badge > 0,
-              offset: Offset(-2, 2),
-              alignment: Alignment.bottomRight,
-              label: Text(badge > 99
-                  ? '99+'
-                  : L10n.of(context).ui_value0_26e9163c((badge).toString())),
-              child: Material(
-                color: active
-                    ? activeColor ?? context.kaede.selected
-                    : idleColor ?? context.kaede.panel,
-                clipBehavior: Clip.antiAlias,
-                shape: RoundedRectangleBorder(
-                  borderRadius: radius,
-                  side: border
-                      ? BorderSide(color: context.kaede.border)
-                      : BorderSide.none,
-                ),
-                child: InkWell(
-                  onTap: onTap,
-                  child: SizedBox.square(
-                    dimension: size,
-                    child: child ??
-                        Center(
-                          child: Text(
-                            label,
-                            style: TextStyle(
-                              fontWeight: FontWeight.w700,
+            child: Stack(
+              clipBehavior: Clip.none,
+              children: [
+                Material(
+                  color: active
+                      ? activeColor ?? context.kaede.selected
+                      : idleColor ?? context.kaede.panel,
+                  clipBehavior: Clip.antiAlias,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: radius,
+                    side: border
+                        ? BorderSide(color: context.kaede.border)
+                        : BorderSide.none,
+                  ),
+                  child: InkWell(
+                    onTap: onTap,
+                    child: SizedBox.square(
+                      dimension: size,
+                      child: child ??
+                          Center(
+                            child: Text(
+                              label,
+                              style: TextStyle(
+                                fontWeight: FontWeight.w700,
+                              ),
                             ),
                           ),
+                    ),
+                  ),
+                ),
+                if (badge > 0)
+                  PositionedDirectional(
+                    end: -3,
+                    bottom: -3,
+                    child: IgnorePointer(
+                      child: _RailBadge(
+                        key: const ValueKey('rail-badge'),
+                        count: badge,
+                        cutoutColor: badgeCutoutColor ?? context.kaede.rail,
+                      ),
+                    ),
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+final class _RailBadge extends StatelessWidget {
+  const _RailBadge({
+    super.key,
+    required this.count,
+    required this.cutoutColor,
+  });
+
+  final int count;
+  final Color cutoutColor;
+
+  @override
+  Widget build(BuildContext context) {
+    final text = count > 99
+        ? '99+'
+        : L10n.of(context).ui_value0_26e9163c(count.toString());
+    final scheme = Theme.of(context).colorScheme;
+    return MediaQuery.withClampedTextScaling(
+      maxScaleFactor: 1.2,
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          color: cutoutColor,
+          borderRadius: BorderRadius.circular(KaedeRadius.pill),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(2.5),
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: context.kaede.danger,
+              borderRadius: BorderRadius.circular(KaedeRadius.pill),
+            ),
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(minWidth: 17, minHeight: 17),
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4.5, vertical: 1),
+                child: Center(
+                  widthFactor: 1,
+                  heightFactor: 1,
+                  child: Text(
+                    text,
+                    maxLines: 1,
+                    softWrap: false,
+                    style: Theme.of(context).textTheme.labelSmall?.copyWith(
+                          color: scheme.onError,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: 0,
                         ),
                   ),
                 ),
               ),
             ),
           ),
-        ],
+        ),
       ),
     );
   }
@@ -7322,7 +7673,7 @@ final class _RelationshipTile extends ConsumerWidget {
 
   @override
   Widget build(BuildContext context, WidgetRef ref) {
-    final snapshot = _relationshipUser(relationship);
+    final snapshot = relationshipUser(relationship);
     if (snapshot == null) return SizedBox.shrink();
     // Rebuild only when this relationship's profile or presence changes;
     // unrelated profile and presence updates leave this row untouched.
@@ -7461,16 +7812,6 @@ final class _RelationshipTile extends ConsumerWidget {
         ),
       ),
     );
-  }
-}
-
-KaedeUser? _relationshipUser(Map<String, Object?> relationship) {
-  final raw = relationship['user'];
-  if (raw is! Map<Object?, Object?>) return null;
-  try {
-    return KaedeUser.fromJson(raw.map((key, value) => MapEntry('$key', value)));
-  } on Object {
-    return null;
   }
 }
 

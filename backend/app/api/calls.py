@@ -104,6 +104,7 @@ from app.voice.state import (
     room_state_key,
     sync_federated_voice_session_generation,
     transition_call,
+    voice_connection_claim,
     voice_room_registry_key,
 )
 
@@ -217,15 +218,16 @@ def authoritative_call_record(
     incoming = response.model_dump(mode="json")
     if not same_call_identity(current, incoming):
         raise ValueError("call authority changed immutable call identity")
-    required_state = {
-        "create": "ringing",
-        "accept": "active",
-        "decline": "ended",
-        "end": "ended",
+    allowed_states = {
+        "create": {"ringing"},
+        "accept": {"active"},
+        "decline": {"ended"},
+        "leave": {"ringing", "active", "ended"},
+        "end": {"ended"},
     }.get(action)
-    if required_state is None:
+    if allowed_states is None:
         raise ValueError("call authority response used an unsupported action")
-    if incoming["state"] != required_state:
+    if incoming["state"] not in allowed_states:
         raise ValueError("call authority returned a state inconsistent with the action")
     return incoming
 
@@ -370,6 +372,70 @@ async def clear_terminal_call_voice_projection(
         room_state_key("snapshot-version", authority, room),
     )
     await cast(Any, redis.srem(voice_room_registry_key(authority), room))
+
+
+async def clear_participant_call_voice_projection(
+    redis: Redis,
+    settings: Settings,
+    record: dict[str, Any],
+    identity: str,
+) -> None:
+    """Clear one leaving participant's room/session state while the call stays open."""
+
+    authority = str(record["authority_domain"])
+    room = str(record["room"])
+    call_id = str(record["id"])
+    _user_id, user_domain = parse_participant_identity(identity)
+    occupant = await occupant_in_room(redis, authority, room, identity)
+    await remove_occupant(redis, authority, room, identity)
+    if authority == settings.domain:
+        claim = await voice_connection_claim(redis, authority, identity, room=room)
+        if claim is not None and claim.get("room") == room and claim.get("connection_id"):
+            await release_voice_connection(
+                redis,
+                authority,
+                identity,
+                str(claim["connection_id"]),
+                room=room,
+                client_kind=str(claim.get("client_kind") or "web"),
+            )
+        elif occupant is not None and occupant.connection_id:
+            await release_voice_connection(
+                redis,
+                authority,
+                identity,
+                occupant.connection_id,
+                room=room,
+                client_kind=occupant.client_kind,
+            )
+        active_authority = await get_federated_voice_session(redis, "authority", identity)
+        if active_authority is not None and active_authority.call_id == call_id:
+            await discard_federated_voice_session(
+                redis,
+                "authority",
+                identity,
+                move_session_id=active_authority.move_session_id,
+                room=room,
+                authority_domain=authority,
+                connection_id=active_authority.connection_id,
+                generation=active_authority.generation,
+            )
+        from app.tasks import voice_replicate_room
+
+        await enqueue_best_effort(voice_replicate_room, room)
+    if user_domain == settings.domain:
+        active_home = await get_federated_voice_session(redis, "home", identity)
+        if active_home is not None and active_home.call_id == call_id:
+            await discard_federated_voice_session(
+                redis,
+                "home",
+                identity,
+                move_session_id=active_home.move_session_id,
+                room=room,
+                authority_domain=authority,
+                connection_id=active_home.connection_id,
+                generation=active_home.generation,
+            )
 
 
 async def propagate_call_state(
@@ -821,10 +887,12 @@ async def active_call(
     await require_call_policy(session, settings, record, auth.user)
     authority = str(record["authority_domain"])
     call_id = int(record["id"])
+    room = str(record["room"])
     joined = identity == record.get("caller") or await is_call_accepted(
         redis, authority, call_id, identity
     )
-    return ActiveCallResponse(call=call_response(record), joined=joined)
+    connected = await occupant_in_room(redis, authority, room, identity) is not None
+    return ActiveCallResponse(call=call_response(record), joined=joined, connected=connected)
 
 
 @router.post("/api/v1/calls/{call_ref}", response_model=CallResponse)
@@ -842,45 +910,68 @@ async def act_on_call(
         raise HTTPException(status_code=404, detail={"code": "CALL_NOT_FOUND"})
     identity = participant_identity(auth.user.id, auth.user.origin_domain)
     await require_call_policy(session, settings, record, auth.user)
+    effective_action = payload.action
     if authority != settings.domain:
-        try:
-            response = await signed_request(
-                session,
-                settings,
-                "POST",
-                authority,
-                "/_kaede/v1/calls",
-                payload={
-                    "call_id": str(call_id),
-                    "channel_id": str(record["channel_id"]),
-                    "channel_domain": str(record["channel_domain"]),
-                    "authority_domain": authority,
-                    "actor_id": str(auth.user.id),
-                    "actor_domain": auth.user.origin_domain,
-                    "action": payload.action,
-                    "created_at": int(record["created_at"]),
-                },
-                request_timeout=5,
-                max_response_bytes=16 * 1024,
-            )
-        except FederationNetworkError as exc:
-            raise HTTPException(status_code=503, detail={"code": "CALL_HOME_UNREACHABLE"}) from exc
+
+        async def forward_action(action_name: str) -> Any:
+            try:
+                return await signed_request(
+                    session,
+                    settings,
+                    "POST",
+                    authority,
+                    "/_kaede/v1/calls",
+                    payload={
+                        "call_id": str(call_id),
+                        "channel_id": str(record["channel_id"]),
+                        "channel_domain": str(record["channel_domain"]),
+                        "authority_domain": authority,
+                        "actor_id": str(auth.user.id),
+                        "actor_domain": auth.user.origin_domain,
+                        "action": action_name,
+                        "created_at": int(record["created_at"]),
+                    },
+                    request_timeout=5,
+                    max_response_bytes=16 * 1024,
+                )
+            except FederationNetworkError as exc:
+                raise HTTPException(
+                    status_code=503, detail={"code": "CALL_HOME_UNREACHABLE"}
+                ) from exc
+
+        response = await forward_action(effective_action)
+        if effective_action == "leave" and response.status_code == 422:
+            # Older call authorities only understand accept/decline/end.
+            other_occupants = [
+                item
+                for item in await room_occupants(redis, authority, str(record["room"]))
+                if item.identity != identity
+            ]
+            if other_occupants:
+                await clear_participant_call_voice_projection(redis, settings, record, identity)
+                return call_response(record)
+            effective_action = "end"
+            response = await forward_action("end")
         if response.status_code != 200:
             raise HTTPException(status_code=response.status_code, detail={"code": "CALL_REJECTED"})
         try:
             authority_response = CallResponse.model_validate(
                 decode_federation_response_json(response)
             )
-            incoming = authoritative_call_record(record, authority_response, payload.action)
+            incoming = authoritative_call_record(record, authority_response, effective_action)
         except (FederationNetworkError, ValueError) as exc:
             raise HTTPException(
                 status_code=502, detail={"code": "CALL_HOME_INVALID_RESPONSE"}
             ) from exc
+        if effective_action == "leave" and incoming["state"] != "ended":
+            await clear_participant_call_voice_projection(redis, settings, incoming, identity)
+            return call_response(incoming)
+        apply_action = "end" if effective_action == "leave" else effective_action
         accepted, changed, result = await apply_authoritative_call(
             redis,
             incoming,
             settings,
-            action=payload.action,
+            action=apply_action,
             identity=identity,
         )
         if not accepted:
@@ -890,7 +981,7 @@ async def act_on_call(
             )
     else:
         accepted, changed, result = await transition_call(
-            redis, authority, call_id, identity, payload.action, settings
+            redis, authority, call_id, identity, effective_action, settings
         )
         if not accepted:
             code = "CALL_NOT_FOUND" if result == "missing" else "CALL_INVALID_TRANSITION"
@@ -898,7 +989,15 @@ async def act_on_call(
                 status_code=404 if result == "missing" else 409, detail={"code": code}
             )
     updated = cast(dict[str, Any], result)
-    event = {"accept": "CALL_ACCEPT", "decline": "CALL_DECLINE", "end": "CALL_END"}[payload.action]
+    if effective_action == "leave" and updated.get("state") != "ended":
+        await clear_participant_call_voice_projection(redis, settings, updated, identity)
+        return call_response(updated)
+    event = {
+        "accept": "CALL_ACCEPT",
+        "decline": "CALL_DECLINE",
+        "leave": "CALL_END",
+        "end": "CALL_END",
+    }[effective_action]
     await project_call_transition(
         redis,
         session,
@@ -1673,7 +1772,15 @@ async def federation_call_signal(
         code = "CALL_NOT_FOUND" if result == "missing" else "CALL_INVALID_TRANSITION"
         raise HTTPException(status_code=404 if result == "missing" else 409, detail={"code": code})
     updated = cast(dict[str, Any], result)
-    event = {"accept": "CALL_ACCEPT", "decline": "CALL_DECLINE", "end": "CALL_END"}[payload.action]
+    if payload.action == "leave" and updated.get("state") != "ended":
+        await clear_participant_call_voice_projection(redis, settings, updated, identity)
+        return call_response(updated)
+    event = {
+        "accept": "CALL_ACCEPT",
+        "decline": "CALL_DECLINE",
+        "leave": "CALL_END",
+        "end": "CALL_END",
+    }[payload.action]
     await project_call_transition(
         redis,
         session,
