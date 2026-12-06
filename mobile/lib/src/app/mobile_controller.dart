@@ -5545,7 +5545,7 @@ final class MobileController extends StateNotifier<MobileState> {
         _scheduleNavigationRefresh();
         if (!_callEvents.isClosed) {
           _callEvents.add(Map.unmodifiable(
-              <String, Object?>{'type': event.type, ...event.data}));
+              <String, Object?>{'type': event.name, ...event.data}));
         }
         break;
       case 'CALL_RING':
@@ -5553,7 +5553,7 @@ final class MobileController extends StateNotifier<MobileState> {
         _receiveIncomingCall(event.data);
         if (!_callEvents.isClosed) {
           _callEvents.add(Map.unmodifiable(
-              <String, Object?>{'type': event.type, ...event.data}));
+              <String, Object?>{'type': event.name, ...event.data}));
         }
         break;
       case 'CALL_ACCEPT':
@@ -5565,7 +5565,7 @@ final class MobileController extends StateNotifier<MobileState> {
         }
         if (!_callEvents.isClosed) {
           _callEvents.add(Map.unmodifiable(
-              <String, Object?>{'type': event.type, ...event.data}));
+              <String, Object?>{'type': event.name, ...event.data}));
         }
         break;
       case 'CALL_DECLINE' || 'CALL_END':
@@ -5576,7 +5576,7 @@ final class MobileController extends StateNotifier<MobileState> {
         }
         if (!_callEvents.isClosed) {
           _callEvents.add(Map.unmodifiable(
-              <String, Object?>{'type': event.type, ...event.data}));
+              <String, Object?>{'type': event.name, ...event.data}));
         }
         break;
       case 'USER_UPDATE':

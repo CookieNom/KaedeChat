@@ -268,10 +268,10 @@ void main() {
       });
 
       when(() => engine.createListener())
-          .thenAnswer((_) => engineEvents.createListener());
+          .thenAnswer((_) => EventsListener<EngineEvent>(engineEvents));
       when(() => engine.signalClient).thenReturn(signalClient);
       when(() => signalClient.createListener())
-          .thenAnswer((_) => signalEvents.createListener());
+          .thenAnswer((_) => EventsListener<SignalEvent>(signalEvents));
       when(() => engine.connectOptions).thenReturn(const ConnectOptions());
       when(() => engine.roomOptions).thenReturn(const RoomOptions());
       when(() => engine.isPendingReconnect).thenReturn(false);
@@ -318,7 +318,9 @@ void main() {
       () => signalClient.createListener(
         synchronized: any(named: 'synchronized'),
       ),
-    ).thenAnswer((_) => signalEvents.createListener(synchronized: true));
+    ).thenAnswer(
+      (_) => EventsListener<SignalEvent>(signalEvents, synchronized: true),
+    );
     when(() => signalClient.connectionState)
         .thenReturn(ConnectionState.connected);
     when(() => signalClient.sendLeave()).thenAnswer((_) async {});
