@@ -225,44 +225,46 @@ final class _GuildInviteDialogState extends ConsumerState<GuildInviteDialog> {
                 else
                   ConstrainedBox(
                     constraints: const BoxConstraints(maxHeight: 240),
-                    child: ListView.builder(
-                      shrinkWrap: true,
-                      itemCount: visible.length,
-                      itemBuilder: (context, index) {
-                        final user = visible[index].user;
-                        final target = user.ref;
-                        final delivery = deliveries[target];
-                        final status = _errors[target] ??
-                            switch (delivery?.status) {
-                              null => user.handle,
-                              'failed' => delivery?.error ??
-                                  strings
-                                      .ui_could_not_send_the_message_8cf961bb,
-                              'sent' || 'delivered' => strings.inviteSent,
-                              _ => strings.inviteQueued,
-                            };
-                        final checked = selected.contains(target);
-                        return CheckboxListTile(
-                          key: ValueKey(target),
-                          contentPadding: EdgeInsets.zero,
-                          secondary: UserAvatar(user: user, radius: 18),
-                          title: Text(user.name,
-                              maxLines: 1, overflow: TextOverflow.ellipsis),
-                          subtitle: Text(status),
-                          value: checked || !available(target),
-                          onChanged: _sending ||
-                                  !available(target) ||
-                                  (!checked && selected.length >= 5)
-                              ? null
-                              : (value) => setState(() {
-                                    if (value == true) {
-                                      _selected.add(target);
-                                    } else {
-                                      _selected.remove(target);
-                                    }
-                                  }),
-                        );
-                      },
+                    child: SingleChildScrollView(
+                      primary: false,
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: visible.map((entry) {
+                          final user = entry.user;
+                          final target = user.ref;
+                          final delivery = deliveries[target];
+                          final status = _errors[target] ??
+                              switch (delivery?.status) {
+                                null => user.handle,
+                                'failed' => delivery?.error ??
+                                    strings
+                                        .ui_could_not_send_the_message_8cf961bb,
+                                'sent' || 'delivered' => strings.inviteSent,
+                                _ => strings.inviteQueued,
+                              };
+                          final checked = selected.contains(target);
+                          return CheckboxListTile(
+                            key: ValueKey(target),
+                            contentPadding: EdgeInsets.zero,
+                            secondary: UserAvatar(user: user, radius: 18),
+                            title: Text(user.name,
+                                maxLines: 1, overflow: TextOverflow.ellipsis),
+                            subtitle: Text(status),
+                            value: checked || !available(target),
+                            onChanged: _sending ||
+                                    !available(target) ||
+                                    (!checked && selected.length >= 5)
+                                ? null
+                                : (value) => setState(() {
+                                      if (value == true) {
+                                        _selected.add(target);
+                                      } else {
+                                        _selected.remove(target);
+                                      }
+                                    }),
+                          );
+                        }).toList(growable: false),
+                      ),
                     ),
                   ),
               ],

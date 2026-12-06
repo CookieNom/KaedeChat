@@ -2631,8 +2631,9 @@ void main() {
       expect(tester.takeException(), isNull);
     }
     occupants.clear();
-    container.invalidate(
-        channelVoiceRosterProvider((guild: guild, channel: channel.ref)));
+    await container.refresh(
+      channelVoiceRosterProvider((guild: guild, channel: channel.ref)).future,
+    );
     await tester.pumpAndSettle();
     expect(find.text('Cookie'), findsNothing);
     expect(find.byIcon(Icons.mic_off_rounded), findsNothing);
