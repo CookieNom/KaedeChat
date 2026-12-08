@@ -104,12 +104,17 @@ void main() {
   test('camera channel modes do not change screen-share preferences', () {
     const quality = MobileMediaQuality(screen: ScreenShareQuality.sharp);
     final automatic = cameraCaptureOptionsForMode(1);
-    final full = cameraCaptureOptionsForMode(2);
+    final full = cameraCaptureOptionsForMode(
+      2,
+      cameraPosition: CameraPosition.back,
+    );
 
     expect(automatic.params.dimensions.width, 640);
     expect(automatic.params.dimensions.height, 360);
+    expect(automatic.cameraPosition, CameraPosition.front);
     expect(full.params.dimensions.width, 1280);
     expect(full.params.dimensions.height, 720);
+    expect(full.cameraPosition, CameraPosition.back);
     expect(
       quality.videoPublishOptionsForCameraMode(1).videoEncoding?.maxBitrate,
       lessThan(

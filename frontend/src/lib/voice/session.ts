@@ -7,7 +7,13 @@ import {
   type Participant,
   type TrackPublishOptions
 } from 'livekit-client';
-import type { LocalTrackPublication, RemoteTrack, RemoteTrackPublication } from 'livekit-client';
+import type {
+  LocalTrackPublication,
+  LocalVideoTrack,
+  RemoteTrack,
+  RemoteTrackPublication,
+  VideoCaptureOptions
+} from 'livekit-client';
 import { playCallSound } from './call-sounds';
 import { AdaptiveVideoController, managedTrackName } from './adaptive-video';
 import { userErrorMessage } from '$lib/api/client';
@@ -477,6 +483,9 @@ export class VoiceSession extends EventTarget {
   deafened = false;
   camera = false;
   cameraAvailable = false;
+  canFlipCamera = false;
+  cameraFacing: 'user' | 'environment' = 'user';
+  cameraSwitching = false;
   screen = false;
   screenPending: 'starting' | 'stopping' | null = null;
   canSpeak = false;
@@ -486,6 +495,7 @@ export class VoiceSession extends EventTarget {
   error = '';
   videoDegraded = false;
   #adaptiveVideo: AdaptiveVideoController | null = null;
+  #cameraDeviceId: string | null = null;
   #nativePoll: ReturnType<typeof setInterval> | null = null;
   #nativeVideoGeneration = 0;
   #nativeVideo = new NativeVideoPresentation();
@@ -654,6 +664,9 @@ export class VoiceSession extends EventTarget {
     this.microphone = false;
     this.deafened = false;
     this.camera = false;
+    this.cameraSwitching = false;
+    this.cameraFacing = 'user';
+    this.#cameraDeviceId = null;
     this.screen = false;
     this.error = '';
     this.canSpeak = grant.can_speak;
@@ -1162,6 +1175,7 @@ export class VoiceSession extends EventTarget {
         const cameras = await this.#listCameras();
         if (!stopped) {
           this.cameraAvailable = cameras.length > 0;
+          this.canFlipCamera = !isNativeDesktop() && cameras.length > 1;
           this.#changed();
         }
       } catch {
@@ -1195,6 +1209,7 @@ export class VoiceSession extends EventTarget {
     const cameras = enabled ? await this.#listCameras() : [];
     if (enabled) {
       this.cameraAvailable = cameras.length > 0;
+      this.canFlipCamera = !isNativeDesktop() && cameras.length > 1;
       this.#changed();
       if (!this.cameraAvailable || !this.connected || !this.canStream) return;
     }
@@ -1208,11 +1223,19 @@ export class VoiceSession extends EventTarget {
     }
     const camera = webCameraDefaults(this.#voiceMediaPolicy.video_quality_mode);
     if (!enabled) await this.#adaptiveVideo?.stopSource(Track.Source.Camera);
+    const preferredDeviceId =
+      enabled &&
+      this.#cameraDeviceId &&
+      cameras.some((device) => device.id === this.#cameraDeviceId)
+        ? this.#cameraDeviceId
+        : enabled
+          ? cameras[0]?.id
+          : undefined;
     const options = { ...camera.publish, name: managedTrackName(Track.Source.Camera) };
     const publish = (configured: TrackPublishOptions) =>
       this.room.localParticipant.setCameraEnabled(
         enabled,
-        { ...camera.capture, ...(enabled && cameras[0]?.id ? { deviceId: cameras[0].id } : {}) },
+        { ...camera.capture, ...(preferredDeviceId ? { deviceId: preferredDeviceId } : {}) },
         configured
       );
     const publication =
@@ -1220,10 +1243,63 @@ export class VoiceSession extends EventTarget {
         ? await this.#adaptiveVideo.publishInitial(Track.Source.Camera, options, publish)
         : await publish(options);
     if (enabled && !publication) return;
-    if (enabled && publication)
+    if (enabled && publication) {
       await this.#adaptiveVideo?.managePublished(publication, camera.publish);
+      const settings = publication.track?.mediaStreamTrack?.getSettings?.();
+      this.#cameraDeviceId = settings?.deviceId || preferredDeviceId || this.#cameraDeviceId;
+      if (settings?.facingMode === 'environment' || settings?.facingMode === 'user') {
+        this.cameraFacing = settings.facingMode;
+      }
+      if (!this.canFlipCamera) {
+        const refreshed = await this.#listCameras();
+        this.canFlipCamera = refreshed.length > 1;
+      }
+    }
     this.camera = enabled;
     this.#changed();
+  }
+
+  async flipCamera(): Promise<void> {
+    if (!this.connected || !this.camera || this.cameraSwitching || isNativeDesktop()) return;
+    const publication = this.room.localParticipant.getTrackPublication(Track.Source.Camera);
+    const track = publication?.track as
+      | (LocalVideoTrack & { restartTrack?: (options: VideoCaptureOptions) => Promise<void> })
+      | undefined;
+    if (!track || typeof track.restartTrack !== 'function') return;
+    this.cameraSwitching = true;
+    this.#changed();
+    try {
+      const cameras = (await this.#listCameras()).filter((device) => Boolean(device.id));
+      this.canFlipCamera = cameras.length > 1;
+      const settings = track.mediaStreamTrack?.getSettings?.();
+      const currentDeviceId = settings?.deviceId || this.#cameraDeviceId;
+      const currentFacing =
+        settings?.facingMode === 'environment' || settings?.facingMode === 'user'
+          ? settings.facingMode
+          : this.cameraFacing;
+      const nextFacing: 'user' | 'environment' =
+        currentFacing === 'environment' ? 'user' : 'environment';
+      const currentIndex = currentDeviceId
+        ? cameras.findIndex((device) => device.id === currentDeviceId)
+        : -1;
+      const nextDevice =
+        cameras.length > 1 ? cameras[(currentIndex + 1 + cameras.length) % cameras.length] : null;
+      if (!nextDevice && !settings?.facingMode) return;
+      const camera = webCameraDefaults(this.#voiceMediaPolicy.video_quality_mode);
+      const nextOptions: VideoCaptureOptions = nextDevice
+        ? { ...camera.capture, deviceId: nextDevice.id }
+        : { ...camera.capture, facingMode: nextFacing };
+      await track.restartTrack(nextOptions);
+      const updated = track.mediaStreamTrack?.getSettings?.();
+      this.#cameraDeviceId = updated?.deviceId || nextDevice?.id || this.#cameraDeviceId;
+      this.cameraFacing =
+        updated?.facingMode === 'environment' || updated?.facingMode === 'user'
+          ? updated.facingMode
+          : nextFacing;
+    } finally {
+      this.cameraSwitching = false;
+      this.#changed();
+    }
   }
 
   async startScreenShare(
@@ -1501,6 +1577,9 @@ export class VoiceSession extends EventTarget {
     this.pushToTalkRequired = false;
     this.deafened = false;
     this.camera = false;
+    this.cameraSwitching = false;
+    this.cameraFacing = 'user';
+    this.#cameraDeviceId = null;
     this.screen = false;
     this.#activeSpeakers.clear();
     this.#changed();

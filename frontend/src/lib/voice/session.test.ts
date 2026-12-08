@@ -269,6 +269,7 @@ it('tracks camera hotplug, blocks capture without a camera, and selects the firs
     devices.dispatchEvent(new Event('devicechange'));
     await vi.advanceTimersByTimeAsync(0);
     expect(voice.cameraAvailable).toBe(true);
+    expect(voice.canFlipCamera).toBe(true);
     await voice.toggleCamera();
     expect(room.localParticipant.setCameraEnabled).toHaveBeenLastCalledWith(
       true,
@@ -278,6 +279,7 @@ it('tracks camera hotplug, blocks capture without a camera, and selects the firs
     enumerate.mockResolvedValue([]);
     await vi.advanceTimersByTimeAsync(2000);
     expect(voice.cameraAvailable).toBe(false);
+    expect(voice.canFlipCamera).toBe(false);
     await voice.toggleCamera();
     expect(voice.camera).toBe(false);
     stop();
@@ -288,6 +290,72 @@ it('tracks camera hotplug, blocks capture without a camera, and selects the firs
   } finally {
     stop();
   }
+});
+
+it('flips between available web cameras and guards concurrent flips', async () => {
+  const enumerate = vi.fn(
+    async () =>
+      [
+        { kind: 'videoinput', deviceId: 'front-cam' },
+        { kind: 'videoinput', deviceId: 'back-cam' }
+      ] as MediaDeviceInfo[]
+  );
+  vi.stubGlobal('navigator', {
+    mediaDevices: {
+      enumerateDevices: enumerate,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn()
+    }
+  });
+  let currentSettings: MediaTrackSettings = { deviceId: 'front-cam', facingMode: 'user' };
+  let finishRestart!: () => void;
+  const restartTrack = vi.fn(
+    (options: { deviceId?: string; facingMode?: string }) =>
+      new Promise<void>((resolve) => {
+        finishRestart = () => {
+          currentSettings = {
+            deviceId: options.deviceId ?? currentSettings.deviceId,
+            facingMode: options.deviceId === 'back-cam' ? 'environment' : 'user'
+          };
+          resolve();
+        };
+      })
+  );
+  const publication = {
+    track: {
+      restartTrack,
+      mediaStreamTrack: { getSettings: () => currentSettings }
+    }
+  };
+  const room = new FakeVoiceRoom();
+  room.localParticipant.setCameraEnabled.mockResolvedValue(publication as never);
+  room.localParticipant.getTrackPublication.mockReturnValue(publication);
+  const voice = new VoiceSession(() => room as unknown as Room);
+  voice.connected = true;
+  voice.canStream = true;
+
+  await voice.toggleCamera();
+  expect(voice.camera).toBe(true);
+  expect(voice.canFlipCamera).toBe(true);
+  expect(voice.cameraFacing).toBe('user');
+
+  const firstFlip = voice.flipCamera();
+  expect(voice.cameraSwitching).toBe(true);
+  await voice.flipCamera();
+  await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(1));
+  expect(restartTrack).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'back-cam' }));
+
+  finishRestart();
+  await firstFlip;
+  expect(voice.cameraSwitching).toBe(false);
+  expect(voice.cameraFacing).toBe('environment');
+
+  const secondFlip = voice.flipCamera();
+  await vi.waitFor(() => expect(restartTrack).toHaveBeenCalledTimes(2));
+  finishRestart();
+  await secondFlip;
+  expect(restartTrack).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'front-cam' }));
+  expect(voice.cameraFacing).toBe('user');
 });
 
 describe('self voice-state publication', () => {

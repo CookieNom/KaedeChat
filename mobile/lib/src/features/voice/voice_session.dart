@@ -486,6 +486,8 @@ final class VoiceSession extends ChangeNotifier {
   var _backgroundServiceActive = false;
   var _deafened = false;
   var _camera = false;
+  var _cameraPosition = CameraPosition.front;
+  var _cameraSwitching = false;
   var _screen = false;
   var _mediaQuality = const MobileMediaQuality();
   var _voiceMediaPolicy = VoiceMediaPolicy.defaults;
@@ -529,6 +531,8 @@ final class VoiceSession extends ChangeNotifier {
   bool get muted => _muted;
   bool get deafened => _deafened;
   bool get camera => _camera;
+  CameraPosition get cameraPosition => _cameraPosition;
+  bool get cameraSwitching => _cameraSwitching;
   bool get screen => _screen;
   MobileMediaQuality get mediaQuality => _mediaQuality;
   VoiceMediaPolicy get voiceMediaPolicy => _voiceMediaPolicy;
@@ -916,8 +920,10 @@ final class VoiceSession extends ChangeNotifier {
             useIosBroadcastExtension:
                 !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS,
           ),
-          defaultCameraCaptureOptions:
-              cameraCaptureOptionsForMode(mediaPolicy.videoQualityMode),
+          defaultCameraCaptureOptions: cameraCaptureOptionsForMode(
+            mediaPolicy.videoQualityMode,
+            cameraPosition: _cameraPosition,
+          ),
           defaultAudioPublishOptions:
               _mediaQuality.audioPublishOptionsForChannel(mediaPolicy.bitrate),
           defaultVideoPublishOptions:
@@ -1447,8 +1453,10 @@ final class VoiceSession extends ChangeNotifier {
         videoPublishOptions: AdaptiveVideo.publishOptions(
             room, TrackSource.camera, _mediaQuality,
             controller: _adaptiveVideo),
-        cameraCaptureOptions:
-            cameraCaptureOptionsForMode(_voiceMediaPolicy.videoQualityMode),
+        cameraCaptureOptions: cameraCaptureOptionsForMode(
+          _voiceMediaPolicy.videoQualityMode,
+          cameraPosition: _cameraPosition,
+        ),
       );
       if (_room == room) _camera = next;
     } finally {
@@ -1457,6 +1465,30 @@ final class VoiceSession extends ChangeNotifier {
       }
     }
     notifyListeners();
+  }
+
+  Future<void> flipCamera() async {
+    if (!_camera || _cameraSwitching) return;
+    final room = _room;
+    final participant = room?.localParticipant;
+    if (room == null || participant == null) return;
+    final publication = participant.getTrackPublicationBySource(
+      TrackSource.camera,
+    );
+    final track = publication?.track;
+    if (track is! LocalVideoTrack) return;
+    final next = _cameraPosition.switched();
+    _cameraSwitching = true;
+    notifyListeners();
+    try {
+      await track.setCameraPosition(next);
+      if (_room == room && _camera) {
+        _cameraPosition = next;
+      }
+    } finally {
+      _cameraSwitching = false;
+      notifyListeners();
+    }
   }
 
   Future<void> startScreenShare(MobileMediaQuality quality) async {
@@ -2119,8 +2151,10 @@ final class VoiceSession extends ChangeNotifier {
           videoPublishOptions: AdaptiveVideo.publishOptions(
               room, TrackSource.camera, _mediaQuality,
               controller: _adaptiveVideo),
-          cameraCaptureOptions:
-              cameraCaptureOptionsForMode(_voiceMediaPolicy.videoQualityMode),
+          cameraCaptureOptions: cameraCaptureOptionsForMode(
+            _voiceMediaPolicy.videoQualityMode,
+            cameraPosition: _cameraPosition,
+          ),
         );
       },
       // Native screen capture requires an explicit picker. An existing
@@ -2211,6 +2245,8 @@ final class VoiceSession extends ChangeNotifier {
     _muted = false;
     _deafened = false;
     _camera = false;
+    _cameraPosition = CameraPosition.front;
+    _cameraSwitching = false;
     _screen = false;
     _pushHeld = false;
     _canSpeak = false;
@@ -2265,6 +2301,8 @@ final class VoiceSession extends ChangeNotifier {
     _muted = false;
     _deafened = false;
     _camera = false;
+    _cameraPosition = CameraPosition.front;
+    _cameraSwitching = false;
     _screen = false;
     _pushHeld = false;
     _canSpeak = false;

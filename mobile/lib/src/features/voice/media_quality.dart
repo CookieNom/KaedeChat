@@ -279,8 +279,12 @@ final class MobileMediaQuality {
 /// Automatic mode uses a smaller adaptive camera working set; full mode uses
 /// Discord's explicit 720p camera target. Screen-share capture remains tied to
 /// the independent [ScreenShareQuality] preference.
-CameraCaptureOptions cameraCaptureOptionsForMode(int videoQualityMode) =>
+CameraCaptureOptions cameraCaptureOptionsForMode(
+  int videoQualityMode, {
+  CameraPosition cameraPosition = CameraPosition.front,
+}) =>
     CameraCaptureOptions(
+      cameraPosition: cameraPosition,
       params: videoQualityMode == 2
           ? VideoParametersPresets.h720_169
           : VideoParametersPresets.h360_169,

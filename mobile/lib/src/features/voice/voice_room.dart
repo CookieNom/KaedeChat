@@ -477,6 +477,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
             context,
             palette: palette,
             session: session,
+            joined: joined,
             title: _roomTitle(context),
             subtitle: subtitle,
           ),
@@ -808,10 +809,12 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     BuildContext context, {
     required VoiceUiPalette palette,
     required VoiceSession session,
+    required bool joined,
     required String title,
     required String? subtitle,
   }) {
     final canTapTitle = widget.onChannelSettings != null;
+    final showFlipCamera = joined && session.camera;
     return SafeArea(
       bottom: false,
       child: Padding(
@@ -894,6 +897,21 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
               ),
             ),
             const SizedBox(width: 6),
+            if (showFlipCamera) ...[
+              _TopBarIconButton(
+                icon: Icons.flip_camera_ios_rounded,
+                tooltip: session.cameraPosition == CameraPosition.front
+                    ? 'Switch to back camera'
+                    : 'Switch to front camera',
+                busy: session.cameraSwitching,
+                onPressed: session.cameraSwitching
+                    ? null
+                    : () => unawaited(
+                          _runVoiceAction(context, session.flipCamera),
+                        ),
+              ),
+              const SizedBox(width: 6),
+            ],
             VoiceAudioRouteButton(
               route: session.audioRoute,
               size: 40,
@@ -901,7 +919,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                   unawaited(showVoiceAudioOutputSheet(context, session)),
             ),
             if (widget.onInvite case final onInvite?) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               _TopBarIconButton(
                 icon: Icons.person_add_alt_1_rounded,
                 tooltip: L10n.of(context).ui_invite_people_a3ce4cb3,
@@ -909,7 +927,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
               ),
             ],
             if (widget.onOpenChat case final onOpenChat?) ...[
-              const SizedBox(width: 8),
+              const SizedBox(width: 6),
               _TopBarIconButton(
                 icon: Icons.chat_bubble_rounded,
                 tooltip: 'Show chat',
@@ -2283,15 +2301,18 @@ final class _TopBarIconButton extends StatelessWidget {
     required this.icon,
     required this.tooltip,
     required this.onPressed,
+    this.busy = false,
   });
 
   final IconData icon;
   final String tooltip;
   final VoidCallback? onPressed;
+  final bool busy;
 
   @override
   Widget build(BuildContext context) {
     final palette = VoiceUiPalette.of(context);
+    final enabled = onPressed != null && !busy;
     return Tooltip(
       message: tooltip,
       child: Material(
@@ -2299,10 +2320,24 @@ final class _TopBarIconButton extends StatelessWidget {
         borderRadius: BorderRadius.circular(12),
         clipBehavior: Clip.antiAlias,
         child: InkWell(
-          onTap: onPressed,
+          onTap: enabled ? onPressed : null,
           child: SizedBox.square(
             dimension: 40,
-            child: Icon(icon, size: 22, color: palette.text),
+            child: Center(
+              child: busy
+                  ? SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        color: palette.textMuted,
+                      ),
+                    )
+                  : Icon(
+                      icon,
+                      size: 22,
+                      color: enabled ? palette.text : palette.textMuted,
+                    ),
+            ),
           ),
         ),
       ),

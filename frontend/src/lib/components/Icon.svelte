@@ -2,6 +2,7 @@
   export type IconName =
     | 'arrow-left'
     | 'bell'
+    | 'camera-flip'
     | 'check'
     | 'chevron-down'
     | 'chevron-right'
@@ -228,6 +229,11 @@
   {:else if name === 'video'}
     <rect x="3" y="6" width="13" height="12" rx="2" />
     <path d="m16 10 5-3v10l-5-3Z" />
+  {:else if name === 'camera-flip'}
+    <path
+      d="M4 8a2 2 0 0 1 2-2h2l1.4-2h5.2L16 6h2a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2Z"
+    />
+    <path d="M9.5 11.5a3 3 0 0 1 5-1m.5 0v-2m0 2h-2M14.5 13.5a3 3 0 0 1-5 1m-.5 0v2m0-2h2" />
   {:else if name === 'video-off'}
     <path
       d="m3 3 18 18M10.5 6H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2v-1.5M16 9.5 21 7v10l-2.2-1.1"

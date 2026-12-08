@@ -277,6 +277,9 @@
       deafened: voice.deafened,
       camera: voice.camera,
       cameraAvailable: voice.cameraAvailable,
+      canFlipCamera: voice.canFlipCamera,
+      cameraFacing: voice.cameraFacing,
+      cameraSwitching: voice.cameraSwitching,
       screen: voice.screen,
       screenPending: voice.screenPending,
       canSpeak: voice.canSpeak,
@@ -1256,6 +1259,22 @@
         stream={view.listeningVolume(tile.identity, true)}
         onChange={(stream, value) => voice.setListeningVolume(tile.identity, stream, value)}
       />
+    {:else if view.camera && view.canFlipCamera}
+      <button
+        type="button"
+        class="camera-flip-button"
+        disabled={view.cameraSwitching}
+        aria-busy={view.cameraSwitching}
+        aria-label={view.cameraFacing === 'environment'
+          ? 'Switch to front camera'
+          : 'Switch to back camera'}
+        title={view.cameraFacing === 'environment'
+          ? 'Switch to front camera'
+          : 'Switch to back camera'}
+        onclick={() => safely(() => voice.flipCamera())}
+      >
+        <Icon name="camera-flip" size={18} />
+      </button>
     {/if}
     <span class="video-tile-name">{tile.name}{tile.local ? $t('ui_you_9d84cd48') : ''}</span>
   </article>
@@ -2066,6 +2085,42 @@
     font-size: 0.72rem;
     font-weight: 650;
     backdrop-filter: blur(8px);
+  }
+
+  .camera-flip-button {
+    position: absolute;
+    top: 0.55rem;
+    right: 0.55rem;
+    z-index: 2;
+    display: grid;
+    place-items: center;
+    width: 2.25rem;
+    height: 2.25rem;
+    min-width: 0;
+    border: 0;
+    border-radius: 999px;
+    padding: 0;
+    background: rgb(0 0 0 / 72%);
+    color: white;
+    cursor: pointer;
+    backdrop-filter: blur(8px);
+    transition:
+      background 120ms ease,
+      opacity 120ms ease;
+  }
+
+  .camera-flip-button:hover:not(:disabled) {
+    background: rgb(24 25 29 / 90%);
+  }
+
+  .camera-flip-button:focus-visible {
+    outline: 2px solid white;
+    outline-offset: 2px;
+  }
+
+  .camera-flip-button:disabled {
+    opacity: 0.55;
+    cursor: wait;
   }
 
   .participant-grid {
