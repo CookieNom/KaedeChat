@@ -40,12 +40,16 @@ describe('encrypted attachments', () => {
       webcrypto.getRandomValues(
         contents.subarray(offset, Math.min(contents.length, offset + 65_536))
       );
-    contents.set([137, 80, 78, 71, 13, 10, 26, 10]);
-    const imageDataLength = contents.length - 32;
+    contents.set([
+      137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 2, 0,
+      0, 0, 144, 119, 83, 222
+    ]);
+    const idatOffset = 33;
+    const imageDataLength = contents.length - idatOffset - 24;
     const view = new DataView(contents.buffer);
-    view.setUint32(8, imageDataLength);
-    contents.set([73, 68, 65, 84], 12);
-    const end = 20 + imageDataLength;
+    view.setUint32(idatOffset, imageDataLength);
+    contents.set([73, 68, 65, 84], idatOffset + 4);
+    const end = idatOffset + 12 + imageDataLength;
     contents.set([0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130], end);
     const file = Object.assign(new Blob([contents], { type: 'image/png' }), {
       name: 'private-photo.png'
