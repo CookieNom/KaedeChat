@@ -582,8 +582,16 @@ class AdaptiveVideo {
   }
 
   int _ticks = 0;
+  Future<void>? _initialPublish;
 
-  Future<void> start() async {
+  Future<void> start({Future<void>? initialPublish}) async {
+    if (initialPublish != null) {
+      final tracked = initialPublish.catchError((Object _) {});
+      _initialPublish = tracked;
+      unawaited(tracked.whenComplete(() {
+        if (identical(_initialPublish, tracked)) _initialPublish = null;
+      }));
+    }
     _events = room.createListener()
       ..on<RoomReconnectingEvent>((_) {
         if (room.e2eeManager != null) {
@@ -651,6 +659,14 @@ class AdaptiveVideo {
           }
         }
       });
+    // Subscribe to existing remote audio immediately rather than waiting for
+    // video codec capability and thermal probes to finish.
+    for (final participant in room.remoteParticipants.values.toList()) {
+      for (final audio in participant.audioTrackPublications) {
+        if (_closed) return;
+        unawaited(audio.subscribe().catchError((_) {}));
+      }
+    }
     try {
       final caps = await rtc.getRtpReceiverCapabilities('video');
       _codecs = caps.codecs
@@ -663,8 +679,6 @@ class AdaptiveVideo {
       // Unknown decode support keeps the established single-track fallback.
     }
     if (_closed) return;
-    await _refreshDeviceState();
-    if (_closed) return;
     await tick();
     if (!_closed) {
       _timer = Timer.periodic(VideoPolicy.sample, (_) => unawaited(tick()));
@@ -673,6 +687,7 @@ class AdaptiveVideo {
 
   void close() {
     _closed = true;
+    _initialPublish = null;
     _timer?.cancel();
     unawaited(_events?.dispose());
     _events = null;
@@ -713,6 +728,10 @@ class AdaptiveVideo {
   /// [VideoPolicy.announceEvery] otherwise.
   Future<void> _announce({bool force = false}) async {
     if (_closed) return;
+    if (_initialPublish case final pending?) {
+      await pending.timeout(const Duration(seconds: 2), onTimeout: () {});
+      if (_closed) return;
+    }
     final payload = encodeVideoHints(_advertised, _demand, _health);
     final now = DateTime.now();
     if (!force &&

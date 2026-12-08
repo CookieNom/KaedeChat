@@ -83,6 +83,7 @@ class _RtcSettingsState extends State<RtcSettings> {
         'default_region': _config!['default_region'],
         'allow_region_selection': _config!['allow_region_selection'],
       });
+      clearRtcRoutingCache();
       if (mounted) {
         setState(() {
           _apply(config);

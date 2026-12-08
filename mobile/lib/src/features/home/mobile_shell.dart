@@ -7,6 +7,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
+import 'package:kaede_mobile/src/api/rtc_routing.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -579,14 +580,19 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
       controller.localCallEnded(call.call);
       return;
     }
-    await controller.selectDm(channel);
+    // Do not block call join on fetching/decrypting DM message history.
+    unawaited(controller.selectDm(channel));
     if (!mounted || !controller.isLocallyAccepted(call.call)) return;
     if (_section != _ShellSection.messages) {
       setState(() => _section = _ShellSection.messages);
     }
     _openConversation();
+    final targetChannel = channel;
+    unawaited(
+      ref.read(voiceSessionProvider).connect(targetChannel, callRef: call.call),
+    );
     await Navigator.of(context).push(MaterialPageRoute<void>(
-      builder: (_) => _DmCallRoom(channel: channel!, callRef: call.call),
+      builder: (_) => _DmCallRoom(channel: targetChannel, callRef: call.call),
     ));
   }
 
@@ -985,11 +991,10 @@ final class _ConversationScreenState
       final myRef = ref.read(mobileControllerProvider).user?.ref.wire;
       final alreadyJoined = _activeCallJoined ||
           (myRef != null && _activeCall?['caller'] == myRef);
+      final repository = ref.read(mobileControllerProvider.notifier).repository;
       if (callRef == null) {
-        final created = await ref
-            .read(mobileControllerProvider.notifier)
-            .repository
-            .startCall(widget.channel.ref);
+        unawaited(repository.warmRtcHints(region: 'automatic'));
+        final created = await repository.startCall(widget.channel.ref);
         if (!mounted) return;
         setState(() {
           _activeCall = created;
@@ -997,10 +1002,10 @@ final class _ConversationScreenState
         });
         callRef = _callRef;
       } else if (!alreadyJoined) {
-        final accepted = await ref
-            .read(mobileControllerProvider.notifier)
-            .repository
-            .callAction(callRef, 'accept');
+        unawaited(
+          repository.warmRtcHints(call: callRef, region: 'automatic'),
+        );
+        final accepted = await repository.callAction(callRef, 'accept');
         if (!mounted) return;
         setState(() {
           _activeCall = accepted;
@@ -1008,8 +1013,15 @@ final class _ConversationScreenState
         });
       }
       if (callRef == null || !mounted) return;
+      final activeCallRef = callRef;
+      unawaited(
+        ref
+            .read(voiceSessionProvider)
+            .connect(widget.channel, callRef: activeCallRef),
+      );
       await Navigator.of(context).push(MaterialPageRoute<void>(
-        builder: (_) => _DmCallRoom(channel: widget.channel, callRef: callRef!),
+        builder: (_) =>
+            _DmCallRoom(channel: widget.channel, callRef: activeCallRef),
       ));
       await _loadCall();
     } on KaedeException catch (error) {
@@ -5901,6 +5913,9 @@ Future<void> _handleGuildChannelTap(
   if (voice.joined && voice.channel?.ref == channel.ref) {
     _openChannel(controller, channel, onOpenChannel);
     return;
+  }
+  if (channel.allows(Permission.connect)) {
+    unawaited(controller.repository.warmRtcHints(channel: channel.ref));
   }
   final canInvite =
       inviteTargets.any((candidate) => candidate.ref == channel.ref);

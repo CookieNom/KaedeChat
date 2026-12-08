@@ -352,9 +352,14 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
 
   Future<void> _join() async {
     if (!mounted || _rtcPreparing) return;
+    final session = ref.read(voiceSessionProvider);
+    if ((session.connecting || session.connected) &&
+        session.channel?.ref == channel.ref &&
+        session.callRef == callRef) {
+      return;
+    }
     setState(() => _rtcPreparing = true);
     try {
-      final session = ref.read(voiceSessionProvider);
       if (session.connecting) return;
       // Mobile follows the channel's region setting; join-time region
       // overrides are only offered on web and desktop.

@@ -685,6 +685,7 @@ bool _isUserInputMessage(Object? value) {
     'This server requires an email address.',
     'Password recovery is not enabled on this server.',
     'Enter the verification token.',
+    'The selected image format could not be prepared safely.',
   };
   return allowed.contains(value.trim());
 }

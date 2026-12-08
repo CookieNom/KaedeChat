@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kaede_mobile/src/api/privacy_metadata.dart';
+import 'package:kaede_mobile/src/core/errors.dart';
 
 Uint8List _jpegWithPrivateExif() {
   final privateText =
@@ -36,6 +37,45 @@ Uint8List _jpegWithPrivateExif() {
   ]);
 }
 
+Uint8List _jpegSegment(int marker, List<int> payload) {
+  final length = payload.length + 2;
+  return Uint8List.fromList(<int>[
+    0xff,
+    marker,
+    length >> 8,
+    length & 0xff,
+    ...payload,
+  ]);
+}
+
+Uint8List _pngChunk(String type, List<int> data) {
+  final out = Uint8List(12 + data.length);
+  ByteData.sublistView(out).setUint32(0, data.length);
+  out.setRange(4, 8, type.codeUnits);
+  out.setRange(8, 8 + data.length, data);
+  return out;
+}
+
+Uint8List _webpChunk(String type, List<int> data, {bool pad = true}) {
+  final padding = pad && (data.length & 1) == 1 ? 1 : 0;
+  final out = Uint8List(8 + data.length + padding);
+  out.setRange(0, 4, type.codeUnits);
+  ByteData.sublistView(out).setUint32(4, data.length, Endian.little);
+  out.setRange(8, 8 + data.length, data);
+  return out;
+}
+
+Uint8List _concat(List<List<int>> parts) {
+  final total = parts.fold<int>(0, (sum, part) => sum + part.length);
+  final out = Uint8List(total);
+  var offset = 0;
+  for (final part in parts) {
+    out.setRange(offset, offset + part.length, part);
+    offset += part.length;
+  }
+  return out;
+}
+
 void main() {
   test(
       'scrub removes private metadata and preserves JPEG scan bytes and orientation',
@@ -53,6 +93,150 @@ void main() {
     expect(ByteData.sublistView(result).getUint16(30, Endian.little), 6);
   });
 
+  test(
+      'JPEG scrubs APP11/MPF/JFIF-thumbnail, inter-scan COM, and trailing EOI payloads while keeping ICC',
+      () {
+    final jfifWithThumb = <int>[
+      ...'JFIF\x00'.codeUnits,
+      1,
+      1,
+      0,
+      0,
+      1,
+      0,
+      1,
+      1,
+      1,
+      ...'THM'.codeUnits,
+    ];
+    final icc = <int>[
+      ...'ICC_PROFILE\x00'.codeUnits,
+      1,
+      1,
+      ...'DisplayP3'.codeUnits,
+    ];
+    final mpf = <int>[...'MPF\x00'.codeUnits, ...'SECOND_IMAGE'.codeUnits];
+    final motionTrailer = 'ftypmp42MOTION_VIDEO'.codeUnits;
+    final source = _concat(<List<int>>[
+      <int>[0xff, 0xd8],
+      _jpegSegment(0xe0, jfifWithThumb),
+      _jpegSegment(0xe2, icc),
+      _jpegSegment(0xe2, mpf),
+      _jpegSegment(0xeb, 'C2PA_CREDENTIAL_ALICE'.codeUnits),
+      <int>[0xff, 0xda, 0, 2, 0xaa, 0xff, 0x00, 0xbb, 0xff, 0xd0, 0xcc],
+      _jpegSegment(0xfe, 'INTERSCAN_SECRET'.codeUnits),
+      <int>[0xff, 0xda, 0, 2, 0xdd, 0xee, 0xff, 0xd9],
+      motionTrailer,
+    ]);
+
+    final result = scrubImageMetadataBytes(source, 'image/jpeg');
+    final text = String.fromCharCodes(result);
+
+    expect(result.length, source.length);
+    expect(text, contains('DisplayP3'));
+    expect(text, isNot(contains('THM')));
+    expect(text, isNot(contains('SECOND_IMAGE')));
+    expect(text, isNot(contains('C2PA_CREDENTIAL_ALICE')));
+    expect(text, isNot(contains('INTERSCAN_SECRET')));
+    expect(text, isNot(contains('MOTION_VIDEO')));
+    expect(
+      result.sublist(result.length - motionTrailer.length),
+      everyElement(0),
+    );
+  });
+
+  test('JPEG truncated on trailing 0xFF padding fails with FormatException',
+      () {
+    expect(
+      () => scrubImageMetadataBytes(
+        Uint8List.fromList(<int>[0xff, 0xd8, 0xff, 0xff]),
+        'image/jpeg',
+      ),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
+  test(
+      'PNG scrubs non-allowlisted chunks, invalid eXIf, and trailing bytes after IEND',
+      () {
+    final acropalypse = 'CROPPED_PRIVATE_PIXELS'.codeUnits;
+    final source = _concat(<List<int>>[
+      <int>[137, 80, 78, 71, 13, 10, 26, 10],
+      _pngChunk('IHDR', List<int>.filled(13, 0)),
+      _pngChunk('acTL', <int>[0, 0, 0, 2, 0, 0, 0, 0]),
+      _pngChunk('caBX', 'C2PA_PNG_SECRET'.codeUnits),
+      _pngChunk('eXIf', 'BAD'.codeUnits),
+      _pngChunk('prVW', 'THUMB_SECRET'.codeUnits),
+      _pngChunk('IDAT', <int>[1, 2, 3, 4]),
+      _pngChunk('IEND', const <int>[]),
+      acropalypse,
+    ]);
+
+    final result = scrubImageMetadataBytes(source, 'image/png');
+    final text = String.fromCharCodes(result);
+
+    expect(result.length, source.length);
+    expect(text, contains('acTL'));
+    expect(text, isNot(contains('caBX')));
+    expect(text, isNot(contains('eXIf')));
+    expect(text, isNot(contains('prVW')));
+    expect(text, isNot(contains('C2PA_PNG_SECRET')));
+    expect(text, isNot(contains('THUMB_SECRET')));
+    expect(text, isNot(contains('CROPPED_PRIVATE_PIXELS')));
+    expect(
+      result.sublist(result.length - acropalypse.length),
+      everyElement(0),
+    );
+  });
+
+  test('PNG rejects unknown critical chunks', () {
+    final source = _concat(<List<int>>[
+      <int>[137, 80, 78, 71, 13, 10, 26, 10],
+      _pngChunk('IHDR', List<int>.filled(13, 0)),
+      _pngChunk('ABCD', <int>[1, 2]),
+      _pngChunk('IDAT', <int>[1]),
+      _pngChunk('IEND', const <int>[]),
+    ]);
+
+    expect(
+      () => scrubImageMetadataBytes(source, 'image/png'),
+      throwsA(isA<FormatException>()),
+    );
+  });
+
+  test(
+      'WebP scrubs C2PA/XMP/ANMF nested metadata and trailing bytes while tolerating odd final chunk',
+      () {
+    final vp8xPayload = Uint8List(10)..[0] = 0x0e;
+    final anmfPayload = _concat(<List<int>>[
+      Uint8List(16),
+      _webpChunk('SMGL', 'NESTED_SECRET'.codeUnits),
+      _webpChunk('VP8 ', <int>[1, 2, 3], pad: false),
+    ]);
+    final body = _concat(<List<int>>[
+      'WEBP'.codeUnits,
+      _webpChunk('VP8X', vp8xPayload),
+      _webpChunk('C2PA', 'WEBP_C2PA_SECRET'.codeUnits),
+      _webpChunk('XMP ', 'WEBP_XMP_SECRET'.codeUnits),
+      _webpChunk('ANMF', anmfPayload, pad: false),
+    ]);
+    final header = Uint8List(8)..setRange(0, 4, 'RIFF'.codeUnits);
+    ByteData.sublistView(header).setUint32(4, body.length, Endian.little);
+    final trailing = 'WEBP_TRAILING_LEAK'.codeUnits;
+    final source = _concat(<List<int>>[header, body, trailing]);
+
+    final result = scrubImageMetadataBytes(source, 'image/webp');
+    final text = String.fromCharCodes(result);
+
+    expect(result.length, source.length);
+    expect(result[20] & 0x0c, 0);
+    expect(text, isNot(contains('NESTED_SECRET')));
+    expect(text, isNot(contains('WEBP_C2PA_SECRET')));
+    expect(text, isNot(contains('WEBP_XMP_SECRET')));
+    expect(text, isNot(contains('WEBP_TRAILING_LEAK')));
+    expect(result.sublist(result.length - trailing.length), everyElement(0));
+  });
+
   test('non-image bytes are unchanged', () {
     final source = Uint8List.fromList(<int>[1, 2, 3]);
     expect(scrubImageMetadataBytes(source, 'application/octet-stream'), source);
@@ -64,5 +248,146 @@ void main() {
 
     expect(String.fromCharCodes(result).contains('Alice'), isFalse);
     expect(ByteData.sublistView(result).getUint16(30, Endian.little), 6);
+  });
+
+  test(
+      'GIF scrubs comments, XMP magic trailers, unknown app extensions, and trailing bytes',
+      () {
+    final xmpMagicTrailer = Uint8List(258)..[0] = 0x01;
+    for (var i = 1; i <= 255; i++) {
+      xmpMagicTrailer[i] = 256 - i;
+    }
+    final gif = Uint8List.fromList(<int>[
+      ...'GIF89a'.codeUnits,
+      1,
+      0,
+      1,
+      0,
+      0x00,
+      0,
+      0,
+      0x21,
+      0xff,
+      11,
+      ...'NETSCAPE2.0'.codeUnits,
+      3,
+      1,
+      0,
+      0,
+      6,
+      ...'SMUGGL'.codeUnits,
+      0x00,
+      0x21,
+      0xff,
+      11,
+      ...'XMP DataXMP'.codeUnits,
+      ...'<?xpacket?><Owner>Alice</Owner>'.codeUnits,
+      ...xmpMagicTrailer,
+      0x21,
+      0xff,
+      11,
+      ...'CUSTOMAPP01'.codeUnits,
+      5,
+      ...'TRACK'.codeUnits,
+      0x00,
+      0x21,
+      0xfe,
+      0x00,
+      0x21,
+      0xfe,
+      5,
+      ...'Alice'.codeUnits,
+      0x00,
+      0x2c,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      2,
+      2,
+      0x4c,
+      0x01,
+      0x00,
+      0x3b,
+      ...'SECRET'.codeUnits,
+      0x00,
+      0x00,
+    ]);
+
+    final result = scrubImageMetadataBytes(gif, 'image/gif');
+
+    expect(result.length, gif.length);
+    final text = String.fromCharCodes(result);
+    expect(text, contains('NETSCAPE2.0'));
+    expect(text, isNot(contains('SMUGGL')));
+    expect(text, isNot(contains('XMP DataXMP')));
+    expect(text, isNot(contains('xpacket')));
+    expect(text, isNot(contains('CUSTOMAPP01')));
+    expect(text, isNot(contains('TRACK')));
+    expect(text, isNot(contains('Alice')));
+    expect(text, isNot(contains('SECRET')));
+    expect(result.sublist(result.length - 8), everyElement(0));
+    expect(scrubImageMetadataBytes(result, 'image/gif'), result);
+  });
+
+  test('GIF without a trailing 0x3b byte is accepted', () {
+    final gif = Uint8List.fromList(<int>[
+      ...'GIF89a'.codeUnits,
+      1,
+      0,
+      1,
+      0,
+      0x00,
+      0,
+      0,
+      0x2c,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      2,
+      2,
+      0x4c,
+      0x01,
+      0x00,
+    ]);
+
+    final result = scrubImageMetadataBytes(gif, 'image/gif');
+
+    expect(result, gif);
+  });
+
+  test('scrub uses detected format when claimed image MIME disagrees', () {
+    final result = scrubImageMetadataBytes(_jpegWithPrivateExif(), 'image/gif');
+
+    expect(String.fromCharCodes(result).contains('Alice'), isFalse);
+  });
+
+  test('unrecognized image format surfaces a clear user-facing error', () {
+    Object? caught;
+    try {
+      scrubImageMetadataBytes(
+        Uint8List.fromList(<int>[...'GIF89a'.codeUnits, 1, 0]),
+        'image/gif',
+      );
+    } on Object catch (error) {
+      caught = error;
+    }
+
+    expect(caught, isA<FormatException>());
+    expect(
+      userFacingError(caught!),
+      'The selected image format could not be prepared safely.',
+    );
   });
 }

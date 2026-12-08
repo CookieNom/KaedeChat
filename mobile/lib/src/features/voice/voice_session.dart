@@ -482,6 +482,8 @@ final class VoiceSession extends ChangeNotifier {
   var _muted = false;
   var _microphoneGeneration = 0;
   var _microphoneBusy = false;
+  var _initialMicrophoneStarting = false;
+  var _backgroundServiceActive = false;
   var _deafened = false;
   var _camera = false;
   var _screen = false;
@@ -674,13 +676,34 @@ final class VoiceSession extends ChangeNotifier {
     }
   }
 
+  Future<bool> _setBackgroundServiceActive(
+    bool active, {
+    bool microphone = false,
+    bool camera = false,
+    bool screenShare = false,
+  }) async {
+    final result = await _backgroundService.setActive(
+      active,
+      microphone: microphone,
+      camera: camera,
+      screenShare: screenShare,
+    );
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    if (!active) {
+      _backgroundServiceActive = false;
+    } else if (isAndroid && result) {
+      _backgroundServiceActive = true;
+    }
+    return result;
+  }
+
   Future<void> connect(
     KaedeChannel target, {
     EntityRef? callRef,
     bool force = false,
     bool takeover = false,
   }) async {
-    _mediaQuality = await MobileMediaQuality.load();
     if (!force &&
         (_connecting || connected) &&
         _channel?.ref == target.ref &&
@@ -688,6 +711,7 @@ final class VoiceSession extends ChangeNotifier {
       return;
     }
     ++_microphoneGeneration;
+    _initialMicrophoneStarting = false;
     final requestedCamera = _camera;
     final generation = ++_generation;
     if (_connectionId == null || takeover) {
@@ -731,8 +755,53 @@ final class VoiceSession extends ChangeNotifier {
           status: 409,
         );
       }
+
+      // Overlap independent local/WebRTC warmup and RTC probe hints so none of
+      // them serialize onto the "Connecting…" critical path.
+      final mediaQualityFuture = MobileMediaQuality.load()..ignore();
+      final videoCodecsFuture = (() async {
+        try {
+          final capabilities = await rtc.getRtpSenderCapabilities('video');
+          return capabilities.codecs?.map((codec) => codec.mimeType) ??
+              const <String>[];
+        } catch (_) {
+          // Older WebRTC builds may not expose capabilities; keep VP8 usable.
+          return const <String>[];
+        }
+      })();
+      final audioRouteFuture =
+          selectAudioRoute(_audioRoute, explicit: false, notify: false)
+            ..ignore();
+      final mayPublishMicrophone = !_muted &&
+          (callRef != null ||
+              (target.type != ChannelType.stage &&
+                  target.allows(Permission.speak)));
+      final micStatusFuture = (() async {
+        try {
+          return await permissions.Permission.microphone.status;
+        } on Object {
+          return null;
+        }
+      })();
+      final rtcHintsFuture = _repository.rtcHints(
+          channel: target.ref,
+          call: callRef,
+          region: callRef != null ? 'automatic' : null);
+      final e2eeFuture = target.encryptionMode == 'e2ee' ? _e2eeClient() : null;
+      e2eeFuture?.ignore();
+
+      var backgroundServiceHasMicrophone = false;
       if (isAndroid) {
-        backgroundServiceStarted = await _backgroundService.setActive(true);
+        final initialMicStatus = await micStatusFuture;
+        if (generation != _generation) return;
+        final startWithMicrophone =
+            mayPublishMicrophone && (initialMicStatus?.isGranted ?? false);
+        backgroundServiceStarted = await _setBackgroundServiceActive(
+          true,
+          microphone: startWithMicrophone,
+        );
+        backgroundServiceHasMicrophone =
+            backgroundServiceStarted && startWithMicrophone;
         if (generation != _generation) return;
         if (!backgroundServiceStarted) {
           _retryJoinOnResume = true;
@@ -744,15 +813,13 @@ final class VoiceSession extends ChangeNotifier {
         }
       }
       MobileE2EEClient? e2ee;
-      if (target.encryptionMode == 'e2ee') {
+      if (e2eeFuture != null) {
         step = 'open_encryption';
-        e2ee = await _e2eeClient();
+        e2ee = await e2eeFuture;
+        if (generation != _generation) return;
       }
       step = 'request_voice_grant';
-      final routing = await _repository.rtcHints(
-          channel: target.ref,
-          call: callRef,
-          region: callRef != null ? 'automatic' : null);
+      final routing = await rtcHintsFuture;
       if (generation != _generation) return;
       final grant = callRef == null
           ? await _repository.voiceToken(
@@ -807,7 +874,8 @@ final class VoiceSession extends ChangeNotifier {
       if (encryptedGrant) {
         step = 'prepare_encrypted_media';
         e2ee ??= await _e2eeClient();
-        await e2ee.syncRoomState(target);
+        // mediaKey synchronizes the durable MLS control log directly; fetching
+        // and decrypting 100 chat messages is unnecessary for voice keys.
         final mediaKey = await e2ee.mediaKey(
           target,
           <String>[
@@ -833,17 +901,14 @@ final class VoiceSession extends ChangeNotifier {
       }
       if (generation != _generation) return;
 
-      step = 'connect_room';
+      step = 'configure_audio';
+      await audioRouteFuture;
+      _mediaQuality = await mediaQualityFuture;
       // Query the actual WebRTC build, not the device's file playback support.
-      Iterable<String> videoCodecs = const [];
-      try {
-        final capabilities = await rtc.getRtpSenderCapabilities('video');
-        videoCodecs =
-            capabilities.codecs?.map((codec) => codec.mimeType) ?? const [];
-      } catch (_) {
-        // Older WebRTC builds may not expose capabilities; keep VP8 usable.
-      }
+      final videoCodecs = await videoCodecsFuture;
       if (generation != _generation) return;
+
+      step = 'connect_room';
       final room = candidate = Room(
         roomOptions: RoomOptions(
           encryption: e2eeOptions,
@@ -979,82 +1044,56 @@ final class VoiceSession extends ChangeNotifier {
           (!_canUseVad && target.type != ChannelType.stage)) {
         _pushToTalk = true;
       }
-      step = 'configure_audio';
-      await selectAudioRoute(_audioRoute, explicit: false);
-      // Route selection may yield to a newer join/leave while this connected
-      // room is still only a local candidate. Never publish that stale room;
-      // the finally block below owns and disconnects it until this check has
-      // passed.
+      if (!_canStream) {
+        _camera = false;
+        _screen = false;
+      }
+      final initialMicPermission = await micStatusFuture;
       if (generation != _generation) return;
+
+      // Transition out of "Connecting…" immediately once the LiveKit room is
+      // connected; local microphone capture and occupancy sync proceed on the
+      // live room without holding up the UI or incoming audio.
+      final micGeneration = _microphoneGeneration;
       _room = room;
-      _adaptiveVideo = AdaptiveVideo(room,
+      _events = events;
+      _voiceMediaPolicy = mediaPolicy;
+      candidate = null;
+      candidateEvents = null;
+      connectedSuccessfully = true;
+      _retryJoinOnResume = false;
+      _audibleRoom = room;
+      _connecting = false;
+      final adaptiveVideo = _adaptiveVideo = AdaptiveVideo(room,
           quality: () => _mediaQuality,
           onNotice: (notice) {
             if (_room != room) return;
             _videoNotice = notice;
             _notify();
           });
-      _adaptiveVideo!.setVideoVisible(_appActive || videoPip.active);
-      unawaited(_adaptiveVideo!.start());
-      _events = events;
-      _voiceMediaPolicy = mediaPolicy;
-      candidate = null;
-      candidateEvents = null;
+      adaptiveVideo.setVideoVisible(_appActive || videoPip.active);
       room.addListener(_notifyRoomChanged);
+      if (!force && !_deafened) unawaited(_playCue('join'));
+      _notify();
+
       if (callRef == null) {
-        await refreshOccupancy();
-        if (generation != _generation || _room != room) return;
         _occupancyTimer?.cancel();
         _occupancyTimer = Timer.periodic(
           const Duration(seconds: 10),
           (_) => unawaited(refreshOccupancy()),
         );
+        unawaited(refreshOccupancy());
       }
-
-      if (_canSpeak) {
-        step = 'start_microphone';
-        final microphone = await permissions.Permission.microphone.request();
-        if (generation != _generation || _room != room) return;
-        if (microphone.isGranted) {
-          final protected = !isAndroid ||
-              (_appActive && await _activateBackgroundService(room));
-          if (generation != _generation || _room != room) return;
-          if (protected) {
-            await room.localParticipant?.setMicrophoneEnabled(
-              _microphoneShouldPublish,
-            );
-            if (generation != _generation || _room != room) {
-              await _stopMicrophoneCapture(room);
-              return;
-            }
-          } else if (!_appActive) {
-            _error = L10n.current
-                .ui_voice_connected_in_listen_only_mode_while_kae_11831bce;
-          }
-        } else {
-          _muted = true;
-          _error = L10n.current
-              .ui_microphone_access_was_denied_you_re_connected_ff4a5275;
-        }
-      }
-      if (!_canStream) {
-        _camera = false;
-        _screen = false;
-      } else if (_appActive && requestedCamera) {
-        step = 'restore_video';
-        await _restorePublishedMedia(
-          room,
-          cameraRequested: requestedCamera,
-          // A replacement room needs a fresh screen-capture authorization.
-          screenRequested: false,
-        );
-      }
-      connectedSuccessfully = generation == _generation && _room == room;
-      if (connectedSuccessfully) {
-        _retryJoinOnResume = false;
-        _audibleRoom = room;
-        if (!force && !_deafened) unawaited(_playCue('join'));
-      }
+      final initialMedia = _startInitialConnectedMedia(
+        room: room,
+        generation: generation,
+        micGeneration: micGeneration,
+        isAndroid: isAndroid,
+        initialMicPermission: initialMicPermission,
+        backgroundServiceHasMicrophone: backgroundServiceHasMicrophone,
+        requestedCamera: requestedCamera,
+      );
+      unawaited(adaptiveVideo.start(initialPublish: initialMedia));
     } on Object catch (exception) {
       if (generation == _generation) {
         if (callRef != null &&
@@ -1093,11 +1132,95 @@ final class VoiceSession extends ChangeNotifier {
       }
       if (generation == _generation) {
         if (!connectedSuccessfully && backgroundServiceStarted) {
-          await _backgroundService.setActive(false);
+          await _setBackgroundServiceActive(false);
         }
-        _connecting = false;
-        notifyListeners();
+        if (_connecting) {
+          _connecting = false;
+          notifyListeners();
+        } else if (!connectedSuccessfully) {
+          notifyListeners();
+        }
       }
+    }
+  }
+
+  Future<void> _startInitialConnectedMedia({
+    required Room room,
+    required int generation,
+    required int micGeneration,
+    required bool isAndroid,
+    required permissions.PermissionStatus? initialMicPermission,
+    required bool backgroundServiceHasMicrophone,
+    required bool requestedCamera,
+  }) async {
+    bool roomIsCurrent() => generation == _generation && _room == room;
+    bool micIsCurrent() =>
+        roomIsCurrent() && micGeneration == _microphoneGeneration && _canSpeak;
+    if (_canSpeak && roomIsCurrent()) {
+      final microphone = (initialMicPermission?.isGranted ?? false)
+          ? initialMicPermission!
+          : await permissions.Permission.microphone.request();
+      if (!roomIsCurrent()) return;
+      if (microphone.isGranted) {
+        if (micIsCurrent() && _microphoneShouldPublish) {
+          final protected = !isAndroid ||
+              (backgroundServiceHasMicrophone && _appActive) ||
+              (_appActive &&
+                  await _activateBackgroundService(room, microphone: true));
+          if (!roomIsCurrent()) return;
+          if (protected && micIsCurrent() && _microphoneShouldPublish) {
+            _initialMicrophoneStarting = true;
+            try {
+              await room.localParticipant?.setMicrophoneEnabled(
+                true,
+                audioCaptureOptions:
+                    _mediaQuality.noiseSuppression.toAudioCaptureOptions(),
+              );
+            } on Object catch (exception) {
+              if (roomIsCurrent()) {
+                DebugLog.instance.record(
+                  DebugEvent.voiceJoinFailed,
+                  step: 'start_microphone',
+                  error: exception,
+                );
+                _muted = true;
+                _error = _friendly(exception, step: 'start_microphone');
+                _notify();
+              }
+              return;
+            } finally {
+              if (generation == _generation) {
+                _initialMicrophoneStarting = false;
+              }
+            }
+            if (!roomIsCurrent()) {
+              await _stopMicrophoneCapture(room);
+              return;
+            }
+            if (!_microphoneShouldPublish) {
+              await room.localParticipant?.setMicrophoneEnabled(false);
+            }
+          } else if (!protected && !_appActive && roomIsCurrent()) {
+            _error = L10n.current
+                .ui_voice_connected_in_listen_only_mode_while_kae_11831bce;
+            _notify();
+          }
+        }
+      } else if (micIsCurrent()) {
+        _muted = true;
+        _error = L10n
+            .current.ui_microphone_access_was_denied_you_re_connected_ff4a5275;
+        _notify();
+      }
+    }
+    if (!roomIsCurrent()) return;
+    if (_canStream && _appActive && requestedCamera) {
+      await _restorePublishedMedia(
+        room,
+        cameraRequested: requestedCamera,
+        // A replacement room needs a fresh screen-capture authorization.
+        screenRequested: false,
+      );
     }
   }
 
@@ -1170,6 +1293,20 @@ final class VoiceSession extends ChangeNotifier {
 
   Future<void> toggleMute() async {
     if (!_canSpeak || !connected || _microphoneBusy) return;
+    if (_initialMicrophoneStarting) {
+      // Initial hardware capture is only started when unmuted; flipping to
+      // muted here lets _startInitialConnectedMedia immediately silence the
+      // track as soon as capture finishes opening.
+      final wasDeafened = _deafened;
+      ++_microphoneGeneration;
+      _muted = true;
+      notifyListeners();
+      await _voiceStatePublisher(
+        selfMute: true,
+        selfDeaf: wasDeafened,
+      ).catchError((_) {});
+      return;
+    }
     _microphoneBusy = true;
     final generation = ++_microphoneGeneration;
     bool current() =>
@@ -1575,7 +1712,7 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   Future<void> selectAudioRoute(VoiceAudioRoute route,
-      {bool explicit = true}) async {
+      {bool explicit = true, bool notify = true}) async {
     switch (route) {
       case VoiceAudioRoute.phone:
         await AudioManager.instance.setSpeakerOutputPreferred(false);
@@ -1598,7 +1735,7 @@ final class VoiceSession extends ChangeNotifier {
         break;
     }
     _audioRoute = route;
-    notifyListeners();
+    if (notify) notifyListeners();
   }
 
   Future<bool> _ensureBluetoothPermission() async {
@@ -1927,7 +2064,7 @@ final class VoiceSession extends ChangeNotifier {
     if (!isCurrent() || room.connectionState != ConnectionState.connected) {
       return;
     }
-    if (_canSpeak) {
+    if (_canSpeak && !_initialMicrophoneStarting) {
       try {
         await room.localParticipant?.setMicrophoneEnabled(
           _microphoneShouldPublish,
@@ -2021,7 +2158,7 @@ final class VoiceSession extends ChangeNotifier {
   }) async {
     if ((!_appActive && screenShare != true) || _room != room) return false;
     final generation = _generation;
-    final ready = await _backgroundService.setActive(
+    final ready = await _setBackgroundServiceActive(
       true,
       microphone: microphone ?? _microphoneShouldPublish,
       screenShare: screenShare ?? _screen,
@@ -2046,6 +2183,7 @@ final class VoiceSession extends ChangeNotifier {
   ) async {
     if (_room != room || _pendingDisposal != null) return;
     ++_microphoneGeneration;
+    _initialMicrophoneStarting = false;
     _generation += 1;
     final events = _events;
     final soundboardPlayer = _soundboardPlayer;
@@ -2105,7 +2243,7 @@ final class VoiceSession extends ChangeNotifier {
       },
       stopBroadcastExtension:
           stopScreen ? _mediaQuality.stopIosBroadcastExtension : null,
-      stopBackgroundService: () => _backgroundService.setActive(false),
+      stopBackgroundService: () => _setBackgroundServiceActive(false),
       stopMicrophone: () => _stopMicrophoneCapture(room),
       disposeEvents: events?.dispose,
       // The room has already emitted its terminal disconnect. Calling
@@ -2117,6 +2255,7 @@ final class VoiceSession extends ChangeNotifier {
 
   Future<void> leave({String? reason}) async {
     ++_microphoneGeneration;
+    _initialMicrophoneStarting = false;
     final generation = ++_generation;
     await _disposeRoom(notify: false);
     if (_generation != generation) return;
@@ -2171,6 +2310,21 @@ final class VoiceSession extends ChangeNotifier {
 
   Future<void>? _pendingDisposal;
   Future<void> _disposeRoom({required bool notify, bool silent = false}) {
+    final stopScreen =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && _screen;
+    if (_pendingDisposal == null &&
+        _room == null &&
+        _events == null &&
+        _soundboardPlayer == null &&
+        _audibleRoom == null &&
+        !_backgroundServiceActive &&
+        !stopScreen) {
+      _occupancyTimer?.cancel();
+      _occupancyTimer = null;
+      _occupants.clear();
+      if (notify) notifyListeners();
+      return Future<void>.value();
+    }
     return _pendingDisposal ??= _releaseRoom(notify: notify, silent: silent)
         .whenComplete(() => _pendingDisposal = null);
   }
@@ -2225,7 +2379,7 @@ final class VoiceSession extends ChangeNotifier {
       },
       stopBroadcastExtension:
           stopScreen ? _mediaQuality.stopIosBroadcastExtension : null,
-      stopBackgroundService: () => _backgroundService.setActive(false),
+      stopBackgroundService: () => _setBackgroundServiceActive(false),
       stopMicrophone: room == null ? null : () => _stopMicrophoneCapture(room),
       disconnectRoom: room?.disconnect,
       disposeEvents: events?.dispose,

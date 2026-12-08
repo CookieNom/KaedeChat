@@ -6687,7 +6687,7 @@ final class MobileE2EEClient {
         await _decryptMessages(channel, messages.reversed);
       });
 
-  Future<void> _syncControlLog(KaedeChannel channel) async {
+  Future<bool> _syncControlLog(KaedeChannel channel) async {
     _requireEncrypted(channel);
     final cursorKey = channel.ref.wire;
     final storedCursor = _controlCursors[cursorKey];
@@ -6700,6 +6700,7 @@ final class MobileE2EEClient {
         );
       }
     }
+    var mutated = false;
     final seenCursors = <String>{};
     for (var pageIndex = 0; pageIndex < _maximumControlLogPages; pageIndex++) {
       final page = parseMobileE2EEControlPage(
@@ -6716,8 +6717,9 @@ final class MobileE2EEClient {
         // cursor and MLS mutation are sealed into the same vault write.
         _controlCursors.remove(cursorKey);
         _controlCursors[cursorKey] = control.ref.wire;
+        mutated = true;
       }
-      if (page.nextAfter == null) return;
+      if (page.nextAfter == null) return mutated;
       if (!seenCursors.add(page.nextAfter!.wire)) {
         throw const FormatException(
           'The encryption control log cursor is invalid.',
@@ -6730,6 +6732,7 @@ final class MobileE2EEClient {
         );
       }
     }
+    return mutated;
   }
 
   void _processControlRecord(MobileE2EEControlRecord record) {
@@ -6813,11 +6816,14 @@ final class MobileE2EEClient {
   }
 
   Future<Uint8List> mediaKey(KaedeChannel channel, String context) =>
-      _synchronized(
-        () async {
-          await _syncControlLog(channel);
-          return _mediaKey(channel, context);
+      _synchronizedWithLease(
+        (leaseToken) async {
+          final changed = await _syncControlLog(channel);
+          final key = await _mediaKey(channel, context);
+          if (changed) await _persist(leaseToken);
+          return key;
         },
+        persist: false,
       );
 
   Future<Uint8List> _mediaKey(
@@ -6848,11 +6854,14 @@ final class MobileE2EEClient {
     }
   }
 
-  Future<String> safetyNumber(KaedeChannel channel) => _synchronized(
-        () async {
-          await _syncControlLog(channel);
-          return _safetyNumber(channel);
+  Future<String> safetyNumber(KaedeChannel channel) => _synchronizedWithLease(
+        (leaseToken) async {
+          final changed = await _syncControlLog(channel);
+          final number = await _safetyNumber(channel);
+          if (changed) await _persist(leaseToken);
+          return number;
         },
+        persist: false,
       );
 
   Future<String> _safetyNumber(KaedeChannel channel) async {

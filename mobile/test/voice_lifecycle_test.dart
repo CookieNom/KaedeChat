@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kaede_mobile/src/api/rtc_routing.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/voice/voice_session.dart';
@@ -363,5 +364,77 @@ void main() {
       'microphone': false,
       'screenShare': false,
     });
+  });
+
+  test(
+      'RTC latency probes stop after the first failed or unmarked sample and reuse recent measurements',
+      () async {
+    clearRtcRoutingCache();
+    addTearDown(clearRtcRoutingCache);
+
+    var probeCalls = 0;
+    Future<({int statusCode, String? marker})> fetcher(
+      Uri url,
+      Duration timeout,
+    ) async {
+      probeCalls += 1;
+      if (url.host.contains('failed')) {
+        throw StateError('unreachable');
+      }
+      return (
+        statusCode: 204,
+        marker: url.host.contains('unmarked') ? null : '1',
+      );
+    }
+
+    final measured = await measureRtcLatency(
+      const <Object?>[
+        <String, Object?>{
+          'region': 'west',
+          'probe_url': 'https://west.example.com/rtc-probe',
+        },
+        <String, Object?>{
+          'region': 'failed',
+          'probe_url': 'https://failed.example.com/rtc-probe',
+        },
+        <String, Object?>{
+          'region': 'unmarked',
+          'probe_url': 'https://unmarked.example.com/rtc-probe',
+        },
+        <String, Object?>{
+          'region': 'unsafe',
+          'probe_url': 'http://unsafe.example.com/rtc-probe',
+        },
+      ],
+      probeFetcher: fetcher,
+    );
+
+    expect(measured.keys, <String>['west']);
+    expect(measured['west'], greaterThan(0));
+    expect(probeCalls, 6);
+
+    probeCalls = 0;
+    const targets = <Object?>[
+      <String, Object?>{
+        'region': 'east',
+        'probe_url': 'https://east.example.com/rtc-probe',
+      },
+    ];
+    final first = recentRtcLatency(targets, probeFetcher: fetcher);
+    expect(recentRtcLatency(targets, probeFetcher: fetcher), same(first));
+    expect((await first).keys, <String>['east']);
+    await recentRtcLatency(targets, probeFetcher: fetcher);
+    expect(probeCalls, 4);
+
+    await recentRtcLatency(
+      const <Object?>[
+        <String, Object?>{
+          'region': 'east',
+          'probe_url': 'https://replacement.example.com/rtc-probe',
+        },
+      ],
+      probeFetcher: fetcher,
+    );
+    expect(probeCalls, 8);
   });
 }
