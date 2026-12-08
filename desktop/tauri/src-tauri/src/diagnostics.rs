@@ -135,7 +135,7 @@ impl DiagnosticsManager {
         if !self.is_enabled() {
             return;
         }
-        let _guard = self.io_lock.lock();
+        let guard = self.io_lock.lock();
         if self.ensure_dirs_locked().is_err() {
             return;
         }
@@ -157,13 +157,13 @@ impl DiagnosticsManager {
             let _ = self.write_crash_file_locked(&filename, &report);
         }
         let _ = self.write_session_marker_locked();
-        drop(_guard);
+        drop(guard);
 
         self.record_native(
             "system",
             "session.start",
             "info",
-            json!({
+            &json!({
                 "app_version": self.app_version,
                 "os": std::env::consts::OS,
                 "arch": std::env::consts::ARCH,
@@ -175,17 +175,17 @@ impl DiagnosticsManager {
     pub fn set_enabled(&self, enabled: bool) {
         let previous = self.enabled.swap(enabled, Ordering::SeqCst);
         if enabled {
-            let _guard = self.io_lock.lock();
+            let guard = self.io_lock.lock();
             if self.ensure_dirs_locked().is_ok() {
                 let _ = self.write_session_marker_locked();
             }
-            drop(_guard);
+            drop(guard);
             if !previous {
                 self.record_native(
                     "system",
                     "diagnostics.enabled",
                     "info",
-                    json!({
+                    &json!({
                         "app_version": self.app_version,
                         "os": std::env::consts::OS,
                         "arch": std::env::consts::ARCH,
@@ -204,14 +204,14 @@ impl DiagnosticsManager {
                 "system",
                 "session.clean_exit",
                 "info",
-                json!({ "uptime_ms": self.uptime_ms() }),
+                &json!({ "uptime_ms": self.uptime_ms() }),
             );
         }
         let _guard = self.io_lock.lock();
         let _ = fs::remove_file(self.session_marker_path());
     }
 
-    pub fn record_native(&self, category: &str, name: &str, level: &str, data: Value) {
+    pub fn record_native(&self, category: &str, name: &str, level: &str, data: &Value) {
         if !self.is_enabled() {
             return;
         }
@@ -223,9 +223,9 @@ impl DiagnosticsManager {
             category: sanitize_token(category, 32),
             name: sanitize_token(name, 96),
             level: sanitize_level(level),
-            data: sanitize_json(&data, 0),
+            data: sanitize_json(data, 0),
         };
-        self.write_telemetry_record(record);
+        self.write_telemetry_record(&record);
     }
 
     pub fn record_frontend_batch(&self, events: Vec<FrontendTelemetryEvent>) -> usize {
@@ -255,7 +255,7 @@ impl DiagnosticsManager {
                 level: level.clone(),
                 data: data.clone(),
             };
-            self.write_telemetry_record(record);
+            self.write_telemetry_record(&record);
             if category == "crash" || level == "fatal" {
                 let breadcrumbs = self.snapshot_breadcrumbs();
                 let report = json!({
@@ -380,14 +380,8 @@ impl DiagnosticsManager {
 
     /// Packages local diagnostic logs, crash reports, system info, and a triage
     /// summary into a standard ZIP archive ready to share with the developer.
-    ///
-    /// # Errors
-    ///
-    /// Returns an I/O error if reading local files or assembling the archive fails.
-    pub fn build_diagnostic_zip(
-        &self,
-        system_info: &Value,
-    ) -> Result<(String, Vec<u8>), std::io::Error> {
+    #[must_use]
+    pub fn build_diagnostic_zip(&self, system_info: &Value) -> (String, Vec<u8>) {
         let _guard = self.io_lock.lock();
         let now_ms = unix_ms();
         let timestamp = format_utc_filename_timestamp(now_ms / 1000);
@@ -442,10 +436,10 @@ impl DiagnosticsManager {
             }
         }
 
-        Ok((filename, zip.finish()))
+        (filename, zip.finish())
     }
 
-    fn write_telemetry_record(&self, record: TelemetryRecord) {
+    fn write_telemetry_record(&self, record: &TelemetryRecord) {
         {
             let mut crumbs = self.breadcrumbs.lock();
             if crumbs.len() >= MAX_BREADCRUMBS {
@@ -453,7 +447,7 @@ impl DiagnosticsManager {
             }
             crumbs.push_back(record.clone());
         }
-        let Ok(mut line) = serde_json::to_string(&record) else {
+        let Ok(mut line) = serde_json::to_string(record) else {
             return;
         };
         line.push('\n');
@@ -1099,7 +1093,7 @@ mod tests {
         let dir = temp_dir("disabled");
         let manager = DiagnosticsManager::new(dir.clone(), "0.1.42", false);
         manager.initialize_session();
-        manager.record_native("voice", "connect.start", "info", json!({"channel": "1"}));
+        manager.record_native("voice", "connect.start", "info", &json!({"channel": "1"}));
         manager.record_tracing_line("[info] hello\n");
         assert!(!dir.exists());
     }
@@ -1113,7 +1107,7 @@ mod tests {
             "voice",
             "connect.connected",
             "info",
-            json!({
+            &json!({
                 "duration_ms": 420,
                 "access_token": "super-secret",
                 "header": "Bearer abc123xyz done"
@@ -1124,11 +1118,13 @@ mod tests {
         assert!(status.total_bytes > 0);
         assert!(status.log_files >= 1);
 
-        let Ok((filename, bytes)) = manager.build_diagnostic_zip(&json!({"os": "linux"})) else {
-            panic!("zip export failed");
-        };
+        let (filename, bytes) = manager.build_diagnostic_zip(&json!({"os": "linux"}));
         assert!(filename.starts_with("kaede-diagnostics-"));
-        assert!(filename.ends_with(".zip"));
+        assert!(
+            Path::new(&filename)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("zip"))
+        );
         assert_eq!(&bytes[..4], b"PK\x03\x04");
         let as_text = String::from_utf8_lossy(&bytes);
         assert!(as_text.contains("README.txt"));

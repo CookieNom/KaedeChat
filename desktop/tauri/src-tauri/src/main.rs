@@ -3190,7 +3190,7 @@ async fn join_native_voice_reserved(
         "voice",
         "native.join_start",
         "info",
-        json!({
+        &json!({
             "is_call": target.is_call,
             "e2ee": target.expected_policy.e2ee,
             "has_prepared_grant": prepared.is_some(),
@@ -3332,7 +3332,7 @@ async fn join_native_voice_reserved(
                 "voice",
                 "native.join_failed",
                 "error",
-                json!({
+                &json!({
                     "duration_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "code": error.code,
                     "message": error.message,
@@ -3358,7 +3358,7 @@ async fn join_native_voice_reserved(
         "voice",
         "native.join_complete",
         "info",
-        json!({
+        &json!({
             "duration_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
             "is_call": target.is_call,
             "e2ee": target.expected_policy.e2ee,
@@ -3475,7 +3475,7 @@ async fn observe_native_voice_diagnostics(
                 "voice",
                 &format!("native.state_{state_name}"),
                 level,
-                json!({
+                &json!({
                     "since_join_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                     "detail": detail,
                 }),
@@ -3488,7 +3488,7 @@ async fn observe_native_voice_diagnostics(
                 "streaming",
                 if degraded { "video.degraded" } else { "video.recovered" },
                 if degraded { "warn" } else { "info" },
-                json!({
+                &json!({
                     "degraded": degraded,
                     "since_join_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
                 }),
@@ -3551,6 +3551,7 @@ async fn native_voice_volume(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_lines)] // Keeps screen-share timing diagnostics alongside voice control dispatch.
 async fn native_voice_control(
     control: VoiceControl,
     audio_process: Option<u32>,
@@ -3633,7 +3634,7 @@ async fn native_voice_control(
                     "native.screen_share_stop"
                 },
                 "info",
-                json!({
+                &json!({
                     "duration_ms": duration_ms,
                     "profile": preferences.screen_share_profile,
                     "share_system_audio": preferences.share_system_audio,
@@ -3644,7 +3645,7 @@ async fn native_voice_control(
                 "streaming",
                 "native.screen_share_error",
                 "error",
-                json!({
+                &json!({
                     "duration_ms": duration_ms,
                     "enabling": enabling,
                     "code": error.code,
@@ -3710,7 +3711,7 @@ async fn native_media_quality_set(
         "streaming",
         "media_quality.set",
         "info",
-        json!({
+        &json!({
             "screen_profile": screen_profile,
             "audio_quality": audio_quality,
             "share_system_audio": share_system_audio,
@@ -3741,7 +3742,7 @@ async fn native_media_quality_set(
 async fn leave_active_voice(state: &NativeState) {
     state
         .diagnostics
-        .record_native("voice", "native.leave", "info", json!({}));
+        .record_native("voice", "native.leave", "info", &json!({}));
     let install_guard = state.voice_install.invalidate().await;
     *state.push_to_talk_sender.lock() = None;
     *state.voice_video.lock().await = None;
@@ -4440,6 +4441,7 @@ fn open_external_navigation(url: &url::Url) {
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects state by value.
 fn native_diagnostics_status(state: State<'_, NativeState>) -> diagnostics::DiagnosticsStatus {
     state.diagnostics.status()
 }
@@ -4466,6 +4468,7 @@ async fn native_diagnostics_set_enabled(
 }
 
 #[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects state by value.
 fn native_diagnostics_record(
     events: Vec<diagnostics::FrontendTelemetryEvent>,
     state: State<'_, NativeState>,
@@ -4621,7 +4624,7 @@ async fn native_diagnostics_export(
         })
     })
     .await
-    .unwrap_or_else(|_| json!(null));
+    .unwrap_or(Value::Null);
 
     let system_info = json!({
         "app_version": env!("CARGO_PKG_VERSION"),
@@ -4645,13 +4648,6 @@ async fn native_diagnostics_export(
         NativeError::operation(
             "DIAGNOSTICS_EXPORT_FAILED",
             "Kaede could not build the diagnostic package.",
-            error,
-        )
-    })?
-    .map_err(|error| {
-        NativeError::operation(
-            "DIAGNOSTICS_EXPORT_FAILED",
-            "Kaede could not package the diagnostic files.",
             error,
         )
     })?;
@@ -5038,7 +5034,7 @@ fn main() {
                         "window",
                         "scale_factor_changed",
                         "info",
-                        json!({
+                        &json!({
                             "window": window.label(),
                             "scale_factor": scale_factor,
                             "width": new_inner_size.width,
@@ -5051,7 +5047,7 @@ fn main() {
                         "window",
                         "theme_changed",
                         "info",
-                        json!({
+                        &json!({
                             "window": window.label(),
                             "theme": format!("{theme:?}"),
                         }),
@@ -5062,7 +5058,7 @@ fn main() {
                         "window",
                         "resized",
                         "debug",
-                        json!({
+                        &json!({
                             "window": window.label(),
                             "width": size.width,
                             "height": size.height,
@@ -5074,7 +5070,7 @@ fn main() {
                         "window",
                         "destroyed",
                         "info",
-                        json!({ "window": window.label() }),
+                        &json!({ "window": window.label() }),
                     );
                 }
                 _ => {}
