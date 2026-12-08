@@ -16,6 +16,7 @@
   import { nativeInvoke, type NativePlatformInfo } from '$lib/platform/native';
   import { applyTheme, storedTheme } from '$lib/ui/theme';
   import { startDesktopThemes } from '$lib/ui/desktop-themes';
+  import { desktopDiagnostics } from '$lib/platform/diagnostics.svelte';
   import NativeDesktopLifecycle from '$lib/components/NativeDesktopLifecycle.svelte';
   import { clearActiveE2EEState } from '$lib/e2ee/client';
   import { onMount } from 'svelte';
@@ -29,9 +30,13 @@
 
   onMount(() => {
     const stopDesktopThemes = startDesktopThemes();
+    void desktopDiagnostics.initialize();
     if (window.location.pathname === '/voice-video') {
       applyTheme(storedTheme(), false);
-      return stopDesktopThemes;
+      return () => {
+        stopDesktopThemes();
+        desktopDiagnostics.dispose();
+      };
     }
     const opened = window.__TAURI__?.event
       ?.listen<string>('kaede-notification-open', ({ payload }) => {
@@ -95,6 +100,7 @@
     colorScheme.addEventListener('change', colorSchemeChanged);
     return () => {
       stopDesktopThemes();
+      desktopDiagnostics.dispose();
       void opened?.then((unlisten) => unlisten?.());
       window.removeEventListener('languagechange', refreshLanguage);
       window.removeEventListener('focus', refreshLanguage);

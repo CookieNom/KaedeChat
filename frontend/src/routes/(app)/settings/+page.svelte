@@ -14,6 +14,7 @@
   import { presenceControl, type PresenceStatePayload } from '$lib/stores/presence.svelte';
   import NativeVoiceSettings from '$lib/components/NativeVoiceSettings.svelte';
   import NativeDesktopSettings from '$lib/components/NativeDesktopSettings.svelte';
+  import NativeDiagnosticsSettings from '$lib/components/NativeDiagnosticsSettings.svelte';
   import NativeThemeSettings from '$lib/components/NativeThemeSettings.svelte';
   import { desktopThemes, selectDesktopTheme } from '$lib/ui/desktop-themes';
   import E2EESettings from '$lib/components/E2EESettings.svelte';
@@ -754,6 +755,9 @@
       {#if isNativeDesktop()}<a href="#desktop-app"
           ><Icon name="settings" size={18} />{$t('ui_desktop_app_71028420')}</a
         >{/if}
+      {#if isNativeDesktop()}<a href="#diagnostics"
+          ><Icon name="settings" size={18} />{$t('diagnostics_nav')}</a
+        >{/if}
       <a href="#notifications"><Icon name="bell" size={18} />{$t('ui_notifications_78801183')}</a>
       <a href="#privacy"><Icon name="lock" size={18} />{$t('ui_privacy_54a57c31')}</a>
       <a href="#advanced"><Icon name="settings" size={18} />{$t('ui_advanced_9f088dbe')}</a>
@@ -1085,6 +1089,7 @@
       </section>
 
       {#if isNativeDesktop()}<NativeDesktopSettings />{/if}
+      {#if isNativeDesktop()}<NativeDiagnosticsSettings />{/if}
 
       <section id="notifications" class="settings-section">
         <div class="settings-section-heading">

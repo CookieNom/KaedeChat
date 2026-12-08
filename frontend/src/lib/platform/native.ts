@@ -128,6 +128,41 @@ export interface NativeAutostartStatus {
   enabled: boolean;
 }
 
+export interface NativeDiagnosticsStatus {
+  enabled: boolean;
+  storage_dir: string;
+  total_bytes: number;
+  log_files: number;
+  crash_count: number;
+  session_id: string;
+  unclean_exit_detected: boolean;
+}
+
+export interface NativeDiagnosticsExportResult {
+  saved: boolean;
+  filename: string | null;
+  bytes: number | null;
+}
+
+export type DiagnosticsCategory =
+  | 'crash'
+  | 'voice'
+  | 'streaming'
+  | 'render'
+  | 'window'
+  | 'gateway'
+  | 'system';
+
+export type DiagnosticsLevel = 'debug' | 'info' | 'warn' | 'error' | 'fatal';
+
+export interface FrontendTelemetryEvent {
+  ts_ms?: number;
+  category: DiagnosticsCategory;
+  name: string;
+  level?: DiagnosticsLevel;
+  data?: Record<string, unknown>;
+}
+
 let nativeInitialization: Promise<NativeSessionBootstrap> | null = null;
 const LAST_NATIVE_ROUTE = 'kaede.native.last-route';
 

@@ -126,6 +126,7 @@ pub struct DesktopPreferences {
     pub audio_quality: AudioQualityPreference,
     pub opus_dtx: bool,
     pub share_system_audio: bool,
+    pub diagnostics_enabled: bool,
 }
 
 impl Default for DesktopPreferences {
@@ -148,6 +149,7 @@ impl Default for DesktopPreferences {
             audio_quality: AudioQualityPreference::Standard,
             opus_dtx: true,
             share_system_audio: true,
+            diagnostics_enabled: false,
         }
     }
 }
@@ -357,6 +359,12 @@ impl PlatformPaths {
             cache_dir,
             config_dir,
         })
+    }
+
+    /// Returns the private local directory for optional diagnostic logs and crash reports.
+    #[must_use]
+    pub fn diagnostics_dir(&self) -> PathBuf {
+        self.data_dir.join("diagnostics")
     }
 
     /// Creates all application directories and restricts them to the current user.
@@ -906,6 +914,7 @@ mod tests {
             audio_quality: AudioQualityPreference::High,
             opus_dtx: false,
             share_system_audio: false,
+            diagnostics_enabled: true,
         };
         preferences.save(&paths).await.expect("save preferences");
         assert_eq!(
@@ -929,6 +938,7 @@ mod tests {
         let preferences: DesktopPreferences =
             serde_json::from_value(serde_json::json!({})).expect("legacy preferences");
         assert!(preferences.opus_dtx);
+        assert!(!preferences.diagnostics_enabled);
         assert!(preferences.input_device.is_none());
         assert!(preferences.output_device.is_none());
     }

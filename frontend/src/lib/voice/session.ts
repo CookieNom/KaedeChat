@@ -24,6 +24,7 @@ import {
   nativePrioritySpeakerIdentities,
   type NativeVoiceStatus
 } from '$lib/platform/native';
+import { desktopDiagnostics } from '$lib/platform/diagnostics.svelte';
 import { base64url } from '$lib/e2ee/encoding';
 import {
   loadMediaQuality,
@@ -594,8 +595,22 @@ export class VoiceSession extends EventTarget {
       this.#activeSpeakers = new Set(speakers.map((speaker) => speaker.identity));
       changed();
     });
+    room.on(RoomEvent.Reconnecting, () => {
+      if (this.room !== room) return;
+      desktopDiagnostics.record('voice', 'state.reconnecting', {}, 'warn');
+    });
+    room.on(RoomEvent.Reconnected, () => {
+      if (this.room !== room) return;
+      desktopDiagnostics.record('voice', 'state.reconnected', {}, 'info');
+    });
     room.on(RoomEvent.Disconnected, (reason) => {
       if (this.room !== room) return;
+      desktopDiagnostics.record(
+        'voice',
+        'disconnected',
+        { reason: reason !== undefined ? String(reason) : 'unknown' },
+        'info'
+      );
       void this.#adaptiveVideo?.stop();
       this.#adaptiveVideo = null;
       this.videoDegraded = false;
@@ -678,7 +693,15 @@ export class VoiceSession extends EventTarget {
     let candidate: Room | null = null;
     let candidateWorker: Worker | null = null;
     let promoted = false;
+    const connectStartedAt = performance.now();
+    desktopDiagnostics.record('voice', 'connect.start', {
+      e2ee: grant.e2ee,
+      can_speak: grant.can_speak,
+      can_stream: grant.can_stream,
+      rtc_region: expected.rtc_region ?? null
+    });
     try {
+      const cleanupStartedAt = performance.now();
       await Promise.allSettled([
         stoppingPreviousVideo,
         ...[
@@ -687,8 +710,10 @@ export class VoiceSession extends EventTarget {
           )
         ].map((room) => room.disconnect(true))
       ]);
+      const cleanupMs = Math.round(performance.now() - cleanupStartedAt);
       if (generation !== this.#connectGeneration) return;
 
+      const e2eeStartedAt = performance.now();
       if (grant.e2ee) {
         if (!globalThis.RTCRtpSender || !('transform' in RTCRtpSender.prototype)) {
           throw new Error('This browser does not support encrypted voice and video.');
@@ -713,14 +738,18 @@ export class VoiceSession extends EventTarget {
         await enableBrowserMediaEncryption(candidate);
         if (generation !== this.#connectGeneration) return;
       }
+      const e2eeSetupMs = Math.round(performance.now() - e2eeStartedAt);
+      const roomConnectStartedAt = performance.now();
       await withVoiceConnectTimeout(
         candidate.connect(grant.url, grant.token, { autoSubscribe: false })
       );
+      const roomConnectMs = Math.round(performance.now() - roomConnectStartedAt);
       if (generation !== this.#connectGeneration) return;
       if (grant.e2ee && (!candidate.isE2EEEnabled || !candidate.localParticipant.isE2EEEnabled)) {
         throw new Error('Call encryption stopped before the connection was ready.');
       }
 
+      const micStartedAt = performance.now();
       if (grant.can_speak && grant.can_use_vad) {
         if (generation !== this.#connectGeneration) return;
         await candidate.localParticipant.setMicrophoneEnabled(true);
@@ -729,6 +758,7 @@ export class VoiceSession extends EventTarget {
           return;
         }
       }
+      const micEnableMs = Math.round(performance.now() - micStartedAt);
       if (generation !== this.#connectGeneration) return;
 
       this.room = candidate;
@@ -737,12 +767,28 @@ export class VoiceSession extends EventTarget {
       this.#e2eeWorker = candidateWorker;
       promoted = true;
       this.connected = true;
+      desktopDiagnostics.record('voice', 'connect.connected', {
+        duration_ms: Math.round(performance.now() - connectStartedAt),
+        cleanup_ms: cleanupMs,
+        e2ee_setup_ms: e2eeSetupMs,
+        room_connect_ms: roomConnectMs,
+        mic_enable_ms: micEnableMs,
+        e2ee: candidate.isE2EEEnabled === true
+      });
       playCallSound('join');
       this.encrypted = candidate.isE2EEEnabled === true;
       this.#adaptiveVideo = new AdaptiveVideoController(
         candidate,
         (degraded) => {
           if (this.room !== candidate) return;
+          if (this.videoDegraded !== degraded) {
+            desktopDiagnostics.record(
+              'streaming',
+              degraded ? 'video.degraded' : 'video.recovered',
+              { degraded },
+              degraded ? 'warn' : 'info'
+            );
+          }
           this.videoDegraded = degraded;
           this.#changed();
         },
@@ -765,6 +811,15 @@ export class VoiceSession extends EventTarget {
       this.microphone = grant.can_speak && grant.can_use_vad;
     } catch (caught) {
       if (generation !== this.#connectGeneration) return;
+      desktopDiagnostics.record(
+        'voice',
+        'connect.failed',
+        {
+          duration_ms: Math.round(performance.now() - connectStartedAt),
+          error: caught instanceof Error ? caught.message : String(caught)
+        },
+        'error'
+      );
       this.error = userErrorMessage(
         caught,
         'Could not join voice. Check your network and microphone permission, then try again.'

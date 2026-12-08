@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod diagnostics;
 mod themes;
 #[cfg(target_os = "windows")]
 mod windows_hotkeys;
@@ -13,7 +14,7 @@ use std::{
         Arc,
         atomic::{AtomicU32, AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -151,6 +152,7 @@ struct NativeState {
     hotkey: Arc<SyncMutex<HotkeyRegistration>>,
     preferences: RwLock<DesktopPreferences>,
     paths: PlatformPaths,
+    diagnostics: Arc<diagnostics::DiagnosticsManager>,
 }
 
 /// Serializes the small voice publication boundary without holding a lock
@@ -3183,6 +3185,18 @@ async fn join_native_voice_reserved(
     state: &NativeState,
     generation: u64,
 ) -> Result<(), NativeError> {
+    let join_started = Instant::now();
+    state.diagnostics.record_native(
+        "voice",
+        "native.join_start",
+        "info",
+        json!({
+            "is_call": target.is_call,
+            "e2ee": target.expected_policy.e2ee,
+            "has_prepared_grant": prepared.is_some(),
+            "generation": generation,
+        }),
+    );
     let entity = EntityRef::from_str(&target.reference).map_err(|error| {
         NativeError::operation(
             "INVALID_VOICE_REFERENCE",
@@ -3314,6 +3328,18 @@ async fn join_native_voice_reserved(
     let mut handle = match join_result {
         Ok(handle) => handle,
         Err(error) => {
+            state.diagnostics.record_native(
+                "voice",
+                "native.join_failed",
+                "error",
+                json!({
+                    "duration_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "code": error.code,
+                    "message": error.message,
+                    "is_call": target.is_call,
+                    "e2ee": target.expected_policy.e2ee,
+                }),
+            );
             if started_restart
                 && let Some(_install_guard) = state.voice_install.lock_if_current(generation).await
             {
@@ -3328,6 +3354,28 @@ async fn join_native_voice_reserved(
             return Err(error);
         }
     };
+    state.diagnostics.record_native(
+        "voice",
+        "native.join_complete",
+        "info",
+        json!({
+            "duration_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            "is_call": target.is_call,
+            "e2ee": target.expected_policy.e2ee,
+            "audio_quality": preferences.audio_quality,
+            "screen_share_profile": preferences.screen_share_profile,
+            "noise_suppression": preferences.noise_suppression,
+        }),
+    );
+    let status_watcher = handle.status.clone();
+    let video_degraded_watcher = handle.video_degraded.clone();
+    let diag_watcher = Arc::clone(&state.diagnostics);
+    tauri::async_runtime::spawn(observe_native_voice_diagnostics(
+        status_watcher,
+        video_degraded_watcher,
+        diag_watcher,
+        join_started,
+    ));
     let grant_stale = handle.grant_stale.clone();
     let Some(install_guard) = state.voice_install.lock_if_current(generation).await else {
         handle.leave().await;
@@ -3393,6 +3441,63 @@ async fn join_native_voice_reserved(
         previous.leave().await;
     }
     Ok(())
+}
+
+async fn observe_native_voice_diagnostics(
+    mut status_rx: tokio::sync::watch::Receiver<VoiceStatus>,
+    video_degraded: Arc<std::sync::atomic::AtomicBool>,
+    diagnostics: Arc<diagnostics::DiagnosticsManager>,
+    join_started: Instant,
+) {
+    let mut last_state = String::new();
+    let mut last_degraded = false;
+    loop {
+        let current = status_rx.borrow_and_update().clone();
+        let (state_name, level, detail) = match current {
+            VoiceStatus::Disconnected => ("disconnected", "info", None),
+            VoiceStatus::Connecting => ("connecting", "info", None),
+            VoiceStatus::Reconnecting => ("reconnecting", "warn", None),
+            VoiceStatus::Failed(message) => ("failed", "error", Some(message)),
+            VoiceStatus::Connected {
+                screen_sharing,
+                camera_enabled,
+                ..
+            } => (
+                "connected",
+                "info",
+                Some(format!("screen={screen_sharing} camera={camera_enabled}")),
+            ),
+            VoiceStatus::MediaError { message, .. } => ("media_error", "error", Some(message)),
+        };
+        if state_name != last_state {
+            last_state = state_name.to_owned();
+            diagnostics.record_native(
+                "voice",
+                &format!("native.state_{state_name}"),
+                level,
+                json!({
+                    "since_join_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                    "detail": detail,
+                }),
+            );
+        }
+        let degraded = video_degraded.load(Ordering::Relaxed);
+        if degraded != last_degraded {
+            last_degraded = degraded;
+            diagnostics.record_native(
+                "streaming",
+                if degraded { "video.degraded" } else { "video.recovered" },
+                if degraded { "warn" } else { "info" },
+                json!({
+                    "degraded": degraded,
+                    "since_join_ms": u64::try_from(join_started.elapsed().as_millis()).unwrap_or(u64::MAX),
+                }),
+            );
+        }
+        if status_rx.changed().await.is_err() {
+            return;
+        }
+    }
 }
 
 async fn forward_voice_restart(
@@ -3505,9 +3610,11 @@ async fn native_voice_control(
         ));
     }
     if let Some(completed) = screen_completion {
+        let screen_started = Instant::now();
+        let enabling = matches!(control, VoiceControl::ScreenOn);
         // A system picker can stay open while the user mutes or leaves the call.
         drop(voice);
-        return completed
+        let outcome = completed
             .await
             .map_err(|_| {
                 NativeError::local(
@@ -3516,6 +3623,36 @@ async fn native_voice_control(
                 )
             })?
             .map_err(|message| NativeError::local("SCREEN_SHARE_FAILED", message));
+        let duration_ms = u64::try_from(screen_started.elapsed().as_millis()).unwrap_or(u64::MAX);
+        match &outcome {
+            Ok(()) => state.diagnostics.record_native(
+                "streaming",
+                if enabling {
+                    "native.screen_share_start"
+                } else {
+                    "native.screen_share_stop"
+                },
+                "info",
+                json!({
+                    "duration_ms": duration_ms,
+                    "profile": preferences.screen_share_profile,
+                    "share_system_audio": preferences.share_system_audio,
+                    "has_audio_process": audio_process.is_some(),
+                }),
+            ),
+            Err(error) => state.diagnostics.record_native(
+                "streaming",
+                "native.screen_share_error",
+                "error",
+                json!({
+                    "duration_ms": duration_ms,
+                    "enabling": enabling,
+                    "code": error.code,
+                    "message": error.message,
+                }),
+            ),
+        }
+        return outcome;
     }
     let mut ui = state.voice_ui.write().await;
     match control {
@@ -3569,6 +3706,17 @@ async fn native_media_quality_set(
         )
     })?;
     drop(preferences);
+    state.diagnostics.record_native(
+        "streaming",
+        "media_quality.set",
+        "info",
+        json!({
+            "screen_profile": screen_profile,
+            "audio_quality": audio_quality,
+            "share_system_audio": share_system_audio,
+            "restart_voice": restart_voice,
+        }),
+    );
     let restart = if restart_voice {
         state
             .voice_install
@@ -3591,6 +3739,9 @@ async fn native_media_quality_set(
 }
 
 async fn leave_active_voice(state: &NativeState) {
+    state
+        .diagnostics
+        .record_native("voice", "native.leave", "info", json!({}));
     let install_guard = state.voice_install.invalidate().await;
     *state.push_to_talk_sender.lock() = None;
     *state.voice_video.lock().await = None;
@@ -3906,11 +4057,13 @@ async fn rollback_preferences_and_hotkeys(
 
 #[tauri::command]
 async fn native_preferences_set(
-    preferences: DesktopPreferences,
+    mut preferences: DesktopPreferences,
     app: AppHandle,
     state: State<'_, NativeState>,
 ) -> Result<(), NativeError> {
     let previous = state.preferences.read().await.clone();
+    // Local diagnostics is toggled explicitly via native_diagnostics_set_enabled.
+    preferences.diagnostics_enabled = previous.diagnostics_enabled;
     let reconfigure_audio = audio_capture_or_output_changed(&previous, &preferences);
     let restart_voice = voice_publish_settings_changed(&previous, &preferences);
     let hotkey_result = {
@@ -4286,17 +4439,311 @@ fn open_external_navigation(url: &url::Url) {
     });
 }
 
+#[tauri::command]
+fn native_diagnostics_status(state: State<'_, NativeState>) -> diagnostics::DiagnosticsStatus {
+    state.diagnostics.status()
+}
+
+#[tauri::command]
+async fn native_diagnostics_set_enabled(
+    enabled: bool,
+    state: State<'_, NativeState>,
+) -> Result<diagnostics::DiagnosticsStatus, NativeError> {
+    let mut preferences = state.preferences.write().await;
+    let previous = preferences.diagnostics_enabled;
+    preferences.diagnostics_enabled = enabled;
+    if let Err(error) = preferences.save(&state.paths).await {
+        preferences.diagnostics_enabled = previous;
+        return Err(NativeError::operation(
+            "DIAGNOSTICS_PREF_SAVE_FAILED",
+            "Kaede could not save your local diagnostics setting. Check that the app can write to its settings folder and try again.",
+            error,
+        ));
+    }
+    drop(preferences);
+    state.diagnostics.set_enabled(enabled);
+    Ok(state.diagnostics.status())
+}
+
+#[tauri::command]
+fn native_diagnostics_record(
+    events: Vec<diagnostics::FrontendTelemetryEvent>,
+    state: State<'_, NativeState>,
+) -> usize {
+    state.diagnostics.record_frontend_batch(events)
+}
+
+async fn collect_voice_snapshot(state: &NativeState) -> Value {
+    let ui = state.voice_ui.read().await.clone();
+    let voice = state.voice.lock().await;
+    let Some(voice) = voice.as_ref() else {
+        return json!({
+            "state": "disconnected",
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+        });
+    };
+    let degraded = voice.video_degraded.load(Ordering::Relaxed);
+    match voice.status.borrow().clone() {
+        VoiceStatus::Disconnected => json!({
+            "state": "disconnected",
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+            "video_degraded": degraded,
+        }),
+        VoiceStatus::Connecting => json!({
+            "state": "connecting",
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+            "video_degraded": degraded,
+        }),
+        VoiceStatus::Reconnecting => json!({
+            "state": "reconnecting",
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+            "video_degraded": degraded,
+        }),
+        VoiceStatus::Failed(message) => json!({
+            "state": "failed",
+            "message": message,
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+            "video_degraded": degraded,
+        }),
+        VoiceStatus::Connected {
+            can_speak,
+            can_stream,
+            screen_sharing,
+            camera_enabled,
+            ..
+        } => json!({
+            "state": "connected",
+            "can_speak": can_speak,
+            "can_stream": can_stream,
+            "screen": screen_sharing,
+            "camera": camera_enabled,
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+            "video_degraded": degraded,
+        }),
+        VoiceStatus::MediaError {
+            message,
+            can_speak,
+            can_stream,
+            screen_sharing,
+            camera_enabled,
+            ..
+        } => json!({
+            "state": "media_error",
+            "message": message,
+            "can_speak": can_speak,
+            "can_stream": can_stream,
+            "screen": screen_sharing,
+            "camera": camera_enabled,
+            "muted": ui.muted,
+            "deafened": ui.deafened,
+            "video_degraded": degraded,
+        }),
+    }
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_lines)] // Gathers system, device, and window snapshots before opening Save As.
+async fn native_diagnostics_export(
+    app: AppHandle,
+    client_snapshot: Option<Value>,
+    state: State<'_, NativeState>,
+) -> Result<diagnostics::DiagnosticsExportResult, NativeError> {
+    let window = app.get_webview_window("main").ok_or_else(|| {
+        NativeError::local(
+            "WINDOW_UNAVAILABLE",
+            "Kaede could not open the save dialog because the main window is unavailable.",
+        )
+    })?;
+    let status = state.diagnostics.status();
+    if !status.enabled && status.log_files == 0 && status.crash_count == 0 {
+        return Err(NativeError::local(
+            "DIAGNOSTICS_DISABLED",
+            "Enable local diagnostics first to record data before creating a diagnostic package.",
+        ));
+    }
+
+    let preferences = state.preferences.read().await.clone();
+    let voice_snapshot = collect_voice_snapshot(&state).await;
+    let window_info = json!({
+        "scale_factor": window.scale_factor().ok(),
+        "inner_size": window.inner_size().ok().map(|size| json!({ "width": size.width, "height": size.height })),
+        "outer_size": window.outer_size().ok().map(|size| json!({ "width": size.width, "height": size.height })),
+        "is_maximized": window.is_maximized().ok(),
+        "is_minimized": window.is_minimized().ok(),
+        "is_visible": window.is_visible().ok(),
+        "is_focused": window.is_focused().ok(),
+    });
+    let devices_snapshot = tauri::async_runtime::spawn_blocking(|| {
+        let inputs = input_devices().ok().map(|list| {
+            list.into_iter()
+                .map(|device| {
+                    json!({
+                        "label": device.label,
+                        "is_default": device.is_default,
+                        "channels": device.channels,
+                        "sample_rate": device.sample_rate,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let outputs = output_devices().ok().map(|list| {
+            list.into_iter()
+                .map(|device| {
+                    json!({
+                        "label": device.label,
+                        "is_default": device.is_default,
+                        "channels": device.channels,
+                        "sample_rate": device.sample_rate,
+                    })
+                })
+                .collect::<Vec<_>>()
+        });
+        let cameras = camera_devices().ok().map(|list| {
+            list.into_iter()
+                .map(|camera| json!({ "label": camera.label }))
+                .collect::<Vec<_>>()
+        });
+        let screens = screen_sources()
+            .into_iter()
+            .map(|screen| json!({ "label": screen.label, "kind": screen.kind }))
+            .collect::<Vec<_>>();
+        json!({
+            "inputs": inputs,
+            "outputs": outputs,
+            "cameras": cameras,
+            "screens": screens,
+        })
+    })
+    .await
+    .unwrap_or_else(|_| json!(null));
+
+    let system_info = json!({
+        "app_version": env!("CARGO_PKG_VERSION"),
+        "os": std::env::consts::OS,
+        "arch": std::env::consts::ARCH,
+        "family": std::env::consts::FAMILY,
+        "diagnostics_status": status,
+        "preferences": preferences,
+        "window": window_info,
+        "voice": voice_snapshot,
+        "devices": devices_snapshot,
+        "client": client_snapshot.unwrap_or(Value::Null),
+    });
+
+    let diagnostics = Arc::clone(&state.diagnostics);
+    let (filename, bytes) = tauri::async_runtime::spawn_blocking(move || {
+        diagnostics.build_diagnostic_zip(&system_info)
+    })
+    .await
+    .map_err(|error| {
+        NativeError::operation(
+            "DIAGNOSTICS_EXPORT_FAILED",
+            "Kaede could not build the diagnostic package.",
+            error,
+        )
+    })?
+    .map_err(|error| {
+        NativeError::operation(
+            "DIAGNOSTICS_EXPORT_FAILED",
+            "Kaede could not package the diagnostic files.",
+            error,
+        )
+    })?;
+
+    let mut dialog = rfd::AsyncFileDialog::new()
+        .set_parent(&window)
+        .set_title("Save Diagnostic Package")
+        .add_filter("ZIP archive", &["zip"])
+        .set_file_name(&filename);
+    if let Ok(directory) = window.app_handle().path().download_dir() {
+        dialog = dialog.set_directory(directory);
+    }
+    let Some(file) = dialog.save_file().await else {
+        return Ok(diagnostics::DiagnosticsExportResult {
+            saved: false,
+            filename: None,
+            bytes: None,
+        });
+    };
+    let byte_len = u64::try_from(bytes.len()).unwrap_or(0);
+    file.write(&bytes).await.map_err(|error| {
+        NativeError::operation(
+            "DIAGNOSTICS_SAVE_FAILED",
+            "Kaede could not save the diagnostic package. Check the destination folder and try again.",
+            error,
+        )
+    })?;
+    Ok(diagnostics::DiagnosticsExportResult {
+        saved: true,
+        filename: Some(filename),
+        bytes: Some(byte_len),
+    })
+}
+
+#[tauri::command]
+async fn native_diagnostics_open_folder(state: State<'_, NativeState>) -> Result<(), NativeError> {
+    let directory = state.diagnostics.root_dir().to_path_buf();
+    tauri::async_runtime::spawn_blocking(move || {
+        std::fs::create_dir_all(&directory)?;
+        themes::open_folder(&directory)
+    })
+    .await
+    .map_err(|error| {
+        NativeError::operation(
+            "DIAGNOSTICS_FOLDER_FAILED",
+            "Could not open the diagnostics folder.",
+            error,
+        )
+    })?
+    .map_err(|error| {
+        NativeError::operation(
+            "DIAGNOSTICS_FOLDER_FAILED",
+            "Could not open the diagnostics folder in your file manager.",
+            error,
+        )
+    })
+}
+
+#[tauri::command]
+async fn native_diagnostics_clear(
+    state: State<'_, NativeState>,
+) -> Result<diagnostics::DiagnosticsStatus, NativeError> {
+    let diagnostics = Arc::clone(&state.diagnostics);
+    tauri::async_runtime::spawn_blocking(move || diagnostics.clear())
+        .await
+        .map_err(|error| {
+            NativeError::operation(
+                "DIAGNOSTICS_CLEAR_FAILED",
+                "Kaede could not clear local diagnostic files.",
+                error,
+            )
+        })?
+        .map_err(|error| {
+            NativeError::operation(
+                "DIAGNOSTICS_CLEAR_FAILED",
+                "Kaede could not remove one or more diagnostic files.",
+                error,
+            )
+        })?;
+    Ok(state.diagnostics.status())
+}
+
 #[allow(clippy::too_many_lines)]
 fn main() {
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env()
-                .unwrap_or_else(|_| "kaede=info".into()),
-        )
-        .init();
-
     let arguments = std::env::args().collect::<Vec<_>>();
     if arguments.get(1).map(String::as_str) == Some(kaede_turnstile::HELPER_FLAG) {
+        tracing_subscriber::fmt()
+            .with_env_filter(
+                tracing_subscriber::EnvFilter::try_from_default_env()
+                    .unwrap_or_else(|_| "kaede=info".into()),
+            )
+            .init();
         let result = match (arguments.get(2), arguments.get(3), arguments.get(4)) {
             (Some(url), Some(origin), Some(request_id)) => {
                 kaede_turnstile::run_helper(url, origin, request_id)
@@ -4317,21 +4764,17 @@ fn main() {
     let launched_at_sign_in = is_autostart_launch(&arguments);
 
     let paths = PlatformPaths::discover().unwrap_or_else(|error| {
-        tracing::error!(%error, "private application directory could not be located");
         eprintln!(
-            "Kaede could not open its private application-data directory. Check that your account can access the system application-data folder, then restart Kaede."
+            "Kaede could not open its private application-data directory ({error}). Check that your account can access the system application-data folder, then restart Kaede."
         );
         std::process::exit(1);
     });
-    if let Err(error) = themes::initialize(&paths.data_dir.join("themes")) {
-        tracing::warn!(%error, "desktop themes could not be initialized");
-    }
     let (preferences, startup_notice) = match tauri::async_runtime::block_on(
         DesktopPreferences::load(&paths),
     ) {
         Ok(preferences) => (preferences, None),
         Err(error) => {
-            tracing::warn!(%error, "desktop preferences could not be loaded; using defaults");
+            eprintln!("desktop preferences could not be loaded ({error}); using defaults");
             (
                     DesktopPreferences::default(),
                     Some(
@@ -4341,6 +4784,29 @@ fn main() {
                 )
         }
     };
+    let diagnostics = diagnostics::DiagnosticsManager::new(
+        paths.diagnostics_dir(),
+        env!("CARGO_PKG_VERSION"),
+        preferences.diagnostics_enabled,
+    );
+    {
+        use tracing_subscriber::{layer::SubscriberExt, util::SubscriberInitExt};
+        let filter = tracing_subscriber::EnvFilter::try_from_default_env()
+            .unwrap_or_else(|_| "kaede=info".into());
+        tracing_subscriber::registry()
+            .with(filter)
+            .with(tracing_subscriber::fmt::layer())
+            .with(diagnostics::DiagnosticsTracingLayer::new(Arc::clone(
+                &diagnostics,
+            )))
+            .init();
+    }
+    diagnostics::install_panic_hook(Arc::clone(&diagnostics));
+    diagnostics.initialize_session();
+
+    if let Err(error) = themes::initialize(&paths.data_dir.join("themes")) {
+        tracing::warn!(%error, "desktop themes could not be initialized");
+    }
     let (voice_restart_tx, mut voice_restart_rx) = mpsc::unbounded_channel();
     let push_to_talk_sender = Arc::new(SyncMutex::new(None::<mpsc::UnboundedSender<VoiceCommand>>));
     let hotkey = Arc::new(SyncMutex::new(HotkeyRegistration {
@@ -4373,6 +4839,7 @@ fn main() {
         hotkey,
         preferences: RwLock::new(preferences),
         paths,
+        diagnostics,
     };
 
     tauri::Builder::default()
@@ -4556,10 +5023,61 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            if window.label() == "main"
-                && let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            let diagnostics = &window.state::<NativeState>().diagnostics;
+            match event {
+                tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                    api.prevent_close();
+                    let _ = window.hide();
+                }
+                tauri::WindowEvent::ScaleFactorChanged {
+                    scale_factor,
+                    new_inner_size,
+                    ..
+                } => {
+                    diagnostics.record_native(
+                        "window",
+                        "scale_factor_changed",
+                        "info",
+                        json!({
+                            "window": window.label(),
+                            "scale_factor": scale_factor,
+                            "width": new_inner_size.width,
+                            "height": new_inner_size.height,
+                        }),
+                    );
+                }
+                tauri::WindowEvent::ThemeChanged(theme) => {
+                    diagnostics.record_native(
+                        "window",
+                        "theme_changed",
+                        "info",
+                        json!({
+                            "window": window.label(),
+                            "theme": format!("{theme:?}"),
+                        }),
+                    );
+                }
+                tauri::WindowEvent::Resized(size) => {
+                    diagnostics.record_native(
+                        "window",
+                        "resized",
+                        "debug",
+                        json!({
+                            "window": window.label(),
+                            "width": size.width,
+                            "height": size.height,
+                        }),
+                    );
+                }
+                tauri::WindowEvent::Destroyed => {
+                    diagnostics.record_native(
+                        "window",
+                        "destroyed",
+                        "info",
+                        json!({ "window": window.label() }),
+                    );
+                }
+                _ => {}
             }
         })
         .invoke_handler(tauri::generate_handler![
@@ -4573,6 +5091,12 @@ fn main() {
             native_autostart_set,
             native_taskbar_pin_status,
             native_taskbar_pin_request,
+            native_diagnostics_status,
+            native_diagnostics_set_enabled,
+            native_diagnostics_record,
+            native_diagnostics_export,
+            native_diagnostics_open_folder,
+            native_diagnostics_clear,
             native_set_instance,
             native_restore_session,
             native_saved_accounts,
@@ -4609,13 +5133,18 @@ fn main() {
             native_notify,
             native_set_unread_badge,
         ])
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())
         .unwrap_or_else(|error| {
             tracing::error!(%error, "desktop application failed to start");
             eprintln!(
                 "Kaede could not start its desktop window. Restart the app; if it keeps failing, check the system logs or reinstall Kaede."
             );
             std::process::exit(1);
+        })
+        .run(|app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                app_handle.state::<NativeState>().diagnostics.mark_clean_exit();
+            }
         });
 }
 
