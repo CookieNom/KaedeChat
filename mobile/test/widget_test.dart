@@ -2599,9 +2599,9 @@ void main() {
     ];
     final dio = Dio()
       ..interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
-        expect(
+        expectSync(
             request.path, '/api/v1/channels/14@chat.example/voice/occupancy');
-        expect(request.queryParameters['include_members'], true);
+        expectSync(request.queryParameters['include_members'], true);
         handler.resolve(Response(
           requestOptions: request,
           statusCode: 200,
