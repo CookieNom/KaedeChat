@@ -683,7 +683,7 @@ async fn check_desktop_update(
             // Stall detection also applies to the package download, independent of its size.
             client
                 .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(60))
+                .read_timeout(Duration::from_mins(1))
         })
         .build()
         .map_err(|error| {

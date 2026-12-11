@@ -4,7 +4,7 @@ use std::{
 };
 
 pub(super) fn recent(now: Instant, previous: Option<Instant>) -> bool {
-    previous.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_secs(60))
+    previous.is_some_and(|at| now.saturating_duration_since(at) < Duration::from_mins(1))
 }
 
 pub(super) struct FailureEpisode {
