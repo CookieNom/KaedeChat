@@ -673,14 +673,14 @@ jobs:
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
-          flutter build apk --release \
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" flutter build apk --release \
             --build-name="$ANDROID_RELEASE_VERSION" \
             --build-number="$ANDROID_RELEASE_VERSION_CODE" \
             --dart-define=KAEDE_PUSH_TRANSPORT=relay \
             --dart-define=KAEDE_PUSH_RELAY_URL=https://push.kaede.chat \
             --dart-define=KAEDE_PUSH_RELAY_ORIGIN=kaede.chat \
             --dart-define=KAEDE_PUSH_APP_ID=chat.kaede.mobile
-          flutter build appbundle --release \
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" flutter build appbundle --release \
             --build-name="$ANDROID_RELEASE_VERSION" \
             --build-number="$ANDROID_RELEASE_VERSION_CODE" \
             --dart-define=KAEDE_PUSH_TRANSPORT=relay \
