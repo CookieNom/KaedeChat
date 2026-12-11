@@ -17,6 +17,7 @@
   import { onMount, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import GuildMemberPicker from './GuildMemberPicker.svelte';
+  import UnsavedChangesBar from './UnsavedChangesBar.svelte';
 
   let {
     fields = [],
@@ -70,6 +71,8 @@
   let due = $state(toLocalDateTime(initialTask?.due_at ?? null));
   let uploading = $state(false);
   let confirmDelete = $state(false);
+  let leaveAttempted = $state(false);
+  let attentionNonce = $state(0);
   let dialog = $state<HTMLElement | null>(null);
   let titleInput = $state<HTMLInputElement | null>(null);
 
@@ -114,7 +117,27 @@
           due !== toLocalDateTime(task.due_at) ||
           JSON.stringify(customValues) !== JSON.stringify(task.custom_values ?? {})))
   );
+  const hasUnsavedChanges = $derived(
+    !readOnly &&
+      (task
+        ? dirty
+        : Boolean(
+            title.trim() ||
+            description.trim() ||
+            priority !== 'none' ||
+            laneKey !== entityKey(initialTargetLane) ||
+            due ||
+            assigneeKey ||
+            Object.keys(customValues).length > 0
+          ))
+  );
   const canChangeAssignee = $derived(trackerCanChangeAssignee(task, currentUser, canAssign));
+
+  $effect(() => {
+    if (!hasUnsavedChanges && leaveAttempted) {
+      leaveAttempted = false;
+    }
+  });
 
   onMount(() => {
     if (titleInput?.disabled) dialog?.focus();
@@ -167,10 +190,38 @@
     void onSave(request, selectedLane());
   }
 
+  function requestClose() {
+    if (busy || uploading) return;
+    if (hasUnsavedChanges) {
+      leaveAttempted = true;
+      attentionNonce += 1;
+      return;
+    }
+    onClose();
+  }
+
+  function discardChanges() {
+    if (busy || uploading) return;
+    const shouldClose = leaveAttempted;
+    customValues = $state.snapshot(initialTask?.custom_values ?? {});
+    title = initialTask?.title ?? '';
+    description = initialTask?.description ?? '';
+    priority = initialTask?.priority ?? 'none';
+    laneKey = initialTask
+      ? `${initialTask.lane_id}@${initialTask.lane_domain}`
+      : entityKey(initialTargetLane);
+    assigneeKey = initialTask?.assignee ? entityKey(initialTask.assignee) : '';
+    due = toLocalDateTime(initialTask?.due_at ?? null);
+    leaveAttempted = false;
+    if (shouldClose) {
+      onClose();
+    }
+  }
+
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape' && !busy && !uploading) {
       event.preventDefault();
-      onClose();
+      requestClose();
       return;
     }
     if (event.key !== 'Tab' || !dialog) return;
@@ -200,7 +251,7 @@
     type="button"
     aria-label={$t('ui_close_task_editor_989707d4')}
     disabled={busy || uploading}
-    onclick={onClose}
+    onclick={requestClose}
   ></button>
   <div
     bind:this={dialog}
@@ -228,7 +279,7 @@
         type="button"
         disabled={busy || uploading}
         aria-label={$t('ui_close_7d9eb7ac')}
-        onclick={onClose}
+        onclick={requestClose}
       >
         <Icon name="x" size={20} />
       </button>
@@ -350,26 +401,41 @@
           {/if}
         </div>
         <div>
-          <button type="button" disabled={busy || uploading} onclick={onClose}
-            >{readOnly ? $t('ui_close_7d9eb7ac') : $t('ui_cancel_19766ed6')}</button
-          >
-          {#if !readOnly}
-            <button
-              class="save-button"
-              disabled={busy || uploading || !dirty || (!assignmentOnly && !title.trim())}
+          {#if readOnly}
+            <button type="button" disabled={busy || uploading} onclick={requestClose}
+              >{$t('ui_close_7d9eb7ac')}</button
             >
-              {busy
-                ? $t('ui_saving_23e39291')
-                : assignmentOnly
-                  ? $t('ui_save_assignee_135e68ec')
-                  : task
-                    ? $t('ui_save_changes_dd0ae7a5')
-                    : $t('ui_create_task_6f541e1b')}
-            </button>
+          {:else if !hasUnsavedChanges}
+            <button type="button" disabled={busy || uploading} onclick={requestClose}
+              >{$t('ui_close_7d9eb7ac')}</button
+            >
           {/if}
         </div>
       </footer>
     </form>
+
+    {#if !readOnly}
+      <UnsavedChangesBar
+        visible={hasUnsavedChanges || busy}
+        attention={leaveAttempted}
+        {attentionNonce}
+        saving={busy || uploading}
+        canSave={dirty && (assignmentOnly || Boolean(title.trim()))}
+        invalidReason={!assignmentOnly && !title.trim() ? 'Enter a task title before saving.' : ''}
+        {error}
+        placement="sticky"
+        saveLabel={assignmentOnly
+          ? $t('ui_save_assignee_135e68ec')
+          : task
+            ? $t('ui_save_changes_dd0ae7a5')
+            : $t('ui_create_task_6f541e1b')}
+        savingLabel={$t('ui_saving_23e39291')}
+        discardLabel={leaveAttempted ? 'Discard & close' : 'Discard'}
+        attentionMessage="Save or discard your changes before closing."
+        onSave={submit}
+        onDiscard={discardChanges}
+      />
+    {/if}
   </div>
 </div>
 
@@ -533,11 +599,6 @@
 
   footer > div:last-child {
     margin-left: auto;
-  }
-
-  footer .save-button {
-    color: var(--on-accent);
-    background: var(--accent);
   }
 
   footer .delete-button,

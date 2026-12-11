@@ -32,6 +32,11 @@ under congestion, trimming resolution or frame rate according to the encoder
 priority. Native desktop capture keeps the aspect ratio and uses the even
 dimensions I420 encoders need.
 
+The desktop app scales incoming video to fit the viewing window in physical
+pixels. All remote cameras and shares in that window share a drawing budget
+equivalent to one 1080p stream at 30 FPS. A full-screen 4K share can retain
+its detail at about 7.5 FPS. Resizing the window changes local playback only.
+
 ### Microphone audio
 
 Outgoing microphone audio offers 24, 48, 96, and 128 kbps Opus ceilings.

@@ -867,6 +867,7 @@ async def test_media_process_commits_tombstone_before_delivery_wake(
         _origin_domain: str,
         *,
         before_terminal_commit: Any,
+        **_kwargs: object,
     ) -> str:
         await before_terminal_commit(attachment)
         await session.commit()

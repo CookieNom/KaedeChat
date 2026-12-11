@@ -449,6 +449,10 @@ class Settings(StorageSettings):
     photodna_match_url: str = "https://api.microsoftmoderator.com/photodna/v1.0/MatchHash"
     photodna_hash_timeout_seconds: int = Field(default=30, ge=5, le=120)
     photodna_match_timeout_seconds: int = Field(default=20, ge=5, le=120)
+    photodna_fast_concurrency: int = Field(default=4, ge=1, le=32)
+    photodna_animation_concurrency: int = Field(default=1, ge=1, le=16)
+    photodna_animation_frame_limit: int = Field(default=1800, ge=256, le=100_000)
+    photodna_animation_frame_window_seconds: int = Field(default=600, ge=60, le=86_400)
     media_remote_cache_bytes: int = Field(default=100 * 1024 * 1024 * 1024, ge=1)
     media_remote_cache_ttl_days: int = Field(default=30, ge=1, le=365)
     media_retention_days: int | None = Field(default=None, ge=1)

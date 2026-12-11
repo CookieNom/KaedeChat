@@ -334,15 +334,18 @@
     padding: 0.5rem;
   }
   legend {
-    font-size: 0.75rem;
-    font-weight: 700;
+    padding: 0 0.35rem;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   textarea {
     resize: vertical;
   }
   small {
     color: var(--text-muted);
-    font-size: 0.7rem;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    line-height: 1.45;
   }
   .checkbox {
     display: flex;

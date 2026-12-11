@@ -4,6 +4,7 @@ from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
 import structlog
+from redis.asyncio import Redis
 from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -24,6 +25,8 @@ from app.media.digest_revocation import (
 from app.media.photodna import (
     PhotoDNAFinding,
     PhotoDNAInputRejected,
+    PhotoDNARateLimited,
+    inspect_image_for_photodna,
     photodna_report,
     photodna_report_values,
     scan_image,
@@ -186,6 +189,8 @@ async def process_attachment_record(
     origin_domain: str,
     *,
     before_terminal_commit: Callable[[Attachment], Awaitable[None]] | None = None,
+    redis: Redis | None = None,
+    allow_slow_animation: bool = True,
 ) -> str:
     async def prepare_terminal_commit(attachment: Attachment) -> None:
         # Serialize the terminal transition with bind-time evidence checks and
@@ -377,7 +382,24 @@ async def process_attachment_record(
                     return "missing"
                 staging_key = immutable_key
             try:
-                finding = await scan_image(data, settings)
+                if settings.photodna_enabled and not allow_slow_animation:
+                    inspection = inspect_image_for_photodna(data)
+                    if inspection.lane == "animation":
+                        return "deferred_animation"
+                user_key = f"{attachment.uploader_domain}:{attachment.uploader_id}"
+                finding = (
+                    await scan_image(data, settings, redis=redis, user_key=user_key)
+                    if redis is not None
+                    else await scan_image(data, settings)
+                )
+            except PhotoDNARateLimited as exc:
+                log.info(
+                    "media_photodna_rate_limited",
+                    attachment_id=str(attachment.id),
+                    uploader_id=str(attachment.uploader_id),
+                    retry_after_seconds=exc.retry_after_seconds,
+                )
+                return "rate_limited"
             except PhotoDNAInputRejected as exc:
                 # The configured PhotoDNA decoder cannot safely inspect this
                 # image. This is a terminal, fail-closed policy decision, not a

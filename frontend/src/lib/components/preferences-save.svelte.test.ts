@@ -28,8 +28,7 @@ vi.mock('$lib/platform/native', async (original) => ({
 }));
 let component: ReturnType<typeof mount> | undefined;
 let saved: Record<string, unknown>;
-const save = (section = 'appearance') =>
-  document.querySelector<HTMLButtonElement>(`#${section} .form-actions button`)!;
+const save = () => document.querySelector<HTMLButtonElement>('[data-unsaved-bar] .unsaved-save');
 function choose(selector: string, value: string) {
   const el = document.querySelector<HTMLSelectElement>(selector)!;
   const query = el.querySelector.bind(el);
@@ -50,7 +49,7 @@ function toggle(selector: string) {
 async function render() {
   component = mount(Settings, { target: document.body });
   flushSync();
-  await vi.waitFor(() => expect(save()).not.toBeNull());
+  await vi.waitFor(() => expect(document.querySelector('#appearance select')).not.toBeNull());
 }
 beforeEach(() => {
   network.native = true;
@@ -103,59 +102,59 @@ afterEach(async () => {
   applyLocale('en');
 });
 
-it('stages Cyberpunk Midnight, disables reverted edits, and persists only when Save is clicked', async () => {
+it('stages Cyberpunk Midnight, hides reverted edits, and persists only when Save is clicked', async () => {
   await render();
-  expect(save().disabled).toBe(true);
+  expect(save()).toBeNull();
   const selector = '.desktop-theme-settings select';
   choose(selector, 'cyberpunk-midnight.theme.css');
-  expect(save().disabled).toBe(false);
+  expect(save()?.disabled).toBe(false);
   expect(get(desktopThemes).selected).toBe('');
   expect(localStorage.getItem('kaede.desktop-theme')).toBeNull();
   choose(selector, '');
-  expect(save().disabled).toBe(true);
+  expect(save()).toBeNull();
   choose(selector, 'cyberpunk-midnight.theme.css');
   network.api.mockRejectedValueOnce(new Error('offline'));
-  flushSync(() => save().click());
-  await vi.waitFor(() => expect(save().disabled).toBe(false));
+  flushSync(() => save()!.click());
+  await vi.waitFor(() => expect(save()?.disabled).toBe(false));
   expect(get(desktopThemes).selected).toBe('');
   expect(localStorage.getItem('kaede.desktop-theme')).toBeNull();
-  flushSync(() => save().click());
-  expect(save().disabled).toBe(true);
+  flushSync(() => save()!.click());
+  expect(save()?.disabled).toBe(true);
   await vi.waitFor(() =>
     expect(document.querySelector<HTMLSelectElement>(selector)!.disabled).toBe(false)
   );
   expect(get(desktopThemes).selected).toBe('cyberpunk-midnight.theme.css');
-  expect(save().disabled).toBe(true);
+  expect(save()).toBeNull();
   expect(localStorage.getItem('kaede.desktop-theme')).toBe('cyberpunk-midnight.theme.css');
   expect(document.querySelector('.settings-toast')?.textContent).toContain('saved');
   choose(selector, '');
-  expect(save().disabled).toBe(false);
+  expect(save()?.disabled).toBe(false);
 });
 
 it('tracks account theme and language changes on web and keeps failed saves retryable', async () => {
   network.native = false;
   await render();
-  expect(save().disabled).toBe(true);
+  expect(save()).toBeNull();
   toggle('#appearance input[value="dark"]');
-  expect(save().disabled).toBe(false);
+  expect(save()?.disabled).toBe(false);
   expect(saved.theme).toBe('system');
   toggle('#appearance input[value="system"]');
-  expect(save().disabled).toBe(true);
+  expect(save()).toBeNull();
   choose('#appearance select', 'system');
-  expect(save().disabled).toBe(false);
+  expect(save()?.disabled).toBe(false);
   network.api.mockRejectedValueOnce(new Error('offline'));
-  flushSync(() => save().click());
+  flushSync(() => save()!.click());
   await vi.waitFor(() => expect(document.body.textContent).toContain('Could not reach the server'));
-  expect(save().disabled).toBe(false);
-  flushSync(() => save().click());
+  expect(save()?.disabled).toBe(false);
+  flushSync(() => save()!.click());
   await vi.waitFor(() =>
     expect(document.querySelector<HTMLSelectElement>('#appearance select')!.disabled).toBe(false)
   );
   expect(saved.locale).toBe('system');
-  expect(save().disabled).toBe(true);
+  expect(save()).toBeNull();
 });
 
-it('preserves appearance and privacy drafts when immediate settings or another form are saved', async () => {
+it('preserves appearance and privacy drafts across immediate toggles and saves them together', async () => {
   await render();
   choose('.desktop-theme-settings select', 'cyberpunk-midnight.theme.css');
   toggle('#appearance input[type="checkbox"]');
@@ -168,25 +167,18 @@ it('preserves appearance and privacy drafts when immediate settings or another f
     await vi.waitFor(() =>
       expect(document.querySelector<HTMLInputElement>(selector)!.disabled).toBe(false)
     );
-    expect(save().disabled).toBe(false);
-    expect(save('privacy').disabled).toBe(false);
+    expect(save()?.disabled).toBe(false);
     expect(
       document.querySelector<HTMLInputElement>('#appearance input[type="checkbox"]')!.checked
     ).toBe(true);
+    expect(document.querySelector<HTMLSelectElement>('#privacy select')!.value).toBe('friends');
   }
-  flushSync(() => save('privacy').click());
-  await vi.waitFor(() => expect(save().disabled).toBe(false));
-  expect(saved.dm_privacy).toBe('friends');
-  expect(save('privacy').disabled).toBe(true);
-  expect(save().disabled).toBe(false);
+  expect(saved.dm_privacy).toBe('shared_guild');
   expect(saved.age_restricted_dm_commands_enabled).toBe(false);
   expect(get(desktopThemes).selected).toBe('');
-  flushSync(() => save().click());
-  await vi.waitFor(() =>
-    expect(
-      document.querySelector<HTMLInputElement>('#appearance input[type="checkbox"]')!.disabled
-    ).toBe(false)
-  );
+  flushSync(() => save()!.click());
+  await vi.waitFor(() => expect(save()).toBeNull());
+  expect(saved.dm_privacy).toBe('friends');
   expect(saved.age_restricted_dm_commands_enabled).toBe(true);
-  expect(save().disabled).toBe(true);
+  expect(get(desktopThemes).selected).toBe('cyberpunk-midnight.theme.css');
 });

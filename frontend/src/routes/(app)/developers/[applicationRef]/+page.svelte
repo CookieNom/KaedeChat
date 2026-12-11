@@ -1,6 +1,8 @@
 <script lang="ts">
   import Toast from '$lib/components/Toast.svelte';
+  import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
   import { t } from '$lib/ui/locale';
+  import { beforeNavigate, goto } from '$app/navigation';
 
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { assetUrl } from '$lib/media/assets';
@@ -305,6 +307,66 @@
   }
   const settingsDraft = $derived(settingsSnapshot(application, directoryTags));
   const hasUnsavedChanges = $derived(!!application && settingsDraft !== savedSettings);
+  const anyUnsavedChanges = $derived(hasUnsavedChanges || commandsDirty);
+  let leaveAttempted = $state(false);
+  let attentionNonce = $state(0);
+  let pendingNavigationUrl = $state<string | null>(null);
+  let allowNavigation = false;
+
+  $effect(() => {
+    if (!anyUnsavedChanges && leaveAttempted) {
+      leaveAttempted = false;
+      pendingNavigationUrl = null;
+    }
+  });
+
+  beforeNavigate((navigation) => {
+    if (!anyUnsavedChanges || allowNavigation) return;
+    if (
+      navigation.to &&
+      navigation.from &&
+      navigation.to.url.pathname === navigation.from.url.pathname &&
+      navigation.to.url.search === navigation.from.url.search
+    ) {
+      return;
+    }
+    navigation.cancel();
+    pendingNavigationUrl = navigation.to?.url
+      ? `${navigation.to.url.pathname}${navigation.to.url.search}${navigation.to.url.hash}`
+      : null;
+    leaveAttempted = true;
+    attentionNonce += 1;
+  });
+
+  function discardDeveloperChanges() {
+    if (busy) return;
+    const nextUrl = leaveAttempted ? pendingNavigationUrl : null;
+    if (savedSettings && application) {
+      try {
+        const restored = JSON.parse(savedSettings) as {
+          application: Application;
+          directoryTags: string;
+        };
+        application = {
+          ...restored.application,
+          icon_hash: application.icon_hash,
+          banner_hash: application.banner_hash
+        };
+        directoryTags = restored.directoryTags;
+      } catch {
+        // Ignore malformed snapshot.
+      }
+    }
+    commandsText = savedCommandsText;
+    leaveAttempted = false;
+    pendingNavigationUrl = null;
+    if (nextUrl) {
+      allowNavigation = true;
+      void goto(nextUrl).finally(() => {
+        allowNavigation = false;
+      });
+    }
+  }
   let busy = $state(false);
   let credentialLabel = $state('Deployment');
   let credentialToken = $state('');
@@ -1632,7 +1694,33 @@
       </div>
     </div>
   {/if}
+  <UnsavedChangesBar
+    visible={leaveAttempted && anyUnsavedChanges}
+    attention={leaveAttempted}
+    {attentionNonce}
+    saving={busy}
+    placement="floating"
+    saveLabel={hasUnsavedChanges
+      ? $t('ui_save_changes_dd0ae7a5')
+      : $t('ui_publish_commands_f399e404')}
+    savingLabel={$t('ui_saving_23e39291')}
+    discardLabel="Discard & leave"
+    onSave={async () => {
+      if (hasUnsavedChanges) await saveApplication();
+      if (commandsDirty && !commandError) await saveCommands();
+    }}
+    onDiscard={discardDeveloperChanges}
+  />
 </main>
+
+<svelte:window
+  onbeforeunload={(event) => {
+    if (anyUnsavedChanges) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }}
+/>
 
 <style>
   :global(body) {

@@ -1187,3 +1187,139 @@ async def test_legacy_reprocessing_persists_photodna_policy_rejection_once(
         ("kaede-attachments", attachment.object_key),
         *(("kaede-derived", item["object_key"]) for item in variant_keys.values()),
     }
+
+
+def test_sdk_adapter_deduplicates_identical_frames_and_downscales_animations(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    encoded = base64.b64encode(b"y" * 924)
+    calls: list[tuple[int, int]] = []
+
+    class Generator:
+        def PhotoDnaEdgeHash(
+            self,
+            pixels: object,
+            output: Any,
+            width: int,
+            height: int,
+            _stride: int,
+            _options: object,
+        ) -> int:
+            calls.append((width, height))
+            output.raw = encoded
+            return 0
+
+    edge = SimpleNamespace(
+        PhotoDnaOptions=SimpleNamespace(
+            Rgb=0,
+            Rgba=0x100,
+            Cmyk=0x300,
+            HashFormatEdgeV2Base64=0x90,
+        ),
+        HashSize=SimpleNamespace(EdgeV2Base64=SimpleNamespace(value=1232)),
+    )
+    monkeypatch.setattr(photodna_sdk, "_sdk", lambda: (edge, Generator()))
+    rendered = io.BytesIO()
+    frames = [
+        Image.new("RGB", (800, 600), "teal"),
+        Image.new("RGB", (800, 600), "purple"),
+        Image.new("RGB", (800, 600), "teal"),
+    ]
+    frames[0].save(
+        rendered,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=100,
+    )
+
+    with Image.open(io.BytesIO(rendered.getvalue())) as saved:
+        assert getattr(saved, "n_frames", 1) == 3
+
+    hashes = photodna_sdk._hashes(rendered.getvalue())
+    # Duplicate third frame is skipped before invoking the native SDK, and
+    # 800x600 animation frames are downscaled to <= 512 px on the long edge.
+    assert len(hashes) == 2
+    assert calls == [(512, 384), (512, 384)]
+
+
+def test_photodna_enforces_30_second_animation_ceiling_and_two_lane_classification() -> None:
+    short_gif = io.BytesIO()
+    frames = [Image.new("RGB", (160, 160), "teal"), Image.new("RGB", (160, 160), "purple")]
+    frames[0].save(
+        short_gif,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=[100, 100],
+    )
+    inspection = photodna_module.inspect_image_for_photodna(short_gif.getvalue())
+    assert inspection.lane == "fast"
+    assert inspection.frames == 2
+    assert inspection.duration_ms == 200
+
+    too_long_gif = io.BytesIO()
+    long_frames = [Image.new("RGB", (160, 160), (i * 50, 100, 100)) for i in range(4)]
+    long_frames[0].save(
+        too_long_gif,
+        format="GIF",
+        save_all=True,
+        append_images=long_frames[1:],
+        duration=[10_000, 10_000, 10_000, 1_000],
+    )
+    with pytest.raises(PhotoDNAInputRejected, match="30-second limit"):
+        photodna_module.inspect_image_for_photodna(too_long_gif.getvalue())
+
+
+async def test_scan_image_slices_long_animations_and_short_circuits_on_match(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rendered = io.BytesIO()
+    frames = [Image.new("RGB", (160, 160), (i % 256, 40, 80)) for i in range(70)]
+    frames[0].save(
+        rendered,
+        format="GIF",
+        save_all=True,
+        append_images=frames[1:],
+        duration=50,
+    )
+    observed_slices: list[tuple[int, int | None, str]] = []
+    first_slice_hash = distinct_edge_hash(0)
+
+    async def generate(
+        _data: bytes,
+        _settings: object,
+        *,
+        start_frame: int = 0,
+        end_frame: int | None = None,
+        lane: str = "fast",
+        redis: object = None,
+    ) -> list[photodna_module.PhotoDNAHash]:
+        observed_slices.append((start_frame, end_frame, lane))
+        return [distinct_edge_hash(start_frame)]
+
+    async def match(
+        hashes: list[photodna_module.PhotoDNAHash],
+        _settings: object,
+        *,
+        client: object = None,
+    ) -> list[photodna_module.PhotoDNAFinding | None]:
+        return [
+            photodna_module.PhotoDNAFinding(tracking_id="trk-1", flags=())
+            if hashes[0] == first_slice_hash
+            else None
+        ]
+
+    monkeypatch.setattr(photodna_module, "generate_edge_hashes", generate)
+    monkeypatch.setattr(photodna_module, "match_hashes", match)
+    configured = settings(
+        photodna_enabled=True,
+        photodna_subscription_key="p" * 32,
+        photodna_sdk_root="/opt/photodna",
+    )
+
+    finding = await photodna_module.scan_image(rendered.getvalue(), configured)
+    assert finding is not None
+    assert finding.tracking_id == "trk-1"
+    # Match on the first 64-frame slice short-circuits before hashing slice 2.
+    assert observed_slices == [(0, 64, "animation")]

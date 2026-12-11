@@ -9,6 +9,9 @@ const _imageTypes = <String>{
   'image/gif',
 };
 
+const _maxAnimationFrames = 900;
+const _maxAnimationDurationMs = 30000;
+
 const _pngSafeChunks = <String>{
   'IHDR',
   'PLTE',
@@ -345,6 +348,8 @@ bool _webp(Uint8List bytes) {
   var offset = 12;
   var keptExif = false;
   var seenImage = false;
+  var anmfFrames = 0;
+  var anmfDurationMs = 0;
   var flagsOffset = -1;
   while (offset + 8 <= riffEnd) {
     final type = _ascii(bytes, offset, 4);
@@ -359,6 +364,21 @@ bool _webp(Uint8List bytes) {
       if (pad == 1) bytes[dataEnd] = 0;
     } else if (type == 'ANMF') {
       if (!_scrubWebpAnmf(bytes, view, offset + 8, dataEnd)) return false;
+      anmfFrames += 1;
+      if (anmfFrames > _maxAnimationFrames) {
+        throw const FormatException(
+          'Animated images can have at most 900 frames.',
+        );
+      }
+      final rawDuration = bytes[offset + 20] |
+          (bytes[offset + 21] << 8) |
+          (bytes[offset + 22] << 16);
+      anmfDurationMs += rawDuration > 0 ? rawDuration : 100;
+      if (anmfFrames > 1 && anmfDurationMs > _maxAnimationDurationMs) {
+        throw const FormatException(
+          'Animated images can be at most 30 seconds long.',
+        );
+      }
       seenImage = true;
       if (pad == 1) bytes[dataEnd] = 0;
     } else if (type == 'EXIF') {
@@ -421,7 +441,9 @@ bool _gif(Uint8List bytes) {
   var offset =
       13 + (bytes[10] & 0x80 != 0 ? 3 * (1 << ((bytes[10] & 7) + 1)) : 0);
   if (offset > bytes.length) return false;
-  var seenImage = false;
+  var frameCount = 0;
+  var totalDurationMs = 0;
+  var pendingDelayMs = 100;
   while (offset < bytes.length) {
     final marker = bytes[offset++];
     if (marker == 0x3b) {
@@ -440,7 +462,19 @@ bool _gif(Uint8List bytes) {
       }
       if (offset >= bytes.length) return false;
       offset += 1;
-      seenImage = true;
+      frameCount += 1;
+      if (frameCount > _maxAnimationFrames) {
+        throw const FormatException(
+          'Animated images can have at most 900 frames.',
+        );
+      }
+      totalDurationMs += pendingDelayMs;
+      pendingDelayMs = 100;
+      if (frameCount > 1 && totalDurationMs > _maxAnimationDurationMs) {
+        throw const FormatException(
+          'Animated images can be at most 30 seconds long.',
+        );
+      }
       continue;
     }
     if (marker != 0x21 || offset >= bytes.length) return false;
@@ -471,6 +505,10 @@ bool _gif(Uint8List bytes) {
     if (offset >= bytes.length) return false;
     final subEnd = offset;
     if (label == 0xf9) {
+      if (headerLength >= 4) {
+        final delayCs = bytes[headerStart + 1] | (bytes[headerStart + 2] << 8);
+        pendingDelayMs = delayCs > 0 ? delayCs * 10 : 100;
+      }
       if (subEnd > subStart) {
         _fillZeroSubBlocks(bytes, subStart, subEnd);
       }
@@ -500,7 +538,7 @@ bool _gif(Uint8List bytes) {
     }
     offset = subEnd + 1;
   }
-  return seenImage;
+  return frameCount > 0;
 }
 
 Uint8List scrubImageMetadataBytes(List<int> source, String contentType) {
@@ -537,16 +575,26 @@ final class PreparedImageFile {
   }
 }
 
-Future<PreparedImageFile> prepareImageFile(
-    File source, String contentType) async {
-  final normalized = _normalizeContentType(contentType);
+String detectImageBytesContentType(List<int> source, String fallback) {
+  final normalized = _normalizeContentType(fallback);
+  return _detectedImageType(source) ??
+      (normalized.isEmpty ? 'application/octet-stream' : normalized);
+}
+
+Future<String> detectImageFileContentType(File source, String fallback) async {
+  final normalized = _normalizeContentType(fallback);
   final handle = await source.open();
-  final String effectiveType;
   try {
-    effectiveType = _detectedImageType(await handle.read(12)) ?? normalized;
+    return _detectedImageType(await handle.read(12)) ??
+        (normalized.isEmpty ? 'application/octet-stream' : normalized);
   } finally {
     await handle.close();
   }
+}
+
+Future<PreparedImageFile> prepareImageFile(
+    File source, String contentType) async {
+  final effectiveType = await detectImageFileContentType(source, contentType);
   if (!_imageTypes.contains(effectiveType)) {
     return PreparedImageFile(source, false);
   }

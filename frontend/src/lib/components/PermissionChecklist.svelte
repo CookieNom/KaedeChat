@@ -109,13 +109,16 @@
 
   legend {
     padding: 0 0.35rem;
-    font-weight: 760;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
 
   p {
     margin: 0;
     color: var(--text-muted);
-    font-size: 0.76rem;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    line-height: 1.45;
   }
 
   .permission-checklist-tools {

@@ -58,12 +58,14 @@
       <button
         type="button"
         class="primary"
-        disabled={desktopLifecycle.installing}
+        disabled={desktopLifecycle.checking || desktopLifecycle.installing}
         onclick={() => void desktopLifecycle.installUpdate()}
       >
         {desktopLifecycle.installing
           ? $t('ui_installing_530bcc35')
-          : $t('ui_update_and_restart_853c6a3c')}
+          : desktopLifecycle.checking
+            ? $t('ui_checking_ec963ffc')
+            : $t('ui_update_and_restart_853c6a3c')}
       </button>
     </div>
   </aside>

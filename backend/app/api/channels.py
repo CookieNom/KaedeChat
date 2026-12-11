@@ -5369,6 +5369,7 @@ async def proxy_remote_guild_message_create(
             raise HTTPException(status_code=410, detail={"code": "ATTACHMENT_DELETED"})
         refreshed_attachment.message_id = replicated.id
         refreshed_attachment.message_domain = replicated.origin_domain
+    await advance_author_read_state(session, settings, access.channel, actor, replicated)
     await session.commit()
     if replica_was_quota_paused:
         refreshed_guild = await session.get(
@@ -6863,6 +6864,8 @@ async def create_message(
             for destination in remote_destinations:
                 await queue_event(session, settings, destination, envelope)
     await mark_guild_activity(session, settings, access, auth.user)
+    if admission_options.webhook_id is None and poll_result_source is None:
+        await advance_author_read_state(session, settings, channel, auth.user, message)
     session.add(
         MessageProjection(
             message_id=message.id,
@@ -14255,6 +14258,91 @@ async def unpin_message(
             pins_update,
         )
     return Response(status_code=204)
+
+
+async def advance_author_read_state(
+    session: AsyncSession,
+    settings: Settings,
+    channel: Channel,
+    author: User,
+    message: Message,
+) -> None:
+    """Keep a local author's read cursor caught up when sending into an already-read channel."""
+
+    if author.origin_domain != settings.domain or not author.is_local:
+        return
+    existing = await session.scalar(
+        select(ReadState).where(
+            ReadState.user_id == author.id,
+            ReadState.user_domain == author.origin_domain,
+            ReadState.channel_id == channel.id,
+            ReadState.channel_domain == channel.origin_domain,
+        )
+    )
+    if existing is not None:
+        if existing.mention_count > 0:
+            return
+        if existing.last_message_id is not None and (
+            existing.last_message_id,
+            existing.last_message_domain or "",
+        ) >= (message.id, message.origin_domain):
+            return
+    prior_unread_filter = [
+        Message.channel_id == channel.id,
+        Message.channel_domain == channel.origin_domain,
+        Message.deleted_at.is_(None),
+        tuple_(Message.id, Message.origin_domain) < (message.id, message.origin_domain),
+    ]
+    if existing is not None and existing.last_message_id is not None:
+        prior_unread_filter.append(
+            tuple_(Message.id, Message.origin_domain)
+            > (existing.last_message_id, existing.last_message_domain)
+        )
+    if await session.scalar(select(Message.id).where(*prior_unread_filter).limit(1)) is not None:
+        return
+    expected_read_version = existing.read_version if existing is not None else 0
+    statement = pg_insert(ReadState).values(
+        user_id=author.id,
+        user_domain=author.origin_domain,
+        user_is_local=True,
+        channel_id=channel.id,
+        channel_domain=channel.origin_domain,
+        last_message_id=message.id,
+        last_message_domain=message.origin_domain,
+        mention_count=0,
+    )
+    advances = (
+        (ReadState.read_version == expected_read_version)
+        & (ReadState.mention_count == 0)
+        & (
+            ReadState.last_message_id.is_(None)
+            | (
+                tuple_(statement.excluded.last_message_id, statement.excluded.last_message_domain)
+                > tuple_(ReadState.last_message_id, ReadState.last_message_domain)
+            )
+        )
+    )
+    await session.execute(
+        statement.on_conflict_do_update(
+            index_elements=[
+                "user_id",
+                "user_domain",
+                "channel_id",
+                "channel_domain",
+            ],
+            set_={
+                "last_message_id": case(
+                    (advances, statement.excluded.last_message_id),
+                    else_=ReadState.last_message_id,
+                ),
+                "last_message_domain": case(
+                    (advances, statement.excluded.last_message_domain),
+                    else_=ReadState.last_message_domain,
+                ),
+                "updated_at": case((advances, func.now()), else_=ReadState.updated_at),
+            },
+        )
+    )
 
 
 @router.post("/{channel_id}/ack", status_code=204)

@@ -77,12 +77,19 @@
   button > span:last-child {
     display: grid;
     min-width: 0;
-    gap: 2px;
+    gap: var(--space-2xs);
+  }
+  button strong {
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
+    line-height: 1.35;
   }
   small {
     overflow: hidden;
     color: var(--text-muted);
-    font-size: 0.73rem;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    line-height: 1.4;
     text-overflow: ellipsis;
     white-space: nowrap;
   }

@@ -95,20 +95,33 @@ class DesktopLifecycle {
   }
 
   async installUpdate(): Promise<void> {
-    if (!isNativeDesktop() || this.installing) return;
+    const expectedVersion = this.update?.version;
+    if (
+      !isNativeDesktop() ||
+      !this.update?.available ||
+      !expectedVersion ||
+      this.checking ||
+      this.installing
+    )
+      return;
     this.installing = true;
     this.updateError = '';
     try {
-      await nativeInvoke<void>('native_update_install');
+      // A successful install restarts the app. A normal return refreshes a changed offer.
+      this.update = await nativeInvoke<NativeUpdateStatus>('native_update_install', {
+        expectedVersion
+      });
+      this.checkedAt = new Date();
     } catch (caught) {
       this.updateError = errorMessage(caught, 'Kaede could not install the update.');
+    } finally {
       this.installing = false;
     }
   }
 
   dismissUpdate(): void {
     const version = this.update?.version;
-    if (!version) return;
+    if (!version || this.installing) return;
     this.dismissedUpdateVersion = version;
     try {
       localStorage.setItem(UPDATE_DISMISSED_VERSION, version);

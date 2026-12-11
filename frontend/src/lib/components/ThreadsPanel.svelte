@@ -3,7 +3,10 @@
 
   import { entityKey } from '$lib/chat/refs';
   import type { Channel, Guild } from '$lib/chat/types';
+  import { goto } from '$app/navigation';
   import { guildChannelPath } from '$lib/navigation/routes';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -48,8 +51,53 @@
   let message = $state('');
   let privateThread = $state(false);
   let panel: HTMLDetailsElement;
+  let threadContextMenu = $state<{ thread: Channel; x: number; y: number } | null>(null);
   const visibleThreads = $derived(view === 'active' ? activeThreads : archivedThreads);
   const hasMore = $derived(view === 'active' ? activeHasMore : archivedHasMore);
+
+  const threadContextMenuItems = $derived.by((): ContextMenuItem[] => {
+    if (!threadContextMenu) return [];
+    const thread = threadContextMenu.thread;
+    const href = guildChannelPath(guild, thread);
+    return [
+      {
+        id: 'open-thread',
+        label: 'Open thread',
+        icon: 'threads',
+        onSelect: () => {
+          open = false;
+          void goto(href);
+        }
+      },
+      {
+        id: 'copy-thread-link',
+        label: 'Copy thread link',
+        icon: 'copy',
+        onSelect: () => {
+          void navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
+        }
+      },
+      ...(thread.name
+        ? [
+            {
+              id: 'copy-thread-name',
+              label: 'Copy thread name',
+              icon: 'copy' as const,
+              onSelect: () => {
+                void navigator.clipboard?.writeText(thread.name ?? '');
+              }
+            }
+          ]
+        : [])
+    ];
+  });
+
+  function openThreadContextMenu(event: MouseEvent, thread: Channel) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    threadContextMenu = { thread, x: event.clientX, y: event.clientY };
+  }
 
   function opened(event: Event) {
     if ((event.currentTarget as HTMLDetailsElement).open) void onOpen();
@@ -182,7 +230,10 @@
     {:else}
       <nav aria-label={`${view} threads`} onscroll={directoryScrolled}>
         {#each visibleThreads as thread (entityKey(thread))}
-          <a href={guildChannelPath(guild, thread)}>
+          <a
+            href={guildChannelPath(guild, thread)}
+            oncontextmenu={(event) => openThreadContextMenu(event, thread)}
+          >
             <Icon name="message" size={16} />
             <span
               ><strong>{thread.name}</strong><small
@@ -199,6 +250,16 @@
     {/if}
   </div>
 </details>
+
+{#if threadContextMenu}
+  <ContextMenu
+    x={threadContextMenu.x}
+    y={threadContextMenu.y}
+    label={`${threadContextMenu.thread.name ?? 'Thread'} menu`}
+    items={threadContextMenuItems}
+    onClose={() => (threadContextMenu = null)}
+  />
+{/if}
 
 <style>
   .threads-panel {

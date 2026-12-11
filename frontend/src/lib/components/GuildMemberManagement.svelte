@@ -668,9 +668,14 @@
     overflow-y: auto;
   }
   legend {
+    width: 100%;
+    margin-bottom: var(--space-xs);
+    padding: 0;
     color: var(--text-muted);
-    font-size: 0.7rem;
-    margin-bottom: 6px;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    letter-spacing: 0.06em;
+    text-transform: uppercase;
   }
   fieldset label {
     display: flex;

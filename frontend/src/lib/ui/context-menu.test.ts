@@ -1,5 +1,6 @@
+// @vitest-environment happy-dom
 import { describe, expect, it } from 'vitest';
-import { contextMenuPosition } from './context-menu';
+import { contextMenuPosition, shouldAllowNativeContextMenu } from './context-menu';
 
 describe('context menu positioning', () => {
   it.each([
@@ -50,5 +51,30 @@ describe('context menu positioning', () => {
       expect(left + width).toBeLessThanOrEqual(vw);
       expect(top + height).toBeLessThanOrEqual(vh);
     }
+  });
+});
+
+describe('shouldAllowNativeContextMenu', () => {
+  it('allows native context menu only for editable text inputs', () => {
+    const textInput = document.createElement('input');
+    textInput.type = 'text';
+    const searchInput = document.createElement('input');
+    searchInput.type = 'search';
+    const checkbox = document.createElement('input');
+    checkbox.type = 'checkbox';
+    const textarea = document.createElement('textarea');
+    const editable = document.createElement('div');
+    editable.setAttribute('contenteditable', 'true');
+    const editableChild = document.createElement('span');
+    editable.appendChild(editableChild);
+    const button = document.createElement('button');
+
+    expect(shouldAllowNativeContextMenu(textInput)).toBe(true);
+    expect(shouldAllowNativeContextMenu(searchInput)).toBe(true);
+    expect(shouldAllowNativeContextMenu(textarea)).toBe(true);
+    expect(shouldAllowNativeContextMenu(editableChild)).toBe(true);
+    expect(shouldAllowNativeContextMenu(checkbox)).toBe(false);
+    expect(shouldAllowNativeContextMenu(button)).toBe(false);
+    expect(shouldAllowNativeContextMenu(null)).toBe(false);
   });
 });

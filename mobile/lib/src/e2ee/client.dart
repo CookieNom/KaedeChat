@@ -18,7 +18,11 @@ import 'package:kaede_mobile/src/e2ee/store.dart';
 const mlsProtocol = 'mls10';
 const mlsSuite = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519';
 const _keyPackageBatch = 20;
-const _vaultLeaseAttempts = 8;
+const _vaultLeaseWait = Duration(seconds: 25);
+const _vaultLeaseMaxBackoffMs = 2000;
+const _defaultVaultLeaseTtlSeconds = 20;
+const _minVaultLeaseRenewIntervalMs = 2000;
+const _maxVaultLeaseRenewIntervalMs = 10000;
 const _controlLogPageSize = 25;
 const _maximumControlLogPages = 256;
 const _maximumControlCursors = 6400;
@@ -3913,22 +3917,87 @@ List<Map<String, Object?>> _deviceList(Map<String, Object?> response) =>
 Future<Map<String, Object?>> _acquireVaultLease(
   KaedeRepository repository,
 ) async {
-  for (var attempt = 0; attempt < _vaultLeaseAttempts; attempt++) {
+  final elapsed = Stopwatch()..start();
+  var backoffMs = 500;
+  for (;;) {
     try {
       return await repository.acquireE2eeVaultLease();
     } on KaedeException catch (error) {
-      if (error.code != 'E2EE_ACCOUNT_VAULT_BUSY' ||
-          attempt == _vaultLeaseAttempts - 1) {
+      if (error.code != 'E2EE_ACCOUNT_VAULT_BUSY') {
         rethrow;
       }
+      final remainingMs =
+          _vaultLeaseWait.inMilliseconds - elapsed.elapsedMilliseconds;
+      final retryAfterMs = error.retryAfter?.inMilliseconds ?? 0;
+      if (remainingMs <= 0 || retryAfterMs > remainingMs) {
+        rethrow;
+      }
+      final delayMs =
+          max(retryAfterMs, backoffMs) + Random.secure().nextInt(100);
       await Future<void>.delayed(
-        Duration(
-          milliseconds: 150 + attempt * 100 + Random.secure().nextInt(100),
-        ),
+        Duration(milliseconds: min(delayMs, remainingMs)),
       );
+      backoffMs = min(backoffMs * 2, _vaultLeaseMaxBackoffMs);
     }
   }
-  throw StateError('The encryption vault is busy. Try again.');
+}
+
+Duration _vaultLeaseRenewInterval(Object? expiresIn) {
+  final ttlSeconds = expiresIn is num && expiresIn > 0
+      ? expiresIn.toDouble()
+      : _defaultVaultLeaseTtlSeconds.toDouble();
+  final intervalMs = (ttlSeconds * 1000 / 3).floor().clamp(
+        _minVaultLeaseRenewIntervalMs,
+        _maxVaultLeaseRenewIntervalMs,
+      );
+  return Duration(milliseconds: intervalMs);
+}
+
+Future<T> _withVaultLease<T>(
+  KaedeRepository repository,
+  Future<T> Function(Map<String, Object?> lease, String leaseToken) operation,
+) async {
+  final lease = await _acquireVaultLease(repository);
+  final leaseToken = _requiredString(lease, 'lease_token');
+  var released = false;
+  Timer? renewTimer;
+  var renewInterval = _vaultLeaseRenewInterval(lease['expires_in']);
+
+  void scheduleRenew() {
+    if (released) return;
+    renewTimer = Timer(renewInterval, () {
+      renewTimer = null;
+      if (released) return;
+      unawaited(
+        repository.renewE2eeVaultLease(leaseToken).then(
+          (response) {
+            if (response['expires_in'] != null) {
+              renewInterval = _vaultLeaseRenewInterval(response['expires_in']);
+            }
+            scheduleRenew();
+          },
+          onError: (Object error) {
+            if (error is KaedeException &&
+                (error.code == 'E2EE_ACCOUNT_VAULT_LEASE_EXPIRED' ||
+                    error.status == 404)) {
+              return;
+            }
+            scheduleRenew();
+          },
+        ),
+      );
+    });
+  }
+
+  scheduleRenew();
+  try {
+    return await operation(lease, leaseToken);
+  } finally {
+    released = true;
+    renewTimer?.cancel();
+    renewTimer = null;
+    await repository.releaseE2eeVaultLease(leaseToken);
+  }
 }
 
 bool _sameVaultEnvelope(
@@ -4485,184 +4554,185 @@ final class MobileE2EEClient {
         'Sign out and sign in again to unlock end-to-end encryption on this device.',
       );
     }
-    Map<String, Object?>? lease;
     MobileE2EEClient? client;
+    late final MobileE2EEClient initialized;
     var availableKeyPackages = 0;
     try {
-      lease = await _acquireVaultLease(repository);
-      final leaseToken = _requiredString(lease, 'lease_token');
-      final local = await store.load(accountRef);
-      final persistedCheckpoint = await store.loadCheckpoint(accountRef);
-      final vault = await _reconcilePendingVault(
-        repository,
-        local,
-        persistedCheckpoint,
-        _optionalMap(lease['vault']),
-        leaseToken,
-      );
-      final ancestry = vault == null
-          ? null
-          : await _openVerifiedVaultAncestry(
-              repository: repository,
-              store: store,
-              accountRef: accountRef,
-              vaultKey: vaultKey,
-              vault: vault,
-              checkpoint: _strongestVaultCheckpoint(
-                local,
-                persistedCheckpoint,
-              ),
-            );
-      final existing = ancestry == null
-          ? local
-          : ancestry.state.withConfirmedVault(
-              ancestry.checkpoint.revision,
-              ancestry.checkpoint.digest,
-              ancestry.checkpoint.chainRoot,
-            );
-      if (existing != null) {
-        await store.save(_withoutSafetyCache(existing));
-        if (ancestry != null) {
-          await store.saveCheckpoint(ancestry.checkpoint);
-        }
-        final devices = await repository.e2eeDevices();
-        var device = _deviceList(devices)
-            .where((item) => item['id'] == existing.deviceId)
-            .firstOrNull;
-        if (device != null && device['revoked_at'] != null) {
-          // A recovery import first performs authenticated /e2ee/reset, then
-          // reseeds the same deterministic private identity at sequence 1.
-          // Its fresh proof-of-possession challenge re-enrolls this row.
-          device = null;
-        }
-        final encodedState = _decode(existing.mlsState, 32 * 1024 * 1024);
-        late final NativeMlsClient mls;
-        try {
-          mls = NativeMlsClient.restore(encodedState);
-        } finally {
-          encodedState.fillRange(0, encodedState.length, 0);
-        }
-        try {
-          final identity = mls.publicIdentityKey();
-          try {
-            final expectedDeviceId = await mobileE2eeDeviceId(
-              accountRef,
-              identity,
-            );
-            if (existing.deviceId != expectedDeviceId) {
-              throw StateError(
-                'The portable encryption identity has an invalid device reference.',
-              );
-            }
-            if (device != null &&
-                (device['user_id'] != user.ref.id.value ||
-                    device['user_domain'] != user.ref.domain.value ||
-                    device['identity_key'] != _base64url(identity) ||
-                    device['credential'] != existing.credential)) {
-              throw StateError(
-                'The server returned different encryption identity metadata.',
-              );
-            }
-          } finally {
-            identity.fillRange(0, identity.length, 0);
-          }
-        } on Object {
-          mls.close();
-          rethrow;
-        }
-        client = MobileE2EEClient._(
+      initialized = await _withVaultLease<MobileE2EEClient>(repository,
+          (lease, leaseToken) async {
+        final local = await store.load(accountRef);
+        final persistedCheckpoint = await store.loadCheckpoint(accountRef);
+        final vault = await _reconcilePendingVault(
           repository,
-          store,
-          accountRef,
-          existing.deviceId,
-          existing.credential,
-          mls,
-          existing.messageCache,
-          existing.controlCursors,
-          existing.pendingRoomOperations,
-          vaultKey,
-          vault == null ? '0' : _requiredString(vault, 'revision'),
-          vault == null ? null : _requiredVaultDigest(vault),
-          ancestry?.checkpoint.chainRoot,
+          local,
+          persistedCheckpoint,
+          _optionalMap(lease['vault']),
+          leaseToken,
         );
-        final purged = client._purgeSafetyCache();
-        if (vault == null || purged) await client._persist(leaseToken);
-        if (device == null) {
-          // A prior client committed this deterministic private identity to
-          // the vault but did not receive/finish the device registration. The
-          // same identity can be safely published again without forking MLS.
-          await client._registerIdentity();
-        } else {
-          availableKeyPackages =
-              (device['available_key_packages'] as num?)?.toInt() ?? 0;
-        }
-      } else {
-        final devices = await repository.e2eeDevices();
-        if (_deviceList(devices)
-            .any((device) => device['revoked_at'] == null)) {
-          throw StateError(
-            'Your encrypted account vault needs recovery. Restore a recovery backup or explicitly start a new encryption identity.',
-          );
-        }
-        final credential = Uint8List.fromList(utf8.encode(jsonEncode({
-          'version': 1,
-          'account': accountRef,
-          'nonce': _base64url(_random(32)),
-        })));
-        final mls = NativeMlsClient.generate(credential);
-        try {
-          final identity = mls.publicIdentityKey();
-          try {
-            final deviceId = await mobileE2eeDeviceId(accountRef, identity);
-            client = MobileE2EEClient._(
-              repository,
-              store,
-              accountRef,
-              deviceId,
-              _base64url(credential),
-              mls,
-              const {},
-              const {},
-              const {},
-              vaultKey,
-              '0',
-              null,
-              null,
-            );
-            // The server must never advertise a key package or device whose
-            // private state exists only in one process. Commit the portable
-            // identity first; publication is deterministic and retryable.
-            await client._persist(leaseToken);
-            await client._registerIdentity();
-          } finally {
-            identity.fillRange(0, identity.length, 0);
+        final ancestry = vault == null
+            ? null
+            : await _openVerifiedVaultAncestry(
+                repository: repository,
+                store: store,
+                accountRef: accountRef,
+                vaultKey: vaultKey,
+                vault: vault,
+                checkpoint: _strongestVaultCheckpoint(
+                  local,
+                  persistedCheckpoint,
+                ),
+              );
+        final existing = ancestry == null
+            ? local
+            : ancestry.state.withConfirmedVault(
+                ancestry.checkpoint.revision,
+                ancestry.checkpoint.digest,
+                ancestry.checkpoint.chainRoot,
+              );
+        final MobileE2EEClient created;
+        if (existing != null) {
+          await store.save(_withoutSafetyCache(existing));
+          if (ancestry != null) {
+            await store.saveCheckpoint(ancestry.checkpoint);
           }
-        } catch (_) {
-          if (client == null) mls.close();
-          rethrow;
-        } finally {
-          credential.fillRange(0, credential.length, 0);
+          final devices = await repository.e2eeDevices();
+          var device = _deviceList(devices)
+              .where((item) => item['id'] == existing.deviceId)
+              .firstOrNull;
+          if (device != null && device['revoked_at'] != null) {
+            // A recovery import first performs authenticated /e2ee/reset, then
+            // reseeds the same deterministic private identity at sequence 1.
+            // Its fresh proof-of-possession challenge re-enrolls this row.
+            device = null;
+          }
+          final encodedState = _decode(existing.mlsState, 32 * 1024 * 1024);
+          late final NativeMlsClient mls;
+          try {
+            mls = NativeMlsClient.restore(encodedState);
+          } finally {
+            encodedState.fillRange(0, encodedState.length, 0);
+          }
+          try {
+            final identity = mls.publicIdentityKey();
+            try {
+              final expectedDeviceId = await mobileE2eeDeviceId(
+                accountRef,
+                identity,
+              );
+              if (existing.deviceId != expectedDeviceId) {
+                throw StateError(
+                  'The portable encryption identity has an invalid device reference.',
+                );
+              }
+              if (device != null &&
+                  (device['user_id'] != user.ref.id.value ||
+                      device['user_domain'] != user.ref.domain.value ||
+                      device['identity_key'] != _base64url(identity) ||
+                      device['credential'] != existing.credential)) {
+                throw StateError(
+                  'The server returned different encryption identity metadata.',
+                );
+              }
+            } finally {
+              identity.fillRange(0, identity.length, 0);
+            }
+          } on Object {
+            mls.close();
+            rethrow;
+          }
+          created = MobileE2EEClient._(
+            repository,
+            store,
+            accountRef,
+            existing.deviceId,
+            existing.credential,
+            mls,
+            existing.messageCache,
+            existing.controlCursors,
+            existing.pendingRoomOperations,
+            vaultKey,
+            vault == null ? '0' : _requiredString(vault, 'revision'),
+            vault == null ? null : _requiredVaultDigest(vault),
+            ancestry?.checkpoint.chainRoot,
+          );
+          client = created;
+          final purged = created._purgeSafetyCache();
+          if (vault == null || purged) await created._persist(leaseToken);
+          if (device == null) {
+            // A prior client committed this deterministic private identity to
+            // the vault but did not receive/finish the device registration. The
+            // same identity can be safely published again without forking MLS.
+            await created._registerIdentity();
+          } else {
+            availableKeyPackages =
+                (device['available_key_packages'] as num?)?.toInt() ?? 0;
+          }
+        } else {
+          final devices = await repository.e2eeDevices();
+          if (_deviceList(devices)
+              .any((device) => device['revoked_at'] == null)) {
+            throw StateError(
+              'Your encrypted account vault needs recovery. Restore a recovery backup or explicitly start a new encryption identity.',
+            );
+          }
+          final credential = Uint8List.fromList(utf8.encode(jsonEncode({
+            'version': 1,
+            'account': accountRef,
+            'nonce': _base64url(_random(32)),
+          })));
+          final mls = NativeMlsClient.generate(credential);
+          try {
+            final identity = mls.publicIdentityKey();
+            try {
+              final deviceId = await mobileE2eeDeviceId(accountRef, identity);
+              created = MobileE2EEClient._(
+                repository,
+                store,
+                accountRef,
+                deviceId,
+                _base64url(credential),
+                mls,
+                const {},
+                const {},
+                const {},
+                vaultKey,
+                '0',
+                null,
+                null,
+              );
+              client = created;
+              // The server must never advertise a key package or device whose
+              // private state exists only in one process. Commit the portable
+              // identity first; publication is deterministic and retryable.
+              await created._persist(leaseToken);
+              await created._registerIdentity();
+            } finally {
+              identity.fillRange(0, identity.length, 0);
+            }
+          } catch (_) {
+            if (client == null) mls.close();
+            rethrow;
+          } finally {
+            credential.fillRange(0, credential.length, 0);
+          }
         }
-      }
-      await client._reconcileRoomOperationsUnlocked(leaseToken);
+        await created._reconcileRoomOperationsUnlocked(leaseToken);
+        return created;
+      });
     } on Object {
-      if (client == null) {
+      final createdClient = client;
+      if (createdClient == null) {
         vaultKey.destroy();
       } else {
-        await client.close();
+        await createdClient.close();
       }
       rethrow;
-    } finally {
-      final leaseToken = lease?['lease_token'];
-      if (leaseToken is String) {
-        await repository.releaseE2eeVaultLease(leaseToken);
-      }
     }
     try {
-      await client.replenishKeyPackages(availableKeyPackages);
-      return client;
+      await initialized.replenishKeyPackages(availableKeyPackages);
+      return initialized;
     } on Object {
-      await client.close();
+      await initialized.close();
       rethrow;
     }
   }
@@ -4974,9 +5044,7 @@ final class MobileE2EEClient {
     try {
       _purgeSafetyCache();
       await _purgeStoredSafetyCache(store, accountRef);
-      final lease = await _acquireVaultLease(repository);
-      final leaseToken = _requiredString(lease, 'lease_token');
-      try {
+      return await _withVaultLease(repository, (lease, leaseToken) async {
         final vault = await _reconcilePendingVault(
           repository,
           await store.load(accountRef),
@@ -5016,9 +5084,7 @@ final class MobileE2EEClient {
         // base revision, or recognize an ambiguous successful response.
         if (persist) await _persist(leaseToken);
         return result;
-      } finally {
-        await repository.releaseE2eeVaultLease(leaseToken);
-      }
+      });
     } finally {
       completed.complete();
     }

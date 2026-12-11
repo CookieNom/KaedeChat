@@ -45,6 +45,7 @@ export function startDesktopThemes(): () => void {
   if (!isNativeDesktop()) return () => {};
   let stopped = false;
   let revision = 0;
+  let scanning: string | null = null;
   let timer: ReturnType<typeof setTimeout>;
   try {
     selected = localStorage.getItem(SELECTION) ?? '';
@@ -61,8 +62,10 @@ export function startDesktopThemes(): () => void {
   desktopThemes.update((state) => ({ ...state, selected }));
 
   const scan = async () => {
+    if (scanning === selected) return;
     const request = ++revision;
     const requested = selected;
+    scanning = requested;
     try {
       const catalog = await nativeInvoke<Catalog>('native_themes', { selected: requested });
       if (stopped || request !== revision || requested !== selected) return;
@@ -84,11 +87,14 @@ export function startDesktopThemes(): () => void {
       });
     } catch (caught) {
       if (stopped || request !== revision || requested !== selected) return;
-      applyDesktopTheme(null);
+      // A failed catalog request says nothing about the selected theme. The next
+      // successful scan will still remove a theme whose file really is gone.
       desktopThemes.update((state) => ({
         ...state,
         error: nativeError(caught).message ?? 'Could not load desktop themes.'
       }));
+    } finally {
+      if (request === revision) scanning = null;
     }
   };
   refresh = scan;

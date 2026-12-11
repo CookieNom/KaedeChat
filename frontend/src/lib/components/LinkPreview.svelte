@@ -3,6 +3,7 @@
 
   import { api, userErrorMessage } from '$lib/api/client';
   import { spotifyEmbedUrl } from '$lib/chat/links';
+  import { authenticatedMedia, isSafeSameOriginMediaPath } from '$lib/media/authenticated';
 
   interface Preview {
     url: string;
@@ -76,29 +77,50 @@
       >
     </div>
   </aside>
-{:else if preview && compactMedia && preview.media_url && preview.media_type === 'image'}
-  <img class="compact-media" src={preview.media_url} alt="" loading="lazy" />
-{:else if preview && mediaOnly && preview.media_url}
+{:else if preview && compactMedia && isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'image'}
+  <img
+    class="compact-media"
+    use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+    alt=""
+    loading="lazy"
+  />
+{:else if preview && mediaOnly && isSafeSameOriginMediaPath(preview.media_url)}
   {#if preview.media_type === 'image'}
-    <img class="media-only" src={preview.media_url} alt="" loading="lazy" />
+    <img
+      class="media-only"
+      use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+      alt=""
+      loading="lazy"
+    />
   {:else if preview.media_type === 'video'}
-    <!-- svelte-ignore a11y_media_has_caption -->
-    <video class="media-only" src={preview.media_url} controls preload="metadata"></video>
+    <video
+      class="media-only"
+      use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+      controls
+      preload="metadata"
+    ></video>
   {/if}
 {:else if preview}
   <article class="link-preview">
-    {#if preview.media_url && preview.media_type === 'image'}
+    {#if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'image'}
       <a
         data-shopping-link={preview.url === url ? true : undefined}
         href={preview.url}
         target="_blank"
         rel="noopener noreferrer nofollow"
       >
-        <img src={preview.media_url} alt="" loading="lazy" />
+        <img
+          use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+          alt=""
+          loading="lazy"
+        />
       </a>
-    {:else if preview.media_url && preview.media_type === 'video'}
-      <!-- svelte-ignore a11y_media_has_caption -->
-      <video src={preview.media_url} controls preload="metadata"></video>
+    {:else if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'video'}
+      <video
+        use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+        controls
+        preload="metadata"
+      ></video>
     {/if}
     {#if preview.title || preview.description || preview.site_name}
       <div>

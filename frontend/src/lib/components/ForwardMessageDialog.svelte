@@ -243,14 +243,16 @@
   }
   fieldset {
     min-width: 0;
-    margin: 1rem 0;
+    margin: var(--space-md) 0;
     border: 0;
     padding: 0;
   }
   legend {
-    margin-bottom: 0.4rem;
-    font-size: 0.78rem;
-    font-weight: 700;
+    width: 100%;
+    margin-bottom: var(--space-xs);
+    padding: 0;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   .destinations {
     display: grid;

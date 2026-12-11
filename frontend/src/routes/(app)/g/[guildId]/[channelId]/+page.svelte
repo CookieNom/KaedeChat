@@ -238,7 +238,11 @@
     directMessageUnreadCount,
     guildMentionCount
   } from '$lib/notifications/counts';
-  import { applyReadStateDispatch, type ReadStateDispatch } from '$lib/notifications/read-state';
+  import {
+    applyIncomingMessage,
+    applyReadStateDispatch,
+    type ReadStateDispatch
+  } from '$lib/notifications/read-state';
   import { ReadAcknowledgementQueue } from '$lib/notifications/read-ack';
   import {
     channelSettingsPath,
@@ -474,7 +478,14 @@
   let inviteDialogReturnFocus: HTMLElement | null = null;
   let draggedChannelKey = $state<string | null>(null);
   let dragOverChannelKey = $state<string | null>(null);
+  let dragOverChannelPlacement = $state<ChannelDropPlacement | null>(null);
   let reorderingChannels = $state(false);
+  const draggingRegularChannel = $derived(
+    Boolean(
+      draggedChannelKey &&
+      guild?.channels?.some((item) => entityKey(item) === draggedChannelKey && item.type !== 4)
+    )
+  );
   let channelOrderStatus = $state('');
   let channelReorderGeneration = 0;
   let mobileNavigationOpen = $state(false);
@@ -1789,9 +1800,20 @@
   function channelDragEnd() {
     draggedChannelKey = null;
     dragOverChannelKey = null;
+    dragOverChannelPlacement = null;
+  }
+
+  function channelDragLeave(event: DragEvent, key: string) {
+    const current = event.currentTarget as HTMLElement;
+    if (current.contains(event.relatedTarget as Node | null)) return;
+    if (dragOverChannelKey === key) {
+      dragOverChannelKey = null;
+      dragOverChannelPlacement = null;
+    }
   }
 
   function channelDragOver(event: DragEvent, target: Channel | null) {
+    if (target) event.stopPropagation();
     if (draggedVoiceMember) {
       voiceChannelDragOver(event, target);
       return;
@@ -1799,24 +1821,33 @@
     if (!draggedChannelKey || !guild || reorderingChannels) return;
     const dragged = guild?.channels?.find((item) => entityKey(item) === draggedChannelKey);
     if (!dragged) return;
+    const placement = channelDropPlacement(event, dragged, target);
     const previous = ordinaryGuildChannels(guild.channels ?? []);
     const next = moveChannel(
       previous,
       draggedChannelKey,
       target ? entityKey(target) : null,
-      channelDropPlacement(event, dragged, target)
+      placement
     );
+    const key = target ? entityKey(target) : 'ungrouped';
     if (
       !channelOrderChanged(previous, next) ||
       !canPersistChannelOrder(previous, next, draggedChannelKey)
-    )
+    ) {
+      if (dragOverChannelKey === key) {
+        dragOverChannelKey = null;
+        dragOverChannelPlacement = null;
+      }
       return;
+    }
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    dragOverChannelKey = target ? entityKey(target) : 'ungrouped';
+    dragOverChannelKey = key;
+    dragOverChannelPlacement = placement;
   }
 
   async function channelDrop(event: DragEvent, target: Channel | null) {
+    if (target) event.stopPropagation();
     if (draggedVoiceMember) {
       await voiceChannelDrop(event, target);
       return;
@@ -2593,19 +2624,7 @@
         } else if (!message.e2ee) {
           speakTtsMessage(message, channel ? entityRef(channel) : null);
         }
-        setReadStates(
-          readStates.map((state) =>
-            state.channel_id === message.channel_id &&
-            state.channel_domain === message.channel_domain
-              ? {
-                  ...state,
-                  last_message_id: message.id,
-                  last_message_domain: message.origin_domain,
-                  unread: true
-                }
-              : state
-          )
-        );
+        setReadStates(applyIncomingMessage(readStates, message, currentUser, target ?? null));
       }
     } else if (dispatch.t === 'MESSAGE_REACTION_ADD' || dispatch.t === 'MESSAGE_REACTION_REMOVE') {
       reconcileReactionMutation(dispatch.t, dispatch.d);
@@ -6637,14 +6656,20 @@
         {#if group.category}
           <section class="channel-category">
             <div
-              class:drag-over={dragOverChannelKey === entityKey(group.category)}
+              class:dragging={draggedChannelKey === entityKey(group.category)}
+              class:drag-over={dragOverChannelKey === entityKey(group.category) &&
+                dragOverChannelPlacement === 'inside'}
+              class:drop-before={dragOverChannelKey === entityKey(group.category) &&
+                dragOverChannelPlacement === 'before'}
+              class:drop-after={dragOverChannelKey === entityKey(group.category) &&
+                dragOverChannelPlacement === 'after'}
               class="channel-category-heading"
               role="group"
               draggable={canStartChannelMove(group.category)}
               ondragstart={(event) => channelDragStart(event, group.category!)}
               ondragend={channelDragEnd}
               ondragover={(event) => channelDragOver(event, group.category)}
-              ondragleave={() => (dragOverChannelKey = null)}
+              ondragleave={(event) => channelDragLeave(event, entityKey(group.category!))}
               ondrop={(event) => channelDrop(event, group.category)}
               oncontextmenu={(event) => showChannelMenu(event, group.category)}
             >
@@ -6701,8 +6726,12 @@
                       class:active={matchesEntityRef(channelId, item, localDomain)}
                       class:channel-unread={unread.unread}
                       class:channel-unread-dot={unread.showUnreadDot}
-                      class:drag-over={dragOverChannelKey === entityKey(item) ||
-                        voiceDropChannelKey === entityKey(item)}
+                      class:dragging={draggedChannelKey === entityKey(item)}
+                      class:drag-over={voiceDropChannelKey === entityKey(item)}
+                      class:drop-before={dragOverChannelKey === entityKey(item) &&
+                        dragOverChannelPlacement === 'before'}
+                      class:drop-after={dragOverChannelKey === entityKey(item) &&
+                        dragOverChannelPlacement === 'after'}
                       draggable={canStartChannelMove(item)}
                       href={guild ? guildChannelPath(guild, item) : resolve('home')}
                       aria-haspopup="menu"
@@ -6712,7 +6741,7 @@
                       ondragstart={(event) => channelDragStart(event, item)}
                       ondragend={channelDragEnd}
                       ondragover={(event) => channelDragOver(event, item)}
-                      ondragleave={() => (dragOverChannelKey = null)}
+                      ondragleave={(event) => channelDragLeave(event, entityKey(item))}
                       ondrop={(event) => channelDrop(event, item)}
                       oncontextmenu={(event) => showChannelMenu(event, item)}
                       onkeydown={(event) => showChannelMenuFromKeyboard(event, item)}
@@ -6782,12 +6811,16 @@
         {:else}
           <div
             class:drag-over={dragOverChannelKey === 'ungrouped'}
+            class:empty-drop-zone={group.channels.length === 0 && draggingRegularChannel}
             class="uncategorized-channels"
             role="group"
             ondragover={(event) => channelDragOver(event, null)}
-            ondragleave={() => (dragOverChannelKey = null)}
+            ondragleave={(event) => channelDragLeave(event, 'ungrouped')}
             ondrop={(event) => channelDrop(event, null)}
           >
+            {#if group.channels.length === 0 && draggingRegularChannel}
+              <span class="uncategorized-drop-hint">Drop here to remove from category</span>
+            {/if}
             {#each group.channels as item (entityKey(item))}
               {@const unread = channelUnreadPresentation(unreadFor(item))}
               <div class="channel-row">
@@ -6795,8 +6828,12 @@
                   class:active={matchesEntityRef(channelId, item, localDomain)}
                   class:channel-unread={unread.unread}
                   class:channel-unread-dot={unread.showUnreadDot}
-                  class:drag-over={dragOverChannelKey === entityKey(item) ||
-                    voiceDropChannelKey === entityKey(item)}
+                  class:dragging={draggedChannelKey === entityKey(item)}
+                  class:drag-over={voiceDropChannelKey === entityKey(item)}
+                  class:drop-before={dragOverChannelKey === entityKey(item) &&
+                    dragOverChannelPlacement === 'before'}
+                  class:drop-after={dragOverChannelKey === entityKey(item) &&
+                    dragOverChannelPlacement === 'after'}
                   draggable={canStartChannelMove(item)}
                   href={guild ? guildChannelPath(guild, item) : resolve('home')}
                   aria-haspopup="menu"
@@ -6804,7 +6841,7 @@
                   ondragstart={(event) => channelDragStart(event, item)}
                   ondragend={channelDragEnd}
                   ondragover={(event) => channelDragOver(event, item)}
-                  ondragleave={() => (dragOverChannelKey = null)}
+                  ondragleave={(event) => channelDragLeave(event, entityKey(item))}
                   ondrop={(event) => channelDrop(event, item)}
                   oncontextmenu={(event) => showChannelMenu(event, item)}
                   onkeydown={(event) => showChannelMenuFromKeyboard(event, item)}

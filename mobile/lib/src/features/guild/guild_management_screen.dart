@@ -10847,16 +10847,12 @@ final class _RoleEditorState extends State<_RoleEditor> {
               controller: _name,
               decoration: InputDecoration(
                   labelText: L10n.of(context).ui_role_name_275452c0)),
-          SizedBox(height: 18),
-          Text(L10n.of(context).ui_role_colour_9152d88b,
-              style: Theme.of(context).textTheme.titleMedium),
-          SizedBox(height: 4),
-          Text(
-            L10n.of(context)
+          const SizedBox(height: KaedeSpacing.lg),
+          SettingsFieldHeader(
+            L10n.of(context).ui_role_colour_9152d88b,
+            description: L10n.of(context)
                 .ui_members_show_their_highest_coloured_role_fc60b70c,
-            style: TextStyle(color: context.kaede.muted, fontSize: 12.5),
           ),
-          SizedBox(height: 12),
           Wrap(spacing: 10, runSpacing: 10, children: [
             for (final color in _colors)
               Tooltip(
@@ -10897,16 +10893,12 @@ final class _RoleEditorState extends State<_RoleEditor> {
                 ),
               ),
           ]),
-          SizedBox(height: 18),
-          Text(L10n.of(context).ui_role_icon_73cd9e0a,
-              style: Theme.of(context).textTheme.titleMedium),
-          SizedBox(height: 4),
-          Text(
-            L10n.of(context)
+          const SizedBox(height: KaedeSpacing.lg),
+          SettingsFieldHeader(
+            L10n.of(context).ui_role_icon_73cd9e0a,
+            description: L10n.of(context)
                 .ui_shown_beside_names_in_chat_a_member_uses_thei_e0ff5023,
-            style: TextStyle(color: context.kaede.muted, fontSize: 12.5),
           ),
-          SizedBox(height: 12),
           Row(children: [
             if (_iconFile case final file?)
               Image.file(File(file.path),
@@ -10955,39 +10947,33 @@ final class _RoleEditorState extends State<_RoleEditor> {
               ),
             ],
           ]),
-          SizedBox(height: 18),
-          _Panel(
-            title: L10n.of(context).ui_display_5a05d9b5,
-            child: Column(
-              children: [
-                SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(L10n.of(context)
-                        .ui_show_separately_in_the_member_list_1948a204),
-                    subtitle: Text(
-                      L10n.of(context)
-                          .ui_members_with_this_role_get_their_own_section_89e8a92f,
-                    ),
-                    value: _hoist,
-                    onChanged: (value) => setState(() => _hoist = value)),
-                SwitchListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(L10n.of(context)
-                        .ui_allow_anyone_to_mention_this_role_d963c24f),
-                    value: _mentionable,
-                    onChanged: (value) => setState(() => _mentionable = value)),
-              ],
-            ),
+          const SizedBox(height: KaedeSpacing.lg),
+          SettingsFieldHeader(
+            L10n.of(context).ui_display_5a05d9b5,
+            bottom: KaedeSpacing.xs,
           ),
-          Text(L10n.of(context).ui_permissions_8700fd83,
-              style: Theme.of(context).textTheme.titleMedium),
-          SizedBox(height: 4),
-          Text(
-            L10n.of(context)
+          SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(L10n.of(context)
+                  .ui_show_separately_in_the_member_list_1948a204),
+              subtitle: Text(
+                L10n.of(context)
+                    .ui_members_with_this_role_get_their_own_section_89e8a92f,
+              ),
+              value: _hoist,
+              onChanged: (value) => setState(() => _hoist = value)),
+          SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: Text(L10n.of(context)
+                  .ui_allow_anyone_to_mention_this_role_d963c24f),
+              value: _mentionable,
+              onChanged: (value) => setState(() => _mentionable = value)),
+          const SizedBox(height: KaedeSpacing.lg),
+          SettingsFieldHeader(
+            L10n.of(context).ui_permissions_8700fd83,
+            description: L10n.of(context)
                 .ui_roles_grant_guild_wide_abilities_and_channel__f491df60,
-            style: TextStyle(color: context.kaede.muted, fontSize: 12.5),
           ),
-          SizedBox(height: 14),
           TextField(
             controller: _permissionSearch,
             decoration: InputDecoration(
@@ -11207,17 +11193,17 @@ final class _Panel extends StatelessWidget {
   final Widget child;
   @override
   Widget build(BuildContext context) => Padding(
-        padding: EdgeInsets.only(bottom: 16),
+        padding: const EdgeInsets.only(bottom: KaedeSpacing.md),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            SettingsSectionHeader(title, top: 10),
-            if (subtitle != null)
-              SettingsInfo(subtitle!, padding: EdgeInsets.fromLTRB(4, 0, 4, 12))
-            else
-              SizedBox(height: 12),
+            SettingsSectionHeader(
+              title,
+              subheading: subtitle,
+              top: KaedeSpacing.xs,
+            ),
             Padding(
-              padding: EdgeInsets.symmetric(horizontal: 4),
+              padding: const EdgeInsets.symmetric(horizontal: 4),
               child: child,
             ),
           ],

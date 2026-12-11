@@ -2,6 +2,7 @@
   import { shopping } from '$lib/vendor/shopping.svelte';
   import { ringtoneFromSetting, playCallSound } from '$lib/voice/call-sounds';
   import { cancelableDelay } from '$lib/ui/delay';
+  import { beforeNavigate, goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { api, expireBrowserSession, userErrorMessage } from '$lib/api/client';
   import { loadAuthConfiguration } from '$lib/auth/config';
@@ -10,6 +11,7 @@
   import Icon from '$lib/components/Icon.svelte';
   import AccountDeletion from '$lib/components/AccountDeletion.svelte';
   import Toast from '$lib/components/Toast.svelte';
+  import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
   import PresenceSchedulesPanel from '$lib/components/PresenceSchedulesPanel.svelte';
   import { presenceControl, type PresenceStatePayload } from '$lib/stores/presence.svelte';
   import NativeVoiceSettings from '$lib/components/NativeVoiceSettings.svelte';
@@ -31,8 +33,7 @@
   import {
     applyTtsPreferences,
     ttsPreferencesFromSettings,
-    type TtsPlaybackMode,
-    type TtsPreferences
+    type TtsPlaybackMode
   } from '$lib/chat/tts';
   import { applyLocale, languages, markLanguageChosen, matchLanguage, t } from '$lib/ui/locale';
   import { applyTheme, type ThemePreference } from '$lib/ui/theme';
@@ -111,11 +112,77 @@
   );
   let developerModeDraft = $state(false);
   let opusDtxDraft = $state(true);
+  let savedOpusDtx = $state(true);
   let browserNotificationsDraft = $state(false);
+  let ringtoneDraft = $state<ReturnType<typeof ringtoneFromSetting>>('chime');
   let testingNotification = $state(false);
   let ttsEnabledDraft = $state(false);
   let ttsPlaybackDraft = $state<TtsPlaybackMode>('never');
   let ttsRateDraft = $state(1);
+  let shoppingEnabledDraft = $state(shopping.state.enabled);
+  let shoppingDraftTouched = $state(false);
+  let savingSettings = $state(false);
+  let leaveAttempted = $state(false);
+  let attentionNonce = $state(0);
+  let pendingNavigationUrl = $state<string | null>(null);
+  let allowNavigation = false;
+
+  const notificationSettingsDirty = $derived.by(() => {
+    if (!savedSettings) return false;
+    const savedTts = ttsPreferencesFromSettings(savedSettings.notification_settings);
+    return (
+      developerModeDraft !== developerModeFromSettings(savedSettings.notification_settings) ||
+      browserNotificationsDraft !==
+        browserNotificationsFromSettings(savedSettings.notification_settings) ||
+      ringtoneDraft !== ringtoneFromSetting(savedSettings.notification_settings?.call_ringtone) ||
+      ttsEnabledDraft !== savedTts.enabled ||
+      ttsPlaybackDraft !== savedTts.playback ||
+      Math.abs(ttsRateDraft - savedTts.rate) > 0.001
+    );
+  });
+  const opusDtxDirty = $derived(opusDtxDraft !== savedOpusDtx);
+  const shoppingDirty = $derived(shoppingEnabledDraft !== shopping.state.enabled);
+  const hasUnsavedChanges = $derived(
+    loaded &&
+      (profileDirty ||
+        preferencesDirty ||
+        privacyDirty ||
+        notificationSettingsDirty ||
+        opusDtxDirty ||
+        shoppingDirty)
+  );
+
+  $effect(() => {
+    const enabled = shopping.state.enabled;
+    if (!shoppingDraftTouched) {
+      shoppingEnabledDraft = enabled;
+    }
+  });
+
+  $effect(() => {
+    if (!hasUnsavedChanges && leaveAttempted) {
+      leaveAttempted = false;
+      pendingNavigationUrl = null;
+    }
+  });
+
+  beforeNavigate((navigation) => {
+    if (!hasUnsavedChanges || allowNavigation) return;
+    if (
+      navigation.to &&
+      navigation.from &&
+      navigation.to.url.pathname === navigation.from.url.pathname &&
+      navigation.to.url.search === navigation.from.url.search
+    ) {
+      return;
+    }
+    navigation.cancel();
+    pendingNavigationUrl = navigation.to?.url
+      ? `${navigation.to.url.pathname}${navigation.to.url.search}${navigation.to.url.hash}`
+      : null;
+    leaveAttempted = true;
+    attentionNonce += 1;
+  });
 
   let nextEmail = $state('');
   let emailPassword = $state('');
@@ -128,7 +195,9 @@
   let disableCode = $state('');
 
   onMount(() => {
-    opusDtxDraft = loadMediaQuality().dtx;
+    const mediaQuality = loadMediaQuality();
+    opusDtxDraft = mediaQuality.dtx;
+    savedOpusDtx = mediaQuality.dtx;
     void api('/administration/@me')
       .then(() => (administrationAvailable = true))
       .catch(() => (administrationAvailable = false));
@@ -153,13 +222,17 @@
               ? 'system'
               : (matchLanguage(loadedSettings.locale) ?? 'en')
         };
-        savedSettings = { ...settings };
+        savedSettings = {
+          ...settings,
+          notification_settings: { ...loadedSettings.notification_settings }
+        };
         desktopThemeDraft = $desktopThemes.selected;
         developerModeDraft = developerModeFromSettings(loadedSettings.notification_settings);
         developerMode.apply(loadedSettings.notification_settings);
         browserNotificationsDraft = browserNotificationsFromSettings(
           loadedSettings.notification_settings
         );
+        ringtoneDraft = ringtoneFromSetting(loadedSettings.notification_settings?.call_ringtone);
         browserNotifications.apply(loadedSettings.notification_settings);
         if (loadedSettings.presence_state) {
           presenceControl.apply(loadedSettings.presence_state);
@@ -209,161 +282,17 @@
     };
   }
 
-  async function savePreferences(section: 'appearance' | 'privacy') {
-    if (section === 'appearance' ? !preferencesDirty : !privacyDirty) return;
+  async function saveAllSettings() {
+    if (!hasUnsavedChanges) return;
     const controller = routeController;
     if (busy || !loaded || !controller) return;
     const generation = lifecycle;
-    beginAction();
-    try {
-      const updated = await api<UserSettings>('/users/@me/settings', {
-        method: 'PATCH',
-        signal: controller.signal,
-        body: JSON.stringify(
-          section === 'privacy'
-            ? {
-                dm_privacy: settings.dm_privacy,
-                share_locale_with_bots: settings.share_locale_with_bots
-              }
-            : {
-                locale: settings.locale,
-                theme: settings.theme,
-                age_restricted_dm_commands_enabled: settings.age_restricted_dm_commands_enabled
-              }
-        )
-      });
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      const persisted =
-        section === 'privacy'
-          ? {
-              dm_privacy: updated.dm_privacy,
-              share_locale_with_bots: updated.share_locale_with_bots
-            }
-          : {
-              locale:
-                updated.locale === 'system' ? 'system' : (matchLanguage(updated.locale) ?? 'en'),
-              theme: updated.theme,
-              age_restricted_dm_commands_enabled: updated.age_restricted_dm_commands_enabled
-            };
-      settings = { ...settings, ...persisted };
-      savedSettings = { ...savedSettings!, ...persisted };
-      if (section === 'appearance') {
-        if (desktopThemeDraft !== $desktopThemes.selected) selectDesktopTheme(desktopThemeDraft);
-        applyTheme(settings.theme);
-        applyLocale(settings.locale);
-        markLanguageChosen();
-      }
-      notice = $t('ui_preferences_saved_60d6766a');
-    } catch (caught) {
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      actionError(caught, $t('ui_could_not_save_preferences_cc5fc9bd'));
-    } finally {
-      if (generation === lifecycle) busy = false;
-    }
-  }
 
-  async function saveProfile() {
-    if (!profileDirty) return;
-    const controller = routeController;
-    if (busy || !loaded || !controller) return;
-    const generation = lifecycle;
-    beginAction();
-    try {
-      const updated = await api<UserProfile>('/users/@me', {
-        method: 'PATCH',
-        signal: controller.signal,
-        body: JSON.stringify({
-          display_name: displayName,
-          bio,
-          custom_status: customStatus
-        })
-      });
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      profile = updated;
-      displayName = updated.display_name ?? '';
-      bio = updated.bio ?? '';
-      customStatus = updated.custom_status ?? '';
-      notice = $t('ui_public_profile_saved_c239a47e');
-    } catch (caught) {
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      actionError(caught, $t('ui_could_not_save_your_public_profile_270836b0'));
-    } finally {
-      if (generation === lifecycle) busy = false;
-    }
-  }
-
-  async function changeRingtone(select: HTMLSelectElement) {
-    const controller = routeController;
-    if (busy || !loaded || !controller) return;
-    const tone = ringtoneFromSetting(select.value);
-    beginAction();
-    if (tone !== 'silent') playCallSound(tone);
-    try {
-      const updated = await api<UserSettings>('/users/@me/settings', {
-        method: 'PATCH',
-        signal: controller.signal,
-        body: JSON.stringify({
-          notification_settings: { ...settings.notification_settings, call_ringtone: tone }
-        })
-      });
-      if (controller.signal.aborted) return;
-      settings.notification_settings = updated.notification_settings;
-      browserNotifications.apply(updated.notification_settings);
-    } catch (caught) {
-      if (controller.signal.aborted) return;
-      select.value = browserNotifications.ringtone;
-      actionError(caught, $t('call_ringtone_save_failed'));
-    } finally {
-      if (!controller.signal.aborted) busy = false;
-    }
-  }
-
-  async function changeDeveloperMode(enabled: boolean) {
-    const controller = routeController;
-    if (busy || !loaded || !controller) return;
-    const generation = lifecycle;
-    const previous = developerModeDraft;
-    developerModeDraft = enabled;
-    beginAction();
-    try {
-      const updated = await api<UserSettings>('/users/@me/settings', {
-        method: 'PATCH',
-        signal: controller.signal,
-        body: JSON.stringify({
-          notification_settings: {
-            ...settings.notification_settings,
-            developer_mode: enabled
-          }
-        })
-      });
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      settings.notification_settings = updated.notification_settings;
-      developerModeDraft = developerModeFromSettings(updated.notification_settings);
-      developerMode.apply(updated.notification_settings);
-      notice = `Developer mode ${developerModeDraft ? 'enabled' : 'disabled'}.`;
-    } catch (caught) {
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      developerModeDraft = previous;
-      actionError(caught, $t('ui_could_not_update_developer_mode_a98923a5'));
-    } finally {
-      if (generation === lifecycle) busy = false;
-    }
-  }
-
-  function changeOpusDtx(enabled: boolean) {
-    const preferences = loadMediaQuality();
-    saveMediaQuality({ ...preferences, dtx: enabled });
-    opusDtxDraft = enabled;
-    notice = `Opus DTX ${enabled ? 'enabled' : 'disabled'} for future microphone publications.`;
-  }
-
-  async function changeBrowserNotifications(enabled: boolean) {
-    const controller = routeController;
-    if (busy || !loaded || !controller) return;
-    const generation = lifecycle;
-    const previous = browserNotificationsDraft;
-
-    if (enabled) {
+    const enablingBrowserNotifications =
+      browserNotificationsDraft &&
+      savedSettings &&
+      !browserNotificationsFromSettings(savedSettings.notification_settings);
+    if (enablingBrowserNotifications) {
       const permission = await browserNotifications.requestPermission();
       if (controller.signal.aborted || generation !== lifecycle) return;
       if (permission !== 'granted') {
@@ -379,35 +308,155 @@
       }
     }
 
-    browserNotificationsDraft = enabled;
     beginAction();
+    savingSettings = true;
     try {
-      const updated = await api<UserSettings>('/users/@me/settings', {
-        method: 'PATCH',
-        signal: controller.signal,
-        body: JSON.stringify({
-          notification_settings: {
+      if (profileDirty) {
+        const updatedProfile = await api<UserProfile>('/users/@me', {
+          method: 'PATCH',
+          signal: controller.signal,
+          body: JSON.stringify({
+            display_name: displayName,
+            bio,
+            custom_status: customStatus
+          })
+        });
+        if (controller.signal.aborted || generation !== lifecycle) return;
+        profile = updatedProfile;
+        displayName = updatedProfile.display_name ?? '';
+        bio = updatedProfile.bio ?? '';
+        customStatus = updatedProfile.custom_status ?? '';
+      }
+
+      if (preferencesDirty || privacyDirty || notificationSettingsDirty) {
+        const patch: Record<string, unknown> = {};
+        if (preferencesDirty) {
+          patch.locale = settings.locale;
+          patch.theme = settings.theme;
+          patch.age_restricted_dm_commands_enabled = settings.age_restricted_dm_commands_enabled;
+        }
+        if (privacyDirty) {
+          patch.dm_privacy = settings.dm_privacy;
+          patch.share_locale_with_bots = settings.share_locale_with_bots;
+        }
+        if (notificationSettingsDirty) {
+          patch.notification_settings = {
             ...settings.notification_settings,
-            browser_notifications: enabled
-          }
-        })
-      });
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      settings.notification_settings = updated.notification_settings;
-      browserNotificationsDraft = browserNotificationsFromSettings(updated.notification_settings);
-      browserNotifications.apply(updated.notification_settings);
-      browserNotifications.markPromptHandled();
-      notice = `${isNativeDesktop() ? 'Desktop' : 'Browser'} notifications ${browserNotificationsDraft ? 'enabled' : 'disabled'}.`;
+            developer_mode: developerModeDraft,
+            browser_notifications: browserNotificationsDraft,
+            call_ringtone: ringtoneDraft,
+            tts_enabled: ttsEnabledDraft,
+            tts_playback: ttsPlaybackDraft,
+            tts_rate: ttsRateDraft
+          };
+        }
+
+        const updated = await api<UserSettings>('/users/@me/settings', {
+          method: 'PATCH',
+          signal: controller.signal,
+          body: JSON.stringify(patch)
+        });
+        if (controller.signal.aborted || generation !== lifecycle) return;
+
+        const normalizedLocale =
+          updated.locale === 'system' ? 'system' : (matchLanguage(updated.locale) ?? 'en');
+        settings = {
+          ...settings,
+          ...updated,
+          locale: normalizedLocale,
+          notification_settings: { ...updated.notification_settings }
+        };
+        savedSettings = {
+          ...settings,
+          notification_settings: { ...updated.notification_settings }
+        };
+
+        if (preferencesDirty) {
+          if (desktopThemeDraft !== $desktopThemes.selected) selectDesktopTheme(desktopThemeDraft);
+          applyTheme(settings.theme);
+          applyLocale(settings.locale);
+          markLanguageChosen();
+        }
+        if (notificationSettingsDirty) {
+          developerModeDraft = developerModeFromSettings(updated.notification_settings);
+          developerMode.apply(updated.notification_settings);
+          browserNotificationsDraft = browserNotificationsFromSettings(
+            updated.notification_settings
+          );
+          ringtoneDraft = ringtoneFromSetting(updated.notification_settings?.call_ringtone);
+          browserNotifications.apply(updated.notification_settings);
+          if (enablingBrowserNotifications) browserNotifications.markPromptHandled();
+          const savedTts = ttsPreferencesFromSettings(updated.notification_settings);
+          ttsEnabledDraft = savedTts.enabled;
+          ttsPlaybackDraft = savedTts.playback;
+          ttsRateDraft = savedTts.rate;
+          applyTtsPreferences(savedTts);
+        }
+      }
+
+      if (opusDtxDirty) {
+        const preferences = loadMediaQuality();
+        saveMediaQuality({ ...preferences, dtx: opusDtxDraft });
+        savedOpusDtx = opusDtxDraft;
+      }
+
+      if (shoppingDirty) {
+        await shopping.choose(shoppingEnabledDraft);
+        if (controller.signal.aborted || generation !== lifecycle) return;
+        shoppingEnabledDraft = shopping.state.enabled;
+        shoppingDraftTouched = false;
+      }
+
+      leaveAttempted = false;
+      pendingNavigationUrl = null;
+      notice = $t('ui_preferences_saved_60d6766a');
     } catch (caught) {
       if (controller.signal.aborted || generation !== lifecycle) return;
-      browserNotificationsDraft = previous;
-      browserNotifications.apply(settings.notification_settings);
-      actionError(
-        caught,
-        `Could not update ${isNativeDesktop() ? 'desktop' : 'browser'} notifications.`
-      );
+      actionError(caught, $t('ui_could_not_save_preferences_cc5fc9bd'));
     } finally {
-      if (generation === lifecycle) busy = false;
+      if (generation === lifecycle) {
+        busy = false;
+        savingSettings = false;
+      }
+    }
+  }
+
+  function discardAllSettings() {
+    if (busy) return;
+    const nextUrl = leaveAttempted ? pendingNavigationUrl : null;
+    if (profile) {
+      displayName = profile.display_name ?? '';
+      bio = profile.bio ?? '';
+      customStatus = profile.custom_status ?? '';
+    }
+    if (savedSettings) {
+      settings = {
+        ...savedSettings,
+        notification_settings: { ...savedSettings.notification_settings }
+      };
+      desktopThemeDraft = $desktopThemes.selected;
+      developerModeDraft = developerModeFromSettings(savedSettings.notification_settings);
+      browserNotificationsDraft = browserNotificationsFromSettings(
+        savedSettings.notification_settings
+      );
+      ringtoneDraft = ringtoneFromSetting(savedSettings.notification_settings?.call_ringtone);
+      const savedTts = ttsPreferencesFromSettings(savedSettings.notification_settings);
+      ttsEnabledDraft = savedTts.enabled;
+      ttsPlaybackDraft = savedTts.playback;
+      ttsRateDraft = savedTts.rate;
+    }
+    opusDtxDraft = savedOpusDtx;
+    shoppingEnabledDraft = shopping.state.enabled;
+    shoppingDraftTouched = false;
+    error = '';
+    leaveAttempted = false;
+    pendingNavigationUrl = null;
+
+    if (nextUrl) {
+      allowNavigation = true;
+      void goto(nextUrl).finally(() => {
+        allowNavigation = false;
+      });
     }
   }
 
@@ -437,53 +486,6 @@
       );
     } finally {
       testingNotification = false;
-    }
-  }
-
-  async function changeTtsPreferences(patch: Partial<TtsPreferences>) {
-    const controller = routeController;
-    if (busy || !loaded || !controller) return;
-    const generation = lifecycle;
-    const previous = ttsPreferencesFromSettings(settings.notification_settings);
-    const next: TtsPreferences = {
-      enabled: patch.enabled ?? ttsEnabledDraft,
-      playback: patch.playback ?? ttsPlaybackDraft,
-      rate: patch.rate ?? ttsRateDraft
-    };
-    ttsEnabledDraft = next.enabled;
-    ttsPlaybackDraft = next.playback;
-    ttsRateDraft = next.rate;
-    beginAction();
-    try {
-      const updated = await api<UserSettings>('/users/@me/settings', {
-        method: 'PATCH',
-        signal: controller.signal,
-        body: JSON.stringify({
-          notification_settings: {
-            ...settings.notification_settings,
-            tts_enabled: next.enabled,
-            tts_playback: next.playback,
-            tts_rate: next.rate
-          }
-        })
-      });
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      settings.notification_settings = updated.notification_settings;
-      const saved = ttsPreferencesFromSettings(updated.notification_settings);
-      ttsEnabledDraft = saved.enabled;
-      ttsPlaybackDraft = saved.playback;
-      ttsRateDraft = saved.rate;
-      applyTtsPreferences(saved);
-      notice = $t('ui_text_to_speech_preferences_updated_ef533997');
-    } catch (caught) {
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      ttsEnabledDraft = previous.enabled;
-      ttsPlaybackDraft = previous.playback;
-      ttsRateDraft = previous.rate;
-      applyTtsPreferences(previous);
-      actionError(caught, $t('ui_could_not_update_text_to_speech_preferences_6aaf3f04'));
-    } finally {
-      if (generation === lifecycle) busy = false;
     }
   }
 
@@ -716,6 +718,15 @@
   }
 </script>
 
+<svelte:window
+  onbeforeunload={(event) => {
+    if (hasUnsavedChanges) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }}
+/>
+
 <svelte:head><title>{$t('ui_settings_kaede_chat_80139e41')}</title></svelte:head>
 
 <main class="settings-page">
@@ -851,7 +862,7 @@
           class="settings-card settings-form profile-fields"
           onsubmit={(event) => {
             event.preventDefault();
-            void saveProfile();
+            void saveAllSettings();
           }}
         >
           <div class="two-column-fields">
@@ -878,13 +889,6 @@
           </label>
           <div class="profile-field-footer">
             <span>{bio.length}/500</span>
-            <button class="primary-button" disabled={busy || !profileDirty}>
-              {busy
-                ? assetStage
-                  ? $t('ui_processing_image_51bc622f')
-                  : $t('ui_saving_23e39291')
-                : $t('ui_save_profile_0c8209e7')}
-            </button>
           </div>
         </form>
 
@@ -976,7 +980,7 @@
           class="settings-card settings-form"
           onsubmit={(event) => {
             event.preventDefault();
-            void savePreferences('appearance');
+            void saveAllSettings();
           }}
         >
           {#if isNativeDesktop()}<NativeThemeSettings
@@ -1036,11 +1040,6 @@
               disabled={busy || profile?.age_assurance_state !== 'adult'}
             />
           </label>
-          <div class="form-actions">
-            <button class="primary-button" disabled={busy || !preferencesDirty}>
-              {busy ? $t('ui_saving_23e39291') : $t('ui_save_preferences_089e57e3')}
-            </button>
-          </div>
         </form>
       </section>
 
@@ -1060,13 +1059,7 @@
               <strong>{$t('ui_allow_playback_and_usage_of_tts_command_34fc8872')}</strong>
               <small> {$t('ui_when_off_kaede_will_not_send_or_speak_text_to_f313f19f')} </small>
             </span>
-            <input
-              type="checkbox"
-              checked={ttsEnabledDraft}
-              disabled={busy}
-              onchange={(event) =>
-                void changeTtsPreferences({ enabled: event.currentTarget.checked })}
-            />
+            <input type="checkbox" bind:checked={ttsEnabledDraft} disabled={busy} />
           </label>
           <label class="form-field">
             <span
@@ -1079,10 +1072,8 @@
               min="0.5"
               max="2"
               step="0.1"
-              value={ttsRateDraft}
+              bind:value={ttsRateDraft}
               disabled={busy || !ttsEnabledDraft}
-              onchange={(event) =>
-                void changeTtsPreferences({ rate: Number(event.currentTarget.value) })}
             />
           </label>
         </div>
@@ -1116,18 +1107,21 @@
               </span>
               <input
                 type="checkbox"
-                checked={browserNotificationsDraft}
+                bind:checked={browserNotificationsDraft}
                 disabled={busy || !browserNotifications.supported}
-                onchange={(event) => void changeBrowserNotifications(event.currentTarget.checked)}
               />
             </label>
           </div>
           <label class="form-field">
             <span>{$t('call_ringtone')}</span>
             <select
-              value={browserNotifications.ringtone}
+              value={ringtoneDraft}
               disabled={busy || !loaded}
-              onchange={(event) => void changeRingtone(event.currentTarget)}
+              onchange={(event) => {
+                const tone = ringtoneFromSetting(event.currentTarget.value);
+                ringtoneDraft = tone;
+                if (tone !== 'silent') playCallSound(tone);
+              }}
             >
               <option value="chime">{$t('call_chime')}</option>
               <option value="marimba">{$t('call_marimba')}</option>
@@ -1163,14 +1157,7 @@
           <label class="form-field">
             <span>{$t('ui_text_to_speech_06a2701c')}</span>
             <small>{$t('ui_choose_which_incoming_tts_messages_this_devic_a22ac30b')}</small>
-            <select
-              value={ttsPlaybackDraft}
-              disabled={busy || !ttsEnabledDraft}
-              onchange={(event) =>
-                void changeTtsPreferences({
-                  playback: event.currentTarget.value as TtsPlaybackMode
-                })}
-            >
+            <select bind:value={ttsPlaybackDraft} disabled={busy || !ttsEnabledDraft}>
               <option value="all">{$t('ui_for_all_channels_19334702')}</option>
               <option value="current">{$t('ui_for_current_selected_channel_667ad617')}</option>
               <option value="never">{$t('ui_never_6300ef80')}</option>
@@ -1204,7 +1191,7 @@
           class="settings-card settings-form"
           onsubmit={(event) => {
             event.preventDefault();
-            void savePreferences('privacy');
+            void saveAllSettings();
           }}
         >
           <label class="form-field">
@@ -1225,11 +1212,6 @@
             </span>
             <input type="checkbox" bind:checked={settings.share_locale_with_bots} disabled={busy} />
           </label>
-          <div class="form-actions">
-            <button class="primary-button" disabled={busy || !privacyDirty}>
-              {busy ? $t('ui_saving_23e39291') : $t('ui_save_privacy_6b9197ce')}
-            </button>
-          </div>
         </form>
         {#if shopping.state.available || shopping.state.enabled}
           <label class="settings-card toggle-row"
@@ -1240,9 +1222,12 @@
             >
             <input
               type="checkbox"
-              checked={shopping.state.enabled}
-              disabled={shopping.busy}
-              onchange={() => shopping.choose(!shopping.state.enabled)}
+              checked={shoppingEnabledDraft}
+              disabled={busy || shopping.busy}
+              onchange={(event) => {
+                shoppingDraftTouched = true;
+                shoppingEnabledDraft = event.currentTarget.checked;
+              }}
             />
           </label>
           {#if shopping.error}<p role="alert">{shopping.error}</p>{/if}
@@ -1267,11 +1252,7 @@
                   <strong>{$t('ui_opus_discontinuous_transmission_d7a0e7e0')}</strong>
                   <small>{$t('ui_reduce_outgoing_bandwidth_while_you_are_not_s_6f63c701')}</small>
                 </span>
-                <input
-                  type="checkbox"
-                  checked={opusDtxDraft}
-                  onchange={(event) => changeOpusDtx(event.currentTarget.checked)}
-                />
+                <input type="checkbox" bind:checked={opusDtxDraft} disabled={busy} />
               </label>
             {/if}
             <label class="toggle-row">
@@ -1279,12 +1260,7 @@
                 <strong>{$t('ui_developer_mode_b044b8b0')}</strong>
                 <small> {$t('ui_show_technical_user_channel_and_message_ids_i_ed8ff2ba')} </small>
               </span>
-              <input
-                type="checkbox"
-                checked={developerModeDraft}
-                disabled={busy}
-                onchange={(event) => void changeDeveloperMode(event.currentTarget.checked)}
-              />
+              <input type="checkbox" bind:checked={developerModeDraft} disabled={busy} />
             </label>
           </div>
         </div>
@@ -1564,6 +1540,20 @@
         {/if}
       </section>
     {/if}
+
+    <UnsavedChangesBar
+      visible={hasUnsavedChanges || savingSettings}
+      attention={leaveAttempted}
+      {attentionNonce}
+      saving={savingSettings}
+      {error}
+      placement="floating"
+      saveLabel={$t('ui_save_changes_dd0ae7a5')}
+      savingLabel={$t('ui_saving_23e39291')}
+      discardLabel={leaveAttempted ? 'Discard & leave' : 'Discard'}
+      onSave={saveAllSettings}
+      onDiscard={discardAllSettings}
+    />
 
     <footer class="settings-footer">
       <span>{$t('ui_kaede_chat_8f3c1776')}</span>

@@ -963,3 +963,44 @@ async def test_encryption_reset_rechecks_its_sentinel_after_durable_user_lock(
     redis.eval.assert_awaited_once_with(
         e2ee_api.RELEASE_ACCOUNT_VAULT_LEASE, 1, lease, "stale-holder"
     )
+
+
+@pytest.mark.asyncio
+async def test_renew_account_vault_lease_extends_active_holder_and_rejects_stale() -> None:
+    user = User(
+        id=17,
+        origin_domain="alpha.localhost",
+        is_local=True,
+        username="maple",
+        account_type="human",
+        password_hash="hash",
+    )
+    lease_token = encode_base64url(b"l" * 32)
+    lease = "e2ee:account-vault-lease:alpha.localhost:17"
+    redis = SimpleNamespace(eval=AsyncMock(return_value=1))
+
+    result = await e2ee_api.renew_account_vault_lease(
+        e2ee_api.AccountVaultLeaseRelease(lease_token=lease_token),
+        auth=SimpleNamespace(user=user),
+        redis=redis,
+    )
+
+    assert result == {"expires_in": e2ee_api.ACCOUNT_VAULT_LEASE_TTL_SECONDS}
+    redis.eval.assert_awaited_once_with(
+        e2ee_api.RENEW_ACCOUNT_VAULT_LEASE,
+        1,
+        lease,
+        lease_token,
+        str(e2ee_api.ACCOUNT_VAULT_LEASE_TTL_SECONDS),
+    )
+
+    stale_redis = SimpleNamespace(eval=AsyncMock(return_value=0))
+    with pytest.raises(HTTPException) as caught:
+        await e2ee_api.renew_account_vault_lease(
+            e2ee_api.AccountVaultLeaseRelease(lease_token=lease_token),
+            auth=SimpleNamespace(user=user),
+            redis=stale_redis,
+        )
+
+    assert caught.value.status_code == 409
+    assert caught.value.detail == {"code": "E2EE_ACCOUNT_VAULT_LEASE_EXPIRED"}

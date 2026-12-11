@@ -11,7 +11,13 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-it('preserves the selected color when a newly created status appears and is saved', () => {
+function findButton(label: string) {
+  return [...document.querySelectorAll<HTMLButtonElement>('button')].find(
+    (button) => button.textContent?.trim() === label
+  );
+}
+
+it('stages new statuses and edits until Save changes is clicked, preserving color', async () => {
   const state = new SvelteMap<string, TrackerLane[]>([['lanes', []]]);
   const board: TrackerBoard = {
     channel_id: '1',
@@ -58,6 +64,8 @@ it('preserves the selected color when a newly created status appears and is save
     }
   });
   flushSync();
+  expect(document.querySelector('[data-unsaved-bar]')).toBeNull();
+
   const form = document.querySelector<HTMLFormElement>('.new-lane-form')!;
   const hex = form.querySelector<HTMLInputElement>('input[type=text]')!;
   hex.value = '#ff00ff';
@@ -69,32 +77,40 @@ it('preserves the selected color when a newly created status appears and is save
   flushSync();
   form.dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
   flushSync();
-  expect(onCreateLane).toHaveBeenCalledWith({ name: 'Testing', color: 0xff00ff, completed: false });
+
+  // Adding a status stays in draft until Save changes is clicked.
+  expect(onCreateLane).not.toHaveBeenCalled();
+  expect(document.querySelector('[data-unsaved-bar]')).not.toBeNull();
   const row = document.querySelector('article')!;
   expect(row.querySelector<HTMLInputElement>('input[type=text]')!.value).toBe('#ff00ff');
-  const save = [...row.querySelectorAll('button')].find(
-    (button) => button.textContent?.trim() === 'Save'
-  )!;
-  expect(save.disabled).toBe(true);
-  save.click();
-  expect(onUpdateLane).not.toHaveBeenCalled();
-  const laneName = row.querySelector<HTMLInputElement>('input[maxlength="100"]')!;
+
+  findButton('Save changes')!.click();
+  await tick();
+  flushSync();
+  expect(onCreateLane).toHaveBeenCalledWith({ name: 'Testing', color: 0xff00ff, completed: false });
+  expect(document.querySelector('[data-unsaved-bar]')).toBeNull();
+
+  const laneName = document
+    .querySelector('article')!
+    .querySelector<HTMLInputElement>('input[maxlength="100"]')!;
   laneName.value = 'Updated';
   laneName.dispatchEvent(new Event('input', { bubbles: true }));
   flushSync();
-  expect(save.disabled).toBe(false);
+  expect(document.querySelector('[data-unsaved-bar]')).not.toBeNull();
+
   const previous = state.get('lanes')![0];
-  save.click();
+  findButton('Save changes')!.click();
+  await tick();
   flushSync();
-  expect(save.disabled).toBe(true);
   expect(onUpdateLane).toHaveBeenCalledWith(previous, {
     name: 'Updated',
     color: 0xff00ff,
     completed: false
   });
+  expect(document.querySelector('[data-unsaved-bar]')).toBeNull();
 });
 
-it('adds a dropdown, preserves its choices, and requires confirmation before removing values', async () => {
+it('stages custom field changes and requires confirmation before removing values', async () => {
   const state = new SvelteMap<string, TrackerBoard>([
     [
       'board',
@@ -105,7 +121,21 @@ it('adds a dropdown, preserves its choices, and requires confirmation before rem
         next_task_number: '1',
         version: '1',
         permissions: '0',
-        lanes: [],
+        lanes: [
+          {
+            id: '1',
+            origin_domain: 'example.test',
+            channel_id: '1',
+            channel_domain: 'example.test',
+            name: 'Planned',
+            color: 0x3b82f6,
+            completed: false,
+            kind: 'custom',
+            position: 0,
+            task_count: 0,
+            version: '1'
+          }
+        ],
         tasks: [],
         custom_fields: []
       }
@@ -120,7 +150,9 @@ it('adds a dropdown, preserves its choices, and requires confirmation before rem
       get board() {
         return state.get('board')!;
       },
-      lanes: [],
+      get lanes() {
+        return state.get('board')!.lanes;
+      },
       onFields,
       onCreateLane: vi.fn(),
       onUpdateLane: vi.fn(),
@@ -132,7 +164,7 @@ it('adds a dropdown, preserves its choices, and requires confirmation before rem
   });
   flushSync();
   const click = (text: string) => {
-    [...document.querySelectorAll('button')].find((b) => b.textContent?.trim() === text)!.click();
+    findButton(text)!.click();
     flushSync();
   };
   click('Add custom field');
@@ -154,11 +186,17 @@ it('adds a dropdown, preserves its choices, and requires confirmation before rem
   section
     .querySelector('form')!
     .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
-  await Promise.resolve();
+  await tick();
+  flushSync();
+
+  expect(onFields).not.toHaveBeenCalled();
+  findButton('Save changes')!.click();
+  await tick();
   flushSync();
   expect(onFields).toHaveBeenCalledWith([
     expect.objectContaining({ name: 'Complexity', type: 'select', options: ['Small', 'Large'] })
   ]);
+
   click('Remove');
   expect(onFields).toHaveBeenCalledTimes(1);
   expect(section.textContent).toContain('and its values from every task');
@@ -166,5 +204,80 @@ it('adds a dropdown, preserves its choices, and requires confirmation before rem
   expect(onFields).toHaveBeenCalledTimes(1);
   click('Remove');
   click('Remove field and values');
+  expect(onFields).toHaveBeenCalledTimes(1);
+  findButton('Save changes')!.click();
+  await tick();
+  flushSync();
   expect(onFields).toHaveBeenLastCalledWith([]);
+});
+
+it('blocks closing with unsaved changes until the user clicks Discard & close', async () => {
+  const onClose = vi.fn();
+  const onPrefix = vi.fn();
+  const board: TrackerBoard = {
+    channel_id: '1',
+    channel_domain: 'example.test',
+    key_prefix: 'BUG',
+    next_task_number: '1',
+    version: '1',
+    permissions: '0',
+    lanes: [
+      {
+        id: '1',
+        origin_domain: 'example.test',
+        channel_id: '1',
+        channel_domain: 'example.test',
+        name: 'Planned',
+        color: 0x3b82f6,
+        completed: false,
+        kind: 'custom',
+        position: 0,
+        task_count: 0,
+        version: '1'
+      }
+    ],
+    tasks: []
+  };
+
+  component = mount(TaskTrackerSettingsDialog, {
+    target: document.body,
+    props: {
+      board,
+      lanes: board.lanes,
+      onPrefix,
+      onCreateLane: vi.fn(),
+      onUpdateLane: vi.fn(),
+      onMoveLane: vi.fn(),
+      onDeleteLane: vi.fn(),
+      onClose
+    }
+  });
+  flushSync();
+
+  const prefixInput = document.querySelector<HTMLInputElement>('.prefix-card input')!;
+  prefixInput.value = 'FEAT';
+  prefixInput.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+
+  expect(document.querySelector('[data-unsaved-bar]')).not.toBeNull();
+  expect(findButton('Discard')).toBeDefined();
+
+  // Attempt to close via the X button while dirty: must be blocked.
+  document.querySelector<HTMLButtonElement>('header > button')!.click();
+  flushSync();
+  expect(onClose).not.toHaveBeenCalled();
+  expect(findButton('Discard & close')).toBeDefined();
+  expect(document.querySelector('[data-unsaved-bar]')!.classList.contains('attention')).toBe(true);
+
+  // Attempt to close via Escape while dirty: still blocked.
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+  flushSync();
+  expect(onClose).not.toHaveBeenCalled();
+
+  // Clicking Discard & close discards changes without saving and closes the dialog.
+  findButton('Discard & close')!.click();
+  await tick();
+  flushSync();
+  expect(onPrefix).not.toHaveBeenCalled();
+  expect(onClose).toHaveBeenCalledTimes(1);
 });

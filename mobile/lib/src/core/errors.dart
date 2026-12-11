@@ -686,6 +686,8 @@ bool _isUserInputMessage(Object? value) {
     'Password recovery is not enabled on this server.',
     'Enter the verification token.',
     'The selected image format could not be prepared safely.',
+    'Animated images can have at most 900 frames.',
+    'Animated images can be at most 30 seconds long.',
   };
   return allowed.contains(value.trim());
 }

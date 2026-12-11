@@ -4,8 +4,11 @@
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { t } from '$lib/ui/locale';
 
+  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
+  import ContextMenu, { type ContextMenuItem } from '$lib/components/ContextMenu.svelte';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { apiErrorMessage } from '$lib/api/errors';
   import { firstNavigableChannel } from '$lib/chat/channels';
@@ -569,6 +572,48 @@
       if (generation === loadGeneration) busy = false;
     }
   }
+  let dmContextMenu = $state<{ channel: Channel; x: number; y: number } | null>(null);
+
+  const dmContextMenuItems = $derived.by((): ContextMenuItem[] => {
+    if (!dmContextMenu) return [];
+    const channel = dmContextMenu.channel;
+    const href = directMessagePath(channel);
+    return [
+      {
+        id: 'open-dm',
+        label: 'Open conversation',
+        icon: 'message',
+        onSelect: () => {
+          closeNavigation(false);
+          void goto(href);
+        }
+      },
+      {
+        id: 'copy-dm-link',
+        label: 'Copy conversation link',
+        icon: 'copy',
+        onSelect: () => {
+          void navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
+        }
+      },
+      { kind: 'separator', id: 'sep-dm-new' },
+      {
+        id: 'new-dm',
+        label: $t('ui_new_message_78f5975a'),
+        icon: 'plus',
+        onSelect: () => {
+          newMessageOpen = true;
+        }
+      }
+    ];
+  });
+
+  function openDmContextMenu(event: MouseEvent, channel: Channel) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dmContextMenu = { channel, x: event.clientX, y: event.clientY };
+  }
 </script>
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- route helpers resolve the typed template before substituting encoded parameters -->
@@ -735,7 +780,11 @@
     <nav class="home-dm-list" aria-label={$t('ui_direct_messages_95e66705')}>
       {#each directMessages as channel (entityKey(channel))}
         {@const recipient = channel.recipients?.[0]}
-        <a href={directMessagePath(channel)} onclick={() => closeNavigation(false)}>
+        <a
+          href={directMessagePath(channel)}
+          onclick={() => closeNavigation(false)}
+          oncontextmenu={(event) => openDmContextMenu(event, channel)}
+        >
           <span class="avatar avatar-small presence-avatar">
             {#if isGroupDm(channel)}
               <Icon name="users" size={16} />
@@ -1124,6 +1173,16 @@
     </div>
   </section>
 </main>
+
+{#if dmContextMenu}
+  <ContextMenu
+    x={dmContextMenu.x}
+    y={dmContextMenu.y}
+    label={`${dmTitle(dmContextMenu.channel)} conversation menu`}
+    items={dmContextMenuItems}
+    onClose={() => (dmContextMenu = null)}
+  />
+{/if}
 
 <NewMessageDialog bind:open={newMessageOpen} />
 

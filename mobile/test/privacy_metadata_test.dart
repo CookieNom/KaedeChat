@@ -368,9 +368,11 @@ void main() {
   });
 
   test('scrub uses detected format when claimed image MIME disagrees', () {
-    final result = scrubImageMetadataBytes(_jpegWithPrivateExif(), 'image/gif');
+    final source = _jpegWithPrivateExif();
+    final result = scrubImageMetadataBytes(source, 'image/gif');
 
     expect(String.fromCharCodes(result).contains('Alice'), isFalse);
+    expect(detectImageBytesContentType(source, 'image/gif'), 'image/jpeg');
   });
 
   test('unrecognized image format surfaces a clear user-facing error', () {
@@ -388,6 +390,61 @@ void main() {
     expect(
       userFacingError(caught!),
       'The selected image format could not be prepared safely.',
+    );
+  });
+
+  test('animated GIF over 30 seconds surfaces a clear user-facing error', () {
+    const frame = <int>[
+      0x21,
+      0xf9,
+      4,
+      0,
+      0x08,
+      0x04,
+      0,
+      0,
+      0x2c,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      2,
+      2,
+      0x4c,
+      0x01,
+      0x00,
+    ];
+    final gif = Uint8List.fromList(<int>[
+      ...'GIF89a'.codeUnits,
+      1,
+      0,
+      1,
+      0,
+      0x00,
+      0,
+      0,
+      ...frame,
+      ...frame,
+      ...frame,
+      0x3b,
+    ]);
+
+    Object? caught;
+    try {
+      scrubImageMetadataBytes(gif, 'image/gif');
+    } on Object catch (error) {
+      caught = error;
+    }
+
+    expect(caught, isA<FormatException>());
+    expect(
+      userFacingError(caught!),
+      'Animated images can be at most 30 seconds long.',
     );
   });
 }

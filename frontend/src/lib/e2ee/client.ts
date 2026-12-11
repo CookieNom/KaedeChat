@@ -55,8 +55,12 @@ import type { KaedeMlsClient } from './wasm/kaede_e2ee';
 export const MLS_PROTOCOL = 'mls10';
 export const MLS_SUITE = 'MLS_128_DHKEMX25519_AES128GCM_SHA256_Ed25519';
 const KEY_PACKAGE_BATCH = 20;
-// Allow a final attempt after an abandoned 120-second server lease expires.
+// Allow a final attempt after an abandoned server lease expires.
 const VAULT_LEASE_WAIT_MS = 125_000;
+const VAULT_LEASE_MAX_BACKOFF_MS = 2_000;
+const DEFAULT_VAULT_LEASE_TTL_SECONDS = 20;
+const MIN_VAULT_LEASE_RENEW_INTERVAL_MS = 2_000;
+const MAX_VAULT_LEASE_RENEW_INTERVAL_MS = 10_000;
 
 interface DeviceRegistration {
   id: string;
@@ -538,20 +542,101 @@ async function acquireAccountVaultLease(): Promise<AccountVaultLease> {
       if (remaining <= 0 || retryAfter > remaining) throw caught;
       const delay = Math.max(retryAfter, backoff) + Math.floor(Math.random() * 100);
       await wait(Math.min(delay, remaining));
-      backoff = Math.min(backoff * 2, 5_000);
+      backoff = Math.min(backoff * 2, VAULT_LEASE_MAX_BACKOFF_MS);
     }
   }
+}
+
+function vaultLeaseRenewIntervalMs(expiresInSeconds: number | undefined): number {
+  const ttlSeconds =
+    typeof expiresInSeconds === 'number' &&
+    Number.isFinite(expiresInSeconds) &&
+    expiresInSeconds > 0
+      ? expiresInSeconds
+      : DEFAULT_VAULT_LEASE_TTL_SECONDS;
+  return Math.min(
+    MAX_VAULT_LEASE_RENEW_INTERVAL_MS,
+    Math.max(MIN_VAULT_LEASE_RENEW_INTERVAL_MS, Math.floor((ttlSeconds * 1_000) / 3))
+  );
 }
 
 async function releaseAccountVaultLease(leaseToken: string): Promise<void> {
   try {
     await api('/e2ee/vault/lease/release', {
       method: 'POST',
-      body: JSON.stringify({ lease_token: leaseToken })
+      body: JSON.stringify({ lease_token: leaseToken }),
+      keepalive: true
     });
   } catch {
     // The server-side lease has a short TTL. A failed best-effort release
     // cannot expose plaintext and will expire without operator intervention.
+  }
+}
+
+async function withAccountVaultLease<T>(
+  operation: (lease: AccountVaultLease) => Promise<T>
+): Promise<T> {
+  const lease = await acquireAccountVaultLease();
+  let released = false;
+  let releaseDispatched = false;
+  let renewTimer: ReturnType<typeof setTimeout> | null = null;
+  let renewIntervalMs = vaultLeaseRenewIntervalMs(lease.expires_in);
+
+  const scheduleRenew = () => {
+    if (released) return;
+    renewTimer = setTimeout(() => {
+      renewTimer = null;
+      if (released) return;
+      void api<{ expires_in?: number }>('/e2ee/vault/lease/renew', {
+        method: 'POST',
+        body: JSON.stringify({ lease_token: lease.lease_token })
+      })
+        .then((response) => {
+          if (response && typeof response.expires_in === 'number') {
+            renewIntervalMs = vaultLeaseRenewIntervalMs(response.expires_in);
+          }
+          scheduleRenew();
+        })
+        .catch((caught) => {
+          // Stop renewing if the lease already expired or the server predates
+          // the renew endpoint; transient errors retry on the next interval.
+          if (
+            caught instanceof ApiError &&
+            (caught.code === 'E2EE_ACCOUNT_VAULT_LEASE_EXPIRED' || caught.status === 404)
+          ) {
+            return;
+          }
+          scheduleRenew();
+        });
+    }, renewIntervalMs);
+  };
+
+  const releaseOnPageHide = () => {
+    if (releaseDispatched) return;
+    releaseDispatched = true;
+    void releaseAccountVaultLease(lease.lease_token);
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('pagehide', releaseOnPageHide);
+  }
+  scheduleRenew();
+
+  try {
+    return await operation(lease);
+  } finally {
+    released = true;
+    if (renewTimer !== null) {
+      clearTimeout(renewTimer);
+      renewTimer = null;
+    }
+    if (typeof window !== 'undefined') {
+      window.removeEventListener('pagehide', releaseOnPageHide);
+    }
+    if (!releaseDispatched) {
+      releaseDispatched = true;
+      await releaseAccountVaultLease(lease.lease_token);
+    }
   }
 }
 
@@ -3978,8 +4063,7 @@ export class KaedeE2EEClient {
     if (!vaultKey) {
       throw new Error('Sign out and sign in again to unlock end-to-end encryption on this device.');
     }
-    const lease = await acquireAccountVaultLease();
-    try {
+    return withAccountVaultLease(async (lease) => {
       const reconciledVault = await reconcilePendingAccountVault(
         ref,
         lease.vault,
@@ -4115,9 +4199,7 @@ export class KaedeE2EEClient {
           registerAccountIdentity(ref, deviceId, state.credential, mls).then(() => undefined)
       });
       return client;
-    } finally {
-      await releaseAccountVaultLease(lease.lease_token);
-    }
+    });
   }
 
   async #restoreVault(record: AccountVaultRecord): Promise<void> {
@@ -4204,8 +4286,7 @@ export class KaedeE2EEClient {
   ): Promise<T> {
     // Failed writes must reconcile their journal before serving local history.
     this.#cacheConfirmed = false;
-    const lease = await acquireAccountVaultLease();
-    try {
+    return withAccountVaultLease(async (lease) => {
       const reconciledVault = await reconcilePendingAccountVault(
         this.accountRef,
         lease.vault,
@@ -4244,9 +4325,7 @@ export class KaedeE2EEClient {
       if (persist) await this.#persistVault(lease.lease_token);
       this.#cacheConfirmed = true;
       return result;
-    } finally {
-      await releaseAccountVaultLease(lease.lease_token);
-    }
+    });
   }
 
   async #persistVault(leaseToken: string): Promise<void> {

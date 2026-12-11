@@ -84,7 +84,7 @@
           <button
             type="button"
             class="primary-button"
-            disabled={desktopLifecycle.installing}
+            disabled={desktopLifecycle.checking || desktopLifecycle.installing}
             onclick={() => void desktopLifecycle.installUpdate()}
           >
             {desktopLifecycle.installing

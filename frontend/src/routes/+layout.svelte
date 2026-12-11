@@ -13,6 +13,7 @@
     storedNativeRoute
   } from '$lib/platform/native';
   import { applyLocale, storedLocale, setSystemLanguages } from '$lib/ui/locale';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
   import { nativeInvoke, type NativePlatformInfo } from '$lib/platform/native';
   import { applyTheme, storedTheme } from '$lib/ui/theme';
   import { startDesktopThemes } from '$lib/ui/desktop-themes';
@@ -29,11 +30,17 @@
   });
 
   onMount(() => {
+    const blockNativeContextMenu = (event: MouseEvent) => {
+      if (event.defaultPrevented || shouldAllowNativeContextMenu(event.target)) return;
+      event.preventDefault();
+    };
+    window.addEventListener('contextmenu', blockNativeContextMenu);
     const stopDesktopThemes = startDesktopThemes();
     void desktopDiagnostics.initialize();
     if (window.location.pathname === '/voice-video') {
       applyTheme(storedTheme(), false);
       return () => {
+        window.removeEventListener('contextmenu', blockNativeContextMenu);
         stopDesktopThemes();
         desktopDiagnostics.dispose();
       };
@@ -99,6 +106,7 @@
     window.addEventListener('pageshow', pageRestored);
     colorScheme.addEventListener('change', colorSchemeChanged);
     return () => {
+      window.removeEventListener('contextmenu', blockNativeContextMenu);
       stopDesktopThemes();
       desktopDiagnostics.dispose();
       void opened?.then((unlisten) => unlisten?.());

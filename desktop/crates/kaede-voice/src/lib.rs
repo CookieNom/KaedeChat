@@ -18,7 +18,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures_util::StreamExt;
+use futures_util::{FutureExt, StreamExt};
 use kaede_api::{ApiClient, ApiClientError};
 use kaede_audio::{
     CaptureGate, CaptureSettings, NativeCapture, NativePlayback, ProcessorChain, SpeechProcessor,
@@ -53,7 +53,9 @@ use livekit::{
         },
         native::frame_cryptor::EncryptionState,
         rtp_parameters::RtpEncodingParameters,
-        video_frame::{I420Buffer, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation},
+        video_frame::{
+            BoxVideoBuffer, I420Buffer, VideoBuffer, VideoFormatType, VideoFrame, VideoRotation,
+        },
         video_source::{RtcVideoSource, VideoResolution, native::NativeVideoSource},
         video_stream::native::NativeVideoStream,
     },
@@ -67,12 +69,13 @@ use secrecy::{ExposeSecret, SecretString};
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 use tokio::{
-    sync::{mpsc, oneshot, watch},
+    sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot, watch},
     task::JoinHandle,
     time,
 };
 
 const AUDIO_FRAME_TIME: Duration = Duration::from_millis(10);
+const REMOTE_DISPLAY_PIXELS_PER_SECOND: u64 = 1920 * 1080 * 30;
 
 #[derive(Clone, Debug, Deserialize)]
 #[allow(clippy::struct_excessive_bools)] // Wire DTO mirrors independent server grants.
@@ -285,15 +288,90 @@ pub struct VoiceVideoFrame {
 }
 
 pub struct VoiceVideoFrames {
-    remote: mpsc::Receiver<VoiceVideoFrame>,
+    remote: mpsc::UnboundedReceiver<PendingRemoteVideo>,
     preview: watch::Receiver<Option<VoiceVideoFrame>>,
+    next_remote: time::Instant,
+}
+
+// Only pixel buffers need a slot. Removals use the same ordered channel even when
+// all slots are taken, so an old camera image cannot outlive its publication.
+#[derive(Debug)]
+struct PendingRemoteVideo {
+    participant: String,
+    source: VideoFrameSource,
+    pixels: Option<(BoxVideoBuffer, OwnedSemaphorePermit)>,
+}
+
+impl PendingRemoteVideo {
+    fn render(self, view: (u32, u32)) -> Option<VoiceVideoFrame> {
+        let (width, height, rgba) = if let Some((buffer, _slot)) = self.pixels {
+            let (width, height) = (buffer.width(), buffer.height());
+            if width == 0 || height == 0 {
+                return None;
+            }
+            let (max_width, max_height) = if width >= height {
+                (3840, 2160)
+            } else {
+                (2160, 3840)
+            };
+            let max_width = view.0.clamp(2, max_width);
+            let max_height = view.1.clamp(2, max_height);
+            if width <= max_width && height <= max_height {
+                (width, height, frame_rgba(buffer.as_ref())?)
+            } else {
+                let (width, height) = bounded_dimensions(width, height, max_width, max_height);
+                let scaled = buffer
+                    .to_i420()
+                    .scale(width.cast_signed(), height.cast_signed());
+                (width, height, frame_rgba(scaled.as_ref())?)
+            }
+        } else {
+            (0, 0, Vec::new())
+        };
+        Some(VoiceVideoFrame {
+            participant: self.participant,
+            source: self.source,
+            width,
+            height,
+            rgba,
+            removed: width == 0,
+        })
+    }
 }
 
 impl VoiceVideoFrames {
     pub async fn recv(&mut self, include_preview: bool) -> Option<VoiceVideoFrame> {
-        tokio::select! {
-            frame = self.remote.recv() => frame,
-            Ok(()) = self.preview.changed(), if include_preview => self.preview.borrow_and_update().clone(),
+        self.recv_for_view(include_preview, (u32::MAX, u32::MAX))
+            .await
+    }
+
+    pub async fn recv_for_view(
+        &mut self,
+        include_preview: bool,
+        view: (u32, u32),
+    ) -> Option<VoiceVideoFrame> {
+        loop {
+            let pending = tokio::select! {
+                pending = async {
+                    if self.next_remote > time::Instant::now() {
+                        time::sleep_until(self.next_remote).await;
+                    }
+                    self.remote.recv().await
+                } => pending?,
+                Ok(()) = self.preview.changed(), if include_preview => return self.preview.borrow_and_update().clone(),
+            };
+            let started = time::Instant::now();
+            let Some(frame) = pending.render(view) else {
+                continue;
+            };
+            // Pace total pixel work across tracks, including time spent converting and drawing.
+            if !frame.removed {
+                let pixels = u64::from(frame.width) * u64::from(frame.height);
+                let interval =
+                    Duration::from_micros(pixels * 1_000_000 / REMOTE_DISPLAY_PIXELS_PER_SECOND);
+                self.next_remote = started + interval.max(Duration::from_millis(16));
+            }
+            return Some(frame);
         }
     }
 
@@ -628,10 +706,7 @@ pub async fn join(
     let (grant_stale_tx, grant_stale_rx) = watch::channel(false);
     let (priority_speakers_tx, priority_speakers_rx) = watch::channel(BTreeSet::new());
     let (command_tx, command_rx) = mpsc::unbounded_channel();
-    // Video frames are intentionally lossy, but participant removal must not be.
-    // A modest buffer gives several simultaneous tracks a fair chance to publish
-    // without retaining a large amount of decoded RGBA data.
-    let (video_tx, video_rx) = mpsc::channel(16);
+    let (video_tx, video_rx) = mpsc::unbounded_channel();
     let (preview_tx, preview_rx) = watch::channel(None);
     let mut processor_chain = ProcessorChain::default();
     processor_chain.push(Box::new(SpeechProcessor::from_settings(&media.capture)));
@@ -765,6 +840,7 @@ pub async fn join(
         video_frames: Some(VoiceVideoFrames {
             remote: video_rx,
             preview: preview_rx,
+            next_remote: time::Instant::now(),
         }),
         input_level,
         move_session_id,
@@ -1143,7 +1219,7 @@ async fn run_room(
     initially_deafened: bool,
     mut priority_speaker_access: LocalPrioritySpeakerAccess,
     video_quality_mode: u8,
-    video_frames: mpsc::Sender<VoiceVideoFrame>,
+    video_frames: mpsc::UnboundedSender<PendingRemoteVideo>,
     preview_frames: watch::Sender<Option<VoiceVideoFrame>>,
     priority_speakers: watch::Sender<BTreeSet<String>>,
     grant_stale: watch::Sender<bool>,
@@ -1196,6 +1272,8 @@ async fn run_room(
     let mut capability_tick = time::interval(video_policy::SAMPLE);
     capability_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     let mut video_readers: BTreeMap<(String, bool), (String, JoinHandle<()>)> = BTreeMap::new();
+    // Waiting tracks share a FIFO permit. Only one decoded image queues ahead of the display.
+    let video_slots = Arc::new(Semaphore::new(1));
     capture_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     playback_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
     loop {
@@ -1981,17 +2059,24 @@ async fn run_room(
                     Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Video(track), publication, participant }) => {
                         let screen_share = publication.source() == TrackSource::Screenshare;
                         let video_frames = video_frames.clone();
+                        let slots = video_slots.clone();
                         let participant = participant.identity().to_string();
                         let key = (participant.clone(), screen_share);
-                        if let Some((_, reader)) = video_readers.remove(&key) { reader.abort(); }
+                        if let Some((_, reader)) = video_readers.remove(&key) {
+                            reader.abort();
+                            let _ = reader.await;
+                        }
                         let sid = publication.sid().to_string();
                         let reader = tokio::spawn(async move {
                             let mut stream = NativeVideoStream::new(track.rtc_track());
                             while let Some(frame) = stream.next().await {
-                                let width = frame.buffer.width();
-                                let height = frame.buffer.height();
-                                let Some(rgba) = frame_rgba(frame.buffer.as_ref()) else { continue };
-                                let _ = video_frames.try_send(VoiceVideoFrame { participant: participant.clone(), source: VideoFrameSource::remote(screen_share), width, height, rgba, removed: false });
+                                let Ok(slot) = slots.clone().acquire_owned().await else { break };
+                                // The SDK keeps the latest frame while other tracks take their turn.
+                                let frame = stream.next().now_or_never().flatten().unwrap_or(frame);
+                                if video_frames.send(PendingRemoteVideo {
+                                    participant: participant.clone(), source: VideoFrameSource::remote(screen_share),
+                                    pixels: Some((frame.buffer, slot)),
+                                }).is_err() { break; }
                             }
                         });
                         video_readers.insert(key, (sid, reader));
@@ -1999,10 +2084,13 @@ async fn run_room(
                     Some(RoomEvent::TrackUnsubscribed { track: RemoteTrack::Video(_), publication, participant }) => {
                         let key = (participant.identity().to_string(), publication.source() == TrackSource::Screenshare);
                         if video_readers.get(&key).is_some_and(|(sid, _)| *sid == publication.sid().to_string()) {
-                            if let Some((_, reader)) = video_readers.remove(&key) { reader.abort(); }
-                            let _ = video_frames.try_send(VoiceVideoFrame {
+                            if let Some((_, reader)) = video_readers.remove(&key) {
+                                reader.abort();
+                                let _ = reader.await;
+                            }
+                            let _ = video_frames.send(PendingRemoteVideo {
                                 participant: key.0, source: VideoFrameSource::remote(key.1),
-                                width: 0, height: 0, rgba: Vec::new(), removed: true,
+                                pixels: None,
                             });
                         }
                     }
@@ -2117,7 +2205,8 @@ async fn run_room(
                         for screen_share in [false, true] {
                             if let Some((_, reader)) = video_readers.remove(&(identity.clone(), screen_share)) {
                                 reader.abort();
-                                let _ = video_frames.try_send(VoiceVideoFrame { participant: identity.clone(), source: VideoFrameSource::remote(screen_share), width: 0, height: 0, rgba: Vec::new(), removed: true });
+                                let _ = reader.await;
+                                let _ = video_frames.send(PendingRemoteVideo { participant: identity.clone(), source: VideoFrameSource::remote(screen_share), pixels: None });
                             }
                         }
                         set_priority_speaker(&priority_speakers, &identity, false);
@@ -4638,9 +4727,13 @@ mod tests {
                 .flatten()
                 .ok_or("expected a ready frame")
         };
-        let (remote_tx, remote) = mpsc::channel(1);
+        let (remote_tx, remote) = mpsc::unbounded_channel();
         let (preview_tx, preview) = watch::channel(None);
-        let mut reader = VoiceVideoFrames { remote, preview };
+        let mut reader = VoiceVideoFrames {
+            remote,
+            preview,
+            next_remote: super::time::Instant::now(),
+        };
         let local = VoiceVideoFrame {
             participant: "self".to_owned(),
             source: VideoFrameSource::LocalScreen,
@@ -4657,13 +4750,21 @@ mod tests {
             VideoFrameSource::LocalScreen
         );
 
-        remote_tx
-            .send(VoiceVideoFrame {
-                participant: "peer".to_owned(),
-                source: VideoFrameSource::RemoteScreen,
-                ..local.clone()
-            })
-            .await?;
+        let slots = std::sync::Arc::new(super::Semaphore::new(1));
+        remote_tx.send(super::PendingRemoteVideo {
+            participant: "peer".to_owned(),
+            source: VideoFrameSource::RemoteScreen,
+            pixels: Some((
+                Box::new(super::I420Buffer::new(16, 8)),
+                slots.clone().try_acquire_owned()?,
+            )),
+        })?;
+        assert_eq!(slots.available_permits(), 0);
+        remote_tx.send(super::PendingRemoteVideo {
+            participant: "peer".to_owned(),
+            source: VideoFrameSource::RemoteScreen,
+            pixels: None,
+        })?;
         preview_tx.send(Some(local.clone()))?;
         preview_tx.send(Some(VoiceVideoFrame {
             width: 0,
@@ -4672,10 +4773,22 @@ mod tests {
             removed: true,
             ..local
         }))?;
-        let remote = next(&mut reader, false)?;
-        let removal = next(&mut reader, true)?;
+        let remote = reader
+            .recv_for_view(false, (6, 4))
+            .await
+            .ok_or("missing remote image")?;
         assert_eq!(remote.participant, "peer");
         assert!(!remote.removed);
+        assert_eq!((remote.width, remote.height, remote.rgba.len()), (6, 2, 48));
+        assert_eq!(slots.available_permits(), 1);
+        assert!(
+            reader
+                .recv(false)
+                .await
+                .ok_or("missing remote removal")?
+                .removed
+        );
+        let removal = next(&mut reader, true)?;
         assert_eq!(removal.source, VideoFrameSource::LocalScreen);
         assert!(removal.removed);
         assert!(removal.rgba.is_empty());

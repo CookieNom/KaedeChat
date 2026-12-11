@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { TrackerBoard, TrackerLane, TrackerTask } from './types';
 import {
   filterTrackerTasks,
+  moveLaneInBoard,
   moveTaskInBoard,
   orderedTrackerLanes,
   TrackerPermission,
@@ -13,6 +14,7 @@ import {
   trackerDispatchRequiresRefresh,
   trackerDispatchTargetsChannel,
   trackerDropPosition,
+  trackerLaneDropPosition,
   trackerTasksForLane
 } from './board';
 
@@ -143,6 +145,21 @@ describe('task tracker board helpers', () => {
     expect(trackerDropPosition(first, planned, plannedTasks, 1)).toBeNull();
     expect(trackerDropPosition(first, planned, plannedTasks, 2)).toBe(1);
     expect(trackerDropPosition(first, value.lanes[0], [value.tasks[0]], 1)).toBe(1);
+  });
+
+  it('normalizes lane drag boundaries and optimistically reorders lanes', () => {
+    const value = board();
+    const lanes = orderedTrackerLanes(value);
+    expect(trackerLaneDropPosition(lanes[0], lanes, 0)).toBeNull();
+    expect(trackerLaneDropPosition(lanes[0], lanes, 1)).toBeNull();
+    expect(trackerLaneDropPosition(lanes[0], lanes, 2)).toBe(1);
+    expect(trackerLaneDropPosition(lanes[1], lanes, 0)).toBe(0);
+    const reordered = moveLaneInBoard(value, `${lanes[1].id}@${domain}`, 0);
+    expect(orderedTrackerLanes(reordered).map((item) => item.id)).toEqual([
+      lanes[1].id,
+      lanes[0].id
+    ]);
+    expect(orderedTrackerLanes(reordered).map((item) => item.position)).toEqual([0, 1]);
   });
 
   it('matches tracker gateway envelopes to the open composite channel ref', () => {

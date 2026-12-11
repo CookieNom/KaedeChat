@@ -92,7 +92,12 @@ from app.media.digest_revocation import (
     lock_asset_digest,
     valid_content_digest,
 )
-from app.media.photodna import PhotoDNAInputRejected, photodna_report_values, scan_image
+from app.media.photodna import (
+    PhotoDNAInputRejected,
+    PhotoDNARateLimited,
+    photodna_report_values,
+    scan_image,
+)
 from app.media.processing import (
     IMAGE_TYPES,
     MediaValidationError,
@@ -2297,7 +2302,34 @@ async def cache_remote_media(
             if detected_type in IMAGE_TYPES:
                 try:
                     image_bytes = await anyio.Path(temporary_path).read_bytes()
-                    finding = await scan_image(image_bytes, settings)
+                    scan_user_key = (
+                        f"{requester[1]}:{requester[0]}"
+                        if requester is not None
+                        else (
+                            f"{uploader_ref[1]}:{uploader_ref[0]}"
+                            if uploader_ref is not None
+                            else None
+                        )
+                    )
+                    finding = (
+                        await scan_image(
+                            image_bytes,
+                            settings,
+                            redis=redis,
+                            user_key=scan_user_key,
+                        )
+                        if redis is not None
+                        else await scan_image(image_bytes, settings)
+                    )
+                except PhotoDNARateLimited as exc:
+                    raise HTTPException(
+                        status_code=429,
+                        detail={
+                            "code": "REMOTE_MEDIA_BUSY",
+                            "retry_after_ms": exc.retry_after_seconds * 1000,
+                        },
+                        headers={"Retry-After": str(exc.retry_after_seconds)},
+                    ) from exc
                 except PhotoDNAInputRejected as exc:
                     raise HTTPException(
                         status_code=422,

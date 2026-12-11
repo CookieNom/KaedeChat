@@ -92,4 +92,52 @@ describe('media upload contracts', () => {
 
     await expect(request).rejects.toThrow(/upload authorization.*file.*retry/i);
   });
+
+  it('frames a JPEG guild icon upload for native_upload_object on native desktop', async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+
+    // Minimal valid baseline JPEG (SOI + SOS + scan data + EOI).
+    const jpegBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xda, 0x00, 0x02, 0x11, 0x22, 0xff, 0xd9]);
+    const uploadTicket: UploadTicket = {
+      ...ticket(),
+      filename: 'server-icon.jpg',
+      content_type: 'image/jpeg',
+      size: jpegBytes.length
+    };
+    const file = new File([jpegBytes], 'server-icon.jpg', { type: 'image/jpeg' });
+    const progress: number[] = [];
+
+    await uploadObject(uploadTicket, file, (value) => progress.push(value));
+
+    expect(progress).toEqual([1, 100]);
+    expect(invoke).toHaveBeenCalledTimes(1);
+    const [command, payload] = invoke.mock.calls[0];
+    expect(command).toBe('native_upload_object');
+    expect(payload).toBeInstanceOf(Uint8Array);
+    const view = new DataView(payload.buffer, payload.byteOffset, payload.byteLength);
+    const ticketLength = view.getUint32(0, true);
+    const decodedTicket = JSON.parse(
+      new TextDecoder().decode(payload.subarray(4, 4 + ticketLength))
+    );
+    expect(decodedTicket).toEqual(uploadTicket);
+    expect(Array.from(payload.subarray(4 + ticketLength))).toEqual(Array.from(jpegBytes));
+  });
+
+  it('aborts a native desktop upload before invoking native_upload_object', async () => {
+    const invoke = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+    const controller = new AbortController();
+    controller.abort();
+
+    await expect(
+      uploadObject(
+        ticket(),
+        new File(['content'], 'paper.bin', { type: 'application/octet-stream' }),
+        vi.fn(),
+        controller.signal
+      )
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(invoke).not.toHaveBeenCalled();
+  });
 });

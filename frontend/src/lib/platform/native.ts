@@ -167,6 +167,12 @@ let nativeInitialization: Promise<NativeSessionBootstrap> | null = null;
 const LAST_NATIVE_ROUTE = 'kaede.native.last-route';
 
 interface TauriGlobal {
+  webviewWindow?: {
+    getCurrentWebviewWindow(): {
+      label: string;
+      setBackgroundColor(color: string): Promise<void>;
+    };
+  };
   event?: {
     listen<T>(name: string, listener: (event: { payload: T }) => void): Promise<() => void>;
   };

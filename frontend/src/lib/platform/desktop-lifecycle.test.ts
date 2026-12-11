@@ -74,6 +74,64 @@ describe('desktop lifecycle', () => {
     expect(desktopLifecycle.updateError).toBe('offline');
   });
 
+  it.each([null, '0.1.12'])(
+    'replaces a stale install offer with the current version %s',
+    async (version) => {
+      const offered = {
+        current_version: '0.1.10',
+        supported: true,
+        support_message: null,
+        available: true,
+        version: '0.1.11',
+        notes: null,
+        published_at: null
+      };
+      const checked = { ...offered, available: version !== null, version };
+      const install = Promise.withResolvers<typeof checked>();
+      const invoke = vi.fn().mockResolvedValueOnce(offered).mockReturnValueOnce(install.promise);
+      vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+      const { desktopLifecycle } = await import('./desktop-lifecycle.svelte');
+      await desktopLifecycle.installUpdate();
+      await desktopLifecycle.checkForUpdates();
+      const pending = desktopLifecycle.installUpdate();
+      await desktopLifecycle.installUpdate();
+      await desktopLifecycle.checkForUpdates();
+      expect(invoke).toHaveBeenCalledTimes(2);
+      expect(invoke).toHaveBeenLastCalledWith('native_update_install', {
+        expectedVersion: offered.version
+      });
+      expect(desktopLifecycle.installing).toBe(true);
+      install.resolve(checked);
+      await pending;
+      expect(desktopLifecycle.update).toEqual(checked);
+      expect(desktopLifecycle.installing).toBe(false);
+    }
+  );
+
+  it('keeps the offer available for retry after a failed install', async () => {
+    const offered = { current_version: '0.1.10', available: true, version: '0.1.11' };
+    const recheck = Promise.withResolvers<typeof offered>();
+    const invoke = vi
+      .fn()
+      .mockResolvedValueOnce(offered)
+      .mockReturnValueOnce(recheck.promise)
+      .mockRejectedValue(new Error('Download timed out'));
+    vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+    const { desktopLifecycle } = await import('./desktop-lifecycle.svelte');
+    await desktopLifecycle.checkForUpdates();
+    const pending = desktopLifecycle.checkForUpdates();
+    await desktopLifecycle.installUpdate();
+    expect(invoke).toHaveBeenCalledTimes(2);
+    recheck.resolve(offered);
+    await pending;
+    await desktopLifecycle.installUpdate();
+    expect(desktopLifecycle.installing).toBe(false);
+    expect(desktopLifecycle.updateError).toBe('Download timed out');
+    expect(desktopLifecycle.update?.version).toBe(offered.version);
+    await desktopLifecycle.installUpdate();
+    expect(invoke).toHaveBeenCalledTimes(4);
+  });
+
   it('uses the native operating-system setting for launch at sign-in', async () => {
     const invoke = vi.fn(async (command: string, args?: unknown) => {
       if (command === 'native_autostart_status') return { enabled: false };

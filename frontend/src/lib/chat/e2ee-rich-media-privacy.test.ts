@@ -68,7 +68,7 @@ beforeEach(() => {
     path === '/link-previews'
       ? {
           url: JSON.parse(options.body).url,
-          media_url: JSON.parse(options.body).url,
+          media_url: `/api/v1/link-previews/media/${encodeURIComponent(JSON.parse(options.body).url)}`,
           media_type: 'image'
         }
       : { source_channel_ref: '2@chat.example', source_message_ref: '3@chat.example' }
@@ -248,13 +248,15 @@ describe('encrypted rich media privacy', () => {
     ).toEqual([...urls].sort());
     component.$set({ allowExternalMedia: true });
     await tick();
-    await vi.waitFor(() => expect(document.querySelectorAll('img[src]')).toHaveLength(4));
+    await vi.waitFor(() => expect(calls.media).toHaveBeenCalledTimes(4));
+    expect(document.querySelectorAll('img')).toHaveLength(4);
     expect(
       previews()
         .map(([, options]) => JSON.parse(options.body).url)
         .sort()
     ).toEqual([...urls].sort());
     calls.api.mockClear();
+    calls.media.mockClear();
     component.$set({ allowExternalMedia: false });
     await tick();
     noExternalActivity();

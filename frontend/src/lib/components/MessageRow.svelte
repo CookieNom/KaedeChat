@@ -1132,21 +1132,25 @@
           </span>
         </div>
       {:else if gifUrl}
-        <div class="klipy-gif-wrap">
-          <a class="klipy-gif" href={gifUrl} target="_blank" rel="noopener noreferrer">
-            <img src={gifUrl} alt={$t('ui_gif_shared_from_klipy_b69af59d')} loading="lazy" />
+        <div class="klipy-gif">
+          <div class="klipy-gif-wrap">
+            <a class="klipy-gif-link" href={gifUrl} target="_blank" rel="noopener noreferrer">
+              <img src={gifUrl} alt={$t('ui_gif_shared_from_klipy_b69af59d')} loading="lazy" />
+            </a>
+            <button
+              class:active={gifFavorited}
+              class="sent-gif-favorite"
+              type="button"
+              aria-label={gifFavorited
+                ? $t('ui_remove_gif_from_favorites_5a9d9b81')
+                : $t('ui_add_gif_to_favorites_11db6fd4')}
+              aria-pressed={gifFavorited}
+              onclick={favoriteGif}>★</button
+            >
+          </div>
+          <a class="klipy-gif-attribution" href={gifUrl} target="_blank" rel="noopener noreferrer">
             <small>{$t('ui_powered_by_klipy_e4105eb0')}</small>
           </a>
-          <button
-            class:active={gifFavorited}
-            class="sent-gif-favorite"
-            type="button"
-            aria-label={gifFavorited
-              ? $t('ui_remove_gif_from_favorites_5a9d9b81')
-              : $t('ui_add_gif_to_favorites_11db6fd4')}
-            aria-pressed={gifFavorited}
-            onclick={favoriteGif}>★</button
-          >
         </div>
       {:else if renderedContent && !legacySticker}
         <Markdown content={renderedContent} {mentionUsers} {mentionRoles} />
@@ -1450,6 +1454,11 @@
         {#if attachmentActionError}
           <p class="form-error" role="alert">{attachmentActionError}</p>
         {/if}
+      {/if}
+      {#if !presentedMessage.content_unavailable && !groupSystemNotice && !safetyRestricted && !presentedMessage.deleted_at && !(presentedMessage.e2ee && presentedMessage.e2ee_verified !== true) && !gifUrl && !(renderedContent && !legacySticker) && !(richPresentationVerified && (stickerItems.length || legacySticker)) && !(richPresentationVerified && hasForwardedSnapshot) && presentedMessage.message_type !== 46 && !(richPresentationVerified && presentedMessage.embeds?.length) && !(richPresentationVerified && presentedMessage.poll) && !(richPresentationVerified && presentedMessage.components?.length) && !(message.thread && !threadCreatedNotice) && !(richPresentationVerified && presentedMessage.attachments?.length) && !(presentedMessage.e2ee && presentedMessage.e2ee_verified === true && presentedMessage.decrypted_attachments?.length) && !message.pending && !message.queued && !message.failed && message.delivery_status !== 'failed' && message.delivery_status !== 'retrying'}
+        <p class="message-removed" role="status">
+          {$t('ui_attachment_rejected_during_server_processing_8353b663')}
+        </p>
       {/if}
       {#if isPublishedAnnouncement(message) || message.edited_at || message.failed || message.delivery_status === 'failed' || message.delivery_status === 'retrying' || message.queued}
         <div class="message-meta-actions">

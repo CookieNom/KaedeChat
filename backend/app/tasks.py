@@ -2490,9 +2490,12 @@ async def media_terminal_asset_digest_repair(digest: str) -> int:
         await engine.dispose()
 
 
-@broker.task(task_name="media.process", retry_on_error=True, max_retries=3)
-@observed_job("media.process")
-async def media_process(attachment_id: int, origin_domain: str) -> str:
+async def _run_media_process(
+    attachment_id: int,
+    origin_domain: str,
+    *,
+    allow_slow_animation: bool,
+) -> str:
     settings = get_settings()
     if origin_domain != settings.domain or not 0 <= attachment_id <= (1 << 63) - 1:
         raise ValueError("invalid local attachment identity")
@@ -2533,7 +2536,18 @@ async def media_process(attachment_id: int, origin_domain: str) -> str:
                 attachment_id,
                 origin_domain,
                 before_terminal_commit=queue_tombstone_before_terminal_commit,
+                redis=redis,
+                allow_slow_animation=allow_slow_animation,
             )
+            if result == "deferred_animation":
+                await session.commit()
+                await enqueue_best_effort(media_process_animation, attachment_id, origin_domain)
+                return result
+            if result == "rate_limited":
+                # Keep attachment pending so media.processing_sweep picks it up
+                # once the user's rolling animation frame budget refills.
+                await session.commit()
+                return result
             # Some idempotent lifecycle results do not need their own write.
             # End their row-lock transaction before projecting the result into
             # a private interaction response, whose edit path locks in the
@@ -2668,6 +2682,26 @@ async def media_process(attachment_id: int, origin_domain: str) -> str:
     finally:
         await redis.aclose()
         await engine.dispose()
+
+
+@broker.task(task_name="media.process", retry_on_error=True, max_retries=3)
+@observed_job("media.process")
+async def media_process(attachment_id: int, origin_domain: str) -> str:
+    return await _run_media_process(
+        attachment_id,
+        origin_domain,
+        allow_slow_animation=False,
+    )
+
+
+@broker.task(task_name="media.process_animation", retry_on_error=True, max_retries=5)
+@observed_job("media.process_animation")
+async def media_process_animation(attachment_id: int, origin_domain: str) -> str:
+    return await _run_media_process(
+        attachment_id,
+        origin_domain,
+        allow_slow_animation=True,
+    )
 
 
 async def expire_federated_interaction_attachment_grants(

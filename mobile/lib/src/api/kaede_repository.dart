@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:cryptography/cryptography.dart';
 import 'package:kaede_mobile/src/api/api_client.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
+import 'package:kaede_mobile/src/api/privacy_metadata.dart';
 import 'package:kaede_mobile/src/auth/password_kdf.dart';
 import 'package:kaede_mobile/src/auth/password_vault.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
@@ -1868,17 +1869,19 @@ final class KaedeRepository {
     required File file,
   }) async {
     final size = await file.length();
+    final effectiveContentType =
+        await detectImageFileContentType(file, contentType);
     final ticket = await api.sendJson(
       'POST',
       '/api/v1/guilds/${guild.wire}/emojis/tickets',
       data: <String, Object?>{
         'filename': filename,
-        'content_type': contentType,
+        'content_type': effectiveContentType,
         'size': size,
       },
     );
     await api.putPresignedFile(ticket['upload_url']! as String, file,
-        contentType: contentType);
+        contentType: effectiveContentType);
     final attachmentId = '${ticket['id']}';
     return commitScannedMedia(
       commit: () => api.sendJson('POST', '/api/v1/guilds/${guild.wire}/emojis',
@@ -1903,12 +1906,14 @@ final class KaedeRepository {
     bool removeBackground = false,
   }) async {
     final size = await file.length();
+    final effectiveContentType =
+        await detectImageFileContentType(file, contentType);
     final ticket = await api.sendJson(
       'POST',
       '/api/v1/guilds/${guild.wire}/stickers/tickets',
       data: <String, Object?>{
         'filename': filename,
-        'content_type': contentType,
+        'content_type': effectiveContentType,
         'size': size,
         'crop': <String, Object?>{
           'x': cropX,
@@ -1920,7 +1925,7 @@ final class KaedeRepository {
       },
     );
     await api.putPresignedFile(ticket['upload_url']! as String, file,
-        contentType: contentType);
+        contentType: effectiveContentType);
     final attachmentId = '${ticket['id']}';
     return commitScannedMedia(
       commit: () => api.sendJson(
@@ -2212,6 +2217,13 @@ final class KaedeRepository {
         },
       );
 
+  Future<Map<String, Object?>> renewE2eeVaultLease(String leaseToken) =>
+      api.sendJson(
+        'POST',
+        '/api/v1/e2ee/vault/lease/renew',
+        data: <String, Object?>{'lease_token': leaseToken},
+      );
+
   Future<void> releaseE2eeVaultLease(String leaseToken) async {
     try {
       await api.sendJson(
@@ -2355,16 +2367,18 @@ final class KaedeRepository {
     required String contentType,
     required List<int> bytes,
   }) async {
+    final effectiveContentType =
+        detectImageBytesContentType(bytes, contentType);
     final ticket = await createAttachmentTicket(
       channel: channel,
       filename: filename,
-      contentType: contentType,
+      contentType: effectiveContentType,
       size: bytes.length,
     );
     await api.putPresigned(
       ticket['upload_url']! as String,
       bytes,
-      contentType: contentType,
+      contentType: effectiveContentType,
     );
     return EntityRef(
       Snowflake('${ticket['id']}'),
@@ -2382,10 +2396,12 @@ final class KaedeRepository {
     void Function(int sent, int total)? onProgress,
   }) async {
     final size = await file.length();
+    final effectiveContentType =
+        await detectImageFileContentType(file, contentType);
     final ticket = await createAttachmentTicket(
       channel: channel,
       filename: filename,
-      contentType: contentType,
+      contentType: effectiveContentType,
       size: size,
       durationSecs: durationSecs,
       waveform: waveform,
@@ -2393,7 +2409,7 @@ final class KaedeRepository {
     await api.putPresignedFile(
       ticket['upload_url']! as String,
       file,
-      contentType: contentType,
+      contentType: effectiveContentType,
       onProgress: onProgress,
     );
     return EntityRef(

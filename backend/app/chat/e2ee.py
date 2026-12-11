@@ -76,7 +76,13 @@ CUSTOM_EMOJI_ROUTING_RE = re.compile(
     r"<(?P<animated>a?):(?P<name>[A-Za-z0-9_]{2,32}):"
     r"(?P<id>[1-9][0-9]{0,18})@(?P<domain>[A-Za-z0-9.-]{1,253})>"
 )
-ACCOUNT_VAULT_LEASE_TTL_SECONDS = 120
+ACCOUNT_VAULT_LEASE_TTL_SECONDS = 20
+RENEW_ACCOUNT_VAULT_LEASE = """
+if redis.call('get', KEYS[1]) == ARGV[1] then
+  return redis.call('expire', KEYS[1], tonumber(ARGV[2]))
+end
+return 0
+"""
 RELEASE_ACCOUNT_VAULT_LEASE = """
 if redis.call('get', KEYS[1]) == ARGV[1] then
   return redis.call('del', KEYS[1])

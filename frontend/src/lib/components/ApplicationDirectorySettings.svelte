@@ -327,16 +327,18 @@
 <style>
   fieldset {
     display: grid;
-    gap: 1rem;
+    gap: var(--space-md);
     min-width: 0;
-    margin: 1.3rem 0 0;
+    margin: var(--space-lg) 0 0;
     border: 0;
     padding: 0;
   }
   legend {
+    width: 100%;
+    margin-bottom: var(--space-sm);
     padding: 0;
-    font-size: 1.05rem;
-    font-weight: 800;
+    font-size: 1rem;
+    font-weight: var(--weight-bold);
   }
   .editor-block {
     border: 1px solid var(--line);

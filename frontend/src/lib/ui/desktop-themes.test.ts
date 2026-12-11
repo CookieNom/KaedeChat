@@ -37,6 +37,12 @@ it('reloads additions and edits, preserves the local choice across account updat
     expect(document.documentElement.dataset.theme).toBe('dark');
     expect(localStorage.getItem('kaede.theme')).toBe('light');
     expect(document.kaedeDesktopTheme?.sheet.cssRules[0].cssText).toBe(css);
+    const sheet = document.kaedeDesktopTheme?.sheet;
+    invoke.mockRejectedValueOnce(new Error('Desktop bridge temporarily unavailable'));
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(get(desktopThemes).error).toContain('temporarily unavailable');
+    expect(document.kaedeDesktopTheme?.sheet).toBe(sheet);
+    expect(document.documentElement.dataset.theme).toBe('dark');
     css = ':root { --accent: pink; }';
     themes.push({ id: 'New.theme.css', name: 'New', description: '', base: 'light' });
     await vi.advanceTimersByTimeAsync(2000);
@@ -85,6 +91,9 @@ it('restores the cache immediately, follows selections from another window, and 
   const stop = startDesktopThemes();
   try {
     expect(document.documentElement.dataset.theme).toBe('dark');
+    window.dispatchEvent(new Event('focus'));
+    window.dispatchEvent(new Event('focus'));
+    expect(invoke).toHaveBeenCalledOnce();
     window.dispatchEvent(
       new StorageEvent('storage', { key: 'kaede.desktop-theme', newValue: 'Light.theme.css' })
     );
@@ -105,6 +114,27 @@ it('does not load desktop themes in a browser', async () => {
   expect(vi.getTimerCount()).toBe(0);
   expect(document.kaedeDesktopTheme).toBeUndefined();
   expect(document.adoptedStyleSheets).toHaveLength(0);
+});
+
+it('updates the Windows backing color only when the effective chat theme changes', async () => {
+  const agent = vi.spyOn(navigator, 'userAgent', 'get').mockReturnValue('Windows NT 10.0');
+  const setBackgroundColor = vi.fn().mockResolvedValue(undefined);
+  const view = { label: 'main', setBackgroundColor };
+  window.__TAURI__ = {
+    core: { invoke: vi.fn() },
+    webviewWindow: { getCurrentWebviewWindow: () => view }
+  };
+  try {
+    const { applyTheme } = await import('./theme');
+    applyTheme('dark');
+    applyTheme('dark');
+    applyTheme('light');
+    view.label = 'voice-video';
+    applyTheme('dark');
+    expect(setBackgroundColor.mock.calls).toEqual([['#181715'], ['#f3efe8']]);
+  } finally {
+    agent.mockRestore();
+  }
 });
 
 it.each([

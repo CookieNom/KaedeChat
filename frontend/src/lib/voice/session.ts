@@ -109,7 +109,7 @@ export interface VoiceTile {
 interface NativeVideoFrame {
   width: number;
   height: number;
-  rgba: Uint8ClampedArray;
+  rgba: Uint8ClampedArray<ArrayBuffer>;
 }
 
 interface DecodedNativeVideo {
@@ -144,7 +144,10 @@ export class NativeVideoPresentation {
     for (const [key, frame] of this.#frames) {
       if (frame.local || !this.#peers) continue;
       const peer = this.#peers[frame.participant];
-      if (!peer || (frame.source === Track.Source.ScreenShare && !peer.screen))
+      if (
+        !peer ||
+        (frame.source === Track.Source.ScreenShare ? !peer.screen : peer.camera === false)
+      )
         this.#frames.delete(key);
     }
   }
@@ -192,7 +195,11 @@ export class NativeVideoPresentation {
     for (const [key, frame] of this.#frames) {
       // Older bridges only report frames. Keep their remote camera and screen tiles.
       const peer = this.#peers?.[frame.participant];
-      if (frame.local || (this.#peers && (!peer || frame.source === Track.Source.ScreenShare)))
+      if (
+        frame.local ||
+        (this.#peers &&
+          (!peer || peer.camera === false || frame.source === Track.Source.ScreenShare))
+      )
         continue;
       tiles.push({
         key,
@@ -998,15 +1005,12 @@ export class VoiceSession extends EventTarget {
     void (async () => {
       while (generation === this.#nativeVideoGeneration && this.connected) {
         try {
-          const response = await nativeInvoke<ArrayBuffer | Uint8Array>('native_voice_next_video');
+          const frame = await nextNativeVideoFrame();
           if (generation !== this.#nativeVideoGeneration) return;
-          const bytes = response instanceof Uint8Array ? response : new Uint8Array(response);
-          if (bytes.byteLength === 0) {
+          if (!frame) {
             await new Promise((resolve) => setTimeout(resolve, 50));
             continue;
           }
-          const frame = decodeNativeVideoFrame(bytes);
-          if (!frame) continue;
           if (frame.local && !this.screen && this.screenPending !== 'starting' && !frame.removed)
             continue;
           this.#nativeVideo.applyFrame(frame);
@@ -1835,9 +1839,9 @@ export function attachVideo(
     }
     if (canvas.width !== frame.width) canvas.width = frame.width;
     if (canvas.height !== frame.height) canvas.height = frame.height;
-    // ImageData requires owned ArrayBuffer storage, including for IPC-backed views.
-    const pixels = new Uint8ClampedArray(frame.rgba);
-    canvas.getContext('2d')?.putImageData(new ImageData(pixels, frame.width, frame.height), 0, 0);
+    canvas
+      .getContext('2d')
+      ?.putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
   };
   update(tile);
   return {
@@ -1850,6 +1854,17 @@ export function attachVideo(
       canvas?.remove();
     }
   };
+}
+
+export async function nextNativeVideoFrame(): Promise<DecodedNativeVideo | null> {
+  const scale = window.devicePixelRatio || 1;
+  const view = [Math.ceil(window.innerWidth * scale), Math.ceil(window.innerHeight * scale)];
+  const response = await nativeInvoke<ArrayBuffer | Uint8Array>('native_voice_next_video', {
+    view: view.every((size) => Number.isFinite(size) && size > 0) ? view : undefined
+  });
+  return decodeNativeVideoFrame(
+    response instanceof Uint8Array ? response : new Uint8Array(response)
+  );
 }
 
 export function decodeNativeVideoFrame(bytes: Uint8Array): DecodedNativeVideo | null {
@@ -1879,11 +1894,16 @@ export function decodeNativeVideoFrame(bytes: Uint8Array): DecodedNativeVideo | 
     image: {
       width,
       height,
-      rgba: new Uint8ClampedArray(
-        bytes.buffer,
-        bytes.byteOffset + imageOffset,
-        bytes.byteLength - imageOffset
-      )
+      // ImageData accepts ArrayBuffer-backed views. The desktop IPC packet
+      // already owns its buffer, so all canvases can draw the same pixels.
+      rgba:
+        bytes.buffer instanceof ArrayBuffer
+          ? new Uint8ClampedArray(
+              bytes.buffer,
+              bytes.byteOffset + imageOffset,
+              bytes.byteLength - imageOffset
+            )
+          : new Uint8ClampedArray(bytes.subarray(imageOffset))
     }
   };
 }

@@ -1,5 +1,7 @@
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
 const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const MAX_ANIMATION_FRAMES = 900;
+const MAX_ANIMATION_DURATION_MS = 30_000;
 
 const PNG_SAFE_CHUNKS = new Set([
   'IHDR',
@@ -269,6 +271,8 @@ function scrubWebp(bytes: Uint8Array): boolean {
   let offset = 12;
   let keptExif = false;
   let seenImage = false;
+  let anmfFrames = 0;
+  let anmfDurationMs = 0;
   let flagsOffset = -1;
   while (offset + 8 <= riffEnd) {
     const type = ascii(bytes, offset, 4);
@@ -283,6 +287,16 @@ function scrubWebp(bytes: Uint8Array): boolean {
       if (pad === 1) bytes[dataEnd] = 0;
     } else if (type === 'ANMF') {
       if (!scrubWebpAnmf(bytes, view, offset + 8, dataEnd)) return false;
+      anmfFrames += 1;
+      if (anmfFrames > MAX_ANIMATION_FRAMES) {
+        throw new Error('Animated images can have at most 900 frames.');
+      }
+      const rawDuration =
+        bytes[offset + 20] | (bytes[offset + 21] << 8) | (bytes[offset + 22] << 16);
+      anmfDurationMs += rawDuration > 0 ? rawDuration : 100;
+      if (anmfFrames > 1 && anmfDurationMs > MAX_ANIMATION_DURATION_MS) {
+        throw new Error('Animated images can be at most 30 seconds long.');
+      }
       seenImage = true;
       if (pad === 1) bytes[dataEnd] = 0;
     } else if (type === 'EXIF') {
@@ -338,7 +352,9 @@ function scrubGif(bytes: Uint8Array): boolean {
   if (bytes.length < 13 || !['GIF87a', 'GIF89a'].includes(ascii(bytes, 0, 6))) return false;
   let offset = 13 + (bytes[10] & 0x80 ? 3 * (1 << ((bytes[10] & 7) + 1)) : 0);
   if (offset > bytes.length) return false;
-  let seenImage = false;
+  let frameCount = 0;
+  let totalDurationMs = 0;
+  let pendingDelayMs = 100;
   while (offset < bytes.length) {
     const marker = bytes[offset++];
     if (marker === 0x3b) {
@@ -355,7 +371,15 @@ function scrubGif(bytes: Uint8Array): boolean {
       while (offset < bytes.length && bytes[offset] !== 0) offset += 1 + bytes[offset];
       if (offset >= bytes.length) return false;
       offset++;
-      seenImage = true;
+      frameCount += 1;
+      if (frameCount > MAX_ANIMATION_FRAMES) {
+        throw new Error('Animated images can have at most 900 frames.');
+      }
+      totalDurationMs += pendingDelayMs;
+      pendingDelayMs = 100;
+      if (frameCount > 1 && totalDurationMs > MAX_ANIMATION_DURATION_MS) {
+        throw new Error('Animated images can be at most 30 seconds long.');
+      }
       continue;
     }
     if (marker !== 0x21 || offset >= bytes.length) return false;
@@ -386,6 +410,10 @@ function scrubGif(bytes: Uint8Array): boolean {
     if (offset >= bytes.length) return false;
     const subEnd = offset;
     if (label === 0xf9) {
+      if (headerLength >= 4) {
+        const delayCs = bytes[headerStart + 1] | (bytes[headerStart + 2] << 8);
+        pendingDelayMs = delayCs > 0 ? delayCs * 10 : 100;
+      }
       if (subEnd > subStart) {
         fillZeroSubBlocks(bytes, subStart, subEnd);
       }
@@ -415,7 +443,7 @@ function scrubGif(bytes: Uint8Array): boolean {
     }
     offset = subEnd + 1;
   }
-  return seenImage;
+  return frameCount > 0;
 }
 
 export function scrubImageMetadataBytes(source: Uint8Array, contentType: string): Uint8Array {
@@ -435,6 +463,12 @@ export function scrubImageMetadataBytes(source: Uint8Array, contentType: string)
   return result;
 }
 
+export async function detectImageFileContentType(file: Blob & { type: string }): Promise<string> {
+  const normalized = normalizeContentType(file.type);
+  const detected = detectedImageType(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
+  return detected ?? (normalized || 'application/octet-stream');
+}
+
 export async function scrubImageMetadata(
   file: Blob & { name?: string; type: string }
 ): Promise<File> {
@@ -448,7 +482,7 @@ export async function scrubImageMetadata(
   }
   const bytes = scrubImageMetadataBytes(new Uint8Array(await file.arrayBuffer()), contentType);
   return new File([bytes.buffer as ArrayBuffer], file.name ?? 'upload', {
-    type: file.type,
+    type: contentType,
     lastModified: file instanceof File ? file.lastModified : Date.now()
   });
 }

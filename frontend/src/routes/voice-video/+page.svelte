@@ -5,7 +5,7 @@
   import { t } from '$lib/ui/locale';
   import {
     attachVideo,
-    decodeNativeVideoFrame,
+    nextNativeVideoFrame,
     NativeVideoPresentation,
     type VoiceTile
   } from '$lib/voice/session';
@@ -40,10 +40,8 @@
     void (async () => {
       while (!stopped) {
         try {
-          const response = await nativeInvoke<ArrayBuffer | Uint8Array>('native_voice_next_video');
+          const frame = await nextNativeVideoFrame();
           if (stopped) break;
-          const bytes = response instanceof Uint8Array ? response : new Uint8Array(response);
-          const frame = decodeNativeVideoFrame(bytes);
           if (!frame) {
             await new Promise((resolve) => setTimeout(resolve, 50));
             continue;

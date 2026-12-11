@@ -233,9 +233,10 @@ Future<_EncryptedFile> _encryptFile(
     throw StateError('Encrypted files must be between 1 byte and 64 MiB.');
   }
   final safeFilename = filename.trim().isEmpty ? 'file' : filename.trim();
-  final safeContentType =
-      (contentType.isEmpty ? 'application/octet-stream' : contentType)
-          .toLowerCase();
+  final safeContentType = await detectImageFileContentType(
+    source,
+    contentType.isEmpty ? 'application/octet-stream' : contentType,
+  );
   if (safeFilename.length > 255 ||
       safeFilename.runes.any((code) => code <= 0x1f || code == 0x7f) ||
       safeContentType.length > 100 ||
@@ -243,7 +244,7 @@ Future<_EncryptedFile> _encryptFile(
           .hasMatch(safeContentType)) {
     throw const FormatException('Encrypted file metadata is invalid.');
   }
-  final prepared = await prepareImageFile(source, contentType);
+  final prepared = await prepareImageFile(source, safeContentType);
   source = prepared.file;
   final fileId = _random(16);
   final rawKey = _random(32);

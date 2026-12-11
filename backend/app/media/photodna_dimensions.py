@@ -6,6 +6,12 @@ MIN_NATIVE_IMAGE_DIMENSION = 50
 MIN_CLOUD_IMAGE_DIMENSION = 160
 MAX_PHOTODNA_HASH_PIXELS = 25_000_000
 MAX_STATIC_SOURCE_PIXELS = 100_000_000
+MAX_ANIMATION_FRAME_PIXELS = 4_000_000
+MAX_ANIMATION_HASH_DIMENSION = 512
+MAX_ANIMATION_DURATION_MS = 30_000
+MAX_ANIMATION_FRAMES = 900
+FAST_LANE_MAX_FRAMES = 64
+ANIMATION_FRAME_SLICE_SIZE = 64
 
 
 def normalized_photodna_dimensions(width: int, height: int) -> tuple[int, int]:
@@ -51,3 +57,24 @@ def normalized_photodna_dimensions(width: int, height: int) -> tuple[int, int]:
     if min(bounded_width, bounded_height) < MIN_CLOUD_IMAGE_DIMENSION:
         raise ValueError("image aspect ratio cannot meet PhotoDNA dimension bounds")
     return bounded_width, bounded_height
+
+
+def normalized_photodna_animation_dimensions(width: int, height: int) -> tuple[int, int]:
+    """Return lightweight bounded dimensions for per-frame animation hashing.
+
+    PhotoDNA internally reduces inputs to a small descriptor grid, so capping
+    the longer edge of animated frames to 512 px (while preserving the 160 px
+    minimum short edge) cuts CPU and memory use significantly without cropping
+    or weakening hash fidelity.
+    """
+
+    normalized_width, normalized_height = normalized_photodna_dimensions(width, height)
+    longest = max(normalized_width, normalized_height)
+    if longest <= MAX_ANIMATION_HASH_DIMENSION:
+        return normalized_width, normalized_height
+    scale = MAX_ANIMATION_HASH_DIMENSION / longest
+    scaled_width = max(MIN_CLOUD_IMAGE_DIMENSION, round(normalized_width * scale))
+    scaled_height = max(MIN_CLOUD_IMAGE_DIMENSION, round(normalized_height * scale))
+    if scaled_width * scaled_height > MAX_PHOTODNA_HASH_PIXELS:
+        return normalized_photodna_dimensions(scaled_width, scaled_height)
+    return scaled_width, scaled_height

@@ -1,6 +1,6 @@
 use std::{
     backtrace::Backtrace,
-    collections::VecDeque,
+    collections::{BTreeMap, VecDeque},
     fmt::Write as _,
     fs::{self, OpenOptions},
     io::Write as _,
@@ -9,7 +9,7 @@ use std::{
         Arc,
         atomic::{AtomicBool, Ordering},
     },
-    time::{Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use parking_lot::Mutex;
@@ -95,6 +95,16 @@ struct ActiveSessionMarker {
     arch: String,
 }
 
+#[derive(Default, Serialize)]
+struct WindowGeometry {
+    width: u32,
+    height: u32,
+    resizes: u64,
+    scale_changes: u64,
+    min_scale: Option<f64>,
+    max_scale: Option<f64>,
+}
+
 pub struct DiagnosticsManager {
     enabled: AtomicBool,
     unclean_exit_detected: AtomicBool,
@@ -104,6 +114,7 @@ pub struct DiagnosticsManager {
     started_at: Instant,
     io_lock: Mutex<()>,
     breadcrumbs: Mutex<VecDeque<TelemetryRecord>>,
+    window_geometry: Mutex<BTreeMap<String, WindowGeometry>>,
 }
 
 impl DiagnosticsManager {
@@ -118,6 +129,7 @@ impl DiagnosticsManager {
             started_at: Instant::now(),
             io_lock: Mutex::new(()),
             breadcrumbs: Mutex::new(VecDeque::with_capacity(MAX_BREADCRUMBS)),
+            window_geometry: Mutex::new(BTreeMap::new()),
         })
     }
 
@@ -194,6 +206,7 @@ impl DiagnosticsManager {
             }
         } else if previous {
             let _guard = self.io_lock.lock();
+            self.window_geometry.lock().clear();
             let _ = fs::remove_file(self.session_marker_path());
         }
     }
@@ -211,7 +224,23 @@ impl DiagnosticsManager {
         let _ = fs::remove_file(self.session_marker_path());
     }
 
+    #[cfg(any(target_os = "windows", test))]
+    pub fn restore_session_after_failed_update(&self) {
+        let _guard = self.io_lock.lock();
+        if self.is_enabled() && !self.session_marker_path().exists() {
+            let _ = self.write_session_marker_locked();
+        }
+    }
+
     pub fn record_native(&self, category: &str, name: &str, level: &str, data: &Value) {
+        if !self.is_enabled() {
+            return;
+        }
+        let _guard = self.io_lock.lock();
+        self.record_native_locked(category, name, level, data);
+    }
+
+    fn record_native_locked(&self, category: &str, name: &str, level: &str, data: &Value) {
         if !self.is_enabled() {
             return;
         }
@@ -225,10 +254,60 @@ impl DiagnosticsManager {
             level: sanitize_level(level),
             data: sanitize_json(data, 0),
         };
-        self.write_telemetry_record(&record);
+        self.write_telemetry_record_locked(&record);
+    }
+
+    pub fn record_window_geometry(
+        self: &Arc<Self>,
+        window: &str,
+        width: u32,
+        height: u32,
+        scale: Option<f64>,
+    ) {
+        if !self.is_enabled() {
+            return;
+        }
+        let mut pending = self.window_geometry.lock();
+        if !self.is_enabled() {
+            return;
+        }
+        let start_worker = pending.is_empty();
+        let sample = pending.entry(window.to_owned()).or_default();
+        sample.width = width;
+        sample.height = height;
+        if let Some(scale) = scale {
+            sample.scale_changes += 1;
+            sample.min_scale = Some(sample.min_scale.map_or(scale, |old| old.min(scale)));
+            sample.max_scale = Some(sample.max_scale.map_or(scale, |old| old.max(scale)));
+        } else {
+            sample.resizes += 1;
+        }
+        drop(pending);
+        if start_worker {
+            let manager = Arc::clone(self);
+            tauri::async_runtime::spawn_blocking(move || {
+                // Coalesce size and DPI messages without doing file I/O on the window thread.
+                std::thread::sleep(Duration::from_millis(250));
+                let _guard = manager.io_lock.lock();
+                manager.flush_window_geometry_locked();
+            });
+        }
+    }
+
+    fn flush_window_geometry_locked(&self) {
+        let batch = std::mem::take(&mut *self.window_geometry.lock());
+        for (window, sample) in batch {
+            self.record_native_locked(
+                "window",
+                "geometry",
+                "info",
+                &json!({"window": window, "sample": sample}),
+            );
+        }
     }
 
     pub fn record_frontend_batch(&self, events: Vec<FrontendTelemetryEvent>) -> usize {
+        let _guard = self.io_lock.lock();
         if !self.is_enabled() {
             return 0;
         }
@@ -255,7 +334,7 @@ impl DiagnosticsManager {
                 level: level.clone(),
                 data: data.clone(),
             };
-            self.write_telemetry_record(&record);
+            self.write_telemetry_record_locked(&record);
             if category == "crash" || level == "fatal" {
                 let breadcrumbs = self.snapshot_breadcrumbs();
                 let report = json!({
@@ -271,7 +350,6 @@ impl DiagnosticsManager {
                     "data": data,
                     "recent_breadcrumbs": breadcrumbs,
                 });
-                let _guard = self.io_lock.lock();
                 if self.ensure_dirs_locked().is_ok() {
                     let filename = format!("frontend-{ts_ms}-{recorded}.json");
                     let _ = self.write_crash_file_locked(&filename, &report);
@@ -363,6 +441,7 @@ impl DiagnosticsManager {
     /// Returns an I/O error if any existing diagnostic file cannot be removed.
     pub fn clear(&self) -> Result<(), std::io::Error> {
         let _guard = self.io_lock.lock();
+        self.window_geometry.lock().clear();
         for dir in [self.logs_dir(), self.crashes_dir()] {
             if dir.exists() {
                 for path in collect_files(&dir) {
@@ -383,6 +462,7 @@ impl DiagnosticsManager {
     #[must_use]
     pub fn build_diagnostic_zip(&self, system_info: &Value) -> (String, Vec<u8>) {
         let _guard = self.io_lock.lock();
+        self.flush_window_geometry_locked();
         let now_ms = unix_ms();
         let timestamp = format_utc_filename_timestamp(now_ms / 1000);
         let filename = format!("kaede-diagnostics-{timestamp}.zip");
@@ -439,7 +519,7 @@ impl DiagnosticsManager {
         (filename, zip.finish())
     }
 
-    fn write_telemetry_record(&self, record: &TelemetryRecord) {
+    fn write_telemetry_record_locked(&self, record: &TelemetryRecord) {
         {
             let mut crumbs = self.breadcrumbs.lock();
             if crumbs.len() >= MAX_BREADCRUMBS {
@@ -451,7 +531,6 @@ impl DiagnosticsManager {
             return;
         };
         line.push('\n');
-        let _guard = self.io_lock.lock();
         if self.ensure_dirs_locked().is_err() {
             return;
         }
@@ -507,11 +586,12 @@ impl DiagnosticsManager {
         let mut long_tasks = 0usize;
         let mut layout_shift_spikes = 0usize;
         let mut webgl_context_losses = 0usize;
+        let mut webview_failures = BTreeMap::<String, BTreeMap<String, usize>>::new();
         let mut visual_storms = 0usize;
 
-        let mut window_scale_changes = 0usize;
+        let mut window_scale_changes = 0u64;
         let mut window_theme_changes = 0usize;
-        let mut window_resizes = 0usize;
+        let mut window_resizes = 0u64;
         let mut gateway_disconnects = 0usize;
         let mut gateway_errors = 0usize;
         let mut total_events = 0usize;
@@ -566,10 +646,24 @@ impl DiagnosticsManager {
                     ("render", "long_task") => long_tasks += 1,
                     ("render", "layout_shift") => layout_shift_spikes += 1,
                     ("render", "webgl.context_lost") => webgl_context_losses += 1,
+                    ("render", "webview.process_failed") => {
+                        // Shared process exits can report once in each window.
+                        let window = record.data["window"].as_str().unwrap_or("unknown");
+                        let kind = record.data["kind"].as_str().unwrap_or("other");
+                        let reports = webview_failures.entry(window.to_owned()).or_default();
+                        *reports.entry(kind.to_owned()).or_default() += 1;
+                    }
                     ("render", "visual.storm") => visual_storms += 1,
                     ("window", "scale_factor_changed") => window_scale_changes += 1,
                     ("window", "theme_changed") => window_theme_changes += 1,
                     ("window", "resized" | "resize_burst") => window_resizes += 1,
+                    ("window", "geometry") => {
+                        let sample = &record.data["sample"];
+                        window_resizes =
+                            window_resizes.saturating_add(sample["resizes"].as_u64().unwrap_or(0));
+                        window_scale_changes = window_scale_changes
+                            .saturating_add(sample["scale_changes"].as_u64().unwrap_or(0));
+                    }
                     ("gateway", "disconnected") => gateway_disconnects += 1,
                     ("gateway", "error") => gateway_errors += 1,
                     _ => {}
@@ -627,6 +721,7 @@ impl DiagnosticsManager {
                 "long_tasks": long_tasks,
                 "layout_shift_spikes": layout_shift_spikes,
                 "webgl_context_losses": webgl_context_losses,
+                "webview_failure_reports_by_window": webview_failures,
                 "visual_storms": visual_storms,
             },
             "window": {
@@ -1138,6 +1233,35 @@ mod tests {
     }
 
     #[test]
+    fn export_counts_pending_window_events_and_legacy_records() {
+        let dir = temp_dir("geometry");
+        let manager = DiagnosticsManager::new(dir.clone(), "0.1.42", true);
+        manager.record_native("window", "resized", "info", &json!({}));
+        manager.record_window_geometry("main", 1200, 800, None);
+        manager.record_window_geometry("main", 1500, 1000, Some(1.25));
+        manager.record_window_geometry("main", 1200, 800, Some(1.0));
+        manager.record_native(
+            "render",
+            "webview.process_failed",
+            "warn",
+            &json!({"kind": "gpu_exited", "window": "main"}),
+        );
+        manager.record_native(
+            "render",
+            "webview.process_failed",
+            "warn",
+            &json!({"kind": "gpu_exited", "window": "voice-video"}),
+        );
+
+        let (_, bytes) = manager.build_diagnostic_zip(&json!({}));
+        let package = String::from_utf8_lossy(&bytes);
+        assert!(package.contains("\"resize_events\": 2"));
+        assert!(package.contains("\"scale_factor_changes\": 2"));
+        assert_eq!(package.matches("\"gpu_exited\": 1").count(), 2);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
     fn crc32_matches_standard_check_value() {
         assert_eq!(ieee_crc32(b"123456789"), 0xCBF4_3926);
     }
@@ -1147,13 +1271,19 @@ mod tests {
         let dir = temp_dir("unclean");
         let first = DiagnosticsManager::new(dir.clone(), "0.1.42", true);
         first.initialize_session();
-        // Simulate crash: do NOT call mark_clean_exit()
+        // The Windows installer can fail after its pre-exit hook has run.
+        first.mark_clean_exit();
+        assert!(!first.session_marker_path().exists());
+        first.restore_session_after_failed_update();
 
         let second = DiagnosticsManager::new(dir.clone(), "0.1.42", true);
         second.initialize_session();
         let status = second.status();
         assert!(status.unclean_exit_detected);
         assert_eq!(status.crash_count, 1);
+        second.set_enabled(false);
+        second.restore_session_after_failed_update();
+        assert!(!second.session_marker_path().exists());
 
         let _ = fs::remove_dir_all(dir);
     }

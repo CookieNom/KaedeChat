@@ -8,6 +8,7 @@
   import { assetUrl } from '$lib/media/assets';
   import {
     filterTrackerTasks,
+    moveLaneInBoard,
     moveTaskInBoard,
     orderedTrackerLanes,
     TrackerPermission,
@@ -16,6 +17,7 @@
     trackerDropPosition,
     trackerHasPermission,
     trackerCanChangeAssignee,
+    trackerLaneDropPosition,
     trackerTaskEditMode,
     trackerTaskBelongsToUser,
     trackerTasksForLane
@@ -46,6 +48,10 @@
   import { authenticatedGateway } from '$lib/gateway/runtime.svelte';
   import { onMount, tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
+  import { portal } from '$lib/ui/portal';
+  import ColorPicker from './ColorPicker.svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import Icon from './Icon.svelte';
   import TaskTrackerSettingsDialog from './TaskTrackerSettingsDialog.svelte';
   import TaskTrackerTaskDialog from './TaskTrackerTaskDialog.svelte';
@@ -79,13 +85,19 @@
   let taskCreateNonce = $state('');
   let settingsOpen = $state(false);
   let pointer = $state.raw<{ id: number; x: number; y: number; task: TrackerTask } | null>(null);
+  let lanePointer = $state.raw<{ id: number; x: number; y: number; lane: TrackerLane } | null>(
+    null
+  );
   let dragX = $state(0);
   let dragY = $state(0);
   let scrollFrame = 0;
   let suppressClick = false;
+  let suppressLaneClick = false;
   let draggedTaskKey = $state('');
+  let draggedLaneKey = $state('');
   let dropLaneKey = $state('');
   let dropIndex = $state(-1);
+  let dropLaneBoundary = $state(-1);
   let refreshTimer: number | null = null;
   let loadController: AbortController | null = null;
   let loadGeneration = 0;
@@ -93,6 +105,29 @@
   let taskDialogTrigger = $state<HTMLElement | null>(null);
   let settingsDialogTrigger = $state<HTMLElement | null>(null);
   let pendingDialogFocus = $state<HTMLElement | null>(null);
+  type TrackerContextMenuState =
+    | { kind: 'lane'; laneKey: string; x: number; y: number; trigger: HTMLElement | null }
+    | {
+        kind: 'task';
+        taskKey: string;
+        laneKey: string;
+        x: number;
+        y: number;
+        trigger: HTMLElement | null;
+      }
+    | { kind: 'board'; x: number; y: number; trigger: HTMLElement | null };
+  let contextMenu = $state<TrackerContextMenuState | null>(null);
+  let laneModalOpen = $state(false);
+  let editingLane = $state<TrackerLane | null>(null);
+  let editLaneName = $state('');
+  let editLaneColor = $state('#3b82f6');
+  let editLaneCompleted = $state(false);
+  let laneModalTrigger = $state<HTMLElement | null>(null);
+  let laneNameInput = $state<HTMLInputElement | null>(null);
+  let confirmDeleteTarget = $state<
+    { kind: 'lane'; lane: TrackerLane } | { kind: 'task'; task: TrackerTask } | null
+  >(null);
+  let confirmDeleteTrigger = $state<HTMLElement | null>(null);
   const collapsedLanes = new SvelteSet<string>();
   let filters = $state<TrackerFilters>({
     query: '',
@@ -129,7 +164,15 @@
 
   $effect(() => {
     const target = pendingDialogFocus;
-    if (!target || taskDialogOpen || settingsOpen || actionBusy) return;
+    if (
+      !target ||
+      taskDialogOpen ||
+      settingsOpen ||
+      laneModalOpen ||
+      confirmDeleteTarget ||
+      actionBusy
+    )
+      return;
     pendingDialogFocus = null;
     void tick().then(() => {
       const destination = target.isConnected && !target.matches(':disabled') ? target : trackerRoot;
@@ -385,17 +428,20 @@
     }
   }
 
-  async function removeTask() {
-    if (!editingTask || actionBusy) return;
+  async function removeTask(target: TrackerTask | null = editingTask): Promise<boolean> {
+    if (!target || actionBusy) return false;
     actionBusy = true;
     actionError = '';
+    actionNotice = '';
     try {
-      await deleteTrackerTask(channel, editingTask);
+      await deleteTrackerTask(channel, target);
       await reload(false);
-      hideTaskDialog();
-      actionNotice = 'Task saved.';
+      if (editingTask && entityKey(editingTask) === entityKey(target)) hideTaskDialog();
+      actionNotice = 'Task deleted.';
+      return true;
     } catch (caught) {
       actionError = await actionFailure(caught, 'Could not delete the task. Try again.');
+      return false;
     } finally {
       actionBusy = false;
     }
@@ -429,7 +475,7 @@
   }
 
   function scrollWhileDragging() {
-    if (!trackerRoot || !draggedTaskKey) return;
+    if (!trackerRoot || (!draggedTaskKey && !draggedLaneKey)) return;
     const bounds = trackerRoot.getBoundingClientRect();
     if (
       dragX >= bounds.left &&
@@ -441,7 +487,8 @@
       const top = Math.max(0, bounds.top + 48 - dragY);
       if (bottom || top) {
         trackerRoot.scrollTop += (bottom - top) / 4;
-        locateDrop();
+        if (draggedTaskKey) locateDrop();
+        else locateLaneDrop();
       }
     }
     scrollFrame = requestAnimationFrame(scrollWhileDragging);
@@ -461,12 +508,74 @@
     locateDrop();
   }
 
+  function startLanePointer(event: PointerEvent, lane: TrackerLane) {
+    if (!event.isPrimary || event.button !== 0 || pointer || lanePointer) return;
+    suppressLaneClick = false;
+    if (!canManageTracker || filters.hideCompleted || actionBusy || lanes.length < 2) return;
+    if (event.pointerType === 'touch' && !(event.target as Element).closest('.lane-drag-grip'))
+      return;
+    lanePointer = { id: event.pointerId, x: event.clientX, y: event.clientY, lane };
+    (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
+  }
+
+  function locateLaneDrop() {
+    const laneElements = Array.from(
+      trackerRoot?.querySelectorAll<HTMLElement>('[data-lane-index]') ?? []
+    );
+    if (!laneElements.length) {
+      dropLaneBoundary = -1;
+      return;
+    }
+    for (const element of laneElements) {
+      const bounds = element.getBoundingClientRect();
+      if (dragY < bounds.top + bounds.height / 2) {
+        dropLaneBoundary = Number(element.dataset.laneIndex);
+        return;
+      }
+    }
+    dropLaneBoundary = laneElements.length;
+  }
+
+  function moveLanePointer(event: PointerEvent) {
+    if (lanePointer?.id !== event.pointerId) return;
+    if (
+      !draggedLaneKey &&
+      Math.hypot(event.clientX - lanePointer.x, event.clientY - lanePointer.y) < 5
+    )
+      return;
+    dragX = event.clientX;
+    dragY = event.clientY;
+    if (!draggedLaneKey) {
+      draggedLaneKey = entityKey(lanePointer.lane);
+      suppressLaneClick = true;
+      scrollFrame = requestAnimationFrame(scrollWhileDragging);
+    }
+    locateLaneDrop();
+  }
+
+  function releaseLanePointer(event: PointerEvent) {
+    if (lanePointer?.id !== event.pointerId) return;
+    dragX = event.clientX;
+    dragY = event.clientY;
+    locateLaneDrop();
+    const lane = draggedLaneKey ? lanePointer.lane : null;
+    const boundary = dropLaneBoundary;
+    clearDrag();
+    if (!lane || !canManageTracker || filters.hideCompleted || actionBusy) return;
+    const position = trackerLaneDropPosition(lane, lanes, boundary);
+    if (position === null) return;
+    void moveLane(lane, position);
+  }
+
   function clearDrag() {
     cancelAnimationFrame(scrollFrame);
     pointer = null;
+    lanePointer = null;
     draggedTaskKey = '';
+    draggedLaneKey = '';
     dropLaneKey = '';
     dropIndex = -1;
+    dropLaneBoundary = -1;
   }
 
   function releasePointer(event: PointerEvent) {
@@ -534,15 +643,23 @@
     }
   }
 
-  async function addLane(request: { name: string; color: number; completed?: boolean }) {
-    if (actionBusy) return;
+  async function addLane(request: {
+    name: string;
+    color: number;
+    completed?: boolean;
+  }): Promise<boolean> {
+    if (actionBusy) return false;
     actionBusy = true;
     actionError = '';
+    actionNotice = '';
     try {
       await createTrackerLane(channel, request);
       await reload(false);
+      actionNotice = 'Status created.';
+      return true;
     } catch (caught) {
       actionError = await actionFailure(caught, 'Could not create the status. Try again.');
+      return false;
     } finally {
       actionBusy = false;
     }
@@ -551,8 +668,8 @@
   async function saveLane(
     lane: TrackerLane,
     patch: { name?: string; color?: number; completed?: boolean }
-  ) {
-    if (actionBusy) return;
+  ): Promise<boolean> {
+    if (actionBusy) return false;
     actionBusy = true;
     actionError = '';
     actionNotice = '';
@@ -560,8 +677,10 @@
       await updateTrackerLane(channel, lane, patch);
       actionNotice = 'Status saved.';
       await reload(false);
+      return true;
     } catch (caught) {
       actionError = await actionFailure(caught, 'Could not update the status. Try again.');
+      return false;
     } finally {
       actionBusy = false;
     }
@@ -569,6 +688,8 @@
 
   async function moveLane(lane: TrackerLane, position: number) {
     if (actionBusy) return;
+    const previous = board;
+    if (board) board = moveLaneInBoard(board, entityKey(lane), position);
     actionBusy = true;
     actionError = '';
     actionNotice = '';
@@ -577,28 +698,462 @@
       await reload(false);
       actionNotice = `${lane.name} moved to position ${position + 1}.`;
     } catch (caught) {
+      if (!isVersionConflict(caught)) board = previous;
       actionError = await actionFailure(caught, 'Could not reorder the status. Try again.');
     } finally {
       actionBusy = false;
     }
   }
 
-  async function removeLane(lane: TrackerLane) {
-    if (actionBusy) return;
+  async function removeLane(lane: TrackerLane): Promise<boolean> {
+    if (actionBusy) return false;
     actionBusy = true;
     actionError = '';
+    actionNotice = '';
     try {
       await deleteTrackerLane(channel, lane);
       await reload(false);
+      actionNotice = 'Status deleted.';
+      return true;
     } catch (caught) {
       actionError = await actionFailure(
         caught,
         'Could not delete the status. Move its tasks elsewhere and try again.'
       );
+      return false;
     } finally {
       actionBusy = false;
     }
   }
+
+  function deleteLaneBlockReason(lane: TrackerLane): string {
+    if (lane.task_count > 0) return 'Move or delete every task first';
+    if (lanes.length <= 1) return 'A tracker must keep at least one status';
+    return '';
+  }
+
+  function parseLaneColor(value: string): number {
+    return Number.parseInt(value.replace(/^#/, ''), 16);
+  }
+
+  const editLaneDirty = $derived(
+    editingLane
+      ? editLaneName.trim() !== editingLane.name ||
+          parseLaneColor(editLaneColor) !== editingLane.color ||
+          editLaneCompleted !== editingLane.completed
+      : Boolean(editLaneName.trim())
+  );
+
+  function openLaneModal(lane: TrackerLane | null, trigger: HTMLElement | null = null) {
+    if (!canManageTracker) return;
+    editingLane = lane;
+    editLaneName = lane?.name ?? '';
+    editLaneColor = lane ? trackerColor(lane.color) : '#3b82f6';
+    editLaneCompleted = lane?.completed ?? false;
+    laneModalTrigger = trigger;
+    actionError = '';
+    laneModalOpen = true;
+    void tick().then(() => laneNameInput?.focus());
+  }
+
+  function closeLaneModal() {
+    if (actionBusy) return;
+    pendingDialogFocus = laneModalTrigger ?? trackerRoot;
+    laneModalOpen = false;
+    editingLane = null;
+    laneModalTrigger = null;
+    actionError = '';
+  }
+
+  async function submitLaneModal() {
+    const trimmed = editLaneName.trim();
+    if (!trimmed || actionBusy || !editLaneDirty) return;
+    const color = parseLaneColor(editLaneColor);
+    const saved = editingLane
+      ? await saveLane(editingLane, { name: trimmed, color, completed: editLaneCompleted })
+      : await addLane({ name: trimmed, color, completed: editLaneCompleted });
+    if (saved) {
+      pendingDialogFocus = laneModalTrigger ?? trackerRoot;
+      laneModalOpen = false;
+      editingLane = null;
+      laneModalTrigger = null;
+    }
+  }
+
+  function openDeleteConfirm(
+    target: { kind: 'lane'; lane: TrackerLane } | { kind: 'task'; task: TrackerTask },
+    trigger: HTMLElement | null = null
+  ) {
+    confirmDeleteTarget = target;
+    confirmDeleteTrigger = trigger;
+    actionError = '';
+  }
+
+  function closeDeleteConfirm() {
+    if (actionBusy) return;
+    pendingDialogFocus = confirmDeleteTrigger ?? trackerRoot;
+    confirmDeleteTarget = null;
+    confirmDeleteTrigger = null;
+    actionError = '';
+  }
+
+  async function submitDeleteConfirm() {
+    if (!confirmDeleteTarget || actionBusy) return;
+    const target = confirmDeleteTarget;
+    const deleted =
+      target.kind === 'lane' ? await removeLane(target.lane) : await removeTask(target.task);
+    if (deleted) {
+      pendingDialogFocus = confirmDeleteTrigger ?? trackerRoot;
+      confirmDeleteTarget = null;
+      confirmDeleteTrigger = null;
+    }
+  }
+
+  function copyTaskKey(task: TrackerTask) {
+    void navigator.clipboard
+      ?.writeText(task.key)
+      .then(() => {
+        actionNotice = `Copied ${task.key}.`;
+      })
+      .catch(() => {
+        actionError = `Could not copy ${task.key}.`;
+      });
+  }
+
+  function expandAllLanes() {
+    collapsedLanes.clear();
+  }
+
+  function collapseAllLanes() {
+    for (const lane of visibleLanes) collapsedLanes.add(entityKey(lane));
+  }
+
+  function closeContextMenu(restoreFocus = false) {
+    const trigger = contextMenu?.trigger ?? null;
+    contextMenu = null;
+    if (restoreFocus && trigger?.isConnected) {
+      void tick().then(() => trigger.focus({ preventScroll: true }));
+    }
+  }
+
+  function openTaskContextMenu(event: MouseEvent, task: TrackerTask, lane: TrackerLane) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    contextMenu = {
+      kind: 'task',
+      taskKey: entityKey(task),
+      laneKey: entityKey(lane),
+      x: event.clientX,
+      y: event.clientY,
+      trigger: event.currentTarget as HTMLElement
+    };
+  }
+
+  function openLaneContextMenu(event: MouseEvent, lane: TrackerLane) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    contextMenu = {
+      kind: 'lane',
+      laneKey: entityKey(lane),
+      x: event.clientX,
+      y: event.clientY,
+      trigger: event.currentTarget as HTMLElement
+    };
+  }
+
+  function openBoardContextMenu(event: MouseEvent) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    contextMenu = {
+      kind: 'board',
+      x: event.clientX,
+      y: event.clientY,
+      trigger: event.currentTarget as HTMLElement
+    };
+  }
+
+  function handleLaneContextMenuKey(event: KeyboardEvent, lane: TrackerLane) {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    const trigger = event.currentTarget as HTMLElement;
+    const bounds = trigger.getBoundingClientRect();
+    contextMenu = {
+      kind: 'lane',
+      laneKey: entityKey(lane),
+      x: bounds.left + 12,
+      y: bounds.bottom + 4,
+      trigger
+    };
+  }
+
+  function handleTaskContextMenuKey(event: KeyboardEvent, task: TrackerTask, lane: TrackerLane) {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    event.preventDefault();
+    const trigger = event.currentTarget as HTMLElement;
+    const bounds = trigger.getBoundingClientRect();
+    contextMenu = {
+      kind: 'task',
+      taskKey: entityKey(task),
+      laneKey: entityKey(lane),
+      x: bounds.left + 12,
+      y: bounds.bottom + 4,
+      trigger
+    };
+  }
+
+  const resolvedContextMenu = $derived.by(
+    (): { label: string; items: ContextMenuItem[] } | null => {
+      const activeMenu = contextMenu;
+      if (!activeMenu) return null;
+
+      if (activeMenu.kind === 'task') {
+        const task = board?.tasks.find((candidate) => entityKey(candidate) === activeMenu.taskKey);
+        const lane =
+          lanes.find((candidate) => entityKey(candidate) === activeMenu.laneKey) ??
+          (task ? laneForTask(task) : null);
+        if (!task || !lane) return null;
+        const mode = taskEditMode(task);
+        const editable = canEditTask(task);
+        const laneTasks = filteredTasks(lane);
+        const taskIndex = laneTasks.findIndex(
+          (candidate) => entityKey(candidate) === entityKey(task)
+        );
+        const otherLanes = lanes.filter((candidate) => entityKey(candidate) !== entityKey(lane));
+        const trigger = activeMenu.trigger;
+        const items: ContextMenuItem[] = [
+          {
+            id: 'open-task',
+            label:
+              mode === 'read-only'
+                ? $t('ui_task_details_c13142f7')
+                : mode === 'assignment'
+                  ? $t('ui_assign_task_46af52bb')
+                  : $t('ui_edit_task_cf1368a3'),
+            icon: mode === 'read-only' ? 'kanban' : 'edit',
+            disabled: actionBusy,
+            onSelect: () => openTask(task, trigger)
+          },
+          {
+            id: 'copy-task-key',
+            label: `Copy ${task.key}`,
+            icon: 'copy',
+            onSelect: () => copyTaskKey(task)
+          }
+        ];
+
+        if (editable) {
+          if (activeFilterCount === 0) {
+            items.push(
+              { kind: 'separator', id: 'sep-task-order' },
+              {
+                id: 'move-task-up',
+                label: $t('ui_move_up_c66feb5e'),
+                disabled: actionBusy || taskIndex <= 0,
+                onSelect: () => void moveTask(task, lane, taskIndex - 1)
+              },
+              {
+                id: 'move-task-down',
+                label: $t('ui_move_down_40bb50da'),
+                disabled: actionBusy || taskIndex < 0 || taskIndex >= laneTasks.length - 1,
+                onSelect: () => void moveTask(task, lane, taskIndex + 1)
+              }
+            );
+          }
+
+          if (otherLanes.length > 0) {
+            items.push(
+              { kind: 'separator', id: 'sep-task-move' },
+              { kind: 'header', id: 'header-task-move', label: 'Move to status' }
+            );
+            for (const targetLane of otherLanes) {
+              items.push({
+                id: `move-to-${entityKey(targetLane)}`,
+                label: targetLane.name,
+                disabled: actionBusy,
+                onSelect: () =>
+                  void moveTask(task, targetLane, trackerTasksForLane(board, targetLane).length)
+              });
+            }
+          }
+
+          items.push(
+            { kind: 'separator', id: 'sep-task-delete' },
+            {
+              id: 'delete-task',
+              label: 'Delete task',
+              icon: 'trash',
+              danger: true,
+              disabled: actionBusy,
+              onSelect: () => openDeleteConfirm({ kind: 'task', task }, trigger)
+            }
+          );
+        }
+
+        return { label: `${task.key} task menu`, items };
+      }
+
+      if (activeMenu.kind === 'lane') {
+        const lane = lanes.find((candidate) => entityKey(candidate) === activeMenu.laneKey);
+        if (!lane) return null;
+        const laneIndex = lanes.findIndex((candidate) => entityKey(candidate) === entityKey(lane));
+        const collapsed = collapsedLanes.has(entityKey(lane));
+        const deleteBlocked = deleteLaneBlockReason(lane);
+        const trigger = activeMenu.trigger;
+        const items: ContextMenuItem[] = [];
+
+        if (canCreate) {
+          items.push({
+            id: 'create-task-in-lane',
+            label: `Create task in ${lane.name}`,
+            icon: 'plus',
+            disabled: actionBusy,
+            onSelect: () => openCreateTask(lane, trigger)
+          });
+        }
+
+        items.push({
+          id: 'toggle-lane',
+          label: collapsed ? 'Expand status' : 'Collapse status',
+          icon: collapsed ? 'chevron-down' : 'chevron-right',
+          onSelect: () => toggleLane(lane)
+        });
+
+        if (canManageTracker) {
+          items.push(
+            { kind: 'separator', id: 'sep-lane-manage' },
+            {
+              id: 'edit-lane',
+              label: 'Edit status',
+              icon: 'edit',
+              disabled: actionBusy,
+              onSelect: () => openLaneModal(lane, trigger)
+            },
+            {
+              id: 'move-lane-up',
+              label: 'Move status up',
+              disabled: actionBusy || laneIndex <= 0,
+              onSelect: () => void moveLane(lane, laneIndex - 1)
+            },
+            {
+              id: 'move-lane-down',
+              label: 'Move status down',
+              disabled: actionBusy || laneIndex < 0 || laneIndex >= lanes.length - 1,
+              onSelect: () => void moveLane(lane, laneIndex + 1)
+            },
+            {
+              id: 'toggle-lane-completed',
+              label: lane.completed ? 'Unmark as completed' : 'Mark as completed',
+              icon: 'check',
+              disabled: actionBusy,
+              onSelect: () => void saveLane(lane, { completed: !lane.completed })
+            },
+            {
+              id: 'delete-lane',
+              label: $t('ui_delete_status_bb9cdd89'),
+              icon: 'trash',
+              danger: true,
+              disabled: actionBusy || Boolean(deleteBlocked),
+              title: deleteBlocked || $t('ui_delete_status_bb9cdd89'),
+              subtitle: deleteBlocked || undefined,
+              onSelect: () => openDeleteConfirm({ kind: 'lane', lane }, trigger)
+            },
+            { kind: 'separator', id: 'sep-lane-settings' },
+            {
+              id: 'open-board-settings',
+              label: $t('ui_board_settings_f6275e06'),
+              icon: 'settings',
+              disabled: actionBusy,
+              onSelect: () => openSettings(trigger)
+            }
+          );
+        } else {
+          items.push(
+            { kind: 'separator', id: 'sep-lane-refresh' },
+            {
+              id: 'refresh-board',
+              label: 'Refresh board',
+              icon: 'kanban',
+              disabled: refreshing || loading,
+              onSelect: () => void reload(false)
+            }
+          );
+        }
+
+        return { label: `${lane.name} status menu`, items };
+      }
+
+      const trigger = activeMenu.trigger;
+      const items: ContextMenuItem[] = [];
+      if (canCreate && lanes.length > 0) {
+        items.push({
+          id: 'board-create-task',
+          label: $t('ui_create_task_6f541e1b'),
+          icon: 'plus',
+          disabled: actionBusy,
+          onSelect: () => openCreateTask(null, trigger)
+        });
+      }
+      if (canManageTracker && board) {
+        items.push(
+          {
+            id: 'board-add-lane',
+            label: $t('ui_add_status_6d04ba00'),
+            icon: 'plus',
+            disabled: actionBusy,
+            onSelect: () => openLaneModal(null, trigger)
+          },
+          {
+            id: 'board-settings',
+            label: $t('ui_board_settings_f6275e06'),
+            icon: 'settings',
+            disabled: actionBusy,
+            onSelect: () => openSettings(trigger)
+          }
+        );
+      }
+      if (visibleLanes.length > 0) {
+        const anyCollapsed = visibleLanes.some((lane) => collapsedLanes.has(entityKey(lane)));
+        const anyExpanded = visibleLanes.some((lane) => !collapsedLanes.has(entityKey(lane)));
+        if (items.length > 0) items.push({ kind: 'separator', id: 'sep-board-lanes' });
+        if (anyCollapsed) {
+          items.push({
+            id: 'expand-all-lanes',
+            label: 'Expand all statuses',
+            icon: 'chevron-down',
+            onSelect: expandAllLanes
+          });
+        }
+        if (anyExpanded) {
+          items.push({
+            id: 'collapse-all-lanes',
+            label: 'Collapse all statuses',
+            icon: 'chevron-right',
+            onSelect: collapseAllLanes
+          });
+        }
+      }
+      if (activeFilterCount > 0) {
+        items.push({
+          id: 'clear-filters',
+          label: $t('ui_clear_filters_7179ea00'),
+          icon: 'x',
+          onSelect: resetFilters
+        });
+      }
+      if (items.length > 0) items.push({ kind: 'separator', id: 'sep-board-refresh' });
+      items.push({
+        id: 'board-refresh',
+        label: 'Refresh board',
+        icon: 'kanban',
+        disabled: refreshing || loading,
+        onSelect: () => void reload(false)
+      });
+
+      return { label: 'Task board menu', items };
+    }
+  );
 
   function priorityLabel(priority: TrackerPriority): string {
     if (priority === 'none') return 'None';
@@ -645,21 +1200,21 @@
 <svelte:window
   onblur={clearDrag}
   onlostpointercapture={(event) => {
-    if (pointer?.id === event.pointerId) clearDrag();
+    if (pointer?.id === event.pointerId || lanePointer?.id === event.pointerId) clearDrag();
   }}
   onkeydown={(event) => {
     if (event.key === 'Escape') clearDrag();
   }}
 />
 
-{#if draggedTaskKey && pointer}
+{#if (draggedTaskKey && pointer) || (draggedLaneKey && lanePointer)}
   <div
     class="task-drag-preview"
     aria-hidden="true"
     style:left={`clamp(8px, ${dragX + 12}px, 100vw - min(16rem, 80vw) - 8px)`}
     style:top={`min(${dragY + 12}px, 100dvh - 3rem)`}
   >
-    {pointer.task.title}
+    {pointer ? pointer.task.title : lanePointer?.lane.name}
   </div>
 {/if}
 
@@ -668,6 +1223,7 @@
   class="task-tracker"
   tabindex="-1"
   aria-labelledby="task-tracker-title"
+  oncontextmenu={openBoardContextMenu}
 >
   <span class="visually-hidden" aria-live="polite">{actionNotice}</span>
   <header class="tracker-heading">
@@ -776,7 +1332,7 @@
     {/if}
   </div>
 
-  {#if actionError && !taskDialogOpen && !settingsOpen}
+  {#if actionError && !taskDialogOpen && !settingsOpen && !laneModalOpen && !confirmDeleteTarget}
     <div class="tracker-action-error" role="alert">
       <span>{actionError}</span>
       <button type="button" onclick={() => (actionError = '')}>{$t('ui_dismiss_48845bff')}</button>
@@ -828,26 +1384,45 @@
     </div>
   {:else if board}
     <div class="tracker-lanes" aria-label={$t('ui_task_statuses_0e798df6')}>
-      {#each visibleLanes as lane (entityKey(lane))}
+      {#each visibleLanes as lane, laneIndex (entityKey(lane))}
         {@const tasks = filteredTasks(lane)}
         {@const collapsed = collapsedLanes.has(entityKey(lane))}
+        {@const laneMovable = canManageTracker && !filters.hideCompleted && lanes.length > 1}
         <section
+          class:dragging={draggedLaneKey === entityKey(lane)}
           class:drop-target={dropLaneKey === entityKey(lane)}
+          class:lane-drop-before={draggedLaneKey !== '' && dropLaneBoundary === laneIndex}
+          class:lane-drop-after={draggedLaneKey !== '' &&
+            dropLaneBoundary === visibleLanes.length &&
+            laneIndex + 1 === visibleLanes.length}
           class:completed-lane={lane.completed}
           class="tracker-lane"
           style:--lane-color={trackerColor(lane.color)}
           aria-labelledby={`tracker-lane-${lane.id}`}
           data-drop-lane={entityKey(lane)}
+          data-lane-index={laneIndex}
           data-task-count={tasks.length}
+          oncontextmenu={(event) => openLaneContextMenu(event, lane)}
         >
           <header class="lane-heading">
             <button
               class="lane-toggle"
+              class:grabbable={laneMovable && !actionBusy}
               type="button"
               aria-expanded={!collapsed}
               aria-controls={`tracker-lane-tasks-${lane.id}`}
-              onclick={() => toggleLane(lane)}
+              onpointerdown={(event) => startLanePointer(event, lane)}
+              onpointermove={moveLanePointer}
+              onpointerup={releaseLanePointer}
+              ondragstart={(event) => event.preventDefault()}
+              onkeydown={(event) => handleLaneContextMenuKey(event, lane)}
+              onclick={(event) => {
+                if (!event.detail || !suppressLaneClick) toggleLane(lane);
+              }}
             >
+              {#if laneMovable && !actionBusy}
+                <span class="lane-drag-grip" aria-hidden="true"></span>
+              {/if}
               <Icon name={collapsed ? 'chevron-right' : 'chevron-down'} size={16} />
               <span class="lane-state-icon" aria-hidden="true">{laneGlyph(lane)}</span>
               <strong id={`tracker-lane-${lane.id}`}>{lane.name}</strong>
@@ -887,6 +1462,7 @@
                   class:drop-after={dropLaneKey === entityKey(lane) &&
                     dropIndex === tasks.length &&
                     index + 1 === tasks.length}
+                  oncontextmenu={(event) => openTaskContextMenu(event, task, lane)}
                 >
                   <button
                     class="task-summary"
@@ -900,6 +1476,7 @@
                     onpointermove={movePointer}
                     onpointerup={releasePointer}
                     ondragstart={(event) => event.preventDefault()}
+                    onkeydown={(event) => handleTaskContextMenuKey(event, task, lane)}
                     onclick={(event) => {
                       if (!event.detail || !suppressClick) openTask(task, event.currentTarget);
                     }}
@@ -1044,7 +1621,9 @@
       busy={actionBusy}
       error={actionError}
       onSave={saveTask}
-      onDelete={removeTask}
+      onDelete={async () => {
+        await removeTask();
+      }}
       onClose={closeTaskDialog}
     />
   {/key}
@@ -1056,14 +1635,202 @@
     {lanes}
     busy={actionBusy}
     error={actionError}
+    onSaveBoard={(patch) => saveSettings(patch)}
     onPrefix={(prefix) => saveSettings({ key_prefix: prefix })}
     onFields={(fields) => saveSettings({ custom_fields: fields })}
-    onCreateLane={addLane}
-    onUpdateLane={saveLane}
+    onCreateLane={async (request) => {
+      await addLane(request);
+    }}
+    onUpdateLane={async (lane, patch) => {
+      await saveLane(lane, patch);
+    }}
     onMoveLane={moveLane}
-    onDeleteLane={removeLane}
+    onDeleteLane={async (lane) => {
+      await removeLane(lane);
+    }}
     onClose={closeSettingsDialog}
   />
+{/if}
+
+{#if contextMenu && resolvedContextMenu}
+  <ContextMenu
+    x={contextMenu.x}
+    y={contextMenu.y}
+    label={resolvedContextMenu.label}
+    items={resolvedContextMenu.items}
+    onClose={closeContextMenu}
+  />
+{/if}
+
+{#if laneModalOpen}
+  <div class="tracker-quick-dialog-layer" use:portal>
+    <button
+      class="tracker-quick-dialog-backdrop"
+      type="button"
+      aria-label={$t('ui_close_7d9eb7ac')}
+      disabled={actionBusy}
+      onclick={closeLaneModal}
+    ></button>
+    <div
+      class="tracker-quick-dialog"
+      role="dialog"
+      tabindex="-1"
+      aria-modal="true"
+      aria-labelledby="tracker-lane-modal-title"
+      aria-busy={actionBusy}
+      onkeydown={(event) => {
+        if (event.key === 'Escape' && !actionBusy) {
+          event.preventDefault();
+          closeLaneModal();
+        }
+      }}
+    >
+      <header>
+        <div>
+          <span>{$t('ui_task_tracker_b7794464')}</span>
+          <h2 id="tracker-lane-modal-title">
+            {editingLane ? 'Edit status' : $t('ui_add_status_6d04ba00')}
+          </h2>
+        </div>
+        <button
+          type="button"
+          disabled={actionBusy}
+          aria-label={$t('ui_close_7d9eb7ac')}
+          onclick={closeLaneModal}
+        >
+          <Icon name="x" size={20} />
+        </button>
+      </header>
+
+      <form
+        class="tracker-quick-dialog-body"
+        onsubmit={(event) => {
+          event.preventDefault();
+          void submitLaneModal();
+        }}
+      >
+        <label class="tracker-quick-field">
+          <span>{$t('ui_status_name_9d1ac7a5')}</span>
+          <input
+            bind:this={laneNameInput}
+            bind:value={editLaneName}
+            maxlength="100"
+            placeholder={$t('ui_new_status_be57ae1f')}
+            autocomplete="off"
+            required
+            disabled={actionBusy}
+          />
+        </label>
+
+        <div class="tracker-quick-field">
+          <span>Color</span>
+          <ColorPicker
+            bind:value={editLaneColor}
+            label={editingLane
+              ? `Color for ${editingLane.name}`
+              : $t('ui_new_status_color_c6d17406')}
+            disabled={actionBusy}
+          />
+        </div>
+
+        <label class="tracker-quick-checkbox">
+          <input bind:checked={editLaneCompleted} type="checkbox" disabled={actionBusy} />
+          <span>{$t('ui_completed_22a970d2')}</span>
+        </label>
+
+        {#if actionError}
+          <p class="tracker-quick-error" role="alert">{actionError}</p>
+        {/if}
+
+        <div class="tracker-quick-actions">
+          <button type="button" disabled={actionBusy} onclick={closeLaneModal}>
+            {$t('ui_cancel_19766ed6')}
+          </button>
+          <button
+            class="primary"
+            type="submit"
+            disabled={actionBusy || !editLaneName.trim() || !editLaneDirty}
+          >
+            {editingLane ? $t('ui_save_1509f561') : $t('ui_add_status_6d04ba00')}
+          </button>
+        </div>
+      </form>
+    </div>
+  </div>
+{/if}
+
+{#if confirmDeleteTarget}
+  <div class="tracker-quick-dialog-layer" use:portal>
+    <button
+      class="tracker-quick-dialog-backdrop"
+      type="button"
+      aria-label={$t('ui_close_7d9eb7ac')}
+      disabled={actionBusy}
+      onclick={closeDeleteConfirm}
+    ></button>
+    <div
+      class="tracker-quick-dialog"
+      role="alertdialog"
+      tabindex="-1"
+      aria-modal="true"
+      aria-labelledby="tracker-delete-modal-title"
+      aria-busy={actionBusy}
+      onkeydown={(event) => {
+        if (event.key === 'Escape' && !actionBusy) {
+          event.preventDefault();
+          closeDeleteConfirm();
+        }
+      }}
+    >
+      <header>
+        <div>
+          <span>{$t('ui_task_tracker_b7794464')}</span>
+          <h2 id="tracker-delete-modal-title">
+            {confirmDeleteTarget.kind === 'lane' ? $t('ui_delete_status_bb9cdd89') : 'Delete task'}
+          </h2>
+        </div>
+        <button
+          type="button"
+          disabled={actionBusy}
+          aria-label={$t('ui_close_7d9eb7ac')}
+          onclick={closeDeleteConfirm}
+        >
+          <Icon name="x" size={20} />
+        </button>
+      </header>
+
+      <div class="tracker-quick-dialog-body">
+        {#if confirmDeleteTarget.kind === 'lane'}
+          <p class="tracker-quick-copy">
+            Delete status <strong>{confirmDeleteTarget.lane.name}</strong>? This cannot be undone.
+          </p>
+        {:else}
+          <p class="tracker-quick-copy">
+            Delete task <strong>{confirmDeleteTarget.task.key}</strong> ({confirmDeleteTarget.task
+              .title})? This cannot be undone.
+          </p>
+        {/if}
+
+        {#if actionError}
+          <p class="tracker-quick-error" role="alert">{actionError}</p>
+        {/if}
+
+        <div class="tracker-quick-actions">
+          <button type="button" disabled={actionBusy} onclick={closeDeleteConfirm}>
+            {$t('ui_cancel_19766ed6')}
+          </button>
+          <button
+            class="danger"
+            type="button"
+            disabled={actionBusy}
+            onclick={() => void submitDeleteConfirm()}
+          >
+            {confirmDeleteTarget.kind === 'lane' ? $t('ui_delete_status_bb9cdd89') : 'Delete task'}
+          </button>
+        </div>
+      </div>
+    </div>
+  </div>
 {/if}
 
 <style>
@@ -1349,6 +2116,28 @@
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--lane-color) 20%, transparent);
   }
 
+  .tracker-lane.dragging {
+    opacity: 0.48;
+  }
+
+  .tracker-lane.lane-drop-before::after,
+  .tracker-lane.lane-drop-after::after {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    inset-inline: 0.25rem;
+    top: -0.52rem;
+    height: 3px;
+    border-radius: 999px;
+    background: var(--accent);
+    box-shadow: 0 0 10px color-mix(in srgb, var(--accent) 55%, transparent);
+  }
+
+  .tracker-lane.lane-drop-after::after {
+    top: auto;
+    bottom: -0.52rem;
+  }
+
   .lane-heading {
     min-height: 54px;
     justify-content: space-between;
@@ -1366,6 +2155,32 @@
     background: transparent;
     text-align: left;
     cursor: pointer;
+  }
+
+  .lane-toggle.grabbable {
+    cursor: grab;
+    user-select: none;
+  }
+
+  .lane-toggle.grabbable:active {
+    cursor: grabbing;
+  }
+
+  .lane-drag-grip {
+    display: inline-grid;
+    width: 14px;
+    height: 22px;
+    flex: 0 0 auto;
+    place-items: center;
+    touch-action: none;
+    color: var(--text-muted);
+  }
+
+  .lane-drag-grip::after {
+    content: '';
+    width: 10px;
+    height: 16px;
+    background: radial-gradient(circle, currentColor 1.5px, transparent 1.7px) 0 0 / 5px 5px;
   }
 
   .lane-state-icon {
@@ -1890,6 +2705,172 @@
       width: 34px;
       color: transparent;
     }
+  }
+
+  .tracker-quick-dialog-layer {
+    position: fixed;
+    z-index: 1250;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    padding: 1rem;
+  }
+
+  .tracker-quick-dialog-backdrop {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    border: 0;
+    background: rgb(4 8 15 / 72%);
+    backdrop-filter: blur(3px);
+  }
+
+  .tracker-quick-dialog {
+    position: relative;
+    width: min(440px, 100%);
+    max-height: min(620px, calc(100dvh - 2rem));
+    overflow: auto;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    background: var(--surface-raised);
+    box-shadow: var(--shadow-lg);
+  }
+
+  .tracker-quick-dialog header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    border-bottom: 1px solid var(--line-soft);
+    padding: 1rem 1.15rem;
+  }
+
+  .tracker-quick-dialog header span {
+    display: block;
+    color: var(--text-muted);
+    font-size: 0.66rem;
+    font-weight: 800;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+  }
+
+  .tracker-quick-dialog header h2 {
+    margin: 0.15rem 0 0;
+    font-family: var(--font-display);
+    font-size: 1.15rem;
+    letter-spacing: -0.02em;
+  }
+
+  .tracker-quick-dialog header button {
+    display: inline-flex;
+    width: 36px;
+    height: 36px;
+    align-items: center;
+    justify-content: center;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    color: var(--text-soft);
+    background: var(--surface-subtle);
+    cursor: pointer;
+  }
+
+  .tracker-quick-dialog header button:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .tracker-quick-dialog-body {
+    display: grid;
+    gap: 1rem;
+    padding: 1.15rem;
+  }
+
+  .tracker-quick-field {
+    display: grid;
+    gap: 0.4rem;
+  }
+
+  .tracker-quick-field > span {
+    color: var(--text-soft);
+    font-size: 0.78rem;
+    font-weight: 700;
+  }
+
+  .tracker-quick-field input {
+    min-height: 40px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0.5rem 0.75rem;
+    color: var(--text);
+    background: var(--surface);
+    font: inherit;
+  }
+
+  .tracker-quick-checkbox {
+    display: flex;
+    align-items: center;
+    gap: 0.55rem;
+    color: var(--text-soft);
+    font-size: 0.84rem;
+    font-weight: 600;
+    cursor: pointer;
+  }
+
+  .tracker-quick-copy {
+    margin: 0;
+    color: var(--text-soft);
+    font-size: 0.88rem;
+    line-height: 1.5;
+  }
+
+  .tracker-quick-error {
+    margin: 0;
+    color: var(--danger);
+    font-size: 0.8rem;
+    font-weight: 650;
+  }
+
+  .tracker-quick-actions {
+    display: flex;
+    justify-content: flex-end;
+    gap: 0.6rem;
+    padding-top: 0.25rem;
+  }
+
+  .tracker-quick-actions button {
+    min-height: 38px;
+    border: 1px solid var(--line);
+    border-radius: 10px;
+    padding: 0.45rem 0.95rem;
+    color: var(--text-soft);
+    background: var(--surface-subtle);
+    font: inherit;
+    font-size: 0.82rem;
+    font-weight: 700;
+    cursor: pointer;
+  }
+
+  .tracker-quick-actions button:hover:not(:disabled) {
+    color: var(--text);
+    background: var(--surface-hover);
+  }
+
+  .tracker-quick-actions button.primary {
+    border-color: var(--accent);
+    color: var(--on-accent);
+    background: var(--accent);
+  }
+
+  .tracker-quick-actions button.danger {
+    border-color: var(--danger);
+    color: var(--danger);
+    background: var(--danger-soft);
+  }
+
+  .tracker-quick-actions button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
   }
 
   @media (prefers-reduced-motion: reduce) {

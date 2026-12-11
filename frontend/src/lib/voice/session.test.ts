@@ -12,6 +12,7 @@ import type { Channel } from '$lib/chat/types';
 
 import {
   decodeNativeVideoFrame,
+  nextNativeVideoFrame,
   attachVideo,
   NativeVideoPresentation,
   expectedVoicePolicy,
@@ -1102,6 +1103,24 @@ describe('native camera and share frame identity', () => {
     expect(decodeNativeVideoFrame(packet('KVD2').slice(0, 15))).toBeNull();
   });
 
+  it('requests the physical display size and retains the pixels of an IPC packet view', async () => {
+    const data = packet('KVD2', 1);
+    data.set([10, 20, 30, 255], data.length - 4);
+    const storage = new Uint8Array(data.length + 8);
+    storage.set(data, 4);
+    const invoke = vi.fn().mockResolvedValue(storage.subarray(4, 4 + data.length));
+    vi.stubGlobal('window', {
+      innerWidth: 960,
+      innerHeight: 540,
+      devicePixelRatio: 1.5,
+      __TAURI__: { core: { invoke } }
+    });
+    const frame = await nextNativeVideoFrame();
+    expect(invoke).toHaveBeenCalledWith('native_voice_next_video', { view: [1440, 810] });
+    expect(frame?.image.rgba.buffer).toBe(storage.buffer);
+    expect(frame?.image.rgba).toEqual(new Uint8ClampedArray([10, 20, 30, 255]));
+  });
+
   it('keeps published shares visible between frames and clears ended shares in both views', () => {
     const video = new NativeVideoPresentation();
     const alice = {
@@ -1144,6 +1163,10 @@ describe('native camera and share frame identity', () => {
     expect(video.tiles()).toEqual([
       expect.objectContaining({ source: Track.Source.Camera, name: 'Alice Maple' })
     ]);
+    alice.camera = false;
+    video.setStatus({ state: 'connected', remote_participants: { alice } });
+    video.applyFrame(decodeNativeVideoFrame(packet('KVD2', 0))!);
+    expect(video.tiles()).toEqual([]);
     video.setStatus({ state: 'disconnected' });
     expect(video.tiles()).toEqual([]);
   });

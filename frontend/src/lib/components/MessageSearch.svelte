@@ -1332,8 +1332,11 @@
     margin: 0;
   }
   legend {
-    font-weight: 700;
-    margin-bottom: 0.5rem;
+    width: 100%;
+    margin-bottom: var(--space-xs);
+    padding: 0;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   .chips {
     display: flex;

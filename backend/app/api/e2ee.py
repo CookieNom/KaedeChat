@@ -36,6 +36,7 @@ from app.chat.e2ee import (
     E2EE_PROTOCOL_MLS_10,
     E2EE_SUITE_MLS_128,
     RELEASE_ACCOUNT_VAULT_LEASE,
+    RENEW_ACCOUNT_VAULT_LEASE,
     account_vault_lease_key,
     channel_encryption_policy_payload,
     validate_channel_encryption_policy,
@@ -919,6 +920,30 @@ async def update_account_vault(
     )
     await session.commit()
     return {"vault": render_account_vault(vault)}
+
+
+@router.post("/vault/lease/renew")
+async def renew_account_vault_lease(
+    payload: AccountVaultLeaseRelease,
+    auth: AuthenticatedUser = Depends(require_user),
+    redis: Redis = Depends(get_redis),
+) -> dict[str, int]:
+    renewed = await cast(
+        Awaitable[object],
+        redis.eval(
+            RENEW_ACCOUNT_VAULT_LEASE,
+            1,
+            account_vault_lease_key(auth.user.id, auth.user.origin_domain),
+            payload.lease_token,
+            str(ACCOUNT_VAULT_LEASE_TTL_SECONDS),
+        ),
+    )
+    if int(cast(int | str, renewed)) != 1:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail={"code": "E2EE_ACCOUNT_VAULT_LEASE_EXPIRED"},
+        )
+    return {"expires_in": ACCOUNT_VAULT_LEASE_TTL_SECONDS}
 
 
 @router.post("/vault/lease/release", status_code=status.HTTP_204_NO_CONTENT)

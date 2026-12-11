@@ -421,7 +421,7 @@ async def test_remote_photodna_match_is_preserved_privately_and_never_cached(
         finally:
             await response.aclose()
 
-    async def scan(data: bytes, _settings: object) -> PhotoDNAFinding:
+    async def scan(data: bytes, _settings: object, **_kwargs: object) -> PhotoDNAFinding:
         assert data == body
         return PhotoDNAFinding(
             tracking_id="tracking",

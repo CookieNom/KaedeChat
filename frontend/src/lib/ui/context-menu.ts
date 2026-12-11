@@ -45,3 +45,29 @@ export function placeContextMenu(element: HTMLElement, pointerX: number, pointer
   element.style.setProperty('right', 'auto');
   element.style.setProperty('bottom', 'auto');
 }
+
+const NON_TEXT_INPUT_TYPES = new Set([
+  'button',
+  'checkbox',
+  'color',
+  'file',
+  'hidden',
+  'image',
+  'radio',
+  'range',
+  'reset',
+  'submit'
+]);
+
+export function shouldAllowNativeContextMenu(target: EventTarget | null): boolean {
+  const element =
+    target instanceof Element ? target : target instanceof Node ? target.parentElement : null;
+  if (!element) return false;
+  if (element.closest('textarea, [contenteditable="true"], [contenteditable=""]')) return true;
+  const input = element.closest('input');
+  if (input) {
+    const type = (input.getAttribute('type') || 'text').toLowerCase();
+    return !NON_TEXT_INPUT_TYPES.has(type);
+  }
+  return false;
+}

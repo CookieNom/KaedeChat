@@ -124,6 +124,24 @@ abstract final class KaedeRadius {
   static const pill = 999.0;
 }
 
+/// Vertical and horizontal rhythm shared across forms, panels, and settings.
+abstract final class KaedeSpacing {
+  /// Tight coupling between a heading/label and its helper description.
+  static const xxs = 4.0;
+
+  /// Compact gap between related controls or list rows.
+  static const xs = 8.0;
+
+  /// Standard gap between a field header block and its control group.
+  static const sm = 12.0;
+
+  /// Standard gap between form fields or adjacent groups.
+  static const md = 16.0;
+
+  /// Section break between distinct settings blocks.
+  static const lg = 24.0;
+}
+
 /// Status bar and navigation bar styling for the dark shell.
 const kaedeSystemOverlay = SystemUiOverlayStyle(
   statusBarColor: Colors.transparent,

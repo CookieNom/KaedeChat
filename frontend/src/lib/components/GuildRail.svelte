@@ -524,9 +524,10 @@
       <span>{$t('ui_server_settings_f2c21feb')}</span>
       <Icon name="chevron-right" size={15} />
     </button>
-    <button type="button" role="menuitem" tabindex="-1" onclick={() => void markServerRead()}
-      >{$t('chat_mark_server_read')}</button
-    >
+    <button type="button" role="menuitem" tabindex="-1" onclick={() => void markServerRead()}>
+      <Icon name="check" size={17} />
+      <span>{$t('chat_mark_server_read')}</span>
+    </button>
     {#if readError}<p role="alert">{readError}</p>{/if}
     {#if settingsSubmenuOpen}
       <div
@@ -543,7 +544,8 @@
           href={guildSettingsPath(guildContextMenu.guild)}
           onclick={() => closeGuildContextMenu()}
         >
-          <Icon name="settings" size={17} />{$t('ui_overview_d4b1ea57')}
+          <Icon name="settings" size={17} />
+          <span>{$t('ui_overview_d4b1ea57')}</span>
         </a>
         <a
           role="menuitem"
@@ -551,7 +553,8 @@
           href={directoryHref(guildContextMenu.guild)}
           onclick={() => closeGuildContextMenu()}
         >
-          <Icon name="sparkles" size={17} />{$t('ui_app_directory_a9c3e633')}
+          <Icon name="sparkles" size={17} />
+          <span>{$t('ui_app_directory_a9c3e633')}</span>
         </a>
       </div>
     {/if}
@@ -606,7 +609,9 @@
   .guild-context-menu,
   .guild-settings-submenu {
     z-index: 300;
-    width: 220px;
+    min-width: 220px;
+    width: max-content;
+    max-width: min(280px, calc(100vw - 24px));
     box-sizing: border-box;
     border: 1px solid var(--line);
     border-radius: 10px;
@@ -622,12 +627,11 @@
 
   .guild-context-menu button,
   .guild-context-menu a {
-    display: grid;
+    display: flex;
     width: 100%;
     min-height: 38px;
     box-sizing: border-box;
-    grid-template-columns: 20px 1fr auto;
-    gap: 8px;
+    gap: var(--space-xs);
     align-items: center;
     border: 0;
     border-radius: 6px;
@@ -635,10 +639,25 @@
     color: inherit;
     background: transparent;
     font: inherit;
-    font-weight: 700;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
     text-align: left;
     text-decoration: none;
+    white-space: nowrap;
     cursor: pointer;
+  }
+
+  .guild-context-menu button > span,
+  .guild-context-menu a > span {
+    flex: 1 1 auto;
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  .guild-context-menu button :global(svg),
+  .guild-context-menu a :global(svg) {
+    flex: 0 0 auto;
   }
 
   .guild-context-menu button:hover,

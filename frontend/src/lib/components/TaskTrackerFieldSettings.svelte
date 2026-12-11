@@ -3,10 +3,14 @@
   let {
     fields,
     busy = false,
+    resetNonce = 0,
+    hasPendingEdit = $bindable(false),
     onSave
   }: {
     fields: TrackerField[];
     busy?: boolean;
+    resetNonce?: number;
+    hasPendingEdit?: boolean;
     onSave?: (fields: TrackerField[]) => Promise<void> | void;
   } = $props();
   let editing = $state<string | null>(null);
@@ -15,6 +19,19 @@
   let choices = $state('');
   let removing = $state('');
   let localError = $state('');
+  let lastResetNonce = 0;
+
+  $effect(() => {
+    if (resetNonce !== lastResetNonce) {
+      lastResetNonce = resetNonce;
+      editing = null;
+      name = '';
+      type = 'text';
+      choices = '';
+      removing = '';
+      localError = '';
+    }
+  });
   function edit(field?: TrackerField) {
     editing = field?.id ?? '';
     name = field?.name ?? '';
@@ -38,6 +55,11 @@
       ) !== JSON.stringify(field.options)
     );
   });
+  $effect(() => {
+    hasPendingEdit =
+      editing !== null && (editing ? dirty : name.trim().length > 0 || choices.trim().length > 0);
+  });
+
   async function save() {
     if (busy || !name.trim() || !dirty) return;
     const options = ['select', 'multiselect'].includes(type)
@@ -124,8 +146,10 @@
           <button
             type="button"
             disabled={busy}
-            onclick={() => void onSave?.(fields.filter((f) => f.id !== field.id))}
-            >Remove field and values</button
+            onclick={() => {
+              removing = '';
+              void onSave?.(fields.filter((f) => f.id !== field.id));
+            }}>Remove field and values</button
           ><button type="button" disabled={busy} onclick={() => (removing = '')}>Keep field</button>
         </div>
       {/if}

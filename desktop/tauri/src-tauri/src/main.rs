@@ -2,10 +2,15 @@
 
 mod diagnostics;
 mod themes;
+#[cfg(any(windows, test))]
+mod webview_recovery;
 #[cfg(target_os = "windows")]
 mod windows_hotkeys;
+#[cfg(target_os = "windows")]
+mod windows_webview;
 
 use std::{
+    borrow::Cow,
     collections::{BTreeMap, BTreeSet, VecDeque},
     fmt::Display,
     net::IpAddr,
@@ -62,6 +67,7 @@ use tokio::sync::{Mutex, Notify, RwLock, mpsc, oneshot};
 type NativeSession = SessionManager<SystemCredentialVault, EmbeddedTurnstile>;
 
 const AUTOSTART_ARGUMENT: &str = "--kaede-autostart";
+const MAIN_TRAY_ID: &str = "main";
 
 fn is_autostart_launch(arguments: &[String]) -> bool {
     arguments
@@ -637,90 +643,148 @@ fn native_autostart_set(
     native_autostart_status(app)
 }
 
-#[tauri::command]
-async fn native_update_check(app: AppHandle) -> Result<NativeUpdateStatus, NativeError> {
-    let current_version = app.package_info().version.to_string();
+async fn check_desktop_update(
+    app: &AppHandle,
+    diagnostics: &diagnostics::DiagnosticsManager,
+) -> Result<(NativeUpdateStatus, Option<tauri_plugin_updater::Update>), NativeError> {
+    let mut status = NativeUpdateStatus {
+        current_version: app.package_info().version.to_string(),
+        supported: true,
+        support_message: None,
+        available: false,
+        version: None,
+        notes: None,
+        published_at: None,
+    };
     #[cfg(target_os = "linux")]
     if std::env::var_os("APPIMAGE").is_none() {
-        return Ok(NativeUpdateStatus {
-            current_version,
-            supported: false,
-            support_message: Some(
-                "Automatic installation is available for the AppImage build. Package-manager installations should be updated through that package manager.",
-            ),
-            available: false,
-            version: None,
-            notes: None,
-            published_at: None,
-        });
+        status.supported = false;
+        status.support_message = Some(
+            "Automatic installation is available for the AppImage build. Package-manager installations should be updated through that package manager.",
+        );
+        return Ok((status, None));
     }
-    let updater = app.updater().map_err(|error| {
-        NativeError::operation(
-            "UPDATE_CONFIGURATION_FAILED",
-            "Kaede could not initialize its signed update checker.",
-            error,
-        )
-    })?;
+    let builder = app.updater_builder();
+    #[cfg(target_os = "windows")]
+    let builder = {
+        let handle = app.clone();
+        // Windows launches the installer after this hook and can still reject it.
+        // Keep the windows and their resources alive until the plugin exits the process.
+        builder.on_before_exit(move || {
+            if let Some(tray) = handle.tray_by_id(MAIN_TRAY_ID) {
+                let _ = tray.set_visible(false);
+            }
+            handle.state::<NativeState>().diagnostics.mark_clean_exit();
+        })
+    };
+    let updater = builder
+        .timeout(Duration::from_secs(30))
+        .configure_client(|client| {
+            // Stall detection also applies to the package download, independent of its size.
+            client
+                .connect_timeout(Duration::from_secs(15))
+                .read_timeout(Duration::from_secs(60))
+        })
+        .build()
+        .map_err(|error| {
+            NativeError::operation(
+                "UPDATE_CONFIGURATION_FAILED",
+                "Kaede could not initialize its signed update checker.",
+                error,
+            )
+        })?;
     let update = updater.check().await.map_err(|error| {
+        diagnostics.record_native("system", "updater.check_failed", "warn", &json!({}));
         NativeError::operation(
             "UPDATE_CHECK_FAILED",
             "Kaede could not check GitHub Releases for updates. Check your connection and try again.",
             error,
         )
     })?;
-
-    Ok(match update {
-        Some(update) => NativeUpdateStatus {
-            current_version,
-            supported: true,
-            support_message: None,
-            available: true,
-            version: Some(update.version.clone()),
-            notes: update.body,
-            published_at: update.date.map(|date| date.to_string()),
-        },
-        None => NativeUpdateStatus {
-            current_version,
-            supported: true,
-            support_message: None,
-            available: false,
-            version: None,
-            notes: None,
-            published_at: None,
-        },
-    })
+    if let Some(update) = &update {
+        status.available = true;
+        status.version = Some(update.version.clone());
+        status.notes.clone_from(&update.body);
+        status.published_at = update.date.map(|date| date.to_string());
+    }
+    diagnostics.record_native(
+        "system",
+        "updater.checked",
+        "info",
+        &json!({"version": status.version}),
+    );
+    Ok((status, update))
 }
 
 #[tauri::command]
-async fn native_update_install(app: AppHandle) -> Result<(), NativeError> {
-    #[cfg(target_os = "linux")]
-    if std::env::var_os("APPIMAGE").is_none() {
+async fn native_update_check(
+    app: AppHandle,
+    state: State<'_, NativeState>,
+) -> Result<NativeUpdateStatus, NativeError> {
+    Ok(check_desktop_update(&app, &state.diagnostics).await?.0)
+}
+
+#[tauri::command]
+async fn native_update_install(
+    app: AppHandle,
+    state: State<'_, NativeState>,
+    expected_version: String,
+) -> Result<NativeUpdateStatus, NativeError> {
+    static INSTALL_LOCK: Mutex<()> = Mutex::const_new(());
+    let _guard = INSTALL_LOCK.try_lock().map_err(|_| {
+        NativeError::local("UPDATE_IN_PROGRESS", "An update is already in progress.")
+    })?;
+    let diagnostics = &state.diagnostics;
+    diagnostics.record_native(
+        "system",
+        "updater.install_requested",
+        "info",
+        &json!({"version": expected_version}),
+    );
+    let (status, update) = check_desktop_update(&app, diagnostics).await?;
+    if !status.supported {
         return Err(NativeError::local(
             "UPDATE_UNSUPPORTED_INSTALLATION",
             "This Linux installation is managed by a package manager. Update Kaede through that package manager, or use the AppImage build for in-app updates.",
         ));
     }
-    let updater = app.updater().map_err(|error| {
-        NativeError::operation(
-            "UPDATE_CONFIGURATION_FAILED",
-            "Kaede could not initialize its signed update installer.",
-            error,
-        )
-    })?;
-    let Some(update) = updater.check().await.map_err(|error| {
-        NativeError::operation(
-            "UPDATE_CHECK_FAILED",
-            "Kaede could not verify the available update. Check your connection and try again.",
-            error,
-        )
-    })?
-    else {
-        return Ok(());
+    // A release can be withdrawn or replaced between the offer and the user's click.
+    let Some(update) = update.filter(|release| release.version == expected_version) else {
+        return Ok(status);
     };
+    diagnostics.record_native(
+        "system",
+        "updater.downloading",
+        "info",
+        &json!({"version": update.version}),
+    );
     update
-        .download_and_install(|_, _| {}, || {})
+        .download_and_install(
+            |_, _| {},
+            || {
+                diagnostics.record_native(
+                    "system",
+                    "updater.downloaded",
+                    "info",
+                    &json!({"version": update.version}),
+                );
+            },
+        )
         .await
         .map_err(|error| {
+            #[cfg(target_os = "windows")]
+            {
+                if let Some(tray) = app.tray_by_id(MAIN_TRAY_ID) {
+                    let _ = tray.set_visible(true);
+                }
+                diagnostics.restore_session_after_failed_update();
+            }
+            diagnostics.record_native(
+                "system",
+                "updater.install_failed",
+                "warn",
+                &json!({"version": update.version}),
+            );
             NativeError::operation(
                 "UPDATE_INSTALL_FAILED",
                 "Kaede could not download or install the signed update. Try again shortly.",
@@ -2042,21 +2106,45 @@ async fn require_available_media(
     Ok(())
 }
 
+fn validate_link_preview_media_path(path: &str) -> Option<&str> {
+    if path.contains(['?', '#', '\\']) || !path.starts_with('/') || path.starts_with("//") {
+        return None;
+    }
+    let trimmed = path.trim_start_matches('/');
+    let parts = trimmed.split('/').collect::<Vec<_>>();
+    let ["api", "v1", "link-previews", "media", token] = parts.as_slice() else {
+        return None;
+    };
+    (token.len() == 48
+        && token
+            .bytes()
+            .all(|byte| matches!(byte, b'0'..=b'9' | b'a'..=b'f')))
+    .then_some(trimmed)
+}
+
 #[tauri::command]
 async fn native_media_request(
     path: String,
     state: State<'_, NativeState>,
 ) -> Result<Response, NativeError> {
-    let path = validate_attachment_media_path(&path)?;
-    let attachment = attachment_ref_for_media_path(path)
-        .ok_or_else(|| NativeError::local("INVALID_MEDIA_PATH", "This media link is invalid."))?;
+    let (path, attachment) = if let Some(preview_path) = validate_link_preview_media_path(&path) {
+        (preview_path, None)
+    } else {
+        let validated = validate_attachment_media_path(&path)?;
+        let attachment = attachment_ref_for_media_path(validated).ok_or_else(|| {
+            NativeError::local("INVALID_MEDIA_PATH", "This media link is invalid.")
+        })?;
+        (validated, Some(attachment))
+    };
     let account = state
         .account
         .read()
         .await
         .clone()
         .ok_or_else(|| NativeError::local("NOT_AUTHENTICATED", "Sign in to continue."))?;
-    require_available_media(&state, &account.account_key, &attachment).await?;
+    if let Some(attachment) = attachment.as_deref() {
+        require_available_media(&state, &account.account_key, attachment).await?;
+    }
     let max_bytes = if path
         .split('?')
         .next()
@@ -2080,7 +2168,9 @@ async fn native_media_request(
         }
         Err(error) => return Err(error.into()),
     };
-    require_available_media(&state, &account.account_key, &attachment).await?;
+    if let Some(attachment) = attachment.as_deref() {
+        require_available_media(&state, &account.account_key, attachment).await?;
+    }
     require_current_account(&state, &account).await?;
     Ok(Response::new(bytes.to_vec()))
 }
@@ -2161,6 +2251,22 @@ fn attachment_save_payload(payload: &[u8]) -> Option<(&str, &[u8])> {
     (bytes.len() <= ATTACHMENT_SAVE_MAX_BYTES).then_some((filename, bytes))
 }
 
+fn invoke_body_bytes(body: &InvokeBody) -> Option<Cow<'_, [u8]>> {
+    match body {
+        InvokeBody::Raw(payload) => Some(Cow::Borrowed(payload.as_slice())),
+        InvokeBody::Json(Value::Array(items)) => {
+            let mut bytes = Vec::with_capacity(items.len());
+            for item in items {
+                let value = item.as_u64()?;
+                let byte = u8::try_from(value).ok()?;
+                bytes.push(byte);
+            }
+            Some(Cow::Owned(bytes))
+        }
+        InvokeBody::Json(_) => None,
+    }
+}
+
 #[tauri::command]
 async fn native_save_attachment(
     window: tauri::WebviewWindow,
@@ -2170,11 +2276,13 @@ async fn native_save_attachment(
     let _guard = SAVE_LOCK.try_lock().map_err(|_| {
         NativeError::local("SAVE_IN_PROGRESS", "Finish saving the current file first.")
     })?;
-    let contents = match request.body() {
-        InvokeBody::Raw(payload) => attachment_save_payload(payload),
-        InvokeBody::Json(_) => None,
-    };
-    let (filename, bytes) = contents.ok_or_else(|| {
+    let payload = invoke_body_bytes(request.body()).ok_or_else(|| {
+        NativeError::local(
+            "INVALID_SAVE_BODY",
+            "Kaede could not read the file to save.",
+        )
+    })?;
+    let (filename, bytes) = attachment_save_payload(&payload).ok_or_else(|| {
         NativeError::local(
             "INVALID_SAVE_BODY",
             "Kaede could not read the file to save.",
@@ -2199,17 +2307,15 @@ async fn native_save_attachment(
     })
 }
 
-#[tauri::command]
-async fn native_upload_object(
-    request: Request<'_>,
-    state: State<'_, NativeState>,
-) -> Result<(), NativeError> {
-    let InvokeBody::Raw(payload) = request.body() else {
-        return Err(NativeError::local(
+fn parse_native_upload_payload(
+    body: &InvokeBody,
+) -> Result<(NativeUploadTicket, Bytes), NativeError> {
+    let payload = invoke_body_bytes(body).ok_or_else(|| {
+        NativeError::local(
             "INVALID_UPLOAD_BODY",
             "Kaede could not read the selected file. Select it again and retry the upload.",
-        ));
-    };
+        )
+    })?;
     let length_bytes: [u8; 4] = payload
         .get(..4)
         .and_then(|value| value.try_into().ok())
@@ -2246,6 +2352,15 @@ async fn native_upload_object(
             "Kaede could not read the complete file. Select it again and retry the upload.",
         )
     })?;
+    Ok((ticket, Bytes::copy_from_slice(bytes)))
+}
+
+#[tauri::command]
+async fn native_upload_object(
+    request: Request<'_>,
+    state: State<'_, NativeState>,
+) -> Result<(), NativeError> {
+    let (ticket, bytes) = parse_native_upload_payload(request.body())?;
     let url = url::Url::parse(&ticket.upload_url).map_err(|error| {
         NativeError::operation(
             "INVALID_UPLOAD_URL",
@@ -2259,7 +2374,7 @@ async fn native_upload_object(
         &ticket.content_type,
         ticket.size,
         &ticket.upload_headers,
-        Bytes::copy_from_slice(bytes),
+        bytes,
     )
     .await
     .map_err(NativeError::from)
@@ -3874,17 +3989,23 @@ async fn native_voice_video_window(app: tauri::AppHandle, mode: String) -> Resul
     let window = if let Some(window) = app.get_webview_window("voice-video") {
         window
     } else {
-        WebviewWindowBuilder::new(&app, "voice-video", WebviewUrl::App("voice-video".into()))
+        let builder =
+            WebviewWindowBuilder::new(&app, "voice-video", WebviewUrl::App("voice-video".into()));
+        #[cfg(windows)]
+        let builder = builder.background_color(tauri::window::Color(16, 16, 20, 255));
+        let built = builder
             .title("Kaede · Call video")
             .inner_size(
                 if pip { 420.0 } else { 960.0 },
                 if pip { 280.0 } else { 640.0 },
             )
             .min_inner_size(240.0, 160.0)
-            .build()
-            .map_err(|_| {
-                NativeError::local("VIDEO_WINDOW_FAILED", "Could not open the video window.")
-            })?
+            .build();
+        #[cfg(windows)]
+        let built = built.inspect(windows_webview::monitor);
+        built.map_err(|_| {
+            NativeError::local("VIDEO_WINDOW_FAILED", "Could not open the video window.")
+        })?
     };
     window.set_always_on_top(pip).map_err(|_| {
         NativeError::local("VIDEO_WINDOW_FAILED", "Could not change the video window.")
@@ -3910,6 +4031,7 @@ async fn native_voice_next_video(
     app: tauri::AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, NativeState>,
+    view: Option<(u32, u32)>,
 ) -> Result<tauri::ipc::Response, NativeError> {
     // Exactly one presentation drains the native frame queue.
     let detached = window.label() == "voice-video";
@@ -3925,11 +4047,13 @@ async fn native_voice_next_video(
         receiver.replay_preview();
     }
     *was_detached = detached;
-    let Some(frame) = tokio::time::timeout(Duration::from_millis(250), receiver.recv(!detached))
-        .await
-        .ok()
-        .flatten()
-    else {
+    let Some(frame) = tokio::time::timeout(
+        Duration::from_millis(250),
+        receiver.recv_for_view(!detached, view.unwrap_or((u32::MAX, u32::MAX))),
+    )
+    .await
+    .ok()
+    .flatten() else {
         return Ok(tauri::ipc::Response::new(Vec::<u8>::new()));
     };
     let participant = frame.participant.as_bytes();
@@ -4468,12 +4592,20 @@ async fn native_diagnostics_set_enabled(
 }
 
 #[tauri::command]
-#[allow(clippy::needless_pass_by_value)] // Tauri injects state by value.
-fn native_diagnostics_record(
+async fn native_diagnostics_record(
     events: Vec<diagnostics::FrontendTelemetryEvent>,
     state: State<'_, NativeState>,
-) -> usize {
-    state.diagnostics.record_frontend_batch(events)
+) -> Result<usize, NativeError> {
+    let diagnostics = Arc::clone(&state.diagnostics);
+    tauri::async_runtime::spawn_blocking(move || diagnostics.record_frontend_batch(events))
+        .await
+        .map_err(|error| {
+            NativeError::operation(
+                "DIAGNOSTICS_WRITE_FAILED",
+                "Could not record diagnostics.",
+                error,
+            )
+        })
 }
 
 async fn collect_voice_snapshot(state: &NativeState) -> Value {
@@ -4916,14 +5048,17 @@ fn main() {
                     "tauri://localhost"
                 })?,
             };
-            let window =
-                WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
+            let builder = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
+            #[cfg(windows)]
+            let builder = builder.background_color(windows_webview::initial_background_color());
+            let window = builder
                     .title(format!("Kaede Chat · {}", env!("CARGO_PKG_VERSION")))
                     .inner_size(1360.0, 860.0)
                     .min_inner_size(920.0, 620.0)
                     .resizable(true)
                     .visible(!launched_at_sign_in)
                     .center()
+                    .disable_drag_drop_handler()
                     .on_new_window(|url, _features| {
                         open_external_navigation(&url);
                         tauri::webview::NewWindowResponse::Deny
@@ -4936,6 +5071,8 @@ fn main() {
                         false
                     })
                     .build()?;
+            #[cfg(windows)]
+            windows_webview::monitor(&window);
             if let Some(notice) = startup_notice.as_deref()
                 && let Err(error) =
                     show_native_notification(app.handle(), "Desktop settings were reset", notice, None)
@@ -4984,7 +5121,7 @@ fn main() {
             let quit = MenuItem::with_id(app, "quit", "Quit", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&show, &leave_voice, &quit])?;
             app.manage(NativeLanguageMenu { show, leave_voice, quit });
-            let mut tray = TrayIconBuilder::new()
+            let mut tray = TrayIconBuilder::with_id(MAIN_TRAY_ID)
                 .tooltip("Kaede Chat")
                 .menu(&menu)
                 .show_menu_on_left_click(false)
@@ -5030,16 +5167,8 @@ fn main() {
                     new_inner_size,
                     ..
                 } => {
-                    diagnostics.record_native(
-                        "window",
-                        "scale_factor_changed",
-                        "info",
-                        &json!({
-                            "window": window.label(),
-                            "scale_factor": scale_factor,
-                            "width": new_inner_size.width,
-                            "height": new_inner_size.height,
-                        }),
+                    diagnostics.record_window_geometry(
+                        window.label(), new_inner_size.width, new_inner_size.height, Some(*scale_factor),
                     );
                 }
                 tauri::WindowEvent::ThemeChanged(theme) => {
@@ -5054,16 +5183,7 @@ fn main() {
                     );
                 }
                 tauri::WindowEvent::Resized(size) => {
-                    diagnostics.record_native(
-                        "window",
-                        "resized",
-                        "debug",
-                        &json!({
-                            "window": window.label(),
-                            "width": size.width,
-                            "height": size.height,
-                        }),
-                    );
+                    diagnostics.record_window_geometry(window.label(), size.width, size.height, None);
                 }
                 tauri::WindowEvent::Destroyed => {
                     diagnostics.record_native(
@@ -5166,13 +5286,14 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        GatewayCommand, HotkeyRegistration, InstalledVoiceTarget, NativeError, NativeRequest,
-        PublicDownloadPolicy, VoiceCommand, VoiceInstallFence, VoiceRestartRequest, VoiceTarget,
-        attachment_save_payload, configured_hotkey, decode_gateway_command, forward_voice_restart,
-        hotkey_status, hotkeys_conflict, is_autostart_launch, native_forward_headers,
+        GatewayCommand, HotkeyRegistration, InstalledVoiceTarget, InvokeBody, NativeError,
+        NativeRequest, PublicDownloadPolicy, VoiceCommand, VoiceInstallFence, VoiceRestartRequest,
+        VoiceTarget, attachment_save_payload, configured_hotkey, decode_gateway_command,
+        forward_voice_restart, hotkey_status, hotkeys_conflict, invoke_body_bytes,
+        is_autostart_launch, native_forward_headers, parse_native_upload_payload,
         release_voice_hotkeys, submitted_password_kdf_version, valid_sha256,
-        validate_attachment_media_path, validate_native_password_request,
-        validate_soundboard_media_url,
+        validate_attachment_media_path, validate_link_preview_media_path,
+        validate_native_password_request, validate_soundboard_media_url,
     };
 
     #[test]
@@ -5276,6 +5397,94 @@ mod tests {
         assert!(attachment_save_payload(&[1, 0, 0]).is_none());
         assert!(attachment_save_payload(&[10, 0, 0, 0, b'a']).is_none());
         assert!(attachment_save_payload(&u32::MAX.to_le_bytes()).is_none());
+    }
+
+    #[test]
+    fn invoke_body_bytes_accepts_raw_and_json_postmessage_fallback() {
+        let raw = InvokeBody::Raw(vec![0, 1, 255]);
+        assert_eq!(invoke_body_bytes(&raw).as_deref(), Some(&[0, 1, 255][..]));
+
+        let fallback = InvokeBody::Json(serde_json::json!([0, 1, 255]));
+        assert_eq!(
+            invoke_body_bytes(&fallback).as_deref(),
+            Some(&[0, 1, 255][..])
+        );
+
+        assert!(invoke_body_bytes(&InvokeBody::Json(serde_json::json!([256]))).is_none());
+        assert!(invoke_body_bytes(&InvokeBody::Json(serde_json::json!([-1]))).is_none());
+        assert!(invoke_body_bytes(&InvokeBody::Json(serde_json::json!({"0": 1}))).is_none());
+    }
+
+    #[test]
+    fn parse_native_upload_payload_accepts_raw_and_json_postmessage_fallback()
+    -> Result<(), Box<dyn Error>> {
+        let jpeg = vec![0xff, 0xd8, 0xff, 0xdb, 0x00, 0x04, 0x00, 0x00, 0xff, 0xd9];
+        let ticket_json = serde_json::to_vec(&serde_json::json!({
+            "upload_url": "https://media.kaede.chat/upload/icon",
+            "content_type": "image/jpeg",
+            "size": jpeg.len(),
+            "upload_headers": { "x-amz-acl": "private" }
+        }))?;
+        let ticket_len = u32::try_from(ticket_json.len())?;
+        let mut frame = Vec::with_capacity(4 + ticket_json.len() + jpeg.len());
+        frame.extend_from_slice(&ticket_len.to_le_bytes());
+        frame.extend_from_slice(&ticket_json);
+        frame.extend_from_slice(&jpeg);
+
+        for body in [
+            InvokeBody::Raw(frame.clone()),
+            InvokeBody::Json(Value::Array(
+                frame.iter().map(|byte| Value::from(*byte)).collect(),
+            )),
+        ] {
+            let Ok((ticket, bytes)) = parse_native_upload_payload(&body) else {
+                panic!("valid upload payload must parse");
+            };
+            assert_eq!(ticket.upload_url, "https://media.kaede.chat/upload/icon");
+            assert_eq!(ticket.content_type, "image/jpeg");
+            assert_eq!(ticket.size, u64::try_from(jpeg.len())?);
+            assert_eq!(
+                ticket.upload_headers.get("x-amz-acl").map(String::as_str),
+                Some("private")
+            );
+            assert_eq!(bytes.as_ref(), jpeg.as_slice());
+        }
+
+        let Err(invalid) = parse_native_upload_payload(&InvokeBody::Json(serde_json::json!({})))
+        else {
+            panic!("non-array JSON body must be rejected");
+        };
+        assert_eq!(invalid.code, "INVALID_UPLOAD_BODY");
+        assert_eq!(
+            invalid.message,
+            "Kaede could not read the selected file. Select it again and retry the upload."
+        );
+
+        let Err(truncated) = parse_native_upload_payload(&InvokeBody::Raw(vec![10, 0, 0, 0, b'{']))
+        else {
+            panic!("truncated ticket frame must be rejected");
+        };
+        assert_eq!(truncated.code, "INVALID_UPLOAD_BODY");
+        Ok(())
+    }
+
+    #[test]
+    fn link_preview_media_path_validation_matches_backend_token_contract() {
+        let valid = format!("/api/v1/link-previews/media/{}", "a1".repeat(24));
+        assert_eq!(validate_link_preview_media_path(&valid), Some(&valid[1..]));
+        assert!(validate_link_preview_media_path(&format!("{valid}?extra=1")).is_none());
+        assert!(validate_link_preview_media_path("/api/v1/link-previews/media/short").is_none());
+        assert!(
+            validate_link_preview_media_path(&format!(
+                "/api/v1/link-previews/media/{}",
+                "A1".repeat(24)
+            ))
+            .is_none()
+        );
+        assert!(
+            validate_link_preview_media_path("//evil.example/api/v1/link-previews/media/0")
+                .is_none()
+        );
     }
 
     #[test]

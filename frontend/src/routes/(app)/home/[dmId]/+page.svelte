@@ -160,7 +160,11 @@
   import { uploadChannelFile, type PendingUpload } from '$lib/media/uploads';
   import { assetUrl } from '$lib/media/assets';
   import { directMessageUnreadCount, guildMentionCount } from '$lib/notifications/counts';
-  import { applyReadStateDispatch, type ReadStateDispatch } from '$lib/notifications/read-state';
+  import {
+    applyIncomingMessage,
+    applyReadStateDispatch,
+    type ReadStateDispatch
+  } from '$lib/notifications/read-state';
   import { ReadAcknowledgementQueue } from '$lib/notifications/read-ack';
   import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
   import { chatEntities as entities } from '$lib/stores/entities.svelte';
@@ -724,19 +728,7 @@
         } else if (!message.e2ee) {
           speakTtsMessage(message, channel ? entityRef(channel) : null);
         }
-        setReadStates(
-          readStates.map((state) =>
-            state.channel_id === message.channel_id &&
-            state.channel_domain === message.channel_domain
-              ? {
-                  ...state,
-                  last_message_id: message.id,
-                  last_message_domain: message.origin_domain,
-                  unread: true
-                }
-              : state
-          )
-        );
+        setReadStates(applyIncomingMessage(readStates, message, currentUser, target ?? null));
       }
     } else if (dispatch.t === 'MESSAGE_REACTION_ADD' || dispatch.t === 'MESSAGE_REACTION_REMOVE') {
       reconcileReactionMutation(dispatch.t, dispatch.d);

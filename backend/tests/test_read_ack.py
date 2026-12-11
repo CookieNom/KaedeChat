@@ -206,3 +206,70 @@ async def test_ack_counts_old_mentions_after_projection_retention(postgres_schem
                 SimpleNamespace(domain="home.test"),
             )
             assert publish.call_args.args[-1]["mention_count"] == 2
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "existing,prior_unread,should_advance",
+    [
+        (None, None, True),
+        (
+            SimpleNamespace(
+                last_message_id=20,
+                last_message_domain="home.test",
+                mention_count=0,
+                read_version=0,
+            ),
+            None,
+            True,
+        ),
+        (
+            SimpleNamespace(
+                last_message_id=20,
+                last_message_domain="home.test",
+                mention_count=0,
+                read_version=0,
+            ),
+            25,
+            False,
+        ),
+        (
+            SimpleNamespace(
+                last_message_id=None,
+                last_message_domain=None,
+                mention_count=0,
+                read_version=1,
+            ),
+            20,
+            False,
+        ),
+        (
+            SimpleNamespace(
+                last_message_id=20,
+                last_message_domain="home.test",
+                mention_count=1,
+                read_version=0,
+            ),
+            None,
+            False,
+        ),
+    ],
+)
+async def test_advance_author_read_state_only_when_channel_is_already_read(
+    existing, prior_unread, should_advance
+):
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[existing, prior_unread]),
+        execute=AsyncMock(),
+    )
+    await channels.advance_author_read_state(
+        session,
+        SimpleNamespace(domain="home.test"),
+        SimpleNamespace(id=10, origin_domain="home.test"),
+        SimpleNamespace(id=1, origin_domain="home.test", is_local=True),
+        SimpleNamespace(id=30, origin_domain="home.test"),
+    )
+    if should_advance:
+        session.execute.assert_awaited_once()
+    else:
+        session.execute.assert_not_awaited()

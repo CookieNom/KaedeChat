@@ -19,8 +19,11 @@
   import type { CustomEmojiOption } from '$lib/chat/emojis';
   import type { PendingUpload } from '$lib/media/uploads';
   import { attachmentMediaPath, authenticatedMedia } from '$lib/media/authenticated';
+  import { goto } from '$app/navigation';
   import { guildChannelPath } from '$lib/navigation/routes';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
   import { tick } from 'svelte';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import EmojiPicker from './EmojiPicker.svelte';
   import Icon from './Icon.svelte';
   import ForumTagEmoji from './ForumTagEmoji.svelte';
@@ -90,6 +93,11 @@
   let fileInput = $state<HTMLInputElement | null>(null);
   let messageInput = $state<HTMLTextAreaElement | null>(null);
   let sortViewMenu = $state<HTMLDetailsElement | null>(null);
+  let forumContextMenu = $state<
+    | { kind: 'post'; post: Channel; x: number; y: number }
+    | { kind: 'board'; x: number; y: number }
+    | null
+  >(null);
   let configuredForum = '';
   let emittedFilters = '';
 
@@ -228,6 +236,86 @@
     sortViewMenu.open = false;
     sortViewMenu.querySelector<HTMLElement>('summary')?.focus();
   }
+  const forumContextMenuItems = $derived.by((): ContextMenuItem[] => {
+    if (!forumContextMenu) return [];
+    if (forumContextMenu.kind === 'post') {
+      const post = forumContextMenu.post;
+      const href = guildChannelPath(guild, post);
+      return [
+        {
+          id: 'open-post',
+          label: 'Open post',
+          icon: 'forum',
+          onSelect: () => void goto(href)
+        },
+        {
+          id: 'copy-post-link',
+          label: 'Copy post link',
+          icon: 'copy',
+          onSelect: () => {
+            void navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
+          }
+        },
+        ...(post.name
+          ? [
+              {
+                id: 'copy-post-title',
+                label: 'Copy post title',
+                icon: 'copy' as const,
+                onSelect: () => {
+                  void navigator.clipboard?.writeText(post.name ?? '');
+                }
+              }
+            ]
+          : [])
+      ];
+    }
+    const items: ContextMenuItem[] = [];
+    if (canCreate) {
+      items.push({
+        id: 'new-post',
+        label: $t('ui_new_post_99c383bc'),
+        icon: 'plus',
+        disabled: busy,
+        onSelect: () => {
+          composerOpen = true;
+        }
+      });
+    }
+    items.push({
+      id: 'toggle-layout',
+      label: layout === 'gallery' ? 'Switch to list view' : 'Switch to gallery view',
+      icon: 'grid',
+      onSelect: () => {
+        layout = layout === 'gallery' ? 'list' : 'gallery';
+      }
+    });
+    if (query.trim() || selectedTags.length) {
+      items.push({
+        id: 'clear-forum-filters',
+        label: $t('ui_clear_filters_7179ea00'),
+        icon: 'x',
+        onSelect: () => {
+          query = '';
+          selectedTags = [];
+        }
+      });
+    }
+    return items;
+  });
+
+  function openForumBoardMenu(event: MouseEvent) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    forumContextMenu = { kind: 'board', x: event.clientX, y: event.clientY };
+  }
+
+  function openForumPostMenu(event: MouseEvent, post: Channel) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    forumContextMenu = { kind: 'post', post, x: event.clientX, y: event.clientY };
+  }
 </script>
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- guildChannelPath resolves the typed route -->
@@ -241,6 +329,7 @@
   class="forum-view"
   aria-label={`${forum.name ?? $t('ui_forum_4da7bd42')} posts`}
   onscroll={forumScrolled}
+  oncontextmenu={openForumBoardMenu}
 >
   {#if !composerOpen}
     <div class="forum-toolbar">
@@ -510,7 +599,11 @@
     <div class:gallery={layout === 'gallery'} class="forum-posts">
       {#each visiblePosts as post (entityKey(post))}
         {@const image = forumPostThumbnail(post)}
-        <a class:pinned={isPinnedForumPost(post)} href={guildChannelPath(guild, post)}>
+        <a
+          class:pinned={isPinnedForumPost(post)}
+          href={guildChannelPath(guild, post)}
+          oncontextmenu={(event) => openForumPostMenu(event, post)}
+        >
           <div class="post-copy">
             <div class="post-title">
               {#if isPinnedForumPost(post)}<span title={$t('ui_pinned_post_79175cb0')}>📌</span
@@ -570,6 +663,18 @@
       {$t('ui_loading_posts_df28a613')}
     </div>{/if}
 </section>
+
+{#if forumContextMenu}
+  <ContextMenu
+    x={forumContextMenu.x}
+    y={forumContextMenu.y}
+    label={forumContextMenu.kind === 'post'
+      ? `${forumContextMenu.post.name ?? 'Post'} menu`
+      : 'Forum menu'}
+    items={forumContextMenuItems}
+    onClose={() => (forumContextMenu = null)}
+  />
+{/if}
 
 <style>
   .forum-view {
@@ -690,11 +795,13 @@
   }
 
   legend {
-    margin-bottom: 0.25rem;
+    width: 100%;
+    margin-bottom: var(--space-2xs);
+    padding: 0;
     color: var(--text-muted);
-    font-size: 0.65rem;
-    font-weight: 800;
-    letter-spacing: 0.08em;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    letter-spacing: 0.06em;
     text-transform: uppercase;
   }
 

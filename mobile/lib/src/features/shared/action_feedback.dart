@@ -112,13 +112,21 @@ class ActionButton extends StatelessWidget {
         onAction: onPressed,
         builder: (context, run, busy) {
           final content = label ?? child ?? const SizedBox.shrink();
+          final singleLineContent = kind == ActionButtonKind.icon
+              ? content
+              : DefaultTextStyle.merge(
+                  maxLines: 1,
+                  softWrap: false,
+                  overflow: TextOverflow.ellipsis,
+                  child: content,
+                );
           final glyph = busy ? const ActionProgress() : icon;
           final body = glyph == null
-              ? content
+              ? singleLineContent
               : Row(mainAxisSize: MainAxisSize.min, children: [
                   glyph,
                   const SizedBox(width: 8),
-                  Flexible(child: content),
+                  Flexible(child: singleLineContent),
                 ]);
           return switch (kind) {
             ActionButtonKind.filled =>

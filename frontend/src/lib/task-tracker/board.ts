@@ -120,6 +120,38 @@ export function trackerDropPosition(
   return position === sourceIndex ? null : position;
 }
 
+/** Converts a visual lane drop boundary into the server's insertion index after removing the lane. */
+export function trackerLaneDropPosition(
+  lane: TrackerLane,
+  lanes: TrackerLane[],
+  boundary: number
+): number | null {
+  const bounded = Math.max(0, Math.min(boundary, lanes.length));
+  const sourceIndex = lanes.findIndex((candidate) => entityKey(candidate) === entityKey(lane));
+  if (sourceIndex < 0) return null;
+  const position = bounded > sourceIndex ? bounded - 1 : bounded;
+  return position === sourceIndex ? null : position;
+}
+
+export function moveLaneInBoard(
+  board: TrackerBoard,
+  laneKey: string,
+  destinationIndex: number
+): TrackerBoard {
+  const ordered = orderedTrackerLanes(board);
+  const sourceIndex = ordered.findIndex((candidate) => entityKey(candidate) === laneKey);
+  if (sourceIndex < 0) return board;
+  const [moved] = ordered.splice(sourceIndex, 1);
+  const boundedIndex = Math.max(0, Math.min(destinationIndex, ordered.length));
+  ordered.splice(boundedIndex, 0, moved);
+  return {
+    ...board,
+    lanes: ordered.map((candidate, position) =>
+      candidate.position === position ? candidate : { ...candidate, position }
+    )
+  };
+}
+
 export function filterTrackerTasks(tasks: TrackerTask[], filters: TrackerFilters): TrackerTask[] {
   const query = filters.query.trim().toLocaleLowerCase();
   return tasks.filter((task) => {

@@ -1280,24 +1280,27 @@
   .editor,
   fieldset {
     display: grid;
-    gap: 0.85rem;
-  }
-  fieldset {
+    gap: var(--space-sm);
     border: 1px solid var(--line);
-    border-radius: 9px;
-    padding: 0.8rem;
+    border-radius: var(--radius-md);
+    padding: 0.85rem;
   }
   legend {
-    padding: 0 0.3rem;
-    font-weight: 800;
+    padding: 0 0.35rem;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   label {
     display: grid;
-    gap: 0.3rem;
-    font-weight: 700;
+    gap: var(--space-xs);
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   label > small {
-    font-weight: 400;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    font-weight: var(--weight-regular);
+    line-height: 1.45;
   }
   input,
   select,

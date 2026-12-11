@@ -1335,6 +1335,7 @@ async def test_media_process_wakes_guild_asset_mutation_only_after_verdict_commi
         _origin_domain: str,
         *,
         before_terminal_commit: Any,
+        **_kwargs: object,
     ) -> str:
         await before_terminal_commit(item)
         assert not session.committed

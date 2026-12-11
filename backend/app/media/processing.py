@@ -237,31 +237,49 @@ def image_derivative_sizes(purpose: str) -> tuple[int, ...]:
     return (128,) if purpose in COMPACT_IMAGE_PURPOSES else IMAGE_DERIVATIVE_SIZES
 
 
-def image_derivatives(
-    data: bytes,
-    *,
-    sizes: tuple[int, ...] = IMAGE_DERIVATIVE_SIZES,
-    transform: dict[str, Any] | None = None,
-) -> tuple[list[Derivative], str, str, int, int]:
+def _load_vips_image(data: bytes, *, fail_on: str) -> pyvips.Image:
     try:
-        image = pyvips.Image.new_from_buffer(data, "", access="random", fail_on="error", n=-1)
+        return pyvips.Image.new_from_buffer(data, "", access="random", fail_on=fail_on, n=-1)
     except pyvips.Error as exc:
         if "does not support optional argument n" not in str(exc):
-            raise MediaValidationError("image decoder rejected the upload") from exc
-        try:
-            image = pyvips.Image.new_from_buffer(data, "", access="random", fail_on="error")
-        except pyvips.Error as fallback_exc:
-            raise MediaValidationError("image decoder rejected the upload") from fallback_exc
+            raise
+        return pyvips.Image.new_from_buffer(data, "", access="random", fail_on=fail_on)
+
+
+def _pillow_validates_gif(data: bytes) -> bool:
+    if not data.startswith((b"GIF87a", b"GIF89a")):
+        return False
+    try:
+        with Image.open(io.BytesIO(data)) as image:
+            if image.format != "GIF":
+                return False
+            image.load()
+            return True
+    except (UnidentifiedImageError, OSError, ValueError):
+        return False
+
+
+def _render_image_derivatives(
+    image: pyvips.Image,
+    *,
+    sizes: tuple[int, ...],
+    transform: dict[str, Any] | None,
+) -> tuple[list[Derivative], str, str, int, int]:
     width = int(image.width)
     page_height = int(image.get("page-height")) if image.get_typeof("page-height") else image.height
     height = int(page_height)
     pages = max(1, image.height // page_height)
     raw_delays = image.get("delay") if image.get_typeof("delay") else None
     frame_delays = [int(delay) for delay in raw_delays] if isinstance(raw_delays, list) else None
+    loop = int(image.get("loop")) if image.get_typeof("loop") else None
     animation_duration_ms = sum(frame_delays) if pages > 1 and frame_delays else None
     if width <= 0 or height <= 0 or width * height * pages > 100_000_000:
         raise MediaValidationError("image dimensions exceed the processing limit")
-    image = image.autorot()
+    if pages == 1:
+        image = image.autorot()
+        width = int(image.width)
+        height = int(image.height)
+        page_height = height
     if transform:
         raw_crop = transform.get("crop")
         if raw_crop is not None:
@@ -291,7 +309,6 @@ def image_derivatives(
                 image.crop(left, (frame * page_height) + top, crop_pixel_width, crop_pixel_height)
                 for frame in range(pages)
             ]
-            loop = int(image.get("loop")) if image.get_typeof("loop") else None
             image = frames[0] if pages == 1 else pyvips.Image.arrayjoin(frames, across=1)
             if pages > 1:
                 image.set_type(pyvips.GValue.gint_type, "page-height", crop_pixel_height)
@@ -331,13 +348,24 @@ def image_derivatives(
     encoded_outputs: dict[tuple[int, int], bytes] = {}
     for size in sizes:
         scale = min(1.0, size / max(width, height))
-        resized = image.resize(scale) if scale < 1 else image
-        resized_page_height = max(1, round(page_height * scale))
-        if pages > 1:
-            # libvips stores animation frames in one vertical image. resize()
-            # scales those pixels but leaves page-height unchanged, causing the
-            # encoded thumbnail to render as a tall strip instead of frames.
+        if pages > 1 and scale < 1:
+            # Resize each animation frame individually so libvips never bleeds
+            # pixels across frame boundaries or produces a stacked height that
+            # is not an exact multiple of page-height.
+            resized_frames = [
+                image.crop(0, frame * page_height, width, page_height).resize(scale)
+                for frame in range(pages)
+            ]
+            resized_page_height = int(resized_frames[0].height)
+            resized = pyvips.Image.arrayjoin(resized_frames, across=1)
             resized.set_type(pyvips.GValue.gint_type, "page-height", resized_page_height)
+            if frame_delays is not None:
+                resized.set_type(pyvips.GValue.array_int_type, "delay", frame_delays)
+            if loop is not None:
+                resized.set_type(pyvips.GValue.gint_type, "loop", loop)
+        else:
+            resized = image.resize(scale) if scale < 1 else image
+            resized_page_height = int(resized.height) if pages == 1 else page_height
         output_dimensions = (int(resized.width), resized_page_height)
         output = encoded_outputs.get(output_dimensions)
         if output is None:
@@ -373,6 +401,25 @@ def image_derivatives(
     except (UnidentifiedImageError, OSError) as exc:
         raise MediaValidationError("generated image derivative was invalid") from exc
     return derivatives, encoded_blurhash, perceptual_hash, width, height
+
+
+def image_derivatives(
+    data: bytes,
+    *,
+    sizes: tuple[int, ...] = IMAGE_DERIVATIVE_SIZES,
+    transform: dict[str, Any] | None = None,
+) -> tuple[list[Derivative], str, str, int, int]:
+    try:
+        image = _load_vips_image(data, fail_on="error")
+        return _render_image_derivatives(image, sizes=sizes, transform=transform)
+    except pyvips.Error as exc:
+        if _pillow_validates_gif(data):
+            try:
+                image = _load_vips_image(data, fail_on="none")
+                return _render_image_derivatives(image, sizes=sizes, transform=transform)
+            except pyvips.Error as fallback_exc:
+                raise MediaValidationError("image decoder rejected the upload") from fallback_exc
+        raise MediaValidationError("image decoder rejected the upload") from exc
 
 
 async def video_poster(data: bytes, content_type: str) -> Derivative:

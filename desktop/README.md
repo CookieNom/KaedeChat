@@ -63,6 +63,13 @@ can't open a device.
 Releases ship a signed per-user NSIS installer. [Releasing](docs/releasing.md)
 covers where it installs, the Start menu option, and the taskbar-pin prompt.
 
+If the chat window stops responding, Kaede can offer to restart in a native
+Windows dialog. Restarting ends an active call and can discard unsent edits.
+To investigate recurring flashes or freezes, enable local logging under
+**Settings → Diagnostics & Crash Logs**. After an incident, choose **Create
+Diagnostic Package**. The package includes WebView2 process failures, window
+size and display-scaling events, and updater activity recorded while logging was on.
+
 To diagnose a slow first call after a Windows restart, quit Kaede from the tray.
 In PowerShell, set `$env:KAEDE_VOICE_TIMINGS = '1'` before launching the app.
 The native startup timings go to standard error. Capture both log streams:

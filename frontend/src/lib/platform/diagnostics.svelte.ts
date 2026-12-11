@@ -380,7 +380,6 @@ class DesktopDiagnostics {
       }
     };
 
-    const onVisibility = () => trackStorm('visibility');
     const onFocusBlur = () => trackStorm('focus_blur');
 
     window.addEventListener('error', onError);
@@ -391,20 +390,36 @@ class DesktopDiagnostics {
     window.addEventListener('focus', onFocusBlur);
     window.addEventListener('blur', onFocusBlur);
     window.addEventListener('pagehide', onPageHide);
-    document.addEventListener('visibilitychange', onVisibility);
 
     // Frame jank & freeze monitor via requestAnimationFrame
     let rafId: number | null = null;
-    let lastFrameAt = performance.now();
-    let windowStartAt = lastFrameAt;
+    let lastFrameAt: number | null = null;
+    let windowStartAt = 0;
     let totalFrames = 0;
     let longFrames = 0;
     let freezeFrames = 0;
     let maxFrameMs = 0;
 
+    const resetFrameWindow = (now: number) => {
+      windowStartAt = now;
+      totalFrames = 0;
+      longFrames = 0;
+      freezeFrames = 0;
+      maxFrameMs = 0;
+    };
+    const onVisibility = () => {
+      // WebView2 can suspend every animation frame while the window is hidden.
+      lastFrameAt = null;
+      trackStorm('visibility');
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+
     const onFrame = (now: number) => {
       if (!this.#collectorsActive) return;
-      if (document.visibilityState === 'visible') {
+      const visible = document.visibilityState === 'visible';
+      if (!visible || lastFrameAt === null) {
+        resetFrameWindow(now);
+      } else {
         const delta = now - lastFrameAt;
         totalFrames += 1;
         if (delta > maxFrameMs) maxFrameMs = delta;
@@ -429,20 +444,10 @@ class DesktopDiagnostics {
               freezeFrames > 0 ? 'warn' : 'info'
             );
           }
-          windowStartAt = now;
-          totalFrames = 0;
-          longFrames = 0;
-          freezeFrames = 0;
-          maxFrameMs = 0;
+          resetFrameWindow(now);
         }
-      } else {
-        windowStartAt = now;
-        totalFrames = 0;
-        longFrames = 0;
-        freezeFrames = 0;
-        maxFrameMs = 0;
       }
-      lastFrameAt = now;
+      lastFrameAt = visible ? now : null;
       rafId = window.requestAnimationFrame(onFrame);
     };
     if (typeof window.requestAnimationFrame === 'function') {

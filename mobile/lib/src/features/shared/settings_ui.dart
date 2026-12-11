@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
+import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 
 /// Theme-aware layers shared by every settings surface. These deliberately use
 /// Material color roles so a stored light preference changes custom panes as
@@ -19,7 +20,7 @@ Color settingsDividerColor(BuildContext context) =>
 /// Uppercase section header, the way Discord labels each settings group.
 class SettingsSectionHeader extends StatelessWidget {
   const SettingsSectionHeader(this.title,
-      {super.key, this.subheading, this.top = 26});
+      {super.key, this.subheading, this.top = KaedeSpacing.lg});
 
   final String title;
   final String? subheading;
@@ -27,28 +28,66 @@ class SettingsSectionHeader extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     return Padding(
-      padding: EdgeInsets.fromLTRB(4, top, 4, 10),
+      padding: EdgeInsets.fromLTRB(4, top, 4, KaedeSpacing.xs),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
           Text(
             title.toUpperCase(),
-            style: TextStyle(
+            style: theme.textTheme.labelSmall?.copyWith(
               color: colors.onSurfaceVariant,
-              fontSize: 11.5,
-              fontWeight: FontWeight.w700,
-              letterSpacing: 1.05,
+              letterSpacing: 0.9,
             ),
           ),
           if (subheading case final note?) ...[
-            const SizedBox(height: 4),
+            const SizedBox(height: KaedeSpacing.xxs),
             Text(
               note,
-              style: TextStyle(
+              style: theme.textTheme.bodySmall?.copyWith(
                 color: colors.onSurfaceVariant,
-                fontSize: 12.5,
+                height: 1.4,
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
+/// Standard field or subsection heading with optional muted helper text.
+/// Keeps heading typography and vertical rhythm consistent across forms.
+class SettingsFieldHeader extends StatelessWidget {
+  const SettingsFieldHeader(
+    this.title, {
+    super.key,
+    this.description,
+    this.bottom = KaedeSpacing.sm,
+  });
+
+  final String title;
+  final String? description;
+  final double bottom;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Padding(
+      padding: EdgeInsets.only(bottom: bottom),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(title, style: theme.textTheme.titleMedium),
+          if (description case final note?) ...[
+            const SizedBox(height: KaedeSpacing.xxs),
+            Text(
+              note,
+              style: theme.textTheme.bodySmall?.copyWith(
+                color: colors.onSurfaceVariant,
                 height: 1.4,
               ),
             ),
@@ -67,17 +106,19 @@ class SettingsInfo extends StatelessWidget {
   final EdgeInsets? padding;
 
   @override
-  Widget build(BuildContext context) => Padding(
-        padding: padding ?? const EdgeInsets.fromLTRB(4, 2, 4, 10),
-        child: Text(
-          text,
-          style: TextStyle(
-            color: Theme.of(context).colorScheme.onSurfaceVariant,
-            fontSize: 12.5,
-            height: 1.45,
-          ),
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return Padding(
+      padding: padding ?? const EdgeInsets.fromLTRB(4, 2, 4, KaedeSpacing.sm),
+      child: Text(
+        text,
+        style: theme.textTheme.bodySmall?.copyWith(
+          color: theme.colorScheme.onSurfaceVariant,
+          height: 1.45,
         ),
-      );
+      ),
+    );
+  }
 }
 
 /// Reusable inline result state for settings and administration pages.

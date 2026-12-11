@@ -40,11 +40,7 @@
 <style>
   .auth-frame.account-frame {
     width: min(560px, calc(100% - 24px));
-    height: auto;
-    max-height: none;
     grid-template-columns: minmax(0, 1fr);
-    margin: 1.5rem auto;
-    align-self: center;
   }
 
   .account-frame .auth-paper {

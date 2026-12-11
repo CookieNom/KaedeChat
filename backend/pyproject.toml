@@ -22,7 +22,6 @@ dependencies = [
   "google-re2>=1.1.20240702,<2",
   "livekit-api>=1.0,<2",
   "numpy>=2.2,<3",
-  "orjson>=3.10,<4",
   "Pillow>=13,<14",
   "pwdlib[argon2]>=0.2,<1",
   "pydantic>=2.10,<3",

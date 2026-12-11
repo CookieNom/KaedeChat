@@ -7,6 +7,7 @@ declare global {
 }
 
 let desktopBase: ThemePreference | null = null;
+let windowBackground: string | undefined;
 
 export function applyDesktopTheme(theme: { base: ThemePreference; css: string } | null): void {
   desktopBase = theme?.base ?? null;
@@ -15,10 +16,12 @@ export function applyDesktopTheme(theme: { base: ThemePreference; css: string } 
   if (theme) {
     const sheet = active?.sheet ?? new CSSStyleSheet();
     if (active?.css !== theme.css) sheet.replaceSync(theme.css);
-    document.adoptedStyleSheets = [
-      ...document.adoptedStyleSheets.filter((item) => item !== sheet),
-      sheet
-    ];
+    if (document.adoptedStyleSheets.at(-1) !== sheet) {
+      document.adoptedStyleSheets = [
+        ...document.adoptedStyleSheets.filter((item) => item !== sheet),
+        sheet
+      ];
+    }
     document.kaedeDesktopTheme = { sheet, css: theme.css };
   } else if (active) {
     document.adoptedStyleSheets = document.adoptedStyleSheets.filter(
@@ -40,7 +43,10 @@ export function storedTheme(): ThemePreference {
 }
 
 export function applyTheme(theme: ThemePreference, persist = true): void {
-  document.documentElement.dataset.theme = desktopBase ?? theme;
+  const effectiveTheme = desktopBase ?? theme;
+  if (document.documentElement.dataset.theme !== effectiveTheme) {
+    document.documentElement.dataset.theme = effectiveTheme;
+  }
   if (persist) {
     try {
       localStorage.setItem('kaede.theme', theme);
@@ -49,11 +55,23 @@ export function applyTheme(theme: ThemePreference, persist = true): void {
     }
   }
 
-  theme = desktopBase ?? theme;
   const dark =
-    theme === 'dark' ||
-    (theme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
-  document
-    .querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', dark ? '#181715' : '#f3efe8');
+    effectiveTheme === 'dark' ||
+    (effectiveTheme === 'system' && window.matchMedia('(prefers-color-scheme: dark)').matches);
+  const meta = document.querySelector<HTMLMetaElement>('meta[name="theme-color"]');
+  const color = dark ? '#181715' : '#f3efe8';
+  if (meta && meta.content !== color) meta.content = color;
+  if (
+    color !== windowBackground &&
+    window.__TAURI__?.webviewWindow &&
+    /Windows/i.test(navigator.userAgent)
+  ) {
+    const view = window.__TAURI__.webviewWindow.getCurrentWebviewWindow();
+    if (view.label === 'main') {
+      windowBackground = color;
+      void view.setBackgroundColor(color).catch(() => {
+        if (windowBackground === color) windowBackground = undefined;
+      });
+    }
+  }
 }

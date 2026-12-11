@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 
-import { scrubImageMetadataBytes } from './privacy-metadata';
+import { detectImageFileContentType, scrubImageMetadataBytes } from './privacy-metadata';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -351,10 +351,60 @@ describe('image privacy metadata', () => {
     expect(scrubImageMetadataBytes(gif, 'image/gif')).toEqual(gif);
   });
 
-  it('uses detected magic bytes when the claimed image MIME type disagrees', () => {
+  it('uses detected magic bytes when the claimed image MIME type disagrees', async () => {
     const source = jpegWithPrivateExif();
     const result = scrubImageMetadataBytes(source, 'image/gif');
 
     expect(decoder.decode(result)).not.toContain('Alice');
+    const misnamed = new File([source.buffer as ArrayBuffer], 'reaction.gif', {
+      type: 'image/gif'
+    });
+    expect(await detectImageFileContentType(misnamed)).toBe('image/jpeg');
+  });
+
+  it('rejects animated GIFs longer than 30 seconds with a clear message', () => {
+    const frame = [
+      0x21,
+      0xf9,
+      4,
+      0,
+      0x08,
+      0x04,
+      0,
+      0, // 1032 cs = 10.32 seconds per frame
+      0x2c,
+      0,
+      0,
+      0,
+      0,
+      1,
+      0,
+      1,
+      0,
+      0,
+      2,
+      2,
+      0x4c,
+      0x01,
+      0x00
+    ];
+    const gif = Uint8Array.from([
+      ...encoder.encode('GIF89a'),
+      1,
+      0,
+      1,
+      0,
+      0x00,
+      0,
+      0,
+      ...frame,
+      ...frame,
+      ...frame,
+      0x3b
+    ]);
+
+    expect(() => scrubImageMetadataBytes(gif, 'image/gif')).toThrow(
+      'Animated images can be at most 30 seconds long.'
+    );
   });
 });

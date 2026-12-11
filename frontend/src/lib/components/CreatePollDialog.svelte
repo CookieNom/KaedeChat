@@ -274,12 +274,17 @@
   label,
   fieldset {
     display: grid;
-    gap: 0.35rem;
-    margin-top: 0.85rem;
+    gap: var(--space-xs);
+    margin: var(--space-md) 0 0;
     border: 0;
     padding: 0;
-    font-size: 0.78rem;
-    font-weight: 700;
+  }
+  legend {
+    width: 100%;
+    margin-bottom: var(--space-xs);
+    padding: 0;
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   input,
   select {

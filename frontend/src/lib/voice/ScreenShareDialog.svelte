@@ -1046,11 +1046,13 @@
   }
 
   legend {
-    margin-bottom: 7px;
-    color: var(--text-soft);
-    font-size: 0.7rem;
-    font-weight: 800;
-    letter-spacing: 0.05em;
+    width: 100%;
+    margin-bottom: var(--space-xs);
+    padding: 0;
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
+    letter-spacing: 0.06em;
     text-transform: uppercase;
   }
 

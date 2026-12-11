@@ -192,8 +192,9 @@ async function senderClient(recoverActivation: boolean) {
       if (Date.now() < leaseBusyUntil) {
         throw new ApiError('E2EE_ACCOUNT_VAULT_BUSY', 'Vault busy', 409, { retry_after_ms: 2_000 });
       }
-      return { lease_token: 'test-lease', vault };
+      return { lease_token: 'test-lease', expires_in: 20, vault };
     }
+    if (path === '/e2ee/vault/lease/renew') return { expires_in: 20 };
     if (path === '/e2ee/vault/lease/release') return;
     if (path.endsWith(`/operations/${operationId}`)) {
       return { operation_id: operationId, kind: 'activate', status: 'prepared' };
@@ -275,6 +276,47 @@ it('sends an encrypted DM when a previous vault lease expires', async () => {
     } finally {
       received.free();
     }
+  } finally {
+    vi.useRealTimers();
+    await client.close();
+    other.free();
+  }
+});
+
+it('renews an active vault lease during slow work and releases with keepalive', async () => {
+  const { client, other } = await senderClient(false);
+  vi.useFakeTimers();
+  try {
+    let releaseControlLog!: () => void;
+    let markControlLogEntered!: () => void;
+    const controlLogEntered = new Promise<void>((resolve) => {
+      markControlLogEntered = resolve;
+    });
+    const baseImpl = io.api.getMockImplementation()!;
+    io.api.mockClear();
+    io.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path.includes('/control-log')) {
+        markControlLogEntered();
+        await new Promise<void>((resolve) => {
+          releaseControlLog = resolve;
+        });
+      }
+      return baseImpl(path, options);
+    });
+
+    const sending = client.encryptMessage(directMessage, 'Slow send', { rich: {} });
+    await controlLogEntered;
+    await vi.advanceTimersByTimeAsync(15_000);
+    const renewals = io.api.mock.calls.filter(([path]) => path === '/e2ee/vault/lease/renew');
+    expect(renewals.length).toBeGreaterThanOrEqual(2);
+    expect(JSON.parse(renewals[0][1]?.body as string)).toEqual({ lease_token: 'test-lease' });
+
+    releaseControlLog();
+    await Promise.all([sending, vi.runAllTimersAsync()]);
+
+    const releases = io.api.mock.calls.filter(([path]) => path === '/e2ee/vault/lease/release');
+    expect(releases).toHaveLength(1);
+    expect(releases[0][1]?.keepalive).toBe(true);
   } finally {
     vi.useRealTimers();
     await client.close();

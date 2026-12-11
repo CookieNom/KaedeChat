@@ -7,6 +7,8 @@
   import { entityRef } from '$lib/chat/refs';
   import { preferredLocale } from '$lib/ui/locale';
   import { userDisplayName } from '$lib/chat/users';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
+  import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
 
   let {
     messages,
@@ -25,6 +27,57 @@
     onUnpin?: (message: Message) => void;
     onRetry?: () => void;
   } = $props();
+
+  let pinnedContextMenu = $state<{ message: Message; x: number; y: number } | null>(null);
+
+  function messageText(message: Message): string {
+    if (message.deleted_at || (message.e2ee && message.e2ee_verified !== true)) return '';
+    return verifiedMessageContent(message) ?? '';
+  }
+
+  const pinnedContextMenuItems = $derived.by((): ContextMenuItem[] => {
+    if (!pinnedContextMenu) return [];
+    const message = pinnedContextMenu.message;
+    const text = messageText(message);
+    const items: ContextMenuItem[] = [
+      {
+        id: 'jump-pinned-message',
+        label: 'Jump to message',
+        icon: 'message',
+        onSelect: () => onJump(message)
+      }
+    ];
+    if (text) {
+      items.push({
+        id: 'copy-pinned-message',
+        label: 'Copy message text',
+        icon: 'copy',
+        onSelect: () => {
+          void navigator.clipboard?.writeText(text);
+        }
+      });
+    }
+    if (onUnpin) {
+      items.push(
+        { kind: 'separator', id: 'sep-unpin' },
+        {
+          id: 'unpin-message',
+          label: $t('ui_unpin_message_be8d20ff'),
+          icon: 'trash',
+          danger: true,
+          onSelect: () => onUnpin?.(message)
+        }
+      );
+    }
+    return items;
+  });
+
+  function openPinnedContextMenu(event: MouseEvent, message: Message) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    pinnedContextMenu = { message, x: event.clientX, y: event.clientY };
+  }
 </script>
 
 <aside class="pinned-messages-panel" aria-label={$t('ui_pinned_messages_4c0dbc8c')}>
@@ -59,7 +112,11 @@
       </div>
     {:else}
       {#each messages.filter((message) => !chatEntities.isMessageBlocked(message)) as message (entityRef(message))}
-        <div class="pinned-message-card">
+        <div
+          class="pinned-message-card"
+          role="group"
+          oncontextmenu={(event) => openPinnedContextMenu(event, message)}
+        >
           <button class="pinned-message-jump" type="button" onclick={() => onJump(message)}>
             <span class="pinned-message-avatar" aria-hidden="true"
               >{message.author?.profile_resolved === false
@@ -101,3 +158,13 @@
     {/if}
   </div>
 </aside>
+
+{#if pinnedContextMenu}
+  <ContextMenu
+    x={pinnedContextMenu.x}
+    y={pinnedContextMenu.y}
+    label="Pinned message menu"
+    items={pinnedContextMenuItems}
+    onClose={() => (pinnedContextMenu = null)}
+  />
+{/if}

@@ -3,10 +3,12 @@
   import ForumEmojiField from '$lib/components/ForumEmojiField.svelte';
   import { customEmojiToken } from '$lib/chat/emojis';
   import ColorPicker from '$lib/components/ColorPicker.svelte';
+  import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
   import { t } from '$lib/ui/locale';
 
   import { trapDialogFocus } from '$lib/ui/focus';
   import { cancelableDelay } from '$lib/ui/delay';
+  import { beforeNavigate, goto } from '$app/navigation';
   import { page } from '$app/state';
   import { resolve } from '$app/paths';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
@@ -70,6 +72,7 @@
   import { initializeE2EE } from '$lib/e2ee/client';
   import { acknowledgeEncryptedRoom } from '$lib/e2ee/disclosures';
   import { PERMISSION_METADATA, Permission } from '$lib/generated/permissions';
+  import { detectImageFileContentType } from '$lib/media/privacy-metadata';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
   import { assetUrl } from '$lib/media/assets';
   import { completeScannedMediaResource } from '$lib/media/scanned';
@@ -315,6 +318,17 @@
   let description = $state('');
   let guildHistoryPolicy = $state<'disabled' | 'full_retained'>('disabled');
   let guildNotificationLevel = $state<GuildNotificationLevel>('mentions');
+  let guildNotificationDraft = $state<GuildNotificationLevel>('mentions');
+  let savingAllChanges = $state(false);
+  let leaveAttempted = $state(false);
+  let attentionNonce = $state(0);
+  let pendingSwitch = $state<
+    | { kind: 'channel'; channel: Channel }
+    | { kind: 'role'; role: Role }
+    | { kind: 'navigate'; url: string | null }
+    | null
+  >(null);
+  let allowNavigation = false;
 
   let selectedChannel = $state<Channel | null>(null);
   let channelName = $state('');
@@ -375,6 +389,7 @@
   let roleEditorTab = $state<'display' | 'permissions' | 'members'>('display');
   let draggedRoleKey = $state<string | null>(null);
   let roleDropKey = $state<string | null>(null);
+  let roleDropPlacement = $state<'before' | 'after' | null>(null);
   let reorderingRoles = $state(false);
 
   let inviteChannel = $state('');
@@ -1010,9 +1025,59 @@
       (overwriteAllow !== (existing?.allow ?? '0') || overwriteDeny !== (existing?.deny ?? '0'))
     );
   });
+  const notificationDirty = $derived(
+    !!guild && !channelOnly && guildNotificationDraft !== guildNotificationLevel
+  );
+  const hasUnsavedChanges = $derived(
+    !loading &&
+      (notificationDirty ||
+        (canManageGuild && guildDirty) ||
+        (canEditSelectedChannel && channelDirty) ||
+        (canEditSelectedPermissions && overwriteDirty) ||
+        (canManageSelectedRole && roleDirty))
+  );
+
+  $effect(() => {
+    if (!hasUnsavedChanges && leaveAttempted) {
+      leaveAttempted = false;
+      pendingSwitch = null;
+    }
+  });
+
+  beforeNavigate((navigation) => {
+    if (!hasUnsavedChanges || allowNavigation) return;
+    if (
+      navigation.to &&
+      navigation.from &&
+      navigation.to.url.pathname === navigation.from.url.pathname &&
+      navigation.to.url.search === navigation.from.url.search
+    ) {
+      return;
+    }
+    navigation.cancel();
+    pendingSwitch = {
+      kind: 'navigate',
+      url: navigation.to?.url
+        ? `${navigation.to.url.pathname}${navigation.to.url.search}${navigation.to.url.hash}`
+        : null
+    };
+    leaveAttempted = true;
+    attentionNonce += 1;
+  });
 
   function selectChannel(channel: Channel, force = false) {
     if (busy && !force) return;
+    if (
+      !force &&
+      selectedChannel &&
+      entityKey(selectedChannel) !== entityKey(channel) &&
+      ((canEditSelectedChannel && channelDirty) || (canEditSelectedPermissions && overwriteDirty))
+    ) {
+      pendingSwitch = { kind: 'channel', channel };
+      leaveAttempted = true;
+      attentionNonce += 1;
+      return;
+    }
     selectedChannel = channel;
     if (channelEditorPanel === 'invites' && channel.type !== 4) {
       // Deep-linking directly to Channel Settings > Invites does not pass
@@ -1331,13 +1396,88 @@
       );
       if (generation !== loadGeneration || !guild) return;
       guildNotificationLevel = updated.level;
+      guildNotificationDraft = updated.level;
       browserNotifications.setGuildPreference(guild, updated.level);
       notice = $t('ui_notification_settings_saved_d4b4e3ea');
     });
   }
 
+  async function saveAllGuildChanges() {
+    if (busy || savingAllChanges || !hasUnsavedChanges) return;
+    savingAllChanges = true;
+    try {
+      if (notificationDirty) {
+        await saveGuildNotificationLevel(guildNotificationDraft);
+        if (error) return;
+      }
+      if (canManageGuild && guildDirty) {
+        await saveGuild();
+        if (error) return;
+      }
+      if (canEditSelectedChannel && channelDirty) {
+        await saveChannel();
+        if (error) return;
+      }
+      if (canEditSelectedPermissions && overwriteDirty) {
+        await saveChannelOverwrite();
+        if (error) return;
+      }
+      if (canManageSelectedRole && roleDirty) {
+        await saveRole();
+        if (error) return;
+      }
+      leaveAttempted = false;
+      pendingSwitch = null;
+    } finally {
+      savingAllChanges = false;
+    }
+  }
+
+  function discardAllGuildChanges() {
+    if (busy || savingAllChanges) return;
+    const nextAction = leaveAttempted ? pendingSwitch : null;
+    guildNotificationDraft = guildNotificationLevel;
+    if (guild) {
+      name = guild.name;
+      description = guild.description ?? '';
+      guildHistoryPolicy = guild.federated_history_policy ?? 'disabled';
+    }
+    if (selectedChannel && (channelDirty || overwriteDirty)) {
+      selectChannel(selectedChannel, true);
+    }
+    if (selectedRole && roleDirty) {
+      selectRole(selectedRole, true);
+    }
+    error = '';
+    leaveAttempted = false;
+    pendingSwitch = null;
+
+    if (nextAction?.kind === 'channel') {
+      selectChannel(nextAction.channel, true);
+    } else if (nextAction?.kind === 'role') {
+      selectRole(nextAction.role, true);
+    } else if (nextAction?.kind === 'navigate' && nextAction.url) {
+      allowNavigation = true;
+      void goto(nextAction.url).finally(() => {
+        allowNavigation = false;
+      });
+    }
+  }
+
   function selectRole(role: Role, force = false) {
     if (busy && !force) return;
+    if (
+      !force &&
+      selectedRole &&
+      entityKey(selectedRole) !== entityKey(role) &&
+      canManageSelectedRole &&
+      roleDirty
+    ) {
+      pendingSwitch = { kind: 'role', role };
+      leaveAttempted = true;
+      attentionNonce += 1;
+      return;
+    }
     selectedRole = role;
     roleName = role.name;
     roleColor = roleColorValue(role.color);
@@ -1385,6 +1525,7 @@
       description = loaded.description ?? '';
       guildHistoryPolicy = loaded.federated_history_policy ?? 'disabled';
       guildNotificationLevel = notificationSettings.level;
+      guildNotificationDraft = notificationSettings.level;
       const requestedChannel = loaded.channels?.find(
         (channel) => entityRef(channel) === targetChannel
       );
@@ -1666,7 +1807,9 @@
   async function uploadGuildAsset(kind: GuildAssetKind, file: File) {
     const controller = routeController;
     if (busy || loading || !guild || !canManageGuildAssets || !controller) return;
-    if (!acceptedImageTypes.has(file.type)) {
+    const contentType = await detectImageFileContentType(file);
+    if (controller.signal.aborted) return;
+    if (!acceptedImageTypes.has(contentType)) {
       guildAssetError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
       error = '';
       notice = '';
@@ -1697,7 +1840,7 @@
           signal: controller.signal,
           body: JSON.stringify({
             filename: file.name || `${kind}.image`,
-            content_type: file.type,
+            content_type: contentType,
             size: file.size
           })
         }
@@ -1801,7 +1944,8 @@
     const signal = routeController?.signal;
     if (!guild || !emojiFile || !canCreateExpressions || emojiBusy || !signal) return;
     const file = emojiFile;
-    if (!acceptedImageTypes.has(file.type)) {
+    const contentType = await detectImageFileContentType(file);
+    if (!acceptedImageTypes.has(contentType)) {
       error = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
       return;
     }
@@ -1817,7 +1961,7 @@
         `/guilds/${encodeURIComponent(guildId)}/emojis/tickets`,
         {
           method: 'POST',
-          body: JSON.stringify({ filename: file.name, content_type: file.type, size: file.size })
+          body: JSON.stringify({ filename: file.name, content_type: contentType, size: file.size })
         }
       );
       await uploadObject(ticket, file, () => undefined, signal);
@@ -2066,13 +2210,14 @@
     error = '';
     notice = '';
     try {
+      const contentType = await detectImageFileContentType(file);
       const ticket = await api<UploadTicket>(
         `/guilds/${encodeURIComponent(guildId)}/stickers/tickets`,
         {
           method: 'POST',
           body: JSON.stringify({
             filename: file.name,
-            content_type: file.type,
+            content_type: contentType,
             size: file.size,
             crop: {
               x: stickerCropX,
@@ -2569,19 +2714,40 @@
     }
     draggedRoleKey = entityKey(role);
     event.dataTransfer?.setData('application/x-kaede-role', draggedRoleKey);
+    event.dataTransfer?.setData('text/plain', draggedRoleKey);
     if (event.dataTransfer) event.dataTransfer.effectAllowed = 'move';
   }
 
   function roleDragOver(event: DragEvent, role: Role) {
     if (!draggedRoleKey || busy || reorderingRoles || role.id === guild?.id) return;
+    const key = entityKey(role);
+    if (key === draggedRoleKey) {
+      if (roleDropKey === key) {
+        roleDropKey = null;
+        roleDropPlacement = null;
+      }
+      return;
+    }
     event.preventDefault();
     if (event.dataTransfer) event.dataTransfer.dropEffect = 'move';
-    roleDropKey = entityKey(role);
+    const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
+    roleDropKey = key;
+    roleDropPlacement = event.clientY > bounds.top + bounds.height / 2 ? 'after' : 'before';
+  }
+
+  function roleDragLeave(event: DragEvent, key: string) {
+    const current = event.currentTarget as HTMLElement;
+    if (current.contains(event.relatedTarget as Node | null)) return;
+    if (roleDropKey === key) {
+      roleDropKey = null;
+      roleDropPlacement = null;
+    }
   }
 
   function roleDragEnd() {
     draggedRoleKey = null;
     roleDropKey = null;
+    roleDropPlacement = null;
   }
 
   async function roleDrop(event: DragEvent, target: Role) {
@@ -3465,6 +3631,15 @@
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- channelPath resolves the typed route before insertion -->
 
+<svelte:window
+  onbeforeunload={(event) => {
+    if (hasUnsavedChanges) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  }}
+/>
+
 <svelte:head>
   <title
     >{$t('ui_value0_kaede_chat_4bf52868', {
@@ -3685,7 +3860,7 @@
           <div class="settings-card">
             <div class="toggle-list notification-level-list">
               <label
-                class:selected={guildNotificationLevel === 'all'}
+                class:selected={guildNotificationDraft === 'all'}
                 class="toggle-row notification-level-row"
               >
                 <span>
@@ -3696,13 +3871,13 @@
                   type="radio"
                   name="guild-notification-level"
                   value="all"
-                  checked={guildNotificationLevel === 'all'}
+                  checked={guildNotificationDraft === 'all'}
                   disabled={busy}
-                  onchange={() => void saveGuildNotificationLevel('all')}
+                  onchange={() => (guildNotificationDraft = 'all')}
                 />
               </label>
               <label
-                class:selected={guildNotificationLevel === 'mentions'}
+                class:selected={guildNotificationDraft === 'mentions'}
                 class="toggle-row notification-level-row"
               >
                 <span>
@@ -3713,13 +3888,13 @@
                   type="radio"
                   name="guild-notification-level"
                   value="mentions"
-                  checked={guildNotificationLevel === 'mentions'}
+                  checked={guildNotificationDraft === 'mentions'}
                   disabled={busy}
-                  onchange={() => void saveGuildNotificationLevel('mentions')}
+                  onchange={() => (guildNotificationDraft = 'mentions')}
                 />
               </label>
               <label
-                class:selected={guildNotificationLevel === 'none'}
+                class:selected={guildNotificationDraft === 'none'}
                 class="toggle-row notification-level-row"
               >
                 <span>
@@ -3730,9 +3905,9 @@
                   type="radio"
                   name="guild-notification-level"
                   value="none"
-                  checked={guildNotificationLevel === 'none'}
+                  checked={guildNotificationDraft === 'none'}
                   disabled={busy}
-                  onchange={() => void saveGuildNotificationLevel('none')}
+                  onchange={() => (guildNotificationDraft = 'none')}
                 />
               </label>
             </div>
@@ -5437,7 +5612,11 @@
               {#each [...(guild.roles ?? [])].sort((a, b) => b.position - a.position) as role (entityKey(role))}
                 <button
                   class:active={selectedRole && entityKey(selectedRole) === entityKey(role)}
-                  class:drag-over={roleDropKey === entityKey(role)}
+                  class:dragging={draggedRoleKey === entityKey(role)}
+                  class:drop-before={roleDropKey === entityKey(role) &&
+                    roleDropPlacement === 'before'}
+                  class:drop-after={roleDropKey === entityKey(role) &&
+                    roleDropPlacement === 'after'}
                   class:role-locked={!canManageRole(role)}
                   class="settings-list-item role-item"
                   type="button"
@@ -5445,7 +5624,7 @@
                   draggable={canReorderRole(role) && !busy && !reorderingRoles}
                   ondragstart={(event) => roleDragStart(event, role)}
                   ondragover={(event) => roleDragOver(event, role)}
-                  ondragleave={() => (roleDropKey = null)}
+                  ondragleave={(event) => roleDragLeave(event, entityKey(role))}
                   ondrop={(event) => void roleDrop(event, role)}
                   ondragend={roleDragEnd}
                   onclick={() => selectRole(role)}
@@ -6340,6 +6519,27 @@
         </section>
       {/if}
     {/if}
+
+    <UnsavedChangesBar
+      visible={hasUnsavedChanges || savingAllChanges}
+      attention={leaveAttempted}
+      {attentionNonce}
+      saving={savingAllChanges}
+      {error}
+      placement="floating"
+      saveLabel={$t('ui_save_changes_dd0ae7a5')}
+      savingLabel={$t('ui_saving_23e39291')}
+      discardLabel={leaveAttempted
+        ? pendingSwitch?.kind === 'navigate'
+          ? 'Discard & leave'
+          : 'Discard & switch'
+        : 'Discard'}
+      attentionMessage={pendingSwitch?.kind === 'navigate'
+        ? 'Save or discard your changes before leaving.'
+        : 'Save or discard your changes before switching.'}
+      onSave={saveAllGuildChanges}
+      onDiscard={discardAllGuildChanges}
+    />
 
     {#if !channelOnly}
       <footer class="settings-footer">
