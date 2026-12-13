@@ -132,7 +132,7 @@
   }
   .reaction-filter > span {
     font-size: 0.8rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   .controls {
     display: flex;

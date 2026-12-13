@@ -169,7 +169,7 @@ def test_message_scrub_removes_rich_and_encrypted_bodies():
 
 @pytest.mark.asyncio
 async def test_tombstone_database_reserves_username_email_and_survives_expiry(migrate_to):
-    connection = await migrate_to("a6e2d4f80931")
+    connection = await migrate_to("head")
     await connection.execute(
         text(
             "INSERT INTO instances (domain, is_self, current_key_id, encrypted_private_key, "

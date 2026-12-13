@@ -206,7 +206,7 @@
   }
   label {
     margin-top: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   select {
     width: min(28rem, 100%);

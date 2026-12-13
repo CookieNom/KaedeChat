@@ -8,27 +8,34 @@ import { chatEntities } from '$lib/stores/entities.svelte';
 import type { Channel, Guild, Message } from './types';
 import { interactionResponses } from './interaction-responses.svelte';
 import { authenticatedGateway } from '$lib/gateway/runtime.svelte';
+import { activeVoice } from '$lib/voice/active.svelte';
 const network = vi.hoisted(() => ({
   api: vi.fn(),
   initializeE2EE: vi.fn().mockResolvedValue(null),
   setParams: (_params: { guildId: string; channelId: string }) => {},
+  setUrl: (_url: URL) => {},
   page: {
     params: { guildId: '1@chat.example', channelId: '2@chat.example' },
     url: new URL('https://chat.example/g/1/2')
   }
 }));
+const navigation = vi.hoisted(() => ({ beforeNavigate: vi.fn(), goto: vi.fn() }));
+vi.mock('$app/navigation', () => navigation);
 vi.mock('$app/state', async () => {
   const { writable, fromStore } = await import('svelte/store');
   const params = writable(network.page.params);
   const reactiveParams = fromStore(params);
   network.setParams = params.set;
+  const url = writable(network.page.url);
+  const reactiveUrl = fromStore(url);
+  network.setUrl = url.set;
   return {
     page: {
       get params() {
         return reactiveParams.current;
       },
       get url() {
-        return network.page.url;
+        return reactiveUrl.current;
       }
     }
   };
@@ -130,6 +137,7 @@ async function render() {
 beforeEach(() => {
   network.initializeE2EE.mockReset().mockResolvedValue(null);
   network.setParams({ guildId: '1@chat.example', channelId: '2@chat.example' });
+  network.setUrl(network.page.url);
   vi.mocked(authenticatedGateway.client.subscribeMembers).mockClear();
   commands = [];
   occupants = {};
@@ -176,6 +184,8 @@ beforeEach(() => {
     if (path === root) return structuredClone(guild);
     if (path === room) return structuredClone(guild.channels![0]);
     if (path === '/users/@me') return structuredClone(actor);
+    if (path === '/users/@me/settings')
+      return { locale: 'en-US', theme: 'system', notification_settings: {} };
     if (path === '/users/@me/guilds') return [structuredClone(guild)];
     if (path === `${room}/messages`) return [structuredClone(message)];
     if (path === `${root}/threads/active`)
@@ -433,6 +443,42 @@ describe('live channel route permissions', () => {
 });
 
 describe('channel menus and voice actions', () => {
+  it('keeps the same voice session through a user settings visit and disconnects on teardown', async () => {
+    guild.channels![0].type = 2;
+    guild.channels![0].permissions = (Permission.VIEW_CHANNEL | Permission.CONNECT).toString();
+    await render();
+    const session = activeVoice.session!;
+    const cancel = vi.fn();
+    const profile = document.querySelector<HTMLAnchorElement>(
+      '.account-panel a[href$="#profile"]'
+    )!;
+    const openSettings = navigation.beforeNavigate.mock.lastCall![0];
+    openSettings({
+      from: network.page,
+      to: { route: { id: '/(app)/settings' }, url: new URL(profile.href) },
+      cancel
+    });
+    expect(cancel).toHaveBeenCalledOnce();
+    const settings = new URL(navigation.goto.mock.lastCall![0], network.page.url);
+    expect(settings.pathname).toBe(network.page.url.pathname);
+    expect(settings.hash).toBe('#profile');
+    network.setUrl(settings);
+    await vi.waitFor(() => expect(document.querySelector('dialog[open] #profile')).not.toBeNull());
+    const back = document.querySelector<HTMLAnchorElement>('dialog[open] .settings-back')!;
+    expect(back.textContent).toContain('Back to call');
+    expect(activeVoice.session).toBe(session);
+    const destination = new URL(back.getAttribute('href')!, settings);
+    expect(destination.href).toBe(network.page.url.href);
+    network.setUrl(destination);
+    await tick();
+    expect(back.isConnected).toBe(false);
+    expect(activeVoice.session).toBe(session);
+    expect(session.disconnect).not.toHaveBeenCalled();
+    await unmount(component!);
+    component = undefined;
+    expect(session.disconnect).toHaveBeenCalledOnce();
+  });
+
   it('discovers invite and webhook-only channel settings with the correct initial panel', async () => {
     guild.channels![0].permissions = (
       Permission.VIEW_CHANNEL |

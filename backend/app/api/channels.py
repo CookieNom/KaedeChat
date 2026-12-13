@@ -2222,7 +2222,10 @@ def validate_federated_user_page(
 
     refs: list[tuple[int, str]] = []
     for raw_user in raw_users:
-        if not isinstance(raw_user, dict) or set(raw_user) != FEDERATED_USER_PAGE_PROFILE_KEYS:
+        if (
+            not isinstance(raw_user, dict)
+            or set(raw_user) - {"custom_status_expires_at"} != FEDERATED_USER_PAGE_PROFILE_KEYS
+        ):
             raise ValueError("federated user page profile has an invalid shape")
         user_id = validate_snowflake(raw_user.get("id"))
         domain = normalize_domain(str(raw_user.get("origin_domain", "")))

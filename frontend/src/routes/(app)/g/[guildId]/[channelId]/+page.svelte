@@ -257,6 +257,7 @@
   import { portal } from '$lib/ui/portal';
   import { developerMode } from '$lib/ui/developer-mode.svelte';
   import VoiceDock from '$lib/voice/VoiceDock.svelte';
+  import InCallSettings from '../../../settings/InCallSettings.svelte';
   import { TRACKER_CHANNEL_TYPE } from '$lib/task-tracker/types';
   import {
     applyVoiceStateUpdate,
@@ -6411,6 +6412,8 @@
     }
   }}
 />
+
+<InCallSettings onOpen={() => closeMobileNavigation(false)} />
 
 {#if mobileNavigationOpen}
   <button

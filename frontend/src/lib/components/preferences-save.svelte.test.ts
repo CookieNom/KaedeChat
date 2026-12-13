@@ -6,7 +6,7 @@ import Settings from '../../routes/(app)/settings/+page.svelte';
 import { desktopThemes } from '$lib/ui/desktop-themes';
 import { applyLocale } from '$lib/ui/locale';
 
-const network = vi.hoisted(() => ({ api: vi.fn(), native: true }));
+const network = vi.hoisted(() => ({ api: vi.fn(), native: true, saveVoice: vi.fn() }));
 vi.mock('$lib/api/client', async (original) => ({
   ...(await original<typeof import('$lib/api/client')>()),
   api: network.api
@@ -20,7 +20,19 @@ vi.mock('$lib/e2ee/client', () => ({
 vi.mock('$lib/platform/native', async (original) => ({
   ...(await original<typeof import('$lib/platform/native')>()),
   isNativeDesktop: () => network.native,
-  nativeInvoke: vi.fn(async (command: string) => {
+  nativeInvoke: vi.fn(async (command: string, args: unknown) => {
+    if (command === 'native_preferences_get')
+      return {
+        audio_quality: 'standard',
+        screen_share_profile: 'smooth',
+        noise_suppression: 'off',
+        input_mode: 'voice_activity',
+        vad_threshold: 0.02,
+        opus_dtx: true,
+        echo_cancellation: true,
+        automatic_gain_control: true
+      };
+    if (command === 'native_preferences_set') return network.saveVoice(args);
     if (command === 'native_audio_devices')
       return { inputs: [], outputs: [], cameras: [], screens: [] };
     return {};
@@ -53,6 +65,7 @@ async function render() {
 }
 beforeEach(() => {
   network.native = true;
+  network.saveVoice.mockReset();
   localStorage.clear();
   applyLocale('en');
   desktopThemes.set({
@@ -140,6 +153,7 @@ it('tracks account theme and language changes on web and keeps failed saves retr
   expect(saved.theme).toBe('system');
   toggle('#appearance input[value="system"]');
   expect(save()).toBeNull();
+  toggle('#appearance input[value="dark"]');
   choose('#appearance select', 'system');
   expect(save()?.disabled).toBe(false);
   network.api.mockRejectedValueOnce(new Error('offline'));
@@ -151,13 +165,14 @@ it('tracks account theme and language changes on web and keeps failed saves retr
     expect(document.querySelector<HTMLSelectElement>('#appearance select')!.disabled).toBe(false)
   );
   expect(saved.locale).toBe('system');
+  expect(document.documentElement.dataset.theme).toBe('dark');
   expect(save()).toBeNull();
 });
 
-it('preserves appearance and privacy drafts across immediate toggles and saves them together', async () => {
+it('preserves appearance and privacy drafts across sections and saves them together', async () => {
   await render();
   choose('.desktop-theme-settings select', 'cyberpunk-midnight.theme.css');
-  toggle('#appearance input[type="checkbox"]');
+  toggle('#privacy input[name="age_restricted_dm_commands_enabled"]');
   choose('#privacy select', 'friends');
   for (const selector of [
     '#advanced input[type="checkbox"]',
@@ -169,7 +184,9 @@ it('preserves appearance and privacy drafts across immediate toggles and saves t
     );
     expect(save()?.disabled).toBe(false);
     expect(
-      document.querySelector<HTMLInputElement>('#appearance input[type="checkbox"]')!.checked
+      document.querySelector<HTMLInputElement>(
+        '#privacy input[name="age_restricted_dm_commands_enabled"]'
+      )!.checked
     ).toBe(true);
     expect(document.querySelector<HTMLSelectElement>('#privacy select')!.value).toBe('friends');
   }
@@ -181,4 +198,52 @@ it('preserves appearance and privacy drafts across immediate toggles and saves t
   expect(saved.dm_privacy).toBe('friends');
   expect(saved.age_restricted_dm_commands_enabled).toBe(true);
   expect(get(desktopThemes).selected).toBe('cyberpunk-midnight.theme.css');
+
+  toggle('#appearance input[name="always_play_animated_guild_icons"]');
+  toggle('#appearance input[name="always_play_animated_avatars"]');
+  expect(save()?.disabled).toBe(false);
+  flushSync(() => save()!.click());
+  await vi.waitFor(() => expect(save()).toBeNull());
+  expect(saved.notification_settings).toMatchObject({
+    always_play_animated_guild_icons: true,
+    always_play_animated_avatars: true
+  });
+});
+
+it('uses one save action for account and voice changes and retries only the failed part', async () => {
+  await render();
+  const dtx = '#voice-devices .toggle-row input';
+  toggle(dtx);
+  expect(save()?.disabled).toBe(false);
+  toggle(dtx);
+  expect(save()).toBeNull();
+  toggle(dtx);
+  choose('#privacy select', 'friends');
+  flushSync(() => document.querySelector<HTMLButtonElement>('.unsaved-discard')!.click());
+  expect(document.querySelector<HTMLInputElement>(dtx)!.checked).toBe(true);
+  expect(document.querySelector<HTMLSelectElement>('#privacy select')!.value).toBe('shared_guild');
+  expect(network.saveVoice).not.toHaveBeenCalled();
+  expect(save()).toBeNull();
+
+  toggle(dtx);
+  choose('#privacy select', 'friends');
+  expect(
+    Array.from(document.querySelectorAll('button')).filter((button) =>
+      button.textContent?.trim().startsWith('Save')
+    )
+  ).toEqual([save()]);
+  network.saveVoice.mockRejectedValueOnce(new Error('offline'));
+  flushSync(() => save()!.click());
+  await vi.waitFor(() => expect(document.querySelector('.unsaved-error')).not.toBeNull());
+  expect(saved.dm_privacy).toBe('friends');
+  expect(save()?.disabled).toBe(false);
+  flushSync(() => save()!.click());
+  await vi.waitFor(() => expect(save()).toBeNull());
+  expect(network.api.mock.calls.filter(([, options]) => options?.method === 'PATCH')).toHaveLength(
+    1
+  );
+  expect(network.saveVoice).toHaveBeenCalledTimes(2);
+  expect(network.saveVoice).toHaveBeenLastCalledWith({
+    preferences: expect.objectContaining({ opus_dtx: false })
+  });
 });

@@ -70,21 +70,20 @@ To investigate recurring flashes or freezes, enable local logging under
 Diagnostic Package**. The package includes WebView2 process failures, window
 size and display-scaling events, and updater activity recorded while logging was on.
 
-To diagnose a slow first call after a Windows restart, quit Kaede from the tray.
-In PowerShell, set `$env:KAEDE_VOICE_TIMINGS = '1'` before launching the app.
-The native startup timings go to standard error. Capture both log streams:
+Kaede uses CPAL for the microphone and speakers. By default, WebRTC skips its
+own Windows audio device scan, which can delay the first call after a restart.
+To capture startup timings, quit Kaede from the tray and run this in PowerShell
+before joining the first call.
 
 ```powershell
-$exe = "$env:LOCALAPPDATA\Kaede Chat\kaede-tauri.exe"
-$log = "$env:TEMP\kaede-voice-$(Get-Date -Format yyyyMMdd-HHmmss)"
-Start-Process $exe -RedirectStandardOutput "$log.out.txt" -RedirectStandardError "$log.err.txt"
+$env:KAEDE_VOICE_TIMINGS='1'; $log="$env:TEMP\kaede-voice-$(Get-Date -Format yyyyMMdd-HHmmss)"; Start-Process "$env:LOCALAPPDATA\Kaede Chat\kaede-tauri.exe" -RedirectStandardOutput "$log.out.txt" -RedirectStandardError "$log.err.txt"
 ```
 
-For a comparison on a separate cold boot, set both `KAEDE_VOICE_TIMINGS` and
-`KAEDE_VOICE_SYNTHETIC_ONLY` to `1` in the launch shell. The second switch
-skips WebRTC's Windows audio device module while Kaede uses CPAL for the mic
-and speakers. Compare the first-call timings and verify audio in both directions.
-Both switches are opt-in. Quit Kaede and launch it from Start to resume normal use.
+After joining, run `Select-String -Path "$log.err.txt" -Pattern 'kaede voice startup'`.
+For comparison, set `$env:KAEDE_VOICE_SYNTHETIC_ONLY='0'` before running
+the command on a separate restart to include WebRTC's Windows audio module.
+Check audio in both directions with the same devices. Quit Kaede from the
+tray and launch it from Start to restore the defaults.
 
 ### macOS
 
@@ -247,9 +246,10 @@ stripping credentials on cross-origin hops.
 
 Only one app process runs per user session. Closing the window hides it to the
 tray, so calls, gateway events, notifications, and global push to talk keep
-working. Quitting is a separate action. Changing a native device or DSP
-preference retires the old voice pipeline and reconnects the active room.
-Device scans happen on demand.
+working. Quitting is a separate action. Opening user settings keeps the call
+connected. Microphone, speaker, and audio processing changes apply in the
+current room. Outgoing audio quality and Opus DTX changes saved in settings
+take effect the next time you join voice.
 
 ### Security boundary
 

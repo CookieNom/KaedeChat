@@ -859,10 +859,18 @@ def test_sticker_pipeline_enforces_dimensions_duration_and_derivative_metadata()
     assert (width, height) == (320, 320)
     assert all(item.animated and item.duration_ms == 400 for item in derivatives)
 
-    wrong_size = io.BytesIO()
-    Image.new("RGBA", (319, 320), "red").save(wrong_size, format="PNG")
-    with pytest.raises(MediaValidationError, match="320 by 320"):
-        image_derivatives(wrong_size.getvalue(), transform={"sticker": True})
+    non_square = io.BytesIO()
+    Image.new("RGBA", (400, 200), "red").save(non_square, format="PNG")
+    resized_derivatives, _, _, resized_w, resized_h = image_derivatives(
+        non_square.getvalue(),
+        transform={"sticker": True},
+    )
+    assert (resized_w, resized_h) == (320, 320)
+    assert [(item.width, item.height) for item in resized_derivatives] == [
+        (128, 128),
+        (320, 320),
+        (320, 320),
+    ]
 
     too_long = io.BytesIO()
     frames[0].save(
@@ -870,8 +878,10 @@ def test_sticker_pipeline_enforces_dimensions_duration_and_derivative_metadata()
         format="GIF",
         save_all=True,
         append_images=frames[1:],
-        duration=[2_600, 2_600],
+        duration=[16_000, 16_000],
         loop=0,
     )
-    with pytest.raises(MediaValidationError, match="5 seconds"):
+    with pytest.raises(MediaValidationError, match="30 seconds"):
         image_derivatives(too_long.getvalue(), transform={"sticker": True})
+    with pytest.raises(MediaValidationError, match="30 seconds"):
+        image_derivatives(too_long.getvalue())

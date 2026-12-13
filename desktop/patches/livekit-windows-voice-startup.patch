@@ -1,5 +1,5 @@
 diff --git a/webrtc-sys/src/adm_proxy.cpp b/webrtc-sys/src/adm_proxy.cpp
-index 209f39d..dd5760b 100644
+index 209f39d..923fa24 100644
 --- a/webrtc-sys/src/adm_proxy.cpp
 +++ b/webrtc-sys/src/adm_proxy.cpp
 @@ -15,6 +15,7 @@
@@ -17,8 +17,8 @@ index 209f39d..dd5760b 100644
 -  platform_adm_ = webrtc::CreateAudioDeviceModule(
 -      env_, webrtc::AudioDeviceModule::kPlatformDefaultAudio);
 +  // Kaede uses CPAL for device I/O and the synthetic ADM for WebRTC playout.
-+  if (WindowsVoiceFlag("KAEDE_VOICE_SYNTHETIC_ONLY")) {
-+    VoiceStartupTimer skipped("platform audio skipped (synthetic-only experiment)");
++  if (UseSyntheticAudioOnly()) {
++    VoiceStartupTimer skipped("platform audio skipped (synthetic only)");
 +    return;
 +  }
 +  {
@@ -116,10 +116,10 @@ index 209f39d..dd5760b 100644
      return platform_adm_->SetStereoRecording(enable);
 diff --git a/webrtc-sys/src/kaede_voice_startup.h b/webrtc-sys/src/kaede_voice_startup.h
 new file mode 100644
-index 0000000..d57873e
+index 0000000..71f17f0
 --- /dev/null
 +++ b/webrtc-sys/src/kaede_voice_startup.h
-@@ -0,0 +1,43 @@
+@@ -0,0 +1,53 @@
 +#pragma once
 +
 +#include <chrono>
@@ -129,10 +129,20 @@ index 0000000..d57873e
 +
 +namespace livekit_ffi {
 +
-+// Only the literal value "1" enables these Windows desktop experiments.
-+inline bool WindowsVoiceFlag(const char* name) {
++// Probing every Windows audio endpoint can stall the first call after a
++// reboot. Only an explicit "0" restores that scan for troubleshooting.
++inline bool UseSyntheticAudioOnly() {
 +#if defined(_WIN32)
-+  const char* value = std::getenv(name);
++  const char* value = std::getenv("KAEDE_VOICE_SYNTHETIC_ONLY");
++  return !value || std::strcmp(value, "0") != 0;
++#else
++  return false;
++#endif
++}
++
++inline bool VoiceTimingsEnabled() {
++#if defined(_WIN32)
++  const char* value = std::getenv("KAEDE_VOICE_TIMINGS");
 +  return value && std::strcmp(value, "1") == 0;
 +#else
 +  return false;
@@ -153,7 +163,7 @@ index 0000000..d57873e
 +
 + private:
 +  static bool Enabled() {
-+    static const bool enabled = WindowsVoiceFlag("KAEDE_VOICE_TIMINGS");
++    static const bool enabled = VoiceTimingsEnabled();
 +    return enabled;
 +  }
 +
@@ -164,7 +174,7 @@ index 0000000..d57873e
 +
 +}  // namespace livekit_ffi
 diff --git a/webrtc-sys/src/peer_connection_factory.cpp b/webrtc-sys/src/peer_connection_factory.cpp
-index ca74580..23ed7fb 100644
+index ca74580..cb27b0c 100644
 --- a/webrtc-sys/src/peer_connection_factory.cpp
 +++ b/webrtc-sys/src/peer_connection_factory.cpp
 @@ -15,6 +15,7 @@
@@ -175,14 +185,16 @@ index ca74580..23ed7fb 100644
  
  #include <memory>
  #include <utility>
-@@ -177,25 +178,34 @@ PeerConnectionFactory::PeerConnectionFactory(
+@@ -176,26 +177,35 @@ PeerConnectionFactory::PeerConnectionFactory(
+                         "RtcConfiguration.enable_sctp_snap)";
    }
  
-   // Create AdmProxy - it creates and initializes Platform ADM internally
+-  // Create AdmProxy - it creates and initializes Platform ADM internally
 -  adm_proxy_ = rtc_runtime_->worker_thread()->BlockingCall([&] {
 -    return webrtc::make_ref_counted<livekit_ffi::AdmProxy>(
 -        env_, rtc_runtime_->worker_thread());
 -  });
++  // Construct the audio proxy on the WebRTC worker thread.
 +  {
 +    VoiceStartupTimer timer("worker dispatch and audio proxy setup");
 +    adm_proxy_ = rtc_runtime_->worker_thread()->BlockingCall([&] {

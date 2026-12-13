@@ -756,7 +756,7 @@
     color: var(--text-soft);
     background: var(--surface-subtle);
     font-size: 0.76rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
     list-style: none;
   }
@@ -819,7 +819,7 @@
     border-radius: 7px;
     color: var(--text-soft);
     background: var(--surface-subtle);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .tag-filters,
@@ -885,7 +885,7 @@
   .post-copy-fields input {
     min-height: 34px;
     font-size: 1.05rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .post-copy-fields textarea {
@@ -1013,7 +1013,7 @@
     padding: 0.4rem 0.7rem;
     color: var(--text-soft);
     background: transparent;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .forum-composer footer .guidelines-toggle {

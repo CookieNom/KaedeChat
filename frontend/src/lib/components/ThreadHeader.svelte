@@ -506,7 +506,7 @@
   .rename-dialog label {
     color: var(--text-soft);
     font-size: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .rename-dialog input {
@@ -530,7 +530,7 @@
     padding: 0.5rem 0.9rem;
     color: var(--text-soft);
     background: transparent;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .rename-dialog footer .primary {
@@ -600,7 +600,7 @@
     color: var(--text-soft);
     background: var(--surface-subtle);
     font-size: 0.72rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
     list-style: none;
     text-decoration: none;

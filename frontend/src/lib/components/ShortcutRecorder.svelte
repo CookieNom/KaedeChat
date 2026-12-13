@@ -70,8 +70,8 @@
   {#if recording}
     <small role="status"
       >{pending
-        ? 'Click Save keybind to finish, or press another key to replace it.'
-        : 'Waiting for a key. Save becomes available after you press a key.'}</small
+        ? 'Use this shortcut or press another key to replace it.'
+        : 'Press a key or key combination to continue.'}</small
     >
     <div class="recording-actions">
       <button
@@ -83,7 +83,7 @@
           value = pending;
           recording = false;
           onsave?.();
-        }}>Save keybind</button
+        }}>Use shortcut</button
       >
       <button type="button" {disabled} onclick={() => (recording = false)}>Cancel</button>
     </div>

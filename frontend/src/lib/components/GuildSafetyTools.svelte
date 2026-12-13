@@ -98,7 +98,11 @@
     failed_user_details: BulkFailure[];
   }
 
-  let { guild, currentUserRef }: { guild: Guild; currentUserRef: string } = $props();
+  let {
+    guild,
+    currentUserRef,
+    disabled = false
+  }: { guild: Guild; currentUserRef: string; disabled?: boolean } = $props();
   const controller = new AbortController();
   let rules = $state<AutoModRule[]>([]);
   let sounds = $state<SoundboardSound[]>([]);
@@ -270,37 +274,49 @@
     }
   }
 
-  async function saveRule(event: SubmitEvent) {
-    event.preventDefault();
-    if (automodBusy || !ruleDirty) return;
+  function ruleValidation() {
     const payload = autoModPayload(draft);
     const actions = payload.actions as unknown[];
     if (!draft.name.trim()) {
-      automodError = $t('ui_give_this_automod_rule_a_name_183d4bf3');
-      return;
+      return $t('ui_give_this_automod_rule_a_name_183d4bf3');
     }
     if (!actions.length) {
-      automodError = $t('ui_choose_at_least_one_action_for_this_automod_r_bd13c1f8');
-      return;
+      return $t('ui_choose_at_least_one_action_for_this_automod_r_bd13c1f8');
     }
     if (
       (draft.triggerType === 'keyword' || draft.triggerType === 'member_profile') &&
       !uniqueNonemptyLines(draft.keywords).length &&
       !uniqueNonemptyLines(draft.regexPatterns).length
     ) {
-      automodError = $t('ui_add_at_least_one_keyword_wildcard_pattern_or__a79eaca3');
-      return;
+      return $t('ui_add_at_least_one_keyword_wildcard_pattern_or__a79eaca3');
     }
     if (draft.triggerType === 'keyword_preset' && !draft.presets.length) {
-      automodError = $t('ui_choose_at_least_one_built_in_keyword_filter_69d19a8a');
-      return;
+      return $t('ui_choose_at_least_one_built_in_keyword_filter_69d19a8a');
     }
     if (draft.alertMessage && !draft.alertChannelRef) {
-      automodError = $t('ui_choose_a_plaintext_text_channel_for_automod_a_a61ef142');
-      return;
+      return $t('ui_choose_a_plaintext_text_channel_for_automod_a_a61ef142');
     }
+    if (
+      draft.triggerType === 'mention_spam' &&
+      (!Number.isInteger(draft.mentionLimit) || draft.mentionLimit < 1 || draft.mentionLimit > 50)
+    )
+      return $t('settings_mention_limit');
+    if (
+      draft.timeout &&
+      (!Number.isInteger(draft.timeoutSeconds) ||
+        draft.timeoutSeconds < 1 ||
+        draft.timeoutSeconds > 2419200)
+    )
+      return $t('settings_timeout_limit');
+    return '';
+  }
+
+  async function saveRule() {
+    if (automodBusy || !ruleDirty) return;
+    automodError = ruleValidation();
+    if (automodError) return;
+    const payload = autoModPayload(draft);
     automodBusy = true;
-    automodError = '';
     automodNotice = '';
     try {
       const base = `/guilds/${encodeURIComponent(entityRef(guild))}/auto-moderation/rules`;
@@ -318,7 +334,7 @@
       );
       editRule(saved);
       automodNotice = updating ? 'AutoMod rule saved.' : 'AutoMod rule created.';
-      saveNotice = automodNotice;
+      if (!updating) saveNotice = automodNotice;
     } catch (caught) {
       if (!controller.signal.aborted)
         automodError = userErrorMessage(caught, $t('ui_could_not_save_the_automod_rule_d2fbd7f2'));
@@ -611,6 +627,47 @@
     );
   }
 
+  const editingRule = $derived(canManageAutoMod && !!selectedRuleId && ruleDirty);
+  const changedSounds = $derived(
+    sounds.filter((sound) => canEditSound(sound) && soundDirty(sound))
+  );
+
+  export function hasChanges() {
+    return editingRule || changedSounds.length > 0;
+  }
+
+  export function invalidReason() {
+    for (const sound of changedSounds) {
+      const value = soundDrafts[entityKey(sound)];
+      if (value.name.trim().length < 2) return $t('settings_sound_name');
+      if (value.emojiSelection === 'unicode' && !value.emojiName.trim())
+        return $t('settings_sound_emoji');
+    }
+    return editingRule ? ruleValidation() : '';
+  }
+
+  export function isBusy() {
+    return automodBusy || soundBusy;
+  }
+
+  export function discard() {
+    if (editingRule) editRule(rules.find((rule) => rule.id === selectedRuleId));
+    for (const sound of changedSounds) setSoundDraft(sound);
+    soundError = '';
+  }
+
+  export async function save() {
+    if (editingRule) {
+      await saveRule();
+      if (automodError) return automodError;
+    }
+    for (const sound of changedSounds) {
+      await updateSound(sound);
+      if (soundError) return soundError;
+    }
+    return '';
+  }
+
   async function updateSound(sound: SoundboardSound) {
     if (!soundDirty(sound)) return;
     const draftValue = soundDrafts[entityKey(sound)];
@@ -635,7 +692,6 @@
       sounds = sounds.map((item) => (entityKey(item) === entityKey(updated) ? updated : item));
       setSoundDraft(updated);
       soundNotice = `“${updated.name}” was updated.`;
-      saveNotice = soundNotice;
     } catch (caught) {
       if (!controller.signal.aborted)
         soundError = userErrorMessage(caught, $t('ui_could_not_update_the_sound_61a120de'));
@@ -704,14 +760,18 @@
 <Toast message={saveNotice} onDismiss={() => (saveNotice = '')} />
 
 {#if canManageAutoMod}
-  <section id="automod" class="tool-section">
+  <section id="automod" class="tool-section" inert={disabled}>
     <header>
       <div>
         <h2>{$t('ui_automod_a3ed9717')}</h2>
         <p>{$t('ui_block_harmful_content_alert_moderators_and_ap_de93c7cd')}</p>
       </div>
-      <button type="button" class="secondary" disabled={automodBusy} onclick={() => editRule()}
-        >{$t('ui_new_rule_99cd24ef')}</button
+      <button
+        type="button"
+        class="secondary"
+        disabled={automodBusy || editingRule}
+        title={editingRule ? $t('settings_before_switching') : undefined}
+        onclick={() => editRule()}>{$t('ui_new_rule_99cd24ef')}</button
       >
     </header>
     {#if automodError}<p class="error" role="alert">{automodError}</p>{/if}
@@ -722,6 +782,8 @@
           <button
             class:active={selectedRuleId === rule.id}
             type="button"
+            disabled={automodBusy || editingRule}
+            title={editingRule ? $t('settings_before_switching') : undefined}
             onclick={() => editRule(rule)}
           >
             <span>{rule.name}</span><small
@@ -733,7 +795,13 @@
           </button>
         {:else}<p>{$t('ui_no_automod_rules_yet_fd6ff20b')}</p>{/each}
       </aside>
-      <form class="card editor" onsubmit={saveRule}>
+      <form
+        class="card editor"
+        onsubmit={(event) => {
+          event.preventDefault();
+          if (!selectedRuleId) void saveRule();
+        }}
+      >
         <div class="form-grid two">
           <label
             ><span>{$t('ui_rule_name_7c9de4e8')}</span><input
@@ -916,13 +984,11 @@
           >
         </div>
         <footer>
-          <button class="primary" disabled={automodBusy || !ruleDirty}
-            >{automodBusy
-              ? $t('ui_saving_23e39291')
-              : selectedRuleId
-                ? $t('ui_save_rule_4e62c225')
-                : $t('ui_create_rule_e2077a44')}</button
-          >{#if selectedRuleId}<button
+          {#if !selectedRuleId}
+            <button class="primary" disabled={automodBusy || !draft.name.trim()}>
+              {automodBusy ? $t('ui_saving_23e39291') : $t('ui_create_rule_e2077a44')}
+            </button>
+          {:else}<button
               type="button"
               class="danger"
               disabled={automodBusy}
@@ -1056,7 +1122,7 @@
 {/if}
 
 {#if canAccessSounds}
-  <section id="soundboard" class="tool-section">
+  <section id="soundboard" class="tool-section" inert={disabled}>
     <header>
       <div>
         <h2>{$t('ui_soundboard_07ff885c')}</h2>
@@ -1204,11 +1270,6 @@
                 onclick={() => void playSound(sound)}>{$t('ui_play_in_voice_2e7ae7b5')}</button
               >{/if}{#if canEditSound(sound)}<button
                 type="button"
-                class="secondary"
-                disabled={soundBusy || !soundDirty(sound)}
-                onclick={() => void updateSound(sound)}>{$t('ui_save_1509f561')}</button
-              ><button
-                type="button"
                 class="danger"
                 disabled={soundBusy}
                 onclick={() => void deleteSound(sound)}>{$t('ui_delete_e2d0a549')}</button
@@ -1222,8 +1283,13 @@
 
 <style>
   .tool-section {
-    scroll-margin-top: 1rem;
-    margin: 0 0 2rem;
+    margin: 0 0 1.65rem;
+  }
+  .tool-section > header h2 {
+    font-size: 1.18rem;
+  }
+  .tool-section > header p {
+    font-size: var(--text-sm);
   }
   header,
   footer,
@@ -1355,7 +1421,7 @@
     margin-top: 1rem;
   }
   .sound-grid {
-    grid-template-columns: repeat(auto-fit, minmax(290px, 1fr));
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
   }
   .sound {
     display: grid;
@@ -1440,7 +1506,7 @@
     .form-grid.three,
     .form-grid.four,
     .cards {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
   }
 </style>

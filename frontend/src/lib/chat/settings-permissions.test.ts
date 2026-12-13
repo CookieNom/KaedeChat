@@ -7,6 +7,7 @@ import { chatEntities } from '$lib/stores/entities.svelte';
 import type { Channel, Guild, GuildMemberSummary, Role, UserSummary } from './types';
 const network = vi.hoisted(() => ({
   api: vi.fn(),
+  uploadObject: vi.fn().mockResolvedValue(undefined),
   page: {
     params: { guildId: '1@chat.example', channelId: '' },
     url: new URL('https://chat.example/settings')
@@ -16,6 +17,10 @@ vi.mock('$app/state', () => ({ page: network.page }));
 vi.mock('$lib/api/client', async (original) => ({
   ...(await original<typeof import('$lib/api/client')>()),
   api: network.api
+}));
+vi.mock('$lib/media/uploads', async (original) => ({
+  ...(await original<typeof import('$lib/media/uploads')>()),
+  uploadObject: network.uploadObject
 }));
 vi.mock('$lib/auth/config', () => ({
   loadAuthConfiguration: vi.fn().mockResolvedValue({ e2ee_activation_enabled: false })
@@ -98,19 +103,24 @@ beforeEach(() => {
     { guild_id: '1', guild_domain: 'chat.example', user: user('7', 'Actor'), role_ids: ['6'] },
     { guild_id: '1', guild_domain: 'chat.example', user: user('8', 'Target'), role_ids: ['5'] }
   ] as GuildMemberSummary[];
+  network.uploadObject.mockReset().mockResolvedValue(undefined);
   network.api.mockReset().mockImplementation(async (path: string) => {
     if (path === root) return structuredClone(guild);
     if (path === '/users/@me') return user('7', 'Actor');
     if (path === `${root}/notification-settings`) return { level: 'all' };
     if (path.startsWith(`${root}/members?`)) return structuredClone(members);
     if (
-      path.endsWith('/scheduled-events') ||
+      path.includes('/scheduled-events') ||
       path.endsWith('/invites') ||
       path.endsWith('/webhooks') ||
       path.endsWith('/overwrites') ||
-      path.endsWith('/followers')
+      path.endsWith('/followers') ||
+      path.endsWith('/emojis') ||
+      path.endsWith('/stickers') ||
+      path.endsWith('/automod/rules') ||
+      path.endsWith('/soundboard-sounds')
     )
-      return [];
+      return path.endsWith('/soundboard-sounds') ? { items: [] } : [];
     throw new Error(`Unexpected settings request: ${path}`);
   });
 });
@@ -122,6 +132,48 @@ afterEach(async () => {
 });
 
 describe('live settings permission surfaces', () => {
+  it('saves guild edits together and retries only the change that failed', async () => {
+    guild.permissions = (
+      Permission.VIEW_CHANNEL |
+      Permission.MANAGE_GUILD |
+      Permission.MANAGE_ROLES
+    ).toString();
+    await render();
+    expect(document.querySelector('[data-unsaved-bar]')).toBeNull();
+    const name = document.querySelector<HTMLInputElement>('#overview input[maxlength="100"]')!;
+    const setName = (value: string) =>
+      flushSync(() => {
+        name.value = value;
+        name.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    setName('A');
+    expect(button('Save changes').disabled).toBe(true);
+    setName(guild.name);
+    expect(document.querySelector('[data-unsaved-bar]')).toBeNull();
+    setName('Maple Club');
+    document
+      .querySelector<HTMLInputElement>('input[name="guild-notification-level"][value="mentions"]')!
+      .click();
+    await tick();
+    expect(document.querySelectorAll('[data-unsaved-bar]')).toHaveLength(1);
+
+    network.api
+      .mockClear()
+      .mockResolvedValueOnce({ level: 'mentions' })
+      .mockRejectedValueOnce(new Error('Could not update guild'))
+      .mockResolvedValueOnce({ ...guild, name: 'Maple Club' });
+    button('Save changes').click();
+    await vi.waitFor(() => expect(document.querySelector('.unsaved-error')).not.toBeNull());
+    expect(name.value).toBe('Maple Club');
+    button('Save changes').click();
+    await vi.waitFor(() => expect(document.querySelector('[data-unsaved-bar]')).toBeNull());
+    expect(network.api.mock.calls.map(([path, init]) => [path, init.method])).toEqual([
+      [`${root}/notification-settings`, 'PUT'],
+      [root, 'PATCH'],
+      [root, 'PATCH']
+    ]);
+  });
+
   it('clears guild settings data after a live guild projection is revoked', async () => {
     guild.permissions = (Permission.VIEW_CHANNEL | Permission.MANAGE_GUILD).toString();
     await render();
@@ -204,6 +256,53 @@ describe('live settings permission surfaces', () => {
 });
 
 describe('settings hierarchy and announcement access', () => {
+  it('keeps pending permission changes when saving the channel overview', async () => {
+    guild.channels![0].permissions = (
+      Permission.VIEW_CHANNEL |
+      Permission.MANAGE_CHANNELS |
+      Permission.MANAGE_ROLES |
+      Permission.SEND_MESSAGES
+    ).toString();
+    await render('2@chat.example');
+    const name = document.querySelector<HTMLInputElement>(
+      '.channel-details input[maxlength="100"]'
+    )!;
+    name.value = 'announcements';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+    button('Permissions').click();
+    await tick();
+    button('Helper', document.querySelector('[aria-label="Permission targets"]')!).click();
+    await tick();
+    document
+      .querySelector<HTMLButtonElement>('[aria-label="Send messages channel override"] .deny')!
+      .click();
+    await tick();
+
+    const overwrite = {
+      target_type: 'role',
+      target_id: '5',
+      target_domain: 'chat.example',
+      deny: Permission.SEND_MESSAGES.toString(),
+      allow: '0'
+    };
+    network.api
+      .mockClear()
+      .mockResolvedValueOnce({ ...guild.channels![0], name: 'announcements' })
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce([overwrite]);
+    button('Save changes').click();
+    await vi.waitFor(() => expect(document.querySelector('[data-unsaved-bar]')).toBeNull());
+    const path = `${root}/channels/2%40chat.example`;
+    expect(network.api).toHaveBeenCalledWith(path, expect.objectContaining({ method: 'PATCH' }));
+    expect(network.api).toHaveBeenCalledWith(
+      `${path}/overwrites`,
+      expect.objectContaining({
+        method: 'PUT',
+        body: expect.stringContaining(`"deny":"${overwrite.deny}"`)
+      })
+    );
+  });
+
   it('uses selected-channel permissions for overwrite changes and target management', async () => {
     guild.permissions = (Permission.VIEW_CHANNEL | Permission.SEND_MESSAGES).toString();
     guild.channels![0].permissions = (Permission.VIEW_CHANNEL | Permission.MANAGE_ROLES).toString();
@@ -313,5 +412,195 @@ describe('settings hierarchy and announcement access', () => {
     await tick();
     expect(button('Integrations')).toBeUndefined();
     expect(document.querySelector('#channels')).toBeNull();
+  });
+});
+
+describe('guild emoji and sticker creation', () => {
+  const pngHeader = new Uint8Array([
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52
+  ]);
+
+  function selectFile(input: HTMLInputElement, file: File) {
+    Object.defineProperty(input, 'files', { value: [file], configurable: true });
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function setInputValue(input: HTMLInputElement, value: string) {
+    input.value = value;
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  }
+
+  it('loads expressions with CREATE_GUILD_EXPRESSIONS and creates emoji and stickers with empty MIME type', async () => {
+    guild.permissions = (Permission.VIEW_CHANNEL | Permission.CREATE_GUILD_EXPRESSIONS).toString();
+    guild.emoji_max_bytes = 262144;
+    guild.sticker_max_bytes = 524288;
+    const baseApi = network.api.getMockImplementation()!;
+    network.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === `${root}/emojis/tickets` && options?.method === 'POST') {
+        return {
+          id: '101',
+          origin_domain: 'chat.example',
+          filename: 'party.png',
+          content_type: 'image/png',
+          size: pngHeader.length,
+          upload_url: 'https://media.example/upload/emoji',
+          upload_method: 'PUT',
+          expires_at: '2030-01-01T00:00:00Z'
+        };
+      }
+      if (path === `${root}/emojis` && options?.method === 'POST') {
+        return {
+          id: '201',
+          origin_domain: 'chat.example',
+          guild_id: '1',
+          guild_domain: 'chat.example',
+          name: 'party_blob',
+          animated: false,
+          available: true,
+          media_hash: 'a'.repeat(64),
+          roles: []
+        };
+      }
+      if (path === `${root}/stickers/tickets` && options?.method === 'POST') {
+        return {
+          id: '102',
+          origin_domain: 'chat.example',
+          filename: 'wave.png',
+          content_type: 'image/png',
+          size: pngHeader.length,
+          upload_url: 'https://media.example/upload/sticker',
+          upload_method: 'PUT',
+          expires_at: '2030-01-01T00:00:00Z'
+        };
+      }
+      if (path === `${root}/stickers` && options?.method === 'POST') {
+        return {
+          id: '301',
+          origin_domain: 'chat.example',
+          guild_id: '1',
+          guild_domain: 'chat.example',
+          name: 'Friendly wave',
+          description: null,
+          animated: false,
+          available: true,
+          media_hash: 'b'.repeat(64),
+          tags: ['friendly wave']
+        };
+      }
+      return baseApi(path, options);
+    });
+
+    await render();
+    expect(network.api.mock.calls.some(([path]) => path === `${root}/emojis`)).toBe(true);
+    expect(network.api.mock.calls.some(([path]) => path === `${root}/stickers`)).toBe(true);
+
+    const emojiSection = document.querySelector('#emoji')!;
+    const stickerSection = document.querySelector('#stickers')!;
+    const emojiInput = emojiSection.querySelector<HTMLInputElement>('#emoji-image')!;
+    const stickerInput = stickerSection.querySelector<HTMLInputElement>('#sticker-image')!;
+    expect(emojiInput.closest('label')).toBeNull();
+    expect(stickerInput.closest('label')).toBeNull();
+    expect(emojiInput.required).toBe(false);
+    expect(stickerInput.required).toBe(false);
+
+    const uploadEmojiButton = button('Upload emoji', emojiSection);
+    const createStickerButton = button('Create sticker', stickerSection);
+    expect(uploadEmojiButton.disabled).toBe(true);
+    expect(createStickerButton.disabled).toBe(true);
+
+    setInputValue(
+      emojiSection.querySelector<HTMLInputElement>('input[placeholder="party_blob"]')!,
+      'party_blob'
+    );
+    selectFile(emojiInput, new File([pngHeader], 'party.png', { type: '' }));
+    await vi.waitFor(() => expect(uploadEmojiButton.disabled).toBe(false));
+    uploadEmojiButton.click();
+    await vi.waitFor(() =>
+      expect(
+        network.api.mock.calls.some(
+          ([path, options]) => path === `${root}/emojis` && options?.method === 'POST'
+        )
+      ).toBe(true)
+    );
+    expect(network.uploadObject).toHaveBeenCalledTimes(1);
+
+    setInputValue(
+      stickerSection.querySelector<HTMLInputElement>('input[placeholder="Friendly wave"]')!,
+      'Friendly wave'
+    );
+    selectFile(stickerInput, new File([pngHeader], 'wave.png', { type: '' }));
+    await vi.waitFor(() => expect(createStickerButton.disabled).toBe(false));
+    createStickerButton.click();
+    await vi.waitFor(() =>
+      expect(
+        network.api.mock.calls.some(
+          ([path, options]) => path === `${root}/stickers` && options?.method === 'POST'
+        )
+      ).toBe(true)
+    );
+    const stickerTicketCall = network.api.mock.calls.find(
+      ([path, options]) => path === `${root}/stickers/tickets` && options?.method === 'POST'
+    )!;
+    expect(JSON.parse(stickerTicketCall[1].body as string).content_type).toBe('image/png');
+  });
+
+  it('shows inline errors inside emoji and sticker sections for oversized files, >30s GIFs, and API failures', async () => {
+    guild.permissions = (Permission.VIEW_CHANNEL | Permission.CREATE_GUILD_EXPRESSIONS).toString();
+    guild.emoji_max_bytes = 5 * 1024 * 1024;
+    guild.sticker_max_bytes = 5 * 1024 * 1024;
+    const baseApi = network.api.getMockImplementation()!;
+    network.api.mockImplementation(async (path: string, options?: RequestInit) => {
+      if (path === `${root}/emojis/tickets` && options?.method === 'POST') {
+        throw new Error('Emoji upload rejected');
+      }
+      return baseApi(path, options);
+    });
+
+    await render();
+    const emojiSection = document.querySelector('#emoji')!;
+    const stickerSection = document.querySelector('#stickers')!;
+
+    const oversized = new Uint8Array(6 * 1024 * 1024);
+    oversized.set(pngHeader);
+    selectFile(
+      stickerSection.querySelector<HTMLInputElement>('#sticker-image')!,
+      new File([oversized], 'huge.png', { type: 'image/png' })
+    );
+    await vi.waitFor(() =>
+      expect(stickerSection.querySelector('[role="alert"]')?.textContent).toContain('5 MiB')
+    );
+    expect(button('Create sticker', stickerSection).disabled).toBe(true);
+
+    const longGif = new Uint8Array([
+      0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x21, 0xf9,
+      0x04, 0x00, 0x40, 0x06, 0x00, 0x00, 0x2c, 0x00, 0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00,
+      0x00, 0x02, 0x01, 0x00, 0x00, 0x21, 0xf9, 0x04, 0x00, 0x40, 0x06, 0x00, 0x00, 0x2c, 0x00,
+      0x00, 0x00, 0x00, 0x01, 0x00, 0x01, 0x00, 0x00, 0x02, 0x01, 0x00, 0x00, 0x3b
+    ]);
+    selectFile(
+      emojiSection.querySelector<HTMLInputElement>('#emoji-image')!,
+      new File([longGif], 'too-long.gif', { type: 'image/gif' })
+    );
+    await vi.waitFor(() =>
+      expect(emojiSection.querySelector('[role="alert"]')?.textContent).toContain('30 seconds')
+    );
+    expect(button('Upload emoji', emojiSection).disabled).toBe(true);
+
+    setInputValue(
+      emojiSection.querySelector<HTMLInputElement>('input[placeholder="party_blob"]')!,
+      'party_blob'
+    );
+    selectFile(
+      emojiSection.querySelector<HTMLInputElement>('#emoji-image')!,
+      new File([pngHeader], 'party.png', { type: 'image/png' })
+    );
+    const uploadEmojiButton = button('Upload emoji', emojiSection);
+    await vi.waitFor(() => expect(uploadEmojiButton.disabled).toBe(false));
+    uploadEmojiButton.click();
+    await vi.waitFor(() =>
+      expect(emojiSection.querySelector('[role="alert"]')?.textContent).toContain(
+        'Emoji upload rejected'
+      )
+    );
   });
 });

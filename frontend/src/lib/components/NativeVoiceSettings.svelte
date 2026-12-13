@@ -4,6 +4,7 @@
   import { t } from '$lib/ui/locale';
 
   import { userErrorMessage } from '$lib/api/client';
+  import { loadMediaQuality, saveMediaQuality } from '$lib/voice/quality';
   import Icon from '$lib/components/Icon.svelte';
   import NativeDevicePicker from '$lib/components/NativeDevicePicker.svelte';
   import {
@@ -15,6 +16,7 @@
   } from '$lib/platform/native';
   import { onMount } from 'svelte';
 
+  let { disabled = false }: { disabled?: boolean } = $props();
   let devices = $state<NativeDevices>({ inputs: [], outputs: [], cameras: [], screens: [] });
   let preferences = $state<NativePreferences | null>(null);
   let loading = $state(true);
@@ -163,19 +165,35 @@
     return device ? { id: device.id, label: device.label } : null;
   }
 
-  async function save() {
-    if (!preferences || saving || !dirty) return;
+  export function hasChanges() {
+    return dirty;
+  }
+
+  export function discard() {
+    if (saving || !dirty) return;
+    preferences = JSON.parse(savedPreferences);
+    error = '';
+  }
+
+  export async function save() {
+    if (!preferences || saving || !dirty) return '';
     saving = true;
     notice = '';
     error = '';
     try {
-      const submitted = JSON.stringify(preferences);
-      await nativeInvoke('native_preferences_set', { preferences: JSON.parse(submitted) });
-      savedPreferences = submitted;
+      const submitted = $state.snapshot(preferences);
+      await nativeInvoke('native_preferences_set', { preferences: submitted });
+      savedPreferences = JSON.stringify(submitted);
+      // The share picker must not send an old audio quality and restart the room.
+      saveMediaQuality({
+        ...loadMediaQuality(),
+        audioQuality: submitted.audio_quality,
+        screenProfile: submitted.screen_share_profile
+      });
       hotkeyStatus = await nativeInvoke<string>('native_hotkey_status').catch(() => hotkeyStatus);
-      notice = $t('ui_native_voice_settings_saved_active_voice_was__e3210080');
+      return '';
     } catch (caught) {
-      error = userErrorMessage(
+      return userErrorMessage(
         caught,
         $t('ui_could_not_save_native_voice_settings_try_agai_4aa37dbb')
       );
@@ -193,19 +211,13 @@
       <span class="section-icon"><Icon name="volume" /></span>
       <div>
         <h2>{$t('ui_voice_devices_48691508')}</h2>
-        <p>{$t('ui_use_native_audio_devices_without_a_browser_de_ac1d174d')}</p>
+        <p>{$t('voice_settings_apply')}</p>
       </div>
     </div>
     {#if loading}
       <div class="settings-card"><p>{$t('ui_looking_for_media_devices_f466425d')}</p></div>
     {:else if preferences}
-      <form
-        class="settings-card settings-form"
-        onsubmit={(event) => {
-          event.preventDefault();
-          void save();
-        }}
-      >
+      <fieldset class="settings-card settings-form" disabled={saving || disabled}>
         <div class="native-device-toolbar">
           <div>
             <strong
@@ -284,33 +296,35 @@
             </select>
           </label>
         </div>
-        <label class="form-field native-input-meter">
-          <span>{$t('ui_input_level_17b694d7')}</span>
-          <small>Shown while testing your microphone or connected to voice.</small>
-          <meter min="0" max="1" value={inputLevel}></meter>
-        </label>
-        <div class="native-device-actions">
-          <button
-            class="secondary-button"
-            type="button"
-            disabled={changingInputTest}
-            aria-pressed={testingInput}
-            onclick={() => void testInput()}
-          >
-            {changingInputTest
-              ? 'Please wait…'
-              : testingInput
-                ? 'Stop testing'
-                : $t('ui_test_microphone_4875bbe1')}
-          </button>
-          <button
-            class="secondary-button"
-            type="button"
-            disabled={testingOutput}
-            onclick={() => void testOutput()}
-          >
-            {testingOutput ? $t('ui_playing_a9fcbd2b') : $t('ui_test_output_e6e383e6')}
-          </button>
+        <div class="native-input-test">
+          <label class="form-field native-input-meter">
+            <span>{$t('ui_input_level_17b694d7')}</span>
+            <small>Shown while testing your microphone or connected to voice.</small>
+            <meter min="0" max="1" value={inputLevel}></meter>
+          </label>
+          <div class="native-device-actions">
+            <button
+              class="secondary-button"
+              type="button"
+              disabled={changingInputTest}
+              aria-pressed={testingInput}
+              onclick={() => void testInput()}
+            >
+              {changingInputTest
+                ? 'Please wait…'
+                : testingInput
+                  ? 'Stop testing'
+                  : $t('ui_test_microphone_4875bbe1')}
+            </button>
+            <button
+              class="secondary-button"
+              type="button"
+              disabled={testingOutput}
+              onclick={() => void testOutput()}
+            >
+              {testingOutput ? $t('ui_playing_a9fcbd2b') : $t('ui_test_output_e6e383e6')}
+            </button>
+          </div>
         </div>
         <fieldset class="native-input-mode">
           <legend>{$t('ui_input_mode_3fa818f2')}</legend>
@@ -341,7 +355,6 @@
               label={$t('ui_push_to_talk_shortcut_ea17fe61')}
               bind:value={preferences.push_to_talk_hotkey}
               disabled={saving}
-              onsave={() => void save()}
             />
             <small>{$t('ui_global_shortcuts_use_x11_so_push_to_talk_may__da251afa')}</small>
           </div>
@@ -350,7 +363,6 @@
               label={$t('ui_priority_push_to_talk_shortcut_25230d9b')}
               bind:value={preferences.priority_push_to_talk_hotkey}
               disabled={saving}
-              onsave={() => void save()}
             />
             <small>{$t('ui_available_while_using_push_to_talk_when_your__5cbdb3ca')}</small>
             <small>{hotkeyStatus}</small>
@@ -373,7 +385,7 @@
             desktops restrict global shortcuts.</small
           >
         </fieldset>
-        <div class="native-device-grid">
+        <div class="native-device-grid native-processing">
           <label class="form-field">
             <span>{$t('ui_noise_suppression_a5c124c1')}</span>
             <select bind:value={preferences.noise_suppression}>
@@ -382,38 +394,34 @@
               <option value="voice_isolation">{$t('ui_voice_isolation_bbd8f7c2')}</option>
             </select>
           </label>
-          <div class="toggle-list">
-            <label class="toggle-row"
-              ><span
-                ><strong>{$t('ui_opus_discontinuous_transmission_d7a0e7e0')}</strong><small
-                  >{$t('ui_reduces_outgoing_bandwidth_while_you_are_not__7eec99b3')}</small
-                ></span
-              ><input type="checkbox" bind:checked={preferences.opus_dtx} /></label
-            >
-            <label class="toggle-row"
-              ><span
-                ><strong>{$t('ui_echo_cancellation_311baa5f')}</strong><small
-                  >{$t('ui_uses_speaker_audio_as_the_far_end_reference_33a60461')}</small
-                ></span
-              ><input type="checkbox" bind:checked={preferences.echo_cancellation} /></label
-            >
-            <label class="toggle-row"
-              ><span
-                ><strong>{$t('ui_automatic_gain_e076a1de')}</strong><small
-                  >{$t('ui_keeps_speech_at_a_consistent_level_bbf4e81d')}</small
-                ></span
-              ><input type="checkbox" bind:checked={preferences.automatic_gain_control} /></label
-            >
-          </div>
+
+          <label class="toggle-row"
+            ><span
+              ><strong>{$t('ui_opus_discontinuous_transmission_d7a0e7e0')}</strong><small
+                >{$t('ui_reduces_outgoing_bandwidth_while_you_are_not__7eec99b3')}</small
+              ></span
+            ><input type="checkbox" bind:checked={preferences.opus_dtx} /></label
+          >
+          <label class="toggle-row"
+            ><span
+              ><strong>{$t('ui_echo_cancellation_311baa5f')}</strong><small
+                >{$t('ui_uses_speaker_audio_as_the_far_end_reference_33a60461')}</small
+              ></span
+            ><input type="checkbox" bind:checked={preferences.echo_cancellation} /></label
+          >
+          <label class="toggle-row"
+            ><span
+              ><strong>{$t('ui_automatic_gain_e076a1de')}</strong><small
+                >{$t('ui_keeps_speech_at_a_consistent_level_bbf4e81d')}</small
+              ></span
+            ><input type="checkbox" bind:checked={preferences.automatic_gain_control} /></label
+          >
         </div>
         {#if error}<p class="form-error" role="alert">{error}</p>{/if}
         {#if notice}<p class="settings-helper" role="status">{notice}</p>{/if}
-        <div class="form-actions">
-          <button class="primary-button" disabled={saving || !dirty}
-            >{saving ? $t('ui_saving_23e39291') : $t('ui_save_voice_settings_aa805aa2')}</button
-          >
-        </div>
-      </form>
+      </fieldset>
+    {:else if error}
+      <p class="form-error" role="alert">{error}</p>
     {/if}
   </section>
 {/if}

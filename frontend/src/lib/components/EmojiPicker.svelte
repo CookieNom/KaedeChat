@@ -379,7 +379,7 @@
     border-radius: 10px;
     background: transparent;
     color: var(--text-muted);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .expression-tabs button:hover,
   .expression-tabs button.active {
@@ -450,7 +450,7 @@
   nav .server-shortcut {
     background: var(--surface-hover);
     font-size: 0.8rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     overflow: hidden;
   }
   nav img {
@@ -539,7 +539,7 @@
     border: 0;
     background: transparent;
     color: var(--accent);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   footer {
     justify-content: flex-start;

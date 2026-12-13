@@ -2101,19 +2101,23 @@
   }
 
   .report-attachment-preview img,
-  .report-attachment-preview video,
-  .report-attachment-preview audio {
-    width: 100%;
-    max-height: 420px;
+  .report-attachment-preview video {
     display: block;
-    border: 1px solid var(--line-soft);
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 420px;
+    border: 0;
     border-radius: 10px;
-    background: #08090d;
-    object-fit: contain;
+    background: transparent;
   }
 
   .report-attachment-preview audio {
+    display: block;
+    width: 100%;
     min-height: 54px;
+    border: 1px solid var(--line-soft);
+    border-radius: 10px;
     background: var(--surface-raised);
   }
 
@@ -2336,7 +2340,7 @@
     justify-content: space-between;
     gap: 0.7rem;
     color: var(--text-soft);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .metrics strong {
@@ -2632,7 +2636,7 @@
     padding: 0.45rem 0.7rem;
     color: var(--text-muted);
     background: transparent;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
 
@@ -2825,7 +2829,7 @@
     gap: 0.35rem;
     color: var(--text-soft);
     font-size: 0.78rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .enforcement-fields textarea {

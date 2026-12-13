@@ -942,6 +942,8 @@ class ProfilePatch(RequestModel):
     bio: str | None = Field(default=None, max_length=500)
     custom_status: str | None = Field(default=None, max_length=128)
 
+    custom_status_duration_minutes: int | None = Field(default=None, strict=True, ge=1, le=10080)
+
     @field_validator("display_name", "bio", "custom_status")
     @classmethod
     def clean_optional_text(cls, value: str | None) -> str | None:
@@ -951,6 +953,11 @@ class ProfilePatch(RequestModel):
     def at_least_one_change(self) -> ProfilePatch:
         if not self.model_fields_set:
             raise ValueError("at least one profile field is required")
+        if (
+            "custom_status_duration_minutes" in self.model_fields_set
+            and "custom_status" not in self.model_fields_set
+        ):
+            raise ValueError("a duration requires a status update")
         return self
 
 

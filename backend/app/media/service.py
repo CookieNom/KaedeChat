@@ -111,10 +111,7 @@ def require_image_type(content_type: str | None) -> None:
 
 
 def require_sticker_type(content_type: str | None) -> None:
-    # PNG includes APNG on the wire. GIF is Discord's other raster sticker
-    # format; Lottie needs a dedicated vector renderer and is not treated as
-    # arbitrary JSON by the generic attachment pipeline.
-    if content_type not in {"image/png", "image/gif"}:
+    if content_type not in IMAGE_TYPES:
         raise HTTPException(
             status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
             detail={"code": "STICKER_ASSET_TYPE_REQUIRED"},
@@ -133,7 +130,7 @@ def require_sticker_asset(attachment: Attachment) -> None:
     if variant["animated"] and (
         isinstance(variant.get("duration_ms"), bool)
         or not isinstance(variant.get("duration_ms"), int)
-        or not 1 <= variant["duration_ms"] <= 5_000
+        or not 1 <= variant["duration_ms"] <= 30_000
     ):
         raise HTTPException(status_code=409, detail={"code": "STICKER_MEDIA_INVALID"})
 

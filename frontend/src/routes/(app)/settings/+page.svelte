@@ -1,9 +1,14 @@
 <script lang="ts">
+  import StatusField from '$lib/components/StatusField.svelte';
+  import ProfileIntro from '$lib/components/ProfileIntro.svelte';
+  import { statusText, statusClock } from '$lib/chat/status';
   import { shopping } from '$lib/vendor/shopping.svelte';
   import { ringtoneFromSetting, playCallSound } from '$lib/voice/call-sounds';
   import { cancelableDelay } from '$lib/ui/delay';
   import { beforeNavigate, goto } from '$app/navigation';
   import { resolve } from '$app/paths';
+  import { page } from '$app/state';
+  import { inCallSettingsReturnPath } from '$lib/navigation/routes';
   import { api, expireBrowserSession, userErrorMessage } from '$lib/api/client';
   import { loadAuthConfiguration } from '$lib/auth/config';
   import { loadPasswordKdfContext, preparePassword } from '$lib/auth/password-kdf';
@@ -24,11 +29,13 @@
   import { clearActiveE2EEState } from '$lib/e2ee/client';
   import { isNativeDesktop, nativeError, nativeInvoke } from '$lib/platform/native';
   import { assetUrl } from '$lib/media/assets';
+  import { prepareImageForUpload } from '$lib/media/image-prepare';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
   import {
     browserNotifications,
     browserNotificationsFromSettings
   } from '$lib/notifications/browser.svelte';
+  import { animatedMedia, animatedMediaFromSettings } from '$lib/ui/animated-media.svelte';
   import { developerMode, developerModeFromSettings } from '$lib/ui/developer-mode.svelte';
   import {
     applyTtsPreferences,
@@ -38,8 +45,15 @@
   import { applyLocale, languages, markLanguageChosen, matchLanguage, t } from '$lib/ui/locale';
   import { applyTheme, type ThemePreference } from '$lib/ui/theme';
   import { loadMediaQuality, saveMediaQuality } from '$lib/voice/quality';
+  import { activeVoice } from '$lib/voice/active.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import { onMount } from 'svelte';
+
+  const conversationHref = $derived(inCallSettingsReturnPath(page.url));
+  const returnHref = $derived(conversationHref ?? resolve('home'));
+  const inCall = $derived((activeVoice.revision, activeVoice.session?.connected));
+  const micOn = $derived((activeVoice.revision, activeVoice.session?.microphone));
 
   interface UserProfile extends UserSummary {
     banner_hash: string | null;
@@ -88,14 +102,14 @@
     !!savedSettings &&
       (settings.theme !== savedSettings.theme ||
         settings.locale !== savedSettings.locale ||
-        desktopThemeDraft !== $desktopThemes.selected ||
-        settings.age_restricted_dm_commands_enabled !==
-          savedSettings.age_restricted_dm_commands_enabled)
+        desktopThemeDraft !== $desktopThemes.selected)
   );
   const privacyDirty = $derived(
     !!savedSettings &&
       (settings.dm_privacy !== savedSettings.dm_privacy ||
-        settings.share_locale_with_bots !== savedSettings.share_locale_with_bots)
+        settings.share_locale_with_bots !== savedSettings.share_locale_with_bots ||
+        settings.age_restricted_dm_commands_enabled !==
+          savedSettings.age_restricted_dm_commands_enabled)
   );
   let assetProgress = $state(0);
   let assetStage = $state<'uploading' | 'processing' | null>(null);
@@ -104,13 +118,28 @@
   let displayName = $state('');
   let bio = $state('');
   let customStatus = $state('');
+  let duration = $state<number | null>(null);
+  const statusDirty = $derived(
+    customStatus !== (profile?.custom_status ?? '') ||
+      duration !== (profile?.custom_status_expires_at ? -1 : null)
+  );
+  const savedStatus = $derived(statusText(profile, $statusClock));
+  const previewStatus = $derived(statusDirty ? customStatus : savedStatus);
+  function setStatusDraft(value: string) {
+    if (!savedStatus && duration === -1) duration = null;
+    customStatus = value;
+  }
+  function resetStatus(user: UserProfile) {
+    customStatus = user.custom_status ?? '';
+    duration = user.custom_status_expires_at ? -1 : null;
+  }
   const profileDirty = $derived(
     !!profile &&
-      (displayName !== (profile.display_name ?? '') ||
-        bio !== (profile.bio ?? '') ||
-        customStatus !== (profile.custom_status ?? ''))
+      (displayName !== (profile.display_name ?? '') || bio !== (profile.bio ?? '') || statusDirty)
   );
   let developerModeDraft = $state(false);
+  let alwaysPlayGuildIconsDraft = $state(false);
+  let alwaysPlayAvatarsDraft = $state(false);
   let opusDtxDraft = $state(true);
   let savedOpusDtx = $state(true);
   let browserNotificationsDraft = $state(false);
@@ -121,6 +150,8 @@
   let ttsRateDraft = $state(1);
   let shoppingEnabledDraft = $state(shopping.state.enabled);
   let shoppingDraftTouched = $state(false);
+  let voiceSettings = $state<ReturnType<typeof NativeVoiceSettings>>();
+  let schedules = $state<ReturnType<typeof PresenceSchedulesPanel>>();
   let savingSettings = $state(false);
   let leaveAttempted = $state(false);
   let attentionNonce = $state(0);
@@ -130,8 +161,11 @@
   const notificationSettingsDirty = $derived.by(() => {
     if (!savedSettings) return false;
     const savedTts = ttsPreferencesFromSettings(savedSettings.notification_settings);
+    const savedAnimated = animatedMediaFromSettings(savedSettings.notification_settings);
     return (
       developerModeDraft !== developerModeFromSettings(savedSettings.notification_settings) ||
+      alwaysPlayGuildIconsDraft !== savedAnimated.alwaysPlayGuildIcons ||
+      alwaysPlayAvatarsDraft !== savedAnimated.alwaysPlayAvatars ||
       browserNotificationsDraft !==
         browserNotificationsFromSettings(savedSettings.notification_settings) ||
       ringtoneDraft !== ringtoneFromSetting(savedSettings.notification_settings?.call_ringtone) ||
@@ -149,7 +183,16 @@
         privacyDirty ||
         notificationSettingsDirty ||
         opusDtxDirty ||
-        shoppingDirty)
+        shoppingDirty ||
+        !!voiceSettings?.hasChanges() ||
+        !!schedules?.hasChanges())
+  );
+  const invalidReason = $derived(
+    customStatus.length > 128
+      ? $t('settings_status_too_long')
+      : schedules && !schedules.isValid()
+        ? $t('settings_schedule_invalid')
+        : ''
   );
 
   $effect(() => {
@@ -167,7 +210,7 @@
   });
 
   beforeNavigate((navigation) => {
-    if (!hasUnsavedChanges || allowNavigation) return;
+    if ((!hasUnsavedChanges && !savingSettings) || allowNavigation) return;
     if (
       navigation.to &&
       navigation.from &&
@@ -214,7 +257,7 @@
         profile = loadedProfile;
         displayName = loadedProfile.display_name ?? '';
         bio = loadedProfile.bio ?? '';
-        customStatus = loadedProfile.custom_status ?? '';
+        resetStatus(loadedProfile);
         settings = {
           ...loadedSettings,
           locale:
@@ -229,6 +272,10 @@
         desktopThemeDraft = $desktopThemes.selected;
         developerModeDraft = developerModeFromSettings(loadedSettings.notification_settings);
         developerMode.apply(loadedSettings.notification_settings);
+        const loadedAnimated = animatedMediaFromSettings(loadedSettings.notification_settings);
+        alwaysPlayGuildIconsDraft = loadedAnimated.alwaysPlayGuildIcons;
+        alwaysPlayAvatarsDraft = loadedAnimated.alwaysPlayAvatars;
+        animatedMedia.apply(loadedSettings.notification_settings);
         browserNotificationsDraft = browserNotificationsFromSettings(
           loadedSettings.notification_settings
         );
@@ -283,49 +330,54 @@
   }
 
   async function saveAllSettings() {
-    if (!hasUnsavedChanges) return;
+    if (!hasUnsavedChanges || invalidReason) return;
     const controller = routeController;
-    if (busy || !loaded || !controller) return;
+    if (busy || !loaded || !controller || (shoppingDirty && shopping.busy)) return;
     const generation = lifecycle;
 
     const enablingBrowserNotifications =
       browserNotificationsDraft &&
       savedSettings &&
       !browserNotificationsFromSettings(savedSettings.notification_settings);
-    if (enablingBrowserNotifications) {
-      const permission = await browserNotifications.requestPermission();
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      if (permission !== 'granted') {
-        browserNotificationsDraft = false;
-        error =
-          browserNotifications.permissionError ||
-          (isNativeDesktop()
-            ? 'Desktop notifications could not be enabled. Check system notification settings and try again.'
-            : browserNotifications.supported
-              ? 'Browser notifications are blocked. Allow them in this site’s browser settings and try again.'
-              : 'This browser does not support notifications.');
-        return;
-      }
-    }
-
     beginAction();
     savingSettings = true;
     try {
+      if (enablingBrowserNotifications) {
+        const permission = await browserNotifications.requestPermission();
+        if (controller.signal.aborted || generation !== lifecycle) return;
+        if (permission !== 'granted') {
+          browserNotificationsDraft = false;
+          error =
+            browserNotifications.permissionError ||
+            (isNativeDesktop()
+              ? 'Desktop notifications could not be enabled. Check system notification settings and try again.'
+              : browserNotifications.supported
+                ? 'Browser notifications are blocked. Allow them in this site’s browser settings and try again.'
+                : 'This browser does not support notifications.');
+          return;
+        }
+      }
+
       if (profileDirty) {
         const updatedProfile = await api<UserProfile>('/users/@me', {
           method: 'PATCH',
           signal: controller.signal,
           body: JSON.stringify({
-            display_name: displayName,
-            bio,
-            custom_status: customStatus
+            ...(displayName !== (profile?.display_name ?? '') ? { display_name: displayName } : {}),
+            ...(bio !== (profile?.bio ?? '') ? { bio } : {}),
+            ...(statusDirty
+              ? {
+                  custom_status: customStatus,
+                  ...(duration === -1 ? {} : { custom_status_duration_minutes: duration })
+                }
+              : {})
           })
         });
         if (controller.signal.aborted || generation !== lifecycle) return;
         profile = updatedProfile;
         displayName = updatedProfile.display_name ?? '';
         bio = updatedProfile.bio ?? '';
-        customStatus = updatedProfile.custom_status ?? '';
+        resetStatus(updatedProfile);
       }
 
       if (preferencesDirty || privacyDirty || notificationSettingsDirty) {
@@ -333,16 +385,18 @@
         if (preferencesDirty) {
           patch.locale = settings.locale;
           patch.theme = settings.theme;
-          patch.age_restricted_dm_commands_enabled = settings.age_restricted_dm_commands_enabled;
         }
         if (privacyDirty) {
           patch.dm_privacy = settings.dm_privacy;
+          patch.age_restricted_dm_commands_enabled = settings.age_restricted_dm_commands_enabled;
           patch.share_locale_with_bots = settings.share_locale_with_bots;
         }
         if (notificationSettingsDirty) {
           patch.notification_settings = {
             ...settings.notification_settings,
             developer_mode: developerModeDraft,
+            always_play_animated_guild_icons: alwaysPlayGuildIconsDraft,
+            always_play_animated_avatars: alwaysPlayAvatarsDraft,
             browser_notifications: browserNotificationsDraft,
             call_ringtone: ringtoneDraft,
             tts_enabled: ttsEnabledDraft,
@@ -371,15 +425,19 @@
           notification_settings: { ...updated.notification_settings }
         };
 
-        if (preferencesDirty) {
+        if ('theme' in patch) {
           if (desktopThemeDraft !== $desktopThemes.selected) selectDesktopTheme(desktopThemeDraft);
           applyTheme(settings.theme);
           applyLocale(settings.locale);
           markLanguageChosen();
         }
-        if (notificationSettingsDirty) {
+        if ('notification_settings' in patch) {
           developerModeDraft = developerModeFromSettings(updated.notification_settings);
           developerMode.apply(updated.notification_settings);
+          const savedAnimated = animatedMediaFromSettings(updated.notification_settings);
+          alwaysPlayGuildIconsDraft = savedAnimated.alwaysPlayGuildIcons;
+          alwaysPlayAvatarsDraft = savedAnimated.alwaysPlayAvatars;
+          animatedMedia.apply(updated.notification_settings);
           browserNotificationsDraft = browserNotificationsFromSettings(
             updated.notification_settings
           );
@@ -400,9 +458,31 @@
         savedOpusDtx = opusDtxDraft;
       }
 
+      if (voiceSettings?.hasChanges()) {
+        const voiceError = await voiceSettings.save();
+        if (controller.signal.aborted || generation !== lifecycle) return;
+        if (voiceError) {
+          error = voiceError;
+          return;
+        }
+      }
+
+      if (schedules?.hasChanges()) {
+        const scheduleError = await schedules.save();
+        if (controller.signal.aborted || generation !== lifecycle) return;
+        if (scheduleError) {
+          error = scheduleError;
+          return;
+        }
+      }
+
       if (shoppingDirty) {
         await shopping.choose(shoppingEnabledDraft);
         if (controller.signal.aborted || generation !== lifecycle) return;
+        if (shopping.error) {
+          error = shopping.error;
+          return;
+        }
         shoppingEnabledDraft = shopping.state.enabled;
         shoppingDraftTouched = false;
       }
@@ -427,7 +507,7 @@
     if (profile) {
       displayName = profile.display_name ?? '';
       bio = profile.bio ?? '';
-      customStatus = profile.custom_status ?? '';
+      resetStatus(profile);
     }
     if (savedSettings) {
       settings = {
@@ -436,6 +516,9 @@
       };
       desktopThemeDraft = $desktopThemes.selected;
       developerModeDraft = developerModeFromSettings(savedSettings.notification_settings);
+      const savedAnimated = animatedMediaFromSettings(savedSettings.notification_settings);
+      alwaysPlayGuildIconsDraft = savedAnimated.alwaysPlayGuildIcons;
+      alwaysPlayAvatarsDraft = savedAnimated.alwaysPlayAvatars;
       browserNotificationsDraft = browserNotificationsFromSettings(
         savedSettings.notification_settings
       );
@@ -445,6 +528,8 @@
       ttsPlaybackDraft = savedTts.playback;
       ttsRateDraft = savedTts.rate;
     }
+    voiceSettings?.discard();
+    if (schedules?.hasChanges()) schedules.discard();
     opusDtxDraft = savedOpusDtx;
     shoppingEnabledDraft = shopping.state.enabled;
     shoppingDraftTouched = false;
@@ -604,7 +689,7 @@
 
   async function logout() {
     const controller = routeController;
-    if (busy || !controller) return;
+    if (busy || !controller || hasUnsavedChanges) return;
     beginAction();
     try {
       try {
@@ -625,21 +710,34 @@
 
   async function uploadAsset(kind: 'avatar' | 'banner', file: File) {
     const controller = routeController;
-    if (busy || !loaded || !controller || !file.type.startsWith('image/')) return;
+    if (busy || !loaded || !controller) return;
     const generation = lifecycle;
     beginAction();
     assetProgress = 0;
     assetStage = 'uploading';
-    notice = `Uploading ${kind}…`;
+    notice = `Preparing ${kind}…`;
     try {
+      const prepared = await prepareImageForUpload(file, {
+        maxWidth: kind === 'avatar' ? 512 : 1920,
+        maxHeight: kind === 'avatar' ? 512 : 1080
+      });
+      if (controller.signal.aborted || generation !== lifecycle) return;
+      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(prepared.contentType)) {
+        throw new Error($t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205'));
+      }
+      notice = `Uploading ${kind}…`;
       const ticket = await api<UploadTicket>(`/users/@me/assets/${kind}`, {
         method: 'POST',
         signal: controller.signal,
-        body: JSON.stringify({ filename: file.name, content_type: file.type, size: file.size })
+        body: JSON.stringify({
+          filename: prepared.file.name || `${kind}.png`,
+          content_type: prepared.contentType,
+          size: prepared.file.size
+        })
       });
       await uploadObject(
         ticket,
-        file,
+        prepared.file,
         (progress) => {
           if (generation === lifecycle) assetProgress = progress;
         },
@@ -653,7 +751,8 @@
         signal: controller.signal,
         body: JSON.stringify({ attachment_id: ticket.id })
       });
-      for (let attempt = 0; attempt < 30; attempt += 1) {
+      const maxAttempts = prepared.animated ? 90 : 45;
+      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
         const attachment = await api<{ scan_status: string }>(`/attachments/${ticket.id}`, {
           signal: controller.signal
         });
@@ -720,20 +819,32 @@
 
 <svelte:window
   onbeforeunload={(event) => {
-    if (hasUnsavedChanges) {
+    if (hasUnsavedChanges || savingSettings) {
       event.preventDefault();
       event.returnValue = '';
     }
   }}
 />
 
-<svelte:head><title>{$t('ui_settings_kaede_chat_80139e41')}</title></svelte:head>
+<svelte:head>
+  {#if !conversationHref}<title>{$t('ui_settings_kaede_chat_80139e41')}</title>{/if}
+</svelte:head>
 
-<main class="settings-page">
+<main class="settings-page personal-settings-page">
   <aside class="settings-nav">
-    <a class="settings-back" href={resolve('home')}>
+    <a class="settings-back" class:in-call={inCall} href={returnHref}>
       <Icon name="arrow-left" size={18} />
-      <span>{$t('ui_back_to_kaede_e13fc875')}</span>
+      {#if inCall}
+        <div>
+          {$t('voice_settings_back')}
+          <small class="call-mic">
+            <Icon name={micOn ? 'microphone' : 'microphone-off'} size={14} />
+            {micOn ? $t('ui_microphone_on_891fd461') : $t('ui_muted_2346f214')}
+          </small>
+        </div>
+      {:else}
+        <span>{$t('ui_back_to_kaede_e13fc875')}</span>
+      {/if}
     </a>
     <div class="settings-account-mini">
       <span class="avatar avatar-small">
@@ -748,59 +859,88 @@
         <small>{profile?.handle ?? $t('ui_your_account_dbb5f637')}</small>
       </span>
     </div>
-    <nav aria-label={$t('ui_settings_sections_e26d51d3')}>
-      <p>{$t('ui_account_7e1b0d56')}</p>
-      <a href="#profile"><Icon name="user" size={18} />{$t('ui_profile_d696a35b')}</a>
-      <a href="#security"><Icon name="shield" size={18} />{$t('ui_security_8f6fb4eb')}</a>
-      <a href="#authorized-apps"
-        ><Icon name="server" size={18} />{$t('ui_authorized_apps_c3ecd1b4')}</a
-      >
-      <a href={resolve('reports')}><Icon name="shield" size={18} />{$t('ui_my_reports_cc6e3f45')}</a
-      >
-      <p>{$t('ui_preferences_66962f72')}</p>
-      <a href="#appearance"><Icon name="palette" size={18} />{$t('ui_appearance_3907fa7f')}</a>
-      <a href="#accessibility"><Icon name="volume" size={18} />{$t('ui_accessibility_d3368cbf')}</a>
-      {#if isNativeDesktop()}<a href="#voice-devices"
-          ><Icon name="volume" size={18} />{$t('ui_voice_devices_48691508')}</a
-        >{/if}
-      {#if isNativeDesktop()}<a href="#desktop-app"
-          ><Icon name="settings" size={18} />{$t('ui_desktop_app_71028420')}</a
-        >{/if}
-      {#if isNativeDesktop()}<a href="#diagnostics"
-          ><Icon name="settings" size={18} />{$t('diagnostics_nav')}</a
-        >{/if}
-      <a href="#notifications"><Icon name="bell" size={18} />{$t('ui_notifications_78801183')}</a>
-      <a href="#privacy"><Icon name="lock" size={18} />{$t('ui_privacy_54a57c31')}</a>
-      <a href="#advanced"><Icon name="settings" size={18} />{$t('ui_advanced_9f088dbe')}</a>
-      <p>{$t('ui_build_and_operate_06e611b9')}</p>
-      <a href={resolve('developers')}
-        ><Icon name="server" size={18} />{$t('ui_developer_portal_1eb68022')}</a
-      >
-      {#if administrationAvailable}<a href={resolve('administration')}
-          ><Icon name="shield" size={18} />{$t('ui_administration_4b42c669')}</a
-        >{/if}
-    </nav>
-    <button class="settings-signout" type="button" disabled={busy} onclick={logout}>
+    <SettingsNavigation
+      label={$t('ui_settings_sections_e26d51d3')}
+      ready={loaded}
+      groups={[
+        {
+          title: $t('ui_preferences_66962f72'),
+          links: [
+            { href: '#profile', icon: 'user', label: $t('ui_profile_d696a35b') },
+            { href: '#appearance', icon: 'palette', label: $t('ui_appearance_3907fa7f') },
+            { href: '#accessibility', icon: 'volume', label: $t('ui_accessibility_d3368cbf') },
+            { href: '#notifications', icon: 'bell', label: $t('ui_notifications_78801183') },
+            {
+              href: '#voice-devices',
+              icon: 'headphones',
+              label: $t('ui_voice_devices_48691508'),
+              visible: isNativeDesktop()
+            }
+          ]
+        },
+        {
+          title: $t('ui_account_7e1b0d56'),
+          links: [
+            { href: '#privacy', icon: 'lock', label: $t('ui_privacy_54a57c31') },
+            { href: '#authorized-apps', icon: 'grid', label: $t('ui_authorized_apps_c3ecd1b4') },
+            { href: '#security', icon: 'shield', label: $t('ui_security_8f6fb4eb') },
+            { href: resolve('reports'), icon: 'inbox', label: $t('ui_my_reports_cc6e3f45') }
+          ]
+        },
+        {
+          title: $t('ui_build_and_operate_06e611b9'),
+          links: [
+            { href: '#advanced', icon: 'settings', label: $t('ui_advanced_9f088dbe') },
+            {
+              href: '#desktop-app',
+              icon: 'screen',
+              label: $t('ui_desktop_app_71028420'),
+              visible: isNativeDesktop()
+            },
+            {
+              href: '#diagnostics',
+              icon: 'focus',
+              label: $t('diagnostics_nav'),
+              visible: isNativeDesktop()
+            },
+            {
+              href: resolve('developers'),
+              icon: 'server',
+              label: $t('ui_developer_portal_1eb68022')
+            },
+            {
+              href: resolve('administration'),
+              icon: 'shield',
+              label: $t('ui_administration_4b42c669'),
+              visible: administrationAvailable
+            }
+          ]
+        }
+      ]}
+    />
+    <button
+      class="settings-signout"
+      type="button"
+      disabled={busy || hasUnsavedChanges}
+      title={hasUnsavedChanges ? $t('settings_before_leaving') : undefined}
+      onclick={logout}
+    >
       <Icon name="logout" size={18} />
-      {$t('ui_sign_out_48f0d3d3')}
+      <span>{$t('ui_sign_out_48f0d3d3')}</span>
     </button>
   </aside>
 
   <section class="settings-content">
     <header class="settings-page-heading">
-      <div>
-        <p class="eyebrow">{$t('ui_your_account_dbb5f637')}</p>
-        <h1>{$t('ui_settings_74a883a0')}</h1>
-        <p>{$t('ui_manage_how_you_appear_how_kaede_feels_and_how_2a5874c0')}</p>
-      </div>
+      <h1>{$t('ui_settings_74a883a0')}</h1>
       <a
         class="icon-button settings-close"
-        href={resolve('home')}
-        aria-label={$t('ui_close_settings_0ccfef82')}>×</a
+        href={returnHref}
+        aria-label={$t('ui_close_settings_0ccfef82')}><Icon name="x" /></a
       >
     </header>
 
-    {#if error}
+    {#if error && !hasUnsavedChanges}
       <div class="notice-banner error-banner" role="alert">{error}</div>
     {/if}
     <Toast message={notice} onDismiss={() => (notice = '')} />
@@ -815,7 +955,7 @@
           <span><Icon name="user" size={28} /></span>
           <h2>{$t('ui_settings_are_unavailable_3197fb24')}</h2>
           <p>{$t('ui_return_to_kaede_and_try_opening_your_settings_7fcbbe13')}</p>
-          <a class="primary-button" href={resolve('home')}>{$t('ui_return_home_bbcc935e')}</a>
+          <a class="primary-button" href={returnHref}>{$t('ui_back_to_kaede_e13fc875')}</a>
         </section>
       {/if}
     {:else}
@@ -824,79 +964,29 @@
           <span class="section-icon"><Icon name="user" /></span>
           <div>
             <h2>{$t('ui_profile_d696a35b')}</h2>
-            <p>{$t('ui_your_public_identity_on_this_instance_and_acr_0adfdefb')}</p>
+            <p>{$t('settings_profile_description')}</p>
           </div>
         </div>
 
-        <div class="profile-card">
-          <div class="profile-banner">
-            {#if profile?.banner_hash}
-              <img src={assetUrl(profile.banner_hash, 'original')} alt="" />
-            {:else}
-              <span aria-hidden="true"></span>
-            {/if}
-          </div>
-          <div class="profile-card-body">
-            <span class="avatar avatar-large">
-              {#if profile?.avatar_hash}
-                <img
-                  src={assetUrl(profile.avatar_hash, 'thumbnail_128')}
-                  alt={$t('ui_your_avatar_ec225b2e')}
-                />
-              {:else}
-                {profile?.username.slice(0, 1).toUpperCase() ?? 'K'}
-              {/if}
-            </span>
-            <div class="profile-identity">
-              <strong
-                >{profile?.display_name ?? profile?.username ?? $t('ui_loading_ba3bbbe1')}</strong
-              >
-              <span>{profile?.handle}</span>
-              {#if profile?.custom_status}<em>{profile.custom_status}</em>{/if}
-              {#if profile?.bio}<p>{profile.bio}</p>{/if}
+        <div class="profile-layout">
+          <div class="profile-card">
+            <div class="profile-banner">
+              {#if profile?.banner_hash}<img
+                  src={assetUrl(profile.banner_hash, 'original')}
+                  alt=""
+                />{:else}<span aria-hidden="true"></span>{/if}
             </div>
-          </div>
-        </div>
-
-        <form
-          class="settings-card settings-form profile-fields"
-          onsubmit={(event) => {
-            event.preventDefault();
-            void saveAllSettings();
-          }}
-        >
-          <div class="two-column-fields">
-            <label class="form-field compact-field">
-              <span>{$t('ui_display_name_2b7f6a84')}</span>
-              <small>{$t('ui_your_username_and_permanent_handle_do_not_cha_a700950c')}</small>
-              <input bind:value={displayName} maxlength="100" disabled={busy} />
-            </label>
-            <label class="form-field compact-field">
-              <span>{$t('ui_custom_status_ad05b1c0')}</span>
-              <small>{$t('ui_shown_beneath_your_name_in_member_and_friend__d53083db')}</small>
-              <input
-                bind:value={customStatus}
-                maxlength="128"
-                placeholder={$t('ui_what_are_you_up_to_c1d70b5b')}
-                disabled={busy}
-              />
-            </label>
-          </div>
-          <label class="form-field compact-field">
-            <span>{$t('ui_about_me_1359ec88')}</span>
-            <small>{$t('ui_a_short_public_description_shown_on_your_prof_e3dc7b50')}</small>
-            <textarea bind:value={bio} maxlength="500" rows="4" disabled={busy}></textarea>
-          </label>
-          <div class="profile-field-footer">
-            <span>{bio.length}/500</span>
-          </div>
-        </form>
-
-        <div class="settings-card">
-          <div class="settings-card-row">
-            <div>
-              <strong>{$t('ui_profile_images_8193816b')}</strong>
-              <p>{$t('ui_png_jpeg_gif_or_webp_files_are_scanned_before_da72aea4')}</p>
+            <div class="profile-card-body">
+              {#if profile}<ProfileIntro
+                  user={{
+                    ...profile,
+                    display_name: displayName,
+                    bio,
+                    custom_status: previewStatus,
+                    custom_status_expires_at: null
+                  }}
+                  presence={presenceControl.state?.effective_status ?? 'online'}
+                />{/if}
             </div>
             <div class="profile-media-actions">
               <label class="secondary-button">
@@ -948,41 +1038,71 @@
                 </button>
               {/if}
             </div>
+            {#if busy && assetStage}
+              <div class="upload-progress" aria-live="polite">
+                {#if assetStage === 'uploading'}
+                  <progress
+                    max="100"
+                    value={assetProgress}
+                    aria-label={`Profile image upload: ${assetProgress}%`}
+                  ></progress>
+                  <span>{assetProgress}%</span>
+                {:else}
+                  <progress aria-label={$t('ui_scanning_and_optimizing_profile_image_d6fefab1')}
+                  ></progress>
+                  <span>{$t('ui_processing_42074396')}</span>
+                {/if}
+              </div>
+            {/if}
           </div>
-          {#if busy && assetStage}
-            <div class="upload-progress" aria-live="polite">
-              {#if assetStage === 'uploading'}
-                <progress
-                  max="100"
-                  value={assetProgress}
-                  aria-label={`Profile image upload: ${assetProgress}%`}
-                ></progress>
-                <span>{assetProgress}%</span>
-              {:else}
-                <progress aria-label={$t('ui_scanning_and_optimizing_profile_image_d6fefab1')}
-                ></progress>
-                <span>{$t('ui_processing_42074396')}</span>
-              {/if}
-            </div>
-          {/if}
+          <div class="settings-card profile-controls">
+            <form
+              autocomplete="off"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void saveAllSettings();
+              }}
+            >
+              <label class="form-field compact-field"
+                ><span>{$t('ui_display_name_2b7f6a84')}</span>
+                <input
+                  autocomplete="off"
+                  bind:value={displayName}
+                  maxlength="100"
+                  disabled={busy}
+                  placeholder={profile?.username}
+                /></label
+              >
+              <StatusField
+                bind:value={() => previewStatus, setStatusDraft}
+                bind:minutes={duration}
+                expires={savedStatus ? profile?.custom_status_expires_at : null}
+                disabled={busy}
+              />
+              <label class="form-field compact-field"
+                ><span class="field-count"
+                  >{$t('ui_about_me_1359ec88')} <small>{bio.length}/500</small></span
+                >
+                <textarea
+                  autocomplete="off"
+                  bind:value={bio}
+                  maxlength="500"
+                  rows="3"
+                  disabled={busy}></textarea></label
+              >
+            </form>
+          </div>
         </div>
       </section>
-
       <section id="appearance" class="settings-section">
         <div class="settings-section-heading">
           <span class="section-icon"><Icon name="palette" /></span>
           <div>
             <h2>{$t('ui_appearance_3907fa7f')}</h2>
-            <p>{$t('ui_choose_a_theme_that_is_comfortable_wherever_y_d051415a')}</p>
+            <p>{$t('settings_appearance_description')}</p>
           </div>
         </div>
-        <form
-          class="settings-card settings-form"
-          onsubmit={(event) => {
-            event.preventDefault();
-            void saveAllSettings();
-          }}
-        >
+        <div class="settings-card preference-rows">
           {#if isNativeDesktop()}<NativeThemeSettings
               bind:selected={desktopThemeDraft}
               disabled={busy}
@@ -1023,27 +1143,32 @@
               >{$t('language_contribute')}</a
             >
           </label>
-          <label class="settings-toggle-row">
+          <label class="toggle-row">
             <span>
-              <strong>{$t('ui_age_restricted_commands_in_direct_messages_be070e4c')}</strong>
-              <small>
-                {profile?.age_assurance_state === 'adult'
-                  ? $t('ui_allow_age_restricted_application_commands_in__2421c956')
-                  : profile?.age_assurance_state === 'minor'
-                    ? $t('ui_unavailable_because_this_account_is_age_assur_6427553e')
-                    : $t('ui_unavailable_until_your_instance_has_completed_5179d18f')}
-              </small>
+              <strong>{$t('appearance_always_play_guild_icons')}</strong>
+              <small>{$t('appearance_always_play_guild_icons_description')}</small>
             </span>
             <input
               type="checkbox"
-              bind:checked={settings.age_restricted_dm_commands_enabled}
-              disabled={busy || profile?.age_assurance_state !== 'adult'}
+              name="always_play_animated_guild_icons"
+              bind:checked={alwaysPlayGuildIconsDraft}
+              disabled={busy}
             />
           </label>
-        </form>
+          <label class="toggle-row">
+            <span>
+              <strong>{$t('appearance_always_play_avatars')}</strong>
+              <small>{$t('appearance_always_play_avatars_description')}</small>
+            </span>
+            <input
+              type="checkbox"
+              name="always_play_animated_avatars"
+              bind:checked={alwaysPlayAvatarsDraft}
+              disabled={busy}
+            />
+          </label>
+        </div>
       </section>
-
-      <NativeVoiceSettings />
 
       <section id="accessibility" class="settings-section">
         <div class="settings-section-heading">
@@ -1053,13 +1178,22 @@
             <p>{$t('ui_control_text_to_speech_playback_and_reading_s_32b9041f')}</p>
           </div>
         </div>
-        <div class="settings-card settings-form">
-          <label class="settings-toggle-row">
+        <div class="settings-card preference-rows">
+          <label class="toggle-row">
             <span>
               <strong>{$t('ui_allow_playback_and_usage_of_tts_command_34fc8872')}</strong>
               <small> {$t('ui_when_off_kaede_will_not_send_or_speak_text_to_f313f19f')} </small>
             </span>
             <input type="checkbox" bind:checked={ttsEnabledDraft} disabled={busy} />
+          </label>
+          <label class="form-field">
+            <span>{$t('ui_text_to_speech_06a2701c')}</span>
+            <small>{$t('ui_choose_which_incoming_tts_messages_this_devic_a22ac30b')}</small>
+            <select bind:value={ttsPlaybackDraft} disabled={busy || !ttsEnabledDraft}>
+              <option value="all">{$t('ui_for_all_channels_19334702')}</option>
+              <option value="current">{$t('ui_for_current_selected_channel_667ad617')}</option>
+              <option value="never">{$t('ui_never_6300ef80')}</option>
+            </select>
           </label>
           <label class="form-field">
             <span
@@ -1079,9 +1213,6 @@
         </div>
       </section>
 
-      {#if isNativeDesktop()}<NativeDesktopSettings />{/if}
-      {#if isNativeDesktop()}<NativeDiagnosticsSettings />{/if}
-
       <section id="notifications" class="settings-section">
         <div class="settings-section-heading">
           <span class="section-icon"><Icon name="bell" /></span>
@@ -1090,43 +1221,28 @@
             <p>{$t('ui_choose_when_kaede_may_get_your_attention_outs_558c1c4f')}</p>
           </div>
         </div>
-        <div class="settings-card">
-          <div class="toggle-list">
-            <label class="toggle-row">
-              <span>
-                <strong
-                  >{isNativeDesktop()
-                    ? $t('ui_desktop_notifications_04c55b31')
-                    : $t('ui_browser_notifications_7761b572')}</strong
-                >
-                <small>
-                  {#if isNativeDesktop()}{$t(
-                      'ui_show_operating_system_notifications_for_direc_a6842ff8'
-                    )}{:else}{$t('ui_notify_you_about_direct_messages_and_messages_5fae53f0')}{/if}
-                </small>
-              </span>
-              <input
-                type="checkbox"
-                bind:checked={browserNotificationsDraft}
-                disabled={busy || !browserNotifications.supported}
-              />
-            </label>
-          </div>
-          <label class="form-field">
-            <span>{$t('call_ringtone')}</span>
-            <select
-              value={ringtoneDraft}
-              disabled={busy || !loaded}
-              onchange={(event) => {
-                const tone = ringtoneFromSetting(event.currentTarget.value);
-                ringtoneDraft = tone;
-                if (tone !== 'silent') playCallSound(tone);
-              }}
-            >
-              <option value="chime">{$t('call_chime')}</option>
-              <option value="marimba">{$t('call_marimba')}</option>
-              <option value="silent">{$t('call_silent')}</option>
-            </select>
+        <div class="settings-card preference-rows">
+          <label class="toggle-row">
+            <span>
+              <strong
+                >{isNativeDesktop()
+                  ? $t('ui_desktop_notifications_04c55b31')
+                  : $t('ui_browser_notifications_7761b572')}</strong
+              >
+              <small>
+                {#if isNativeDesktop()}{$t(
+                    'ui_show_operating_system_notifications_for_direc_a6842ff8'
+                  )}{:else}{$t('ui_notify_you_about_direct_messages_and_messages_5fae53f0')}{/if}
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              bind:checked={browserNotificationsDraft}
+              disabled={busy ||
+                (!browserNotificationsDraft &&
+                  (!browserNotifications.supported ||
+                    (!isNativeDesktop() && browserNotifications.permission === 'denied')))}
+            />
           </label>
           {#if !browserNotifications.supported}
             <p class="settings-helper">
@@ -1155,29 +1271,37 @@
             </p>
           {/if}
           <label class="form-field">
-            <span>{$t('ui_text_to_speech_06a2701c')}</span>
-            <small>{$t('ui_choose_which_incoming_tts_messages_this_devic_a22ac30b')}</small>
-            <select bind:value={ttsPlaybackDraft} disabled={busy || !ttsEnabledDraft}>
-              <option value="all">{$t('ui_for_all_channels_19334702')}</option>
-              <option value="current">{$t('ui_for_current_selected_channel_667ad617')}</option>
-              <option value="never">{$t('ui_never_6300ef80')}</option>
+            <span>{$t('call_ringtone')}</span>
+            <select
+              value={ringtoneDraft}
+              disabled={busy || !loaded}
+              onchange={(event) => {
+                const tone = ringtoneFromSetting(event.currentTarget.value);
+                ringtoneDraft = tone;
+                if (tone !== 'silent') playCallSound(tone);
+              }}
+            >
+              <option value="chime">{$t('call_chime')}</option>
+              <option value="marimba">{$t('call_marimba')}</option>
+              <option value="silent">{$t('call_silent')}</option>
             </select>
           </label>
         </div>
-        <div class="settings-card">
-          <div class="settings-card-row">
-            <div>
-              <strong>Presence schedules</strong>
-              <p>
-                Automatically switch to Do Not Disturb while you sleep, Idle during focus hours, or
-                Online on your own schedule.
-              </p>
-            </div>
-            <Icon name="clock" />
-          </div>
-          <PresenceSchedulesPanel />
-        </div>
+        <details class="settings-card presence-schedules" inert={savingSettings}>
+          <summary>
+            <Icon name="clock" size={18} />
+            <span
+              >{$t('settings_presence_schedules')}<small
+                >{$t('settings_schedules_description')}</small
+              ></span
+            >
+            <Icon name="chevron-down" size={18} />
+          </summary>
+          <PresenceSchedulesPanel bind:this={schedules} onSaveChanges={saveAllSettings} />
+        </details>
       </section>
+
+      <NativeVoiceSettings bind:this={voiceSettings} disabled={busy} />
 
       <section id="privacy" class="settings-section">
         <div class="settings-section-heading">
@@ -1187,13 +1311,7 @@
             <p>{$t('privacy_description')}</p>
           </div>
         </div>
-        <form
-          class="settings-card settings-form"
-          onsubmit={(event) => {
-            event.preventDefault();
-            void saveAllSettings();
-          }}
-        >
+        <div class="settings-card preference-rows">
           <label class="form-field">
             <span>{$t('ui_direct_messages_95e66705')}</span>
             <small> {$t('ui_this_rule_is_enforced_by_the_server_where_you_9c7816f6')} </small>
@@ -1207,64 +1325,51 @@
           </label>
           <label class="toggle-row">
             <span>
+              <strong>{$t('ui_age_restricted_commands_in_direct_messages_be070e4c')}</strong>
+              <small>
+                {profile?.age_assurance_state === 'adult'
+                  ? $t('ui_allow_age_restricted_application_commands_in__2421c956')
+                  : profile?.age_assurance_state === 'minor'
+                    ? $t('ui_unavailable_because_this_account_is_age_assur_6427553e')
+                    : $t('ui_unavailable_until_your_instance_has_completed_5179d18f')}
+              </small>
+            </span>
+            <input
+              type="checkbox"
+              name="age_restricted_dm_commands_enabled"
+              bind:checked={settings.age_restricted_dm_commands_enabled}
+              disabled={busy || profile?.age_assurance_state !== 'adult'}
+            />
+          </label>
+          <label class="toggle-row">
+            <span>
               <strong>{$t('share_locale_with_bots')}</strong>
               <small>{$t('share_locale_with_bots_description')}</small>
             </span>
             <input type="checkbox" bind:checked={settings.share_locale_with_bots} disabled={busy} />
           </label>
-        </form>
-        {#if shopping.state.available || shopping.state.enabled}
-          <label class="settings-card toggle-row"
-            ><span
-              ><strong>Shopping affiliate links</strong><small
-                >Use this instance’s shared code when opening eligible shopping links.</small
-              ></span
-            >
-            <input
-              type="checkbox"
-              checked={shoppingEnabledDraft}
-              disabled={busy || shopping.busy}
-              onchange={(event) => {
-                shoppingDraftTouched = true;
-                shoppingEnabledDraft = event.currentTarget.checked;
-              }}
-            />
-          </label>
-          {#if shopping.error}<p role="alert">{shopping.error}</p>{/if}
-        {/if}
+          {#if shopping.state.available || shopping.state.enabled}
+            <label class="toggle-row"
+              ><span
+                ><strong>Shopping affiliate links</strong><small
+                  >Use this instance’s shared code when opening eligible shopping links.</small
+                ></span
+              >
+              <input
+                type="checkbox"
+                checked={shoppingEnabledDraft}
+                disabled={busy || shopping.busy}
+                onchange={(event) => {
+                  shoppingDraftTouched = true;
+                  shoppingEnabledDraft = event.currentTarget.checked;
+                }}
+              />
+            </label>
+          {/if}
+        </div>
       </section>
 
       <UserApplicationInstallations />
-
-      <section id="advanced" class="settings-section">
-        <div class="settings-section-heading">
-          <span class="section-icon"><Icon name="settings" /></span>
-          <div>
-            <h2>{$t('ui_advanced_9f088dbe')}</h2>
-            <p>{$t('ui_optional_tools_for_development_integrations_a_52dff619')}</p>
-          </div>
-        </div>
-        <div class="settings-card">
-          <div class="toggle-list">
-            {#if !isNativeDesktop()}
-              <label class="toggle-row">
-                <span>
-                  <strong>{$t('ui_opus_discontinuous_transmission_d7a0e7e0')}</strong>
-                  <small>{$t('ui_reduce_outgoing_bandwidth_while_you_are_not_s_6f63c701')}</small>
-                </span>
-                <input type="checkbox" bind:checked={opusDtxDraft} disabled={busy} />
-              </label>
-            {/if}
-            <label class="toggle-row">
-              <span>
-                <strong>{$t('ui_developer_mode_b044b8b0')}</strong>
-                <small> {$t('ui_show_technical_user_channel_and_message_ids_i_ed8ff2ba')} </small>
-              </span>
-              <input type="checkbox" bind:checked={developerModeDraft} disabled={busy} />
-            </label>
-          </div>
-        </div>
-      </section>
 
       <section id="security" class="settings-section">
         <div class="settings-section-heading">
@@ -1353,7 +1458,7 @@
                     mfaCode = '';
                   }}>{$t('ui_cancel_19766ed6')}</button
                 >
-                <button class="primary-button" disabled={busy}
+                <button class="primary-button" disabled={busy || mfaCode.trim().length < 6}
                   >{$t('ui_enable_authenticator_0e248002')}</button
                 >
               </div>
@@ -1393,7 +1498,10 @@
                 </label>
               </div>
               <div class="form-actions">
-                <button class="secondary-button" disabled={busy}>
+                <button
+                  class="secondary-button"
+                  disabled={busy || !mfaPassword || mfaCurrentCode.trim().length < 6}
+                >
                   <Icon name="key" size={16} />{$t('ui_replace_authenticator_acf97cbe')}
                 </button>
               </div>
@@ -1432,7 +1540,9 @@
                 </label>
               </div>
               <div class="form-actions">
-                <button class="danger-button" disabled={busy}
+                <button
+                  class="danger-button"
+                  disabled={busy || !disablePassword || disableCode.trim().length < 6}
                   >{$t('ui_disable_two_factor_authentication_c2d5063d')}</button
                 >
               </div>
@@ -1456,7 +1566,7 @@
                 />
               </label>
               <div class="form-actions">
-                <button class="primary-button" disabled={busy}>
+                <button class="primary-button" disabled={busy || !mfaPassword}>
                   <Icon name="key" size={16} />{$t('ui_set_up_authenticator_334d116a')}
                 </button>
               </div>
@@ -1511,7 +1621,9 @@
               </label>
             </div>
             <div class="form-actions">
-              <button class="secondary-button" disabled={busy}
+              <button
+                class="secondary-button"
+                disabled={busy || !nextEmail.trim() || !emailPassword}
                 >{$t('ui_send_confirmation_3233612b')}</button
               >
             </div>
@@ -1539,6 +1651,36 @@
           />
         {/if}
       </section>
+      <section id="advanced" class="settings-section">
+        <div class="settings-section-heading">
+          <span class="section-icon"><Icon name="settings" /></span>
+          <div>
+            <h2>{$t('ui_advanced_9f088dbe')}</h2>
+            <p>{$t('ui_optional_tools_for_development_integrations_a_52dff619')}</p>
+          </div>
+        </div>
+        <div class="settings-card preference-rows">
+          {#if !isNativeDesktop()}
+            <label class="toggle-row">
+              <span>
+                <strong>{$t('ui_opus_discontinuous_transmission_d7a0e7e0')}</strong>
+                <small>{$t('ui_reduce_outgoing_bandwidth_while_you_are_not_s_6f63c701')}</small>
+              </span>
+              <input type="checkbox" bind:checked={opusDtxDraft} disabled={busy} />
+            </label>
+          {/if}
+          <label class="toggle-row">
+            <span>
+              <strong>{$t('ui_developer_mode_b044b8b0')}</strong>
+              <small> {$t('ui_show_technical_user_channel_and_message_ids_i_ed8ff2ba')} </small>
+            </span>
+            <input type="checkbox" bind:checked={developerModeDraft} disabled={busy} />
+          </label>
+        </div>
+      </section>
+
+      {#if isNativeDesktop()}<NativeDesktopSettings />{/if}
+      {#if isNativeDesktop()}<NativeDiagnosticsSettings />{/if}
     {/if}
 
     <UnsavedChangesBar
@@ -1546,11 +1688,16 @@
       attention={leaveAttempted}
       {attentionNonce}
       saving={savingSettings}
+      canSave={!invalidReason}
+      {invalidReason}
       {error}
-      placement="floating"
+      placement="corner"
+      disabled={busy || (shoppingDirty && shopping.busy)}
+      message={$t('ui_unsaved_changes_a710c2b9')}
+      attentionMessage={$t('settings_before_leaving')}
       saveLabel={$t('ui_save_changes_dd0ae7a5')}
       savingLabel={$t('ui_saving_23e39291')}
-      discardLabel={leaveAttempted ? 'Discard & leave' : 'Discard'}
+      discardLabel={leaveAttempted ? $t('settings_discard_leave') : $t('settings_discard')}
       onSave={saveAllSettings}
       onDiscard={discardAllSettings}
     />
@@ -1565,3 +1712,22 @@
     </footer>
   </section>
 </main>
+
+<style>
+  .call-mic {
+    display: flex;
+    align-items: center;
+    gap: 0.25rem;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: var(--weight-medium);
+  }
+
+  @media (max-width: 600px) {
+    .settings-nav .settings-back.in-call {
+      width: auto;
+      gap: 0.35rem;
+      padding-inline: 0.5rem;
+    }
+  }
+</style>

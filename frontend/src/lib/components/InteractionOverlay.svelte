@@ -568,7 +568,7 @@
   }
   label > span {
     font-size: 0.8rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   input:not([type='checkbox']),
   textarea,

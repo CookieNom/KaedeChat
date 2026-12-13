@@ -39,6 +39,7 @@ import 'package:kaede_mobile/src/features/presence/presence_schedules_sheet.dart
 import 'package:kaede_mobile/src/features/settings/settings_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/developer_mode.dart';
+import 'package:kaede_mobile/src/features/shared/profile_editor.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
 import 'package:kaede_mobile/src/features/voice/channel_voice_roster.dart';
@@ -1343,7 +1344,8 @@ final class _ConversationScreenState
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.done_all),
-                title: Text(L10n.of(context).chat_mark_read))),
+                title: Text(L10n.of(context).chat_mark_read,
+                    maxLines: 1, overflow: TextOverflow.ellipsis))),
       if (activeGuild != null)
         PopupMenuItem(
             value: 'mark-server-read',
@@ -1351,7 +1353,8 @@ final class _ConversationScreenState
                 dense: true,
                 contentPadding: EdgeInsets.zero,
                 leading: const Icon(Icons.done_all),
-                title: Text(L10n.of(context).chat_mark_server_read))),
+                title: Text(L10n.of(context).chat_mark_server_read,
+                    maxLines: 1, overflow: TextOverflow.ellipsis))),
       const PopupMenuDivider(),
       if (supportsPinnedMessages(widget.channel))
         PopupMenuItem(
@@ -1360,7 +1363,8 @@ final class _ConversationScreenState
             dense: true,
             contentPadding: EdgeInsets.zero,
             leading: Icon(Icons.push_pin_outlined),
-            title: Text(L10n.of(context).ui_pinned_messages_c56c8a9d),
+            title: Text(L10n.of(context).ui_pinned_messages_c56c8a9d,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
         ),
       if (isDm && !systemConversation && callUsesOverflow)
@@ -1372,9 +1376,12 @@ final class _ConversationScreenState
             contentPadding: EdgeInsets.zero,
             leading: Icon(
                 _activeCall == null ? Icons.call_outlined : Icons.call_rounded),
-            title: Text(_activeCall == null
-                ? L10n.of(context).ui_start_call_29ddf6b1
-                : L10n.of(context).ui_join_call_a0c061ab),
+            title: Text(
+                _activeCall == null
+                    ? L10n.of(context).ui_start_call_29ddf6b1
+                    : L10n.of(context).ui_join_call_a0c061ab,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis),
           ),
         ),
       if (supportsThreads && compactHeader)
@@ -1384,7 +1391,8 @@ final class _ConversationScreenState
             dense: true,
             contentPadding: EdgeInsets.zero,
             leading: Icon(Icons.forum_outlined),
-            title: Text(L10n.of(context).ui_threads_23244ec6),
+            title: Text(L10n.of(context).ui_threads_23244ec6,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
         ),
       if ((widget.onMembers != null || widget.channel.isThread) &&
@@ -1395,7 +1403,8 @@ final class _ConversationScreenState
             dense: true,
             contentPadding: EdgeInsets.zero,
             leading: Icon(Icons.people_alt_outlined),
-            title: Text(L10n.of(context).ui_member_list_8190cf45),
+            title: Text(L10n.of(context).ui_member_list_8190cf45,
+                maxLines: 1, overflow: TextOverflow.ellipsis),
           ),
         ),
       PopupMenuItem(
@@ -1404,13 +1413,16 @@ final class _ConversationScreenState
           dense: true,
           contentPadding: EdgeInsets.zero,
           leading: Icon(Icons.settings_outlined),
-          title: Text(widget.channel.isThread
-              ? L10n.of(context).ui_thread_settings_122d2eee
-              : widget.channel.guildRef != null
-                  ? L10n.of(context).ui_channel_settings_635bf631
-                  : _isGroup
-                      ? L10n.of(context).ui_group_settings_f4ca53a9
-                      : L10n.of(context).ui_conversation_settings_7d66c7d7),
+          title: Text(
+              widget.channel.isThread
+                  ? L10n.of(context).ui_thread_settings_122d2eee
+                  : widget.channel.guildRef != null
+                      ? L10n.of(context).ui_channel_settings_635bf631
+                      : _isGroup
+                          ? L10n.of(context).ui_group_settings_f4ca53a9
+                          : L10n.of(context).ui_conversation_settings_7d66c7d7,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis),
         ),
       ),
     ];
@@ -4452,16 +4464,19 @@ final class _MemberRow extends StatelessWidget {
                               ],
                             ],
                           ),
-                          if (user.customStatus?.trim().isNotEmpty == true)
-                            Text(
-                              user.customStatus!.trim(),
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: TextStyle(
-                                color: context.kaede.muted,
-                                fontSize: 12,
-                              ),
-                            ),
+                          ActiveStatus(
+                              user: user,
+                              builder: (status) => status == null
+                                  ? const SizedBox.shrink()
+                                  : Text(
+                                      status,
+                                      maxLines: 1,
+                                      overflow: TextOverflow.ellipsis,
+                                      style: TextStyle(
+                                        color: context.kaede.muted,
+                                        fontSize: 12,
+                                      ),
+                                    )),
                         ],
                       ),
                     ),
@@ -5229,36 +5244,38 @@ final class _DirectMessageBrowser extends ConsumerWidget {
                       final presence = person == null
                           ? null
                           : state.presenceByUser[person.ref] ?? person.presence;
-                      return _ConversationRow(
-                        avatar: _DmAvatar(
-                          channel: dm,
-                          self: state.user,
-                          presence: presence,
-                        ),
-                        title: title,
-                        subtitle: dm.continuationRequester != null
-                            ? L10n.of(context)
-                                .dm_privacy_asked(dm.continuationRequester!)
-                            : group
-                                ? L10n.of(context).ui_value0_members_174769cf(
-                                    (dm.recipients.length + 1).toString())
-                                : person?.customStatus?.trim().isNotEmpty ==
-                                        true
-                                    ? person!.customStatus!.trim()
-                                    : presence == null
+                      return ActiveStatus(
+                          user: person,
+                          builder: (status) => _ConversationRow(
+                                avatar: _DmAvatar(
+                                  channel: dm,
+                                  self: state.user,
+                                  presence: presence,
+                                ),
+                                title: title,
+                                subtitle: dm.continuationRequester != null
+                                    ? L10n.of(context).dm_privacy_asked(
+                                        dm.continuationRequester!)
+                                    : group
                                         ? L10n.of(context)
-                                            .ui_direct_message_6e16acb3
-                                        : presenceLabel(presence),
-                        active: dm.ref == state.selectedChannel,
-                        unread: state.unreadCounts[dm.ref] ?? 0,
-                        mentions: state.mentionCounts[dm.ref] ?? 0,
-                        onTap: () {
-                          onOpenChannel();
-                          unawaited(ref
-                              .read(mobileControllerProvider.notifier)
-                              .selectDm(dm));
-                        },
-                      );
+                                            .ui_value0_members_174769cf(
+                                                (dm.recipients.length + 1)
+                                                    .toString())
+                                        : status ??
+                                            (presence == null
+                                                ? L10n.of(context)
+                                                    .ui_direct_message_6e16acb3
+                                                : presenceLabel(presence)),
+                                active: dm.ref == state.selectedChannel,
+                                unread: state.unreadCounts[dm.ref] ?? 0,
+                                mentions: state.mentionCounts[dm.ref] ?? 0,
+                                onTap: () {
+                                  onOpenChannel();
+                                  unawaited(ref
+                                      .read(mobileControllerProvider.notifier)
+                                      .selectDm(dm));
+                                },
+                              ));
                     },
                   ),
           ),

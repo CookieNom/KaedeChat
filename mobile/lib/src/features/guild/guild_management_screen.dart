@@ -670,7 +670,7 @@ final class _GuildManagementScreenState
                         ],
                       ),
                     ),
-                    SizedBox(height: 22),
+                    SizedBox(height: 24),
                     for (final section in sections)
                       _SectionRow(
                         label: section.label,
@@ -1199,7 +1199,7 @@ final class _OverviewTabState extends State<_OverviewTab> {
                 ),
               ),
             ]),
-            SizedBox(height: 18),
+            SizedBox(height: 16),
             SettingsField(
               label: L10n.of(context).ui_guild_name_da252e43,
               controller: _name,
@@ -1213,7 +1213,7 @@ final class _OverviewTabState extends State<_OverviewTab> {
               maxLength: 500,
               enabled: widget.canManage,
             ),
-            SizedBox(height: 18),
+            SizedBox(height: 16),
             SettingsChoiceRow(
               title: L10n.of(context).ui_federated_message_history_298c1048,
               subtitle: L10n.of(context)
@@ -1225,7 +1225,7 @@ final class _OverviewTabState extends State<_OverviewTab> {
               onSelected:
                   widget.canManage ? (value) => _chooseHistory(value) : (_) {},
             ),
-            SizedBox(height: 18),
+            SizedBox(height: 16),
             SizedBox(
               width: double.infinity,
               child: SaveButton(
@@ -1276,7 +1276,7 @@ final class _OverviewTabState extends State<_OverviewTab> {
                   ),
                 ),
               ),
-              SizedBox(height: 10),
+              SizedBox(height: 8),
             ],
             SegmentedButton<String>(
               segments: [
@@ -2056,9 +2056,9 @@ final class _ChannelsTabState extends State<_ChannelsTab> {
                         : L10n.of(context)
                             .ui_search_link_previews_server_file_previews_and_39ca98fe),
                     if (safetyNumber != null) ...[
-                      SizedBox(height: 14),
+                      SizedBox(height: 12),
                       Text(L10n.of(context).ui_channel_safety_number_a5771c0b,
-                          style: TextStyle(fontWeight: FontWeight.w800)),
+                          style: TextStyle(fontWeight: FontWeight.w700)),
                       SelectableText(safetyNumber!),
                       SizedBox(height: 6),
                       Text(L10n.of(context)
@@ -4141,6 +4141,7 @@ final class _EmojiTab extends StatefulWidget {
 final class _EmojiTabState extends State<_EmojiTab> {
   List<Map<String, Object?>> _items = const [];
   var _loading = true;
+  var _busy = false;
   @override
   void initState() {
     super.initState();
@@ -4214,6 +4215,7 @@ final class _EmojiTabState extends State<_EmojiTab> {
                             key: ValueKey(
                               'emoji-actions-${_mapRef(item, widget.guild.ref.domain).wire}',
                             ),
+                            enabled: !_busy,
                             onSelected: (value) =>
                                 value == 'edit' ? _edit(item) : _delete(item),
                             itemBuilder: (_) => [
@@ -4237,9 +4239,11 @@ final class _EmojiTabState extends State<_EmojiTab> {
             ),
       floatingActionButton: widget.canCreate
           ? FloatingActionButton.extended(
-              onPressed: _upload,
+              onPressed: _busy ? null : _upload,
               icon: Icon(Icons.add_photo_alternate_outlined),
-              label: Text(L10n.of(context).ui_upload_emoji_1e4ec752),
+              label: Text(_busy
+                  ? L10n.of(context).ui_creating_01fcd896
+                  : L10n.of(context).ui_upload_emoji_1e4ec752),
             )
           : null);
 
@@ -4250,6 +4254,7 @@ final class _EmojiTabState extends State<_EmojiTab> {
       emoji: item,
     );
     if (patch == null || !mounted) return;
+    setState(() => _busy = true);
     try {
       await widget.repository.updateGuildEmoji(
         widget.guild.ref,
@@ -4259,6 +4264,8 @@ final class _EmojiTabState extends State<_EmojiTab> {
       await _load();
     } on Object catch (error) {
       if (mounted) _tabError(context, 'Could not save emoji', error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
@@ -4271,6 +4278,7 @@ final class _EmojiTabState extends State<_EmojiTab> {
     )) {
       return;
     }
+    setState(() => _busy = true);
     try {
       await widget.repository.deleteEmoji(
         widget.guild.ref,
@@ -4279,15 +4287,32 @@ final class _EmojiTabState extends State<_EmojiTab> {
       await _load();
     } on Object catch (error) {
       if (mounted) _tabError(context, 'Could not delete emoji', error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 
   Future<void> _upload() async {
+    if (_busy) return;
     final name = await _prompt(context, 'Emoji name', 'lowercase_name');
-    if (name == null) return;
-    final file = await ImagePicker().pickImage(source: ImageSource.gallery);
-    if (file == null) return;
-    if (!mounted) return;
+    if (name == null || !mounted) return;
+    if (!RegExp(r'^[A-Za-z0-9_]{2,32}$').hasMatch(name)) {
+      _tabError(
+        context,
+        'Could not upload emoji',
+        L10n.of(context)
+            .ui_use_2_32_letters_numbers_or_underscores_for_t_5c871c2e,
+      );
+      return;
+    }
+    final XFile? file;
+    try {
+      file = await ImagePicker().pickImage(source: ImageSource.gallery);
+    } on Object catch (error) {
+      if (mounted) _tabError(context, 'Could not upload emoji', error);
+      return;
+    }
+    if (file == null || !mounted) return;
     final contentType =
         imageUploadContentType(file.name, reportedType: file.mimeType);
     if (contentType == null) {
@@ -4303,6 +4328,8 @@ final class _EmojiTabState extends State<_EmojiTab> {
       }
       return;
     }
+    if (!mounted) return;
+    setState(() => _busy = true);
     try {
       await widget.repository.uploadEmoji(
           guild: widget.guild.ref,
@@ -4313,6 +4340,8 @@ final class _EmojiTabState extends State<_EmojiTab> {
       await _load();
     } on Object catch (error) {
       if (mounted) _tabError(context, 'Could not upload emoji', error);
+    } finally {
+      if (mounted) setState(() => _busy = false);
     }
   }
 }
@@ -4385,7 +4414,7 @@ Future<Map<String, Object?>?> showEmojiSettingsEditor(
                 Divider(height: 28),
                 Text(
                   L10n.of(context).ui_allowed_roles_d65c2a22,
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
                 Text(
                   L10n.of(context)
@@ -4637,7 +4666,14 @@ final class _StickersTabState extends State<_StickersTab> {
   }
 
   Future<void> _upload() async {
-    final selected = await ImagePicker().pickImage(source: ImageSource.gallery);
+    if (_busy) return;
+    final XFile? selected;
+    try {
+      selected = await ImagePicker().pickImage(source: ImageSource.gallery);
+    } on Object catch (error) {
+      if (mounted) _tabError(context, 'Could not create sticker', error);
+      return;
+    }
     if (selected == null || !mounted) return;
     final contentType = imageUploadContentType(
       selected.name,
@@ -4939,7 +4975,7 @@ Future<StickerEdit?> showStickerEditor(
                       cropHeight = crop.height;
                     }),
                   ),
-                  SizedBox(height: 10),
+                  SizedBox(height: 8),
                   Text(
                     key: ValueKey('sticker-crop-summary'),
                     L10n.of(context).ui_selection_value0_value1_a3be5c32(
@@ -4976,23 +5012,33 @@ Future<StickerEdit?> showStickerEditor(
                       ),
                     ],
                   ),
-                  SwitchListTile(
-                    key: ValueKey('sticker-remove-background'),
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(L10n.of(context).ui_remove_background_a47feceb),
-                    subtitle: Text(animated
+                  Tooltip(
+                    message: animated
                         ? L10n.of(context)
                             .ui_background_removal_is_unavailable_for_animate_b08efd28
-                        : backgroundRemovalAvailable
+                        : !backgroundRemovalAvailable
                             ? L10n.of(context)
-                                .ui_creates_a_transparent_cutout_on_the_server_01590512
-                            : L10n.of(context)
-                                .ui_this_server_has_not_enabled_background_remova_db177c6e),
-                    value: removeBackground,
-                    onChanged: animated || !backgroundRemovalAvailable
-                        ? null
-                        : (value) =>
-                            setDialogState(() => removeBackground = value),
+                                .ui_this_server_has_not_enabled_background_remova_db177c6e
+                            : '',
+                    child: SwitchListTile(
+                      key: ValueKey('sticker-remove-background'),
+                      contentPadding: EdgeInsets.zero,
+                      title:
+                          Text(L10n.of(context).ui_remove_background_a47feceb),
+                      subtitle: Text(animated
+                          ? L10n.of(context)
+                              .ui_background_removal_is_unavailable_for_animate_b08efd28
+                          : backgroundRemovalAvailable
+                              ? L10n.of(context)
+                                  .ui_creates_a_transparent_cutout_on_the_server_01590512
+                              : L10n.of(context)
+                                  .ui_this_server_has_not_enabled_background_remova_db177c6e),
+                      value: removeBackground,
+                      onChanged: animated || !backgroundRemovalAvailable
+                          ? null
+                          : (value) =>
+                              setDialogState(() => removeBackground = value),
+                    ),
                   ),
                 ],
               ),
@@ -5499,7 +5545,7 @@ final class _BotIntegrationsTabState extends State<_BotIntegrationsTab> {
                   child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
                 children: [
-                  Text(name, style: TextStyle(fontWeight: FontWeight.w800)),
+                  Text(name, style: TextStyle(fontWeight: FontWeight.w700)),
                   Text(
                       L10n.of(context).ui_value0_26e9163c(
                           (bot['handle'] ?? application['origin_domain'] ?? '')
@@ -5523,7 +5569,7 @@ final class _BotIntegrationsTabState extends State<_BotIntegrationsTab> {
                       (application['description']).toString()),
                   style: TextStyle(color: context.kaede.textSoft)),
             ],
-            SizedBox(height: 10),
+            SizedBox(height: 8),
             Wrap(spacing: 6, runSpacing: 6, children: [
               _Tag('${item['status'] ?? 'unknown'}'),
               _Tag('${item['e2ee_mode'] ?? 'disabled'} E2EE'),
@@ -6823,13 +6869,13 @@ final class _AuditTabState extends State<_AuditTab> {
             ],
           ),
         ),
-        SizedBox(height: 14),
+        SizedBox(height: 12),
         if (_error case final message?) ...[
           _AuditInlineError(
             message: message,
             retry: () => _load(refresh: true),
           ),
-          SizedBox(height: 10),
+          SizedBox(height: 8),
         ],
         if (_items.isEmpty && _error == null)
           _actorFilter == null && _actionFilter == null
@@ -7537,27 +7583,27 @@ final class _AuditEventCard extends StatelessWidget {
             if (reason.isNotEmpty) ...[
               _AuditDetailLabel(
                   label: L10n.of(context).ui_reason_41314139, value: reason),
-              SizedBox(height: 10),
+              SizedBox(height: 8),
             ],
             _AuditDetailLabel(
               label: L10n.of(context).ui_target_8b67f168,
               value: guildAuditTargetDetail(item, guild, users),
             ),
             if (createdAt != null) ...[
-              SizedBox(height: 10),
+              SizedBox(height: 8),
               _AuditDetailLabel(
                 label: L10n.of(context).ui_when_021e3a39,
                 value: DateFormat('MMM d, y • h:mm:ss a').format(createdAt),
               ),
             ],
             if (reason.isEmpty) ...[
-              SizedBox(height: 10),
+              SizedBox(height: 8),
               _AuditDetailLabel(
                   label: L10n.of(context).ui_reason_41314139,
                   value: 'No reason provided'),
             ],
             if (changes.isNotEmpty) ...[
-              SizedBox(height: 14),
+              SizedBox(height: 12),
               Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
@@ -7570,7 +7616,7 @@ final class _AuditEventCard extends StatelessWidget {
                   ),
                 ),
               ),
-              SizedBox(height: 7),
+              SizedBox(height: 8),
               for (final change in changes) _AuditChangeRow(change: change),
             ],
           ],
@@ -7675,7 +7721,7 @@ final class _AuditEmptyState extends StatelessWidget {
             SizedBox(height: 12),
             Text(title,
                 style: TextStyle(fontSize: 16, fontWeight: FontWeight.w700)),
-            SizedBox(height: 5),
+            SizedBox(height: 4),
             Text(message,
                 textAlign: TextAlign.center,
                 style: TextStyle(color: context.kaede.muted, fontSize: 13)),
@@ -8051,9 +8097,9 @@ final class _PermissionScreenState extends State<_PermissionScreen> {
             mainAxisSize: MainAxisSize.min,
             children: [
               Icon(Icons.shield_outlined, size: 36, color: context.kaede.muted),
-              SizedBox(height: 10),
+              SizedBox(height: 8),
               Text(L10n.of(context).ui_choose_a_role_or_member_a7e7d77c,
-                  style: TextStyle(fontWeight: FontWeight.w800)),
+                  style: TextStyle(fontWeight: FontWeight.w700)),
               SizedBox(height: 4),
               Text(
                   L10n.of(context)
@@ -8076,7 +8122,7 @@ final class _PermissionScreenState extends State<_PermissionScreen> {
     final targetEligible = _selectedTargetEligible;
     return ListView(padding: EdgeInsets.all(16), children: [
       Text(L10n.of(context).ui_channel_override_03778c74,
-          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w800)),
+          style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700)),
       SizedBox(height: 4),
       Text(
         L10n.of(context)
@@ -8090,7 +8136,7 @@ final class _PermissionScreenState extends State<_PermissionScreen> {
           style: TextStyle(color: context.kaede.danger),
         ),
       ],
-      SizedBox(height: 14),
+      SizedBox(height: 12),
       for (final group in groups)
         Card(
           margin: EdgeInsets.only(bottom: 12),
@@ -9376,7 +9422,7 @@ final class _PermissionRow extends StatelessWidget {
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       copy,
-                      SizedBox(height: 9),
+                      SizedBox(height: 8),
                       Align(
                         alignment: Alignment.centerRight,
                         child: _selector(context),
@@ -9479,7 +9525,7 @@ Future<KaedeChannel?> showGuildChannelPicker(
                 style: Theme.of(context)
                     .textTheme
                     .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.w900)),
+                    ?.copyWith(fontWeight: FontWeight.w700)),
           ),
           Flexible(
             child: ListView(
@@ -9758,7 +9804,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                               style: Theme.of(context)
                                   .textTheme
                                   .headlineSmall
-                                  ?.copyWith(fontWeight: FontWeight.w900),
+                                  ?.copyWith(fontWeight: FontWeight.w700),
                             ),
                             SizedBox(height: 3),
                             Text(
@@ -9820,7 +9866,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                         SizedBox(height: 8),
                         Text(L10n.of(context).ui_channel_type_151683a4,
                             style: Theme.of(context).textTheme.titleMedium),
-                        SizedBox(height: 9),
+                        SizedBox(height: 8),
                         GridView.count(
                           crossAxisCount: 2,
                           mainAxisSpacing: 8,
@@ -9896,7 +9942,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                         ),
                       ],
                       if (_type != ChannelType.category) ...[
-                        SizedBox(height: 18),
+                        SizedBox(height: 16),
                         DropdownButtonFormField<String>(
                           key: ValueKey('channel-category-field'),
                           initialValue: categories
@@ -9922,7 +9968,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                           onChanged: (value) =>
                               setState(() => _parent = value ?? ''),
                         ),
-                        SizedBox(height: 14),
+                        SizedBox(height: 12),
                         TextFormField(
                           controller: _topic,
                           maxLength: 1024,
@@ -9942,7 +9988,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                           ),
                         ),
                         if (_voiceLike) ...[
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           Text(
                             L10n.of(context)
                                 .ui_audio_bitrate_value0_kbps_4f0c3405(
@@ -10139,7 +10185,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                         ],
                         if (_type == ChannelType.tracker &&
                             widget.channel == null) ...[
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           TextFormField(
                             key: ValueKey('tracker-key-prefix-field'),
                             controller: _trackerPrefix,
@@ -10190,7 +10236,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                                 _defaultAutoArchive =
                                     value ?? _defaultAutoArchive),
                           ),
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           DropdownButtonFormField<int>(
                             initialValue: _threadSlow,
                             decoration: InputDecoration(
@@ -10210,7 +10256,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                             onChanged: (value) =>
                                 setState(() => _threadSlow = value ?? 0),
                           ),
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           DropdownButtonFormField<int>(
                             initialValue: _forumSort,
                             decoration: InputDecoration(
@@ -10231,7 +10277,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                             onChanged: (value) =>
                                 setState(() => _forumSort = value ?? 0),
                           ),
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           DropdownButtonFormField<int>(
                             initialValue: _forumLayout,
                             decoration: InputDecoration(
@@ -10256,7 +10302,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                             onChanged: (value) =>
                                 setState(() => _forumLayout = value ?? 0),
                           ),
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           TextFormField(
                             controller: _defaultReaction,
                             maxLength: 64,
@@ -10373,7 +10419,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                         ],
                         if (_type == ChannelType.text ||
                             _type == ChannelType.announcement) ...[
-                          SizedBox(height: 14),
+                          SizedBox(height: 12),
                           DropdownButtonFormField<String>(
                             key: ValueKey('channel-history-policy-field'),
                             initialValue: _history,
@@ -10442,7 +10488,7 @@ final class _ChannelEditorSheetState extends State<_ChannelEditorSheet> {
                   counterText: '',
                 ),
               ),
-              SizedBox(height: 10),
+              SizedBox(height: 8),
               TextField(
                 controller: emoji,
                 maxLength: 64,
@@ -10634,7 +10680,7 @@ final class _ChannelTypeTile extends StatelessWidget {
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
-                        fontWeight: FontWeight.w800,
+                        fontWeight: FontWeight.w700,
                         color: enabled || selected ? null : context.kaede.muted,
                       )),
                 ),
@@ -10990,7 +11036,7 @@ final class _RoleEditorState extends State<_RoleEditor> {
                     ),
             ),
           ),
-          SizedBox(height: 14),
+          SizedBox(height: 12),
           if (_permissions & BigInt.from(Permission.administrator) !=
               BigInt.zero)
             Card(

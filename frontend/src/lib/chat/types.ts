@@ -10,6 +10,7 @@ export interface UserSummary {
   banner_hash?: string | null;
   bio?: string | null;
   custom_status?: string | null;
+  custom_status_expires_at?: string | null;
   profile_version?: string;
   profile_resolved?: boolean;
   account_type?: 'human' | 'bot' | 'system';

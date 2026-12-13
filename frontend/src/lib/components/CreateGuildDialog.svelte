@@ -215,7 +215,7 @@
   label {
     display: grid;
     gap: 8px;
-    font-weight: 760;
+    font-weight: var(--weight-bold);
   }
 
   label span {

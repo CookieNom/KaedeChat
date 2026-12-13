@@ -226,7 +226,7 @@
     gap: 0.4rem;
     padding: 0.38rem 0.55rem;
     font-size: 0.78rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   .screen-name :global(svg) {
     flex: none;

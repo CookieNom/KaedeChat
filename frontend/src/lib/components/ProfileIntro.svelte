@@ -1,0 +1,389 @@
+<script lang="ts">
+  import { tick } from 'svelte';
+  import { resolve } from '$app/paths';
+  import { api, userErrorMessage } from '$lib/api/client';
+  import { assetUrl } from '$lib/media/assets';
+  import { chatEntities } from '$lib/stores/entities.svelte';
+  import type { UserSummary } from '$lib/chat/types';
+  import { userDisplayName, isSystemUser, isApplicationUser } from '$lib/chat/users';
+  import { statusClock, statusText } from '$lib/chat/status';
+  import { t } from '$lib/ui/locale';
+  import StatusField from './StatusField.svelte';
+  import Icon from './Icon.svelte';
+  let {
+    user,
+    presence,
+    editable = false,
+    disabled = false,
+    onSaved
+  }: {
+    user: UserSummary;
+    presence?: string;
+    editable?: boolean;
+    disabled?: boolean;
+    onSaved?: (user: UserSummary) => void;
+  } = $props();
+  type Field = 'custom_status' | 'display_name' | 'bio';
+  let field = $state<Field | null>(null);
+  let draft = $state('');
+  let minutes = $state<number | null>(null);
+  let busy = $state(false);
+  let error = $state('');
+  let form = $state<HTMLFormElement>();
+  const status = $derived(statusText(user, $statusClock));
+  const bubble = $derived(field === 'custom_status' ? draft.trim() : status);
+  const expiry = $derived(status ? user.custom_status_expires_at : null);
+  const original = $derived(field === 'custom_status' ? status : field ? (user[field] ?? '') : '');
+  const changed = $derived(
+    draft.trim() !== original || (field === 'custom_status' && minutes !== (expiry ? -1 : null))
+  );
+  const invalid = $derived(!changed || (field === 'custom_status' && draft.length > 128));
+  async function edit(key: Field) {
+    if (disabled || busy) return;
+    error = '';
+    draft = key === 'custom_status' ? status : (user[key] ?? '');
+    minutes = expiry ? -1 : null;
+    field = key;
+    await tick();
+    form?.querySelector<HTMLElement>('textarea,input')?.focus();
+  }
+  async function save() {
+    if (!field || busy || disabled || invalid) return;
+    busy = true;
+    error = '';
+    try {
+      const updated = await api<UserSummary>('/users/@me', {
+        method: 'PATCH',
+        body: JSON.stringify({
+          [field]: draft.trim() || null,
+          ...(field === 'custom_status' && minutes !== -1
+            ? { custom_status_duration_minutes: minutes }
+            : {})
+        })
+      });
+      const next: UserSummary = {
+        id: user.id,
+        origin_domain: user.origin_domain,
+        username: user.username,
+        handle: user.handle,
+        avatar_hash: updated.avatar_hash,
+        banner_hash: updated.banner_hash,
+        display_name: updated.display_name,
+        bio: updated.bio,
+        custom_status: updated.custom_status,
+        custom_status_expires_at: updated.custom_status_expires_at,
+        profile_version: updated.profile_version
+      };
+      chatEntities.applyUserProfile(next);
+      onSaved?.(next);
+      field = null;
+    } catch (caught) {
+      error = userErrorMessage(
+        caught,
+        field === 'custom_status' ? 'Could not save your status.' : 'Could not save your profile.'
+      );
+    } finally {
+      busy = false;
+    }
+  }
+</script>
+
+<div class="intro">
+  <div class="portrait">
+    <div class="picture">
+      <span class="face">
+        {#if user.avatar_hash}<img
+            src={assetUrl(user.avatar_hash, 'thumbnail_128', user)}
+            alt=""
+          />{:else}{user.profile_resolved === false
+            ? '•'
+            : user.username.slice(0, 1).toUpperCase()}{/if}
+      </span>
+      {#if editable}<a href={resolve('settings#profile')} aria-label="Change your profile picture"
+        ></a>{/if}
+      {#if presence}<i
+          class={presence}
+          role="img"
+          aria-label={presence === 'dnd' ? 'Do not disturb' : presence}
+          title={presence === 'dnd' ? 'Do not disturb' : presence}
+        ></i>{/if}
+    </div>
+    {#if editable && !field}
+      <button
+        class="status-bubble"
+        aria-label={status ? 'Edit custom status, ' + status : 'Set a custom status'}
+        {disabled}
+        onclick={() => edit('custom_status')}
+        ><span>{status || 'Set a custom status'}</span><Icon name="edit" size={14} /></button
+      >
+    {:else if bubble}<div class="status-bubble">{bubble}</div>{/if}
+  </div>
+  <h2>
+    {field === 'display_name' ? draft.trim() || user.username : userDisplayName(user)}
+    {#if isSystemUser(user)}<small class="app-badge">SYSTEM</small
+      >{:else if isApplicationUser(user)}<small class="app-badge">{$t('ui_bot_fb000ced')}</small
+      >{/if}
+    {#if editable && !field}<button
+        class="pencil"
+        aria-label="Edit display name"
+        {disabled}
+        onclick={() => edit('display_name')}><Icon name="edit" size={16} /></button
+      >{/if}
+  </h2>
+  <div class="handle">
+    {user.profile_resolved === false
+      ? $t('ui_profile_unavailable_kaede_will_refresh_it_aut_98439c44')
+      : '@' + user.handle.replace(/^@/, '')}
+  </div>
+  {#if field}
+    <form
+      bind:this={form}
+      autocomplete="off"
+      onsubmit={(event) => {
+        event.preventDefault();
+        void save();
+      }}
+    >
+      {#if field === 'custom_status'}
+        <StatusField bind:value={draft} bind:minutes expires={expiry} disabled={busy} />
+      {:else if field === 'display_name'}
+        <label
+          >{$t('ui_display_name_2b7f6a84')}<input
+            autocomplete="off"
+            bind:value={draft}
+            placeholder={user.username}
+            maxlength="100"
+            disabled={busy}
+          /></label
+        >
+      {:else}
+        <label
+          >{$t('ui_about_me_1359ec88')}<textarea
+            rows="4"
+            maxlength="500"
+            autocomplete="off"
+            bind:value={draft}
+            disabled={busy}></textarea></label
+        >
+      {/if}
+      {#if error}<p role="alert">{error}</p>{/if}
+      <div class="buttons">
+        {#if field === 'custom_status' && status}<button
+            type="button"
+            class="clear"
+            disabled={busy}
+            onclick={() => {
+              draft = '';
+              minutes = null;
+              void save();
+            }}>Clear status</button
+          >{/if}
+        <button
+          class="secondary-button"
+          type="button"
+          disabled={busy}
+          onclick={() => (field = null)}>Cancel</button
+        >
+        <button class="primary-button" disabled={busy || disabled || invalid}
+          >{busy ? 'Saving…' : 'Save'}</button
+        >
+      </div>
+    </form>
+  {:else if user.bio?.trim() || editable}
+    <div class="bio">
+      {user.bio?.trim()}{#if editable}<button
+          class="pencil"
+          aria-label="Edit bio"
+          {disabled}
+          onclick={() => edit('bio')}
+          >{#if !user.bio}Add bio{/if}<Icon name="edit" size={15} /></button
+        >{/if}
+    </div>
+  {/if}
+</div>
+
+<style>
+  .intro {
+    position: relative;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .portrait {
+    display: flex;
+    align-items: flex-start;
+    gap: 14px;
+    margin-top: -44px;
+    margin-bottom: 10px;
+  }
+  .picture,
+  .face {
+    width: 88px;
+    height: 88px;
+    border-radius: 50%;
+  }
+  .picture {
+    position: relative;
+    flex: none;
+  }
+  .face {
+    display: grid;
+    place-items: center;
+    overflow: hidden;
+    background: var(--pine);
+    border: 5px solid var(--surface-raised);
+    font-size: 1.6rem;
+    color: white;
+    font-weight: 800;
+  }
+  .face img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+  .picture a {
+    position: absolute;
+    inset: 0;
+    border-radius: 50%;
+  }
+  .picture a:hover {
+    background: #0003;
+  }
+  .picture i {
+    position: absolute;
+    right: 2px;
+    bottom: 2px;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: #808896;
+    border: 4px solid var(--surface-raised);
+    pointer-events: none;
+  }
+  .picture .online {
+    background: #3ba55d;
+  }
+  .picture .idle {
+    background: #f0a61b;
+  }
+  .picture .dnd {
+    background: #ed4245;
+  }
+  .status-bubble {
+    position: relative;
+    min-width: 0;
+    margin-top: 36px;
+    border: 1px solid var(--line);
+    border-radius: 18px;
+    background: var(--surface-subtle);
+    padding: 10px 13px;
+    color: var(--text);
+    font-size: 0.89rem;
+    line-height: 1.4;
+    text-align: left;
+    white-space: pre-wrap;
+    box-shadow: 0 3px 10px #0001;
+  }
+  .status-bubble::before,
+  .status-bubble::after {
+    content: '';
+    position: absolute;
+    background: inherit;
+    border: 1px solid var(--line);
+    border-radius: 50%;
+    width: 10px;
+    height: 10px;
+    top: -9px;
+    left: 9px;
+  }
+  .status-bubble::after {
+    width: 5px;
+    height: 5px;
+    top: -16px;
+    left: 1px;
+  }
+  button.status-bubble {
+    display: flex;
+    gap: 8px;
+    align-items: center;
+    cursor: pointer;
+  }
+  .status-bubble span {
+    min-width: 0;
+  }
+  .status-bubble :global(svg) {
+    flex: none;
+    color: var(--text-muted);
+  }
+  h2 {
+    margin: 0;
+    font-size: 1.36rem;
+    line-height: 1.25;
+  }
+  .handle {
+    color: var(--text-muted);
+    font-size: 0.82rem;
+    margin-top: 3px;
+  }
+  .bio {
+    margin-top: 12px;
+    white-space: pre-wrap;
+    color: var(--text-soft);
+    line-height: 1.5;
+    font-size: 0.9rem;
+  }
+  .pencil,
+  .clear {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    vertical-align: middle;
+    min-width: 32px;
+    min-height: 32px;
+    border: 0;
+    background: transparent;
+    border-radius: 9px;
+    color: var(--text-muted);
+    cursor: pointer;
+    font-size: 0.84rem;
+  }
+  button:not(.primary-button):hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  form {
+    margin-top: 14px;
+    display: grid;
+    gap: 12px;
+  }
+  form label {
+    display: grid;
+    gap: 6px;
+    font-size: 0.85rem;
+  }
+  form input,
+  form textarea {
+    width: 100%;
+    min-width: 0;
+    padding: 10px;
+    border-radius: 10px;
+    border: 1px solid var(--line);
+    background: var(--surface-subtle);
+    color: var(--text);
+  }
+  .buttons {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 6px;
+    flex-wrap: wrap;
+  }
+  .buttons button {
+    min-height: 38px;
+    padding: 6px 10px;
+    font-size: 0.82rem;
+  }
+  .clear {
+    margin-right: auto;
+  }
+</style>

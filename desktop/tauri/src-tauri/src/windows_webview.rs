@@ -16,6 +16,7 @@ use webview2_com::{
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
         COREWEBVIEW2_PROCESS_FAILED_REASON, ICoreWebView2ProcessFailedEventArgs2,
+        ICoreWebView2Settings4,
     },
     ProcessFailedEventHandler,
 };
@@ -96,9 +97,24 @@ fn in_foreground(window: &WebviewWindow) -> bool {
     })
 }
 
+#[allow(unsafe_code)]
+fn disable_form_history(platform: &tauri::webview::PlatformWebview) -> windows::core::Result<()> {
+    unsafe {
+        platform
+            .controller()
+            .CoreWebView2()?
+            .Settings()?
+            .cast::<ICoreWebView2Settings4>()?
+            .SetIsGeneralAutofillEnabled(false)
+    }
+}
+
 pub(super) fn monitor(window: &WebviewWindow) {
     let (events, mut failures) = tokio::sync::mpsc::unbounded_channel();
     if let Err(error) = window.with_webview(move |platform| {
+        if let Err(error) = disable_form_history(&platform) {
+            tracing::warn!(%error, "could not disable WebView2 form history");
+        }
         if let Err(error) = subscribe(&platform, events) {
             tracing::warn!(%error, "could not monitor WebView2 process failures");
         }

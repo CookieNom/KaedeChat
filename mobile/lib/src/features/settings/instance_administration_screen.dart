@@ -309,7 +309,7 @@ final class _InstanceAdministrationScreenState
                             ),
                           ),
                         ),
-                      const SizedBox(height: 10),
+                      const SizedBox(height: 8),
                     ],
                     for (final entry in <Map<String, Object?>>[
                       if (report.evidence['content'] is String)
@@ -734,7 +734,7 @@ final class _InstanceAdministrationScreenState
                         (identity.roles.join(', ')).toString()),
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
-                  const SizedBox(height: 10),
+                  const SizedBox(height: 8),
                   DropdownButtonFormField<_AdminSection>(
                     initialValue: _section,
                     decoration: InputDecoration(
@@ -1075,7 +1075,7 @@ final class _ReportAttachmentRow extends StatelessWidget {
                     style: Theme.of(context).textTheme.bodySmall,
                   ),
                   if (restriction != null) ...[
-                    const SizedBox(height: 5),
+                    const SizedBox(height: 4),
                     Text(
                       restriction,
                       style: Theme.of(context).textTheme.bodySmall?.copyWith(

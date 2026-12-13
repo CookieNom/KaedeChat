@@ -1,4 +1,5 @@
 <script lang="ts">
+  import ProfileIntro from '$lib/components/ProfileIntro.svelte';
   import { activeLocale, t } from '$lib/ui/locale';
 
   import { resolve } from '$app/paths';
@@ -23,7 +24,6 @@
   import { placeContextMenu } from '$lib/ui/context-menu';
   import { portal } from '$lib/ui/portal';
   import { developerMode } from '$lib/ui/developer-mode.svelte';
-  import { tick } from 'svelte';
   import Icon from './Icon.svelte';
   import AppContextCommandMenu from './AppContextCommandMenu.svelte';
 
@@ -83,7 +83,6 @@
   let profileApplicationError = $state('');
   let profileRequestGeneration = 0;
   let relationshipMutationGeneration = 0;
-  let positionGeneration = 0;
   const assignedRoles = $derived(
     roles
       .filter((role) => roleIds.includes(role.id))
@@ -131,29 +130,21 @@
       )
     );
   }
-  const statusLabel = $derived(
-    presence === 'dnd'
-      ? 'Do not disturb'
-      : presence === 'idle'
-        ? 'Idle'
-        : presence === 'online'
-          ? 'Online'
-          : 'Offline'
-  );
-
   $effect(() => {
-    // Friendship history arrives asynchronously and can change the card height.
-    void membershipDate;
+    const card = popover;
+    if (!card) return;
     const targetX = x;
     const targetY = y;
-    const generation = ++positionGeneration;
-    void tick().then(() => {
-      if (generation !== positionGeneration || !popover) return;
-      placeContextMenu(popover, targetX, targetY);
-      popover.focus();
-    });
+    const place = () => placeContextMenu(card, targetX, targetY);
+    place();
+    card.focus();
+    // Editors, the emoji picker and membership details change the card height.
+    const observer = new ResizeObserver(place);
+    observer.observe(card);
+    window.addEventListener('resize', place);
     return () => {
-      positionGeneration += 1;
+      observer.disconnect();
+      window.removeEventListener('resize', place);
     };
   });
 
@@ -425,45 +416,9 @@
     </div>
 
     <div class="user-popover-content">
-      <div class="user-popover-avatar-wrap">
-        <span class="user-popover-avatar" aria-hidden="true">
-          {#if user.avatar_hash}
-            <img src={assetUrl(user.avatar_hash, 'thumbnail_128', user)} alt="" />
-          {:else}
-            {user.profile_resolved === false ? '•' : user.username.slice(0, 1).toUpperCase()}
-          {/if}
-        </span>
-        <i class={`user-popover-presence presence-${presence}`} title={statusLabel}></i>
-      </div>
-
-      <div class="user-popover-identity">
-        <h2>
-          {userDisplayName(user)}
-          {#if isSystemUser(user)}<small class="app-badge" title="Official account of this instance"
-              >SYSTEM</small
-            >{:else if isApplicationUser(user)}<small class="app-badge"
-              >{$t('ui_bot_fb000ced')}</small
-            >{/if}
-        </h2>
-        {#if userPublicHandle(user)}
-          <p>@{userPublicHandle(user)}</p>
-        {:else}
-          <p>{$t('ui_profile_unavailable_kaede_will_refresh_it_aut_98439c44')}</p>
-        {/if}
-      </div>
-
-      <div class="user-popover-status">
-        <i class={`user-popover-status-dot presence-${presence}`}></i>
-        <span>{user.custom_status?.trim() || statusLabel}</span>
-      </div>
-
-      {#if user.bio?.trim()}
-        <section class="user-popover-about" aria-labelledby="user-popover-about-heading">
-          <h3 id="user-popover-about-heading">{$t('ui_about_me_1359ec88')}</h3>
-          <p>{user.bio.trim()}</p>
-        </section>
-      {/if}
-
+      {#key entityRef(user)}
+        <ProfileIntro {user} {presence} editable={isSelf} onSaved={(updated) => (user = updated)} />
+      {/key}
       {#if createdAt || membershipDate}
         <section class="user-popover-membership" aria-labelledby="user-popover-membership-heading">
           <h3 id="user-popover-membership-heading">{$t('profile_member_since')}</h3>
@@ -720,7 +675,7 @@
     position: fixed;
     z-index: 1;
     width: min(340px, calc(100vw - 20px));
-    max-height: calc(100vh - 20px);
+    max-height: calc(100dvh - 20px);
     overflow-x: hidden;
     overflow-y: auto;
     border: 1px solid var(--line);
@@ -784,106 +739,11 @@
     position: relative;
     display: grid;
     gap: 0;
-    padding: 50px 18px 18px;
+    padding: 0 18px 18px;
+    grid-template-columns: minmax(0, 1fr);
   }
 
-  .user-popover-avatar-wrap {
-    position: absolute;
-    top: -43px;
-    left: 18px;
-  }
-
-  .user-popover-avatar {
-    display: grid;
-    width: 78px;
-    height: 78px;
-    place-items: center;
-    overflow: hidden;
-    border: 5px solid var(--surface-raised);
-    border-radius: 50%;
-    color: white;
-    background: var(--pine);
-    font-size: 1.45rem;
-    font-weight: 850;
-  }
-
-  .user-popover-avatar img {
-    width: 100%;
-    height: 100%;
-    object-fit: cover;
-  }
-
-  .user-popover-presence {
-    position: absolute;
-    right: 1px;
-    bottom: 1px;
-    width: 18px;
-    height: 18px;
-    border: 4px solid var(--surface-raised);
-    border-radius: 50%;
-  }
-
-  .user-popover-identity {
-    min-width: 0;
-  }
-
-  .user-popover-identity h2 {
-    overflow: hidden;
-    margin: 0;
-    font-size: 1.2rem;
-    line-height: 1.25;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .user-popover-identity p {
-    overflow: hidden;
-    margin: 3px 0 0;
-    color: var(--text-muted);
-    font-size: 0.74rem;
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-
-  .user-popover-status {
-    display: inline-flex;
-    width: fit-content;
-    align-items: center;
-    gap: 7px;
-    margin-top: 12px;
-    border: 1px solid var(--line-soft);
-    border-radius: 999px;
-    padding: 5px 9px;
-    color: var(--text-soft);
-    background: var(--surface-subtle);
-    font-size: 0.68rem;
-    font-weight: 650;
-  }
-
-  .user-popover-status-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-  }
-
-  .presence-online {
-    background: #3ba55d;
-  }
-
-  .presence-idle {
-    background: #f0a61b;
-  }
-
-  .presence-dnd {
-    background: #ed4245;
-  }
-
-  .presence-offline {
-    background: #747f8d;
-  }
-
-  .user-popover-membership,
-  .user-popover-about {
+  .user-popover-membership {
     display: grid;
     gap: 6px;
     margin-top: 14px;
@@ -891,23 +751,13 @@
     padding-top: 13px;
   }
 
-  .user-popover-membership h3,
-  .user-popover-about h3 {
+  .user-popover-membership h3 {
     margin: 0;
     color: var(--text-muted);
     font-size: 0.63rem;
     font-weight: 800;
     letter-spacing: 0.08em;
     text-transform: uppercase;
-  }
-
-  .user-popover-about p {
-    margin: 0;
-    color: var(--text-soft);
-    font-size: 0.76rem;
-    line-height: 1.5;
-    overflow-wrap: anywhere;
-    white-space: pre-wrap;
   }
 
   .user-popover-membership dl {
@@ -1130,7 +980,7 @@
     color: var(--text);
     background: var(--surface-subtle);
     font-size: 0.7rem;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
     white-space: nowrap;
     cursor: pointer;
     text-decoration: none;

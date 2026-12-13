@@ -442,9 +442,9 @@
     cursor: not-allowed;
     opacity: 0.6;
   }
-  @media (max-width: 720px) {
+  @container (max-width: 720px) {
     .audit-toolbar {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     .audit-title {
       flex-direction: column;

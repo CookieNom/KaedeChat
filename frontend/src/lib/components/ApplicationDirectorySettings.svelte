@@ -413,7 +413,7 @@
     color: var(--on-accent, white);
     background: var(--accent);
     font: inherit;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
   button:disabled {

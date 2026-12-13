@@ -202,7 +202,7 @@
   }
   summary {
     cursor: pointer;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   p {
     margin: 0.5rem 0;

@@ -162,6 +162,7 @@ async def request_deletion(
     user.display_name = None
     user.bio = None
     user.custom_status = None
+    user.custom_status_expires_at = None
     user.avatar_hash = None
     user.banner_hash = None
     user.profile_version += 1

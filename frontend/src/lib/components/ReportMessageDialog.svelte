@@ -530,14 +530,14 @@
     gap: 1rem;
   }
   label {
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .disclosure-consent {
     display: flex;
     align-items: flex-start;
     grid-template-columns: none;
     gap: 0.65rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   .disclosure-consent input {
     width: 1rem;

@@ -4,7 +4,14 @@ import re
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BeforeValidator, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    AwareDatetime,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    field_validator,
+    model_validator,
+)
 
 from app.chat.custom_emojis import canonical_reaction_emoji
 from app.chat.custom_stickers import validate_sticker_items
@@ -156,6 +163,7 @@ class RemoteUserProfile(UnambiguousInputModel):
     banner_hash: str | None = Field(default=None, max_length=128)
     bio: str | None = Field(default=None, max_length=500)
     custom_status: str | None = Field(default=None, max_length=128)
+    custom_status_expires_at: AwareDatetime | None = None
     profile_version: int = Field(default=1, ge=1, le=2_147_483_647)
     e2ee_device_generation: int = Field(default=0, ge=0, le=MAX_DATABASE_SNOWFLAKE)
 

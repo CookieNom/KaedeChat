@@ -318,7 +318,7 @@
     padding: 0.4rem 0.65rem;
     color: var(--text-soft);
     background: var(--surface-subtle);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   .thread-tabs {
@@ -353,7 +353,7 @@
   form > label {
     color: var(--text-soft);
     font-size: 0.7rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   input,

@@ -242,6 +242,7 @@ final class KaedeUser {
     this.bannerHash,
     this.bio,
     this.customStatus,
+    this.statusExpiresAt,
     this.email,
     this.emailVerified = false,
     this.mfaEnabled = false,
@@ -262,6 +263,9 @@ final class KaedeUser {
       bannerHash: _string(json['banner_hash']),
       bio: _string(json['bio']),
       customStatus: _string(json['custom_status']),
+      statusExpiresAt:
+          DateTime.tryParse(_string(json['custom_status_expires_at']) ?? '')
+              ?.toUtc(),
       email: _string(json['email']),
       emailVerified: _boolean(json['email_verified']),
       mfaEnabled: _boolean(json['mfa_enabled']),
@@ -288,6 +292,13 @@ final class KaedeUser {
   final String? bannerHash;
   final String? bio;
   final String? customStatus;
+  final DateTime? statusExpiresAt;
+  String? get activeStatus {
+    if (statusExpiresAt?.isAfter(DateTime.now()) == false) return null;
+    final text = customStatus?.trim();
+    return text == null || text.isEmpty ? null : text;
+  }
+
   final String? email;
   final bool emailVerified;
   final bool mfaEnabled;
@@ -321,7 +332,8 @@ final class KaedeUser {
         'avatar_hash': avatarHash,
         'banner_hash': bannerHash,
         'bio': bio,
-        'custom_status': customStatus,
+        'custom_status': activeStatus,
+        'custom_status_expires_at': statusExpiresAt?.toIso8601String(),
         'email': email,
         'email_verified': emailVerified,
         'mfa_enabled': mfaEnabled,
@@ -1319,9 +1331,9 @@ final class KaedeGuild {
     this.channels = const <KaedeChannel>[],
     this.roles = const <KaedeRole>[],
     this.stickers = const <Json>[],
-    this.emojiMaxBytes = 256 * 1024,
+    this.emojiMaxBytes = 5 * 1024 * 1024,
     this.stickerLimit = 60,
-    this.stickerMaxBytes = 512 * 1024,
+    this.stickerMaxBytes = 5 * 1024 * 1024,
     this.stickerBackgroundRemovalEnabled = false,
     this.federatedHistoryPolicy = 'disabled',
     this.actorHighestRoleId,
@@ -1350,9 +1362,9 @@ final class KaedeGuild {
       channels: _objects(json['channels']).map(KaedeChannel.fromJson).toList(),
       roles: _objects(json['roles']).map(KaedeRole.fromJson).toList(),
       stickers: _objects(json['stickers']).toList(growable: false),
-      emojiMaxBytes: _integer(json['emoji_max_bytes'], 256 * 1024),
+      emojiMaxBytes: _integer(json['emoji_max_bytes'], 5 * 1024 * 1024),
       stickerLimit: _integer(json['sticker_limit'], 60),
-      stickerMaxBytes: _integer(json['sticker_max_bytes'], 512 * 1024),
+      stickerMaxBytes: _integer(json['sticker_max_bytes'], 5 * 1024 * 1024),
       stickerBackgroundRemovalEnabled:
           _boolean(json['sticker_background_removal_enabled']),
       federatedHistoryPolicy:

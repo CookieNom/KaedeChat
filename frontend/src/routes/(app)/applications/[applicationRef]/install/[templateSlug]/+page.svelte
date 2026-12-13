@@ -522,7 +522,7 @@
     display: grid;
     gap: 0.45rem;
     font-size: 0.8rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   select {
     width: 100%;
@@ -554,15 +554,16 @@
     padding: 0;
   }
   .context-options legend {
-    margin-bottom: 0.35rem;
-    font-size: 0.8rem;
-    font-weight: 800;
+    width: 100%;
+    margin-bottom: var(--space-xs);
+    font-size: var(--text-label);
+    font-weight: var(--weight-semibold);
   }
   .context-options label {
     display: flex;
     align-items: center;
     gap: 0.55rem;
-    font-weight: 650;
+    font-weight: var(--weight-medium);
   }
   .context-options input {
     width: 1rem;

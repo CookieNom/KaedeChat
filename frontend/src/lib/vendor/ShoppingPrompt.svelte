@@ -71,7 +71,7 @@
     min-height: 44px;
     border: 0;
     border-radius: 8px;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     color: white;
     cursor: pointer;
   }

@@ -6,6 +6,7 @@
     attention = false,
     attentionNonce = 0,
     saving = false,
+    disabled = false,
     canSave = true,
     invalidReason = '',
     error = '',
@@ -22,6 +23,7 @@
     attention?: boolean;
     attentionNonce?: number;
     saving?: boolean;
+    disabled?: boolean;
     canSave?: boolean;
     invalidReason?: string;
     error?: string;
@@ -30,7 +32,7 @@
     saveLabel?: string;
     savingLabel?: string;
     discardLabel?: string;
-    placement?: 'floating' | 'sticky';
+    placement?: 'floating' | 'sticky' | 'corner';
     onSave: () => Promise<void> | void;
     onDiscard: () => void;
   } = $props();
@@ -41,14 +43,39 @@
   let lastAttentionNonce = 0;
 
   $effect(() => {
+    const bar = barElement;
+    if (!bar || placement !== 'corner') return;
+    const content = bar.parentElement;
+    const scroller = bar.closest('dialog') ?? window;
+    const revealFocusedControl = () => {
+      const control = document.activeElement;
+      if (!control || !content?.contains(control) || bar.contains(control)) return;
+      const field = control.getBoundingClientRect();
+      const panel = bar.getBoundingClientRect();
+      if (field.right > panel.left && field.bottom > panel.top && field.top < panel.bottom) {
+        scroller.scrollBy({ top: field.bottom - panel.top + 12, behavior: 'instant' });
+      }
+    };
+    const observer = new ResizeObserver(revealFocusedControl);
+    observer.observe(bar);
+    content?.addEventListener('focusin', revealFocusedControl);
+    return () => {
+      observer.disconnect();
+      content?.removeEventListener('focusin', revealFocusedControl);
+    };
+  });
+
+  $effect(() => {
     const nonce = attentionNonce;
     if (!visible || !attention || nonce <= lastAttentionNonce) return;
     lastAttentionNonce = nonce;
     shaking = false;
     void tick().then(() => {
       shaking = true;
-      barElement?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
-      discardButton?.focus();
+      if (placement !== 'corner') {
+        barElement?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+      }
+      discardButton?.focus({ preventScroll: true });
     });
     const timer = setTimeout(() => {
       shaking = false;
@@ -57,12 +84,12 @@
   });
 
   function handleDiscard() {
-    if (saving) return;
+    if (saving || disabled) return;
     onDiscard();
   }
 
   function handleSave() {
-    if (saving || !canSave) return;
+    if (saving || disabled || !canSave) return;
     void onSave();
   }
 </script>
@@ -71,6 +98,7 @@
   <div
     bind:this={barElement}
     class="unsaved-bar"
+    class:corner={placement === 'corner'}
     class:floating={placement === 'floating'}
     class:sticky={placement === 'sticky'}
     class:attention
@@ -79,12 +107,18 @@
     aria-live={attention || error ? 'assertive' : 'polite'}
     data-unsaved-bar
   >
-    <div class="unsaved-copy">
+    <div
+      class="unsaved-copy"
+      class:visually-hidden={placement === 'corner' &&
+        !attention &&
+        !error &&
+        (canSave || !invalidReason)}
+    >
       <strong>{attention ? attentionMessage : message}</strong>
-      {#if error}
-        <p class="unsaved-error">{error}</p>
-      {:else if !canSave && invalidReason}
+      {#if !canSave && invalidReason}
         <p class="unsaved-hint">{invalidReason}</p>
+      {:else if error}
+        <p class="unsaved-error">{error}</p>
       {/if}
     </div>
     <div class="unsaved-actions">
@@ -93,7 +127,7 @@
         type="button"
         class="unsaved-discard"
         class:attention-discard={attention}
-        disabled={saving}
+        disabled={saving || disabled}
         onclick={handleDiscard}
       >
         {discardLabel}
@@ -101,7 +135,7 @@
       <button
         type="button"
         class="unsaved-save"
-        disabled={saving || !canSave}
+        disabled={saving || disabled || !canSave}
         title={!canSave && invalidReason ? invalidReason : undefined}
         onclick={handleSave}
       >
@@ -141,6 +175,50 @@
     border-radius: 0;
     padding: 0.85rem 1.1rem;
     box-shadow: 0 -10px 28px rgb(0 0 0 / 16%);
+  }
+
+  .unsaved-bar.corner {
+    position: fixed;
+    z-index: 40;
+    right: max(clamp(12px, 2vw, 24px), env(safe-area-inset-right));
+    bottom: max(clamp(12px, 2vw, 24px), env(safe-area-inset-bottom));
+    width: fit-content;
+    max-width: min(23rem, calc(100vw - 24px));
+    flex-direction: column;
+    align-items: flex-end;
+    gap: 0;
+    border-radius: 14px;
+    padding: 5px;
+    box-shadow: 0 4px 20px rgb(0 0 0 / 16%);
+  }
+
+  .corner .unsaved-copy:not(.visually-hidden) {
+    align-self: stretch;
+    padding: 0.45rem 0.65rem 0.7rem;
+    overflow-wrap: anywhere;
+  }
+
+  .corner .unsaved-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 4px;
+  }
+
+  .corner .unsaved-actions button {
+    width: auto;
+    padding-inline: 0.8rem;
+  }
+
+  .corner .unsaved-discard:not(.attention-discard) {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-soft);
+  }
+
+  .corner .unsaved-discard:not(.attention-discard):hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
   }
 
   .unsaved-bar.attention {

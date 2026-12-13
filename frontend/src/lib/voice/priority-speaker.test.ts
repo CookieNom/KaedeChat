@@ -7,7 +7,7 @@ vi.mock('$lib/platform/native', async (original) => ({
   isNativeDesktop: () => true,
   nativeInvoke: native.invoke
 }));
-let component: ReturnType<typeof mount> | undefined;
+let component: ReturnType<typeof NativeVoiceSettings> | undefined;
 afterEach(async () => {
   if (component) await unmount(component);
   component = undefined;
@@ -80,6 +80,10 @@ describe('native Priority Speaker UI', () => {
     ).toHaveLength(0);
     priority.closest('.shortcut-field')!.querySelector<HTMLButtonElement>('.save')!.click();
     await tick();
+    expect(native.invoke.mock.calls.some(([name]) => name === 'native_preferences_set')).toBe(
+      false
+    );
+    await component.save();
     expect(native.invoke).toHaveBeenCalledWith('native_preferences_set', {
       preferences: expect.objectContaining({
         input_mode: 'push_to_talk',

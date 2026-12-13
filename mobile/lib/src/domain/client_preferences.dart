@@ -19,6 +19,14 @@ bool parseDeveloperMode(Object? notificationSettings) =>
     notificationSettings is Map<Object?, Object?> &&
     notificationSettings['developer_mode'] == true;
 
+bool parseAlwaysPlayAnimatedGuildIcons(Object? notificationSettings) =>
+    notificationSettings is Map<Object?, Object?> &&
+    notificationSettings['always_play_animated_guild_icons'] == true;
+
+bool parseAlwaysPlayAnimatedAvatars(Object? notificationSettings) =>
+    notificationSettings is Map<Object?, Object?> &&
+    notificationSettings['always_play_animated_avatars'] == true;
+
 ThemeMode materialThemeMode(KaedeThemePreference preference) =>
     switch (preference) {
       KaedeThemePreference.system => ThemeMode.system,

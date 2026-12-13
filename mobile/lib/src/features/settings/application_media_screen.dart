@@ -1123,7 +1123,7 @@ final class _MediaState extends StatelessWidget {
               Text(
                 title,
                 textAlign: TextAlign.center,
-                style: TextStyle(fontWeight: FontWeight.w800),
+                style: TextStyle(fontWeight: FontWeight.w700),
               ),
               if (detail case final text?) ...[
                 SizedBox(height: 6),
@@ -1134,7 +1134,7 @@ final class _MediaState extends StatelessWidget {
                 ),
               ],
               if (actionLabel case final label?) ...[
-                SizedBox(height: 14),
+                SizedBox(height: 12),
                 ActionButton(onPressed: onAction, child: Text(label)),
               ],
             ],

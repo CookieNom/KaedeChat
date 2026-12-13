@@ -317,7 +317,7 @@
     display: grid;
     gap: 0.45rem;
     font-size: 0.82rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   label > span {
     margin-left: 0.25rem;

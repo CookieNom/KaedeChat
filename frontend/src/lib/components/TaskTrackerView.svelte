@@ -2828,7 +2828,7 @@
     margin: 0;
     color: var(--danger);
     font-size: 0.8rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
 
   .tracker-quick-actions {

@@ -93,7 +93,7 @@
   .source-picker > span {
     color: var(--text-muted);
     font-size: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     letter-spacing: 0.05em;
     text-transform: uppercase;
   }

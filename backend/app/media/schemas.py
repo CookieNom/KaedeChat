@@ -10,8 +10,8 @@ from app.core.model_validation import UnambiguousInputModel
 from app.core.types import EntityRef, WireSnowflake
 from app.media.processing import normalize_declared_type, sanitize_filename
 
-DISCORD_EMOJI_MAX_BYTES = 256 * 1024
-DISCORD_STICKER_MAX_BYTES = 512 * 1024
+DISCORD_EMOJI_MAX_BYTES = 5 * 1024 * 1024
+DISCORD_STICKER_MAX_BYTES = 5 * 1024 * 1024
 
 
 class AttachmentSpoilerUpdate(UnambiguousInputModel):

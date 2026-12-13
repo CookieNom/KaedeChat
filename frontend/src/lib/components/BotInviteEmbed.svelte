@@ -183,7 +183,7 @@
     border-radius: 9px;
     color: white;
     background: var(--accent);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     text-decoration: none;
   }
   .unavailable small {

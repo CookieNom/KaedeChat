@@ -101,7 +101,12 @@
     ></video>
   {/if}
 {:else if preview}
-  <article class="link-preview">
+  <article
+    class="link-preview"
+    class:media-card={!preview.title &&
+      !preview.description &&
+      isSafeSameOriginMediaPath(preview.media_url)}
+  >
     {#if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'image'}
       <a
         data-shopping-link={preview.url === url ? true : undefined}
@@ -162,23 +167,39 @@
   }
   .link-preview > a {
     display: block;
+    min-width: 0;
     overflow: hidden;
   }
-  img,
-  video {
+  .link-preview.media-card {
+    width: fit-content;
+    max-width: min(520px, 100%);
+  }
+  .link-preview img,
+  .link-preview video {
     display: block;
     width: 100%;
+    height: auto;
     max-height: 340px;
     object-fit: contain;
     background: rgb(0 0 0 / 20%);
   }
+  .link-preview.media-card img,
+  .link-preview.media-card video {
+    width: auto;
+    height: auto;
+    max-width: 100%;
+    max-height: 380px;
+    object-fit: fill;
+    background: transparent;
+  }
   .media-only {
     display: block;
-    width: 100%;
+    width: auto;
+    height: auto;
+    max-width: 100%;
     max-height: 420px;
     margin-top: 10px;
     border-radius: 6px;
-    object-fit: contain;
   }
   .compact-media {
     display: block;
@@ -200,7 +221,7 @@
   }
   .link-preview > div > a {
     color: var(--text-strong);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     line-height: 1.25;
     text-decoration: none;
   }

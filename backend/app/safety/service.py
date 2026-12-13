@@ -635,6 +635,7 @@ async def dispose_evidence(
             user.display_name = None
             user.bio = None
             user.custom_status = None
+            user.custom_status_expires_at = None
     case.subject_ref = None
     case.message_ref = None
     case.attachment_ref = None

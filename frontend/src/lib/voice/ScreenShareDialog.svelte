@@ -639,7 +639,7 @@
     border-radius: 12px;
     background: transparent;
     font-size: 0.96rem;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
     cursor: pointer;
     opacity: 0.62;
   }
@@ -933,7 +933,7 @@
   .quality-summary small {
     color: var(--text-muted);
     font-size: 0.68rem;
-    font-weight: 760;
+    font-weight: var(--weight-bold);
     letter-spacing: 0.04em;
     text-transform: uppercase;
   }
@@ -1146,7 +1146,7 @@
     padding: 10px 16px;
     border: 1px solid var(--line);
     border-radius: 12px;
-    font-weight: 760;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
 

@@ -285,6 +285,7 @@
   .forwarded-attachments {
     display: flex;
     flex-wrap: wrap;
+    align-items: flex-start;
     gap: 7px;
     margin-top: 8px;
   }
@@ -300,10 +301,12 @@
     object-fit: contain;
   }
   .forwarded-attachments img {
+    display: block;
+    width: auto;
+    height: auto;
     max-width: min(320px, 100%);
     max-height: 240px;
-    border-radius: 6px;
-    object-fit: contain;
+    border-radius: var(--radius-sm);
   }
   .forwarded-file {
     border: 1px solid var(--line);

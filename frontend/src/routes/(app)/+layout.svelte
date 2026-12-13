@@ -17,6 +17,7 @@
   } from '$lib/notifications/browser.svelte';
   import { initializeNativeInstance, isNativeDesktop } from '$lib/platform/native';
   import { guildNavigation } from '$lib/stores/guild-navigation.svelte';
+  import { animatedMedia } from '$lib/ui/animated-media.svelte';
   import { developerMode } from '$lib/ui/developer-mode.svelte';
   import { applyLocale } from '$lib/ui/locale';
   import { applyTheme, type ThemePreference } from '$lib/ui/theme';
@@ -119,6 +120,7 @@
       }
       authenticatedGateway.client.rememberPresence(presence_preference);
       developerMode.apply(notification_settings);
+      animatedMedia.apply(notification_settings);
       browserNotifications.apply(notification_settings);
       applyTtsPreferences(notification_settings);
       notificationSettingsLoaded = true;
@@ -187,6 +189,21 @@
   onMount(() => {
     const controller = new AbortController();
     notificationController = controller;
+    // Avoid browser form history in chat and settings. Respect explicit autofill hints.
+    document.addEventListener(
+      'focus',
+      (event) => {
+        const field = event.target;
+        if (
+          (field instanceof HTMLTextAreaElement ||
+            (field instanceof HTMLInputElement && ['text', 'search'].includes(field.type))) &&
+          !field.hasAttribute('autocomplete')
+        ) {
+          field.autocomplete = 'off';
+        }
+      },
+      { capture: true, signal: controller.signal }
+    );
     let disposed = false;
 
     function refreshPreferencesWhenBackgrounded() {
@@ -195,6 +212,7 @@
     }
 
     developerMode.reset();
+    animatedMedia.reset();
     void initializeNativeInstance()
       .then(() => {
         if (!disposed) authenticatedGateway.start();
@@ -224,6 +242,7 @@
       document.removeEventListener('visibilitychange', refreshPreferencesWhenBackgrounded);
       authenticatedGateway.stop();
       developerMode.reset();
+      animatedMedia.reset();
       browserNotifications.disable();
       guildNavigation.reset();
     };
@@ -439,7 +458,7 @@
     background: color-mix(in srgb, var(--surface-raised) 90%, var(--warning));
     box-shadow: var(--shadow-md);
     font-size: 0.78rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
 
   .realtime-status.offline {
@@ -507,7 +526,7 @@
     background: transparent;
     font: inherit;
     font-size: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
 

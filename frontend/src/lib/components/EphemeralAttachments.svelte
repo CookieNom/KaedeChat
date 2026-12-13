@@ -191,8 +191,8 @@
               <img
                 src={encryptedUrl}
                 alt={attachment.filename}
-                width={attachment.width ?? 512}
-                height={attachment.height ?? 320}
+                width={attachment.width && attachment.height ? attachment.width : undefined}
+                height={attachment.width && attachment.height ? attachment.height : undefined}
               />
             </a>
           {:else if attachment.content_type.startsWith('video/')}
@@ -266,8 +266,8 @@
                   }}
                   onerror={(event) => failed(attachment, event)}
                   alt={attachment.filename}
-                  width={attachment.width ?? 512}
-                  height={attachment.height ?? 320}
+                  width={attachment.width && attachment.height ? attachment.width : undefined}
+                  height={attachment.width && attachment.height ? attachment.height : undefined}
                   loading="lazy"
                 />
               </button>
@@ -338,20 +338,26 @@
   }
   .image-preview {
     display: block;
-    max-width: 100%;
+    width: fit-content;
+    max-width: min(100%, 480px);
     overflow: hidden;
     border: 0;
-    border-radius: 8px;
+    border-radius: var(--radius-md);
     padding: 0;
-    background: var(--surface-raised);
+    background: transparent;
     cursor: zoom-in;
   }
   img,
   video {
     display: block;
-    width: min(100%, 480px);
+    width: auto;
+    height: auto;
+    max-width: min(100%, 480px);
     max-height: 360px;
-    object-fit: contain;
+    border-radius: var(--radius-md);
+  }
+  .image-preview img {
+    max-width: 100%;
   }
   audio {
     display: block;

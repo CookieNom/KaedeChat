@@ -1,4 +1,5 @@
 <script lang="ts">
+  import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
   import ForumEmojiField from '$lib/components/ForumEmojiField.svelte';
   import { customEmojiToken } from '$lib/chat/emojis';
@@ -72,7 +73,12 @@
   import { initializeE2EE } from '$lib/e2ee/client';
   import { acknowledgeEncryptedRoom } from '$lib/e2ee/disclosures';
   import { PERMISSION_METADATA, Permission } from '$lib/generated/permissions';
-  import { detectImageFileContentType } from '$lib/media/privacy-metadata';
+  import {
+    DEFAULT_EMOJI_MAX_BYTES,
+    DEFAULT_STICKER_MAX_BYTES,
+    formatByteLimit,
+    prepareImageForUpload
+  } from '$lib/media/image-prepare';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
   import { assetUrl } from '$lib/media/assets';
   import { completeScannedMediaResource } from '$lib/media/scanned';
@@ -285,14 +291,24 @@
   let guildAssetError = $state('');
   let emojiName = $state('');
   let emojiFile = $state<File | null>(null);
+  let emojiContentType = $state('');
+  let emojiPreparing = $state(false);
   let emojiInput = $state<HTMLInputElement | null>(null);
   let emojiBusy = $state(false);
+  let emojiError = $state('');
+  let emojiSelectionToken = 0;
   let emojiDrafts = $state<Record<string, { name: string; roles: string[] }>>({});
   let stickerName = $state('');
   let stickerDescription = $state('');
   let stickerFile = $state<File | null>(null);
+  let stickerContentType = $state('');
+  let stickerAnimated = $state(false);
+  let stickerPreparing = $state(false);
+  let stickerPreparedSize = $state<number | null>(null);
   let stickerInput = $state<HTMLInputElement | null>(null);
   let stickerBusy = $state(false);
+  let stickerError = $state('');
+  let stickerSelectionToken = 0;
   let stickerDrafts = $state<Record<string, { name: string; description: string; tags: string }>>(
     {}
   );
@@ -311,6 +327,8 @@
   } | null = null;
 
   onDestroy(() => {
+    emojiSelectionToken += 1;
+    stickerSelectionToken += 1;
     if (stickerPreviewUrl) URL.revokeObjectURL(stickerPreviewUrl);
   });
 
@@ -319,12 +337,15 @@
   let guildHistoryPolicy = $state<'disabled' | 'full_retained'>('disabled');
   let guildNotificationLevel = $state<GuildNotificationLevel>('mentions');
   let guildNotificationDraft = $state<GuildNotificationLevel>('mentions');
+  let onboarding = $state<ReturnType<typeof GuildOnboarding>>();
+  let safetyTools = $state<ReturnType<typeof GuildSafetyTools>>();
   let savingAllChanges = $state(false);
   let leaveAttempted = $state(false);
   let attentionNonce = $state(0);
   let pendingSwitch = $state<
     | { kind: 'channel'; channel: Channel }
     | { kind: 'role'; role: Role }
+    | { kind: 'overwrite'; target: string }
     | { kind: 'navigate'; url: string | null }
     | null
   >(null);
@@ -502,7 +523,28 @@
     webhookNameDrafts = {};
     webhookChannelDrafts = {};
     revealedWebhookToken = '';
+    emojiSelectionToken += 1;
+    stickerSelectionToken += 1;
+    emojiName = '';
+    emojiFile = null;
+    emojiContentType = '';
+    emojiPreparing = false;
+    emojiBusy = false;
+    emojiError = '';
     emojiDrafts = {};
+    stickerName = '';
+    stickerDescription = '';
+    stickerFile = null;
+    stickerContentType = '';
+    stickerAnimated = false;
+    stickerPreparing = false;
+    stickerPreparedSize = null;
+    stickerBusy = false;
+    stickerError = '';
+    const previousStickerPreviewUrl = untrack(() => stickerPreviewUrl);
+    if (previousStickerPreviewUrl) URL.revokeObjectURL(previousStickerPreviewUrl);
+    stickerPreviewUrl = '';
+    stickerRemoveBackground = false;
     stickerDrafts = {};
     name = '';
     description = '';
@@ -561,8 +603,7 @@
       current.permissions !== projection.permissions ||
       current.actor_highest_role_id !== projection.actor_highest_role_id ||
       current.permission_generation !== projection.permission_generation ||
-      roles?.length !== current.roles?.length ||
-      roles?.some((item, index) => item !== current.roles?.[index]) ||
+      !Object.is(roles, current.roles) ||
       channels.length !== (current.channels?.length ?? 0) ||
       channels.some((item, index) => item !== current.channels?.[index]);
     if (!changed) return;
@@ -670,6 +711,82 @@
   const canAccessExpressions = $derived(
     canAccessGuildExpressionSettings(effectivePermissions, isGuildOwner)
   );
+  const emojiLimit = $derived(guild?.emoji_limit ?? 100);
+  const emojiMaxBytes = $derived(guild?.emoji_max_bytes ?? DEFAULT_EMOJI_MAX_BYTES);
+  const emojiMaxLabel = $derived(formatByteLimit(emojiMaxBytes));
+  const emojiLimitReached = $derived((guild?.emojis?.length ?? 0) >= emojiLimit);
+  const emojiNameValid = $derived(/^[A-Za-z0-9_]{2,32}$/.test(emojiName.trim()));
+  const emojiCreateBlockedReason = $derived.by(() => {
+    if (emojiLimitReached) return 'This guild has reached its custom emoji limit.';
+    if (emojiPreparing) return 'Optimizing image…';
+    if (!emojiName.trim() && !emojiFile) {
+      return `Enter a name and choose an image (up to ${emojiMaxLabel}) to upload.`;
+    }
+    if (!emojiName.trim()) {
+      return 'Enter an emoji name (2–32 letters, numbers, or underscores).';
+    }
+    if (!emojiNameValid) {
+      return $t('ui_emoji_names_use_2_32_letters_numbers_or_under_d0100112');
+    }
+    if (!emojiFile) {
+      return `Choose a PNG, JPEG, GIF, or WebP image (up to ${emojiMaxLabel}).`;
+    }
+    if (emojiFile.size === 0) {
+      return $t('ui_choose_a_non_empty_image_file_b81ea05c');
+    }
+    if (emojiError) {
+      return emojiError;
+    }
+    if (emojiContentType && !acceptedImageTypes.has(emojiContentType)) {
+      return $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+    }
+    if (emojiFile.size > emojiMaxBytes) {
+      return `Emoji images can be at most ${emojiMaxLabel}.`;
+    }
+    return '';
+  });
+  const stickerLimit = $derived(guild?.sticker_limit ?? 60);
+  const stickerMaxBytes = $derived(guild?.sticker_max_bytes ?? DEFAULT_STICKER_MAX_BYTES);
+  const stickerMaxLabel = $derived(formatByteLimit(stickerMaxBytes));
+  const stickerLimitReached = $derived((guild?.stickers?.length ?? 0) >= stickerLimit);
+  const stickerIsAnimated = $derived(
+    stickerAnimated ||
+      stickerContentType === 'image/gif' ||
+      (!stickerContentType && stickerFile?.type === 'image/gif')
+  );
+  const stickerCreateBlockedReason = $derived.by(() => {
+    if (stickerLimitReached) return 'This guild has reached its sticker limit.';
+    if (stickerPreparing) return 'Optimizing image…';
+    if (!stickerName.trim() && !stickerFile) {
+      return `Enter a name and choose an image (up to ${stickerMaxLabel}) to create a sticker.`;
+    }
+    if (!stickerName.trim()) {
+      return 'Enter a sticker name (2–30 characters).';
+    }
+    if (!validStickerName(stickerName)) {
+      return $t('ui_sticker_names_must_contain_2_30_meaningful_ch_5d459eb3');
+    }
+    if (!validStickerDescription(stickerDescription)) {
+      return $t('ui_sticker_descriptions_must_be_empty_or_contain_01ecbdf8');
+    }
+    if (!stickerFile) {
+      return `Choose a PNG, JPEG, GIF, or WebP image (up to ${stickerMaxLabel}).`;
+    }
+    if (stickerFile.size === 0) {
+      return $t('ui_choose_a_non_empty_image_file_b81ea05c');
+    }
+    if (stickerError) {
+      return stickerError;
+    }
+    if (stickerContentType && !acceptedImageTypes.has(stickerContentType)) {
+      return $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+    }
+    const effectiveSize = stickerPreparedSize ?? stickerFile.size;
+    if (effectiveSize > stickerMaxBytes) {
+      return `Sticker images can be at most ${stickerMaxLabel}.`;
+    }
+    return '';
+  });
   const actorHighestRole = $derived(
     guild?.roles?.find((role) => role.id === guild?.actor_highest_role_id) ?? null
   );
@@ -878,6 +995,7 @@
         routeController?.signal
       );
       if (generation !== loadGeneration || !guild || entityRef(guild) !== guildRef) return;
+      if (changedWebhooks.length) return;
       initializeWebhookDrafts([
         ...webhooks.filter(
           (item) => item.channel_id !== channel.id || item.channel_domain !== channel.origin_domain
@@ -903,6 +1021,26 @@
     const channel = firstNavigableChannel(guild?.channels);
     return channel ? channelPath(channel) : resolve('home');
   }
+
+  const channelPanels = $derived.by(() => {
+    const panels: { id: ChannelSettingsPanel; label: string }[] = [];
+    if (canEditSelectedChannel) panels.push({ id: 'overview', label: $t('ui_overview_d4b1ea57') });
+    if (canEditSelectedPermissions)
+      panels.push({ id: 'permissions', label: $t('ui_permissions_abccc78c') });
+    if ((canCreateSelectedInvite || canEditSelectedChannel) && selectedChannel?.type !== 4)
+      panels.push({ id: 'invites', label: $t('ui_invites_f212a985') });
+    if (canAccessSelectedIntegrations && [0, 5, 15].includes(selectedChannel?.type ?? -1))
+      panels.push({ id: 'integrations', label: $t('ui_integrations_090512d9') });
+    if (canEditSelectedChannel)
+      panels.push({
+        id: 'delete',
+        label: $t('ui_delete_value0_8782b778', {
+          value0:
+            selectedChannel?.type === 4 ? $t('ui_category_292c06f0') : $t('ui_channel_ce4683e7')
+        })
+      });
+    return panels;
+  });
 
   function channelPanelTitle(panel: ChannelSettingsPanel): string {
     if (panel === 'permissions') return 'Channel Permissions';
@@ -1028,14 +1166,82 @@
   const notificationDirty = $derived(
     !!guild && !channelOnly && guildNotificationDraft !== guildNotificationLevel
   );
+  const changedEmojis = $derived(
+    channelOnly
+      ? []
+      : (guild?.emojis ?? []).filter((emoji) => canEditEmoji(emoji) && emojiDirty(emoji))
+  );
+  const changedStickers = $derived(
+    channelOnly
+      ? []
+      : (guild?.stickers ?? []).filter(
+          (sticker) => canEditSticker(sticker) && stickerDirty(sticker)
+        )
+  );
+  const changedWebhooks = $derived(
+    channelOnly
+      ? selectedChannelWebhooks.filter(
+          (webhook) => canManageWebhook(webhook) && webhookDirty(webhook)
+        )
+      : []
+  );
   const hasUnsavedChanges = $derived(
     !loading &&
-      (notificationDirty ||
-        (canManageGuild && guildDirty) ||
-        (canEditSelectedChannel && channelDirty) ||
-        (canEditSelectedPermissions && overwriteDirty) ||
-        (canManageSelectedRole && roleDirty))
+      !!guild &&
+      (channelOnly
+        ? (canEditSelectedChannel && channelDirty) ||
+          (canEditSelectedPermissions && overwriteDirty) ||
+          changedWebhooks.length > 0
+        : notificationDirty ||
+          (canManageGuild && guildDirty) ||
+          (canManageSelectedRole && roleDirty) ||
+          changedEmojis.length > 0 ||
+          changedStickers.length > 0 ||
+          !!onboarding?.hasChanges() ||
+          !!safetyTools?.hasChanges())
   );
+  const actionsBusy = $derived(
+    busy || emojiBusy || stickerBusy || roleIconBusy || reorderingRoles || !!safetyTools?.isBusy()
+  );
+  const invalidReason = $derived.by(() => {
+    if (!hasUnsavedChanges) return '';
+    if (channelOnly) {
+      if (channelDirty && !channelName.trim()) return $t('settings_channel_name_required');
+      if (
+        channelDirty &&
+        selectedChannel?.type === 15 &&
+        channelForumTags.some((tag) => !tag.name.trim())
+      ) {
+        return $t('settings_tag_name_required');
+      }
+      if (channelDirty && (selectedChannel?.type === 2 || selectedChannel?.type === 13)) {
+        const max = selectedChannel.type === 13 ? 10000 : 99;
+        if (!Number.isInteger(channelUserLimit) || channelUserLimit < 0 || channelUserLimit > max)
+          return $t('settings_channel_limit', { max });
+      }
+      if (overwriteDirty && !canManageOverwriteTarget())
+        return $t('ui_you_no_longer_have_permission_to_edit_this_ch_27548c26');
+      if (changedWebhooks.some((item) => !(webhookNameDrafts[item.id] ?? item.name).trim()))
+        return $t('ui_webhook_names_cannot_be_blank_7a077d9b');
+    } else {
+      if (canManageGuild && guildDirty && name.trim().length < 2)
+        return $t('settings_guild_name_length');
+      if (canManageSelectedRole && roleDirty && !roleName.trim())
+        return $t('settings_role_name_required');
+      if (
+        changedEmojis.some(
+          (item) => !/^[A-Za-z0-9_]{2,32}$/.test(emojiDrafts[entityKey(item)].name.trim())
+        )
+      )
+        return $t('ui_emoji_names_use_2_32_letters_numbers_or_under_d0100112');
+      for (const sticker of changedStickers) {
+        const reason = stickerValidation(sticker);
+        if (reason) return reason;
+      }
+      return safetyTools?.invalidReason() ?? '';
+    }
+    return '';
+  });
 
   $effect(() => {
     if (!hasUnsavedChanges && leaveAttempted) {
@@ -1045,7 +1251,7 @@
   });
 
   beforeNavigate((navigation) => {
-    if (!hasUnsavedChanges || allowNavigation) return;
+    if ((!hasUnsavedChanges && !savingAllChanges) || allowNavigation) return;
     if (
       navigation.to &&
       navigation.from &&
@@ -1078,6 +1284,22 @@
       attentionNonce += 1;
       return;
     }
+    setChannelDetails(channel);
+    channelSafetyNumber = '';
+    error = '';
+    notice = '';
+    channelOverwrites = [];
+    overwriteTarget = '';
+    overwriteAllow = '0';
+    overwriteDeny = '0';
+    if (guild && canEditSelectedPermissions) void loadChannelOverwrites(channel);
+    if (channelOnly && webhookProjectionReady && channelEditorPanel === 'integrations') {
+      void loadSelectedChannelWebhooks(channel);
+    }
+  }
+
+  // Refreshing a channel after a PATCH must preserve drafts on its other tabs.
+  function setChannelDetails(channel: Channel) {
     selectedChannel = channel;
     if (channelEditorPanel === 'invites' && channel.type !== 4) {
       // Deep-linking directly to Channel Settings > Invites does not pass
@@ -1113,17 +1335,6 @@
     channelForumE2EE = channel.e2ee_required ?? false;
     channelForumRequireTag = Boolean(Number(channel.flags ?? 0) & (1 << 4));
     savedChannel = channelDraft;
-    channelSafetyNumber = '';
-    error = '';
-    notice = '';
-    channelOverwrites = [];
-    overwriteTarget = '';
-    overwriteAllow = '0';
-    overwriteDeny = '0';
-    if (guild && canEditSelectedPermissions) void loadChannelOverwrites(channel);
-    if (channelOnly && webhookProjectionReady && channelEditorPanel === 'integrations') {
-      void loadSelectedChannelWebhooks(channel);
-    }
   }
 
   function addForumTag() {
@@ -1169,7 +1380,13 @@
     if (panel === 'delete' && !canEditSelectedChannel) return;
     if (panel === 'invites' && selectedChannel) inviteChannel = entityKey(selectedChannel);
     channelEditorPanel = panel;
-    if (panel === 'integrations' && channelOnly && selectedChannel && webhookProjectionReady) {
+    if (
+      panel === 'integrations' &&
+      channelOnly &&
+      selectedChannel &&
+      webhookProjectionReady &&
+      !changedWebhooks.length
+    ) {
       void loadSelectedChannelWebhooks(selectedChannel);
     }
   }
@@ -1194,7 +1411,7 @@
       );
       if (!overwriteTarget && firstManageable) {
         overwriteTarget = `${firstManageable.target_type}:${firstManageable.target_id}@${firstManageable.target_domain}`;
-        selectOverwriteTarget(overwriteTarget);
+        selectOverwriteTarget(overwriteTarget, true);
       }
     } catch (caught) {
       if (selectedChannel && entityKey(selectedChannel) === entityKey(channel))
@@ -1205,8 +1422,15 @@
     }
   }
 
-  function selectOverwriteTarget(value: string) {
+  function selectOverwriteTarget(value: string, force = false) {
     if (!canManageOverwriteTarget(value)) return;
+    if (!force && overwriteDirty) {
+      if (value === overwriteTarget) return;
+      pendingSwitch = { kind: 'overwrite', target: value };
+      leaveAttempted = true;
+      attentionNonce += 1;
+      return;
+    }
     overwriteTarget = value;
     const [targetType, ...refParts] = value.split(':');
     const targetRef = refParts.join(':');
@@ -1309,7 +1533,7 @@
   }
 
   function syncChannelPermissions() {
-    if (!guild || !selectedChannel || !selectedChannel.parent_id) return;
+    if (!guild || !selectedChannel || !selectedChannel.parent_id || overwriteDirty) return;
     const channel = selectedChannel;
     return run(async (guildRef, generation) => {
       const updated = await api<Channel>(
@@ -1323,7 +1547,11 @@
           entityKey(item) === entityKey(updated) ? updated : item
         )
       };
-      selectChannel(updated, true);
+      selectedChannel = updated;
+      overwriteTarget = '';
+      overwriteAllow = '0';
+      overwriteDeny = '0';
+      await loadChannelOverwrites(updated);
       channelEditorPanel = 'permissions';
       notice = $t('ui_permissions_synced_with_the_category_f79f1c3f');
     });
@@ -1359,7 +1587,8 @@
           entityKey(item) === entityKey(updated) ? updated : item
         )
       };
-      selectChannel(updated, true);
+      selectedChannel = updated;
+      channelSafetyNumber = '';
       notice = rekey
         ? 'Fresh encryption keys are active for the current channel members.'
         : 'End-to-end encryption is now on for this channel.';
@@ -1403,38 +1632,56 @@
   }
 
   async function saveAllGuildChanges() {
-    if (busy || savingAllChanges || !hasUnsavedChanges) return;
+    if (actionsBusy || savingAllChanges || !hasUnsavedChanges || invalidReason) return;
     savingAllChanges = true;
+    error = '';
+    notice = '';
     try {
-      if (notificationDirty) {
-        await saveGuildNotificationLevel(guildNotificationDraft);
-        if (error) return;
+      if (channelOnly) {
+        if (canEditSelectedChannel && channelDirty && !(await saveChannel())) return;
+        if (canEditSelectedPermissions && overwriteDirty && !(await saveChannelOverwrite())) return;
+        for (const webhook of changedWebhooks) {
+          if (!(await updateWebhook(webhook))) return;
+        }
+      } else {
+        if (notificationDirty && !(await saveGuildNotificationLevel(guildNotificationDraft)))
+          return;
+        if (canManageGuild && guildDirty && !(await saveGuild())) return;
+        if (canManageSelectedRole && roleDirty && !(await saveRole())) return;
+        if (onboarding?.hasChanges()) {
+          error = await onboarding.save();
+          if (error) return;
+        }
+        for (const emoji of changedEmojis) {
+          await updateEmoji(emoji);
+          if (emojiError) {
+            error = emojiError;
+            return;
+          }
+        }
+        for (const sticker of changedStickers) {
+          await updateSticker(sticker);
+          if (stickerError) {
+            error = stickerError;
+            return;
+          }
+        }
+        if (safetyTools?.hasChanges()) {
+          error = await safetyTools.save();
+          if (error) return;
+        }
       }
-      if (canManageGuild && guildDirty) {
-        await saveGuild();
-        if (error) return;
-      }
-      if (canEditSelectedChannel && channelDirty) {
-        await saveChannel();
-        if (error) return;
-      }
-      if (canEditSelectedPermissions && overwriteDirty) {
-        await saveChannelOverwrite();
-        if (error) return;
-      }
-      if (canManageSelectedRole && roleDirty) {
-        await saveRole();
-        if (error) return;
-      }
+      if (hasUnsavedChanges || error) return;
       leaveAttempted = false;
       pendingSwitch = null;
+      notice = $t('settings_saved');
     } finally {
       savingAllChanges = false;
     }
   }
 
   function discardAllGuildChanges() {
-    if (busy || savingAllChanges) return;
+    if (actionsBusy || savingAllChanges) return;
     const nextAction = leaveAttempted ? pendingSwitch : null;
     guildNotificationDraft = guildNotificationLevel;
     if (guild) {
@@ -1442,13 +1689,24 @@
       description = guild.description ?? '';
       guildHistoryPolicy = guild.federated_history_policy ?? 'disabled';
     }
-    if (selectedChannel && (channelDirty || overwriteDirty)) {
-      selectChannel(selectedChannel, true);
+    if (guild && (changedEmojis.length || changedStickers.length)) {
+      initializeExpressionDrafts(guild);
+      emojiError = '';
+      stickerError = '';
+    }
+    if (changedWebhooks.length) initializeWebhookDrafts(webhooks);
+    if (onboarding?.hasChanges()) onboarding.discard();
+    if (safetyTools?.hasChanges()) safetyTools.discard();
+    if (selectedChannel && channelDirty) setChannelDetails(selectedChannel);
+    if (overwriteDirty) {
+      if (canManageOverwriteTarget()) selectOverwriteTarget(overwriteTarget, true);
+      else overwriteTarget = '';
     }
     if (selectedRole && roleDirty) {
       selectRole(selectedRole, true);
     }
     error = '';
+    notice = '';
     leaveAttempted = false;
     pendingSwitch = null;
 
@@ -1456,6 +1714,8 @@
       selectChannel(nextAction.channel, true);
     } else if (nextAction?.kind === 'role') {
       selectRole(nextAction.role, true);
+    } else if (nextAction?.kind === 'overwrite') {
+      selectOverwriteTarget(nextAction.target, true);
     } else if (nextAction?.kind === 'navigate' && nextAction.url) {
       allowNavigation = true;
       void goto(nextAction.url).finally(() => {
@@ -1466,13 +1726,8 @@
 
   function selectRole(role: Role, force = false) {
     if (busy && !force) return;
-    if (
-      !force &&
-      selectedRole &&
-      entityKey(selectedRole) !== entityKey(role) &&
-      canManageSelectedRole &&
-      roleDirty
-    ) {
+    if (!force && selectedRole && entityKey(selectedRole) === entityKey(role)) return;
+    if (!force && selectedRole && canManageSelectedRole && roleDirty) {
       pendingSwitch = { kind: 'role', role };
       leaveAttempted = true;
       attentionNonce += 1;
@@ -1551,7 +1806,7 @@
       else if (channelOnly) error = $t('ui_this_channel_is_unavailable_or_you_no_longer__7afa473d');
       selectedRole =
         loaded.roles?.find((role) => role.id !== loaded.id) ?? loaded.roles?.[0] ?? null;
-      if (selectedRole) selectRole(selectedRole);
+      if (selectedRole) selectRole(selectedRole, true);
       const permissions = BigInt(loaded.permissions ?? '0');
       const ownerRef = `${loaded.owner_id}@${loaded.owner_domain ?? loaded.origin_domain}`;
       const allows = (permission: bigint) =>
@@ -1594,7 +1849,8 @@
         })
       );
       if (
-        allows(Permission.CREATE_GUILD_EXPRESSIONS | Permission.MANAGE_GUILD_EXPRESSIONS) ||
+        allows(Permission.CREATE_GUILD_EXPRESSIONS) ||
+        allows(Permission.MANAGE_GUILD_EXPRESSIONS) ||
         (!channelOnly && allows(Permission.MANAGE_CHANNELS)) ||
         (requestedChannel?.type === 15 && requestedChannelAllows(Permission.MANAGE_CHANNELS))
       ) {
@@ -1701,7 +1957,7 @@
     guildAssetError = '';
     try {
       await action(targetGuild, generation);
-      return generation === loadGeneration && targetGuild === guildId;
+      return !error && generation === loadGeneration && targetGuild === guildId;
     } catch (caught) {
       if (generation !== loadGeneration || targetGuild !== guildId) return false;
       if (
@@ -1799,7 +2055,12 @@
         })
       });
       if (generation !== loadGeneration || targetGuild !== guildId) return;
-      if (guild) guild = mergeGuildState(guild, updated);
+      if (guild) {
+        guild = mergeGuildState(guild, updated);
+        name = guild.name;
+        description = guild.description ?? '';
+        guildHistoryPolicy = guild.federated_history_policy ?? 'disabled';
+      }
       notice = $t('ui_overview_saved_aaf90806');
     });
   }
@@ -1807,14 +2068,6 @@
   async function uploadGuildAsset(kind: GuildAssetKind, file: File) {
     const controller = routeController;
     if (busy || loading || !guild || !canManageGuildAssets || !controller) return;
-    const contentType = await detectImageFileContentType(file);
-    if (controller.signal.aborted) return;
-    if (!acceptedImageTypes.has(contentType)) {
-      guildAssetError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
-      error = '';
-      notice = '';
-      return;
-    }
     if (file.size < 1) {
       guildAssetError = $t('ui_choose_a_non_empty_image_file_b81ea05c');
       error = '';
@@ -1833,21 +2086,32 @@
     guildAssetProgress = 0;
 
     try {
+      const prepared = await prepareImageForUpload(file, {
+        maxWidth: kind === 'icon' ? 512 : 1920,
+        maxHeight: kind === 'icon' ? 512 : 1080
+      });
+      if (controller.signal.aborted || generation !== loadGeneration || targetGuild !== guildId) {
+        return;
+      }
+      if (!acceptedImageTypes.has(prepared.contentType)) {
+        guildAssetError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+        return;
+      }
       const ticket = await api<UploadTicket>(
         `/guilds/${encodeURIComponent(targetGuild)}/assets/${kind}`,
         {
           method: 'POST',
           signal: controller.signal,
           body: JSON.stringify({
-            filename: file.name || `${kind}.image`,
-            content_type: contentType,
-            size: file.size
+            filename: prepared.file.name || `${kind}.png`,
+            content_type: prepared.contentType,
+            size: prepared.file.size
           })
         }
       );
       await uploadObject(
         ticket,
-        file,
+        prepared.file,
         (progress) => {
           if (
             !controller.signal.aborted &&
@@ -1939,45 +2203,111 @@
     }
   }
 
+  function selectEmojiFile(file: File | null, input: HTMLInputElement) {
+    const token = ++emojiSelectionToken;
+    emojiFile = file;
+    emojiInput = input;
+    emojiContentType = '';
+    emojiError = '';
+    emojiPreparing = false;
+    if (!file) return;
+    if (file.size === 0) {
+      emojiError = $t('ui_choose_a_non_empty_image_file_b81ea05c');
+      return;
+    }
+    emojiPreparing = true;
+    void prepareImageForUpload(file, { maxWidth: 256, maxHeight: 256 })
+      .then((prepared) => {
+        if (token !== emojiSelectionToken) return;
+        emojiPreparing = false;
+        emojiFile = prepared.file;
+        emojiContentType = prepared.contentType;
+        if (!acceptedImageTypes.has(prepared.contentType)) {
+          emojiError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+        } else if (prepared.file.size > emojiMaxBytes) {
+          emojiError = `Emoji images can be at most ${emojiMaxLabel} (selected file is ${formatByteLimit(prepared.file.size)}).`;
+        }
+      })
+      .catch((caught) => {
+        if (token !== emojiSelectionToken) return;
+        emojiPreparing = false;
+        emojiError =
+          caught instanceof Error
+            ? caught.message
+            : $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+      });
+  }
+
   async function createEmoji(event: SubmitEvent) {
     event.preventDefault();
     const signal = routeController?.signal;
-    if (!guild || !emojiFile || !canCreateExpressions || emojiBusy || !signal) return;
-    const file = emojiFile;
-    const contentType = await detectImageFileContentType(file);
-    if (!acceptedImageTypes.has(contentType)) {
-      error = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+    if (!guild || !canCreateExpressions || emojiBusy || emojiPreparing || !signal) return;
+    emojiError = '';
+    if (emojiLimitReached) {
+      emojiError = 'This guild has reached its custom emoji limit.';
       return;
     }
-    if (file.size > (guild.emoji_max_bytes ?? 262144)) {
-      error = `Emoji images can be at most ${Math.ceil((guild.emoji_max_bytes ?? 262144) / 1024)} KiB.`;
+    const cleanedName = emojiName.trim();
+    if (!/^[A-Za-z0-9_]{2,32}$/.test(cleanedName)) {
+      emojiError = $t('ui_emoji_names_use_2_32_letters_numbers_or_under_d0100112');
+      return;
+    }
+    if (!emojiFile) {
+      emojiError = `Choose a PNG, JPEG, GIF, or WebP image (up to ${emojiMaxLabel}).`;
+      return;
+    }
+    if (emojiFile.size === 0) {
+      emojiError = $t('ui_choose_a_non_empty_image_file_b81ea05c');
       return;
     }
     emojiBusy = true;
     error = '';
     notice = '';
     try {
+      const prepared = await prepareImageForUpload(emojiFile, { maxWidth: 256, maxHeight: 256 });
+      if (signal.aborted) return;
+      emojiFile = prepared.file;
+      emojiContentType = prepared.contentType;
+      if (!acceptedImageTypes.has(prepared.contentType)) {
+        emojiError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+        return;
+      }
+      if (prepared.file.size > emojiMaxBytes) {
+        emojiError = `Emoji images can be at most ${emojiMaxLabel} (selected file is ${formatByteLimit(prepared.file.size)}).`;
+        return;
+      }
       const ticket = await api<UploadTicket>(
         `/guilds/${encodeURIComponent(guildId)}/emojis/tickets`,
         {
           method: 'POST',
-          body: JSON.stringify({ filename: file.name, content_type: contentType, size: file.size })
+          signal,
+          body: JSON.stringify({
+            filename: prepared.file.name || 'emoji.png',
+            content_type: prepared.contentType,
+            size: prepared.file.size
+          })
         }
       );
-      await uploadObject(ticket, file, () => undefined, signal);
+      await uploadObject(ticket, prepared.file, () => undefined, signal);
       const commit = () =>
         api<CustomEmoji | { scan_status: string }>(
           `/guilds/${encodeURIComponent(guildId)}/emojis`,
           {
             method: 'POST',
-            body: JSON.stringify({ attachment_id: ticket.id, name: emojiName.trim() })
+            signal,
+            body: JSON.stringify({ attachment_id: ticket.id, name: cleanedName })
           }
         );
       const created = await completeScannedMediaResource(
         commit,
         (value): value is CustomEmoji => 'media_hash' in value && Boolean(value.media_hash),
-        { signal, maxAttempts: 30, rejectedMessage: 'The emoji did not pass media processing.' }
+        {
+          signal,
+          maxAttempts: prepared.animated ? 90 : 45,
+          rejectedMessage: 'The emoji did not pass media processing.'
+        }
       );
+      if (signal.aborted) return;
       guild = {
         ...guild,
         emojis: [
@@ -1989,17 +2319,22 @@
         name: created.name,
         roles: created.roles ?? []
       });
+      emojiSelectionToken += 1;
       emojiName = '';
       emojiFile = null;
+      emojiContentType = '';
+      emojiPreparing = false;
+      emojiError = '';
       if (emojiInput) emojiInput.value = '';
       notice = `:${created.name}: is ready to use.`;
     } catch (caught) {
-      error = userErrorMessage(
+      if (signal.aborted) return;
+      emojiError = userErrorMessage(
         caught,
         $t('ui_could_not_create_the_emoji_choose_the_file_ag_9425c308')
       );
     } finally {
-      emojiBusy = false;
+      if (!signal.aborted) emojiBusy = false;
     }
   }
 
@@ -2007,6 +2342,7 @@
     if (!guild || !canEditEmoji(emoji) || emojiBusy) return;
     if (!confirm(`Delete :${emoji.name}:? This cannot be undone.`)) return;
     emojiBusy = true;
+    emojiError = '';
     error = '';
     try {
       await api(`/guilds/${encodeURIComponent(guildId)}/emojis/${encodeURIComponent(emoji.id)}`, {
@@ -2018,7 +2354,7 @@
       };
       notice = `:${emoji.name}: was deleted.`;
     } catch (caught) {
-      error = userErrorMessage(caught, $t('ui_could_not_delete_the_emoji_try_again_8cec4c2e'));
+      emojiError = userErrorMessage(caught, $t('ui_could_not_delete_the_emoji_try_again_8cec4c2e'));
     } finally {
       emojiBusy = false;
     }
@@ -2053,11 +2389,8 @@
     if (!emojiDirty(emoji)) return;
     const draftValue = emojiDrafts[entityKey(emoji)];
     if (!guild || !draftValue || !canEditEmoji(emoji) || emojiBusy) return;
-    if (!draftValue.name.trim()) {
-      error = $t('ui_emoji_names_cannot_be_blank_090b47ad');
-      return;
-    }
     emojiBusy = true;
+    emojiError = '';
     error = '';
     try {
       const updated = await api<CustomEmoji>(
@@ -2082,23 +2415,64 @@
       });
       notice = `:${updated.name}: was updated.`;
     } catch (caught) {
-      error = userErrorMessage(caught, $t('ui_could_not_update_the_emoji_try_again_d7fc3b29'));
+      emojiError = userErrorMessage(caught, $t('ui_could_not_update_the_emoji_try_again_d7fc3b29'));
     } finally {
       emojiBusy = false;
     }
   }
 
   function selectStickerFile(file: File | null, input: HTMLInputElement) {
-    if (stickerPreviewUrl) URL.revokeObjectURL(stickerPreviewUrl);
+    const token = ++stickerSelectionToken;
+    const previousStickerPreviewUrl = untrack(() => stickerPreviewUrl);
+    if (previousStickerPreviewUrl) URL.revokeObjectURL(previousStickerPreviewUrl);
+    stickerPreviewUrl = '';
     stickerFile = file;
     stickerInput = input;
-    stickerPreviewUrl = file ? URL.createObjectURL(file) : '';
+    stickerContentType = '';
+    stickerAnimated = false;
+    stickerPreparing = false;
+    stickerPreparedSize = null;
+    stickerError = '';
     stickerCropX = 0;
     stickerCropY = 0;
     stickerCropWidth = 1;
     stickerCropHeight = 1;
     stickerImageAspect = 1;
     stickerRemoveBackground = false;
+    if (!file) return;
+    if (file.size === 0) {
+      stickerError = $t('ui_choose_a_non_empty_image_file_b81ea05c');
+      return;
+    }
+    stickerPreparing = true;
+    void prepareImageForUpload(file, { maxWidth: 320, maxHeight: 320, fit: 'square' })
+      .then((prepared) => {
+        if (token !== stickerSelectionToken || stickerFile !== file) return;
+        stickerPreparing = false;
+        stickerContentType = prepared.contentType;
+        stickerAnimated = prepared.animated;
+        stickerPreparedSize = prepared.file.size;
+        if (!acceptedImageTypes.has(prepared.contentType)) {
+          stickerError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+          return;
+        }
+        if (prepared.animated || prepared.contentType === 'image/gif') {
+          stickerRemoveBackground = false;
+        }
+        if (prepared.file.size > stickerMaxBytes) {
+          stickerError = `Sticker images can be at most ${stickerMaxLabel} (selected file is ${formatByteLimit(prepared.file.size)}).`;
+          return;
+        }
+        stickerPreviewUrl = URL.createObjectURL(file);
+      })
+      .catch((caught) => {
+        if (token !== stickerSelectionToken || stickerFile !== file) return;
+        stickerPreparing = false;
+        stickerError =
+          caught instanceof Error
+            ? caught.message
+            : $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+      });
   }
 
   function currentStickerCrop(): NormalizedCrop {
@@ -2186,55 +2560,85 @@
   async function createSticker(event: SubmitEvent) {
     event.preventDefault();
     const signal = routeController?.signal;
-    if (!guild || !stickerFile || !canCreateExpressions || stickerBusy || !signal) return;
-    const file = stickerFile;
-    if (!acceptedImageTypes.has(file.type)) {
-      error = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
-      return;
-    }
-    if (file.size > (guild.sticker_max_bytes ?? 524288)) {
-      error = `Sticker images can be at most ${Math.ceil((guild.sticker_max_bytes ?? 524288) / 1024)} KiB.`;
+    if (!guild || !canCreateExpressions || stickerBusy || stickerPreparing || !signal) return;
+    stickerError = '';
+    if (stickerLimitReached) {
+      stickerError = 'This guild has reached its sticker limit.';
       return;
     }
     const cleanedName = stickerName.trim();
     const cleanedDescription = stickerDescription.trim();
     if (!validStickerName(cleanedName)) {
-      error = $t('ui_sticker_names_must_contain_2_30_meaningful_ch_5d459eb3');
+      stickerError = $t('ui_sticker_names_must_contain_2_30_meaningful_ch_5d459eb3');
       return;
     }
     if (!validStickerDescription(cleanedDescription)) {
-      error = $t('ui_sticker_descriptions_must_be_empty_or_contain_01ecbdf8');
+      stickerError = $t('ui_sticker_descriptions_must_be_empty_or_contain_01ecbdf8');
+      return;
+    }
+    if (!stickerFile) {
+      stickerError = `Choose a PNG, JPEG, GIF, or WebP image (up to ${stickerMaxLabel}).`;
+      return;
+    }
+    const file = stickerFile;
+    if (file.size === 0) {
+      stickerError = $t('ui_choose_a_non_empty_image_file_b81ea05c');
       return;
     }
     stickerBusy = true;
     error = '';
     notice = '';
     try {
-      const contentType = await detectImageFileContentType(file);
+      const prepared = await prepareImageForUpload(file, {
+        maxWidth: 320,
+        maxHeight: 320,
+        fit: 'square',
+        crop: currentStickerCrop()
+      });
+      if (signal.aborted) return;
+      stickerContentType = prepared.contentType;
+      stickerAnimated = prepared.animated;
+      stickerPreparedSize = prepared.file.size;
+      if (!acceptedImageTypes.has(prepared.contentType)) {
+        stickerError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+        return;
+      }
+      if (prepared.file.size > stickerMaxBytes) {
+        stickerError = `Sticker images can be at most ${stickerMaxLabel} (selected file is ${formatByteLimit(prepared.file.size)}).`;
+        return;
+      }
+      const uploadCrop = prepared.cropApplied
+        ? { x: 0, y: 0, width: 1, height: 1 }
+        : {
+            x: stickerCropX,
+            y: stickerCropY,
+            width: stickerCropWidth,
+            height: stickerCropHeight
+          };
       const ticket = await api<UploadTicket>(
         `/guilds/${encodeURIComponent(guildId)}/stickers/tickets`,
         {
           method: 'POST',
+          signal,
           body: JSON.stringify({
-            filename: file.name,
-            content_type: contentType,
-            size: file.size,
-            crop: {
-              x: stickerCropX,
-              y: stickerCropY,
-              width: stickerCropWidth,
-              height: stickerCropHeight
-            },
-            remove_background: stickerRemoveBackground
+            filename: prepared.file.name || 'sticker.png',
+            content_type: prepared.contentType,
+            size: prepared.file.size,
+            crop: uploadCrop,
+            remove_background:
+              prepared.animated || prepared.contentType === 'image/gif'
+                ? false
+                : stickerRemoveBackground
           })
         }
       );
-      await uploadObject(ticket, file, () => undefined, signal);
+      await uploadObject(ticket, prepared.file, () => undefined, signal);
       const commit = () =>
         api<GuildSticker | { scan_status: string }>(
           `/guilds/${encodeURIComponent(guildId)}/stickers`,
           {
             method: 'POST',
+            signal,
             body: JSON.stringify({
               attachment_id: ticket.id,
               name: cleanedName,
@@ -2245,8 +2649,14 @@
       const created = await completeScannedMediaResource(
         commit,
         (value): value is GuildSticker => 'media_hash' in value && Boolean(value.media_hash),
-        { signal, rejectedMessage: 'The sticker did not pass media processing.' }
+        {
+          signal,
+          maxAttempts: prepared.animated ? 90 : 45,
+          rejectedMessage:
+            'The sticker did not pass media processing. Animated stickers can be at most 30 seconds long.'
+        }
       );
+      if (signal.aborted) return;
       guild = {
         ...guild,
         stickers: [
@@ -2259,20 +2669,28 @@
         description: created.description ?? '',
         tags: (created.tags ?? []).join(', ')
       });
+      stickerSelectionToken += 1;
       stickerName = '';
       stickerDescription = '';
       if (stickerPreviewUrl) URL.revokeObjectURL(stickerPreviewUrl);
       stickerPreviewUrl = '';
       stickerFile = null;
+      stickerContentType = '';
+      stickerAnimated = false;
+      stickerPreparing = false;
+      stickerPreparedSize = null;
+      stickerRemoveBackground = false;
+      stickerError = '';
       if (stickerInput) stickerInput.value = '';
       notice = `${created.name} is ready to use.`;
     } catch (caught) {
-      error = userErrorMessage(
+      if (signal.aborted) return;
+      stickerError = userErrorMessage(
         caught,
         $t('ui_could_not_create_the_sticker_choose_the_file__ff4c7816')
       );
     } finally {
-      stickerBusy = false;
+      if (!signal.aborted) stickerBusy = false;
     }
   }
 
@@ -2280,6 +2698,7 @@
     if (!guild || !canEditSticker(sticker) || stickerBusy) return;
     if (!confirm(`Delete the sticker “${sticker.name}”? This cannot be undone.`)) return;
     stickerBusy = true;
+    stickerError = '';
     error = '';
     try {
       await api(
@@ -2292,7 +2711,10 @@
       };
       notice = `${sticker.name} was deleted.`;
     } catch (caught) {
-      error = userErrorMessage(caught, $t('ui_could_not_delete_the_sticker_try_again_e13d8c4e'));
+      stickerError = userErrorMessage(
+        caught,
+        $t('ui_could_not_delete_the_sticker_try_again_e13d8c4e')
+      );
     } finally {
       stickerBusy = false;
     }
@@ -2316,55 +2738,53 @@
     };
   }
 
+  function stickerTags(value: string) {
+    return [
+      ...new Set(
+        value
+          .split(',')
+          .map((tag) => tag.trim())
+          .filter(Boolean)
+      )
+    ];
+  }
+
   function stickerDirty(sticker: GuildSticker) {
     const value = stickerDrafts[entityKey(sticker)];
     return (
       !!value &&
       (value.name.trim() !== sticker.name ||
         value.description.trim() !== (sticker.description ?? '') ||
-        JSON.stringify([
-          ...new Set(
-            value.tags
-              .split(',')
-              .map((tag) => tag.trim())
-              .filter(Boolean)
-          )
-        ]) !== JSON.stringify(sticker.tags ?? []))
+        JSON.stringify(stickerTags(value.tags)) !== JSON.stringify(sticker.tags ?? []))
     );
+  }
+
+  function stickerValidation(sticker: GuildSticker) {
+    const value = stickerDrafts[entityKey(sticker)];
+    if (!validStickerName(value.name))
+      return $t('ui_sticker_names_must_contain_2_30_meaningful_ch_5d459eb3');
+    if (!validStickerDescription(value.description))
+      return $t('ui_sticker_descriptions_must_be_empty_or_contain_01ecbdf8');
+    const tags = stickerTags(value.tags);
+    if (
+      !tags.length ||
+      tags.length > 10 ||
+      tags.some((tag) => tag.length > 100) ||
+      tags.join(',').length > 200
+    )
+      return $t('ui_sticker_tags_must_contain_1_10_unique_values__636809a5');
+    return '';
   }
 
   async function updateSticker(sticker: GuildSticker) {
     if (!stickerDirty(sticker)) return;
     const draftValue = stickerDrafts[entityKey(sticker)];
     if (!guild || !draftValue || !canEditSticker(sticker) || stickerBusy) return;
-    const tags = [
-      ...new Set(
-        draftValue.tags
-          .split(',')
-          .map((item) => item.trim())
-          .filter(Boolean)
-      )
-    ];
+    const tags = stickerTags(draftValue.tags);
     const cleanedName = draftValue.name.trim();
     const cleanedDescription = draftValue.description.trim();
-    if (!validStickerName(cleanedName)) {
-      error = $t('ui_sticker_names_must_contain_2_30_meaningful_ch_5d459eb3');
-      return;
-    }
-    if (!validStickerDescription(cleanedDescription)) {
-      error = $t('ui_sticker_descriptions_must_be_empty_or_contain_01ecbdf8');
-      return;
-    }
-    if (
-      !tags.length ||
-      tags.length > 10 ||
-      tags.some((tag) => tag.length > 100) ||
-      tags.join(',').length > 200
-    ) {
-      error = $t('ui_sticker_tags_must_contain_1_10_unique_values__636809a5');
-      return;
-    }
     stickerBusy = true;
+    stickerError = '';
     error = '';
     try {
       const updated = await api<GuildSticker>(
@@ -2391,7 +2811,10 @@
       });
       notice = `${updated.name} was updated.`;
     } catch (caught) {
-      error = userErrorMessage(caught, $t('ui_could_not_update_the_sticker_try_again_4ccf1a50'));
+      stickerError = userErrorMessage(
+        caught,
+        $t('ui_could_not_update_the_sticker_try_again_4ccf1a50')
+      );
     } finally {
       stickerBusy = false;
     }
@@ -2508,7 +2931,7 @@
           )
         };
       }
-      selectChannel(updated, true);
+      setChannelDetails(updated);
       notice = $t('ui_channel_saved_2ad13379');
     });
   }
@@ -2587,7 +3010,7 @@
         ]);
       }
       newRoleName = '';
-      selectRole(role, true);
+      if (!roleDirty) selectRole(role, true);
       notice = $t('ui_role_created_configure_its_permissions_before_9ad7259d');
     });
   }
@@ -2629,33 +3052,45 @@
     roleIconFile = file;
     roleIconError = '';
     if (!file || !target || !guild || !canManageSelectedRole || !signal) return;
-    if (!acceptedImageTypes.has(file.type)) {
-      roleIconError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
-      return;
-    }
-    const maxBytes = guild.emoji_max_bytes ?? 262144;
-    if (file.size > maxBytes) {
-      roleIconError = `Role icons can be at most ${Math.ceil(maxBytes / 1024)} KiB.`;
-      return;
-    }
     roleIconBusy = true;
     error = '';
     notice = '';
     const path = `/guilds/${encodeURIComponent(guildId)}/roles/${encodeURIComponent(entityRef(target))}/icon`;
     try {
+      const prepared = await prepareImageForUpload(file, { maxWidth: 256, maxHeight: 256 });
+      if (signal.aborted) return;
+      if (!acceptedImageTypes.has(prepared.contentType)) {
+        roleIconError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
+        return;
+      }
+      const maxBytes = guild.emoji_max_bytes ?? DEFAULT_EMOJI_MAX_BYTES;
+      if (prepared.file.size > maxBytes) {
+        roleIconError = `Role icons can be at most ${formatByteLimit(maxBytes)}.`;
+        return;
+      }
       const ticket = await api<UploadTicket>(path, {
         method: 'POST',
-        body: JSON.stringify({ filename: file.name, content_type: file.type, size: file.size })
+        signal,
+        body: JSON.stringify({
+          filename: prepared.file.name || 'role-icon.png',
+          content_type: prepared.contentType,
+          size: prepared.file.size
+        })
       });
-      await uploadObject(ticket, file, () => undefined, signal);
+      await uploadObject(ticket, prepared.file, () => undefined, signal);
       const updated = await completeScannedMediaResource(
         () =>
           api<Role | { scan_status: string }>(path, {
             method: 'PUT',
+            signal,
             body: JSON.stringify({ attachment_id: ticket.id })
           }),
         (value): value is Role => 'guild_id' in value,
-        { signal, maxAttempts: 30, rejectedMessage: 'The role icon did not pass media processing.' }
+        {
+          signal,
+          maxAttempts: prepared.animated ? 90 : 45,
+          rejectedMessage: 'The role icon did not pass media processing.'
+        }
       );
       if (guild) {
         setGuildRoles(
@@ -2664,7 +3099,7 @@
           )
         );
       }
-      selectRole(updated, true);
+      if (selectedRole && entityKey(selectedRole) === entityKey(updated)) selectedRole = updated;
       notice = $t('ui_role_icon_updated_dfc1eff6');
     } catch (caught) {
       roleIconError = userErrorMessage(
@@ -2689,7 +3124,7 @@
       setGuildRoles(
         (guild.roles ?? []).map((role) => (entityKey(role) === entityKey(updated) ? updated : role))
       );
-      selectRole(updated, true);
+      if (selectedRole && entityKey(selectedRole) === entityKey(updated)) selectedRole = updated;
       notice = $t('ui_role_icon_removed_755aaf54');
     } catch (caught) {
       roleIconError = userErrorMessage(
@@ -2814,7 +3249,7 @@
       setGuildRoles((guild.roles ?? []).map((role) => savedByKey.get(entityKey(role)) ?? role));
       if (selectedRole) {
         const selected = guild.roles?.find((role) => entityKey(role) === entityKey(selectedRole!));
-        if (selected) selectRole(selected, true);
+        if (selected) selectedRole = selected;
       }
       notice = $t('ui_role_order_saved_b13d4fbf');
     } catch (caught) {
@@ -2988,11 +3423,6 @@
     input: HTMLInputElement
   ) {
     if (!file || !canManageWebhook(webhook)) return;
-    if (!acceptedImageTypes.has(file.type)) {
-      error = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
-      input.value = '';
-      return;
-    }
     if (!file.size) {
       error = $t('ui_choose_a_non_empty_image_file_b81ea05c');
       input.value = '';
@@ -3001,17 +3431,23 @@
     return run(async (targetGuild, generation) => {
       const signal = routeController?.signal;
       if (!signal) return;
+      const prepared = await prepareImageForUpload(file, { maxWidth: 512, maxHeight: 512 });
+      if (signal.aborted) return;
+      if (!acceptedImageTypes.has(prepared.contentType)) {
+        input.value = '';
+        throw new Error($t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205'));
+      }
       const ticket = await createGuildWebhookAvatarTicket(
         targetGuild,
         webhook,
         {
-          filename: file.name || 'webhook-avatar',
-          content_type: file.type,
-          size: file.size
+          filename: prepared.file.name || 'webhook-avatar.png',
+          content_type: prepared.contentType,
+          size: prepared.file.size
         },
         signal
       );
-      await uploadObject(ticket, file, () => undefined, signal);
+      await uploadObject(ticket, prepared.file, () => undefined, signal);
       let updated: WebhookSummary | null = null;
       for (let attempt = 0; attempt < 45; attempt += 1) {
         const result = await commitGuildWebhookAvatar(targetGuild, webhook, ticket.id, signal);
@@ -3616,6 +4052,27 @@
     guildAssetStage = null;
     guildAssetProgress = 0;
     guildAssetError = '';
+    emojiSelectionToken += 1;
+    stickerSelectionToken += 1;
+    emojiName = '';
+    emojiFile = null;
+    emojiContentType = '';
+    emojiPreparing = false;
+    emojiBusy = false;
+    emojiError = '';
+    stickerName = '';
+    stickerDescription = '';
+    stickerFile = null;
+    stickerContentType = '';
+    stickerAnimated = false;
+    stickerPreparing = false;
+    stickerPreparedSize = null;
+    stickerBusy = false;
+    stickerError = '';
+    const previousStickerPreviewUrl = untrack(() => stickerPreviewUrl);
+    if (previousStickerPreviewUrl) URL.revokeObjectURL(previousStickerPreviewUrl);
+    stickerPreviewUrl = '';
+    stickerRemoveBackground = false;
     destructiveConfirmation = null;
     confirmationPreviousFocus = null;
     error = '';
@@ -3633,7 +4090,7 @@
 
 <svelte:window
   onbeforeunload={(event) => {
-    if (hasUnsavedChanges) {
+    if (hasUnsavedChanges || savingAllChanges) {
       event.preventDefault();
       event.returnValue = '';
     }
@@ -3680,49 +4137,28 @@
         </strong>
       </div>
       <nav aria-label={$t('ui_channel_settings_sections_e3fa6383')}>
-        {#if canEditSelectedChannel}
+        {#each channelPanels as panel (panel.id)}
+          {#if panel.id === 'delete'}<span class="channel-settings-divider"></span>{/if}
           <button
-            class:active={channelEditorPanel === 'overview'}
+            class:danger-nav-item={panel.id === 'delete'}
+            class:active={channelEditorPanel === panel.id}
+            aria-current={channelEditorPanel === panel.id ? 'page' : undefined}
             type="button"
-            onclick={() => selectChannelPanel('overview')}>{$t('ui_overview_d4b1ea57')}</button
+            onclick={() => selectChannelPanel(panel.id)}>{panel.label}</button
           >
-        {/if}
-        {#if canEditSelectedPermissions}
-          <button
-            class:active={channelEditorPanel === 'permissions'}
-            type="button"
-            onclick={() => selectChannelPanel('permissions')}
-            >{$t('ui_permissions_abccc78c')}</button
-          >
-        {/if}
-        {#if (canCreateSelectedInvite || canEditSelectedChannel) && selectedChannel?.type !== 4}
-          <button
-            class:active={channelEditorPanel === 'invites'}
-            type="button"
-            onclick={() => selectChannelPanel('invites')}>{$t('ui_invites_f212a985')}</button
-          >
-        {/if}
-        {#if canAccessSelectedIntegrations && [0, 5, 15].includes(selectedChannel?.type ?? -1)}
-          <button
-            class:active={channelEditorPanel === 'integrations'}
-            type="button"
-            onclick={() => selectChannelPanel('integrations')}
-            >{$t('ui_integrations_090512d9')}</button
-          >
-        {/if}
-        {#if canEditSelectedChannel}
-          <span class="channel-settings-divider"></span>
-          <button
-            class="danger-nav-item"
-            class:active={channelEditorPanel === 'delete'}
-            type="button"
-            onclick={() => selectChannelPanel('delete')}
-            >{$t('ui_delete_value0_8782b778', {
-              value0: String(selectedChannel?.type === 4 ? 'Category' : 'Channel')
-            })}</button
-          >
-        {/if}
+        {/each}
       </nav>
+      <select
+        class="settings-jump"
+        aria-label={$t('ui_channel_settings_sections_e3fa6383')}
+        value={channelEditorPanel}
+        disabled={channelPanels.length < 2}
+        onchange={(event) => selectChannelPanel(event.currentTarget.value as ChannelSettingsPanel)}
+      >
+        {#each channelPanels as panel (panel.id)}
+          <option value={panel.id}>{panel.label}</option>
+        {/each}
+      </select>
       <span class="settings-instance-label">
         {selectedChannel ? `${selectedChannel.id}@${selectedChannel.origin_domain}` : ''}
       </span>
@@ -3744,57 +4180,107 @@
           <small>{guild?.origin_domain ?? $t('ui_guild_settings_81f6b9fc')}</small>
         </span>
       </div>
-      <nav aria-label={$t('ui_guild_settings_sections_7d9ac3a7')}>
-        <p>{$t('ui_personal_845f9286')}</p>
-        <a href="#notifications"><Icon name="bell" size={18} />{$t('ui_notifications_78801183')}</a>
-        <p>{$t('ui_guild_298ffc49')}</p>
-        <a href="#overview"><Icon name="server" size={18} />{$t('ui_overview_d4b1ea57')}</a>
-        {#if canAccessGuildIntegrations && guild}
-          <a href={guildIntegrationsPath(guild)}
-            ><Icon name="server" size={18} />{$t('ui_integrations_090512d9')}</a
-          >
-        {/if}
-        {#if canManageGuild && !channelOnly && guild}
-          <a href={guildApplicationDirectoryPath(guild)}
-            ><Icon name="sparkles" size={18} />{$t('ui_app_directory_a9c3e633')}</a
-          >
-        {/if}
-        {#if canManageGuild && canManageRoles}<a href="#onboarding"
-            ><Icon name="users" size={18} />Rules &amp; onboarding</a
-          >{/if}
-        {#if canManageRoles}
-          <a href="#roles"><Icon name="shield" size={18} />{$t('ui_roles_c2533705')}</a>
-        {/if}
-        {#if canAccessExpressions}
-          <a href="#emoji"><span aria-hidden="true">☺</span>{$t('ui_emoji_61ad8976')}</a>
-          <a href="#stickers"><span aria-hidden="true">▱</span>{$t('ui_stickers_dbf9cbbe')}</a>
-        {/if}
-        {#if hasPermission(Permission.MANAGE_AUTO_MODERATION)}
-          <a href="#automod"><Icon name="shield" size={18} />{$t('ui_automod_a3ed9717')}</a>
-        {/if}
-        {#if canKickMembers || canBanMembers}
-          <a href="#bulk-moderation"
-            ><Icon name="users" size={18} />{$t('ui_bulk_moderation_7b53e29a')}</a
-          >
-        {/if}
-        {#if canAccessExpressions}
-          <a href="#soundboard"><span aria-hidden="true">♫</span>{$t('ui_soundboard_07ff885c')}</a>
-        {/if}
-        {#if canViewAuditLog}
-          <a href="#audit-log"><Icon name="clock" size={18} />{$t('ui_audit_log_e4d36f9a')}</a>
-        {/if}
-        {#if canViewMembers}
-          <p>{$t('ui_community_bb501d78')}</p>
-          <a href="#members"><Icon name="users" size={18} />{$t('ui_members_1044a4c0')}</a>
-        {/if}
-        {#if canAccessInvites}
-          <a href="#invites"><Icon name="globe" size={18} />{$t('ui_invites_f212a985')}</a>
-        {/if}
-        <p>{$t('ui_membership_9feceb93')}</p>
-        <a href="#guild-lifecycle"
-          ><Icon name="logout" size={18} />{$t('ui_guild_access_dad929fc')}</a
-        >
-      </nav>
+      <SettingsNavigation
+        label={$t('ui_guild_settings_sections_7d9ac3a7')}
+        ready={!loading && !!guild}
+        groups={[
+          {
+            title: $t('ui_personal_845f9286'),
+            links: [
+              { href: '#notifications', icon: 'bell', label: $t('ui_notifications_78801183') }
+            ]
+          },
+          {
+            title: $t('ui_guild_298ffc49'),
+            links: [
+              { href: '#overview', icon: 'server', label: $t('ui_overview_d4b1ea57') },
+              {
+                href: '#onboarding',
+                icon: 'users',
+                label: $t('settings_onboarding'),
+                visible: canManageGuild && canManageRoles
+              },
+              {
+                href: '#emoji',
+                icon: 'sparkles',
+                label: $t('ui_emoji_61ad8976'),
+                visible: canAccessExpressions
+              },
+              {
+                href: '#stickers',
+                icon: 'image',
+                label: $t('ui_stickers_dbf9cbbe'),
+                visible: canAccessExpressions
+              },
+              {
+                href: guild ? guildIntegrationsPath(guild) : '',
+                icon: 'grid',
+                label: $t('ui_integrations_090512d9'),
+                visible: !!guild && canAccessGuildIntegrations
+              },
+              {
+                href: guild ? guildApplicationDirectoryPath(guild) : '',
+                icon: 'globe',
+                label: $t('ui_app_directory_a9c3e633'),
+                visible: !!guild && canManageGuild
+              }
+            ]
+          },
+          {
+            title: $t('ui_community_bb501d78'),
+            links: [
+              {
+                href: '#automod',
+                icon: 'shield',
+                label: $t('ui_automod_a3ed9717'),
+                visible: hasPermission(Permission.MANAGE_AUTO_MODERATION)
+              },
+              {
+                href: '#bulk-moderation',
+                icon: 'users',
+                label: $t('ui_bulk_moderation_7b53e29a'),
+                visible: canManageGuild && (canKickMembers || canBanMembers)
+              },
+              {
+                href: '#soundboard',
+                icon: 'music',
+                label: $t('ui_soundboard_07ff885c'),
+                visible: canAccessExpressions
+              },
+              {
+                href: '#roles',
+                icon: 'key',
+                label: $t('ui_roles_c2533705'),
+                visible: canManageRoles
+              },
+              {
+                href: '#audit-log',
+                icon: 'clock',
+                label: $t('ui_audit_log_e4d36f9a'),
+                visible: canViewAuditLog
+              },
+              {
+                href: '#members',
+                icon: 'users',
+                label: $t('ui_members_1044a4c0'),
+                visible: canViewMembers
+              },
+              {
+                href: '#invites',
+                icon: 'mail',
+                label: $t('ui_invites_f212a985'),
+                visible: canAccessInvites
+              }
+            ]
+          },
+          {
+            title: $t('ui_membership_9feceb93'),
+            links: [
+              { href: '#guild-lifecycle', icon: 'logout', label: $t('ui_guild_access_dad929fc') }
+            ]
+          }
+        ]}
+      />
       <span class="settings-instance-label">
         {isLocalGuild
           ? $t('ui_managed_on_this_instance_c5d29403')
@@ -3816,25 +4302,24 @@
             ? channelPanelTitle(channelEditorPanel)
             : (guild?.name ?? $t('ui_settings_74a883a0'))}
         </h1>
-        <p>
-          {channelOnly
-            ? channelPanelDescription(channelEditorPanel)
-            : $t('ui_shape_the_spaces_roles_and_invitations_that_h_752d92c7')}
-        </p>
+        {#if channelOnly}<p>{channelPanelDescription(channelEditorPanel)}</p>{/if}
       </div>
       <a
         class="icon-button settings-close"
         href={donePath()}
         aria-label={channelOnly
           ? $t('ui_close_channel_settings_c4f98234')
-          : $t('ui_close_guild_settings_ca407616')}>×</a
+          : $t('ui_close_guild_settings_ca407616')}><Icon name="x" /></a
       >
     </header>
 
-    {#if error && !destructiveConfirmation}
+    {#if error && !destructiveConfirmation && !hasUnsavedChanges}
       <div class="notice-banner error-banner" role="alert">{error}</div>
     {/if}
-    <Toast message={notice} onDismiss={() => (notice = '')} />
+    <Toast
+      message={savingAllChanges || hasUnsavedChanges ? '' : notice}
+      onDismiss={() => (notice = '')}
+    />
 
     {#if loading}
       <div class="settings-loading" aria-label={$t('ui_loading_guild_settings_c0d32e73')}>
@@ -3849,7 +4334,7 @@
       </section>
     {:else}
       {#if !channelOnly}
-        <section id="notifications" class="settings-section">
+        <section id="notifications" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon"><Icon name="bell" /></span>
             <div>
@@ -3857,7 +4342,7 @@
               <p>{$t('ui_choose_which_messages_from_this_guild_can_sen_b6a7ec94')}</p>
             </div>
           </div>
-          <div class="settings-card">
+          <div class="settings-card notification-preferences">
             <div class="toggle-list notification-level-list">
               <label
                 class:selected={guildNotificationDraft === 'all'}
@@ -3920,8 +4405,7 @@
           </div>
         </section>
 
-        {#if guild && canManageGuild && canManageRoles}<GuildOnboarding {guild} admin />{/if}
-        <section id="overview" class="settings-section">
+        <section id="overview" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon"><Icon name="server" /></span>
             <div>
@@ -3939,169 +4423,174 @@
             </div>
           {/if}
 
-          <div class="profile-card">
-            <div class="profile-banner">
-              {#if guild.banner_hash}
-                <img src={assetUrl(guild.banner_hash, 'original', guild)} alt="" />
-              {:else}
-                <span aria-hidden="true"></span>
-              {/if}
-            </div>
-            <div class="profile-card-body">
-              <span class="avatar avatar-large guild-avatar">
-                {#if guild.icon_hash}
-                  <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
+          <div class="profile-layout">
+            <div class="profile-card">
+              <div class="profile-banner">
+                {#if guild.banner_hash}
+                  <img src={assetUrl(guild.banner_hash, 'original', guild)} alt="" />
                 {:else}
-                  {guild.name.slice(0, 2).toUpperCase()}
+                  <span aria-hidden="true"></span>
                 {/if}
-              </span>
-              <div class="profile-identity">
-                <strong>{name || guild.name}</strong>
-                <span>{guild.origin_domain}</span>
-                <p>{description || $t('ui_no_description_yet_6d962a3d')}</p>
               </div>
-            </div>
-          </div>
-
-          {#if canManageGuildAssets}
-            <div class="settings-card">
-              <div class="settings-card-row">
-                <div>
-                  <strong>{$t('ui_guild_images_5f5c4a12')}</strong>
-                  <p>{$t('ui_png_jpeg_gif_or_webp_files_are_scanned_before_da72aea4')}</p>
-                </div>
-                <div class="profile-media-actions">
-                  <label class="secondary-button">
-                    <Icon name="server" size={16} />{$t('ui_change_icon_87f2c4e6')}
-                    <input
-                      class="visually-hidden"
-                      type="file"
-                      accept="image/png,image/jpeg,image/gif,image/webp"
-                      disabled={busy}
-                      onchange={(event) => {
-                        const file = event.currentTarget.files?.[0];
-                        if (file) void uploadGuildAsset('icon', file);
-                        event.currentTarget.value = '';
-                      }}
-                    />
-                  </label>
+              <div class="profile-card-body">
+                <span class="avatar avatar-large guild-avatar">
                   {#if guild.icon_hash}
-                    <button
-                      class="secondary-button"
-                      type="button"
-                      disabled={busy}
-                      onclick={() => void removeGuildAsset('icon')}
-                    >
-                      <Icon name="trash" size={16} />{$t('ui_remove_icon_93d6de71')}
-                    </button>
-                  {/if}
-                  <label class="secondary-button">
-                    <Icon name="image" size={16} />{$t('ui_change_banner_6ca19843')}
-                    <input
-                      class="visually-hidden"
-                      type="file"
-                      accept="image/png,image/jpeg,image/gif,image/webp"
-                      disabled={busy}
-                      onchange={(event) => {
-                        const file = event.currentTarget.files?.[0];
-                        if (file) void uploadGuildAsset('banner', file);
-                        event.currentTarget.value = '';
-                      }}
-                    />
-                  </label>
-                  {#if guild.banner_hash}
-                    <button
-                      class="secondary-button"
-                      type="button"
-                      disabled={busy}
-                      onclick={() => void removeGuildAsset('banner')}
-                    >
-                      <Icon name="trash" size={16} />{$t('ui_remove_banner_0f667465')}
-                    </button>
-                  {/if}
-                </div>
-              </div>
-              {#if guildAssetKind && guildAssetStage}
-                <div class="upload-progress" aria-live="polite">
-                  {#if guildAssetStage === 'uploading'}
-                    <progress
-                      max="100"
-                      value={guildAssetProgress}
-                      aria-label={`Guild ${guildAssetKind} upload: ${guildAssetProgress}%`}
-                    ></progress>
-                    <span>{guildAssetProgress}%</span>
+                    <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
                   {:else}
-                    <progress aria-label={`Scanning guild ${guildAssetKind}`}></progress>
-                    <span>{$t('ui_scanning_38d96da6')}</span>
+                    {guild.name.slice(0, 2).toUpperCase()}
                   {/if}
+                </span>
+                <div class="profile-identity">
+                  <strong>{name || guild.name}</strong>
+                  <span>{guild.origin_domain}</span>
+                  <p>{description || $t('ui_no_description_yet_6d962a3d')}</p>
+                </div>
+              </div>
+
+              {#if canManageGuildAssets}
+                <div class="settings-card-row">
+                  <div>
+                    <strong>{$t('ui_guild_images_5f5c4a12')}</strong>
+                    <p>{$t('ui_png_jpeg_gif_or_webp_files_are_scanned_before_da72aea4')}</p>
+                  </div>
+                  <div class="profile-media-actions">
+                    <label class="secondary-button">
+                      <Icon name="server" size={16} />{$t('ui_change_icon_87f2c4e6')}
+                      <input
+                        class="visually-hidden"
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif,image/webp"
+                        disabled={busy}
+                        onchange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) void uploadGuildAsset('icon', file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+                    </label>
+                    {#if guild.icon_hash}
+                      <button
+                        class="secondary-button"
+                        type="button"
+                        disabled={busy}
+                        onclick={() => void removeGuildAsset('icon')}
+                      >
+                        <Icon name="trash" size={16} />{$t('ui_remove_icon_93d6de71')}
+                      </button>
+                    {/if}
+                    <label class="secondary-button">
+                      <Icon name="image" size={16} />{$t('ui_change_banner_6ca19843')}
+                      <input
+                        class="visually-hidden"
+                        type="file"
+                        accept="image/png,image/jpeg,image/gif,image/webp"
+                        disabled={busy}
+                        onchange={(event) => {
+                          const file = event.currentTarget.files?.[0];
+                          if (file) void uploadGuildAsset('banner', file);
+                          event.currentTarget.value = '';
+                        }}
+                      />
+                    </label>
+                    {#if guild.banner_hash}
+                      <button
+                        class="secondary-button"
+                        type="button"
+                        disabled={busy}
+                        onclick={() => void removeGuildAsset('banner')}
+                      >
+                        <Icon name="trash" size={16} />{$t('ui_remove_banner_0f667465')}
+                      </button>
+                    {/if}
+                  </div>
+                </div>
+                {#if guildAssetKind && guildAssetStage}
+                  <div class="upload-progress" aria-live="polite">
+                    {#if guildAssetStage === 'uploading'}
+                      <progress
+                        max="100"
+                        value={guildAssetProgress}
+                        aria-label={`Guild ${guildAssetKind} upload: ${guildAssetProgress}%`}
+                      ></progress>
+                      <span>{guildAssetProgress}%</span>
+                    {:else}
+                      <progress aria-label={`Scanning guild ${guildAssetKind}`}></progress>
+                      <span>{$t('ui_scanning_38d96da6')}</span>
+                    {/if}
+                  </div>
+                {/if}
+                {#if guildAssetError}
+                  <p class="form-error" role="alert">{guildAssetError}</p>
+                {/if}
+              {/if}
+            </div>
+
+            <form
+              class="settings-card settings-form"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void saveAllGuildChanges();
+              }}
+            >
+              <label class="form-field">
+                <span class="field-count"
+                  >{$t('ui_guild_name_4bffa81b')}
+                  <small>{$t('ui_2_100_characters_aaae248a')}</small></span
+                >
+                <input
+                  bind:value={name}
+                  minlength="2"
+                  maxlength="100"
+                  required
+                  disabled={busy || !canManageGuild}
+                />
+              </label>
+              <label class="form-field">
+                <span class="field-count"
+                  >{$t('ui_description_526e0087')}
+                  <small>{description.length}/500</small></span
+                >
+                <textarea
+                  bind:value={description}
+                  maxlength="500"
+                  rows="4"
+                  disabled={busy || !canManageGuild}
+                  placeholder={$t('ui_what_brings_this_community_together_8fe5bcff')}></textarea>
+              </label>
+              <div class="settings-card-row history-policy-row">
+                <div>
+                  <strong>{$t('ui_federated_message_history_4171dae9')}</strong>
+                  <p>{$t('ui_controls_the_default_for_remote_members_a_mem_a722f6a0')}</p>
+                </div>
+                <label class="form-field compact-field policy-select">
+                  <span>{$t('ui_guild_default_1ef8576b')}</span>
+                  <select bind:value={guildHistoryPolicy} disabled={!canManageGuild || busy}>
+                    <option value="disabled">{$t('ui_do_not_export_history_efd17f23')}</option>
+                    <option value="full_retained"
+                      >{$t('ui_export_retained_history_a4526eb4')}</option
+                    >
+                  </select>
+                </label>
+              </div>
+              {#if guildHistoryPolicy === 'full_retained'}
+                <div class="notice-banner warning-banner" role="note">
+                  <Icon name="globe" size={18} />
+                  <span> {$t('ui_remote_instances_receive_their_own_copy_of_pe_173d38d8')} </span>
                 </div>
               {/if}
-              {#if guildAssetError}
-                <p class="form-error" role="alert">{guildAssetError}</p>
-              {/if}
-            </div>
-          {/if}
-
-          <form
-            class="settings-card settings-form"
-            onsubmit={(event) => {
-              event.preventDefault();
-              void saveGuild();
-            }}
-          >
-            <label class="form-field">
-              <span>{$t('ui_guild_name_4bffa81b')}</span>
-              <small>{$t('ui_2_100_characters_aaae248a')}</small>
-              <input
-                bind:value={name}
-                minlength="2"
-                maxlength="100"
-                required
-                disabled={!canManageGuild}
-              />
-            </label>
-            <label class="form-field">
-              <span>{$t('ui_description_526e0087')}</span>
-              <small>{description.length}/500</small>
-              <textarea
-                bind:value={description}
-                maxlength="500"
-                rows="4"
-                disabled={!canManageGuild}
-                placeholder={$t('ui_what_brings_this_community_together_8fe5bcff')}></textarea>
-            </label>
-            <div class="settings-card-row history-policy-row">
-              <div>
-                <strong>{$t('ui_federated_message_history_4171dae9')}</strong>
-                <p>{$t('ui_controls_the_default_for_remote_members_a_mem_a722f6a0')}</p>
-              </div>
-              <label class="form-field compact-field policy-select">
-                <span>{$t('ui_guild_default_1ef8576b')}</span>
-                <select bind:value={guildHistoryPolicy} disabled={!canManageGuild || busy}>
-                  <option value="disabled">{$t('ui_do_not_export_history_efd17f23')}</option>
-                  <option value="full_retained">{$t('ui_export_retained_history_a4526eb4')}</option>
-                </select>
-              </label>
-            </div>
-            {#if guildHistoryPolicy === 'full_retained'}
-              <div class="notice-banner warning-banner" role="note">
-                <Icon name="globe" size={18} />
-                <span> {$t('ui_remote_instances_receive_their_own_copy_of_pe_173d38d8')} </span>
-              </div>
-            {/if}
-            {#if canManageGuild}
-              <div class="form-actions">
-                <button class="primary-button" disabled={busy || !guildDirty}
-                  >{$t('ui_save_overview_1b6df9ef')}</button
-                >
-              </div>
-            {/if}
-          </form>
+            </form>
+          </div>
         </section>
+        {#if canManageGuild && canManageRoles}<GuildOnboarding
+            bind:this={onboarding}
+            {guild}
+            admin
+            disabled={savingAllChanges}
+          />{/if}
       {/if}
 
       {#if channelOnly && (canEditSelectedChannel || canEditSelectedPermissions || canCreateSelectedInvite || canAccessSelectedIntegrations)}
-        <section id="channels" class="settings-section">
+        <section id="channels" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon"><Icon name="hash" /></span>
             <div>
@@ -4226,10 +4715,10 @@
                 </div>
                 {#if channelEditorPanel === 'overview' && canEditSelectedChannel}
                   <form
-                    class="settings-form"
+                    class="settings-form channel-details"
                     onsubmit={(event) => {
                       event.preventDefault();
-                      void saveChannel();
+                      void saveAllGuildChanges();
                     }}
                   >
                     <label class="form-field compact-field">
@@ -4332,14 +4821,14 @@
                             }}
                           />
                         </div>
-                        <label class="form-field compact-field">
+                        <label class="form-field compact-field channel-pair">
                           <span>{$t('ui_default_sort_order_91ca6695')}</span>
                           <select bind:value={channelForumSort} disabled={busy}>
                             <option value={0}>{$t('ui_recently_active_9068c1c7')}</option>
                             <option value={1}>{$t('ui_date_posted_1772fef6')}</option>
                           </select>
                         </label>
-                        <label class="form-field compact-field">
+                        <label class="form-field compact-field channel-pair">
                           <span>{$t('ui_default_layout_8c43d9f6')}</span>
                           <select bind:value={channelForumLayout} disabled={busy}>
                             <option value={0}>{$t('ui_not_set_4895f731')}</option>
@@ -4347,7 +4836,7 @@
                             <option value={2}>{$t('ui_gallery_view_62306a16')}</option>
                           </select>
                         </label>
-                        <label class="form-field compact-field">
+                        <label class="form-field compact-field channel-pair">
                           <span>{$t('ui_hide_posts_after_inactivity_dfe364b5')}</span>
                           <select bind:value={channelForumArchive} disabled={busy}>
                             <option value={60}>{$t('ui_1_hour_f8b8883f')}</option>
@@ -4356,7 +4845,7 @@
                             <option value={10080}>{$t('ui_1_week_c8cc5223')}</option>
                           </select>
                         </label>
-                        <label class="form-field compact-field">
+                        <label class="form-field compact-field channel-pair">
                           <span>{$t('ui_default_post_slowmode_2474deff')}</span>
                           <select bind:value={channelForumSlowmode} disabled={busy}>
                             <option value={0}>{$t('ui_off_ca7981b4')}</option>
@@ -4407,7 +4896,7 @@
                         </label>
                       {/if}
                       {#if selectedChannel.type === 0 || selectedChannel.type === 5}
-                        <label class="form-field compact-field">
+                        <label class="form-field compact-field channel-pair">
                           <span>{$t('ui_default_auto_archive_duration_f79f2cf7')}</span>
                           <select bind:value={channelForumArchive} disabled={busy}>
                             <option value={60}>{$t('ui_1_hour_f8b8883f')}</option>
@@ -4417,7 +4906,7 @@
                           </select>
                         </label>
                         {#if selectedChannel.type === 0}
-                          <label class="form-field compact-field">
+                          <label class="form-field compact-field channel-pair">
                             <span>{$t('ui_default_thread_slowmode_6151d674')}</span>
                             <select bind:value={channelForumSlowmode} disabled={busy}>
                               <option value={0}>{$t('ui_off_ca7981b4')}</option>
@@ -4579,7 +5068,7 @@
                           </div>
                         </div>
                       {/if}
-                      <label class="form-field compact-field">
+                      <label class="form-field compact-field channel-pair">
                         <span>{$t('ui_category_292c06f0')}</span>
                         <select bind:value={channelParent} disabled={busy}>
                           <option value="">{$t('ui_no_category_b91b9cac')}</option>
@@ -4588,7 +5077,7 @@
                           {/each}
                         </select>
                       </label>
-                      <label class="form-field compact-field">
+                      <label class="form-field compact-field channel-pair">
                         <span>{$t('ui_slowmode_b529fb9f')}</span>
                         <select bind:value={channelSlowmode} disabled={busy}>
                           <option value={0}>{$t('ui_off_ca7981b4')}</option>
@@ -4601,11 +5090,6 @@
                         </select>
                       </label>
                     {/if}
-                    <div class="form-actions">
-                      <button class="primary-button" disabled={busy || !channelDirty}
-                        >{$t('ui_save_channel_694a13e9')}</button
-                      >
-                    </div>
                   </form>
                 {/if}
                 {#if channelEditorPanel === 'permissions' && canEditSelectedPermissions}
@@ -4644,7 +5128,8 @@
                           <button
                             class="secondary-button"
                             type="button"
-                            disabled={busy}
+                            disabled={busy || overwriteDirty}
+                            title={overwriteDirty ? $t('settings_before_sync') : undefined}
                             onclick={() => void syncChannelPermissions()}
                             >{$t('ui_sync_now_b5060fd1')}</button
                           >
@@ -4809,15 +5294,6 @@
                                 )}
                               onclick={() => void resetChannelOverwrite()}
                               >{$t('ui_reset_override_82b7570a')}</button
-                            >
-                            <button
-                              class="primary-button"
-                              type="button"
-                              disabled={busy ||
-                                !overwriteDirty ||
-                                !canManageOverwriteTarget(overwriteTarget)}
-                              onclick={() => void saveChannelOverwrite()}
-                              >{$t('ui_save_permissions_1eab372a')}</button
                             >
                           </div>
                         {:else}
@@ -5059,15 +5535,6 @@
                               <button
                                 class="secondary-button"
                                 type="button"
-                                disabled={busy ||
-                                  !webhookDirty(webhook) ||
-                                  !(webhookNameDrafts[webhook.id] ?? webhook.name).trim()}
-                                onclick={() => void updateWebhook(webhook)}
-                                >{$t('ui_save_1509f561')}</button
-                              >
-                              <button
-                                class="secondary-button"
-                                type="button"
                                 disabled={busy}
                                 onclick={() => void rotateWebhook(webhook)}
                                 >{$t('ui_rotate_token_4ade7882')}</button
@@ -5199,7 +5666,7 @@
       {/if}
 
       {#if !channelOnly && canAccessExpressions}
-        <section id="emoji" class="settings-section">
+        <section id="emoji" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon" aria-hidden="true">☺</span>
             <div>
@@ -5220,41 +5687,49 @@
               </div>
             </div>
             {#if canCreateExpressions}
-              <form class="inline-create-form" onsubmit={createEmoji}>
-                <label class="form-field compact-field">
-                  <span>{$t('ui_name_dcd1d522')}</span>
-                  <input
-                    bind:value={emojiName}
-                    pattern={'[A-Za-z0-9_]{2,32}'}
-                    minlength="2"
-                    maxlength="32"
-                    placeholder="party_blob"
-                    required
-                    disabled={emojiBusy}
-                  />
-                </label>
-                <label class="form-field compact-field">
-                  <span>{$t('ui_image_1aa4cb0b')}</span>
-                  <ImageUploadField
-                    id="emoji-image"
-                    file={emojiFile}
-                    required
-                    disabled={emojiBusy}
-                    onSelect={(file, input) => {
-                      emojiFile = file;
-                      emojiInput = input;
-                    }}
-                  />
-                </label>
-                <button
-                  class="primary-button"
-                  disabled={emojiBusy ||
-                    (guild?.emojis?.length ?? 0) >= (guild?.emoji_limit ?? 100)}
-                  >{emojiBusy
-                    ? $t('ui_uploading_5ce44dd7')
-                    : $t('ui_upload_emoji_84bc1823')}</button
-                >
+              <form class="inline-create-form" novalidate onsubmit={createEmoji}>
+                <div class="emoji-fields">
+                  <label class="form-field compact-field">
+                    <span>{$t('ui_name_dcd1d522')}</span>
+                    <input
+                      bind:value={emojiName}
+                      pattern={'[A-Za-z0-9_]{2,32}'}
+                      minlength="2"
+                      maxlength="32"
+                      placeholder="party_blob"
+                      disabled={emojiBusy}
+                      oninput={() => (emojiError = '')}
+                    />
+                  </label>
+                  <div class="form-field compact-field">
+                    <label for="emoji-image">{$t('ui_image_1aa4cb0b')}</label>
+                    <ImageUploadField
+                      id="emoji-image"
+                      file={emojiFile}
+                      hint={`${$t('ui_png_jpeg_gif_or_webp_f15287a9')} · max ${emojiMaxLabel}`}
+                      disabled={emojiBusy}
+                      onSelect={selectEmojiFile}
+                    />
+                  </div>
+                </div>
+                <div class="expression-create-actions">
+                  <button
+                    class="primary-button"
+                    type="submit"
+                    disabled={emojiBusy || Boolean(emojiCreateBlockedReason)}
+                    title={emojiCreateBlockedReason || undefined}
+                    >{emojiBusy
+                      ? $t('ui_uploading_5ce44dd7')
+                      : $t('ui_upload_emoji_84bc1823')}</button
+                  >
+                  {#if !emojiError && emojiCreateBlockedReason && !emojiBusy}
+                    <p class="field-hint">{emojiCreateBlockedReason}</p>
+                  {/if}
+                </div>
               </form>
+            {/if}
+            {#if emojiError}
+              <p class="form-error" role="alert">{emojiError}</p>
             {/if}
             <div class="emoji-management-grid">
               {#each guild?.emojis ?? [] as emoji (entityKey(emoji))}
@@ -5320,12 +5795,6 @@
                     {#if editable}
                       <div class="row-actions expression-actions">
                         <button
-                          class="secondary-button"
-                          type="button"
-                          disabled={emojiBusy || !emojiDirty(emoji)}
-                          onclick={() => void updateEmoji(emoji)}>{$t('ui_save_1509f561')}</button
-                        >
-                        <button
                           class="secondary-button danger-button"
                           type="button"
                           disabled={emojiBusy}
@@ -5346,7 +5815,7 @@
           </div>
         </section>
 
-        <section id="stickers" class="settings-section">
+        <section id="stickers" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon" aria-hidden="true">▱</span>
             <div>
@@ -5367,7 +5836,7 @@
               </div>
             </div>
             {#if canCreateExpressions}
-              <form class="sticker-create-form" onsubmit={createSticker}>
+              <form class="sticker-create-form" novalidate onsubmit={createSticker}>
                 <div class="sticker-fields">
                   <label class="form-field compact-field">
                     <span>{$t('ui_name_dcd1d522')}</span>
@@ -5376,8 +5845,8 @@
                       minlength="2"
                       maxlength="30"
                       placeholder={$t('ui_friendly_wave_706204c7')}
-                      required
                       disabled={stickerBusy}
+                      oninput={() => (stickerError = '')}
                     />
                   </label>
                   <label class="form-field compact-field">
@@ -5391,18 +5860,19 @@
                       maxlength="100"
                       placeholder={$t('ui_a_friendly_wave_cd04be35')}
                       disabled={stickerBusy}
+                      oninput={() => (stickerError = '')}
                     />
                   </label>
-                  <label class="form-field compact-field">
-                    <span>{$t('ui_image_1aa4cb0b')}</span>
+                  <div class="form-field compact-field">
+                    <label for="sticker-image">{$t('ui_image_1aa4cb0b')}</label>
                     <ImageUploadField
                       id="sticker-image"
                       file={stickerFile}
-                      required
+                      hint={`${$t('ui_png_jpeg_gif_or_webp_f15287a9')} · max ${stickerMaxLabel}`}
                       disabled={stickerBusy}
                       onSelect={selectStickerFile}
                     />
-                  </label>
+                  </div>
                 </div>
                 {#if stickerPreviewUrl}
                   <div class="sticker-editor">
@@ -5472,38 +5942,53 @@
                         onclick={() => applyStickerCrop({ x: 0, y: 0, width: 1, height: 1 })}
                         >{$t('ui_reset_crop_994feef6')}</button
                       >
-                      <label class="toggle-row">
+                      <label
+                        class="toggle-row"
+                        title={stickerIsAnimated
+                          ? $t('ui_static_images_only_09e32e0a')
+                          : !guild?.sticker_background_removal_enabled
+                            ? $t('ui_not_enabled_on_this_server_419eb451')
+                            : undefined}
+                      >
                         <input
                           type="checkbox"
                           bind:checked={stickerRemoveBackground}
                           disabled={stickerBusy ||
-                            stickerFile?.type === 'image/gif' ||
+                            stickerIsAnimated ||
                             !guild?.sticker_background_removal_enabled}
                         />
-                        <span
-                          >{$t('ui_remove_background_a8d1ab54')}
+                        <span>
+                          <strong>{$t('ui_remove_background_a8d1ab54')}</strong>
                           <small
-                            >{stickerFile?.type === 'image/gif'
+                            >{stickerIsAnimated
                               ? $t('ui_static_images_only_09e32e0a')
                               : guild?.sticker_background_removal_enabled
                                 ? $t('ui_powered_by_rembg_f7a3cce3')
                                 : $t('ui_not_enabled_on_this_server_419eb451')}</small
-                          ></span
-                        >
+                          >
+                        </span>
                       </label>
                     </div>
                   </div>
                 {/if}
-                <button
-                  class="primary-button"
-                  disabled={stickerBusy ||
-                    !stickerFile ||
-                    (guild?.stickers?.length ?? 0) >= (guild?.sticker_limit ?? 60)}
-                  >{stickerBusy
-                    ? $t('ui_creating_sticker_89db4a32')
-                    : $t('ui_create_sticker_1c59eed4')}</button
-                >
+                <div class="expression-create-actions">
+                  <button
+                    class="primary-button"
+                    type="submit"
+                    disabled={stickerBusy || Boolean(stickerCreateBlockedReason)}
+                    title={stickerCreateBlockedReason || undefined}
+                    >{stickerBusy
+                      ? $t('ui_creating_sticker_89db4a32')
+                      : $t('ui_create_sticker_1c59eed4')}</button
+                  >
+                  {#if !stickerError && stickerCreateBlockedReason && !stickerBusy}
+                    <p class="field-hint">{stickerCreateBlockedReason}</p>
+                  {/if}
+                </div>
               </form>
+            {/if}
+            {#if stickerError}
+              <p class="form-error" role="alert">{stickerError}</p>
             {/if}
             <div class="sticker-management-grid">
               {#each guild?.stickers ?? [] as sticker (entityKey(sticker))}
@@ -5564,13 +6049,6 @@
                     {#if editable}
                       <div class="row-actions expression-actions">
                         <button
-                          class="secondary-button"
-                          type="button"
-                          disabled={stickerBusy || !stickerDirty(sticker)}
-                          onclick={() => void updateSticker(sticker)}
-                          >{$t('ui_save_1509f561')}</button
-                        >
-                        <button
                           class="secondary-button danger-button"
                           type="button"
                           disabled={stickerBusy}
@@ -5594,11 +6072,16 @@
       {/if}
 
       {#if !channelOnly}
-        <GuildSafetyTools {guild} {currentUserRef} />
+        <GuildSafetyTools
+          bind:this={safetyTools}
+          {guild}
+          {currentUserRef}
+          disabled={savingAllChanges}
+        />
       {/if}
 
       {#if !channelOnly && canManageRoles}
-        <section id="roles" class="settings-section">
+        <section id="roles" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon"><Icon name="shield" /></span>
             <div>
@@ -5725,7 +6208,7 @@
                   class="settings-form"
                   onsubmit={(event) => {
                     event.preventDefault();
-                    void saveRole();
+                    void saveAllGuildChanges();
                   }}
                 >
                   {#if roleEditorTab === 'display'}
@@ -6005,11 +6488,6 @@
                         >{$t('ui_the_default_role_cannot_be_deleted_f09efff5')}</span
                       >
                     {/if}
-                    <button
-                      class="primary-button"
-                      disabled={busy || !roleDirty || !canManageSelectedRole}
-                      >{$t('ui_save_role_c7523b15')}</button
-                    >
                   </div>
                 </form>
               {/if}
@@ -6526,17 +7004,21 @@
       {attentionNonce}
       saving={savingAllChanges}
       {error}
-      placement="floating"
+      placement="corner"
+      disabled={actionsBusy}
+      canSave={!invalidReason}
+      {invalidReason}
+      message={$t('ui_unsaved_changes_a710c2b9')}
       saveLabel={$t('ui_save_changes_dd0ae7a5')}
       savingLabel={$t('ui_saving_23e39291')}
       discardLabel={leaveAttempted
         ? pendingSwitch?.kind === 'navigate'
-          ? 'Discard & leave'
-          : 'Discard & switch'
-        : 'Discard'}
+          ? $t('settings_discard_leave')
+          : $t('settings_discard_switch')
+        : $t('settings_discard')}
       attentionMessage={pendingSwitch?.kind === 'navigate'
-        ? 'Save or discard your changes before leaving.'
-        : 'Save or discard your changes before switching.'}
+        ? $t('settings_before_leaving')
+        : $t('settings_before_switching')}
       onSave={saveAllGuildChanges}
       onDiscard={discardAllGuildChanges}
     />

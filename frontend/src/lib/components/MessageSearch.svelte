@@ -1092,7 +1092,7 @@
     color: inherit;
     font: inherit;
     font-size: 0.86rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   .header-search-box input:hover,
   .header-search-box input:focus,
@@ -1315,7 +1315,7 @@
   .filters label {
     display: grid;
     gap: 0.35rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   .filters select,
   .filters input {
@@ -1436,7 +1436,7 @@
     border-radius: 10px;
     background: var(--accent, #ff8068);
     color: #111;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .form-actions {
     display: flex;
@@ -1547,7 +1547,7 @@
   .result-context span:last-child {
     flex: none;
     color: var(--accent, #ff8068);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .result-context:hover span:last-child {
     text-decoration: underline;

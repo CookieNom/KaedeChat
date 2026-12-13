@@ -25,7 +25,7 @@ from app.auth.schemas import (
 )
 from app.automod.service import evaluate_member_profile
 from app.chat.events import guild_topic, publish_dispatch, user_topic
-from app.chat.payloads import user_payload
+from app.chat.payloads import status_payload, user_payload
 from app.chat.permissions import get_permissions
 from app.chat.presence_control import (
     apply_presence_control_patch,
@@ -88,7 +88,7 @@ async def get_me(auth: AuthenticatedUser = Depends(require_user)) -> dict[str, o
         "avatar_hash": user.avatar_hash,
         "banner_hash": user.banner_hash,
         "bio": user.bio,
-        "custom_status": user.custom_status,
+        **status_payload(user),
         "profile_version": str(user.profile_version),
         "email": user.email,
         "email_verified": user.email_verified_at is not None,
@@ -118,6 +118,17 @@ async def patch_me(
     if user is None or account_is_banned(user):
         raise HTTPException(status_code=401, detail={"code": "AUTHENTICATION_REQUIRED"})
     values = payload.model_dump(exclude_unset=True)
+    if "custom_status" in values and (
+        "custom_status_duration_minutes" in values
+        or not values["custom_status"]
+        or (user.custom_status_expires_at and user.custom_status_expires_at <= datetime.now(UTC))
+    ):
+        minutes = values.pop("custom_status_duration_minutes", None)
+        values["custom_status_expires_at"] = (
+            datetime.now(UTC) + timedelta(minutes=minutes)
+            if minutes and values["custom_status"]
+            else None
+        )
     if any(getattr(user, field) != value for field, value in values.items()):
         profile_rule_guild_refs: list[tuple[int, str]] = []
         if "display_name" in values:

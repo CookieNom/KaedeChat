@@ -14,6 +14,7 @@ import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/settings/settings_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/developer_mode.dart';
+import 'package:kaede_mobile/src/features/shared/profile_editor.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -94,6 +95,7 @@ final class UserAvatar extends StatelessWidget {
     this.radius = 22,
     this.presence,
     this.ringColor,
+    this.alwaysAnimate = false,
   });
 
   final KaedeUser user;
@@ -105,6 +107,9 @@ final class UserAvatar extends StatelessWidget {
   /// Colour behind the presence dot, normally the surface the avatar sits on.
   final Color? ringColor;
 
+  /// Plays animated avatars even when the user keeps list avatars static.
+  final bool alwaysAnimate;
+
   @override
   Widget build(BuildContext context) {
     final url = publicAssetUri(
@@ -112,22 +117,46 @@ final class UserAvatar extends StatelessWidget {
       user.avatarHash,
       variant: 'thumbnail_128',
     );
-    final avatar = CircleAvatar(
-      radius: radius,
-      backgroundColor: context.kaede.raised,
-      foregroundColor: context.kaede.textSoft,
-      backgroundImage: url == null ? null : CachedNetworkImageProvider('$url'),
-      child: url == null
-          ? Text(
-              user.name.characters.firstOrNull?.toUpperCase() ?? '?',
-              style: TextStyle(
-                fontSize: radius * .8,
-                fontWeight: FontWeight.w700,
-                height: 1,
-              ),
-            )
-          : null,
+    final initials = Center(
+      child: Text(
+        user.name.characters.firstOrNull?.toUpperCase() ?? '?',
+        style: TextStyle(
+          fontSize: radius * .8,
+          fontWeight: FontWeight.w700,
+          color: context.kaede.textSoft,
+          height: 1,
+        ),
+      ),
     );
+    Widget buildAvatar(bool animate) => ClipOval(
+          child: ColoredBox(
+            color: context.kaede.raised,
+            child: SizedBox.square(
+              dimension: radius * 2,
+              child: url == null
+                  ? initials
+                  : animate
+                      ? CachedNetworkImage(
+                          imageUrl: '$url',
+                          fit: BoxFit.cover,
+                          placeholder: (_, __) => initials,
+                          errorWidget: (_, __, ___) => initials,
+                        )
+                      : _StaticFirstFrameImage(
+                          imageUrl: '$url',
+                          fit: BoxFit.cover,
+                          fallback: initials,
+                        ),
+            ),
+          ),
+        );
+    final avatar = url == null || alwaysAnimate
+        ? buildAvatar(alwaysAnimate)
+        : _withMobilePreference(
+            context,
+            (state) => state.alwaysPlayAnimatedAvatars,
+            (_, alwaysPlay) => buildAvatar(alwaysPlay),
+          );
     final status = presence;
     if (status == null) return avatar;
     final dot = (radius * .62).clamp(9.0, 15.0);
@@ -211,11 +240,13 @@ final class GuildIcon extends StatelessWidget {
     required this.guild,
     this.size = 54,
     this.borderRadius,
+    this.alwaysAnimate = false,
   });
 
   final KaedeGuild guild;
   final double size;
   final double? borderRadius;
+  final bool alwaysAnimate;
 
   @override
   Widget build(BuildContext context) {
@@ -236,22 +267,36 @@ final class GuildIcon extends StatelessWidget {
         ),
       ),
     );
-    return ClipRRect(
-      borderRadius: BorderRadius.circular(borderRadius ?? size * .3),
-      child: ColoredBox(
-        color: context.kaede.raised,
-        child: SizedBox.square(
-          dimension: size,
-          child: url == null
-              ? label
-              : CachedNetworkImage(
-                  imageUrl: '$url',
-                  fit: BoxFit.cover,
-                  placeholder: (_, __) => label,
-                  errorWidget: (_, __, ___) => label,
-                ),
-        ),
-      ),
+    Widget buildIcon(bool animate) => ClipRRect(
+          borderRadius: BorderRadius.circular(borderRadius ?? size * .3),
+          child: ColoredBox(
+            color: context.kaede.raised,
+            child: SizedBox.square(
+              dimension: size,
+              child: url == null
+                  ? label
+                  : animate
+                      ? CachedNetworkImage(
+                          imageUrl: '$url',
+                          fit: BoxFit.cover,
+                          placeholder: (_, __) => label,
+                          errorWidget: (_, __, ___) => label,
+                        )
+                      : _StaticFirstFrameImage(
+                          imageUrl: '$url',
+                          fit: BoxFit.cover,
+                          fallback: label,
+                        ),
+            ),
+          ),
+        );
+    if (url == null || alwaysAnimate) {
+      return buildIcon(alwaysAnimate);
+    }
+    return _withMobilePreference(
+      context,
+      (state) => state.alwaysPlayAnimatedGuildIcons,
+      (_, alwaysPlay) => buildIcon(alwaysPlay),
     );
   }
 }
@@ -366,9 +411,10 @@ Future<void> showUserProfile(
   EntityRef? guildRef,
   DateTime? joinedAt,
 }) {
-  final controller = ProviderScope.containerOf(context)
-      .read(mobileControllerProvider.notifier);
-  final profile = user.profileResolved
+  final container = ProviderScope.containerOf(context);
+  final controller = container.read(mobileControllerProvider.notifier);
+  final profile = user.profileResolved &&
+          container.read(mobileControllerProvider).user?.ref != user.ref
       ? controller.repository.lookupUser(user.handle).then((resolved) {
           if (resolved.ref != user.ref) return user;
           return resolved;
@@ -389,8 +435,10 @@ Future<void> showUserProfile(
           }
         }
         return UserProfileSheet(
-          user: state.userProfiles[user.ref] ?? user,
-          profile: profile,
+          user: state.user?.ref == user.ref
+              ? state.user!
+              : state.userProfiles[user.ref] ?? user,
+          profile: state.user?.ref == user.ref ? null : profile,
           presence: state.presenceByUser[user.ref] ?? presence,
           actions: actions,
           viewer: state.user?.ref,
@@ -526,6 +574,7 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
 
   Widget _buildProfile(BuildContext context, KaedeUser user,
       {required bool loading, required bool failed}) {
+    final self = widget.viewer == user.ref;
     final presence = widget.presence;
     final memberOf = widget.memberOf;
     final createdAt = user.createdAt;
@@ -667,19 +716,30 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Container(
-                          padding: EdgeInsets.all(4),
-                          decoration: BoxDecoration(
-                            color: context.kaede.panel,
-                            shape: BoxShape.circle,
-                          ),
-                          child: UserAvatar(
-                            user: user,
-                            radius: 36,
-                            presence: presence,
-                            ringColor: context.kaede.panel,
-                          ),
-                        ),
+                        Row(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              Container(
+                                padding: EdgeInsets.all(4),
+                                decoration: BoxDecoration(
+                                  color: context.kaede.panel,
+                                  shape: BoxShape.circle,
+                                ),
+                                child: UserAvatar(
+                                  user: user,
+                                  radius: 36,
+                                  presence: presence,
+                                  ringColor: context.kaede.panel,
+                                  alwaysAnimate: true,
+                                ),
+                              ),
+                              const SizedBox(width: 14),
+                              Flexible(
+                                  child: Padding(
+                                      padding: const EdgeInsets.only(top: 28),
+                                      child: ProfileStatusBubble(
+                                          user: user, editable: self))),
+                            ]),
                         SizedBox(height: 10),
                         Row(
                           children: [
@@ -692,6 +752,13 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                                     Theme.of(context).textTheme.headlineSmall,
                               ),
                             ),
+                            if (self)
+                              IconButton(
+                                  tooltip: l10n.ui_display_name_698fa38c,
+                                  icon:
+                                      const Icon(Icons.edit_outlined, size: 19),
+                                  onPressed: () => editProfileField(
+                                      context, user, ProfileField.name)),
                             if (user.isApplication || user.isSystem) ...[
                               const SizedBox(width: 7),
                               ApplicationTag(system: user.isSystem),
@@ -769,24 +836,29 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                             ],
                           ],
                         ),
-                        if (user.customStatus?.trim().isNotEmpty == true) ...[
-                          SizedBox(height: 14),
-                          _ProfileCard(
-                            child: Text(
-                              user.customStatus!.trim(),
-                              style: TextStyle(height: 1.35),
-                            ),
-                          ),
-                        ],
-                        if (user.bio?.trim().isNotEmpty == true) ...[
-                          SizedBox(height: 10),
-                          _ProfileCard(
-                            label: L10n.of(context).ui_about_me_683da950,
-                            child: Text(
-                              user.bio!.trim(),
-                              style: TextStyle(height: 1.4),
-                            ),
-                          ),
+                        if (self || user.bio?.trim().isNotEmpty == true) ...[
+                          const SizedBox(height: 12),
+                          Row(
+                              crossAxisAlignment: CrossAxisAlignment.start,
+                              children: [
+                                Expanded(
+                                    child: Padding(
+                                        padding: const EdgeInsets.symmetric(
+                                            vertical: 10),
+                                        child: Text(
+                                            user.bio?.trim().isNotEmpty == true
+                                                ? user.bio!.trim()
+                                                : 'Add bio',
+                                            style:
+                                                const TextStyle(height: 1.4)))),
+                                if (self)
+                                  IconButton(
+                                      tooltip: l10n.ui_about_me_974d6f90,
+                                      icon: const Icon(Icons.edit_outlined,
+                                          size: 18),
+                                      onPressed: () => editProfileField(
+                                          context, user, ProfileField.bio)),
+                              ]),
                         ],
                         if (createdAt != null || membershipDate != null) ...[
                           const SizedBox(height: 10),
@@ -1065,6 +1137,127 @@ bool _developerMode(BuildContext context) {
     // Reusable profile previews (including golden/widget tests) may be hosted
     // without the signed-in application scope. Technical IDs stay hidden.
     return false;
+  }
+}
+
+Widget _withMobilePreference(
+  BuildContext context,
+  bool Function(MobileState state) selector,
+  Widget Function(BuildContext context, bool value) builder,
+) {
+  try {
+    ProviderScope.containerOf(context, listen: false);
+  } on StateError {
+    return builder(context, false);
+  }
+  return Consumer(
+    builder: (context, ref, _) =>
+        builder(context, ref.watch(mobileControllerProvider.select(selector))),
+  );
+}
+
+/// Decodes and displays only the first frame of a remote image so animated
+/// GIF/WebP avatars and guild icons stay static unless playback is enabled.
+final class _StaticFirstFrameImage extends StatefulWidget {
+  const _StaticFirstFrameImage({
+    required this.imageUrl,
+    required this.fallback,
+    this.fit = BoxFit.cover,
+  });
+
+  final String imageUrl;
+  final Widget fallback;
+  final BoxFit fit;
+
+  @override
+  State<_StaticFirstFrameImage> createState() => _StaticFirstFrameImageState();
+}
+
+final class _StaticFirstFrameImageState extends State<_StaticFirstFrameImage> {
+  ImageStream? _stream;
+  ImageStreamListener? _listener;
+  ImageInfo? _firstFrame;
+  String? _resolvedUrl;
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    if (_resolvedUrl != widget.imageUrl) {
+      _resolveFirstFrame();
+    }
+  }
+
+  @override
+  void didUpdateWidget(covariant _StaticFirstFrameImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) {
+      _resolveFirstFrame();
+    }
+  }
+
+  void _detachStream() {
+    final stream = _stream;
+    final listener = _listener;
+    if (stream != null && listener != null) {
+      stream.removeListener(listener);
+    }
+    _stream = null;
+    _listener = null;
+  }
+
+  void _resolveFirstFrame() {
+    _detachStream();
+    _firstFrame?.dispose();
+    _firstFrame = null;
+    _resolvedUrl = widget.imageUrl;
+
+    var inResolve = true;
+    final provider = CachedNetworkImageProvider(widget.imageUrl);
+    final stream = provider.resolve(createLocalImageConfiguration(context));
+    late final ImageStreamListener listener;
+    listener = ImageStreamListener(
+      (ImageInfo info, bool synchronousCall) {
+        if (_stream == stream) {
+          _detachStream();
+        }
+        if (!mounted) {
+          info.dispose();
+          return;
+        }
+        _firstFrame?.dispose();
+        _firstFrame = info;
+        if (!inResolve) {
+          setState(() {});
+        }
+      },
+      onError: (_, __) {
+        if (_stream == stream) {
+          _detachStream();
+        }
+      },
+    );
+    _stream = stream;
+    _listener = listener;
+    stream.addListener(listener);
+    inResolve = false;
+  }
+
+  @override
+  void dispose() {
+    _detachStream();
+    _firstFrame?.dispose();
+    _firstFrame = null;
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final frame = _firstFrame;
+    if (frame == null) return widget.fallback;
+    return RawImage(
+      image: frame.image,
+      fit: widget.fit,
+    );
   }
 }
 

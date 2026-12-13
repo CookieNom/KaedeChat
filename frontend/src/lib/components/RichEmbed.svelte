@@ -251,11 +251,12 @@
   }
   .embed-image {
     display: block;
-    width: 100%;
+    width: auto;
+    height: auto;
+    max-width: 100%;
     max-height: 420px;
     margin-top: 10px;
     border-radius: 6px;
-    object-fit: contain;
   }
   aside {
     width: 82px;

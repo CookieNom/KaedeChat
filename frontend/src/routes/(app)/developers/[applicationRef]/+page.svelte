@@ -1890,7 +1890,7 @@
   .panel-eyebrow {
     color: var(--accent);
     font-size: 0.72rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     letter-spacing: 0.08em;
     text-transform: uppercase;
   }
@@ -1960,7 +1960,7 @@
     color: var(--text-muted);
     text-transform: uppercase;
     letter-spacing: 0.1em;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .nav-divider {
     margin-top: 1rem;
@@ -1989,7 +1989,7 @@
   }
   .layout > nav strong {
     font-size: 0.8rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   .layout > nav small {
     display: block;
@@ -2196,7 +2196,7 @@
     color: var(--text);
     background: var(--surface-hover);
     font: inherit;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .toggle {
     grid-template-columns: auto 1fr;

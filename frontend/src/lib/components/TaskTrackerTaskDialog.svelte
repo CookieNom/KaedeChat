@@ -488,7 +488,7 @@
     color: var(--text-muted);
     font-family: var(--font-mono);
     font-size: 0.68rem;
-    font-weight: 760;
+    font-weight: var(--weight-bold);
     letter-spacing: 0.05em;
     text-transform: uppercase;
   }
@@ -511,7 +511,7 @@
     color: var(--text-soft);
     background: transparent;
     font: inherit;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
 
@@ -540,7 +540,7 @@
     gap: 0.45rem;
     color: var(--text-soft);
     font-size: 0.74rem;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
   }
 
   .wide-field {
@@ -613,7 +613,7 @@
 
   .delete-confirm {
     font-size: 0.72rem;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
   }
 
   button:disabled,

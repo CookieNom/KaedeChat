@@ -68,6 +68,16 @@ def public_user_display_name(user: User) -> str:
     return user.display_name or user.username
 
 
+def status_payload(user: User) -> dict[str, object]:
+    expiry = getattr(user, "custom_status_expires_at", None)
+    if expiry is not None and expiry <= datetime.now(UTC):
+        return {"custom_status": None, "custom_status_expires_at": None}
+    return {
+        "custom_status": user.custom_status,
+        "custom_status_expires_at": expiry.isoformat() if expiry else None,
+    }
+
+
 def user_payload(user: User) -> dict[str, object]:
     return {
         "id": str(user.id),
@@ -77,7 +87,7 @@ def user_payload(user: User) -> dict[str, object]:
         "avatar_hash": user.avatar_hash,
         "banner_hash": user.banner_hash,
         "bio": user.bio,
-        "custom_status": user.custom_status,
+        **status_payload(user),
         "profile_version": str(getattr(user, "profile_version", None) or 1),
         "e2ee_device_generation": str(getattr(user, "e2ee_device_generation", None) or 0),
         "profile_resolved": user.profile_resolved,

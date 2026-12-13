@@ -444,7 +444,7 @@
     display: grid;
     gap: 0.4rem;
     font-size: 0.82rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   input,
   select {

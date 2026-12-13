@@ -503,7 +503,7 @@
     border: 0;
     border-radius: 8px;
     font: inherit;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     text-decoration: none;
   }
   .add {
@@ -688,7 +688,7 @@
   }
   .commands code {
     color: var(--accent);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .commands p {
     margin: 0;

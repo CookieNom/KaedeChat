@@ -2,10 +2,12 @@
   import { presenceControl } from '$lib/stores/presence.svelte';
   import PresenceIndicator from '$lib/components/PresenceIndicator.svelte';
   let saveNotice = $state('');
+  let hoveredGroupMemberKey = $state<string | null>(null);
   import Toast from '$lib/components/Toast.svelte';
   import { draftKey, readDraft, writeDraft } from '$lib/chat/local-drafts';
   import { preparePrivateLinks } from '$lib/chat/link-privacy';
   import AccountPanel from '$lib/components/AccountPanel.svelte';
+  import AnimatedAssetImage from '$lib/components/AnimatedAssetImage.svelte';
   import { t } from '$lib/ui/locale';
 
   import { createUploadQueue } from '$lib/media/upload-queue';
@@ -169,6 +171,7 @@
   import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
   import { chatEntities as entities } from '$lib/stores/entities.svelte';
   import VoiceDock from '$lib/voice/VoiceDock.svelte';
+  import InCallSettings from '../../settings/InCallSettings.svelte';
   import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
@@ -2982,6 +2985,8 @@
   }}
 />
 
+<InCallSettings onOpen={() => closeMobileNavigation(false)} />
+
 {#if mobileNavigationOpen}
   <button
     class="mobile-sidebar-backdrop"
@@ -3962,10 +3967,24 @@
         <small>{channel ? (channel.recipients?.length ?? 0) + 1 : 0}</small>
       </div>
       {#if currentUser}
-        <div class="group-dm-member">
+        {@const selfKey = entityKey(currentUser)}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="group-dm-member"
+          onpointerenter={(event) => {
+            if (event.pointerType !== 'touch') hoveredGroupMemberKey = selfKey;
+          }}
+          onpointerleave={() => {
+            if (hoveredGroupMemberKey === selfKey) hoveredGroupMemberKey = null;
+          }}
+        >
           <span class="avatar avatar-small">
             {#if currentUser.avatar_hash}
-              <img src={assetUrl(currentUser.avatar_hash, 'thumbnail_128', currentUser)} alt="" />
+              <AnimatedAssetImage
+                src={assetUrl(currentUser.avatar_hash, 'thumbnail_128', currentUser)}
+                kind="avatar"
+                hovered={hoveredGroupMemberKey === selfKey}
+              />
             {:else}{currentUser.username.slice(0, 1).toUpperCase()}{/if}
           </span>
           <span
@@ -3978,10 +3997,24 @@
         </div>
       {/if}
       {#each channel?.recipients ?? [] as member (entityKey(member))}
-        <div class="group-dm-member">
+        {@const memberKey = entityKey(member)}
+        <!-- svelte-ignore a11y_no_static_element_interactions -->
+        <div
+          class="group-dm-member"
+          onpointerenter={(event) => {
+            if (event.pointerType !== 'touch') hoveredGroupMemberKey = memberKey;
+          }}
+          onpointerleave={() => {
+            if (hoveredGroupMemberKey === memberKey) hoveredGroupMemberKey = null;
+          }}
+        >
           <span class="avatar avatar-small">
             {#if member.avatar_hash}
-              <img src={assetUrl(member.avatar_hash, 'thumbnail_128', member)} alt="" />
+              <AnimatedAssetImage
+                src={assetUrl(member.avatar_hash, 'thumbnail_128', member)}
+                kind="avatar"
+                hovered={hoveredGroupMemberKey === memberKey}
+              />
             {:else}{member.username.slice(0, 1).toUpperCase()}{/if}
           </span>
           <span><strong>{userDisplayName(member)}</strong><small>{member.handle}</small></span>

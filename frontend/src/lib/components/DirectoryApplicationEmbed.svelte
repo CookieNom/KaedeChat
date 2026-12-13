@@ -199,7 +199,7 @@
     padding: 8px 12px;
     color: var(--text);
     background: var(--surface-hover);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     text-decoration: none;
   }
   .actions a.add {

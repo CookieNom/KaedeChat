@@ -26,9 +26,11 @@
 
   let {
     compact = false,
+    onSaveChanges,
     onSaved
   }: {
     compact?: boolean;
+    onSaveChanges?: () => Promise<void>;
     onSaved?: (state: PresenceStatePayload) => void;
   } = $props();
 
@@ -48,7 +50,7 @@
   // Inline editor state
   let editing = $state(false);
   let editingId = $state<string | null>(null);
-  let editorSchedules: PresenceScheduleRule[] = [];
+  let editorSchedules = $state.raw<PresenceScheduleRule[]>([]);
   let draftName = $state('');
   let draftStatus = $state<PresencePreference>('dnd');
   let draftDays = $state<number[]>([0, 1, 2, 3, 4, 5, 6]);
@@ -73,8 +75,42 @@
   const draftIsOvernight = $derived(draftEndMinute < draftStartMinute);
   const draftSameTime = $derived(draftStartMinute === draftEndMinute);
   const draftValid = $derived(
-    draftName.trim().length > 0 && draftDays.length > 0 && !draftSameTime
+    draftName.trim().length > 0 &&
+      draftDays.length > 0 &&
+      !!draftStart &&
+      !!draftEnd &&
+      !draftSameTime
   );
+
+  export function hasChanges() {
+    if (!editing || !editingId) return false;
+    const original = editorSchedules.find((rule) => rule.id === editingId);
+    return (
+      !!original &&
+      (draftName.trim() !== original.name ||
+        draftStatus !== original.status ||
+        draftDays.length !== original.days.length ||
+        draftDays.some((day) => !original.days.includes(day)) ||
+        draftStart !== minuteToTimeInput(original.start_minute) ||
+        draftEnd !== minuteToTimeInput(original.end_minute))
+    );
+  }
+
+  export function isValid() {
+    return !hasChanges() || draftValid;
+  }
+
+  export function discard() {
+    editing = false;
+    editingId = null;
+    error = '';
+  }
+
+  export async function save() {
+    if (!hasChanges()) return '';
+    await saveEditor();
+    return error;
+  }
 
   const zoneClock = $derived.by(() => {
     const options: Intl.DateTimeFormatOptions = {
@@ -275,8 +311,7 @@
     return `sched_${Math.random().toString(36).slice(2, 10)}`;
   }
 
-  async function saveEditor(event: SubmitEvent) {
-    event.preventDefault();
+  async function saveEditor() {
     if (!draftValid || busy) return;
     const cleanedName = draftName.trim().slice(0, 32);
     const nextRule: PresenceScheduleRule = {
@@ -295,7 +330,11 @@
     if (!currentState?.timezone && deviceTimezone) {
       body.presence_timezone = deviceTimezone;
     }
-    await persistPatch(body, editingId ? 'Schedule updated.' : 'Schedule added.', editorSchedules);
+    await persistPatch(
+      body,
+      editingId ? (onSaveChanges ? '' : 'Schedule updated.') : 'Schedule added.',
+      editorSchedules
+    );
     if (!error) {
       editing = false;
       editingId = null;
@@ -458,17 +497,21 @@
   </div>
 
   {#if editing}
-    <form class="schedule-editor" onsubmit={saveEditor}>
+    <form
+      class="schedule-editor"
+      onsubmit={(event) => {
+        event.preventDefault();
+        if (editingId && onSaveChanges) void onSaveChanges();
+        else void saveEditor();
+      }}
+    >
       <div class="editor-header">
         <h3>{editingId ? 'Edit schedule' : 'New schedule'}</h3>
         <button
           type="button"
           class="secondary-button compact-btn"
           disabled={busy}
-          onclick={() => {
-            editing = false;
-            editingId = null;
-          }}
+          onclick={discard}
         >
           Cancel
         </button>
@@ -562,11 +605,17 @@
         {/if}
       </div>
 
-      <div class="editor-actions">
-        <button type="submit" class="primary-button" disabled={busy || !draftValid}>
-          {busy ? 'Saving…' : editingId ? 'Save changes' : 'Add schedule'}
-        </button>
-      </div>
+      {#if !editingId || !onSaveChanges}
+        <div class="editor-actions">
+          <button
+            type="submit"
+            class="primary-button"
+            disabled={busy || !draftValid || (!!editingId && !hasChanges())}
+          >
+            {busy ? 'Saving…' : editingId ? 'Save changes' : 'Add schedule'}
+          </button>
+        </div>
+      {/if}
     </form>
   {:else}
     <div class="toolbar">
@@ -754,7 +803,7 @@
 
   .live-banner-copy strong {
     font-size: 0.84rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     line-height: 1.3;
   }
 
@@ -985,7 +1034,7 @@
   .empty-schedules p {
     margin: 0;
     font-size: 0.88rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     color: var(--text-soft);
   }
 
@@ -1179,7 +1228,7 @@
   .field > span,
   .days-header > span {
     font-size: 0.8rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     color: var(--text-soft);
   }
 

@@ -42,6 +42,7 @@
   }
 
   let devices = $state<Device[]>([]);
+  const active = $derived(devices.some((device) => !device.revoked_at));
   let currentDeviceId = $state('');
   let passphrase = $state('');
   let confirmPassphrase = $state('');
@@ -187,15 +188,13 @@
 </script>
 
 <div class="settings-card security-card e2ee-card">
-  <div class="security-label">
+  <div class="settings-card-row">
     <div>
       <strong>{$t('ui_end_to_end_encryption_identity_3d8edec4')}</strong>
       <p>{$t('ui_your_account_has_one_portable_mls_identity_yo_c344f4eb')}</p>
     </div>
-    <span
-      >{devices.some((device) => !device.revoked_at)
-        ? $t('ui_active_92340695')
-        : $t('ui_not_active_4505af92')}</span
+    <span class="status-chip" class:positive-chip={active}
+      >{active ? $t('ui_active_92340695') : $t('ui_not_active_4505af92')}</span
     >
   </div>
 
@@ -296,7 +295,6 @@
     display: grid;
     gap: 0.75rem;
   }
-  .security-label,
   .e2ee-devices > div,
   .form-actions {
     display: flex;
@@ -312,6 +310,9 @@
   p {
     margin: 0.3rem 0 0;
   }
+  .e2ee-devices:empty {
+    display: none;
+  }
   .e2ee-devices > div {
     border-top: 1px solid var(--line);
     padding-top: 0.75rem;
@@ -321,7 +322,6 @@
     gap: 0.2rem;
   }
   @media (max-width: 640px) {
-    .security-label,
     .e2ee-devices > div,
     .form-actions {
       align-items: stretch;

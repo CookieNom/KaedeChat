@@ -360,7 +360,7 @@
     color: var(--text-muted);
     background: var(--surface-raised);
     font-size: 0.7rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   input,

@@ -124,9 +124,10 @@
   img,
   video {
     display: block;
-    width: 100%;
+    width: auto;
+    height: auto;
+    max-width: 100%;
     max-height: 300px;
-    object-fit: contain;
     margin-top: 0.5rem;
     border-radius: 6px;
   }

@@ -557,7 +557,7 @@
   .intro > span {
     color: var(--text-muted);
     font-size: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     letter-spacing: 0.05em;
     text-transform: uppercase;
   }
@@ -573,7 +573,7 @@
     padding: 0.48rem 0.75rem;
     color: var(--text);
     background: var(--surface);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     text-decoration: none;
   }
   .list {
@@ -638,12 +638,15 @@
   .channel-access fieldset {
     display: grid;
     max-height: 18rem;
-    gap: 0.45rem;
+    gap: var(--space-xs);
     margin: 0.65rem 0;
     overflow: auto;
     border: 1px solid var(--line);
-    border-radius: 9px;
+    border-radius: var(--radius-md);
     padding: 0.75rem;
+  }
+  .channel-access fieldset legend {
+    padding: 0 0.35rem;
   }
   .channel-access label {
     display: flex;
@@ -652,7 +655,7 @@
   }
   summary {
     cursor: pointer;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   h3 {
     margin: 0.8rem 0 0.35rem;

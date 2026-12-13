@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { statusText, statusClock } from '$lib/chat/status';
   import { t } from '$lib/ui/locale';
 
   import { assetUrl } from '$lib/media/assets';
@@ -10,6 +11,7 @@
   } from '$lib/chat/members';
   import type { GuildMemberSummary, PresenceStatus, Role, UserSummary } from '$lib/chat/types';
   import { isApplicationUser, userPublicHandle } from '$lib/chat/users';
+  import AnimatedAssetImage from './AnimatedAssetImage.svelte';
   import Icon from './Icon.svelte';
 
   let {
@@ -27,12 +29,15 @@
   } = $props();
 
   const groups = $derived(groupGuildMembers(members, (member) => presenceFor(member.user), roles));
+  let hoveredMemberKey = $state<string | null>(null);
 </script>
 
 {#snippet memberRow(member: GuildMemberSummary, offline: boolean)}
   {@const presence = presenceFor(member.user)}
+  {@const status = statusText(member.user, $statusClock)}
   {@const displayName = memberDisplayName(member)}
   {@const nameColor = memberRoleColor(member, roles)}
+  {@const memberKey = `${member.user.id}@${member.user.origin_domain}`}
   <button
     class:offline
     class="roster-member"
@@ -40,10 +45,20 @@
     title={userPublicHandle(member.user) ?? displayName}
     oncontextmenu={(event) => onProfile(member.user, event)}
     onclick={(event) => onProfile(member.user, event)}
+    onpointerenter={(event) => {
+      if (event.pointerType !== 'touch') hoveredMemberKey = memberKey;
+    }}
+    onpointerleave={() => {
+      if (hoveredMemberKey === memberKey) hoveredMemberKey = null;
+    }}
   >
     <span class="roster-avatar" aria-hidden="true">
       {#if member.user.avatar_hash}
-        <img src={assetUrl(member.user.avatar_hash, 'thumbnail_128', member.user)} alt="" />
+        <AnimatedAssetImage
+          src={assetUrl(member.user.avatar_hash, 'thumbnail_128', member.user)}
+          kind="avatar"
+          hovered={hoveredMemberKey === memberKey}
+        />
       {:else}
         {displayName.slice(0, 1).toUpperCase()}
       {/if}
@@ -55,8 +70,8 @@
             >{$t('ui_app_b7179fe7')}</small
           >{/if}</span
       >
-      {#if member.user.custom_status?.trim()}
-        <small title={member.user.custom_status}>{member.user.custom_status.trim()}</small>
+      {#if status}
+        <small title={status}>{status}</small>
       {/if}
     </span>
   </button>
@@ -242,7 +257,8 @@
     font-weight: 800;
   }
 
-  .roster-avatar img {
+  .roster-avatar :global(img),
+  .roster-avatar :global(canvas) {
     width: 100%;
     height: 100%;
     border-radius: inherit;
@@ -289,7 +305,7 @@
 
   .roster-member-copy strong {
     font-size: 0.79rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
 
   .roster-member-copy small {

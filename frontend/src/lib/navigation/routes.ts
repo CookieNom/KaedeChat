@@ -55,3 +55,16 @@ export function channelSettingsPath(
 export function directMessagePath(channel: FederatedIdentity): string {
   return resolve(`home/${encodeURIComponent(entityRef(channel))}`);
 }
+
+export function inCallSettingsPath(conversation: URL, hash: string): string {
+  const url = new URL(conversation);
+  url.searchParams.set('settings', 'user');
+  return url.pathname + url.search + hash;
+}
+
+export function inCallSettingsReturnPath(url: Pick<URL, 'pathname' | 'search'>): string | null {
+  const query = new URLSearchParams(url.search);
+  if (query.get('settings') !== 'user' || url.pathname === resolve('settings')) return null;
+  query.delete('settings');
+  return url.pathname + (query.size ? `?${query}` : '');
+}

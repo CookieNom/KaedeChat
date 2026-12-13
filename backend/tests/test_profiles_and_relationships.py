@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -93,6 +93,22 @@ def test_profile_patch_requires_a_field_and_bounds_public_text() -> None:
         ProfilePatch()
     with pytest.raises(ValidationError):
         ProfilePatch(custom_status="x" * 129)
+    for minutes in [0, -1, 10081]:
+        with pytest.raises(ValidationError):
+            ProfilePatch(custom_status="🎵", custom_status_duration_minutes=minutes)
+    with pytest.raises(ValidationError):
+        ProfilePatch(custom_status_duration_minutes=60)
+
+
+def test_expired_status_is_hidden_before_cleanup() -> None:
+    from app.chat.payloads import status_payload
+
+    user = User(
+        custom_status="🎵 Listening", custom_status_expires_at=datetime.max.replace(tzinfo=UTC)
+    )
+    assert status_payload(user)["custom_status"] == "🎵 Listening"
+    user.custom_status_expires_at = datetime.min.replace(tzinfo=UTC)
+    assert status_payload(user) == {"custom_status": None, "custom_status_expires_at": None}
     with pytest.raises(ValidationError):
         ProfilePatch(bio="x\x00y")
 
@@ -107,11 +123,15 @@ def test_federated_profile_carries_all_mutable_versioned_fields() -> None:
         banner_hash="banner",
         bio="About Maple",
         custom_status="Out walking",
+        custom_status_expires_at=datetime.min.replace(tzinfo=UTC),
         profile_version=7,
     )
     assert profile.profile_version == 7
     assert profile.bio == "About Maple"
     assert profile.custom_status == "Out walking"
+    from app.federation.replication import client_user_payload_from_profile
+
+    assert client_user_payload_from_profile(profile)["custom_status"] is None
 
 
 @pytest.mark.asyncio
@@ -1019,6 +1039,39 @@ async def test_guild_profile_relay_preserves_exact_user_home_signature(
             raw_source,
             guild_ref=(70, "guild.example"),
         )
+
+
+@pytest.mark.asyncio
+async def test_status_deadline_can_be_kept_removed_or_replaced(monkeypatch):
+    from app.api import users
+
+    user = User(id=7, origin_domain="home.test", profile_version=1, custom_status=None)
+    session = SimpleNamespace(scalar=AsyncMock(return_value=user), commit=AsyncMock())
+    monkeypatch.setattr(users, "queue_profile_updates", AsyncMock(return_value=[]))
+    monkeypatch.setattr(users, "publish_dispatch", AsyncMock())
+    monkeypatch.setattr(users, "get_me", AsyncMock(return_value={}))
+
+    async def update(patch: ProfilePatch) -> None:
+        await users.patch_me(
+            patch,
+            SimpleNamespace(user=user),
+            session,
+            Mock(),
+            Mock(),
+            SimpleNamespace(domain="home.test"),
+        )
+
+    before = datetime.now(UTC)
+    await update(ProfilePatch(custom_status="🎵", custom_status_duration_minutes=60))
+    deadline = user.custom_status_expires_at
+    assert before + timedelta(hours=1) <= deadline <= datetime.now(UTC) + timedelta(hours=1)
+    await update(ProfilePatch(custom_status="🎵 Music"))
+    assert user.custom_status_expires_at == deadline
+    await update(ProfilePatch(custom_status="🎵 Music", custom_status_duration_minutes=None))
+    assert user.custom_status_expires_at is None
+    await update(ProfilePatch(custom_status="Reading", custom_status_duration_minutes=15))
+    await update(ProfilePatch(custom_status=None))
+    assert user.custom_status is None and user.custom_status_expires_at is None
 
 
 @pytest.mark.asyncio

@@ -946,7 +946,7 @@
   }
   label > span {
     font-size: 13px;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   label small {
     color: var(--text-muted, #9c938a);

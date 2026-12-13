@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Icon from './Icon.svelte';
   import { t } from '$lib/ui/locale';
 
   import { userErrorMessage } from '$lib/api/client';
@@ -98,8 +99,9 @@
   }
 </script>
 
-<section id="authorized-apps" class="authorized-apps">
-  <header>
+<section id="authorized-apps" class="settings-section authorized-apps">
+  <header class="settings-section-heading">
+    <span class="section-icon"><Icon name="grid" /></span>
     <div>
       <h2>{$t('ui_authorized_apps_c3ecd1b4')}</h2>
       <p>{$t('ui_manage_apps_installed_for_your_account_and_wh_c1a417cb')}</p>
@@ -109,17 +111,20 @@
   {#if error}<p class="error" role="alert">{error}</p>{/if}
   {#if notice}<p class="notice" role="status">{notice}</p>{/if}
 
-  <p class="install-guidance">
-    {$t('ui_install_an_app_from_its_reviewed_78e20714')}
-    <strong>{$t('ui_add_app_3de6a773')}</strong>
-    {$t('ui_invitation_kaede_will_show_the_app_s_supporte_333b24e8')}
-  </p>
+  <div class="settings-card">
+    <p class="install-guidance">
+      {$t('ui_install_an_app_from_its_reviewed_78e20714')}
+      <strong>{$t('ui_add_app_3de6a773')}</strong>
+      {$t('ui_invitation_kaede_will_show_the_app_s_supporte_333b24e8')}
+    </p>
 
-  {#if loading}
-    <p class="muted">{$t('ui_loading_authorized_apps_8e54fce1')}</p>
-  {:else if installations.length === 0}
-    <p class="muted">{$t('ui_you_have_not_installed_any_apps_for_your_acco_05df2fd5')}</p>
-  {:else}
+    {#if loading}
+      <p class="muted">{$t('ui_loading_authorized_apps_8e54fce1')}</p>
+    {:else if installations.length === 0}
+      <p class="muted">{$t('ui_you_have_not_installed_any_apps_for_your_acco_05df2fd5')}</p>
+    {/if}
+  </div>
+  {#if !loading && installations.length}
     <div class="installation-list">
       {#each installations as installation (installation.id)}
         {@const unavailableReason = userApplicationInstallationUnavailableReason(installation)}
@@ -209,9 +214,8 @@
 </section>
 
 <style>
-  .authorized-apps {
-    display: grid;
-    gap: 14px;
+  .authorized-apps .installation-list {
+    margin-top: 12px;
   }
   header h2,
   header p,
@@ -247,7 +251,7 @@
     color: var(--text);
     background: var(--surface-raised);
     font: inherit;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
   button:disabled {

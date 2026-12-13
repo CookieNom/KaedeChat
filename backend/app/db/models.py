@@ -207,6 +207,9 @@ class User(Base, FederatedIdMixin, TimestampMixin):
     banner_hash: Mapped[str | None] = mapped_column(String(128))
     bio: Mapped[str | None] = mapped_column(String(500))
     custom_status: Mapped[str | None] = mapped_column(String(128))
+    custom_status_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), index=True
+    )
     password_hash: Mapped[str | None] = mapped_column(Text)
     password_kdf_version: Mapped[int | None] = mapped_column(SmallInteger)
     password_auth_salt: Mapped[bytes | None] = mapped_column(LargeBinary(16))

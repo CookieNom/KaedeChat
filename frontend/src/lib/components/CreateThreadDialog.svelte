@@ -150,7 +150,7 @@
   label {
     color: var(--text-soft);
     font-size: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   input {
@@ -180,7 +180,7 @@
     padding: 0.5rem 0.9rem;
     color: var(--text-soft);
     background: transparent;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
 
   footer .primary {

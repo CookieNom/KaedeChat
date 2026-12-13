@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { beforeNavigate, goto } from '$app/navigation';
+  import { inCallSettingsPath } from '$lib/navigation/routes';
   import { recentRegionalLatency, type RegionalProbe } from './rtc-probes';
   import { activeVoice } from './active.svelte';
   import ListeningVolume from './ListeningVolume.svelte';
@@ -741,6 +743,20 @@
   const releasePushToTalk = () => {
     if (voice.pushToTalkRequired) void voice.stopPushToTalk().catch(() => undefined);
   };
+
+  beforeNavigate((navigation) => {
+    if (
+      !navigation.from ||
+      navigation.to?.route.id !== '/(app)/settings' ||
+      (!preparingRTC && !voice.connecting && !voice.connected)
+    )
+      return;
+
+    // Keep the call's audio, permission checks and gateway handlers on the same route.
+    navigation.cancel();
+    releasePushToTalk();
+    void goto(inCallSettingsPath(navigation.from.url, navigation.to.url.hash));
+  });
 
   const releasePushToTalkWhenHidden = () => {
     if (document.visibilityState !== 'visible') releasePushToTalk();
@@ -1915,7 +1931,7 @@
     background: transparent;
     font: inherit;
     font-size: 0.74rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
 
@@ -1968,7 +1984,7 @@
     color: var(--on-accent);
     border-color: var(--maple);
     font-size: 0.74rem;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
     cursor: pointer;
     transition: filter 140ms ease;
   }
@@ -2083,7 +2099,7 @@
     background: rgb(0 0 0 / 72%);
     color: white;
     font-size: 0.72rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     backdrop-filter: blur(8px);
   }
 
@@ -2492,7 +2508,7 @@
 
   .push-to-talk-button span {
     font-size: 0.72rem;
-    font-weight: 760;
+    font-weight: var(--weight-bold);
   }
 
   .control-button.off,

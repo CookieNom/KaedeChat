@@ -423,7 +423,7 @@
     background: var(--surface-raised);
     font: inherit;
     font-size: 0.72rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
   button:disabled {

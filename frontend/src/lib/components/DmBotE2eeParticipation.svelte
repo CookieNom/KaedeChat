@@ -280,7 +280,7 @@
   }
   label {
     margin-top: 0.85rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   select {
     border: 1px solid var(--line);

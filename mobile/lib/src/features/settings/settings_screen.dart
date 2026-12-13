@@ -22,6 +22,7 @@ import 'package:kaede_mobile/src/features/settings/developer_portal_screen.dart'
 import 'package:kaede_mobile/src/features/settings/instance_administration_screen.dart';
 import 'package:kaede_mobile/src/features/settings/reports_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:kaede_mobile/src/features/shared/profile_editor.dart';
 import 'package:kaede_mobile/src/features/shared/push_diagnostics_button.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
@@ -44,7 +45,6 @@ final class SettingsScreen extends ConsumerStatefulWidget {
 
 final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   final _displayName = TextEditingController();
-  final _customStatus = TextEditingController();
   final _bio = TextEditingController();
   Map<String, Object?> _settings = <String, Object?>{};
   List<Map<String, Object?>> _sessions = const [];
@@ -344,7 +344,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void initState() {
     super.initState();
-    for (final field in [_displayName, _customStatus, _bio]) {
+    for (final field in [_displayName, _bio]) {
       field.addListener(_profileEdited);
     }
     _load();
@@ -368,7 +368,6 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   @override
   void dispose() {
     _displayName.dispose();
-    _customStatus.dispose();
     _bio.dispose();
     super.dispose();
   }
@@ -395,7 +394,6 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             results[2] as List<UserApplicationInstallation>;
         _adminAvailable = results[3] as bool;
         _displayName.text = user?.displayName ?? '';
-        _customStatus.text = user?.customStatus ?? '';
         _bio.text = user?.bio ?? '';
         _biometricLock = preferences.getBool('biometric_lock') ?? false;
         _biometricLockTimeout =
@@ -463,7 +461,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     style: TextStyle(
                       color: context.kaede.warning,
                       fontSize: 11,
-                      fontWeight: FontWeight.w800,
+                      fontWeight: FontWeight.w700,
                       letterSpacing: .7,
                     ),
                   ),
@@ -733,24 +731,18 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 SettingsField(
                   label: L10n.of(context).ui_display_name_698fa38c,
                   controller: _displayName,
-                  enabled: !_saving,
-                ),
-                SizedBox(height: 16),
-                SettingsField(
-                  label: L10n.of(context).ui_custom_status_91dc0394,
-                  controller: _customStatus,
-                  maxLength: 128,
+                  maxLength: 100,
                   enabled: !_saving,
                 ),
                 SizedBox(height: 16),
                 SettingsField(
                   label: L10n.of(context).ui_about_me_974d6f90,
                   controller: _bio,
-                  maxLines: 4,
+                  maxLines: 3,
                   maxLength: 500,
                   enabled: !_saving,
                 ),
-                SizedBox(height: 18),
+                SizedBox(height: 16),
                 ActionButton(
                   onPressed: _saving || !_profileChanged ? null : _saveProfile,
                   icon: _saving
@@ -986,6 +978,26 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 mode: LaunchMode.externalApplication),
             child: Text(L10n.of(context).language_contribute),
           ),
+          SettingsSwitchRow(
+            title: 'Always play animated guild icons',
+            subtitle: 'When off, animated guild icons stay still in the rail.',
+            value: mobile.alwaysPlayAnimatedGuildIcons,
+            onChanged: _saving
+                ? null
+                : (value) => _saveNotification(
+                    'always_play_animated_guild_icons', value),
+            divider: true,
+          ),
+          SettingsSwitchRow(
+            title: 'Always play animated profile pictures',
+            subtitle:
+                "When off, animated profile pictures stay still in chat and member lists, and play when you open a user's profile.",
+            value: mobile.alwaysPlayAnimatedAvatars,
+            onChanged: _saving
+                ? null
+                : (value) =>
+                    _saveNotification('always_play_animated_avatars', value),
+          ),
           SettingsSectionHeader(L10n.of(context).ui_notifications_381d190f,
               subheading: usesRelay
                   ? L10n.of(context)
@@ -1036,7 +1048,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 : () => _setPushEnabled(false),
           ),
           if (mobile.pushWarning case final warning?) ...[
-            SizedBox(height: 10),
+            SizedBox(height: 8),
             DecoratedBox(
               decoration: BoxDecoration(
                 color: context.kaede.warning.withValues(alpha: 0.12),
@@ -1572,7 +1584,6 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
   bool get _profileChanged {
     final user = ref.read(mobileControllerProvider).user;
     return _displayName.text.trim() != (user?.displayName ?? '') ||
-        _customStatus.text.trim() != (user?.customStatus ?? '') ||
         _bio.text.trim() != (user?.bio ?? '');
   }
 
@@ -1585,9 +1596,6 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           .updateProfile(<String, Object?>{
         'display_name':
             _displayName.text.trim().isEmpty ? null : _displayName.text.trim(),
-        'custom_status': _customStatus.text.trim().isEmpty
-            ? null
-            : _customStatus.text.trim(),
         'bio': _bio.text.trim().isEmpty ? null : _bio.text.trim(),
       });
       await ref.read(mobileControllerProvider.notifier).refreshNavigation();
@@ -1938,10 +1946,10 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 Text(L10n.of(context)
                     .ui_enter_this_setup_key_in_your_authenticator_ap_b81703ff),
-                SizedBox(height: 14),
+                SizedBox(height: 12),
                 SelectableText(secret,
                     style: TextStyle(
-                        fontFamily: 'monospace', fontWeight: FontWeight.w800)),
+                        fontFamily: 'monospace', fontWeight: FontWeight.w700)),
                 if (uri.isNotEmpty) ...[
                   SizedBox(height: 8),
                   ExpansionTile(
@@ -2009,7 +2017,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
               children: [
                 Text(L10n.of(context)
                     .ui_each_code_can_be_used_once_if_you_lose_your_a_5e78a307),
-                SizedBox(height: 14),
+                SizedBox(height: 12),
                 SelectableText(codes.join('\\n'),
                     style: TextStyle(fontFamily: 'monospace')),
               ],
@@ -2387,14 +2395,17 @@ class _AccountHero extends StatelessWidget {
         Padding(
           padding: EdgeInsets.fromLTRB(4, 0, 4, 4),
           child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               SizedBox(
                 width: 84,
-                height: 84,
+                height: 60,
                 child: Stack(
                   clipBehavior: Clip.none,
                   children: [
                     Positioned.fill(
+                      top: -32,
+                      bottom: 8,
                       child: Material(
                         color: settingsSurface(context),
                         shape: CircleBorder(),
@@ -2439,32 +2450,39 @@ class _AccountHero extends StatelessWidget {
                   ],
                 ),
               ),
-              SizedBox(width: 14),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      user?.name ?? 'Your account',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 22,
-                        fontWeight: FontWeight.w800,
-                        letterSpacing: -.4,
-                      ),
-                    ),
-                    SizedBox(height: 2),
-                    Text(
-                      user?.handle ?? '',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        color: context.kaede.muted,
-                        fontSize: 13.5,
-                      ),
-                    ),
-                  ],
+              const SizedBox(width: 14),
+              if (user != null)
+                Flexible(
+                    child: Padding(
+                        padding: const EdgeInsets.only(top: 6),
+                        child:
+                            ProfileStatusBubble(user: user!, editable: true))),
+            ],
+          ),
+        ),
+        Padding(
+          padding: const EdgeInsets.only(left: 6, top: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                user?.name ?? 'Your account',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 22,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -.4,
+                ),
+              ),
+              SizedBox(height: 2),
+              Text(
+                user?.handle ?? '',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  color: context.kaede.muted,
+                  fontSize: 13.5,
                 ),
               ),
             ],

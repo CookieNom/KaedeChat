@@ -268,8 +268,8 @@
     margin: 0;
     padding: 0.25rem 0.5rem;
     color: var(--text-muted);
-    font-size: 0.62rem;
-    font-weight: 760;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-bold);
   }
 
   .app-command-submenu button {
@@ -277,12 +277,19 @@
     justify-items: start;
   }
 
+  .app-command-submenu button > span {
+    overflow: hidden;
+    width: 100%;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
   .app-command-submenu small {
     overflow: hidden;
     width: 100%;
     color: var(--text-muted);
-    font-size: 0.62rem;
-    font-weight: 560;
+    font-size: var(--text-xs);
+    font-weight: var(--weight-regular);
     text-overflow: ellipsis;
     white-space: nowrap;
   }
@@ -301,8 +308,8 @@
     padding: 8px 12px;
     color: var(--text);
     background: var(--surface-subtle);
-    font-size: 0.7rem;
-    font-weight: 720;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-semibold);
     white-space: nowrap;
     cursor: pointer;
   }

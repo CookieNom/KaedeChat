@@ -309,6 +309,47 @@ def history_status_key(user_domain: str, user_id: int) -> str:
     return f"{HISTORY_STATUS_KEY_PREFIX}:{user_domain}:{user_id}"
 
 
+@broker.task(task_name="profile.expire_statuses", schedule=[{"cron": "* * * * *"}])
+@observed_job("profile.expire_statuses")
+async def expire_custom_statuses() -> int:
+    from app.federation.relationships import queue_profile_updates
+
+    settings = get_settings()
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    try:
+        async with sessionmaker() as session:
+            users = list(
+                await session.scalars(
+                    select(User)
+                    .where(User.is_local, User.custom_status_expires_at <= datetime.now(UTC))
+                    .order_by(User.custom_status_expires_at)
+                    .limit(100)
+                    .with_for_update(skip_locked=True)
+                )
+            )
+            destinations: set[str] = set()
+            for user in users:
+                user.custom_status = None
+                user.custom_status_expires_at = None
+                user.profile_version += 1
+                destinations.update(await queue_profile_updates(session, settings, user))
+            await session.commit()
+            for user in users:
+                await publish_dispatch(
+                    redis,
+                    user_topic(user.origin_domain, user.id),
+                    "USER_UPDATE",
+                    user_payload(user),
+                )
+            for destination in destinations:
+                await enqueue_best_effort(federation_deliver, destination)
+            return len(users)
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
 @broker.task(task_name="presence.schedule_sweep", schedule=[{"cron": "* * * * *"}])
 @observed_job("presence.schedule_sweep")
 async def presence_schedule_sweep() -> int:

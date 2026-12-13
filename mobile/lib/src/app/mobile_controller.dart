@@ -520,6 +520,8 @@ final class MobileState {
     this.themePreference = KaedeThemePreference.system,
     this.localePreference = 'en-US',
     this.developerMode = false,
+    this.alwaysPlayAnimatedGuildIcons = false,
+    this.alwaysPlayAnimatedAvatars = false,
     this.notificationSettings = const <String, bool>{},
     this.guildNotificationLevels = const <String, String>{},
     this.unreadCounts = const <EntityRef, int>{},
@@ -571,6 +573,8 @@ final class MobileState {
   final KaedeThemePreference themePreference;
   final String localePreference;
   final bool developerMode;
+  final bool alwaysPlayAnimatedGuildIcons;
+  final bool alwaysPlayAnimatedAvatars;
   final Map<String, bool> notificationSettings;
   final Map<String, String> guildNotificationLevels;
   final Map<EntityRef, int> unreadCounts;
@@ -684,6 +688,8 @@ final class MobileState {
     KaedeThemePreference? themePreference,
     String? localePreference,
     bool? developerMode,
+    bool? alwaysPlayAnimatedGuildIcons,
+    bool? alwaysPlayAnimatedAvatars,
     Map<String, bool>? notificationSettings,
     Map<String, String>? guildNotificationLevels,
     Map<EntityRef, int>? unreadCounts,
@@ -743,6 +749,10 @@ final class MobileState {
         themePreference: themePreference ?? this.themePreference,
         localePreference: localePreference ?? this.localePreference,
         developerMode: developerMode ?? this.developerMode,
+        alwaysPlayAnimatedGuildIcons:
+            alwaysPlayAnimatedGuildIcons ?? this.alwaysPlayAnimatedGuildIcons,
+        alwaysPlayAnimatedAvatars:
+            alwaysPlayAnimatedAvatars ?? this.alwaysPlayAnimatedAvatars,
         notificationSettings: notificationSettings ?? this.notificationSettings,
         guildNotificationLevels:
             guildNotificationLevels ?? this.guildNotificationLevels,
@@ -2150,6 +2160,10 @@ final class MobileController extends StateNotifier<MobileState> {
       themePreference: parseThemePreference(settings['theme']),
       localePreference: normalizeLanguage(settings['locale']),
       developerMode: parseDeveloperMode(rawNotifications),
+      alwaysPlayAnimatedGuildIcons:
+          parseAlwaysPlayAnimatedGuildIcons(rawNotifications),
+      alwaysPlayAnimatedAvatars:
+          parseAlwaysPlayAnimatedAvatars(rawNotifications),
       notificationSettings: notifications,
       guildNotificationLevels: guildNotificationLevels,
       readPositions: badges.positions,
@@ -2965,6 +2979,13 @@ final class MobileController extends StateNotifier<MobileState> {
       developerMode: settings.containsKey('notification_settings')
           ? parseDeveloperMode(rawNotifications)
           : state.developerMode,
+      alwaysPlayAnimatedGuildIcons:
+          settings.containsKey('notification_settings')
+              ? parseAlwaysPlayAnimatedGuildIcons(rawNotifications)
+              : state.alwaysPlayAnimatedGuildIcons,
+      alwaysPlayAnimatedAvatars: settings.containsKey('notification_settings')
+          ? parseAlwaysPlayAnimatedAvatars(rawNotifications)
+          : state.alwaysPlayAnimatedAvatars,
     );
     unawaited(setAppLanguage(state.localePreference));
     _setDegradedWarning(DegradedFeature.accountSettings, null);

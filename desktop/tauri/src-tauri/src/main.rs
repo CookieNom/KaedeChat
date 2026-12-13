@@ -4143,13 +4143,6 @@ fn audio_capture_or_output_changed(
         || previous.automatic_gain_control != next.automatic_gain_control
 }
 
-fn voice_publish_settings_changed(
-    previous: &DesktopPreferences,
-    next: &DesktopPreferences,
-) -> bool {
-    previous.audio_quality != next.audio_quality || previous.opus_dtx != next.opus_dtx
-}
-
 async fn rollback_preferences_and_hotkeys(
     app: &AppHandle,
     state: &NativeState,
@@ -4190,7 +4183,6 @@ async fn native_preferences_set(
     // Local diagnostics is toggled explicitly via native_diagnostics_set_enabled.
     preferences.diagnostics_enabled = previous.diagnostics_enabled;
     let reconfigure_audio = audio_capture_or_output_changed(&previous, &preferences);
-    let restart_voice = voice_publish_settings_changed(&previous, &preferences);
     let hotkey_result = {
         let mut hotkey = state.hotkey.lock();
         replace_global_hotkeys(
@@ -4234,18 +4226,9 @@ async fn native_preferences_set(
         ));
     }
     *state.preferences.write().await = preferences.clone();
-    if restart_voice {
-        let restart = state
-            .voice_install
-            .reserve_restart(&state.voice_target)
-            .await;
-        if let Some((generation, target)) = restart
-            && let Err(error) = join_native_voice_reserved(target, None, &state, generation).await
-        {
-            rollback_preferences_and_hotkeys(&app, &state, previous).await;
-            return Err(error);
-        }
-    } else if reconfigure_audio {
+    // Bitrate and DTX are set when publishing the microphone on the next join.
+    // Replacing the room here would also interrupt the camera and screen share.
+    if reconfigure_audio {
         let completion = {
             let voice = state.voice.lock().await;
             if let Some(handle) = voice.as_ref() {
@@ -5318,7 +5301,7 @@ mod tests {
     }
 
     #[test]
-    fn audio_device_changes_hot_swap_while_publish_codec_changes_restart() {
+    fn audio_devices_hot_swap_and_publish_options_apply_on_join() {
         let base = super::DesktopPreferences::default();
         let mut switched_devices = base.clone();
         switched_devices.input_device = Some(super::DevicePreference {
@@ -5333,26 +5316,14 @@ mod tests {
             &base,
             &switched_devices
         ));
-        assert!(!super::voice_publish_settings_changed(
-            &base,
-            &switched_devices
-        ));
 
-        let mut changed_quality = base.clone();
-        changed_quality.audio_quality = super::AudioQualityPreference::High;
-        assert!(!super::audio_capture_or_output_changed(
-            &base,
-            &changed_quality
-        ));
-        assert!(super::voice_publish_settings_changed(
-            &base,
-            &changed_quality
-        ));
-
-        let mut changed_dtx = base.clone();
-        changed_dtx.opus_dtx = !base.opus_dtx;
-        assert!(!super::audio_capture_or_output_changed(&base, &changed_dtx));
-        assert!(super::voice_publish_settings_changed(&base, &changed_dtx));
+        let mut next_join = base.clone();
+        next_join.audio_quality = super::AudioQualityPreference::High;
+        next_join.opus_dtx = !base.opus_dtx;
+        assert!(!super::audio_capture_or_output_changed(&base, &next_join));
+        let publish = super::media_publish_settings(&next_join);
+        assert_eq!(publish.audio_max_bitrate, 96_000);
+        assert_eq!(publish.opus_dtx, next_join.opus_dtx);
     }
 
     #[test]

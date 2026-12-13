@@ -24,6 +24,7 @@
   import { placeContextMenu } from '$lib/ui/context-menu';
   import { tick } from 'svelte';
   import CreateGuildDialog from './CreateGuildDialog.svelte';
+  import AnimatedAssetImage from './AnimatedAssetImage.svelte';
   import Icon from './Icon.svelte';
   import { markConversationsRead } from '$lib/notifications/read-actions';
   import { userErrorMessage } from '$lib/api/client';
@@ -79,6 +80,8 @@
   let guildContextMenuElement = $state<HTMLElement>();
   let serverSettingsMenuItem = $state<HTMLButtonElement>();
   let settingsSubmenuOpen = $state(false);
+  let hoveredGuildRef = $state<string | null>(null);
+  let hoveredFolderId = $state<string | null>(null);
 
   function compactBadge(count: number): string {
     return count > 99 ? '99+' : String(count);
@@ -382,9 +385,19 @@
           ondragend={guildDragEnd}
           ondragover={allowDrop}
           ondrop={(event) => dropOnGuild(event, item.guild)}
+          onpointerenter={(event) => {
+            if (event.pointerType !== 'touch') hoveredGuildRef = item.guild;
+          }}
+          onpointerleave={() => {
+            if (hoveredGuildRef === item.guild) hoveredGuildRef = null;
+          }}
         >
           {#if guild.icon_hash}
-            <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
+            <AnimatedAssetImage
+              src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)}
+              kind="guild-icon"
+              hovered={hoveredGuildRef === item.guild}
+            />
           {:else}
             {guild.name.slice(0, 2).toUpperCase()}
           {/if}
@@ -417,11 +430,21 @@
           aria-label={`${item.collapsed ? $t('ui_open_ed077f3d') : $t('ui_close_7d9eb7ac')} ${item.name}`}
           title={`${item.name} · right-click to rename or remove`}
           onclick={() => toggleGroup(item)}
+          onpointerenter={(event) => {
+            if (event.pointerType !== 'touch') hoveredFolderId = item.id;
+          }}
+          onpointerleave={() => {
+            if (hoveredFolderId === item.id) hoveredFolderId = null;
+          }}
         >
           <span class="folder-preview" aria-hidden="true">
             {#each groupGuilds.slice(0, 4) as member (member.ref)}
               {#if member.guild.icon_hash}
-                <img src={assetUrl(member.guild.icon_hash, 'thumbnail_128', member.guild)} alt="" />
+                <AnimatedAssetImage
+                  src={assetUrl(member.guild.icon_hash, 'thumbnail_128', member.guild)}
+                  kind="guild-icon"
+                  hovered={hoveredFolderId === item.id}
+                />
               {:else}
                 <i>{member.guild.name.slice(0, 1).toUpperCase()}</i>
               {/if}
@@ -453,11 +476,18 @@
                 ondragend={guildDragEnd}
                 ondragover={allowDrop}
                 ondrop={(event) => dropOnGuild(event, member.ref)}
+                onpointerenter={(event) => {
+                  if (event.pointerType !== 'touch') hoveredGuildRef = member.ref;
+                }}
+                onpointerleave={() => {
+                  if (hoveredGuildRef === member.ref) hoveredGuildRef = null;
+                }}
               >
                 {#if member.guild.icon_hash}
-                  <img
+                  <AnimatedAssetImage
                     src={assetUrl(member.guild.icon_hash, 'thumbnail_128', member.guild)}
-                    alt=""
+                    kind="guild-icon"
+                    hovered={hoveredGuildRef === member.ref}
                   />
                 {:else}
                   {member.guild.name.slice(0, 2).toUpperCase()}
@@ -759,7 +789,8 @@
     overflow: hidden;
   }
 
-  .folder-preview img,
+  .folder-preview :global(img),
+  .folder-preview :global(canvas),
   .folder-preview i {
     position: static;
     display: grid;
@@ -801,7 +832,8 @@
     outline: 2px solid var(--accent);
   }
 
-  .folder-members a img {
+  .folder-members a :global(img),
+  .folder-members a :global(canvas) {
     position: absolute;
     inset: 0;
     display: block;
@@ -864,7 +896,7 @@
   .guild-group-dialog label {
     display: grid;
     gap: 0.45rem;
-    font-weight: 760;
+    font-weight: var(--weight-bold);
   }
 
   .guild-group-dialog input {

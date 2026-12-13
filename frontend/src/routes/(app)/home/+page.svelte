@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { statusText, statusClock } from '$lib/chat/status';
   import PresenceIndicator from '$lib/components/PresenceIndicator.svelte';
   import AccountPanel from '$lib/components/AccountPanel.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
@@ -639,7 +640,7 @@
     <span class="relationship-copy">
       <strong>{userDisplayName(relationship.user)}</strong>
       <small
-        >{relationship.user.custom_status?.trim() ||
+        >{statusText(relationship.user, $statusClock) ||
           userPublicHandle(relationship.user) ||
           $t('ui_profile_unavailable_158e5a22')}</small
       >

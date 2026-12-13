@@ -740,7 +740,7 @@
     gap: 0.4rem;
     color: var(--text-soft);
     font-size: 0.72rem;
-    font-weight: 720;
+    font-weight: var(--weight-bold);
   }
 
   label small,

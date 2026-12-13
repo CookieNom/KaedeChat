@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { t } from '$lib/ui/locale';
   import Toast from '$lib/components/Toast.svelte';
   import { tick, untrack } from 'svelte';
   import { goto } from '$app/navigation';
@@ -13,11 +14,13 @@
   let {
     guild,
     admin = false,
+    disabled = false,
     onComplete,
     onChannels
   }: {
     guild: Guild;
     admin?: boolean;
+    disabled?: boolean;
     onComplete?: () => void;
     onChannels?: (channels: string[] | null) => void;
   } = $props();
@@ -75,15 +78,16 @@
   );
   const path = $derived(`/guilds/${entityRef(guild)}/onboarding`);
 
+  // Saving an unrelated guild preference replaces the guild object. Only reload
+  // when its identity or member policy changes, so the editor keeps its draft.
+  const policyVersion = $derived(admin ? null : guild.permission_generation);
   $effect(() => {
-    const ref = entityRef(guild);
-    // Recheck after guild policy updates, including newly published rules.
-    const version = guild.permission_generation;
-    void version;
+    const endpoint = path;
+    void policyVersion;
     const current = ++generation;
     loading = true;
     untrack(() => onChannels?.(null));
-    void api<OnboardingResponse>(`/guilds/${ref}/onboarding`)
+    void api<OnboardingResponse>(endpoint)
       .then(async (value) => {
         if (current !== generation) return;
         response = value;
@@ -140,8 +144,18 @@
   }
   const configDirty = $derived(JSON.stringify(config) !== JSON.stringify(response?.config));
 
-  async function saveConfig() {
-    if (busy || loading || !response || !configDirty) return;
+  export function hasChanges() {
+    return admin && !!response?.can_manage && !loading && configDirty;
+  }
+
+  export function discard() {
+    if (busy || !response || !hasChanges()) return;
+    config = $state.snapshot(response.config);
+    error = '';
+  }
+
+  export async function save() {
+    if (busy || !hasChanges()) return '';
     busy = true;
     error = '';
     notice = '';
@@ -156,9 +170,9 @@
       } else {
         config.revision = response.config.revision;
       }
-      notice = 'Server onboarding saved.';
+      return '';
     } catch (caught) {
-      error = userErrorMessage(caught, 'Could not save onboarding.');
+      return userErrorMessage(caught, 'Could not save onboarding.');
     } finally {
       busy = false;
     }
@@ -217,14 +231,15 @@
 <Toast message={notice} onDismiss={() => (notice = '')} />
 
 {#if admin}
-  <section id="onboarding" class="onboarding-settings">
+  <section id="onboarding" class="onboarding-settings" inert={disabled || busy}>
     <div class="section-heading">
       <div>
-        <p class="eyebrow">COMMUNITY</p>
-        <h2>Rules &amp; onboarding</h2>
+        <h2>{$t('settings_onboarding')}</h2>
         <p>Give new members a warm welcome and a clear place to start.</p>
       </div>
-      <button disabled={loading} onclick={() => show(true)}>Preview as a member</button>
+      <button disabled={loading || !response?.can_manage} onclick={() => show(true)}
+        >Preview as a member</button
+      >
     </div>
     {#if loading}<p role="status">Loading onboarding…</p>{:else if response?.can_manage}
       <label class="enable"
@@ -445,13 +460,6 @@
             })}>+ Add a guide item</button
         >
       </div>
-      <div class="save-row">
-        <span>Preview your welcome before publishing.</span><button
-          class="primary"
-          disabled={busy || loading || !configDirty}
-          onclick={saveConfig}>{busy ? 'Saving…' : 'Save onboarding'}</button
-        >
-      </div>
     {:else}<p>You need Manage Server and Manage Roles permissions to configure onboarding.</p>{/if}
     {#if error}<p class="error" role="alert">{error}</p>{/if}{#if notice}<p role="status">
         {notice}
@@ -668,14 +676,21 @@
 
 <style>
   .onboarding-settings {
-    padding: 24px;
-    margin: 20px 0;
+    padding: 1.1rem;
+    margin: 0 0 1.65rem;
     border: 1px solid var(--line);
     border-radius: 16px;
     background: var(--surface);
   }
+  .section-heading h2 {
+    margin: 0;
+    font-size: 1.18rem;
+  }
+  .section-heading p {
+    margin: 0;
+    font-size: var(--text-sm);
+  }
   .section-heading,
-  .save-row,
   .question-editor header {
     display: flex;
     justify-content: space-between;
@@ -777,7 +792,7 @@
   }
   .editor-section {
     border-top: 1px solid var(--line);
-    padding: 24px 0;
+    padding: 16px 0 0;
   }
   .rule-editor {
     display: flex;
@@ -821,12 +836,6 @@
     display: grid;
     grid-template-columns: 1fr 2fr;
     gap: 12px;
-  }
-  .save-row {
-    position: sticky;
-    bottom: 0;
-    padding: 16px 0;
-    background: var(--surface);
   }
   .onboarding-entry {
     width: calc(100% - 16px);
@@ -1336,8 +1345,7 @@
     .answer-card {
       min-height: 100px;
     }
-    .section-heading,
-    .save-row {
+    .section-heading {
       align-items: stretch;
       flex-direction: column;
     }

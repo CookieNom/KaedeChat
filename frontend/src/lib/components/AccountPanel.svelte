@@ -1,7 +1,8 @@
 <script lang="ts">
+  import ProfileIntro from '$lib/components/ProfileIntro.svelte';
+  import { statusText, statusClock } from '$lib/chat/status';
   import Toast from '$lib/components/Toast.svelte';
   import VoiceQuickControls from '$lib/voice/VoiceQuickControls.svelte';
-  import { tick } from 'svelte';
   import { resolve } from '$app/paths';
   import { api, userErrorMessage } from '$lib/api/client';
   import type { UserSummary } from '$lib/chat/types';
@@ -37,8 +38,6 @@
   $effect(() => {
     if (schedulesDialog && !schedulesDialog.open) schedulesDialog.showModal();
   });
-  let editing = $state(false);
-  let status = $state('');
   let preference = $state<PresencePreference>('online');
   let busy = $state(false);
   let loading = $state(false);
@@ -46,8 +45,16 @@
   let notice = $state('');
   let left = $state(12);
   let bottom = $state(80);
-  let generation = 0;
-  const displayed = $derived(profile?.id === user?.id ? profile : user);
+  let generation = $state(0);
+  const displayed = $derived(
+    profile &&
+      user &&
+      profile.id === user.id &&
+      profile.origin_domain === user.origin_domain &&
+      Number(profile.profile_version ?? 0) >= Number(user.profile_version ?? 0)
+      ? profile
+      : user
+  );
   const effectivePreference = $derived(presenceControl.state?.effective_status ?? preference);
 
   async function opened(event: Event) {
@@ -59,11 +66,9 @@
     bottom = Math.min(window.innerHeight - 100, window.innerHeight - (bounds?.top ?? 80) + 10);
     error = '';
     notice = '';
-    editing = false;
     preference = presence;
     loading = true;
     profile = user;
-    status = user?.custom_status ?? '';
     try {
       const [loaded, settings] = await Promise.all([
         api<UserSummary>('/users/@me'),
@@ -74,7 +79,6 @@
       ]);
       if (current !== generation) return;
       profile = loaded;
-      status = loaded.custom_status ?? '';
       preference = settings.presence_preference;
       if (settings.presence_state) {
         presenceControl.apply(settings.presence_state);
@@ -85,24 +89,6 @@
       if (current === generation) error = userErrorMessage(caught, 'Could not load your profile.');
     } finally {
       if (current === generation) loading = false;
-    }
-  }
-
-  async function saveStatus() {
-    if (busy || loading || status.trim() === (displayed?.custom_status ?? '')) return;
-    busy = true;
-    error = '';
-    try {
-      profile = await api<UserSummary>('/users/@me', {
-        method: 'PATCH',
-        body: JSON.stringify({ custom_status: status.trim() || null })
-      });
-      editing = false;
-      notice = 'Status saved.';
-    } catch (caught) {
-      error = userErrorMessage(caught, 'Could not save your status.');
-    } finally {
-      busy = false;
     }
   }
 
@@ -177,12 +163,6 @@
     schedulesOpen = true;
   }
 
-  async function editStatus() {
-    editing = true;
-    await tick();
-    panel?.querySelector('input')?.focus();
-  }
-
   async function copyId() {
     if (!user) return;
     try {
@@ -213,7 +193,7 @@
   </span>
   <span class="identity"
     ><strong>{displayed?.display_name ?? displayed?.username ?? 'Your account'}</strong><small
-      >{displayed?.custom_status || displayed?.handle || 'Loading…'}</small
+      >{statusText(displayed, $statusClock) || displayed?.handle || 'Loading…'}</small
     ></span
   >
 </button>
@@ -243,65 +223,19 @@
     >
   </div>
   <div class="body">
-    <a
-      class="avatar avatar-large profile-avatar"
-      href={resolve('settings#profile')}
-      aria-label="Change your profile picture"
-    >
-      {#if displayed?.avatar_hash}<img
-          src={assetUrl(displayed.avatar_hash, 'thumbnail_128', displayed)}
-          alt=""
+    {#if displayed}
+      {#key generation}
+        <ProfileIntro
+          user={displayed}
+          presence={effectivePreference}
+          editable
+          disabled={busy || loading}
+          onSaved={(updated) => {
+            profile = updated;
+            notice = 'Profile saved.';
+          }}
         />
-      {:else}{displayed?.username.slice(0, 1).toUpperCase() ?? 'K'}{/if}
-    </a>
-    <h2>{displayed?.display_name ?? displayed?.username}</h2>
-    <p class="handle">{displayed?.handle}</p>
-    {#if displayed?.bio}<p class="bio">{displayed.bio}</p>{/if}
-    {#if editing}
-      <form
-        onsubmit={(event) => {
-          event.preventDefault();
-          void saveStatus();
-        }}
-      >
-        <label for={`${id}-status`}>Custom status</label>
-        <input
-          id={`${id}-status`}
-          bind:value={status}
-          maxlength="128"
-          placeholder="What's on your mind?"
-          disabled={busy}
-        />
-        <div class="status-actions">
-          <button
-            class="primary-button"
-            disabled={busy || loading || status.trim() === (displayed?.custom_status ?? '')}
-            >Save</button
-          >
-          <button
-            type="button"
-            class="secondary-button"
-            disabled={busy}
-            onclick={() => {
-              status = '';
-              void saveStatus();
-            }}>Clear status</button
-          >
-          <button
-            type="button"
-            class="secondary-button"
-            disabled={busy}
-            onclick={() => {
-              editing = false;
-              status = displayed?.custom_status ?? '';
-            }}>Cancel</button
-          >
-        </div>
-      </form>
-    {:else}
-      <button class="status-bubble" disabled={loading || busy} onclick={editStatus}
-        >{displayed?.custom_status || 'Set a custom status'}</button
-      >
+      {/key}
     {/if}
     <div class="actions">
       <a href={resolve('settings#profile')}
@@ -442,40 +376,9 @@
     font-size: 22px;
   }
   .body {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
     padding: 0 16px 16px;
-  }
-  .profile-avatar {
-    position: relative;
-    margin-top: -32px;
-    width: 72px;
-    height: 72px;
-    border: 5px solid var(--surface-raised);
-  }
-  h2 {
-    margin: 10px 0 2px;
-    font-size: 1.3rem;
-    overflow-wrap: anywhere;
-  }
-  .handle {
-    margin: 0 0 12px;
-    color: var(--text-muted);
-    overflow-wrap: anywhere;
-  }
-  .bio {
-    font-size: 0.8rem;
-    white-space: pre-wrap;
-    overflow-wrap: anywhere;
-  }
-  .status-bubble {
-    width: 100%;
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 12px;
-    background: var(--surface-subtle);
-    color: var(--text-soft);
-    text-align: left;
-    cursor: pointer;
-    overflow-wrap: anywhere;
   }
   .actions {
     display: grid;
@@ -584,12 +487,6 @@
   .id-icon {
     font-size: 0.65rem;
     font-weight: 800;
-  }
-  .status-actions {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    margin-top: 8px;
   }
   .feedback {
     color: var(--text-muted);

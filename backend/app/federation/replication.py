@@ -352,6 +352,7 @@ async def _resolve_unresolved_remote_profile(
             user.banner_hash = profile.banner_hash
             user.bio = profile.bio
             user.custom_status = profile.custom_status
+            user.custom_status_expires_at = profile.custom_status_expires_at
             await session.flush()
     except IntegrityError:
         # The savepoint keeps the outer import/refresh transaction usable. The
@@ -394,6 +395,7 @@ async def upsert_remote_user(
                 banner_hash=profile.banner_hash,
                 bio=profile.bio,
                 custom_status=profile.custom_status,
+                custom_status_expires_at=profile.custom_status_expires_at,
                 profile_version=profile.profile_version,
                 e2ee_device_generation=profile.e2ee_device_generation,
                 federation_introduced_by_domain=introducer,
@@ -440,13 +442,21 @@ async def upsert_remote_user(
         user.bio,
         user.custom_status,
     )
-    if profile.profile_version == user.profile_version and mutable_profile != stored_profile:
+    if profile.profile_version == user.profile_version and (
+        mutable_profile != stored_profile
+        or (
+            "custom_status_expires_at" in profile.model_fields_set
+            and profile.custom_status_expires_at != getattr(user, "custom_status_expires_at", None)
+        )
+    ):
         raise ValueError("remote user profile equivocated at an existing version")
     user.display_name = profile.display_name
     user.avatar_hash = profile.avatar_hash
     user.banner_hash = profile.banner_hash
     user.bio = profile.bio
     user.custom_status = profile.custom_status
+    if profile.profile_version > user.profile_version:
+        user.custom_status_expires_at = profile.custom_status_expires_at
     user.profile_version = profile.profile_version
     return user
 
@@ -610,6 +620,7 @@ def sanitized_remote_blurhash(raw: object) -> str | None:
 def profile_from_user(user: User) -> dict[str, object]:
     if user.account_type == "system":
         raise ValueError("system accounts cannot participate in federation")
+    expiry = getattr(user, "custom_status_expires_at", None)
     return {
         "id": str(user.id),
         "origin_domain": user.origin_domain,
@@ -620,6 +631,7 @@ def profile_from_user(user: User) -> dict[str, object]:
         "banner_hash": user.banner_hash,
         "bio": user.bio,
         "custom_status": user.custom_status,
+        **({"custom_status_expires_at": expiry.isoformat()} if expiry else {}),
         "profile_version": user.profile_version,
         "e2ee_device_generation": getattr(user, "e2ee_device_generation", 0),
     }
@@ -630,6 +642,12 @@ def client_user_payload_from_profile(profile: RemoteUserProfile) -> dict[str, ob
 
     return {
         **profile.model_dump(mode="json"),
+        **(
+            {"custom_status": None, "custom_status_expires_at": None}
+            if profile.custom_status_expires_at
+            and profile.custom_status_expires_at <= datetime.now(UTC)
+            else {}
+        ),
         "profile_version": str(profile.profile_version),
         "e2ee_device_generation": str(profile.e2ee_device_generation),
         "profile_resolved": True,

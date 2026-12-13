@@ -457,9 +457,9 @@ class Settings(StorageSettings):
     media_remote_cache_ttl_days: int = Field(default=30, ge=1, le=365)
     media_retention_days: int | None = Field(default=None, ge=1)
     media_emoji_limit: int = Field(default=100, ge=1, le=1000)
-    media_max_emoji_bytes: int = Field(default=256 * 1024, ge=1024, le=256 * 1024)
+    media_max_emoji_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=5 * 1024 * 1024)
     media_sticker_limit: int = Field(default=60, ge=1, le=1000)
-    media_max_sticker_bytes: int = Field(default=512 * 1024, ge=1024, le=512 * 1024)
+    media_max_sticker_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=5 * 1024 * 1024)
     media_sticker_background_removal_enabled: bool = False
     soundboard_default_sounds: list[dict[str, Any]] = Field(default_factory=list, max_length=32)
 

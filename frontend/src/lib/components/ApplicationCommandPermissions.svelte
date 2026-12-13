@@ -292,7 +292,7 @@
   }
   summary {
     cursor: pointer;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   label,
   .add-entry,

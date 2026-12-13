@@ -17,6 +17,7 @@
   import { protectMessage } from '$lib/chat/content-safety.svelte';
   import { t } from '$lib/ui/locale';
 
+  import AnimatedAssetImage from './AnimatedAssetImage.svelte';
   import AttachmentSpoiler from './AttachmentSpoiler.svelte';
   import { api, userErrorMessage } from '$lib/api/client';
   import type { ApplicationCommand } from '$lib/chat/application-commands';
@@ -212,6 +213,7 @@
   let menuOpen = $state(false);
   let menuElement = $state<HTMLElement | null>(null);
   let rowElement = $state<HTMLElement | null>(null);
+  let rowHovered = $state(false);
   let menuTrigger: HTMLElement | null = null;
   let menuAnchorX = 0;
   let menuAnchorY = 0;
@@ -923,6 +925,10 @@
     class="message-row"
     id={`${domIdPrefix}-${entityRef(message)}`}
     oncontextmenu={openContextMenu}
+    onpointerenter={(event) => {
+      if (event.pointerType !== 'touch') rowHovered = true;
+    }}
+    onpointerleave={() => (rowHovered = false)}
   >
     <span class="visually-hidden" role="status" aria-live="polite">{feedback}</span>
     {#if menuAvailable}
@@ -972,13 +978,14 @@
       onclick={viewProfile}
     >
       {#if !compact && (message.webhook?.avatar_hash || message.author?.avatar_hash)}
-        <img
+        <AnimatedAssetImage
           src={assetUrl(
             message.webhook?.avatar_hash ?? message.author?.avatar_hash ?? '',
             'thumbnail_128',
             message.author?.origin_domain ?? message.origin_domain
           )}
-          alt=""
+          kind="avatar"
+          hovered={rowHovered}
         />
       {:else}
         {compact
@@ -1335,8 +1342,12 @@
                             }}
                             onerror={(event) => markMediaFailed(attachment, event)}
                             alt={attachment.filename}
-                            width={attachment.width ?? 512}
-                            height={attachment.height ?? 320}
+                            width={attachment.width && attachment.height
+                              ? attachment.width
+                              : undefined}
+                            height={attachment.width && attachment.height
+                              ? attachment.height
+                              : undefined}
                           />
                         </button>
                       {/key}

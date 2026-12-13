@@ -369,7 +369,7 @@
     text-transform: uppercase;
     letter-spacing: 0.08em;
     color: var(--text-muted);
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .editor-heading h3 {
     margin-top: 0.3rem;
@@ -462,7 +462,7 @@
     display: grid;
     gap: 0.4rem;
     font-size: 0.8rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
     margin: 1rem 0;
   }
   label small,

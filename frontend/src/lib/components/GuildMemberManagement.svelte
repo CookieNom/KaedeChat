@@ -438,7 +438,7 @@
   h3 {
     margin: 0 auto 0 0;
     font-size: 1rem;
-    font-weight: 650;
+    font-weight: var(--weight-semibold);
   }
   h3 span {
     margin-left: 8px;
@@ -492,6 +492,8 @@
   }
   .search input {
     width: 220px;
+    min-width: 0;
+    min-height: 26px;
     max-width: 100%;
     border: 0;
     padding: 0;
@@ -516,6 +518,11 @@
     align-items: center;
     gap: 8px;
   }
+  select {
+    width: auto;
+    min-width: 0;
+    max-width: 100%;
+  }
   .filters select {
     padding: 5px 8px;
   }
@@ -530,6 +537,7 @@
     font-size: 0.8rem;
   }
   .table-scroll {
+    position: relative;
     overflow-x: auto;
   }
   table {

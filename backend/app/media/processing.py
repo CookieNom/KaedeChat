@@ -259,6 +259,29 @@ def _pillow_validates_gif(data: bytes) -> bool:
         return False
 
 
+MAX_ANIMATION_DURATION_MS = 30_000
+STICKER_TARGET_DIMENSION = 320
+
+
+def _fit_frame_to_square(
+    frame: pyvips.Image, target: int = STICKER_TARGET_DIMENSION
+) -> pyvips.Image:
+    scale = min(target / frame.width, target / frame.height)
+    resized = frame.resize(scale) if abs(scale - 1.0) > 1e-6 else frame
+    if resized.width > target or resized.height > target:
+        resized = resized.crop(
+            0, 0, min(target, int(resized.width)), min(target, int(resized.height))
+        )
+    if int(resized.width) == target and int(resized.height) == target:
+        return resized
+    if not resized.hasalpha():
+        resized = resized.addalpha()
+    left = max(0, (target - int(resized.width)) // 2)
+    top = max(0, (target - int(resized.height)) // 2)
+    background = [0] * int(resized.bands)
+    return resized.embed(left, top, target, target, extend="background", background=background)
+
+
 def _render_image_derivatives(
     image: pyvips.Image,
     *,
@@ -339,11 +362,37 @@ def _render_image_derivatives(
                 page_height = height
             except (TypeError, ValueError, pyvips.Error) as exc:
                 raise MediaValidationError("background removal failed") from exc
+    if (
+        pages > 1
+        and animation_duration_ms is not None
+        and animation_duration_ms > MAX_ANIMATION_DURATION_MS
+    ):
+        raise MediaValidationError("animated images cannot exceed 30 seconds")
     if transform and transform.get("sticker"):
-        if (width, height) != (320, 320):
-            raise MediaValidationError("sticker images must be 320 by 320 pixels")
-        if pages > 1 and (animation_duration_ms is None or animation_duration_ms > 5_000):
-            raise MediaValidationError("animated stickers cannot exceed 5 seconds")
+        if pages > 1 and (
+            animation_duration_ms is None or animation_duration_ms > MAX_ANIMATION_DURATION_MS
+        ):
+            raise MediaValidationError("animated stickers cannot exceed 30 seconds")
+        if (width, height) != (STICKER_TARGET_DIMENSION, STICKER_TARGET_DIMENSION):
+            if pages == 1:
+                image = _fit_frame_to_square(image, STICKER_TARGET_DIMENSION)
+            else:
+                fitted_frames = [
+                    _fit_frame_to_square(
+                        image.crop(0, frame * page_height, width, page_height),
+                        STICKER_TARGET_DIMENSION,
+                    )
+                    for frame in range(pages)
+                ]
+                image = pyvips.Image.arrayjoin(fitted_frames, across=1)
+                image.set_type(pyvips.GValue.gint_type, "page-height", STICKER_TARGET_DIMENSION)
+                if frame_delays is not None:
+                    image.set_type(pyvips.GValue.array_int_type, "delay", frame_delays)
+                if loop is not None:
+                    image.set_type(pyvips.GValue.gint_type, "loop", loop)
+            width = STICKER_TARGET_DIMENSION
+            height = STICKER_TARGET_DIMENSION
+            page_height = STICKER_TARGET_DIMENSION
     derivatives: list[Derivative] = []
     encoded_outputs: dict[tuple[int, int], bytes] = {}
     for size in sizes:

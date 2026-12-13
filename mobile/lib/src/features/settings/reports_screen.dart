@@ -104,7 +104,7 @@ final class _ReportCard extends StatelessWidget {
                       .ui_value0_26e9163c(
                           (report['category'] ?? 'report').toString())
                       .replaceAll('_', ' '),
-                  style: TextStyle(fontWeight: FontWeight.w800),
+                  style: TextStyle(fontWeight: FontWeight.w700),
                 ),
               ),
               _StatusPill('${report['status'] ?? 'submitted'}'),
@@ -116,14 +116,14 @@ final class _ReportCard extends StatelessWidget {
                     (report['target_ref'] ?? '').toString()),
                 style: TextStyle(color: context.kaede.muted, fontSize: 12)),
             if ('${report['description'] ?? ''}'.trim().isNotEmpty) ...[
-              SizedBox(height: 10),
+              SizedBox(height: 8),
               Text(
                   L10n.of(context)
                       .ui_value0_26e9163c((report['description']).toString()),
                   style: TextStyle(color: context.kaede.textSoft)),
             ],
             if (created != null) ...[
-              SizedBox(height: 10),
+              SizedBox(height: 8),
               Text(
                   L10n.of(context).ui_submitted_value0_0046881b(
                       (DateFormat.yMMMd().add_jm().format(created)).toString()),
@@ -176,9 +176,9 @@ final class _ReportsEmpty extends StatelessWidget {
           padding: EdgeInsets.all(24),
           child: Column(children: [
             Icon(Icons.flag_outlined, size: 34, color: context.kaede.muted),
-            SizedBox(height: 10),
+            SizedBox(height: 8),
             Text(L10n.of(context).ui_no_reports_c2c3799d,
-                style: TextStyle(fontWeight: FontWeight.w800)),
+                style: TextStyle(fontWeight: FontWeight.w700)),
             SizedBox(height: 4),
             Text(
                 L10n.of(context)

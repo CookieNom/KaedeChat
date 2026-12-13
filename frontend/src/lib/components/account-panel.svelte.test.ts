@@ -22,7 +22,7 @@ const user = {
   display_name: 'Cookie',
   avatar_hash: null,
   handle: '@cookie@chat.example',
-  custom_status: 'Reading'
+  custom_status: '🎵 Reading'
 };
 afterEach(() => {
   vi.clearAllMocks();
@@ -48,8 +48,16 @@ it('edits and clears status, persists presence, and exposes profile/account acti
       panel.querySelector('a[aria-label="Change your profile picture"]')?.getAttribute('href')
     ).toBe('/settings#profile');
     flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
-    const input = document.querySelector<HTMLInputElement>('input')!;
+    const input = document.querySelector<HTMLTextAreaElement>('textarea')!;
     flushSync(() => {
+      expect(input.autocomplete).toBe('off');
+      expect(input.value).toBe('Reading');
+      const duration = document.querySelector('form select') as HTMLSelectElement;
+      // happy-dom does not expose the selected option via :checked.
+      const selected = [...duration.options].find((option) => option.value === '60')!;
+      vi.spyOn(duration, 'querySelector').mockReturnValue(selected);
+      duration.value = '60';
+      duration.dispatchEvent(new Event('change', { bubbles: true }));
       input.value = 'Baking';
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
@@ -57,11 +65,11 @@ it('edits and clears status, persists presence, and exposes profile/account acti
       .querySelector('form')!
       .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
     await vi.waitFor(() =>
-      expect(document.querySelector('.status-bubble')?.textContent).toBe('Baking')
+      expect(document.querySelector('.status-bubble')?.textContent).toBe('🎵 Baking')
     );
     expect(api).toHaveBeenCalledWith('/users/@me', {
       method: 'PATCH',
-      body: JSON.stringify({ custom_status: 'Baking' })
+      body: JSON.stringify({ custom_status: '🎵 Baking', custom_status_duration_minutes: 60 })
     });
     flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
     const clear = Array.from(document.querySelectorAll('button')).find(
@@ -71,6 +79,20 @@ it('edits and clears status, persists presence, and exposes profile/account acti
     await vi.waitFor(() =>
       expect(document.querySelector('.status-bubble')?.textContent).toBe('Set a custom status')
     );
+    flushSync(() =>
+      document.querySelector<HTMLButtonElement>('[aria-label="Edit display name"]')!.click()
+    );
+    const name = document.querySelector<HTMLInputElement>('form input')!;
+    flushSync(() => {
+      name.value = 'Avo';
+      name.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    document.querySelector('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+    await vi.waitFor(() => expect(document.querySelector('h2')?.textContent?.trim()).toBe('Avo'));
+    expect(api).toHaveBeenCalledWith('/users/@me', {
+      method: 'PATCH',
+      body: JSON.stringify({ display_name: 'Avo' })
+    });
     flushSync(() => document.querySelector<HTMLButtonElement>('.presence-picker-trigger')!.click());
     const invisible = Array.from(
       document.querySelectorAll<HTMLButtonElement>('[role="menuitemradio"]')
@@ -103,9 +125,9 @@ it('keeps the status editor and shows an error when saving fails', async () => {
       expect(document.querySelector<HTMLButtonElement>('.status-bubble')?.disabled).toBe(false);
     });
     flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
-    const save = document.querySelector<HTMLButtonElement>('.status-actions .primary-button')!;
+    const save = document.querySelector<HTMLButtonElement>('form .primary-button')!;
     expect(save.disabled).toBe(true);
-    const input = document.querySelector<HTMLInputElement>('input')!;
+    const input = document.querySelector<HTMLTextAreaElement>('textarea')!;
     flushSync(() => {
       input.value = 'Baking';
       input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -117,7 +139,7 @@ it('keeps the status editor and shows an error when saving fails', async () => {
         'Could not save your status.'
       )
     );
-    expect(document.querySelector('input')).not.toBeNull();
+    expect(document.querySelector('textarea')).not.toBeNull();
     expect(save.disabled).toBe(false);
   } finally {
     await unmount(component);

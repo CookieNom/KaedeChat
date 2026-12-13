@@ -12,7 +12,11 @@
     ApplicationAssetKind
   } from '$lib/chat/application-directory-editor';
   import { assetUrl } from '$lib/media/assets';
-  import { detectImageFileContentType } from '$lib/media/privacy-metadata';
+  import {
+    DEFAULT_EMOJI_MAX_BYTES,
+    formatByteLimit,
+    prepareImageForUpload
+  } from '$lib/media/image-prepare';
   import { completeScannedMediaResource } from '$lib/media/scanned';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
 
@@ -276,19 +280,24 @@
       if (!/^[A-Za-z0-9_]{2,32}$/.test(targetName)) {
         throw new Error($t('ui_emoji_names_use_2_32_letters_numbers_or_under_d0100112'));
       }
-      const contentType = await detectImageFileContentType(file);
+      const prepared = await prepareImageForUpload(file, { maxWidth: 256, maxHeight: 256 });
+      if (prepared.file.size > DEFAULT_EMOJI_MAX_BYTES) {
+        throw new Error(
+          `Emoji images can be at most ${formatByteLimit(DEFAULT_EMOJI_MAX_BYTES)} (prepared file is ${formatByteLimit(prepared.file.size)}).`
+        );
+      }
       const ticket = await api<UploadTicket>(`/applications/${targetRef}/emojis/tickets`, {
         method: 'POST',
         signal,
         body: JSON.stringify({
-          filename: file.name || 'application-emoji',
-          content_type: contentType,
-          size: file.size
+          filename: prepared.file.name || 'application-emoji',
+          content_type: prepared.contentType,
+          size: prepared.file.size
         })
       });
       await uploadObject(
         ticket,
-        file,
+        prepared.file,
         (progress) => {
           if (operationIsCurrent(applicationRef, signal)) uploadProgress = progress;
         },
@@ -303,7 +312,7 @@
       const created = await completeScannedMediaResource(
         commit,
         (value): value is ApplicationEmoji => 'media_hash' in value,
-        { signal }
+        { signal, maxAttempts: prepared.animated ? 90 : 45 }
       );
       if (!operationIsCurrent(applicationRef, signal)) return;
       savedEmojis[created.id] = emojiDraft(created);

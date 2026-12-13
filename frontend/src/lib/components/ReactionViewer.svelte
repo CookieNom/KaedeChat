@@ -411,7 +411,7 @@
     color: var(--text-soft);
     background: transparent;
     font-size: 0.9rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     cursor: pointer;
   }
 

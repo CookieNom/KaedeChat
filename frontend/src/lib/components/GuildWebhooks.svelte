@@ -549,7 +549,7 @@
   .followed-webhooks > div:first-child > span {
     color: var(--text-muted);
     font-size: 0.75rem;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
     letter-spacing: 0.05em;
     text-transform: uppercase;
   }
@@ -604,7 +604,7 @@
     color: var(--text);
     background: var(--surface-hover);
     font: inherit;
-    font-weight: 750;
+    font-weight: var(--weight-bold);
   }
   .create-form button {
     border-color: transparent;
