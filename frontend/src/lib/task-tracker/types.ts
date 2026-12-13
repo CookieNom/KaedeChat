@@ -118,7 +118,7 @@ export interface TrackerAttachment {
   id?: string;
   name: string;
   url?: string;
-  type: 'file' | 'image' | 'video';
+  type: 'file' | 'image' | 'video' | 'audio';
 }
 export type TrackerFieldValue = string | number | boolean | string[] | TrackerAttachment[] | null;
 export type TrackerValues = Record<string, TrackerFieldValue>;

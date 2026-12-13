@@ -2111,6 +2111,26 @@ final class _TrackerTaskEditorSheetState extends State<TrackerTaskEditorSheet> {
                                     : (value) => setState(
                                         () => _priority = value ?? _priority),
                               ),
+                              if (widget.task?.creator != null ||
+                                  widget.actor != null) ...[
+                                SizedBox(height: 14),
+                                InputDecorator(
+                                  key: const ValueKey('tracker-task-reporter'),
+                                  decoration: const InputDecoration(
+                                    labelText: 'Reporter',
+                                    helperText:
+                                        'Task creator · Cannot be changed',
+                                    prefixIcon: Icon(Icons.person_pin_outlined),
+                                    suffixIcon:
+                                        Icon(Icons.lock_outline, size: 18),
+                                    enabled: false,
+                                  ),
+                                  child: Text(
+                                    widget.task?.creator.name ??
+                                        widget.actor!.name,
+                                  ),
+                                ),
+                              ],
                               SizedBox(height: 14),
                               DropdownButtonFormField<String>(
                                 key: ValueKey('tracker-task-assignee'),

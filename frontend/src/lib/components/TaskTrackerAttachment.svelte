@@ -82,7 +82,13 @@
         src={url}
         controls
         preload="metadata"
-      ></video>{/if}
+      ></video>
+    {:else if attachment.type === 'audio'}<audio
+        src={url}
+        controls
+        preload="metadata"
+        aria-label={attachment.name}
+      ></audio>{/if}
   {/if}
   {#if error}<p role="alert">{error}</p>{/if}
 </div>
@@ -130,6 +136,11 @@
     max-height: 300px;
     margin-top: 0.5rem;
     border-radius: 6px;
+  }
+  audio {
+    display: block;
+    width: 100%;
+    margin-top: 0.5rem;
   }
   p {
     color: var(--danger);

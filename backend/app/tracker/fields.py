@@ -140,7 +140,7 @@ def validate_values(fields: list[dict[str, Any]], values: object) -> dict[str, A
                     and isinstance(item["name"], str)
                     and 0 < len(item["name"]) <= 255
                     and isinstance(item["type"], str)
-                    and item["type"] in {"file", "image", "video"}
+                    and item["type"] in {"file", "image", "video", "audio"}
                     and (
                         safe_url(item["url"])
                         if "url" in item

@@ -162,7 +162,7 @@ export function filterTrackerTasks(tasks: TrackerTask[], filters: TrackerFilters
     )
       return false;
     if (!query) return true;
-    return `${task.key} ${task.title} ${task.description ?? ''} ${task.assignee?.display_name ?? ''} ${task.assignee?.username ?? ''}`
+    return `${task.key} ${task.title} ${task.description ?? ''} ${task.assignee?.display_name ?? ''} ${task.assignee?.username ?? ''} ${task.creator.display_name ?? ''} ${task.creator.username}`
       .toLocaleLowerCase()
       .includes(query);
   });

@@ -52,6 +52,8 @@ def file_value(attachment: Attachment) -> dict[str, object]:
         if mime.startswith("image/")
         else "video"
         if mime.startswith("video/")
+        else "audio"
+        if mime.startswith("audio/")
         else "file",
     }
 

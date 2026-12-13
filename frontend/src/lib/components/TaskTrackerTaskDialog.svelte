@@ -5,6 +5,7 @@
 
   import { entityKey, entityRef } from '$lib/chat/refs';
   import type { GuildMemberSummary, UserSummary } from '$lib/chat/types';
+  import { assetUrl } from '$lib/media/assets';
   import type {
     CreateTrackerTaskRequest,
     TrackerLane,
@@ -75,6 +76,7 @@
   let attentionNonce = $state(0);
   let dialog = $state<HTMLElement | null>(null);
   let titleInput = $state<HTMLInputElement | null>(null);
+  let fieldsComponent = $state<ReturnType<typeof TaskTrackerFields> | null>(null);
 
   const assignableMembers = $derived.by(() => {
     const unique: Record<string, GuildMemberSummary> = {};
@@ -132,6 +134,12 @@
           ))
   );
   const canChangeAssignee = $derived(trackerCanChangeAssignee(task, currentUser, canAssign));
+  const reporter = $derived(task?.creator ?? currentUser);
+  const reporterName = $derived.by(() => {
+    if (!reporter) return '';
+    const match = members.find((member) => entityKey(member.user) === entityKey(reporter));
+    return match ? memberName(match) : reporter.display_name?.trim() || reporter.username;
+  });
 
   $effect(() => {
     if (!hasUnsavedChanges && leaveAttempted) {
@@ -261,6 +269,11 @@
     aria-modal="true"
     aria-labelledby="task-dialog-title"
     aria-busy={busy}
+    onpaste={(event) => {
+      if (!busy && !readOnly && !assignmentOnly) {
+        fieldsComponent?.handlePaste(event);
+      }
+    }}
   >
     <header>
       <div>
@@ -357,8 +370,33 @@
         {/if}
       </label>
 
+      {#if reporter}
+        <div class="wide-field readonly-field" aria-labelledby="task-reporter-label">
+          <span class="field-heading" id="task-reporter-label">Reporter</span>
+          <div class="reporter-value" data-testid="task-reporter-field">
+            <span class="reporter-avatar" aria-hidden="true">
+              {#if reporter.avatar_hash}
+                <img src={assetUrl(reporter.avatar_hash, 'thumbnail_128', reporter)} alt="" />
+              {:else}
+                {reporterName.slice(0, 1).toLocaleUpperCase()}
+              {/if}
+            </span>
+            <div class="reporter-identity">
+              <strong>{reporterName}</strong>
+              {#if reporter.username && reporterName !== reporter.username}
+                <span>@{reporter.username}</span>
+              {/if}
+            </div>
+            <span class="immutable-badge" title="The task creator cannot be changed">
+              <Icon name="lock" size={12} />Task creator
+            </span>
+          </div>
+        </div>
+      {/if}
+
       <div class="wide-field">
         <TaskTrackerFields
+          bind:this={fieldsComponent}
           {fields}
           bind:uploading
           channelRef={`${initialLane.channel_id}@${initialLane.channel_domain}`}
@@ -545,6 +583,86 @@
 
   .wide-field {
     grid-column: 1 / -1;
+  }
+
+  .readonly-field {
+    display: grid;
+    min-width: 0;
+    align-content: start;
+    gap: 0.45rem;
+  }
+
+  .field-heading {
+    color: var(--text-soft);
+    font-size: 0.74rem;
+    font-weight: var(--weight-bold);
+  }
+
+  .reporter-value {
+    display: flex;
+    min-height: 42px;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
+    border: 1px solid var(--line-soft);
+    border-radius: 9px;
+    padding: 0.45rem 0.75rem;
+    background: color-mix(in srgb, var(--surface-subtle) 65%, transparent);
+    color: var(--text);
+  }
+
+  .reporter-avatar {
+    display: grid;
+    width: 24px;
+    height: 24px;
+    flex: none;
+    overflow: hidden;
+    place-items: center;
+    border-radius: 50%;
+    background: var(--surface-raised);
+    color: var(--text-soft);
+    font-size: 0.72rem;
+    font-weight: var(--weight-bold);
+  }
+
+  .reporter-avatar img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+  }
+
+  .reporter-identity {
+    display: flex;
+    min-width: 0;
+    flex: 1;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 0.4rem;
+  }
+
+  .reporter-identity strong {
+    overflow-wrap: anywhere;
+    font-size: 0.85rem;
+    font-weight: 600;
+  }
+
+  .reporter-identity span {
+    color: var(--text-muted);
+    font-size: 0.74rem;
+  }
+
+  .immutable-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.3rem;
+    border: 1px solid var(--line-soft);
+    border-radius: 999px;
+    padding: 0.2rem 0.55rem;
+    color: var(--text-muted);
+    background: var(--surface-raised);
+    font-size: 0.68rem;
+    font-weight: 600;
+    white-space: nowrap;
   }
 
   input,

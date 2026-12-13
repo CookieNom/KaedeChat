@@ -1490,7 +1490,10 @@ def test_custom_field_definitions_values_and_nonce_compatibility() -> None:
         "done": False,
         "notes": "More context\nNext step",
         "date": "2026-09-14",
-        "files": [{"id": "99@home.example", "name": "Demo", "type": "video"}],
+        "files": [
+            {"id": "99@home.example", "name": "Demo", "type": "video"},
+            {"id": "100@home.example", "name": "Voice note.mp3", "type": "audio"},
+        ],
     }
     assert validate_values(definitions, values) == values
     assert TrackerBoardUpdate(custom_fields=definitions).custom_fields is not None
@@ -1638,6 +1641,15 @@ async def test_tracker_attachment_read_requires_board_access_and_a_task_referenc
         "read",
         {"attachment_id": "99@home.example"},
     )
+    assert media.file_value(
+        Attachment(
+            id=100,
+            origin_domain="home.example",
+            filename="Clip.mp3",
+            content_type="audio/mpeg",
+            detected_content_type="audio/mpeg",
+        )
+    ) == {"id": "100@home.example", "name": "Clip.mp3", "type": "audio"}
     assert result == {"url": "https://storage.example/private"}
     attachment.upload_channel_id = 51
     with pytest.raises(HTTPException) as caught:

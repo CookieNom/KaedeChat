@@ -680,9 +680,45 @@ String _mime(String? extension) => switch (extension?.toLowerCase()) {
       'txt' => 'text/plain',
       'csv' => 'text/csv',
       'mp3' => 'audio/mpeg',
-      'ogg' => 'audio/ogg',
+      'ogg' || 'oga' => 'audio/ogg',
+      'wav' => 'audio/wav',
+      'm4a' => 'audio/mp4',
       _ => 'application/octet-stream',
     };
+
+String _inferAttachmentTypeFromUrl(String rawUrl) {
+  final uri = Uri.tryParse(rawUrl.trim());
+  if (uri == null || uri.pathSegments.isEmpty) return 'file';
+  final name = uri.pathSegments.last;
+  final dot = name.lastIndexOf('.');
+  if (dot <= 0 || dot >= name.length - 1) return 'file';
+  return switch (name.substring(dot + 1).toLowerCase()) {
+    'png' ||
+    'jpg' ||
+    'jpeg' ||
+    'gif' ||
+    'webp' ||
+    'avif' ||
+    'heic' ||
+    'heif' ||
+    'bmp' ||
+    'svg' ||
+    'ico' =>
+      'image',
+    'mp4' || 'm4v' || 'mov' || 'webm' || 'ogv' || 'mkv' || 'avi' => 'video',
+    'mp3' ||
+    'ogg' ||
+    'oga' ||
+    'opus' ||
+    'wav' ||
+    'm4a' ||
+    'aac' ||
+    'flac' ||
+    'weba' =>
+      'audio',
+    _ => 'file',
+  };
+}
 
 class TrackerAttachmentTile extends StatefulWidget {
   const TrackerAttachmentTile(
@@ -752,12 +788,16 @@ class _TrackerAttachmentTileState extends State<TrackerAttachmentTile> {
                       ? Icons.image_outlined
                       : widget.value['type'] == 'video'
                           ? Icons.movie_outlined
-                          : Icons.attach_file),
+                          : widget.value['type'] == 'audio'
+                              ? Icons.audiotrack_outlined
+                              : Icons.attach_file),
               title: Text('${widget.value['name']}',
                   maxLines: 2, overflow: TextOverflow.ellipsis),
               subtitle: Text(widget.value['type'] == 'file'
                   ? 'Open file'
-                  : 'Tap to preview'),
+                  : widget.value['type'] == 'audio'
+                      ? 'Open audio'
+                      : 'Tap to preview'),
               onTap: _loading ||
                       (widget.value['id'] != null && widget.repository == null)
                   ? null
@@ -905,6 +945,7 @@ class _TrackerAttachmentLinkDialogState
   final form = GlobalKey<FormState>();
   final name = TextEditingController(), url = TextEditingController();
   String type = 'file';
+  bool manualType = false;
   @override
   void dispose() {
     name.dispose();
@@ -931,18 +972,36 @@ class _TrackerAttachmentLinkDialogState
                       keyboardType: TextInputType.url,
                       autocorrect: false,
                       decoration: const InputDecoration(labelText: 'Link'),
+                      onChanged: (v) {
+                        if (v.trim().isEmpty) {
+                          setState(() {
+                            manualType = false;
+                            type = 'file';
+                          });
+                        } else if (!manualType) {
+                          final inferred = _inferAttachmentTypeFromUrl(v);
+                          if (inferred != type) {
+                            setState(() => type = inferred);
+                          }
+                        }
+                      },
                       validator: (v) => trackerSafeUrl(v?.trim() ?? '')
                           ? null
                           : 'Enter a full http:// or https:// link'),
                   DropdownButtonFormField<String>(
+                      key: ValueKey('tracker-attachment-type-$type'),
                       initialValue: type,
                       decoration: const InputDecoration(labelText: 'Preview'),
                       items: const [
                         DropdownMenuItem(value: 'file', child: Text('File')),
                         DropdownMenuItem(value: 'image', child: Text('Image')),
-                        DropdownMenuItem(value: 'video', child: Text('Video'))
+                        DropdownMenuItem(value: 'video', child: Text('Video')),
+                        DropdownMenuItem(value: 'audio', child: Text('Audio')),
                       ],
-                      onChanged: (v) => setState(() => type = v!)),
+                      onChanged: (v) => setState(() {
+                            type = v!;
+                            manualType = true;
+                          })),
                 ]))),
         actions: [
           ActionButton(
