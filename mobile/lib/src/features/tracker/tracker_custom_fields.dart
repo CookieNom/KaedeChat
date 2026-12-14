@@ -943,6 +943,7 @@ class _TrackerAttachmentLinkDialog extends StatefulWidget {
 class _TrackerAttachmentLinkDialogState
     extends State<_TrackerAttachmentLinkDialog> {
   final form = GlobalKey<FormState>();
+  final _typeField = GlobalKey<FormFieldState<String>>();
   final name = TextEditingController(), url = TextEditingController();
   String type = 'file';
   bool manualType = false;
@@ -951,6 +952,12 @@ class _TrackerAttachmentLinkDialogState
     name.dispose();
     url.dispose();
     super.dispose();
+  }
+
+  void _setInferredType(String next) {
+    if (next == type) return;
+    setState(() => type = next);
+    _typeField.currentState?.didChange(next);
   }
 
   @override
@@ -974,22 +981,17 @@ class _TrackerAttachmentLinkDialogState
                       decoration: const InputDecoration(labelText: 'Link'),
                       onChanged: (v) {
                         if (v.trim().isEmpty) {
-                          setState(() {
-                            manualType = false;
-                            type = 'file';
-                          });
+                          manualType = false;
+                          _setInferredType('file');
                         } else if (!manualType) {
-                          final inferred = _inferAttachmentTypeFromUrl(v);
-                          if (inferred != type) {
-                            setState(() => type = inferred);
-                          }
+                          _setInferredType(_inferAttachmentTypeFromUrl(v));
                         }
                       },
                       validator: (v) => trackerSafeUrl(v?.trim() ?? '')
                           ? null
                           : 'Enter a full http:// or https:// link'),
                   DropdownButtonFormField<String>(
-                      key: ValueKey('tracker-attachment-type-$type'),
+                      key: _typeField,
                       initialValue: type,
                       decoration: const InputDecoration(labelText: 'Preview'),
                       items: const [
