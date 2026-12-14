@@ -1,0 +1,27 @@
+// Route Maven Central requests through Google's official GCS mirror across
+// root settings, included builds (such as Flutter's :gradle), and third-party
+// plugin buildscript/project repositories to avoid repo.maven.apache.org HTTP 429s
+// on shared GitHub-hosted runners.
+def mirrorUrl = "https://maven-central.storage-download.googleapis.com/maven2"
+
+def rewriteMavenCentral = { repos ->
+    repos.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).configureEach { repo ->
+        def url = repo.url?.toString()
+        if (url != null && (
+            url.startsWith("https://repo.maven.apache.org/maven2") ||
+            url.startsWith("https://repo1.maven.org/maven2")
+        )) {
+            repo.setUrl(mirrorUrl)
+        }
+    }
+}
+
+gradle.beforeSettings { settings ->
+    rewriteMavenCentral(settings.pluginManagement.repositories)
+    rewriteMavenCentral(settings.dependencyResolutionManagement.repositories)
+}
+
+gradle.allprojects { project ->
+    rewriteMavenCentral(project.buildscript.repositories)
+    rewriteMavenCentral(project.repositories)
+}
