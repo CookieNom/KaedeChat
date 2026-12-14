@@ -5,6 +5,7 @@ allprojects {
             filter { includeGroup("chat.kaede") }
         }
         google()
+        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
         mavenCentral()
     }
     configurations.configureEach {

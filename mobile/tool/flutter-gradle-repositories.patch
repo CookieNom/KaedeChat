@@ -1,11 +1,13 @@
 diff --git a/packages/flutter_tools/gradle/settings.gradle.kts b/packages/flutter_tools/gradle/settings.gradle.kts
 --- a/packages/flutter_tools/gradle/settings.gradle.kts
 +++ b/packages/flutter_tools/gradle/settings.gradle.kts
-@@ -1,3 +1,12 @@
-+// Resolve Kotlin dependencies directly instead of relying on Plugin Portal redirects.
+@@ -1,7 +1,19 @@
++// Resolve Kotlin dependencies via Google's Maven Central mirror before falling back to
++// Maven Central directly or the Gradle Plugin Portal.
 +// This included build does not inherit the app's plugin repositories.
 +pluginManagement {
 +    repositories {
++        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
 +        mavenCentral()
 +        gradlePluginPortal()
 +    }
@@ -14,3 +16,8 @@ diff --git a/packages/flutter_tools/gradle/settings.gradle.kts b/packages/flutte
  dependencyResolutionManagement {
      repositoriesMode.set(RepositoriesMode.FAIL_ON_PROJECT_REPOS)
      repositories {
+         google()
++        maven { url = uri("https://maven-central.storage-download.googleapis.com/maven2") }
+         mavenCentral()
+     }
+ }
