@@ -20,6 +20,7 @@ from app.auth.account_status import account_is_banned
 from app.chat.audit import add_audit_entry
 from app.chat.e2ee_membership import publish_e2ee_policy_updates
 from app.chat.events import guild_topic, publish_dispatch, user_topic
+from app.chat.expression_events import guild_emoji_payloads
 from app.chat.guild_revision import (
     federation_channel_state,
     queue_guild_mutation,
@@ -28,7 +29,6 @@ from app.chat.guild_revision import (
 from app.chat.hierarchy import highest_role, require_can_manage_member, require_can_manage_role
 from app.chat.payloads import (
     channel_payload,
-    emoji_payload,
     guild_payload,
     role_payload,
     sticker_payload,
@@ -580,7 +580,7 @@ async def get_guild(
             & Permission.VIEW_CHANNEL
         ],
         "roles": [role_payload(role) for role in roles],
-        "emojis": [emoji_payload(emoji) for emoji in emojis],
+        "emojis": await guild_emoji_payloads(session, emojis),
         "emoji_limit": settings.media_emoji_limit,
         "emoji_max_bytes": settings.media_max_emoji_bytes,
         "stickers": [sticker_payload(sticker) for sticker in stickers],

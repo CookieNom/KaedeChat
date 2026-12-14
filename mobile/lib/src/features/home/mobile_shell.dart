@@ -4812,7 +4812,9 @@ final class _GuildRailFolder extends StatelessWidget {
               group.collapsed
                   ? Icons.folder_rounded
                   : Icons.folder_open_rounded,
-              color: context.kaede.coralText,
+              color: group.color == null
+                  ? context.kaede.coralText
+                  : _groupColor(group.color!),
               size: 25,
             ),
           ),
@@ -4838,8 +4840,13 @@ final class _GuildRailFolder extends StatelessWidget {
   }
 }
 
+Color _groupColor(String value) =>
+    Color(0xff000000 | int.parse(value.substring(1), radix: 16));
+
 final class _GuildGroupDraft {
-  const _GuildGroupDraft(this.name, this.guilds);
+  const _GuildGroupDraft(this.name, this.guilds, this.color);
+
+  final String? color;
 
   final String name;
   final List<EntityRef> guilds;
@@ -4871,12 +4878,24 @@ final class _GuildOrganizerSheetState
       };
 
   Future<void> _editGroup([GuildNavigationGroupItem? existing]) async {
-    final name = TextEditingController(text: existing?.name ?? 'Guild group');
+    final name = TextEditingController(text: existing?.name ?? '');
+    final l10n = L10n.of(context);
+    final palette = {
+      '#3977de': l10n.group_blue,
+      '#8956d8': l10n.group_purple,
+      '#d34483': l10n.group_pink,
+      '#dc721e': l10n.group_orange,
+      '#38934b': l10n.group_green,
+      '#078b93': l10n.group_teal,
+    };
+    String? color = existing == null ? palette.keys.first : existing.color;
     final selected = <EntityRef>{...?existing?.guilds};
     final draft = await showDialog<_GuildGroupDraft>(
       context: context,
       builder: (context) => StatefulBuilder(
         builder: (context, setDialogState) => AlertDialog(
+          scrollable: true,
+          insetPadding: const EdgeInsets.all(16),
           title: Text(existing == null
               ? L10n.of(context).ui_create_guild_group_04069761
               : L10n.of(context).ui_edit_guild_group_7f3f192d),
@@ -4889,31 +4908,56 @@ final class _GuildOrganizerSheetState
                   controller: name,
                   autofocus: true,
                   maxLength: 32,
+                  onChanged: (_) => setDialogState(() {}),
                   decoration: InputDecoration(
+                      errorText: name.text.trim().runes.length > 32
+                          ? l10n.group_name_limit
+                          : null,
                       labelText: L10n.of(context).ui_group_name_1f8de81f),
                 ),
                 SizedBox(height: 8),
-                Flexible(
-                  child: ListView(
-                    shrinkWrap: true,
-                    children: [
-                      for (final guild in widget.guilds)
-                        CheckboxListTile(
-                          value: selected.contains(guild.ref),
-                          secondary: GuildIcon(guild: guild, size: 34),
-                          title: Text(guild.name),
-                          subtitle: Text(guild.ref.domain.value),
-                          onChanged: (checked) => setDialogState(() {
-                            if (checked == true) {
-                              selected.add(guild.ref);
-                            } else {
-                              selected.remove(guild.ref);
-                            }
-                          }),
+                Text(l10n.group_color),
+                Wrap(
+                  alignment: WrapAlignment.center,
+                  children: [
+                    for (final entry in palette.entries)
+                      IconButton(
+                        tooltip: entry.value,
+                        isSelected: color == entry.key,
+                        icon: CircleAvatar(
+                          radius: 16,
+                          backgroundColor: _groupColor(entry.key),
+                          child: color == entry.key
+                              ? const Icon(Icons.check,
+                                  color: Colors.white, size: 20)
+                              : null,
                         ),
-                    ],
-                  ),
+                        onPressed: () =>
+                            setDialogState(() => color = entry.key),
+                      ),
+                  ],
                 ),
+                Text('${l10n.group_select} (${selected.length})'),
+                for (final guild in widget.guilds)
+                  CheckboxListTile(
+                    contentPadding: EdgeInsets.zero,
+                    value: selected.contains(guild.ref),
+                    secondary: GuildIcon(guild: guild, size: 34),
+                    title: Text(guild.name,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: Text(guild.ref.domain.value,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                    onChanged:
+                        selected.length >= 100 && !selected.contains(guild.ref)
+                            ? null
+                            : (checked) => setDialogState(() {
+                                  if (checked == true) {
+                                    selected.add(guild.ref);
+                                  } else {
+                                    selected.remove(guild.ref);
+                                  }
+                                }),
+                  ),
               ],
             ),
           ),
@@ -4927,15 +4971,19 @@ final class _GuildOrganizerSheetState
               controllers: [name],
               hasChanges: () =>
                   existing == null ||
+                  color != existing.color ||
                   name.text.trim() != existing.name ||
                   selected.length != existing.guilds.length ||
                   !selected.containsAll(existing.guilds),
-              onPressed: name.text.trim().isEmpty || selected.isEmpty
-                  ? null
-                  : () => Navigator.pop(
-                        context,
-                        _GuildGroupDraft(name.text.trim(), selected.toList()),
-                      ),
+              isValid: () =>
+                  name.text.trim().isNotEmpty &&
+                  name.text.trim().runes.length <= 32 &&
+                  selected.length >= 2 &&
+                  selected.length <= 100,
+              onPressed: () => Navigator.pop(
+                context,
+                _GuildGroupDraft(name.text.trim(), selected.toList(), color),
+              ),
               child: Text(L10n.of(context).ui_save_group_71c0db3b),
             ),
           ],
@@ -4951,12 +4999,14 @@ final class _GuildOrganizerSheetState
               Uuid().v4(),
               draft.name,
               draft.guilds,
+              color: draft.color,
             )
           : replaceGuildNavigationGroup(
               _navigation,
               existing.id,
               draft.name,
               draft.guilds,
+              color: draft.color,
             );
     });
   }
@@ -5017,10 +5067,13 @@ final class _GuildOrganizerSheetState
                       leading: CircleAvatar(
                         backgroundColor: context.kaede.raised,
                         child: Icon(Icons.folder_rounded,
-                            color: context.kaede.coral),
+                            color: group.color == null
+                                ? context.kaede.coral
+                                : _groupColor(group.color!)),
                       ),
                       title: Text(group.name),
-                      subtitle: Text(names),
+                      subtitle: Text(names,
+                          maxLines: 2, overflow: TextOverflow.ellipsis),
                       trailing: PopupMenuButton<String>(
                         onSelected: (value) {
                           if (value == 'edit') {
@@ -5048,15 +5101,18 @@ final class _GuildOrganizerSheetState
                 ),
               ),
               SizedBox(height: 12),
-              Row(
+              if (widget.guilds.length < 2) Text(L10n.of(context).group_select),
+              Wrap(
+                spacing: 8,
+                runSpacing: 8,
+                alignment: WrapAlignment.spaceBetween,
                 children: [
                   ActionButton(
                     kind: ActionButtonKind.outlined,
-                    onPressed: _editGroup,
+                    onPressed: widget.guilds.length >= 2 ? _editGroup : null,
                     icon: Icon(Icons.create_new_folder_outlined),
                     label: Text(L10n.of(context).ui_create_group_12e0eaee),
                   ),
-                  Spacer(),
                   SaveButton(
                     hasChanges: () =>
                         jsonEncode(_navigation.toJson()) !=

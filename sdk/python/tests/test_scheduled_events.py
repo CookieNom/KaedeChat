@@ -363,7 +363,7 @@ async def test_external_events_listing_fetch_and_user_pagination_are_typed() -> 
 
 
 @pytest.mark.asyncio
-async def test_scheduled_event_sdk_rejects_incomplete_entity_shapes() -> None:
+async def test_scheduled_event_sdk_requires_channels_only_for_voice_and_stage() -> None:
     bot = client()
     start = datetime.now(UTC) + timedelta(hours=1)
 
@@ -381,14 +381,24 @@ async def test_scheduled_event_sdk_rejects_incomplete_entity_shapes() -> None:
             start,
             entity_type=2,
         )
-    with pytest.raises(ValueError, match="external events require"):
+    with pytest.raises(ValueError, match="external events must not have a channel"):
         await bot.create_scheduled_event(
             GUILD,
             "External",
             start,
             entity_type=3,
-            location="Town Hall",
+            channel=CHANNEL,
         )
+
+    bot.request = AsyncMock(  # type: ignore[method-assign]
+        return_value=event_payload(entity_type=3, channel_id=None, channel_domain=None)
+    )
+    event = await bot.create_scheduled_event(
+        GUILD, "External", start, target=TARGET, entity_type=3
+    )
+    assert event.channel_ref is None
+    assert last_await(bot.request).kwargs["json"]["entity_metadata"] is None
+    assert last_await(bot.request).kwargs["json"]["scheduled_end_time"] is None
 
 
 @pytest.mark.asyncio

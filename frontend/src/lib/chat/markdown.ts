@@ -15,6 +15,7 @@ const TOKEN =
 const COMPLETE_TOKEN =
   /^(<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[a-z0-9.-]{1,253}>|<@&\d+@[a-z0-9.-]+>|<@\d+(?:@[a-z0-9.-]+)?>|@[a-z0-9_.-]{1,64}@[a-z0-9.-]+|#[a-z0-9_-]{1,100}|:[a-z0-9_+-]{1,64}:)$/i;
 const SPOILER = /(\|\|[^|](?:.|\n)*?\|\|)/g;
+const MAX_JUMBO_CUSTOM_EMOJIS = 27;
 
 export function splitSpoilers(value: string): string[] {
   return value.split(SPOILER).filter(Boolean);
@@ -276,6 +277,33 @@ function sanitizedMessageTemplate(content: string): HTMLTemplateElement {
   return template;
 }
 
+function markJumboCustomEmojis(root: DocumentFragment): void {
+  const emojis: HTMLImageElement[] = [];
+  const stack: Node[] = [...root.childNodes];
+  while (stack.length > 0) {
+    const node = stack.pop()!;
+    if (node.nodeType === Node.TEXT_NODE) {
+      if (node.textContent?.trim()) return;
+      continue;
+    }
+    if (!(node instanceof Element)) return;
+    if (node.tagName === 'IMG' && node.classList.contains('chat-custom-emoji')) {
+      emojis.push(node as HTMLImageElement);
+      if (emojis.length > MAX_JUMBO_CUSTOM_EMOJIS) return;
+      continue;
+    }
+    if (node.tagName === 'P' || node.tagName === 'BR') {
+      stack.push(...node.childNodes);
+      continue;
+    }
+    return;
+  }
+  if (emojis.length === 0) return;
+  for (const emoji of emojis) {
+    emoji.classList.add('chat-custom-emoji-jumbo');
+  }
+}
+
 export function renderMessageMarkdown(
   content: string,
   users: UserSummary[] = [],
@@ -338,5 +366,6 @@ export function renderMessageMarkdown(
     input.removeAttribute('name');
     input.removeAttribute('value');
   }
+  markJumboCustomEmojis(template.content);
   return template.innerHTML;
 }

@@ -1086,6 +1086,13 @@ async def validated_custom_values(
         raise HTTPException(
             400, detail={"code": "TRACKER_FIELD_INVALID", "message": str(exc)}
         ) from exc
+    existing_attachments = [
+        item
+        for field in fields
+        if field["type"] == "attachments"
+        for item in previous.get(field["id"], [])
+        if isinstance(item, dict)
+    ]
     for field in fields:
         key, kind = field["id"], field["type"]
         old, new = previous.get(key, []), normalized.get(key, [])
@@ -1109,7 +1116,7 @@ async def validated_custom_values(
             from app.tracker.media import file_value
 
             for item in new:
-                if "id" not in item or item in old:
+                if "id" not in item or item in existing_attachments:
                     continue
                 attachment = await session.get(
                     Attachment,

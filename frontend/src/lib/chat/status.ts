@@ -1,12 +1,23 @@
 import { readable } from 'svelte/store';
 import type { UserSummary } from './types';
 
+export const MAX_STATUS_DURATION_MINUTES = 10_080;
+
 export const statusClock = readable(Date.now(), (set) => {
   const update = () => set(Date.now());
   update();
   const timer = setInterval(update, 5000);
   return () => clearInterval(timer);
 });
+
+export function minutesUntilEndOfToday(nowMs = Date.now()): number {
+  const now = new Date(nowMs);
+  const midnight = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1, 0, 0, 0, 0);
+  return Math.max(
+    1,
+    Math.min(MAX_STATUS_DURATION_MINUTES, Math.ceil((midnight.getTime() - nowMs) / 60_000))
+  );
+}
 
 export function statusText(user: UserSummary | null, now: number) {
   if (user?.custom_status_expires_at && Date.parse(user.custom_status_expires_at) <= now) return '';

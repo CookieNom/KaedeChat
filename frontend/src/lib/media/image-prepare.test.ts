@@ -1,3 +1,4 @@
+import { GifReader, GifWriter } from 'omggif';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { formatByteLimit, inspectImageAnimation, prepareImageForUpload } from './image-prepare';
@@ -43,6 +44,46 @@ describe('image-prepare', () => {
     await expect(prepareImageForUpload(longGif, { maxWidth: 256, maxHeight: 256 })).rejects.toThrow(
       '30 seconds'
     );
+  });
+
+  it('crops optimized GIF frames and keeps playback timing even for offscreen updates', async () => {
+    const bytes: number[] = [];
+    const gif = new GifWriter(bytes, 4, 2, { loop: 3, palette: [0xff0000, 0x0000ff] });
+    gif.addFrame(0, 0, 4, 2, [0, 0, 1, 1, 0, 1, 0, 1], { delay: 10 });
+    gif.addFrame(0, 0, 1, 1, [1], { delay: 20 });
+    gif.addFrame(2, 1, 2, 1, [1, 0], {
+      delay: 30,
+      disposal: 2,
+      transparent: 0,
+      palette: [0, 0x00ff00]
+    });
+    gif.end();
+    const file = new File([new Uint8Array(bytes)], 'profile.gif', { type: 'image/gif' });
+    const result = await prepareImageForUpload(file, {
+      maxWidth: 512,
+      maxHeight: 512,
+      cropAnimatedGif: true,
+      crop: { x: 0.25, y: 0, width: 0.5, height: 1 }
+    });
+    expect(result.cropApplied).toBe(true);
+    const output = new GifReader(new Uint8Array(await result.file.arrayBuffer()));
+    expect([output.width, output.height, output.numFrames(), output.loopCount()]).toEqual([
+      2, 2, 3, 3
+    ]);
+    expect([0, 1, 2].map((i) => output.frameInfo(i).delay)).toEqual([10, 20, 30]);
+    expect(output.frameInfo(2)).toMatchObject({
+      x: 1,
+      y: 1,
+      width: 1,
+      height: 1,
+      disposal: 2,
+      transparent_index: 0
+    });
+    const pixels = new Uint8Array(16);
+    output.decodeAndBlitFrameRGBA(0, pixels);
+    output.decodeAndBlitFrameRGBA(1, pixels);
+    output.decodeAndBlitFrameRGBA(2, pixels);
+    expect([...pixels]).toEqual([255, 0, 0, 255, 0, 0, 255, 255, 0, 0, 255, 255, 0, 255, 0, 255]);
   });
 
   it('converts static JPEG images to compressed PNG files and uses the new size', async () => {
@@ -92,5 +133,23 @@ describe('image-prepare', () => {
     expect(prepared.file.type).toBe('image/png');
     expect(prepared.file.size).toBe(compressedPngBytes.length);
     expect(drawImage).toHaveBeenCalledWith(expect.anything(), 0, 0, 1000, 500, 0, 80, 320, 160);
+
+    const avatar = await prepareImageForUpload(source, {
+      maxWidth: 512,
+      maxHeight: 512,
+      crop: { x: 0.5, y: 0.25, width: 0.25, height: 0.5 }
+    });
+    expect(avatar.cropApplied).toBe(true);
+    expect(drawImage).toHaveBeenLastCalledWith(
+      expect.anything(),
+      500,
+      125,
+      250,
+      250,
+      0,
+      0,
+      250,
+      250
+    );
   });
 });

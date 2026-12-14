@@ -20,7 +20,8 @@ class GuildNavigationStore {
   }
 
   load(force = false): Promise<void> {
-    if (!force && (this.loaded || this.#load)) return this.#load ?? Promise.resolve();
+    if (this.saving || (!force && this.loaded)) return Promise.resolve();
+    if (this.#load) return this.#load;
     const generation = this.#generation;
     const request = api<GuildNavigation>('/users/@me/guild-navigation')
       .then((value) => {
@@ -42,25 +43,27 @@ class GuildNavigationStore {
 
   async save(items: GuildNavigationItem[]): Promise<void> {
     if (this.saving) return;
+    const generation = ++this.#generation;
+    this.#load = null;
     const previous = this.navigation;
     this.navigation = { items };
     this.saving = true;
     this.error = '';
     try {
-      this.apply(
-        await api<GuildNavigation>('/users/@me/guild-navigation', {
-          method: 'PUT',
-          body: JSON.stringify({ items })
-        })
-      );
+      const saved = await api<GuildNavigation>('/users/@me/guild-navigation', {
+        method: 'PUT',
+        body: JSON.stringify({ items })
+      });
+      if (generation === this.#generation) this.apply(saved);
     } catch (caught) {
+      if (generation !== this.#generation) return;
       this.navigation = previous;
       this.error = userErrorMessage(
         caught,
         'Could not save your guild order. Your previous layout was restored; try again.'
       );
     } finally {
-      this.saving = false;
+      if (generation === this.#generation) this.saving = false;
     }
   }
 

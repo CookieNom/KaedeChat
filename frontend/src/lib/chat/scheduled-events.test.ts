@@ -130,16 +130,21 @@ describe('scheduled event client', () => {
     ).toBe(ScheduledEventRecurrencePreset.none);
   });
 
-  it('gives clear validation errors for invalid external timing', () => {
-    expect(() =>
+  it('allows optional location and end time for external events while rejecting invalid end timing', () => {
+    expect(
       scheduledEventPayload({
         ...voiceDraft,
         entityType: ScheduledEventEntityType.external,
         channelRef: '',
-        location: 'Convention center',
+        location: '',
         endTime: ''
       })
-    ).toThrow(/end time/i);
+    ).toMatchObject({
+      channel_id: null,
+      entity_metadata: null,
+      scheduled_end_time: null,
+      entity_type: 3
+    });
     expect(() =>
       scheduledEventPayload({
         ...voiceDraft,

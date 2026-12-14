@@ -5,8 +5,9 @@ import unicodedata
 from dataclasses import dataclass
 
 from fastapi import HTTPException
-from sqlalchemy import select
+from sqlalchemy import ColumnElement, SQLColumnExpression, and_, exists, literal, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
 
 from app.chat.custom_expressions import normalize_custom_expression_domain
 from app.chat.rich_content import (
@@ -18,9 +19,9 @@ from app.chat.rich_content import (
     walk_component_tree,
 )
 from app.core.permissions import Permission
-from app.core.types import MAX_SNOWFLAKE
+from app.core.types import MAX_SNOWFLAKE, EntityRef
 from app.db.bot_models import ApplicationEmoji, BotApplication
-from app.db.models import Emoji, EmojiRoleRestriction, Guild, GuildMember, MemberRole, User
+from app.db.models import Emoji, EmojiRoleRestriction, Guild, GuildMember, MemberRole, Role, User
 
 CUSTOM_EMOJI_PATTERN = re.compile(
     r"<(?P<animated>a?):(?P<name>[A-Za-z0-9_]{2,32}):"
@@ -233,6 +234,140 @@ async def validate_custom_emoji_tokens(
         )
 
 
+async def validate_emoji_roles(
+    session: AsyncSession,
+    local_domain: str,
+    guild: Guild,
+    allowed: list[EntityRef],
+    denied: list[EntityRef],
+) -> tuple[list[Role], list[Role]]:
+    """Validate canonical guild role identities before creating or changing restrictions."""
+    allow = [ref.resolve(local_domain) for ref in allowed]
+    deny = [ref.resolve(local_domain) for ref in denied]
+    if len(set(allow)) != len(allow) or len(set(deny)) != len(deny):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "EMOJI_ROLE_DUPLICATE",
+                "message": "Choose each emoji restriction role only once.",
+            },
+        )
+    if set(allow).intersection(deny):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "EMOJI_ROLE_CONFLICT",
+                "message": "A role cannot be both allowed and disabled for the same emoji.",
+            },
+        )
+    identities = allow + deny
+    if not identities:
+        return [], []
+    everyone = (guild.id, guild.origin_domain)
+    if everyone in allow or any(domain != guild.origin_domain for _, domain in identities):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "EMOJI_ROLE_INVALID",
+                "message": "Choose roles from this server. Only custom roles can be allowed.",
+            },
+        )
+    if allow and deny and deny != [everyone]:
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "code": "EMOJI_ROLE_INVALID",
+                "message": "Allow-only emoji roles require @everyone to be disabled.",
+            },
+        )
+    guild_roles = await session.scalars(
+        select(Role).where(
+            Role.guild_id == guild.id,
+            Role.guild_domain == guild.origin_domain,
+            Role.id.in_([role_id for role_id, _ in identities]),
+        )
+    )
+    by_ref = {(role.id, role.origin_domain): role for role in guild_roles}
+    if not set(identities).issubset(by_ref):
+        raise HTTPException(status_code=404, detail={"code": "ROLE_NOT_FOUND"})
+    if everyone in deny:
+        deny = [everyone]
+    return [by_ref[key] for key in allow], [by_ref[key] for key in deny]
+
+
+def add_emoji_role_rules(
+    session: AsyncSession, emoji: Emoji, rules: dict[tuple[int, str], bool]
+) -> None:
+    for (role_id, role_domain), allowed in rules.items():
+        session.add(
+            EmojiRoleRestriction(
+                emoji_id=emoji.id,
+                emoji_domain=emoji.origin_domain,
+                role_id=role_id,
+                role_domain=role_domain,
+                guild_id=emoji.guild_id,
+                guild_domain=emoji.guild_domain,
+                allowed=allowed,
+            )
+        )
+
+
+def emoji_roles_allow_member(
+    *,
+    guild_id: int,
+    guild_domain: str,
+    member_role_refs: set[tuple[int, str]],
+    allowed_role_refs: set[tuple[int, str]],
+    denied_role_refs: set[tuple[int, str]],
+) -> bool:
+    """Evaluate whether ``member_role_refs`` may use a guild emoji."""
+
+    everyone_denied = bool(allowed_role_refs) or (guild_id, guild_domain) in denied_role_refs
+    if everyone_denied:
+        return bool(member_role_refs & allowed_role_refs)
+    return not bool(member_role_refs & denied_role_refs)
+
+
+def emoji_role_entitled_clause(
+    emoji_id: SQLColumnExpression[int] | int,
+    emoji_domain: SQLColumnExpression[str] | str,
+    guild_id: SQLColumnExpression[int] | int,
+    guild_domain: SQLColumnExpression[str] | str,
+    *,
+    user_id: int,
+    user_domain: str,
+) -> ColumnElement[bool]:
+    """SQL predicate matching ``emoji_roles_allow_member`` for ``(user_id, user_domain)``."""
+
+    rule = aliased(EmojiRoleRestriction)
+    member_role = aliased(MemberRole)
+    rules = (
+        select(literal(1))
+        .select_from(rule)
+        .where(rule.emoji_id == emoji_id, rule.emoji_domain == emoji_domain)
+    )
+    everyone_denied = exists(
+        rules.where(
+            or_(
+                rule.allowed.is_(True),
+                and_(rule.role_id == guild_id, rule.role_domain == guild_domain),
+            )
+        )
+    )
+    assigned_rules = rules.join(
+        member_role,
+        and_(
+            rule.role_id == member_role.role_id,
+            rule.role_domain == member_role.role_domain,
+            rule.guild_id == member_role.guild_id,
+            rule.guild_domain == member_role.guild_domain,
+        ),
+    ).where(member_role.user_id == user_id, member_role.user_domain == user_domain)
+    has_allowed_role = exists(assigned_rules.where(rule.allowed.is_(True)))
+    has_denied_role = exists(assigned_rules.where(rule.allowed.is_(False)))
+    return or_(has_allowed_role, and_(~everyone_denied, ~has_denied_role))
+
+
 async def _resolve_custom_emoji(
     session: AsyncSession,
     actor: User,
@@ -329,40 +464,26 @@ async def _resolve_custom_emoji(
                 "message": "You must be a member of the emoji's guild to use it.",
             },
         )
-    restricted = await session.scalar(
-        select(EmojiRoleRestriction.role_id)
-        .where(
-            EmojiRoleRestriction.emoji_id == emoji.id,
-            EmojiRoleRestriction.emoji_domain == emoji.origin_domain,
+    entitled = await session.scalar(
+        select(literal(1)).where(
+            emoji_role_entitled_clause(
+                emoji.id,
+                emoji.origin_domain,
+                emoji.guild_id,
+                emoji.guild_domain,
+                user_id=actor.id,
+                user_domain=actor.origin_domain,
+            )
         )
-        .limit(1)
     )
-    if restricted is not None:
-        entitled = await session.scalar(
-            select(MemberRole.role_id)
-            .join(
-                EmojiRoleRestriction,
-                (EmojiRoleRestriction.role_id == MemberRole.role_id)
-                & (EmojiRoleRestriction.role_domain == MemberRole.role_domain)
-                & (EmojiRoleRestriction.guild_id == MemberRole.guild_id)
-                & (EmojiRoleRestriction.guild_domain == MemberRole.guild_domain),
-            )
-            .where(
-                EmojiRoleRestriction.emoji_id == emoji.id,
-                EmojiRoleRestriction.emoji_domain == emoji.origin_domain,
-                MemberRole.user_id == actor.id,
-                MemberRole.user_domain == actor.origin_domain,
-            )
-            .limit(1)
+    if entitled is None:
+        raise HTTPException(
+            status_code=403,
+            detail={
+                "code": "CUSTOM_EMOJI_ROLE_REQUIRED",
+                "message": "Your current roles do not allow using this emoji.",
+            },
         )
-        if entitled is None:
-            raise HTTPException(
-                status_code=403,
-                detail={
-                    "code": "CUSTOM_EMOJI_ROLE_REQUIRED",
-                    "message": "One of this emoji's allowed roles is required to use it.",
-                },
-            )
     return emoji.name, bool(emoji.animated)
 
 

@@ -115,6 +115,35 @@ afterEach(async () => {
   applyLocale('en');
 });
 
+it('keeps an expired status cleared when saving other profile edits', async () => {
+  const respond = network.api.getMockImplementation()!;
+  network.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    const result = await respond(path, options);
+    return path === '/users/@me' && !options?.method
+      ? { ...result, custom_status: 'On holiday', custom_status_expires_at: '2020-01-01T00:00:00Z' }
+      : result;
+  });
+  await render();
+  expect(document.querySelector<HTMLTextAreaElement>('.status-field textarea')?.value).toBe('');
+  expect(save()).toBeNull();
+  const name = document.querySelector<HTMLInputElement>(
+    '.profile-controls input[maxlength="100"]'
+  )!;
+  flushSync(() => {
+    name.value = 'Cedar';
+    name.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  flushSync(() => save()!.click());
+  await vi.waitFor(() => {
+    const patch = network.api.mock.calls.find(
+      ([path, init]) => path === '/users/@me' && init?.method === 'PATCH'
+    );
+    const body = JSON.parse(patch![1].body);
+    expect(body.display_name).toBe('Cedar');
+    expect(body).not.toHaveProperty('custom_status');
+  });
+});
+
 it('stages Cyberpunk Midnight, hides reverted edits, and persists only when Save is clicked', async () => {
   await render();
   expect(save()).toBeNull();
@@ -246,4 +275,33 @@ it('uses one save action for account and voice changes and retries only the fail
   expect(network.saveVoice).toHaveBeenLastCalledWith({
     preferences: expect.objectContaining({ opus_dtx: false })
   });
+});
+
+it('opens the avatar and banner file pickers when clicking the profile preview media', async () => {
+  await render();
+  const [avatarInput, bannerInput] = Array.from(
+    document.querySelectorAll<HTMLInputElement>(
+      '#profile .profile-media-actions input[type="file"]'
+    )
+  );
+  expect(avatarInput).toBeDefined();
+  expect(bannerInput).toBeDefined();
+
+  const avatarClick = vi.spyOn(avatarInput, 'click').mockImplementation(() => {});
+  const bannerClick = vi.spyOn(bannerInput, 'click').mockImplementation(() => {});
+
+  const avatarTrigger = document.querySelector<HTMLButtonElement>(
+    '#profile .picture .avatar-trigger'
+  );
+  const bannerTrigger = document.querySelector<HTMLButtonElement>(
+    '#profile .profile-banner .profile-banner-trigger'
+  );
+  expect(avatarTrigger?.disabled).toBe(false);
+  expect(bannerTrigger?.disabled).toBe(false);
+
+  flushSync(() => avatarTrigger!.click());
+  flushSync(() => bannerTrigger!.click());
+
+  expect(avatarClick).toHaveBeenCalledTimes(1);
+  expect(bannerClick).toHaveBeenCalledTimes(1);
 });

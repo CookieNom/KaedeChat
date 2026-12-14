@@ -13,6 +13,7 @@ def test_guild_navigation_normalizes_composite_refs_and_appends_new_guilds() -> 
                     "kind": "group",
                     "id": "friends",
                     "name": "Friends",
+                    "color": "#2563eb",
                     "guilds": [
                         {"id": "22", "origin_domain": "remote.example"},
                         "11",
@@ -34,6 +35,7 @@ def test_guild_navigation_normalizes_composite_refs_and_appends_new_guilds() -> 
                 "kind": "group",
                 "id": "friends",
                 "name": "Friends",
+                "color": "#2563eb",
                 "guilds": ["22@remote.example", "11@home.example"],
                 "collapsed": True,
             },
@@ -59,7 +61,7 @@ def test_guild_navigation_rejects_duplicate_and_malformed_groups() -> None:
         )
     group = {"kind": "group", "id": "group", "name": "Group", "guilds": ["11@home.example"]}
     assert len(GuildNavigationUpdate.model_validate({"items": [group]}).items) == 1
-    for invalid in ({"id": "bad id"}, {"name": " "}, {"guilds": []}):
+    for invalid in ({"id": "bad id"}, {"name": " "}, {"guilds": []}, {"color": "red"}):
         with pytest.raises(ValidationError):
             GuildNavigationUpdate.model_validate({"items": [group | invalid]})
 

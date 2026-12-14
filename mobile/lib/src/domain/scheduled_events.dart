@@ -318,23 +318,12 @@ final class ScheduledEventDraft {
         'Choose the channel where this event will happen.',
       );
     }
-    if (entityType == ScheduledEventEntityType.external) {
-      if (cleanLocation.isEmpty) {
-        throw const UserInputException(
-          'Add the location or link for this external event.',
-        );
-      }
-      if (endTime == null) {
-        throw const UserInputException(
-          'Choose an end time for this external event.',
-        );
-      }
-    }
     return <String, Object?>{
       'channel_id': entityType != ScheduledEventEntityType.external
           ? channelRef!.wire
           : null,
-      'entity_metadata': entityType == ScheduledEventEntityType.external
+      'entity_metadata': entityType == ScheduledEventEntityType.external &&
+              cleanLocation.isNotEmpty
           ? <String, Object?>{'location': cleanLocation}
           : null,
       'name': cleanName,
@@ -351,9 +340,12 @@ final class ScheduledEventDraft {
     final next = toCreateJson();
     final previous = <String, Object?>{
       'channel_id': event.channelRef?.wire,
-      'entity_metadata': event.entityType == ScheduledEventEntityType.external
-          ? <String, Object?>{'location': event.location}
-          : null,
+      'entity_metadata':
+          event.entityType == ScheduledEventEntityType.external &&
+                  event.location != null &&
+                  event.location!.isNotEmpty
+              ? <String, Object?>{'location': event.location}
+              : null,
       'name': event.name,
       'privacy_level': 2,
       'scheduled_start_time': event.startTime.toUtc().toIso8601String(),

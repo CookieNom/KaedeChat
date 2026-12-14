@@ -1,20 +1,47 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
   import { api } from '$lib/api/client';
   import { chatEntities } from '$lib/stores/entities.svelte';
-  import { compareEntityRefs, parseCanonicalEntityRef } from '$lib/chat/refs';
-  import type { Message } from '$lib/chat/types';
+  import { compareEntityRefs, entityKey, parseCanonicalEntityRef } from '$lib/chat/refs';
+  import type { Message, UserSummary } from '$lib/chat/types';
   import { t } from '$lib/ui/locale';
   import MessageRow from './MessageRow.svelte';
   let {
     channel,
+    guild = null,
     target,
     mention = false
-  }: { channel: string; target: string | null; mention?: boolean } = $props();
+  }: {
+    channel: string;
+    guild?: string | null;
+    target: string | null;
+    mention?: boolean;
+  } = $props();
   let root: HTMLDivElement;
   let messages = $state<Message[]>([]);
+  let fetchedAuthors = $state<UserSummary[]>([]);
   let loading = $state(true);
   let failed = $state(false);
+  const channelRecord = $derived(chatEntities.channels.get(channel));
+  const guildRef = $derived(
+    guild ??
+      (channelRecord?.guild_id && channelRecord?.guild_domain
+        ? `${channelRecord.guild_id}@${channelRecord.guild_domain}`
+        : null)
+  );
+  const guildRecord = $derived(guildRef ? chatEntities.guilds.get(guildRef) : undefined);
+  const mentionUsers = $derived.by(() => {
+    const byKey = new SvelteMap<string, UserSummary>();
+    for (const user of chatEntities.users.values) byKey.set(entityKey(user), user);
+    if (chatEntities.currentUser) {
+      byKey.set(entityKey(chatEntities.currentUser), chatEntities.currentUser);
+    }
+    for (const author of fetchedAuthors) {
+      if (!byKey.has(entityKey(author))) byKey.set(entityKey(author), author);
+    }
+    return [...byKey.values()];
+  });
   onMount(() => {
     const controller = new AbortController();
     async function load() {
@@ -25,6 +52,7 @@
           { signal: controller.signal }
         );
         if (controller.signal.aborted) return;
+        fetchedAuthors = values.flatMap((message) => (message.author ? [message.author] : []));
         const ordered = values.sort(compareEntityRefs);
         const reference = target ? parseCanonicalEntityRef(target) : null;
         const candidates = reference
@@ -72,6 +100,11 @@
   {#each messages as message (`${message.id}@${message.origin_domain}`)}
     <MessageRow
       {message}
+      {mentionUsers}
+      mentionRoles={guildRecord?.roles ?? []}
+      componentChannels={guildRecord?.channels ?? []}
+      knownChannels={chatEntities.channels.values}
+      componentGuildRef={guildRef}
       actionsEnabled={false}
       domIdPrefix="inbox-message"
       timestampFormat="date-time"

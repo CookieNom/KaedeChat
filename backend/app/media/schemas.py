@@ -119,8 +119,9 @@ class AssetCommitRequest(UnambiguousInputModel):
 class EmojiCommitRequest(AssetCommitRequest):
     name: str = Field(pattern=r"^[A-Za-z0-9_]{2,32}$")
     role_ids: list[EntityRef] = Field(default_factory=list, max_length=100)
+    denied_role_ids: list[EntityRef] = Field(default_factory=list, max_length=100)
 
-    @field_validator("role_ids")
+    @field_validator("role_ids", "denied_role_ids")
     @classmethod
     def unique_roles(cls, value: list[EntityRef]) -> list[EntityRef]:
         if len(value) != len(set(value)):

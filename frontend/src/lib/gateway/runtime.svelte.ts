@@ -576,38 +576,29 @@ function applyEntityDispatch(dispatch: Dispatch): void {
       guildNavigation.apply(dispatch.d);
       return;
     case 'GUILD_MEMBER_ADD':
+    case 'GUILD_MEMBER_REMOVE':
     case 'GUILD_MEMBER_UPDATE': {
       const member = dispatch.d as Partial<GuildMemberSummary> & {
         user_id?: string;
         user_domain?: string;
       };
-      // Older replicas emitted only user_id/role_id for role changes. Ignore
-      // those incomplete projections instead of corrupting the normalized
-      // member store; the next member chunk repairs the stale row.
-      if (member.user && member.guild_id && member.guild_domain) {
-        chatEntities.members.upsert(member as GuildMemberSummary);
-      }
-      const updatedUser =
+      const target =
         member.user ??
         (member.user_id && member.user_domain
           ? { id: member.user_id, origin_domain: member.user_domain }
           : null);
-      if (
-        member.guild_id &&
-        member.guild_domain &&
-        updatedUser &&
-        chatEntities.currentUser &&
-        entityKey(updatedUser) === entityKey(chatEntities.currentUser)
-      ) {
+      if (!member.guild_id || !member.guild_domain || !target) return;
+      if (dispatch.t === 'GUILD_MEMBER_REMOVE') {
+        chatEntities.members.remove(
+          `${member.guild_id}@${member.guild_domain}:${entityKey(target)}`
+        );
+        return;
+      }
+      // Moderation events can identify the member without a full roster entry.
+      if (member.user) chatEntities.members.upsert(member as GuildMemberSummary);
+      if (chatEntities.currentUser && entityKey(target) === entityKey(chatEntities.currentUser)) {
         refreshGuildPermissionProjection(member.guild_id, member.guild_domain);
       }
-      return;
-    }
-    case 'GUILD_MEMBER_REMOVE': {
-      const member = dispatch.d as GuildMemberSummary;
-      chatEntities.members.remove(
-        `${member.guild_id}@${member.guild_domain}:${entityKey(member.user)}`
-      );
       return;
     }
     case 'GUILD_MEMBERS_CHUNK': {

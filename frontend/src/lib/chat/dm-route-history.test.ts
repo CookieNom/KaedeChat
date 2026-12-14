@@ -412,3 +412,171 @@ it('clears the DM call stage cleanly when joining an already-ended call', async 
     expect(document.querySelector('.call-ringing')).toBeNull();
   });
 });
+
+it('opens the DM sidebar context menu inside an active conversation to view profile, remove friend, and block or unblock', async () => {
+  const otherFriend = {
+    ...viewer,
+    id: '9',
+    origin_domain: 'remote.example',
+    username: 'OtherFriend',
+    handle: 'OtherFriend@remote.example'
+  };
+  const friendRelationships = [
+    {
+      type: 'friend' as const,
+      user: peer,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z'
+    },
+    {
+      type: 'friend' as const,
+      user: otherFriend,
+      created_at: '2026-01-01T00:00:00Z',
+      updated_at: '2026-01-01T00:00:00Z'
+    }
+  ];
+  let resolveBlock!: () => void;
+  api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/relationships') return [...chatEntities.relationships.values];
+    if (path === '/users/@me/channels') {
+      return [
+        {
+          id: '2',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 1,
+          recipients: [peer],
+          encryption_mode: 'plaintext'
+        },
+        {
+          id: '3',
+          origin_domain: 'remote.example',
+          guild_id: null,
+          type: 1,
+          recipients: [otherFriend],
+          encryption_mode: 'plaintext'
+        },
+        {
+          id: '4',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 3,
+          conversation_type: 'group',
+          name: 'Study Group',
+          recipients: [peer, otherFriend],
+          encryption_mode: 'plaintext'
+        }
+      ];
+    }
+    if (path === room + '/calls/active') return { call: null, joined: false };
+    if (path === '/users/@me/relationships/8%40chat.example' && init?.method === 'DELETE') {
+      return undefined;
+    }
+    if (path === '/users/@me/relationships/9%40remote.example/block' && init?.method === 'PUT') {
+      await new Promise<void>((resolve) => {
+        resolveBlock = resolve;
+      });
+      return undefined;
+    }
+    if (path === '/users/@me/relationships/9%40remote.example/block' && init?.method === 'DELETE') {
+      return undefined;
+    }
+    return [];
+  });
+
+  chatEntities.ingestCurrentUser(viewer);
+  chatEntities.relationships.replace(friendRelationships);
+  component = mount(Route, { target: document.body });
+  flushSync();
+
+  await vi.waitFor(() => expect(document.querySelectorAll('.home-dm-list a')).toHaveLength(3));
+  const [activeDmLink, otherDmLink, groupDmLink] = Array.from(
+    document.querySelectorAll<HTMLAnchorElement>('.home-dm-list a')
+  );
+
+  const menuItem = (label: string) =>
+    Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')
+    ).find((item) => item.textContent?.includes(label));
+
+  // Right-click the currently open 1:1 DM: opens menu directly on /home/[dmId]
+  // without redundant "Open conversation", and supports View profile + Remove friend + Block user.
+  activeDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+  );
+  flushSync();
+  expect(menuItem('Open conversation')).toBeUndefined();
+  expect(menuItem('View profile')).toBeDefined();
+  expect(menuItem('Remove friend')).toBeDefined();
+  expect(menuItem('Block user')).toBeDefined();
+
+  // View profile opens UserProfileCard for that friend.
+  menuItem('View profile')!.click();
+  flushSync();
+  await vi.waitFor(() =>
+    expect(document.querySelector('[aria-label="Peer\'s profile"]')).not.toBeNull()
+  );
+  document
+    .querySelector<HTMLElement>('.user-popover-layer')!
+    .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+  flushSync();
+
+  // Remove friend deletes the friendship and hides "Remove friend" afterward.
+  activeDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+  );
+  flushSync();
+  menuItem('Remove friend')!.click();
+  await vi.waitFor(() => {
+    expect(api).toHaveBeenCalledWith('/users/@me/relationships/8%40chat.example', {
+      method: 'DELETE'
+    });
+    expect(chatEntities.relationships.get('8@chat.example')).toBeUndefined();
+  });
+
+  activeDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+  );
+  flushSync();
+  expect(menuItem('Remove friend')).toBeUndefined();
+  expect(menuItem('Block user')).toBeDefined();
+
+  // Right-click a different friend DM: includes "Open conversation", blocks with in-flight guard, then swaps to "Unblock".
+  otherDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 160 })
+  );
+  flushSync();
+  expect(menuItem('Open conversation')).toBeDefined();
+  expect(menuItem('Remove friend')).toBeDefined();
+  menuItem('Block user')!.click();
+  flushSync();
+
+  // Re-opening while block is still in flight disables relationship actions to prevent duplicate clicks.
+  otherDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 160 })
+  );
+  flushSync();
+  expect(menuItem('Block user')?.disabled).toBe(true);
+  expect(menuItem('Remove friend')?.disabled).toBe(true);
+
+  resolveBlock();
+  await vi.waitFor(() => expect(chatEntities.isBlocked(otherFriend)).toBe(true));
+
+  // Once blocked, "Remove friend" and "Block user" are replaced by "Unblock".
+  expect(menuItem('Remove friend')).toBeUndefined();
+  expect(menuItem('Block user')).toBeUndefined();
+  expect(menuItem('Unblock')?.disabled).toBe(false);
+  menuItem('Unblock')!.click();
+  await vi.waitFor(() => expect(chatEntities.isBlocked(otherFriend)).toBe(false));
+
+  // Group DMs do not expose single-user profile/friend/block actions.
+  groupDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 200 })
+  );
+  flushSync();
+  expect(menuItem('Open conversation')).toBeDefined();
+  expect(menuItem('View profile')).toBeUndefined();
+  expect(menuItem('Remove friend')).toBeUndefined();
+  expect(menuItem('Block user')).toBeUndefined();
+});

@@ -85,6 +85,25 @@ afterEach(() => {
 });
 
 describe('gateway permission projection coherence', () => {
+  it('removes only the matching member when a kick or ban sends just their identity', () => {
+    const member = {
+      guild_id: guild.id,
+      guild_domain: guild.origin_domain,
+      user,
+      nickname: null,
+      role_ids: []
+    };
+    const remote = { ...user, origin_domain: 'other.example' };
+    chatEntities.members.upsertMany([member, { ...member, user: remote }]);
+    dispatch('GUILD_MEMBER_REMOVE', {
+      guild_id: guild.id,
+      guild_domain: guild.origin_domain,
+      user_id: remote.id,
+      user_domain: remote.origin_domain
+    });
+    expect(chatEntities.members.values).toEqual([member]);
+  });
+
   it('updates both normalized and nested channel projections', () => {
     const other = {
       ...channel,

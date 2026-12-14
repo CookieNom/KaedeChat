@@ -3823,6 +3823,7 @@ class Emoji:
     media_hash: str | None = None
     creator_ref: EntityRef | None = None
     version: str | None = None
+    denied_roles: tuple[EntityRef, ...] = ()
 
     @classmethod
     def from_payload(
@@ -3837,6 +3838,9 @@ class Emoji:
             animated=_strict_payload_bool(payload, "animated", default=False),
             available=_strict_payload_bool(payload, "available", default=True),
             roles=tuple(EntityRef.parse(item) for item in payload.get("roles", ())),
+            denied_roles=tuple(
+                EntityRef.parse(item) for item in payload.get("denied_roles", ())
+            ),
             media_hash=(
                 str(payload["media_hash"])
                 if payload.get("media_hash") is not None
@@ -3858,6 +3862,7 @@ class Emoji:
         *,
         name: str | MissingType = MISSING,
         roles: Sequence[EntityRef] | MissingType = MISSING,
+        denied_roles: Sequence[EntityRef] | MissingType = MISSING,
         reason: str | None = None,
     ) -> Emoji:
         return await self.client.edit_emoji(
@@ -3866,6 +3871,7 @@ class Emoji:
             target=self.target,
             name=name,
             roles=roles,
+            denied_roles=denied_roles,
             reason=reason,
         )
 

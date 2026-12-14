@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import time
+from datetime import UTC, datetime
 from typing import Annotated, Literal, cast
 
 from fastapi import APIRouter, Depends, Header, HTTPException
@@ -23,7 +24,13 @@ from app.auth.instance_restrictions import require_remote_user_creation_allowed
 from app.bots.auth import BotPrincipal, require_bot
 from app.bots.installations import usable_guild_installation
 from app.chat.audit import add_audit_entry, normalize_audit_reason
-from app.chat.custom_emojis import custom_emoji_refs, validate_custom_emoji_tokens
+from app.chat.custom_emojis import (
+    add_emoji_role_rules,
+    custom_emoji_refs,
+    emoji_roles_allow_member,
+    validate_custom_emoji_tokens,
+    validate_emoji_roles,
+)
 from app.chat.custom_stickers import resolve_sticker_items
 from app.chat.events import guild_topic, publish_dispatch
 from app.chat.expression_authorization import (
@@ -34,11 +41,13 @@ from app.chat.expression_authorization import (
     expression_actor_intent_resources,
 )
 from app.chat.expression_events import (
+    guild_emoji_payloads,
+    load_emoji_roles,
     publish_guild_emojis_update,
     publish_guild_stickers_update,
 )
 from app.chat.guild_revision import queue_guild_mutation, wake_queued_guild_federation
-from app.chat.hierarchy import guild_role
+from app.chat.hierarchy import require_can_manage_role, role_rank
 from app.chat.payloads import emoji_payload, sticker_payload
 from app.chat.permissions import require_can_manage_expression, require_permissions
 from app.chat.schemas import RequestModel
@@ -57,6 +66,7 @@ from app.federation.actor_intents import (
     validate_worker_actor_intent,
 )
 from app.federation.events import build_envelope
+from app.federation.guilds import lock_current_guild
 from app.federation.replication import upsert_remote_user
 from app.federation.schemas import FederationDomain, RemoteUserProfile
 from app.federation.security import (
@@ -373,8 +383,9 @@ async def federation_authorize_expression_use(
 class EmojiUpdate(RequestModel):
     name: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_]{2,32}$")
     role_ids: list[EntityRef] | None = Field(default=None, max_length=100)
+    denied_role_ids: list[EntityRef] | None = Field(default=None, max_length=100)
 
-    @field_validator("role_ids")
+    @field_validator("role_ids", "denied_role_ids")
     @classmethod
     def unique_roles(cls, value: list[EntityRef] | None) -> list[EntityRef] | None:
         if value is not None and len(value) != len(set(value)):
@@ -503,21 +514,59 @@ async def _editable_bot_guild(
         "expressions.manage",
         "emojis.manage",
     )
-    return guild
+    # Serialize role changes with human edits before checking the current restrictions.
+    return await lock_current_guild(session, guild)
 
 
-async def _emoji_roles(session: AsyncSession, emoji: Emoji) -> list[str]:
-    rows = (
-        await session.execute(
-            select(EmojiRoleRestriction.role_id, EmojiRoleRestriction.role_domain)
-            .where(
-                EmojiRoleRestriction.emoji_id == emoji.id,
-                EmojiRoleRestriction.emoji_domain == emoji.origin_domain,
+async def _emoji_roles(session: AsyncSession, emoji: Emoji) -> tuple[list[str], list[str]]:
+    rules = await load_emoji_roles(session, [emoji])
+    return rules[(emoji.id, emoji.origin_domain)]
+
+
+async def _authorize_emoji_role_changes(
+    session: AsyncSession,
+    guild: Guild,
+    actor: User,
+    current_allowed: list[str],
+    current_denied: list[str],
+    requested_allowed: list[Role],
+    requested_denied: list[Role],
+) -> None:
+    if (guild.owner_id, guild.owner_domain) == (actor.id, actor.origin_domain):
+        return
+    before_allowed = {EntityRef(ref).resolve(guild.origin_domain) for ref in current_allowed}
+    before_denied = {EntityRef(ref).resolve(guild.origin_domain) for ref in current_denied}
+    after_allowed = {(role.id, role.origin_domain) for role in requested_allowed}
+    after_denied = {(role.id, role.origin_domain) for role in requested_denied}
+    guild_roles = list(
+        await session.scalars(
+            select(Role).where(
+                Role.guild_id == guild.id,
+                Role.guild_domain == guild.origin_domain,
             )
-            .order_by(EmojiRoleRestriction.role_domain, EmojiRoleRestriction.role_id)
         )
-    ).tuples()
-    return [f"{role_id}@{role_domain}" for role_id, role_domain in rows]
+    )
+    changed_roles = []
+    for role in guild_roles:
+        member_roles = {(role.id, role.origin_domain)}
+        before = emoji_roles_allow_member(
+            guild_id=guild.id,
+            guild_domain=guild.origin_domain,
+            member_role_refs=member_roles,
+            allowed_role_refs=before_allowed,
+            denied_role_refs=before_denied,
+        )
+        after = emoji_roles_allow_member(
+            guild_id=guild.id,
+            guild_domain=guild.origin_domain,
+            member_role_refs=member_roles,
+            allowed_role_refs=after_allowed,
+            denied_role_refs=after_denied,
+        )
+        if before != after:
+            changed_roles.append(role)
+    if changed_roles:
+        await require_can_manage_role(session, guild, actor, max(changed_roles, key=role_rank))
 
 
 async def _get_emoji(session: AsyncSession, guild: Guild, emoji_id: int) -> Emoji:
@@ -546,38 +595,6 @@ async def _get_sticker(session: AsyncSession, guild: Guild, sticker_id: int) -> 
     return sticker
 
 
-async def _validate_roles(
-    session: AsyncSession,
-    settings: Settings,
-    guild: Guild,
-    role_refs: list[EntityRef],
-) -> list[Role]:
-    roles: list[Role] = []
-    resolved_refs = [role_ref.resolve(settings.domain) for role_ref in role_refs]
-    if len(resolved_refs) != len(set(resolved_refs)):
-        raise HTTPException(
-            status_code=400,
-            detail={
-                "code": "EMOJI_ROLE_DUPLICATE",
-                "message": "Choose each emoji restriction role only once.",
-            },
-        )
-    for role_id, role_domain in resolved_refs:
-        if role_domain != guild.origin_domain or role_id == guild.id:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "EMOJI_ROLE_INVALID",
-                    "message": (
-                        "Emoji restrictions must reference non-everyone roles in this guild."
-                    ),
-                },
-            )
-        role = await guild_role(session, guild, role_id)
-        roles.append(role)
-    return roles
-
-
 async def _list_emojis(session: AsyncSession, guild: Guild) -> list[dict[str, object]]:
     emojis = list(
         await session.scalars(
@@ -586,7 +603,7 @@ async def _list_emojis(session: AsyncSession, guild: Guild) -> list[dict[str, ob
             .order_by(func.lower(Emoji.name), Emoji.id)
         )
     )
-    return [emoji_payload(item, await _emoji_roles(session, item)) for item in emojis]
+    return await guild_emoji_payloads(session, emojis)
 
 
 async def _list_stickers(session: AsyncSession, guild: Guild) -> list[dict[str, object]]:
@@ -631,37 +648,67 @@ async def _patch_emoji(
         if payload.name != emoji.name:
             changes.append({"key": "name", "old_value": emoji.name, "new_value": payload.name})
             emoji.name = payload.name
-    if "role_ids" in payload.model_fields_set:
-        current_role_refs = await _emoji_roles(session, emoji)
-        roles = await _validate_roles(session, settings, guild, payload.role_ids or [])
+    if {"role_ids", "denied_role_ids"} & payload.model_fields_set:
+        current_role_refs, current_denied_refs = await _emoji_roles(session, emoji)
+        roles, denied_roles = await validate_emoji_roles(
+            session,
+            settings.domain,
+            guild,
+            payload.role_ids or []
+            if "role_ids" in payload.model_fields_set
+            else [EntityRef(ref) for ref in current_role_refs],
+            payload.denied_role_ids or []
+            if "denied_role_ids" in payload.model_fields_set
+            else [EntityRef(ref) for ref in current_denied_refs],
+        )
         requested_role_refs = [f"{role.id}@{role.origin_domain}" for role in roles]
-        if set(current_role_refs) != set(requested_role_refs):
-            changes.append(
-                {
-                    "key": "roles",
-                    "old_value": current_role_refs,
-                    "new_value": requested_role_refs,
-                }
+        requested_denied_refs = [f"{role.id}@{role.origin_domain}" for role in denied_roles]
+        roles_changed = set(current_role_refs) != set(requested_role_refs)
+        denied_changed = set(current_denied_refs) != set(requested_denied_refs)
+        if roles_changed or denied_changed:
+            await _authorize_emoji_role_changes(
+                session,
+                guild,
+                actor,
+                current_role_refs,
+                current_denied_refs,
+                roles,
+                denied_roles,
             )
+            if roles_changed:
+                changes.append(
+                    {
+                        "key": "roles",
+                        "old_value": current_role_refs,
+                        "new_value": requested_role_refs,
+                    }
+                )
+            if denied_changed:
+                changes.append(
+                    {
+                        "key": "denied_roles",
+                        "old_value": current_denied_refs,
+                        "new_value": requested_denied_refs,
+                    }
+                )
             await session.execute(
                 delete(EmojiRoleRestriction).where(
                     EmojiRoleRestriction.emoji_id == emoji.id,
                     EmojiRoleRestriction.emoji_domain == emoji.origin_domain,
                 )
             )
-            for role in roles:
-                session.add(
-                    EmojiRoleRestriction(
-                        emoji_id=emoji.id,
-                        emoji_domain=emoji.origin_domain,
-                        role_id=role.id,
-                        role_domain=role.origin_domain,
-                        guild_id=guild.id,
-                        guild_domain=guild.origin_domain,
-                    )
-                )
+            add_emoji_role_rules(
+                session,
+                emoji,
+                {
+                    **{(role.id, role.origin_domain): True for role in roles},
+                    **{(role.id, role.origin_domain): False for role in denied_roles},
+                },
+            )
+            # Restrictions live on a separate table, so bump the emoji version explicitly.
+            emoji.updated_at = datetime.now(UTC)
     await materialize_updated_at(session, emoji)
-    rendered = emoji_payload(emoji, await _emoji_roles(session, emoji))
+    rendered = emoji_payload(emoji, *await _emoji_roles(session, emoji))
     await queue_guild_mutation(
         session,
         settings,
@@ -799,7 +846,7 @@ async def get_guild_emoji(
         return cast(dict[str, object], body)
     guild = await _authorize_human(session, redis, settings, guild_ref, auth, manage=False)
     emoji = await _get_emoji(session, guild, emoji_id)
-    return emoji_payload(emoji, await _emoji_roles(session, emoji))
+    return emoji_payload(emoji, *await _emoji_roles(session, emoji))
 
 
 @router.patch("/guilds/{guild_ref}/emojis/{emoji_id}")
@@ -959,7 +1006,7 @@ async def bot_get_guild_emoji(
 ) -> dict[str, object]:
     guild = await _authorize_bot(session, redis, settings, guild_ref, principal, manage=False)
     emoji = await _get_emoji(session, guild, emoji_id)
-    return emoji_payload(emoji, await _emoji_roles(session, emoji))
+    return emoji_payload(emoji, *await _emoji_roles(session, emoji))
 
 
 @router.patch("/bots/guilds/{guild_ref}/emojis/{emoji_id}")

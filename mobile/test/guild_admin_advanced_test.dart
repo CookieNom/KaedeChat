@@ -270,6 +270,24 @@ void main() {
     ).patchFor(event);
     expect(renamed, <String, Object?>{'name': 'Community town hall'});
 
+    final external = GuildScheduledEvent.fromJson({
+      ..._scheduledEventJson(),
+      'entity_type': ScheduledEventEntityType.external.wire,
+      'channel_id': null,
+      'channel_domain': null,
+      'entity_metadata': {'location': 'Main hall'},
+      'scheduled_end_time': '2027-01-03T19:00:00Z',
+    });
+    final cleared = ScheduledEventDraft(
+      name: external.name,
+      description: external.description ?? '',
+      entityType: external.entityType,
+      startTime: external.startTime,
+      location: '   ',
+    );
+    expect(cleared.patchFor(external),
+        <String, Object?>{'entity_metadata': null, 'scheduled_end_time': null});
+
     final weekly = ScheduledEventDraft(
       name: event.name,
       description: event.description ?? '',

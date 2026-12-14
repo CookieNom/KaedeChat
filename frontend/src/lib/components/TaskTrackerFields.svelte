@@ -4,7 +4,9 @@
   import { scrubImageMetadata } from '$lib/media/privacy-metadata';
   import { completeScannedMediaResource } from '$lib/media/scanned';
   import { onDestroy } from 'svelte';
+  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import TaskTrackerAttachment from './TaskTrackerAttachment.svelte';
+  import Icon from './Icon.svelte';
   import type { TrackerField, TrackerValues, TrackerAttachment } from '$lib/task-tracker/types';
   import type { GuildMemberSummary, UserSummary } from '$lib/chat/types';
   import { chatEntities } from '$lib/stores/entities.svelte';
@@ -42,12 +44,73 @@
   function files(field: TrackerField): TrackerAttachment[] {
     return (values[field.id] as TrackerAttachment[]) ?? [];
   }
+  function filesById(fieldId: string): TrackerAttachment[] {
+    return (values[fieldId] as TrackerAttachment[]) ?? [];
+  }
   let urls = $state<Record<string, string>>({});
   let names = $state<Record<string, string>>({});
   let kinds = $state<Record<string, TrackerAttachment['type']>>({});
   let manualKinds = $state<Record<string, boolean>>({});
+  let activeAttachmentFieldId = $state('');
+  let draggedAttachment = $state<{ fieldId: string; index: number } | null>(null);
+  let dropTargetFieldId = $state('');
+  const uploadQueue: Array<{ fieldId: string; files: File[] }> = [];
+  // Svelte proxies attachment objects when assigning them to the form.
+  const attachmentFingerprints = new SvelteMap<string, string>();
+  const addedLinks = new SvelteSet<string>();
+  let processingQueue = false;
   const controller = new AbortController();
   onDestroy(() => controller.abort());
+
+  async function fileFingerprint(file: File): Promise<string> {
+    // Avoid buffering oversized files in memory just to detect duplicates.
+    if (
+      file.size <= 32 * 1024 * 1024 &&
+      typeof crypto !== 'undefined' &&
+      crypto.subtle &&
+      typeof file.arrayBuffer === 'function'
+    ) {
+      try {
+        const buffer = await file.arrayBuffer();
+        const digest = await crypto.subtle.digest('SHA-256', buffer);
+        return Array.from(new Uint8Array(digest), (byte) =>
+          byte.toString(16).padStart(2, '0')
+        ).join('');
+      } catch {
+        // Fall back to metadata signature when subtle crypto is unavailable.
+      }
+    }
+    return `${file.name}:${file.size}:${file.type}:${file.lastModified}`;
+  }
+
+  function hasDuplicateAttachment(
+    fieldId: string,
+    candidate: { id?: string; url?: string; fingerprint?: string }
+  ): boolean {
+    const existing = filesById(fieldId);
+    return existing.some((item) => {
+      if (candidate.id && item.id === candidate.id) return true;
+      if (candidate.url && item.url === candidate.url) return true;
+      if (
+        candidate.fingerprint &&
+        item.id &&
+        attachmentFingerprints.get(item.id) === candidate.fingerprint
+      ) {
+        return true;
+      }
+      return false;
+    });
+  }
+
+  function hasDuplicateInTask(candidate: {
+    id?: string;
+    url?: string;
+    fingerprint?: string;
+  }): boolean {
+    return fields
+      .filter((field) => field.type === 'attachments')
+      .some((field) => hasDuplicateAttachment(field.id, candidate));
+  }
 
   const IMAGE_EXTENSIONS = new Set([
     'png',
@@ -156,62 +219,104 @@
   function clipboardFiles(event: ClipboardEvent): File[] {
     const data = event.clipboardData;
     if (!data) return [];
-    const direct = Array.from(data.files ?? []);
-    if (direct.length) return direct;
-    const extracted: File[] = [];
+    const fromItems: File[] = [];
     for (const item of Array.from(data.items ?? [])) {
       if (item.kind === 'file') {
         const file = item.getAsFile();
-        if (file) extracted.push(file);
+        if (file) fromItems.push(file);
       }
     }
-    return extracted;
+    const direct = Array.from(data.files ?? []);
+    return fromItems.length > direct.length ? fromItems : direct;
   }
 
-  async function uploadFiles(field: TrackerField, selectedFiles: File[]) {
-    if (!selectedFiles.length || disabled || uploading) return;
-    if (files(field).length + selectedFiles.length > 10) {
-      error = 'Choose up to 10 attachments per field.';
-      return;
-    }
+  function pendingUploadCount(fieldId: string): number {
+    return uploadQueue
+      .filter((entry) => entry.fieldId === fieldId)
+      .reduce((count, entry) => count + entry.files.length, 0);
+  }
+
+  async function processUploadQueue() {
+    if (processingQueue) return;
+    processingQueue = true;
     uploading = true;
-    error = '';
     const path = `/channels/${encodeURIComponent(channelRef)}/tracker/attachments`;
+    let skippedDuplicate = false;
     try {
-      for (const original of selectedFiles) {
-        const file = await scrubImageMetadata(original);
-        const ticket = await api<UploadTicket>(`${path}/ticket`, {
-          method: 'POST',
-          signal: controller.signal,
-          body: JSON.stringify({
-            filename: file.name,
-            content_type: inferContentType(file),
-            size: file.size
-          })
-        });
-        await uploadObject(ticket, file, () => {}, controller.signal);
-        const attachment = await completeScannedMediaResource<
-          Record<string, unknown>,
-          TrackerAttachment & Record<string, unknown>
-        >(
-          () =>
-            api(`${path}/commit`, {
-              method: 'POST',
-              signal: controller.signal,
-              body: JSON.stringify({ attachment_id: `${ticket.id}@${ticket.origin_domain}` })
-            }),
-          (value): value is TrackerAttachment & Record<string, unknown> =>
-            typeof value.name === 'string' && typeof value.type === 'string',
-          { signal: controller.signal }
-        );
-        values[field.id] = [...files(field), attachment];
+      while (uploadQueue.length > 0 && !controller.signal.aborted) {
+        // Keep the active upload in the count when more files arrive mid-batch.
+        const batch = uploadQueue[0];
+        for (; batch.files.length; batch.files.shift()) {
+          const original = batch.files[0];
+          if (controller.signal.aborted) break;
+          if (filesById(batch.fieldId).length >= 10) {
+            error = 'Choose up to 10 attachments per field.';
+            break;
+          }
+          const fingerprint = await fileFingerprint(original);
+          if (hasDuplicateInTask({ fingerprint })) {
+            skippedDuplicate = true;
+            continue;
+          }
+          const file = await scrubImageMetadata(original);
+          const ticket = await api<UploadTicket>(`${path}/ticket`, {
+            method: 'POST',
+            signal: controller.signal,
+            body: JSON.stringify({
+              filename: file.name,
+              content_type: inferContentType(file),
+              size: file.size
+            })
+          });
+          await uploadObject(ticket, file, () => {}, controller.signal);
+          const attachment = await completeScannedMediaResource<
+            Record<string, unknown>,
+            TrackerAttachment & Record<string, unknown>
+          >(
+            () =>
+              api(`${path}/commit`, {
+                method: 'POST',
+                signal: controller.signal,
+                body: JSON.stringify({ attachment_id: `${ticket.id}@${ticket.origin_domain}` })
+              }),
+            (value): value is TrackerAttachment & Record<string, unknown> =>
+              typeof value.id === 'string' &&
+              typeof value.name === 'string' &&
+              typeof value.type === 'string',
+            { signal: controller.signal }
+          );
+          if (hasDuplicateInTask({ id: attachment.id, fingerprint })) {
+            skippedDuplicate = true;
+            continue;
+          }
+          if (attachment.id) attachmentFingerprints.set(attachment.id, fingerprint);
+          values[batch.fieldId] = [...filesById(batch.fieldId), attachment];
+        }
+        uploadQueue.shift();
+      }
+      if (skippedDuplicate && !error) {
+        error = 'That attachment is already on this task.';
       }
     } catch (caught) {
+      uploadQueue.length = 0;
       if (!controller.signal.aborted)
         error = caught instanceof Error ? caught.message : 'Could not upload the file.';
     } finally {
+      processingQueue = false;
       uploading = false;
     }
+  }
+
+  async function uploadFiles(field: TrackerField, selectedFiles: File[]) {
+    if (!selectedFiles.length || disabled) return;
+    if (files(field).length + pendingUploadCount(field.id) + selectedFiles.length > 10) {
+      error = 'Choose up to 10 attachments per field.';
+      return;
+    }
+    error = '';
+    activeAttachmentFieldId = field.id;
+    uploadQueue.push({ fieldId: field.id, files: selectedFiles });
+    await processUploadQueue();
   }
 
   async function upload(field: TrackerField, input: HTMLInputElement) {
@@ -221,7 +326,7 @@
   }
 
   export function handlePaste(event: ClipboardEvent): boolean {
-    if (disabled || uploading) return false;
+    if (disabled) return false;
     const pasted = clipboardFiles(event);
     if (!pasted.length) return false;
     const attachmentFields = fields.filter((field) => field.type === 'attachments');
@@ -231,11 +336,117 @@
       targetEl?.closest<HTMLElement>('[data-attachment-field-id]')?.dataset.attachmentFieldId ?? '';
     const targetField =
       attachmentFields.find((field) => field.id === closestFieldId) ??
-      attachmentFields.find((field) => files(field).length < 10) ??
+      attachmentFields.find(
+        (field) =>
+          field.id === activeAttachmentFieldId &&
+          files(field).length + pendingUploadCount(field.id) < 10
+      ) ??
+      attachmentFields.find((field) => files(field).length + pendingUploadCount(field.id) < 10) ??
       attachmentFields[0];
     event.preventDefault();
     void uploadFiles(targetField, pasted.map(normalizePastedFile));
     return true;
+  }
+
+  const ATTACHMENT_DRAG_MIME = 'application/x-kaede-tracker-attachment';
+
+  function startAttachmentDrag(event: DragEvent, fieldId: string, index: number) {
+    if (disabled || uploading) {
+      event.preventDefault();
+      return;
+    }
+    draggedAttachment = { fieldId, index };
+    activeAttachmentFieldId = fieldId;
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = 'move';
+      event.dataTransfer.setData(ATTACHMENT_DRAG_MIME, 'move');
+    }
+  }
+
+  function endAttachmentDrag() {
+    draggedAttachment = null;
+    dropTargetFieldId = '';
+  }
+
+  function moveAttachment(
+    sourceFieldId: string,
+    sourceIndex: number,
+    targetFieldId: string,
+    targetIndex?: number
+  ) {
+    if (disabled || uploading) return;
+    const sourceList = filesById(sourceFieldId);
+    const moved = sourceList[sourceIndex];
+    if (!moved) return;
+    if (sourceFieldId === targetFieldId) {
+      const next = [...sourceList];
+      next.splice(sourceIndex, 1);
+      next.splice(targetIndex ?? next.length, 0, moved);
+      values[sourceFieldId] = next;
+      error = '';
+      return;
+    }
+    const targetList = filesById(targetFieldId);
+    if (
+      hasDuplicateAttachment(targetFieldId, {
+        id: moved.id,
+        url: moved.url,
+        fingerprint: moved.id ? attachmentFingerprints.get(moved.id) : undefined
+      })
+    ) {
+      error = 'That attachment is already in this field.';
+      return;
+    }
+    if (targetList.length >= 10) {
+      error = 'Choose up to 10 attachments per field.';
+      return;
+    }
+    const nextSource = sourceList.filter((_, i) => i !== sourceIndex);
+    const nextTarget = [...targetList];
+    nextTarget.splice(targetIndex ?? nextTarget.length, 0, moved);
+    values[sourceFieldId] = nextSource;
+    values[targetFieldId] = nextTarget;
+    activeAttachmentFieldId = targetFieldId;
+    error = '';
+  }
+
+  function handleFieldDragOver(event: DragEvent, fieldId: string) {
+    if (disabled) return;
+    const hasAttachment = Boolean(draggedAttachment);
+    const hasFiles = Boolean(event.dataTransfer?.types?.includes('Files'));
+    if (!hasAttachment && !hasFiles) return;
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = hasAttachment ? 'move' : 'copy';
+    }
+    dropTargetFieldId = fieldId;
+  }
+
+  function handleFieldDragLeave(event: DragEvent, fieldId: string) {
+    const current = event.currentTarget as HTMLElement;
+    const related = event.relatedTarget as Node | null;
+    if (dropTargetFieldId === fieldId && (!related || !current.contains(related))) {
+      dropTargetFieldId = '';
+    }
+  }
+
+  function handleFieldDrop(event: DragEvent, field: TrackerField, targetIndex?: number) {
+    if (disabled) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dropTargetFieldId = '';
+    // Only move entries dragged from this editor. A drop from another window
+    // cannot identify a field or an attachment in the current task.
+    const dragged = draggedAttachment;
+    draggedAttachment = null;
+    if (dragged) {
+      moveAttachment(dragged.fieldId, dragged.index, field.id, targetIndex);
+      return;
+    }
+    const droppedFiles = Array.from(event.dataTransfer?.files ?? []);
+    if (droppedFiles.length) {
+      void uploadFiles(field, droppedFiles.map(normalizePastedFile));
+    }
   }
 
   let error = $state('');
@@ -251,17 +462,29 @@
     }
   }
   function addFile(field: TrackerField) {
+    if (disabled || uploading || files(field).length >= 10) return;
     try {
       const url = new URL(urls[field.id] ?? '');
-      if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password)
+      if (
+        !['http:', 'https:'].includes(url.protocol) ||
+        url.username ||
+        url.password ||
+        url.href.length > 2048
+      )
         throw new Error();
+      if (hasDuplicateInTask({ url: url.href })) {
+        error = 'That attachment is already on this task.';
+        return;
+      }
       const resolvedType = manualKinds[field.id]
         ? (kinds[field.id] ?? 'file')
         : (kinds[field.id] ?? inferAttachmentTypeFromUrl(url.href));
+      addedLinks.add(url.href);
       values[field.id] = [
         ...files(field),
         {
-          name: names[field.id]?.trim() || url.pathname.split('/').pop() || 'Attachment',
+          name:
+            names[field.id]?.trim() || url.pathname.split('/').pop()?.slice(0, 255) || 'Attachment',
           url: url.href,
           type: resolvedType
         }
@@ -345,62 +568,95 @@
               >{/each}
           </fieldset>
         {:else if field.type === 'attachments'}
-          <span class="field-label">{field.name}</span>
-          {#each files(field) as attachment, i (attachment)}
-            <TaskTrackerAttachment
-              {attachment}
-              {channelRef}
-              disabled={disabled || uploading}
-              onRemove={() => (values[field.id] = files(field).filter((_, index) => index !== i))}
-            />
-          {/each}
-          {#if !disabled && files(field).length < 10}
-            <label class="upload"
-              >Upload files<input
-                type="file"
-                multiple
-                disabled={uploading}
-                onchange={(event) => void upload(field, event.currentTarget)}
-              /></label
-            >
-            <small>Paste images or files with Ctrl+V, or choose files to upload.</small>
-            {#if uploading}<small role="status">Uploading and checking files…</small>{/if}
-            <div class="attachment-inputs">
-              <label
-                >File link<input
-                  type="url"
-                  value={urls[field.id] ?? ''}
-                  oninput={(event) => handleLinkInput(field, event.currentTarget.value)}
-                  placeholder="https://…"
-                  maxlength="2048"
-                /></label
-              >
-              <label
-                >Name<input
-                  bind:value={names[field.id]}
-                  maxlength="255"
-                  placeholder="Attachment name"
-                /></label
-              >
-              <label
-                >Preview<select
-                  value={kinds[field.id] ?? 'file'}
-                  onchange={(event) => {
-                    kinds[field.id] = event.currentTarget.value as TrackerAttachment['type'];
-                    manualKinds[field.id] = true;
-                  }}
-                  ><option value="file">File</option><option value="image">Image</option><option
-                    value="video">Video</option
-                  ><option value="audio">Audio</option></select
-                ></label
-              >
-              <button
-                type="button"
-                onclick={() => addFile(field)}
-                disabled={!urls[field.id]?.trim()}>Attach link</button
-              >
+          <div
+            class="attachment-field-zone"
+            class:drop-active={dropTargetFieldId === field.id}
+            role="group"
+            aria-label={field.name}
+            onfocusin={() => (activeAttachmentFieldId = field.id)}
+            onpointerdown={() => (activeAttachmentFieldId = field.id)}
+            ondragover={(event) => handleFieldDragOver(event, field.id)}
+            ondragleave={(event) => handleFieldDragLeave(event, field.id)}
+            ondrop={(event) => handleFieldDrop(event, field)}
+          >
+            <div class="attachment-field-header">
+              <span class="field-label">{field.name}</span>
+              <span class="attachment-count">{files(field).length}/10</span>
             </div>
-          {/if}
+            {#if files(field).length}
+              <div class="attachment-grid">
+                {#each files(field) as attachment, i (attachment)}
+                  <div
+                    class="attachment-slot"
+                    role="group"
+                    ondragover={(event) => handleFieldDragOver(event, field.id)}
+                    ondrop={(event) => handleFieldDrop(event, field, i)}
+                  >
+                    <TaskTrackerAttachment
+                      {attachment}
+                      {channelRef}
+                      previewLink={Boolean(attachment.url && addedLinks.has(attachment.url))}
+                      disabled={disabled || uploading}
+                      draggable={!disabled && !uploading}
+                      dragging={draggedAttachment?.fieldId === field.id &&
+                        draggedAttachment?.index === i}
+                      onDragStart={(event) => startAttachmentDrag(event, field.id, i)}
+                      onDragEnd={endAttachmentDrag}
+                      onRemove={() =>
+                        (values[field.id] = files(field).filter((_, index) => index !== i))}
+                    />
+                  </div>
+                {/each}
+              </div>
+            {/if}
+            {#if !disabled && files(field).length < 10}
+              <label class="upload" class:disabled={uploading}>
+                <Icon name="upload" size={16} /> Upload files<input
+                  type="file"
+                  multiple
+                  disabled={uploading}
+                  onchange={(event) => void upload(field, event.currentTarget)}
+                /></label
+              >
+              <small>Paste or drop files here. Drag attachments to move them.</small>
+              {#if uploading}<small role="status">Uploading and checking files…</small>{/if}
+              <div class="attachment-inputs">
+                <label
+                  >File link<input
+                    type="url"
+                    value={urls[field.id] ?? ''}
+                    oninput={(event) => handleLinkInput(field, event.currentTarget.value)}
+                    placeholder="https://…"
+                    maxlength="2048"
+                  /></label
+                >
+                <label
+                  >Name<input
+                    bind:value={names[field.id]}
+                    maxlength="255"
+                    placeholder="Attachment name"
+                  /></label
+                >
+                <label
+                  >Preview<select
+                    value={kinds[field.id] ?? 'file'}
+                    onchange={(event) => {
+                      kinds[field.id] = event.currentTarget.value as TrackerAttachment['type'];
+                      manualKinds[field.id] = true;
+                    }}
+                    ><option value="file">File</option><option value="image">Image</option><option
+                      value="video">Video</option
+                    ><option value="audio">Audio</option></select
+                  ></label
+                >
+                <button
+                  type="button"
+                  onclick={() => addFile(field)}
+                  disabled={uploading || !urls[field.id]?.trim()}>Attach link</button
+                >
+              </div>
+            {/if}
+          </div>
         {:else if field.type === 'checkbox'}
           <label class="checkbox"
             ><input
@@ -469,6 +725,7 @@
   .field {
     min-width: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 0.45rem;
   }
@@ -527,6 +784,70 @@
     width: 18px;
     min-height: 18px;
   }
+  .attachment-field-zone {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.55rem;
+    border: 1px solid var(--line-soft);
+    border-radius: 10px;
+    padding: 0.75rem;
+    transition:
+      border-color 120ms ease,
+      background-color 120ms ease;
+  }
+  .attachment-field-zone.drop-active {
+    border-color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 8%, transparent);
+  }
+  .attachment-field-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+  }
+  .attachment-count {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 600;
+  }
+  .upload {
+    display: inline-flex;
+    justify-self: start;
+    align-items: center;
+    gap: 0.5rem;
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    background: var(--surface-raised);
+    color: var(--text);
+    padding: 0.5rem 0.8rem;
+    min-height: 40px;
+    cursor: pointer;
+  }
+  .upload input {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    clip-path: inset(50%);
+  }
+  .upload:focus-within {
+    outline: 2px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .upload:not(.disabled):hover,
+  button:not(:disabled):hover {
+    background: var(--surface-hover);
+  }
+  .attachment-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(210px, 1fr));
+    gap: 0.6rem;
+  }
+  .attachment-slot {
+    min-width: 0;
+  }
   .attachment-inputs {
     display: grid;
     grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
@@ -535,10 +856,11 @@
   }
   .attachment-inputs label {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 0.3rem;
   }
   button {
-    min-height: 36px;
+    min-height: 42px;
     border: 1px solid var(--line);
     border-radius: 8px;
     padding: 0.4rem 0.65rem;
@@ -548,12 +870,14 @@
     font: inherit;
     font-size: 0.75rem;
   }
+  .upload.disabled,
   :disabled {
     opacity: 0.55;
     cursor: not-allowed;
   }
   @media (max-width: 620px) {
     section,
+    .attachment-grid,
     .attachment-inputs {
       grid-template-columns: minmax(0, 1fr);
     }

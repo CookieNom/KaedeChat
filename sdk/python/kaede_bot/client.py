@@ -1184,7 +1184,7 @@ def _emoji_response(
         emoji,
         scope=guild,
         resource_ref=emoji.ref,
-        lineage_refs=emoji.roles,
+        lineage_refs=(*emoji.roles, *emoji.denied_roles),
         expected_ref=expected_ref,
         label="emoji",
     )
@@ -6839,10 +6839,8 @@ class Client:
                 raise ValueError(
                     "stage and voice events require channel and do not accept location"
                 )
-        elif channel is not None or not cleaned_location or scheduled_end_time is None:
-            raise ValueError(
-                "external events require location and scheduled_end_time without a channel"
-            )
+        elif channel is not None:
+            raise ValueError("external events must not have a channel")
         cleaned_description = description.strip() if description is not None else None
         if (
             cleaned_description is not None
@@ -8999,13 +8997,17 @@ class Client:
         name: str,
         *,
         roles: Sequence[EntityRef] = (),
+        denied_roles: Sequence[EntityRef] = (),
         target: str | None = None,
         reason: str | None = None,
     ) -> Emoji | Attachment:
         _expression_name(name)
         role_ids = _wire_refs(roles, name="emoji role restrictions", maximum=100)
+        denied_ids = _wire_refs(denied_roles, name="denied emoji roles", maximum=100)
         self._require_same_authority(guild, attachment, label="emoji attachment")
-        self._require_same_authority(guild, *roles, label="emoji role restriction")
+        self._require_same_authority(
+            guild, *roles, *denied_roles, label="emoji role restriction"
+        )
         origin = self._authority_target(guild, target)
         raw = await self.request(
             "POST",
@@ -9015,6 +9017,7 @@ class Client:
                 "attachment_id": str(attachment.id),
                 "name": name,
                 "role_ids": role_ids,
+                **({"denied_role_ids": denied_ids} if denied_ids else {}),
             },
             headers=_audit_headers(reason),
         )
@@ -9058,6 +9061,7 @@ class Client:
         target: str | None = None,
         name: str | MissingType = MISSING,
         roles: Sequence[EntityRef] | MissingType = MISSING,
+        denied_roles: Sequence[EntityRef] | MissingType = MISSING,
         reason: str | None = None,
     ) -> Emoji:
         body: dict[str, object] = {}
@@ -9068,6 +9072,13 @@ class Client:
                 roles, name="emoji role restrictions", maximum=100
             )
             self._require_same_authority(guild, *roles, label="emoji role restriction")
+        if not isinstance(denied_roles, MissingType):
+            body["denied_role_ids"] = _wire_refs(
+                denied_roles, name="denied emoji roles", maximum=100
+            )
+            self._require_same_authority(
+                guild, *denied_roles, label="emoji role restriction"
+            )
         if not body:
             raise ValueError("at least one emoji field is required")
         origin = self._authority_target(guild, target)

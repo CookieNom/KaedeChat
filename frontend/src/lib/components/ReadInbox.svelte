@@ -320,6 +320,9 @@
             {#key `${tab}:${target(entry) ?? ''}`}
               <InboxMessagePreview
                 channel={`${entry.channel_id}@${entry.channel_domain}`}
+                guild={entry.guild_id && entry.guild_domain
+                  ? `${entry.guild_id}@${entry.guild_domain}`
+                  : null}
                 target={target(entry)}
                 mention={tab !== 'unreads'}
               />

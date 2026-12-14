@@ -491,6 +491,7 @@ export function auditFieldLabel(key: string): string {
     channel_id: 'Channel',
     delete_member_days: 'Inactive days',
     default_auto_archive_duration: 'Default auto-archive duration',
+    denied_roles: 'Disabled roles',
     entity_type: 'Event type',
     exempt_channels: 'Exempt channels',
     exempt_roles: 'Exempt roles',

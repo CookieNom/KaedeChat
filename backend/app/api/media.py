@@ -32,13 +32,18 @@ from app.api.dependencies import (
 from app.api.guilds import local_guild
 from app.chat.audit import add_audit_entry, normalize_audit_reason
 from app.chat.channel_access import ChannelAccess, load_channel_access
+from app.chat.custom_emojis import (
+    add_emoji_role_rules,
+    emoji_role_entitled_clause,
+    validate_emoji_roles,
+)
 from app.chat.events import guild_topic, publish_dispatch, user_topic
 from app.chat.expression_events import (
     publish_guild_emojis_update,
     publish_guild_stickers_update,
 )
 from app.chat.guild_revision import queue_guild_mutation, wake_queued_guild_federation
-from app.chat.hierarchy import guild_role, require_can_manage_role
+from app.chat.hierarchy import guild_role, require_can_manage_role, role_rank
 from app.chat.payloads import (
     emoji_payload,
     guild_payload,
@@ -67,7 +72,6 @@ from app.db.models import (
     DMConversation,
     DMParticipant,
     Emoji,
-    EmojiRoleRestriction,
     Guild,
     GuildMember,
     MediaTombstoneSource,
@@ -1085,20 +1089,12 @@ async def create_emoji(
         raise HTTPException(status_code=409, detail={"code": "EMOJI_LIMIT_REACHED"})
     if any(item.name.casefold() == payload.name.casefold() for item in existing):
         raise HTTPException(status_code=409, detail={"code": "EMOJI_NAME_TAKEN"})
-    restriction_roles: list[Role] = []
-    for role_ref in payload.role_ids:
-        role_id, role_domain = role_ref.resolve(settings.domain)
-        if role_domain != guild.origin_domain or role_id == guild.id:
-            raise HTTPException(
-                status_code=400,
-                detail={
-                    "code": "EMOJI_ROLE_INVALID",
-                    "message": "Emoji restrictions must reference roles in this guild.",
-                },
-            )
-        role = await guild_role(session, guild, role_id)
-        await require_can_manage_role(session, guild, auth.user, role)
-        restriction_roles.append(role)
+    restriction_roles, denied_roles = await validate_emoji_roles(
+        session, settings.domain, guild, payload.role_ids, payload.denied_role_ids
+    )
+    if restriction_roles or denied_roles:
+        highest = max(restriction_roles + denied_roles, key=role_rank)
+        await require_can_manage_role(session, guild, auth.user, highest)
     variant = attachment.variants.get("thumbnail_128")
     object_key = variant.get("object_key") if isinstance(variant, dict) else None
     if not isinstance(object_key, str):
@@ -1122,20 +1118,17 @@ async def create_emoji(
     )
     session.add(emoji)
     await session.flush()
-    for role in restriction_roles:
-        session.add(
-            EmojiRoleRestriction(
-                emoji_id=emoji.id,
-                emoji_domain=emoji.origin_domain,
-                role_id=role.id,
-                role_domain=role.origin_domain,
-                guild_id=guild.id,
-                guild_domain=guild.origin_domain,
-            )
-        )
-    rendered = emoji_payload(
-        emoji, [f"{role.id}@{role.origin_domain}" for role in restriction_roles]
+    add_emoji_role_rules(
+        session,
+        emoji,
+        {
+            **{(role.id, role.origin_domain): True for role in restriction_roles},
+            **{(role.id, role.origin_domain): False for role in denied_roles},
+        },
     )
+    allowed_refs = [f"{role.id}@{role.origin_domain}" for role in restriction_roles]
+    denied_refs = [f"{role.id}@{role.origin_domain}" for role in denied_roles]
+    rendered = emoji_payload(emoji, allowed_refs, denied_refs)
     await queue_guild_mutation(
         session,
         settings,
@@ -1144,6 +1137,12 @@ async def create_emoji(
         "guild.emoji.create",
         {"emoji": rendered},
     )
+    audit_changes: list[dict[str, object]] = [
+        {"key": "name", "new_value": emoji.name},
+        {"key": "roles", "new_value": allowed_refs},
+    ]
+    if denied_refs:
+        audit_changes.append({"key": "denied_roles", "new_value": denied_refs})
     await add_audit_entry(
         session,
         snowflake,
@@ -1157,13 +1156,7 @@ async def create_emoji(
             "name": emoji.name,
         },
         reason=reason,
-        changes=[
-            {"key": "name", "new_value": emoji.name},
-            {
-                "key": "roles",
-                "new_value": [f"{role.id}@{role.origin_domain}" for role in restriction_roles],
-            },
-        ],
+        changes=audit_changes,
     )
     await session.commit()
     await wake_queued_guild_federation(guild)
@@ -1282,6 +1275,15 @@ async def available_emojis(
                 GuildMember.user_domain == auth.user.origin_domain,
                 Guild.unavailable.is_(False),
                 Emoji.media_hash.is_not(None),
+                Emoji.available.is_(True),
+                emoji_role_entitled_clause(
+                    Emoji.id,
+                    Emoji.origin_domain,
+                    Emoji.guild_id,
+                    Emoji.guild_domain,
+                    user_id=auth.user.id,
+                    user_domain=auth.user.origin_domain,
+                ),
             )
             .order_by(Guild.name, Emoji.name, Emoji.id)
             .limit(5000)

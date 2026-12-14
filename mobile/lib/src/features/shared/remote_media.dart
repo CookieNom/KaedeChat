@@ -574,7 +574,62 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
 
   Widget _buildProfile(BuildContext context, KaedeUser user,
       {required bool loading, required bool failed}) {
-    final self = widget.viewer == user.ref;
+    final hasContactRelationship = widget.viewer != null &&
+        widget.viewer != user.ref &&
+        user.profileResolved &&
+        !user.isSystem;
+    if (hasContactRelationship) {
+      return _ProfileRelationshipScope(
+        key: ValueKey('${widget.viewer}:${user.ref.wire}'),
+        viewer: widget.viewer!,
+        user: user,
+        onOpenChat: widget.onOpenChat,
+        builder: (context, relationship) => _buildProfileLayout(
+          context,
+          user,
+          loading: loading,
+          failed: failed,
+          relationship: relationship,
+        ),
+      );
+    }
+    return _buildProfileLayout(
+      context,
+      user,
+      loading: loading,
+      failed: failed,
+    );
+  }
+
+  void _openEditProfile(BuildContext context) {
+    final navigator = Navigator.of(context);
+    navigator.pop();
+    navigator.push(MaterialPageRoute<void>(
+      builder: (context) => Scaffold(
+        appBar: AppBar(title: Text(L10n.of(context).profile_edit)),
+        body: const SafeArea(child: SettingsScreen()),
+      ),
+    ));
+  }
+
+  Future<void> _copyUsername(BuildContext context, KaedeUser user) async {
+    final handle = user.handle;
+    await Clipboard.setData(ClipboardData(
+      text: handle.startsWith('@') ? handle : '@$handle',
+    ));
+    if (context.mounted) {
+      showActionFeedback(context, L10n.of(context).profile_username_copied);
+    }
+  }
+
+  Widget _buildProfileLayout(
+    BuildContext context,
+    KaedeUser user, {
+    required bool loading,
+    required bool failed,
+    _ProfileRelationshipData? relationship,
+  }) {
+    final self = widget.viewer != null && widget.viewer == user.ref;
     final presence = widget.presence;
     final memberOf = widget.memberOf;
     final createdAt = user.createdAt;
@@ -620,27 +675,29 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
           ),
       ],
       ...widget.actions,
-      if (widget.viewer != null && widget.viewer == user.ref)
+      if (self)
         ActionButton(
           icon: const Icon(Icons.edit_outlined),
           label: Text(l10n.profile_edit),
-          onPressed: () {
-            final navigator = Navigator.of(context);
-            navigator.pop();
-            navigator.push(MaterialPageRoute<void>(
-              builder: (context) => Scaffold(
-                appBar: AppBar(title: Text(L10n.of(context).profile_edit)),
-                body: const SafeArea(child: SettingsScreen()),
-              ),
-            ));
-          },
+          onPressed: () => _openEditProfile(context),
         )
-      else if (widget.viewer != null && user.profileResolved && !user.isSystem)
-        _ProfileContactActions(
-          key: ValueKey(widget.viewer),
-          user: user,
-          offerMessage: widget.offerMessage,
-          onOpenChat: widget.onOpenChat,
+      else if (relationship != null &&
+          relationship.ready &&
+          relationship.type == 'blocked')
+        ActionButton(
+          kind: ActionButtonKind.outlined,
+          icon: const Icon(Icons.lock_open_rounded),
+          label: Text(l10n.ui_unblock_987c7d5f),
+          onPressed: relationship.busy ? null : relationship.toggleBlock,
+        )
+      else if (relationship != null &&
+          relationship.ready &&
+          widget.offerMessage)
+        ActionButton(
+          kind: ActionButtonKind.filled,
+          icon: const Icon(Icons.chat_bubble_outline_rounded),
+          label: Text(l10n.ui_message_ae0ed984),
+          onPressed: relationship.busy ? null : relationship.openMessage,
         ),
     ];
     final banner = publicAssetUri(
@@ -690,20 +747,43 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                           ),
                         ),
                       Positioned(
-                        top: 8,
-                        right: 8,
-                        child: Material(
-                          color: Colors.black38,
-                          shape: CircleBorder(),
-                          child: InkWell(
-                            customBorder: CircleBorder(),
-                            onTap: () => Navigator.pop(context),
-                            child: Padding(
-                              padding: EdgeInsets.all(6),
-                              child: Icon(Icons.close_rounded,
-                                  size: 18, color: Colors.white),
-                            ),
+                        top: 4,
+                        left: 4,
+                        child: IconButton(
+                          tooltip: l10n.ui_close_cd86acc3,
+                          padding: EdgeInsets.zero,
+                          onPressed: () => Navigator.pop(context),
+                          icon: const _ProfileBannerCircle(
+                            icon: Icons.close_rounded,
                           ),
+                        ),
+                      ),
+                      Positioned(
+                        top: 4,
+                        right: 4,
+                        child: Row(
+                          mainAxisSize: MainAxisSize.min,
+                          children: [
+                            if (relationship != null &&
+                                relationship.type != 'blocked' &&
+                                userProfileSupportsFriendshipActions(user))
+                              _ProfileBannerFriendButton(
+                                relationship: relationship,
+                              ),
+                            _ProfileBannerMoreButton(
+                              user: user,
+                              isSelf: self,
+                              relationship: relationship,
+                              onEditProfile: () => _openEditProfile(context),
+                              onCopyUsername: () =>
+                                  unawaited(_copyUsername(context, user)),
+                              onCopyUserId: () => unawaited(copyDeveloperId(
+                                context,
+                                value: user.ref.wire,
+                                label: l10n.ui_user_e0a63e12,
+                              )),
+                            ),
+                          ],
                         ),
                       ),
                     ],
@@ -766,39 +846,15 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                           ],
                         ),
                         SizedBox(height: 2),
-                        Row(
-                          children: [
-                            Expanded(
-                              child: Text(
-                                user.profileResolved
-                                    ? user.handle
-                                    : L10n.of(context)
-                                        .ui_profile_unavailable_refreshes_automatically_9ef31289,
-                                style: TextStyle(
-                                  color: context.kaede.muted,
-                                  fontSize: 13,
-                                ),
-                              ),
-                            ),
-                            if (user.profileResolved && user.handle.isNotEmpty)
-                              ActionButton(
-                                kind: ActionButtonKind.icon,
-                                icon: const Icon(Icons.copy_outlined, size: 18),
-                                tooltip: l10n.profile_copy_username,
-                                onPressed: () async {
-                                  final handle = user.handle;
-                                  await Clipboard.setData(ClipboardData(
-                                    text: handle.startsWith('@')
-                                        ? handle
-                                        : '@$handle',
-                                  ));
-                                  if (context.mounted) {
-                                    showActionFeedback(
-                                        context, l10n.profile_username_copied);
-                                  }
-                                },
-                              ),
-                          ],
+                        Text(
+                          user.profileResolved
+                              ? user.handle
+                              : L10n.of(context)
+                                  .ui_profile_unavailable_refreshes_automatically_9ef31289,
+                          style: TextStyle(
+                            color: context.kaede.muted,
+                            fontSize: 13,
+                          ),
                         ),
                         SizedBox(height: 8),
                         Row(
@@ -860,6 +916,83 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                                           context, user, ProfileField.bio)),
                               ]),
                         ],
+                        if (relationship != null) ...[
+                          if (!relationship.ready &&
+                              relationship.error == null) ...[
+                            const SizedBox(height: 10),
+                            Text(l10n.profile_loading_relationship),
+                          ] else if (relationship.error
+                              case final loadError?) ...[
+                            const SizedBox(height: 10),
+                            _ProfileCard(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: [
+                                  Text(
+                                    userFacingError(
+                                      loadError,
+                                      summary: l10n
+                                          .ui_could_not_load_value0_786258fa(
+                                        l10n.ui_friends_63cc7b7a,
+                                      ),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 8),
+                                  ActionButton(
+                                    onPressed: relationship.retry,
+                                    label: Text(l10n.ui_retry_8036af59),
+                                  ),
+                                ],
+                              ),
+                            ),
+                          ] else if (relationship.type == 'pending_in' &&
+                              userProfileSupportsFriendshipActions(user)) ...[
+                            const SizedBox(height: 10),
+                            _ProfileCard(
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                                  Text(l10n.profile_incoming_friend_request,
+                                      style: Theme.of(context)
+                                          .textTheme
+                                          .labelLarge),
+                                  const SizedBox(height: 8),
+                                  Row(children: [
+                                    Expanded(
+                                      child: ActionButton(
+                                        kind: ActionButtonKind.filled,
+                                        style: FilledButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8),
+                                        ),
+                                        label: Text(l10n.ui_accept_50b26149),
+                                        onPressed: relationship.busy
+                                            ? null
+                                            : relationship.acceptFriend,
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    Expanded(
+                                      child: ActionButton(
+                                        kind: ActionButtonKind.outlined,
+                                        style: OutlinedButton.styleFrom(
+                                          padding: const EdgeInsets.symmetric(
+                                              horizontal: 8),
+                                        ),
+                                        label: Text(l10n.ui_decline_58eaef39),
+                                        onPressed: relationship.busy
+                                            ? null
+                                            : relationship.removeRelationship,
+                                      ),
+                                    ),
+                                  ]),
+                                ],
+                              ),
+                            ),
+                          ],
+                        ],
                         if (createdAt != null || membershipDate != null) ...[
                           const SizedBox(height: 10),
                           _ProfileCard(
@@ -889,25 +1022,6 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                         ],
                         if (widget.guildMemberSection case final section?)
                           section,
-                        if (_developerMode(context)) ...[
-                          SizedBox(height: 10),
-                          _ProfileCard(
-                            label: L10n.of(context).ui_developer_mode_80d8dbd0,
-                            child: ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              dense: true,
-                              leading: Icon(Icons.badge_outlined),
-                              title: Text(
-                                  L10n.of(context).ui_copy_user_id_b36e9128),
-                              subtitle: Text(user.ref.wire),
-                              onTap: () => copyDeveloperId(
-                                context,
-                                value: user.ref.wire,
-                                label: L10n.of(context).ui_user_e0a63e12,
-                              ),
-                            ),
-                          ),
-                        ],
                         SizedBox(height: 16),
                       ],
                     ),
@@ -962,25 +1076,56 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
   }
 }
 
-final class _ProfileContactActions extends ConsumerStatefulWidget {
-  const _ProfileContactActions({
+final class _ProfileRelationshipData {
+  const _ProfileRelationshipData({
+    required this.ready,
+    required this.busy,
+    required this.type,
+    required this.error,
+    required this.retry,
+    required this.openMessage,
+    required this.requestFriend,
+    required this.acceptFriend,
+    required this.removeRelationship,
+    required this.toggleBlock,
+  });
+
+  final bool ready;
+  final bool busy;
+  final String? type;
+  final Object? error;
+  final VoidCallback retry;
+  final VoidCallback openMessage;
+  final VoidCallback requestFriend;
+  final VoidCallback acceptFriend;
+  final VoidCallback removeRelationship;
+  final VoidCallback toggleBlock;
+}
+
+final class _ProfileRelationshipScope extends ConsumerStatefulWidget {
+  const _ProfileRelationshipScope({
     super.key,
+    required this.viewer,
     required this.user,
-    required this.offerMessage,
+    required this.builder,
     this.onOpenChat,
   });
 
+  final EntityRef viewer;
   final KaedeUser user;
-  final bool offerMessage;
   final VoidCallback? onOpenChat;
+  final Widget Function(
+    BuildContext context,
+    _ProfileRelationshipData relationship,
+  ) builder;
 
   @override
-  ConsumerState<_ProfileContactActions> createState() =>
-      _ProfileContactActionsState();
+  ConsumerState<_ProfileRelationshipScope> createState() =>
+      _ProfileRelationshipScopeState();
 }
 
-final class _ProfileContactActionsState
-    extends ConsumerState<_ProfileContactActions> {
+final class _ProfileRelationshipScopeState
+    extends ConsumerState<_ProfileRelationshipScope> {
   bool _busy = false;
   late Future<void> _load;
 
@@ -999,14 +1144,20 @@ final class _ProfileContactActionsState
 
   Future<void> _run(
       String? expectedType, Future<void> Function() action) async {
-    if (_busy ||
-        ref.read(mobileControllerProvider).relationshipType(widget.user.ref) !=
-            expectedType) {
+    if (!mounted || _busy) return;
+    final state = ref.read(mobileControllerProvider);
+    if (state.user?.ref != widget.viewer ||
+        state.relationshipType(widget.user.ref) != expectedType) {
       return;
     }
     setState(() => _busy = true);
     try {
       await action();
+    } on Object catch (error) {
+      if (mounted &&
+          ref.read(mobileControllerProvider).user?.ref == widget.viewer) {
+        showActionFeedback(context, userFacingError(error), error: true);
+      }
     } finally {
       if (mounted) setState(() => _busy = false);
     }
@@ -1036,107 +1187,314 @@ final class _ProfileContactActionsState
     final type = ref.watch(
         mobileControllerProvider.select((s) => s.relationshipType(user.ref)));
     final controller = ref.read(mobileControllerProvider.notifier);
-    final l10n = L10n.of(context);
-    ActionButton button(
-            String label, IconData icon, Future<void> Function() action,
-            {ActionButtonKind kind = ActionButtonKind.outlined,
-            bool danger = false}) =>
-        ActionButton(
-          kind: kind,
-          style: danger
-              ? OutlinedButton.styleFrom(foregroundColor: context.kaede.danger)
-              : null,
-          icon: Icon(icon),
-          label: Text(label),
-          onPressed: _busy ? null : () => _run(type, action),
-        );
-    final actions = <Widget>[
-      if (widget.offerMessage && type != 'blocked')
-        button(l10n.ui_message_ae0ed984, Icons.chat_bubble_outline_rounded,
-            _message,
-            kind: ActionButtonKind.filled),
-      if (userProfileSupportsFriendshipActions(user)) ...[
-        if (type == 'pending_out') Text(l10n.profile_request_sent),
-        if (type == 'friend') Text(l10n.ui_friends_63cc7b7a),
-        if (type == null)
-          button(
-              l10n.ui_send_friend_request_719d5c00,
-              Icons.person_add_alt_1_rounded,
-              () => controller.requestFriend(user.handle),
-              kind: ActionButtonKind.filled)
-        else if (type == 'pending_in') ...[
-          Text(l10n.profile_incoming_friend_request,
-              style: Theme.of(context).textTheme.labelLarge),
-          Row(children: [
-            Expanded(
-                child: button(l10n.ui_accept_50b26149, Icons.check_rounded,
-                    () => controller.acceptFriend(user.ref),
-                    kind: ActionButtonKind.filled)),
-            const SizedBox(width: 8),
-            Expanded(
-                child: button(l10n.ui_decline_58eaef39, Icons.close_rounded,
-                    () => controller.removeRelationship(user.ref))),
-          ]),
-        ] else if (type == 'pending_out')
-          button(l10n.ui_cancel_request_28568fb6, Icons.person_remove_outlined,
-              () => controller.removeRelationship(user.ref))
-        else if (type == 'friend')
-          button(
-              l10n.ui_remove_friend_1b6055cb,
-              Icons.person_remove_alt_1_rounded,
-              () => controller.removeRelationship(user.ref),
-              danger: true),
-      ],
-      button(
-          type == 'blocked' ? l10n.ui_unblock_987c7d5f : l10n.profile_block,
-          type == 'blocked' ? Icons.lock_open_rounded : Icons.block,
-          () => controller.setUserBlocked(user, type != 'blocked')),
-      if (type != 'blocked')
-        Text(l10n.profile_block_help,
-            style: Theme.of(context).textTheme.bodySmall),
-    ];
     return FutureBuilder<void>(
       future: _load,
       builder: (context, snapshot) {
-        if (snapshot.connectionState != ConnectionState.done) {
-          return Text(l10n.profile_loading_relationship);
-        }
-        if (snapshot.hasError) {
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Text(userFacingError(snapshot.error!,
-                  summary: l10n.ui_could_not_load_value0_786258fa(
-                      l10n.ui_friends_63cc7b7a))),
-              ActionButton(
-                  onPressed: _retry, label: Text(l10n.ui_retry_8036af59)),
-            ],
-          );
-        }
-        return Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            for (var i = 0; i < actions.length; i++) ...[
-              if (i > 0) const SizedBox(height: 8),
-              actions[i],
-            ],
-          ],
+        final ready = snapshot.connectionState == ConnectionState.done &&
+            !snapshot.hasError;
+        return widget.builder(
+          context,
+          _ProfileRelationshipData(
+            ready: ready,
+            busy: _busy,
+            type: type,
+            error: snapshot.connectionState == ConnectionState.done
+                ? snapshot.error
+                : null,
+            retry: _retry,
+            openMessage: () => unawaited(_run(type, _message)),
+            requestFriend: () => unawaited(
+              _run(null, () => controller.requestFriend(user.handle)),
+            ),
+            acceptFriend: () => unawaited(
+              _run('pending_in', () => controller.acceptFriend(user.ref)),
+            ),
+            removeRelationship: () => unawaited(
+              _run(type, () => controller.removeRelationship(user.ref)),
+            ),
+            toggleBlock: () => unawaited(
+              _run(
+                type,
+                () => controller.setUserBlocked(user, type != 'blocked'),
+              ),
+            ),
+          ),
         );
       },
     );
   }
 }
 
-bool _developerMode(BuildContext context) {
-  try {
-    return ProviderScope.containerOf(context)
-        .read(mobileControllerProvider)
-        .developerMode;
-  } on StateError {
-    // Reusable profile previews (including golden/widget tests) may be hosted
-    // without the signed-in application scope. Technical IDs stay hidden.
-    return false;
+enum _ProfileFriendMenuAction { accept, decline, cancel, remove }
+
+enum _ProfileMoreMenuAction {
+  editProfile,
+  block,
+  unblock,
+  copyUsername,
+  copyUserId,
+}
+
+final class _ProfileBannerCircle extends StatelessWidget {
+  const _ProfileBannerCircle({
+    required this.icon,
+    this.highlighted = false,
+    this.enabled = true,
+  });
+
+  final IconData icon;
+  final bool highlighted;
+  final bool enabled;
+
+  @override
+  Widget build(BuildContext context) => Padding(
+      padding: const EdgeInsets.all(6),
+      child: Container(
+        width: 34,
+        height: 34,
+        decoration: BoxDecoration(
+          color: highlighted
+              ? context.kaede.purple.withValues(alpha: 0.88)
+              : Colors.black54,
+          shape: BoxShape.circle,
+          border: Border.all(
+            color: Colors.white.withValues(alpha: highlighted ? 0.35 : 0.16),
+          ),
+        ),
+        alignment: Alignment.center,
+        child: Icon(
+          icon,
+          size: 18,
+          color: Colors.white.withValues(alpha: enabled ? 1 : 0.5),
+        ),
+      ));
+}
+
+final class _ProfileBannerFriendButton extends StatelessWidget {
+  const _ProfileBannerFriendButton({required this.relationship});
+
+  final _ProfileRelationshipData relationship;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final type = relationship.type;
+    final interactive =
+        relationship.ready && !relationship.busy && type != 'blocked';
+    final icon = switch (type) {
+      'friend' => Icons.how_to_reg_rounded,
+      'pending_out' => Icons.schedule_rounded,
+      _ => Icons.person_add_alt_1_rounded,
+    };
+    final tooltip = !relationship.ready
+        ? (relationship.error == null
+            ? l10n.profile_loading_relationship
+            : l10n.profile_retry_relationship)
+        : switch (type) {
+            'friend' => l10n.ui_friends_63cc7b7a,
+            'pending_out' => l10n.profile_request_sent,
+            'pending_in' => l10n.profile_incoming_friend_request,
+            _ => l10n.ui_add_friend_6a7bbb34,
+          };
+
+    if (!interactive) {
+      return Tooltip(
+        message: tooltip,
+        child: _ProfileBannerCircle(icon: icon, enabled: false),
+      );
+    }
+
+    if (type == null) {
+      return Tooltip(
+        message: tooltip,
+        child: Material(
+          color: Colors.transparent,
+          shape: const CircleBorder(),
+          child: InkWell(
+            key: const ValueKey('profile-friend-button'),
+            customBorder: const CircleBorder(),
+            onTap: relationship.requestFriend,
+            child: _ProfileBannerCircle(icon: icon),
+          ),
+        ),
+      );
+    }
+
+    return PopupMenuButton<_ProfileFriendMenuAction>(
+      key: const ValueKey('profile-friend-button'),
+      tooltip: tooltip,
+      position: PopupMenuPosition.under,
+      onSelected: (action) {
+        // A gateway event may have changed the relationship while the menu was open.
+        final expected = switch (action) {
+          _ProfileFriendMenuAction.accept ||
+          _ProfileFriendMenuAction.decline =>
+            'pending_in',
+          _ProfileFriendMenuAction.cancel => 'pending_out',
+          _ProfileFriendMenuAction.remove => 'friend',
+        };
+        if (expected != type) return;
+        switch (action) {
+          case _ProfileFriendMenuAction.accept:
+            relationship.acceptFriend();
+          case _ProfileFriendMenuAction.decline ||
+                _ProfileFriendMenuAction.cancel ||
+                _ProfileFriendMenuAction.remove:
+            relationship.removeRelationship();
+        }
+      },
+      itemBuilder: (context) => [
+        if (type == 'friend')
+          PopupMenuItem(
+            value: _ProfileFriendMenuAction.remove,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(Icons.person_remove_alt_1_rounded,
+                  color: context.kaede.danger),
+              title: Text(l10n.ui_remove_friend_1b6055cb,
+                  style: TextStyle(color: context.kaede.danger)),
+            ),
+          )
+        else if (type == 'pending_out')
+          PopupMenuItem(
+            value: _ProfileFriendMenuAction.cancel,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(Icons.person_remove_outlined,
+                  color: context.kaede.danger),
+              title: Text(l10n.ui_cancel_request_28568fb6,
+                  style: TextStyle(color: context.kaede.danger)),
+            ),
+          )
+        else if (type == 'pending_in') ...[
+          PopupMenuItem(
+            value: _ProfileFriendMenuAction.accept,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: const Icon(Icons.check_rounded),
+              title: Text(l10n.ui_accept_50b26149),
+            ),
+          ),
+          PopupMenuItem(
+            value: _ProfileFriendMenuAction.decline,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(Icons.close_rounded, color: context.kaede.danger),
+              title: Text(l10n.ui_decline_58eaef39,
+                  style: TextStyle(color: context.kaede.danger)),
+            ),
+          ),
+        ],
+      ],
+      child: _ProfileBannerCircle(
+        icon: icon,
+        highlighted: type == 'pending_in',
+      ),
+    );
+  }
+}
+
+final class _ProfileBannerMoreButton extends StatelessWidget {
+  const _ProfileBannerMoreButton({
+    required this.user,
+    required this.isSelf,
+    required this.relationship,
+    required this.onEditProfile,
+    required this.onCopyUsername,
+    required this.onCopyUserId,
+  });
+
+  final KaedeUser user;
+  final bool isSelf;
+  final _ProfileRelationshipData? relationship;
+  final VoidCallback onEditProfile;
+  final VoidCallback onCopyUsername;
+  final VoidCallback onCopyUserId;
+
+  @override
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    final rel = relationship;
+    final canBlock = rel != null && rel.ready;
+    final isBlocked = rel?.type == 'blocked';
+    return PopupMenuButton<_ProfileMoreMenuAction>(
+      key: const ValueKey('profile-more-button'),
+      tooltip: l10n.ui_more_options_bff24c7e,
+      position: PopupMenuPosition.under,
+      onSelected: (action) {
+        switch (action) {
+          case _ProfileMoreMenuAction.editProfile:
+            onEditProfile();
+          case _ProfileMoreMenuAction.block:
+            if (!isBlocked) rel?.toggleBlock();
+          case _ProfileMoreMenuAction.unblock:
+            if (isBlocked) rel?.toggleBlock();
+          case _ProfileMoreMenuAction.copyUsername:
+            onCopyUsername();
+          case _ProfileMoreMenuAction.copyUserId:
+            onCopyUserId();
+        }
+      },
+      itemBuilder: (context) => [
+        if (isSelf)
+          PopupMenuItem(
+            value: _ProfileMoreMenuAction.editProfile,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: const Icon(Icons.edit_outlined),
+              title: Text(l10n.profile_edit),
+            ),
+          ),
+        if (canBlock) ...[
+          PopupMenuItem(
+            value: isBlocked
+                ? _ProfileMoreMenuAction.unblock
+                : _ProfileMoreMenuAction.block,
+            enabled: !rel.busy,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: Icon(
+                isBlocked ? Icons.lock_open_rounded : Icons.block_rounded,
+                color: isBlocked ? null : context.kaede.danger,
+              ),
+              title: Text(
+                isBlocked ? l10n.ui_unblock_987c7d5f : l10n.profile_block,
+                style:
+                    isBlocked ? null : TextStyle(color: context.kaede.danger),
+              ),
+              subtitle: isBlocked ? null : Text(l10n.profile_block_help),
+            ),
+          ),
+          const PopupMenuDivider(),
+        ],
+        if (user.profileResolved && user.handle.isNotEmpty)
+          PopupMenuItem(
+            value: _ProfileMoreMenuAction.copyUsername,
+            child: ListTile(
+              contentPadding: EdgeInsets.zero,
+              dense: true,
+              leading: const Icon(Icons.copy_outlined),
+              title: Text(l10n.profile_copy_username),
+            ),
+          ),
+        PopupMenuItem(
+          value: _ProfileMoreMenuAction.copyUserId,
+          child: ListTile(
+            contentPadding: EdgeInsets.zero,
+            dense: true,
+            leading: const Icon(Icons.tag_rounded),
+            title: Text(l10n.ui_copy_user_id_b36e9128),
+          ),
+        ),
+      ],
+      child: const _ProfileBannerCircle(icon: Icons.more_horiz_rounded),
+    );
   }
 }
 

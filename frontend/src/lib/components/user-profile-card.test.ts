@@ -44,15 +44,21 @@ afterEach(async () => {
   vi.restoreAllMocks();
   vi.resetAllMocks();
 });
-function button(label: string): HTMLButtonElement {
-  const found = [...document.querySelectorAll('button')].find(
-    (item) => item.textContent?.trim() === label || item.getAttribute('aria-label') === label
+function findButton(label: string): HTMLButtonElement | undefined {
+  return [...document.querySelectorAll('button')].find(
+    (item) =>
+      item.textContent?.trim() === label ||
+      item.getAttribute('aria-label') === label ||
+      item.querySelector('.dropdown-item-copy > span')?.textContent?.trim() === label
   );
+}
+function button(label: string): HTMLButtonElement {
+  const found = findButton(label);
   expect(found, label).toBeTruthy();
   return found!;
 }
 
-it('shares bot profile controls and links to local federated authorization', async () => {
+it('shares bot profile controls, 3-dots menu actions, and links to local federated authorization', async () => {
   mocks.api.mockResolvedValue({
     bot_ref: '7@apps.remote',
     application_ref: '8@apps.remote',
@@ -100,14 +106,29 @@ it('shares bot profile controls and links to local federated authorization', asy
   expect(decodeURIComponent(invite.getAttribute('href')!)).toBe(
     '/applications/8@apps.remote/install/community'
   );
+
+  button('More options').click();
+  await vi.waitFor(() => expect(button('Copy username')).toBeTruthy());
+  expect(button('Block user').disabled).toBe(false);
+  expect(findButton('Add friend')).toBeUndefined();
   button('Copy username').click();
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('@weather@apps.remote'));
+
+  button('More options').click();
+  await vi.waitFor(() => expect(button('Copy user ID')).toBeTruthy());
+  button('Copy user ID').click();
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('7@apps.remote'));
+
   button('Add role').click();
   await vi.waitFor(() => expect(document.querySelector('.user-role-picker')).not.toBeNull());
   button(role.name).click();
   await vi.waitFor(() => expect(onRoleChange).toHaveBeenCalledWith(bot, role, true));
+
   button('Message').click();
   expect(onMessage).toHaveBeenCalledWith(bot);
+
+  button('More options').click();
+  await vi.waitFor(() => expect(button('Kick member')).toBeTruthy());
   button('Kick member').click();
   expect(onModerate).toHaveBeenCalledWith(bot, 'kick');
 });
@@ -134,7 +155,9 @@ it('keeps profiles and role removal usable when installation is unavailable', as
   expect(document.body.textContent).not.toContain('Add bot to a guild');
   button('Remove Weather reports').click();
   await vi.waitFor(() => expect(onRoleChange).toHaveBeenCalledWith(bot, role, false));
-  expect(button('Copy username')).toBeTruthy();
+  button('More options').click();
+  await vi.waitFor(() => expect(button('Copy username')).toBeTruthy());
+  expect(button('Copy user ID')).toBeTruthy();
 });
 
 it('shows the system badge without friendship, app installation, or message actions', async () => {
@@ -151,10 +174,9 @@ it('shows the system badge without friendship, app installation, or message acti
     }
   });
   await vi.waitFor(() => expect(document.querySelector('.app-badge')?.textContent).toBe('SYSTEM'));
-  expect(
-    [...document.querySelectorAll('button')].some((item) => item.textContent?.trim() === 'Message')
-  ).toBe(false);
-  expect(document.querySelector('.relationship-friend')).toBeNull();
+  expect(findButton('Message')).toBeUndefined();
+  expect(findButton('Add friend')).toBeUndefined();
+  expect(findButton('Friends')).toBeUndefined();
   expect(mocks.api.mock.calls.some(([path]) => String(path).includes('/bot-profiles/'))).toBe(
     false
   );
@@ -181,7 +203,7 @@ it('shows creation and guild join dates without friendship history in guilds', a
       onClose: vi.fn()
     }
   });
-  await vi.waitFor(() => expect(document.body.textContent).toContain('Friends'));
+  await vi.waitFor(() => expect(button('Friends').classList.contains('is-friend')).toBe(true));
   expect([...document.querySelectorAll('time')].map((time) => time.dateTime)).toEqual([
     '2026-01-14T12:00:00.000Z',
     '2026-02-02T12:00:00.000Z'
@@ -230,10 +252,10 @@ it.each(['pending_in', 'pending_out', 'blocked'])(
       expect(
         button(
           type === 'pending_in'
-            ? 'Accept friend request'
+            ? 'Respond to friend request'
             : type === 'pending_out'
-              ? 'Request sent'
-              : 'Blocked'
+              ? 'Friend request sent'
+              : 'Unblock this user to add them as a friend'
         )
       ).toBeTruthy()
     );
@@ -258,24 +280,59 @@ it('hides unavailable dates instead of inventing membership history', async () =
   expect(document.querySelector('.user-popover-membership')).toBeNull();
 });
 
-it('shows friendship history immediately after accepting a request', async () => {
+it('supports accepting, removing, adding, and canceling friendship from the banner friend icon', async () => {
+  const { chatEntities } = await import('$lib/stores/entities.svelte');
+  chatEntities.relationships.replace([]);
   const acceptedAt = new Date().toISOString();
   mocks.api
     .mockResolvedValueOnce([{ type: 'pending_in', user: member }])
-    .mockResolvedValueOnce({ type: 'friend', user: member, updated_at: acceptedAt });
+    .mockResolvedValueOnce({ type: 'friend', user: member, updated_at: acceptedAt })
+    .mockResolvedValueOnce(undefined)
+    .mockResolvedValueOnce({ type: 'pending_out', user: member })
+    .mockResolvedValueOnce(undefined);
+
   component = mount(UserProfileCard, {
     target: document.body,
     props: { user: member, x: 0, y: 0, onClose: vi.fn() }
   });
+  await vi.waitFor(() => expect(button('Respond to friend request')).toBeTruthy());
+  button('Respond to friend request').click();
   await vi.waitFor(() => expect(button('Accept friend request')).toBeTruthy());
   button('Accept friend request').click();
   await vi.waitFor(() =>
     expect(document.body.textContent).toContain('Friends for less than a day')
   );
   expect([...document.querySelectorAll('time')].at(-1)?.dateTime).toBe(acceptedAt);
+  expect(mocks.api).toHaveBeenLastCalledWith(
+    `/users/@me/relationships/${encodeURIComponent(`${member.id}@${member.origin_domain}`)}`,
+    { method: 'PUT' }
+  );
+  expect(button('Friends').classList.contains('is-friend')).toBe(true);
+
+  // Clicking the friend icon when friends opens the Remove friend menu action.
+  button('Friends').click();
+  await vi.waitFor(() => expect(button('Remove friend')).toBeTruthy());
+  button('Remove friend').click();
+  await vi.waitFor(() => expect(button('Add friend').disabled).toBe(false));
+  expect(mocks.api).toHaveBeenLastCalledWith(
+    `/users/@me/relationships/${encodeURIComponent(`${member.id}@${member.origin_domain}`)}`,
+    { method: 'DELETE' }
+  );
+
+  // Clicking the friend icon when not friends sends a friend request, and can be canceled there.
+  button('Add friend').click();
+  await vi.waitFor(() => expect(button('Friend request sent')).toBeTruthy());
+  expect(mocks.api).toHaveBeenLastCalledWith('/users/@me/relationships', {
+    method: 'POST',
+    body: JSON.stringify({ handle: `@${member.handle}` })
+  });
+  button('Friend request sent').click();
+  await vi.waitFor(() => expect(button('Cancel friend request')).toBeTruthy());
+  button('Cancel friend request').click();
+  await vi.waitFor(() => expect(button('Add friend').disabled).toBe(false));
 });
 
-it('blocks a friend immediately, prevents duplicate requests, and unblocks without restoring friendship', async () => {
+it('blocks a friend from the 3-dots menu, prevents duplicate requests, and unblocks without restoring friendship', async () => {
   const { chatEntities } = await import('$lib/stores/entities.svelte');
   const user = { ...bot, account_type: 'human' as const };
   const relationship = {
@@ -318,6 +375,8 @@ it('blocks a friend immediately, prevents duplicate requests, and unblocks witho
     target: document.body,
     props: { user, x: 0, y: 0, onClose: vi.fn() }
   });
+  await vi.waitFor(() => expect(button('Friends')).toBeTruthy());
+  button('More options').click();
   await vi.waitFor(() => expect(button('Block user').disabled).toBe(false));
   let finish!: () => void;
   mocks.api.mockImplementationOnce(
@@ -331,7 +390,8 @@ it('blocks a friend immediately, prevents duplicate requests, and unblocks witho
   button('Block user').click();
   expect(mocks.api).toHaveBeenCalledTimes(2);
   finish();
-  await vi.waitFor(() => expect(button('Unblock').disabled).toBe(false));
+  await vi.waitFor(() => expect(document.querySelector('.user-popover-dropdown')).toBeNull());
+  expect(button('Unblock this user to add them as a friend').disabled).toBe(true);
   expect(document.body.textContent).not.toContain('Message from blocked friend');
   expect(chatEntities.isBlocked(user)).toBe(true);
   expect(
@@ -345,6 +405,9 @@ it('blocks a friend immediately, prevents duplicate requests, and unblocks witho
   expect(mocks.api).toHaveBeenLastCalledWith('/users/@me/relationships/7%40apps.remote/block', {
     method: 'PUT'
   });
+
+  button('More options').click();
+  await vi.waitFor(() => expect(button('Unblock').disabled).toBe(false));
   mocks.api.mockRejectedValueOnce(new Error('offline'));
   button('Unblock').click();
   await vi.waitFor(() => expect(document.querySelector('[role="alert"]')).toBeTruthy());
@@ -359,3 +422,41 @@ it('blocks a friend immediately, prevents duplicate requests, and unblocks witho
     method: 'DELETE'
   });
 });
+
+it.each([
+  { width: 360, height: 640 },
+  { width: 1280, height: 800 }
+])(
+  'keeps banner friend and 3-dots menus within viewport bounds at $width x $height',
+  async ({ width, height }) => {
+    vi.spyOn(window, 'innerWidth', 'get').mockReturnValue(width);
+    vi.spyOn(window, 'innerHeight', 'get').mockReturnValue(height);
+    mocks.api.mockResolvedValue([
+      { type: 'friend', user: member, updated_at: '2026-03-01T12:00:00Z' }
+    ]);
+    component = mount(UserProfileCard, {
+      target: document.body,
+      props: { user: member, x: width - 12, y: 24, onClose: vi.fn(), onMessage: vi.fn() }
+    });
+    await vi.waitFor(() => expect(button('Friends')).toBeTruthy());
+
+    button('Friends').click();
+    await vi.waitFor(() => expect(document.querySelector('.user-popover-dropdown')).not.toBeNull());
+    const friendDropdown = document.querySelector<HTMLElement>('.user-popover-dropdown')!;
+    expect(Number.parseInt(friendDropdown.style.left, 10)).toBeGreaterThanOrEqual(8);
+    expect(Number.parseInt(friendDropdown.style.top, 10)).toBeGreaterThanOrEqual(8);
+
+    // Pressing Escape dismisses the open dropdown without closing the profile card itself.
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    await vi.waitFor(() => expect(document.querySelector('.user-popover-dropdown')).toBeNull());
+    expect(document.querySelector('.user-popover')).not.toBeNull();
+
+    button('More options').click();
+    await vi.waitFor(() => expect(document.querySelector('.user-popover-dropdown')).not.toBeNull());
+    const moreDropdown = document.querySelector<HTMLElement>('.user-popover-dropdown')!;
+    expect(Number.parseInt(moreDropdown.style.left, 10)).toBeGreaterThanOrEqual(8);
+    expect(moreDropdown.textContent).toContain('Block user');
+    expect(moreDropdown.textContent).toContain('Copy username');
+    expect(moreDropdown.textContent).toContain('Copy user ID');
+  }
+);

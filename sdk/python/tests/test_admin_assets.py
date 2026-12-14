@@ -512,6 +512,7 @@ def emoji_payload(*, available: bool = True) -> dict[str, object]:
         "animated": False,
         "available": available,
         "roles": ["40@chat.example"],
+        "denied_roles": ["10@chat.example"],
         "media_hash": "a" * 64,
         "creator_id": "2",
         "creator_domain": "apps.example",
@@ -554,6 +555,7 @@ async def test_guild_expression_fetch_edit_and_commit_cover_restrictions() -> No
     updated = await emoji.edit(
         name="wave2",
         roles=[],
+        denied_roles=[],
         reason="rename expression",
     )
     await sticker.edit(
@@ -564,6 +566,7 @@ async def test_guild_expression_fetch_edit_and_commit_cover_restrictions() -> No
 
     assert isinstance(emoji, Emoji)
     assert emoji.roles == (EntityRef(40, "chat.example"),)
+    assert emoji.denied_roles == (GUILD,)
     assert emoji.creator_ref == EntityRef(2, "apps.example")
     assert isinstance(sticker, Sticker)
     assert sticker.tags == ("wave", "hello")
@@ -576,6 +579,7 @@ async def test_guild_expression_fetch_edit_and_commit_cover_restrictions() -> No
     assert bot.request.await_args_list[-2].kwargs["json"] == {
         "name": "wave2",
         "role_ids": [],
+        "denied_role_ids": [],
     }
     assert bot.request.await_args_list[-2].kwargs["headers"] == {
         "X-Audit-Log-Reason": "rename expression"
@@ -611,9 +615,13 @@ async def test_guild_expression_fetch_edit_and_commit_cover_restrictions() -> No
         "wave",
         target=TARGET,
         roles=[EntityRef(40, "chat.example")],
+        denied_roles=[GUILD],
         reason="new emoji",
     )
     assert last_await(bot.request).kwargs["json"]["role_ids"] == ["40@chat.example"]
+    assert last_await(bot.request).kwargs["json"]["denied_role_ids"] == [
+        "10@chat.example"
+    ]
     assert last_await(bot.request).kwargs["headers"] == {
         "X-Audit-Log-Reason": "new emoji"
     }

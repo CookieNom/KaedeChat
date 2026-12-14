@@ -4,6 +4,7 @@
   import { api, userErrorMessage } from '$lib/api/client';
   import { spotifyEmbedUrl } from '$lib/chat/links';
   import { authenticatedMedia, isSafeSameOriginMediaPath } from '$lib/media/authenticated';
+  import VideoPlayer from './VideoPlayer.svelte';
 
   interface Preview {
     url: string;
@@ -93,20 +94,19 @@
       loading="lazy"
     />
   {:else if preview.media_type === 'video'}
-    <video
-      class="media-only"
-      use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
-      controls
-      preload="metadata"
-    ></video>
+    <VideoPlayer
+      class="media-only-video"
+      authenticated={{ path: preview.media_url, contentType: '' }}
+      maxWidth={520}
+      maxHeight={420}
+      radius="6px"
+      label={preview.title ?? ''}
+    />
   {/if}
 {:else if preview}
-  <article
-    class="link-preview"
-    class:media-card={!preview.title &&
-      !preview.description &&
-      isSafeSameOriginMediaPath(preview.media_url)}
-  >
+  {@const isMediaCard =
+    !preview.title && !preview.description && isSafeSameOriginMediaPath(preview.media_url)}
+  <article class="link-preview" class:media-card={isMediaCard}>
     {#if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'image'}
       <a
         data-shopping-link={preview.url === url ? true : undefined}
@@ -121,11 +121,14 @@
         />
       </a>
     {:else if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'video'}
-      <video
-        use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
-        controls
-        preload="metadata"
-      ></video>
+      <VideoPlayer
+        authenticated={{ path: preview.media_url, contentType: '' }}
+        fullWidth={!isMediaCard}
+        maxWidth={520}
+        maxHeight={isMediaCard ? 380 : 340}
+        radius="0px"
+        label={preview.title ?? ''}
+      />
     {/if}
     {#if preview.title || preview.description || preview.site_name}
       <div>
@@ -174,8 +177,7 @@
     width: fit-content;
     max-width: min(520px, 100%);
   }
-  .link-preview img,
-  .link-preview video {
+  .link-preview img {
     display: block;
     width: 100%;
     height: auto;
@@ -183,8 +185,7 @@
     object-fit: contain;
     background: rgb(0 0 0 / 20%);
   }
-  .link-preview.media-card img,
-  .link-preview.media-card video {
+  .link-preview.media-card img {
     width: auto;
     height: auto;
     max-width: 100%;
@@ -192,13 +193,16 @@
     object-fit: fill;
     background: transparent;
   }
+  .media-only,
+  :global(.media-only-video) {
+    margin-top: 10px;
+  }
   .media-only {
     display: block;
     width: auto;
     height: auto;
     max-width: 100%;
     max-height: 420px;
-    margin-top: 10px;
     border-radius: 6px;
   }
   .compact-media {

@@ -60,6 +60,10 @@
   } = $props();
 
   let editorOpen = $state(false);
+  let editor = $state<HTMLDialogElement>();
+  $effect(() => {
+    if (editor && !editor.open) editor.showModal();
+  });
   let editing = $state<ScheduledEvent | null>(null);
   let draft = $state<ScheduledEventDraft>(emptyDraft());
   let savedDraft = $state('');
@@ -96,6 +100,13 @@
     if (next !== current) subscribed = next;
   });
 
+  const externalAllowed = $derived(
+    editing
+      ? canManageExternal ||
+          (canCreateExternal &&
+            `${editing.creator_id}@${editing.creator_domain}` === entityRef(currentUser))
+      : canCreateExternal
+  );
   const eventChannels = $derived(
     channels
       .filter(
@@ -104,6 +115,17 @@
           canUseEventChannel(channel, editing)
       )
       .sort((left, right) => left.position - right.position)
+  );
+
+  const canSave = $derived(
+    !busyRef &&
+      dirty &&
+      draft.name.trim().length > 0 &&
+      draft.startTime &&
+      (editing ? canManageEvent(editing) : canCreate) &&
+      (draft.entityType === ScheduledEventEntityType.external
+        ? externalAllowed
+        : eventChannels.some((channel) => entityRef(channel) === draft.channelRef))
   );
 
   function localDateTime(value: string): string {
@@ -234,7 +256,7 @@
   }
 
   async function save() {
-    if (busyRef || !dirty) return;
+    if (!canSave) return;
     busyRef = editing ? scheduledEventRef(editing) : 'create';
     error = '';
     let detailsSaved = false;
@@ -473,16 +495,23 @@
               ? `Stage · ${channel?.name ?? $t('ui_unavailable_channel_f5738ddc')}`
               : event.entity_type === ScheduledEventEntityType.voice
                 ? `Voice · ${channel?.name ?? $t('ui_unavailable_channel_f5738ddc')}`
-                : `External · ${event.entity_metadata?.location ?? $t('ui_location_unavailable_e601be73')}`}
+                : event.entity_metadata?.location
+                  ? `External · ${event.entity_metadata.location}`
+                  : $t('ui_external_68c114ea')}
           </p>
           {#if event.description}<p class="description">{event.description}</p>{/if}
           <div class="actions">
             <button
+              class="icon-action"
+              class:active={following}
               type="button"
+              aria-pressed={following}
+              aria-label={following ? $t('ui_following_344b4271') : $t('ui_notify_me_a5b3a748')}
+              title={following ? $t('ui_following_344b4271') : $t('ui_notify_me_a5b3a748')}
               onclick={() => void toggleSubscription(event)}
               disabled={Boolean(busyRef)}
             >
-              {following ? $t('ui_following_344b4271') : $t('ui_notify_me_a5b3a748')}
+              <Icon name={following ? 'bell-ring' : 'bell'} size={17} />
             </button>
             <button
               type="button"
@@ -492,9 +521,16 @@
               {$t('ui_value0_interested_5fd37df6', { value0: String(event.user_count ?? 0) })}
             </button>
             {#if canManageEvent(event)}
-              <button type="button" onclick={() => openEdit(event)} disabled={Boolean(busyRef)}
-                >{$t('ui_edit_464c4ffd')}</button
+              <button
+                class="icon-action"
+                type="button"
+                aria-label={$t('ui_edit_event_a5eca6bb')}
+                title={$t('ui_edit_event_a5eca6bb')}
+                onclick={() => openEdit(event)}
+                disabled={Boolean(busyRef)}
               >
+                <Icon name="edit" size={17} />
+              </button>
               {#if event.status === ScheduledEventStatus.scheduled}
                 <button
                   type="button"
@@ -566,183 +602,183 @@
 </section>
 
 {#if editorOpen}
-  <div class="modal-backdrop" role="presentation">
-    <div class="event-modal" role="dialog" aria-modal="true" aria-labelledby="event-editor-title">
-      <form
-        class="event-modal-form"
-        onsubmit={(submitEvent) => {
-          submitEvent.preventDefault();
-          void save();
-        }}
-      >
-        <header>
-          <div>
-            <h2 id="event-editor-title">
-              {editing ? $t('ui_edit_event_a5eca6bb') : $t('ui_create_event_946cbe2d')}
-            </h2>
-            <p>{$t('ui_choose_a_stage_voice_channel_or_external_loca_8d93dacc')}</p>
-          </div>
-          <button
-            class="close"
-            type="button"
-            aria-label={$t('ui_close_7d9eb7ac')}
-            onclick={() => (editorOpen = false)}>×</button
+  <dialog
+    bind:this={editor}
+    class="event-modal"
+    aria-labelledby="event-editor-title"
+    oncancel={(event) => {
+      if (busyRef) event.preventDefault();
+    }}
+    onclose={() => (editorOpen = false)}
+  >
+    <form
+      class="event-modal-form"
+      onsubmit={(submitEvent) => {
+        submitEvent.preventDefault();
+        void save();
+      }}
+    >
+      <header>
+        <div>
+          <h2 id="event-editor-title">
+            {editing ? $t('ui_edit_event_a5eca6bb') : $t('ui_create_event_946cbe2d')}
+          </h2>
+          <p>{$t('ui_choose_a_stage_voice_channel_or_external_loca_8d93dacc')}</p>
+        </div>
+        <button
+          class="close"
+          disabled={Boolean(busyRef)}
+          type="button"
+          aria-label={$t('ui_close_7d9eb7ac')}
+          onclick={() => (editorOpen = false)}>×</button
+        >
+      </header>
+      <label>
+        <span>{$t('ui_name_dcd1d522')}</span>
+        <input bind:value={draft.name} maxlength="100" required disabled={Boolean(busyRef)} />
+      </label>
+      <label>
+        <span>{$t('ui_description_526e0087')} <small>{$t('ui_optional_0059798b')}</small></span>
+        <textarea
+          bind:value={draft.description}
+          maxlength="1000"
+          rows="3"
+          disabled={Boolean(busyRef)}></textarea>
+      </label>
+      <label>
+        <span
+          >{$t('ui_cover_image_b62cee93')}
+          <small>{$t('ui_optional_up_to_10_mib_83263074')}</small></span
+        >
+        {#if coverPreview}
+          <img
+            class="cover-preview"
+            src={coverPreview}
+            alt={$t('ui_event_cover_preview_e47e4079')}
+          />
+        {/if}
+        <div class="cover-controls">
+          <input
+            type="file"
+            accept="image/*"
+            disabled={Boolean(busyRef)}
+            onchange={(changeEvent) =>
+              chooseCover((changeEvent.currentTarget as HTMLInputElement).files)}
+          />
+          {#if coverPreview}
+            <button type="button" onclick={clearCover} disabled={Boolean(busyRef)}
+              >{$t('ui_remove_c3812fc4')}</button
+            >
+          {/if}
+        </div>
+        {#if uploadProgress > 0 && uploadProgress < 100}
+          <small
+            >{$t('ui_uploading_cover_value0_b8be4ec0', { value0: String(uploadProgress) })}</small
           >
-        </header>
+        {/if}
+      </label>
+      <div class="form-grid">
         <label>
-          <span>{$t('ui_name_dcd1d522')}</span>
-          <input bind:value={draft.name} maxlength="100" required disabled={Boolean(busyRef)} />
+          <span>{$t('ui_event_type_70d81703')}</span>
+          <select
+            bind:value={draft.entityType}
+            disabled={Boolean(busyRef) || editing?.status === ScheduledEventStatus.active}
+          >
+            <option
+              disabled={!channels.some(
+                (channel) => channel.type === 13 && canUseEventChannel(channel, editing)
+              )}
+              value={ScheduledEventEntityType.stage}>{$t('ui_stage_channel_7dda295e')}</option
+            >
+            <option
+              disabled={!channels.some(
+                (channel) => channel.type === 2 && canUseEventChannel(channel, editing)
+              )}
+              value={ScheduledEventEntityType.voice}>{$t('ui_voice_channel_52909660')}</option
+            >
+            {#if externalAllowed}
+              <option value={ScheduledEventEntityType.external}>{$t('ui_external_68c114ea')}</option
+              >
+            {/if}
+          </select>
         </label>
         <label>
-          <span>{$t('ui_description_526e0087')} <small>optional</small></span>
-          <textarea
-            bind:value={draft.description}
-            maxlength="1000"
-            rows="3"
-            disabled={Boolean(busyRef)}></textarea>
+          <span>{$t('ui_repeat_b6b7a006')}</span>
+          <select
+            bind:value={draft.recurrence}
+            disabled={Boolean(busyRef) || editing?.status === ScheduledEventStatus.active}
+          >
+            <option value={ScheduledEventRecurrencePreset.none}
+              >{$t('ui_does_not_repeat_621d129a')}</option
+            >
+            <option value={ScheduledEventRecurrencePreset.daily}>{$t('ui_daily_b36c2611')}</option>
+            <option value={ScheduledEventRecurrencePreset.weekly}>{$t('ui_weekly_29751324')}</option
+            >
+            <option value={ScheduledEventRecurrencePreset.biweekly}
+              >{$t('ui_every_2_weeks_6327e3a0')}</option
+            >
+            <option value={ScheduledEventRecurrencePreset.monthly}
+              >{$t('ui_monthly_9b11f6b7')}</option
+            >
+            <option value={ScheduledEventRecurrencePreset.yearly}>{$t('ui_yearly_6e69b59e')}</option
+            >
+          </select>
+        </label>
+        {#if draft.entityType !== ScheduledEventEntityType.external}
+          <label class="event-venue">
+            <span
+              >{draft.entityType === ScheduledEventEntityType.stage
+                ? $t('ui_stage_channel_7dda295e')
+                : $t('ui_voice_channel_52909660')}</span
+            >
+            <select bind:value={draft.channelRef} required disabled={Boolean(busyRef)}>
+              <option value="">{$t('ui_choose_a_channel_86306895')}</option>
+              {#each eventChannels as channel (entityKey(channel))}
+                <option value={entityRef(channel)}>{channel.name}</option>
+              {/each}
+            </select>
+            {#if !eventChannels.length}<small
+                >{$t('ui_you_need_create_events_view_channel_and_conne_d6d5bcf3')}</small
+              >{/if}
+          </label>
+        {:else}
+          <label class="event-venue">
+            <span
+              >{$t('ui_location_or_link_59336fd0')}
+              <small>{$t('ui_optional_0059798b')}</small></span
+            >
+            <input bind:value={draft.location} maxlength="100" disabled={Boolean(busyRef)} />
+          </label>
+        {/if}
+        <label>
+          <span>{$t('ui_starts_96dbedec')}</span>
+          <input
+            type="datetime-local"
+            bind:value={draft.startTime}
+            required
+            disabled={Boolean(busyRef) || editing?.status === ScheduledEventStatus.active}
+          />
         </label>
         <label>
           <span
-            >{$t('ui_cover_image_b62cee93')}
-            <small>{$t('ui_optional_up_to_10_mib_83263074')}</small></span
+            >{$t('ui_ends_value0_8bd4ae7c', {
+              value0: $t('ui_optional_0059798b')
+            })}</span
           >
-          {#if coverPreview}
-            <img
-              class="cover-preview"
-              src={coverPreview}
-              alt={$t('ui_event_cover_preview_e47e4079')}
-            />
-          {/if}
-          <div class="cover-controls">
-            <input
-              type="file"
-              accept="image/*"
-              disabled={Boolean(busyRef)}
-              onchange={(changeEvent) =>
-                chooseCover((changeEvent.currentTarget as HTMLInputElement).files)}
-            />
-            {#if coverPreview}
-              <button type="button" onclick={clearCover} disabled={Boolean(busyRef)}
-                >{$t('ui_remove_c3812fc4')}</button
-              >
-            {/if}
-          </div>
-          {#if uploadProgress > 0 && uploadProgress < 100}
-            <small
-              >{$t('ui_uploading_cover_value0_b8be4ec0', { value0: String(uploadProgress) })}</small
-            >
-          {/if}
+          <input type="datetime-local" bind:value={draft.endTime} disabled={Boolean(busyRef)} />
         </label>
-        <div class="form-grid">
-          <label>
-            <span>{$t('ui_event_type_70d81703')}</span>
-            <select
-              bind:value={draft.entityType}
-              disabled={Boolean(busyRef) || editing?.status === ScheduledEventStatus.active}
-            >
-              <option value={ScheduledEventEntityType.stage}
-                >{$t('ui_stage_channel_7dda295e')}</option
-              >
-              <option value={ScheduledEventEntityType.voice}
-                >{$t('ui_voice_channel_52909660')}</option
-              >
-              {#if canCreateExternal || editing?.entity_type === ScheduledEventEntityType.external}
-                <option value={ScheduledEventEntityType.external}
-                  >{$t('ui_external_68c114ea')}</option
-                >
-              {/if}
-            </select>
-          </label>
-          <label>
-            <span>{$t('ui_repeat_b6b7a006')}</span>
-            <select
-              bind:value={draft.recurrence}
-              disabled={Boolean(busyRef) || editing?.status === ScheduledEventStatus.active}
-            >
-              <option value={ScheduledEventRecurrencePreset.none}
-                >{$t('ui_does_not_repeat_621d129a')}</option
-              >
-              <option value={ScheduledEventRecurrencePreset.daily}>{$t('ui_daily_b36c2611')}</option
-              >
-              <option value={ScheduledEventRecurrencePreset.weekly}
-                >{$t('ui_weekly_29751324')}</option
-              >
-              <option value={ScheduledEventRecurrencePreset.biweekly}
-                >{$t('ui_every_2_weeks_6327e3a0')}</option
-              >
-              <option value={ScheduledEventRecurrencePreset.monthly}
-                >{$t('ui_monthly_9b11f6b7')}</option
-              >
-              <option value={ScheduledEventRecurrencePreset.yearly}
-                >{$t('ui_yearly_6e69b59e')}</option
-              >
-            </select>
-          </label>
-          {#if draft.entityType !== ScheduledEventEntityType.external}
-            <label>
-              <span
-                >{draft.entityType === ScheduledEventEntityType.stage
-                  ? $t('ui_stage_channel_7dda295e')
-                  : $t('ui_voice_channel_52909660')}</span
-              >
-              <select bind:value={draft.channelRef} required disabled={Boolean(busyRef)}>
-                <option value="">{$t('ui_choose_a_channel_86306895')}</option>
-                {#each eventChannels as channel (entityKey(channel))}
-                  <option value={entityRef(channel)}>{channel.name}</option>
-                {/each}
-              </select>
-              {#if !eventChannels.length}<small
-                  >{$t('ui_you_need_create_events_view_channel_and_conne_d6d5bcf3')}</small
-                >{/if}
-            </label>
-          {:else}
-            <label>
-              <span>{$t('ui_location_or_link_59336fd0')}</span>
-              <input
-                bind:value={draft.location}
-                maxlength="100"
-                required
-                disabled={Boolean(busyRef)}
-              />
-            </label>
-          {/if}
-          <label>
-            <span>{$t('ui_starts_96dbedec')}</span>
-            <input
-              type="datetime-local"
-              bind:value={draft.startTime}
-              required
-              disabled={Boolean(busyRef) || editing?.status === ScheduledEventStatus.active}
-            />
-          </label>
-          <label>
-            <span
-              >{$t('ui_ends_value0_8bd4ae7c', {
-                value0: String(
-                  draft.entityType !== ScheduledEventEntityType.external ? '· optional' : ''
-                )
-              })}</span
-            >
-            <input
-              type="datetime-local"
-              bind:value={draft.endTime}
-              required={draft.entityType === ScheduledEventEntityType.external}
-              disabled={Boolean(busyRef)}
-            />
-          </label>
-        </div>
-        {#if error}<p class="banner error" role="alert">{error}</p>{/if}
-        <footer>
-          <button type="button" onclick={() => (editorOpen = false)} disabled={Boolean(busyRef)}
-            >{$t('ui_cancel_19766ed6')}</button
-          >
-          <button class="primary" disabled={Boolean(busyRef) || !dirty}
-            >{busyRef ? $t('ui_saving_23e39291') : $t('ui_save_event_2ea84a3c')}</button
-          >
-        </footer>
-      </form>
-    </div>
-  </div>
+      </div>
+      {#if error}<p class="banner error" role="alert">{error}</p>{/if}
+      <footer>
+        <button type="button" onclick={() => (editorOpen = false)} disabled={Boolean(busyRef)}
+          >{$t('ui_cancel_19766ed6')}</button
+        >
+        <button class="primary" disabled={!canSave}
+          >{busyRef ? $t('ui_saving_23e39291') : $t('ui_save_event_2ea84a3c')}</button
+        >
+      </footer>
+    </form>
+  </dialog>
 {/if}
 
 <style>
@@ -786,6 +822,10 @@
     background: var(--surface-raised, #2a2724);
     cursor: pointer;
   }
+  button:hover:not(:disabled) {
+    border-color: var(--control-border-hover, #796f65);
+    background: var(--surface-hover, #332f2a);
+  }
   button:disabled {
     cursor: not-allowed;
     opacity: 0.55;
@@ -795,8 +835,13 @@
     align-items: center;
     gap: 6px;
     border-color: transparent;
-    color: white;
+    color: var(--on-accent);
+    justify-content: center;
     background: var(--accent, #cc6d4b);
+  }
+  .primary:hover:not(:disabled) {
+    border-color: transparent;
+    background: var(--accent-hover, #b85f40);
   }
   .event-list {
     display: grid;
@@ -841,10 +886,14 @@
   }
   .event-copy {
     min-width: 0;
+    overflow-wrap: anywhere;
+    grid-template-columns: minmax(0, 1fr);
     display: grid;
     gap: 5px;
   }
   .event-title {
+    flex-wrap: wrap;
+    gap: 6px;
     justify-content: flex-start;
   }
   .event-title > span {
@@ -868,7 +917,29 @@
   .actions {
     justify-content: flex-start;
     flex-wrap: wrap;
+    gap: 8px;
     margin-top: 8px;
+  }
+  .actions button {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-height: 36px;
+    box-sizing: border-box;
+  }
+  .icon-action {
+    width: 36px;
+    padding: 0;
+    flex-shrink: 0;
+  }
+  .icon-action.active {
+    border-color: color-mix(in srgb, var(--accent, #cc6d4b) 55%, var(--border, #403a35));
+    color: var(--accent-text, var(--accent, #e9825e));
+    background: color-mix(in srgb, var(--accent, #cc6d4b) 16%, var(--surface-raised, #2a2724));
+  }
+  .icon-action.active:hover:not(:disabled) {
+    border-color: var(--accent, #cc6d4b);
+    background: color-mix(in srgb, var(--accent, #cc6d4b) 24%, var(--surface-raised, #2a2724));
   }
   .danger-text {
     color: var(--danger, #f08080);
@@ -909,18 +980,15 @@
   .empty > span {
     font-size: 30px;
   }
-  .modal-backdrop {
-    position: fixed;
-    z-index: 1000;
-    inset: 0;
-    display: grid;
-    place-items: center;
-    padding: 20px;
+  .event-modal::backdrop {
     background: rgb(0 0 0 / 62%);
   }
   .event-modal {
-    width: min(660px, 100%);
-    max-height: 90vh;
+    width: min(660px, calc(100% - 24px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    box-sizing: border-box;
+    grid-template-columns: minmax(0, 1fr);
     overflow: auto;
     display: grid;
     gap: 16px;
@@ -941,6 +1009,7 @@
     background: transparent;
   }
   label {
+    min-width: 0;
     display: grid;
     gap: 6px;
   }
@@ -965,6 +1034,7 @@
   input,
   select,
   textarea {
+    min-width: 0;
     width: 100%;
     box-sizing: border-box;
     border: 1px solid var(--border, #403a35);
@@ -976,25 +1046,50 @@
   textarea {
     resize: vertical;
   }
+  .event-venue {
+    grid-column: 1 / -1;
+  }
   .form-grid {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 14px;
   }
   .event-modal footer {
     justify-content: flex-end;
   }
   @media (max-width: 620px) {
+    .event-modal {
+      padding: 16px;
+    }
+    .events-panel > header {
+      flex-wrap: wrap;
+    }
+    .events-panel > header .primary {
+      width: 100%;
+    }
+    .event-copy .actions {
+      margin-inline-start: -59px;
+    }
+    .event-copy .actions button:not(.icon-action) {
+      flex: 1 0 auto;
+      font-size: 0.85rem;
+    }
     .events-panel > header,
     .event-modal-form > header {
       align-items: flex-start;
     }
     .form-grid {
-      grid-template-columns: 1fr;
+      grid-template-columns: minmax(0, 1fr);
     }
     article {
       grid-template-columns: 45px minmax(0, 1fr);
       padding: 12px;
+    }
+    .actions button {
+      min-height: 40px;
+    }
+    .icon-action {
+      width: 40px;
     }
   }
 </style>

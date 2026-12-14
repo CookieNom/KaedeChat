@@ -39,6 +39,7 @@ def normalize_guild_navigation(
                     "kind": "group",
                     "id": item.id,
                     "name": item.name,
+                    **({"color": item.color} if item.color else {}),
                     "guilds": guilds,
                     "collapsed": item.collapsed,
                 }

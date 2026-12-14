@@ -4455,6 +4455,15 @@ def test_guild_snapshot_rejects_cross_origin_entity_injection() -> None:
         ],
     }
     validate_guild_snapshot(snapshot, expected_origin="beta.localhost", expected_guild_id=10)
+    snapshot["emojis"][0]["denied_roles"] = ["10@beta.localhost"]
+    validate_guild_snapshot(snapshot, expected_origin="beta.localhost", expected_guild_id=10)
+    for invalid in ("10@evil.example", "99@beta.localhost"):
+        malformed = deepcopy(snapshot)
+        malformed["emojis"][0]["denied_roles"] = [invalid]
+        with pytest.raises(ValueError, match="emoji role"):
+            validate_guild_snapshot(
+                malformed, expected_origin="beta.localhost", expected_guild_id=10
+            )
     for collection, index in (
         ("guild", None),
         ("roles", 0),
@@ -4665,6 +4674,7 @@ def test_guild_snapshot_flattens_child_of_hidden_category() -> None:
         guild_domain="beta.localhost",
         name="lantern",
         animated=False,
+        available=True,
         media_hash="a" * 64,
         updated_at=resource_version,
     )
@@ -4689,6 +4699,7 @@ def test_guild_snapshot_flattens_child_of_hidden_category() -> None:
         [],
         [],
         emojis=[cast(Any, emoji)],
+        emoji_roles={(emoji.id, emoji.origin_domain): ([], ["10@beta.localhost"])},
         stickers=[cast(Any, sticker)],
         member_snapshot_at=snapshot_at,
         next_member_cursor=("gamma.localhost", 77),
@@ -4702,6 +4713,7 @@ def test_guild_snapshot_flattens_child_of_hidden_category() -> None:
     assert payload["roles"][0]["managed"] is False
     assert payload["channels"][0]["version"] == resource_version.isoformat()
     assert payload["emojis"][0]["version"] == resource_version.isoformat()
+    assert payload["emojis"][0]["denied_roles"] == ["10@beta.localhost"]
     assert payload["stickers"][0]["version"] == resource_version.isoformat()
     assert payload["next_member_cursor"] == {
         "user_domain": "gamma.localhost",

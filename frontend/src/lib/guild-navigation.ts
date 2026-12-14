@@ -6,6 +6,7 @@ export type GuildNavigationGroupItem = {
   kind: 'group';
   id: string;
   name: string;
+  color?: string;
   guilds: string[];
   collapsed: boolean;
 };
@@ -13,6 +14,7 @@ export type GuildNavigationItem = GuildNavigationGuildItem | GuildNavigationGrou
 export type GuildNavigation = { items: GuildNavigationItem[] };
 export type GuildDropPosition = 'before' | 'inside' | 'after';
 
+export const MAX_GROUP_GUILDS = 100;
 const GROUP_ID = /^[A-Za-z0-9_-]{1,36}$/;
 const ENTITY_REF = /^[0-9]+@[a-z0-9](?:[a-z0-9.-]{0,251}[a-z0-9])?$/;
 
@@ -63,7 +65,7 @@ export function parseGuildNavigation(value: unknown): GuildNavigation {
         seenGuilds.add(guild);
         return true;
       })
-      .slice(0, 100);
+      .slice(0, MAX_GROUP_GUILDS);
     if (!guilds.length) continue;
     if (guilds.length === 1) {
       items.push({ kind: 'guild', guild: guilds[0] });
@@ -73,6 +75,9 @@ export function parseGuildNavigation(value: unknown): GuildNavigation {
     items.push({
       kind: 'group',
       id: item.id,
+      ...(typeof item.color === 'string' && /^#[0-9a-f]{6}$/i.test(item.color)
+        ? { color: item.color }
+        : {}),
       name: item.name.trim().slice(0, 32),
       guilds,
       collapsed: item.collapsed === true
@@ -171,6 +176,7 @@ export function placeGuild(
   );
   if (groupIndex >= 0) {
     const group = items[groupIndex] as GuildNavigationGroupItem;
+    if (group.guilds.length >= MAX_GROUP_GUILDS) return navigation;
     const targetIndex = group.guilds.indexOf(target);
     const insertAt = position === 'before' ? targetIndex : targetIndex + 1;
     const guilds = [...group.guilds];
@@ -208,7 +214,8 @@ export function placeGuildInGroup(
   const targetGroup = navigation.items.find(
     (item): item is GuildNavigationGroupItem => item.kind === 'group' && item.id === groupId
   );
-  if (!sourceExists || !targetGroup) return navigation;
+  if (!sourceExists || !targetGroup || targetGroup.guilds.length >= MAX_GROUP_GUILDS)
+    return navigation;
   const existingGroup = navigation.items.find(
     (item) => item.kind === 'group' && item.guilds.includes(guild)
   );
@@ -239,6 +246,44 @@ export function placeGuildAtTopLevel(
   if (removesSourceContainer && sourceIndex < insertAt) insertAt -= 1;
   insertAt = Math.min(insertAt, items.length);
   items.splice(insertAt, 0, { kind: 'guild', guild });
+  return { items };
+}
+
+export function saveGuildGroup(
+  navigation: GuildNavigation,
+  group: GuildNavigationGroupItem
+): GuildNavigation {
+  const selected = new Set(group.guilds);
+  if (
+    selected.size !== group.guilds.length ||
+    selected.size < 2 ||
+    selected.size > MAX_GROUP_GUILDS
+  )
+    return navigation;
+  const available = new Set(
+    navigation.items.flatMap((item) =>
+      item.kind === 'guild' ? [item.guild] : item.id === group.id ? item.guilds : []
+    )
+  );
+  if (group.guilds.some((ref) => !available.has(ref))) return navigation;
+  const items: GuildNavigationItem[] = [];
+  const editing = navigation.items.some((item) => item.kind === 'group' && item.id === group.id);
+  let inserted = false;
+  for (const item of navigation.items) {
+    if (item.kind === 'guild' && selected.has(item.guild)) {
+      if (!editing && !inserted) {
+        items.push(group);
+        inserted = true;
+      }
+    } else if (item.kind === 'group' && item.id === group.id) {
+      items.push(group);
+      for (const guild of item.guilds) {
+        if (!selected.has(guild)) items.push({ kind: 'guild', guild });
+      }
+    } else {
+      items.push(item);
+    }
+  }
   return { items };
 }
 

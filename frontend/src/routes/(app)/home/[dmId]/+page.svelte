@@ -11,8 +11,12 @@
   import { t } from '$lib/ui/locale';
 
   import { createUploadQueue } from '$lib/media/upload-queue';
+  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
+  import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
+  import { contextMenuAnchorFromEvent } from '$lib/chat/relationship-actions.svelte';
+  import DirectMessageContextMenu from '$lib/components/DirectMessageContextMenu.svelte';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { loadAuthConfiguration } from '$lib/auth/config';
   import EphemeralInteractionTray from '$lib/components/EphemeralInteractionTray.svelte';
@@ -102,7 +106,8 @@
     entityKey,
     entityRef,
     matchesEntityRef,
-    parseCanonicalEntityRef
+    parseCanonicalEntityRef,
+    sameEntity
   } from '$lib/chat/refs';
   import { interactionResponses } from '$lib/chat/interaction-responses.svelte';
   import { buildTimeline, withInteractionResponses } from '$lib/chat/timeline';
@@ -288,10 +293,19 @@
   let callBusy = $state(false);
   let callRevision = 0;
   let mobileNavigationOpen = $state(false);
+  let compactHeader = $state(false);
   let mobileNavigationToggle = $state<HTMLButtonElement | null>(null);
   let mobileNavigationDrawer = $state<HTMLElement | null>(null);
   let mobileNavigationClose = $state<HTMLButtonElement | null>(null);
   let profile = $state<{ user: UserSummary; x: number; y: number } | null>(null);
+  let dmContextMenu = $state<{
+    channel: Channel;
+    x: number;
+    y: number;
+    trigger: HTMLElement | null;
+  } | null>(null);
+  let markingSidebarReadKey = $state<string | null>(null);
+  let openingUserDm = $state(false);
   let presencePreference = $state<'online' | 'idle' | 'dnd' | 'invisible'>('online');
   let readStateWarning = $state('');
   let groupDialog = $state<HTMLDialogElement | null>(null);
@@ -370,6 +384,7 @@
 
   function mobileNavigationKeydown(event: KeyboardEvent) {
     if (!mobileNavigationOpen) return;
+    if (profile || dmContextMenu) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       closeMobileNavigation();
@@ -642,6 +657,102 @@
       x: event.clientX || (bounds?.right ?? window.innerWidth / 2),
       y: event.clientY || (bounds?.top ?? window.innerHeight / 2)
     };
+  }
+
+  function openDmContextMenu(event: MouseEvent, targetChannel: Channel) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const anchor = contextMenuAnchorFromEvent(event);
+    dmContextMenu = {
+      channel: targetChannel,
+      x: anchor.x,
+      y: anchor.y,
+      trigger: anchor.trigger
+    };
+  }
+
+  function openDmContextMenuFromKeyboard(event: KeyboardEvent, targetChannel: Channel) {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLElement))
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    const bounds = event.currentTarget.getBoundingClientRect();
+    dmContextMenu = {
+      channel: targetChannel,
+      x: Math.round(bounds.left + Math.min(bounds.width, 32)),
+      y: Math.round(bounds.top + Math.min(bounds.height, 24)),
+      trigger: event.currentTarget
+    };
+  }
+
+  function closeDmContextMenu(restoreFocus = false) {
+    const trigger = dmContextMenu?.trigger ?? null;
+    dmContextMenu = null;
+    if (restoreFocus && trigger) void tick().then(() => trigger.focus());
+  }
+
+  async function markSidebarDmRead(targetChannel: Channel) {
+    if (channel && sameEntity(channel, targetChannel)) {
+      await markVisibleConversationRead();
+      return;
+    }
+    const key = entityKey(targetChannel);
+    if (markingSidebarReadKey) return;
+    markingSidebarReadKey = key;
+    readStateWarning = '';
+    try {
+      await markConversationsRead({ channel: entityRef(targetChannel) });
+    } catch (caught) {
+      readStateWarning = userErrorMessage(
+        caught,
+        $t('ui_could_not_mark_the_channel_as_read_try_again_a173f51d')
+      );
+    } finally {
+      if (markingSidebarReadKey === key) markingSidebarReadKey = null;
+    }
+  }
+
+  async function openDirectMessageWithUser(targetUser: UserSummary) {
+    const existing = directMessages.find(
+      (item) =>
+        !isGroupDm(item) && item.recipients?.[0] && sameEntity(item.recipients[0], targetUser)
+    );
+    if (existing) {
+      closeMobileNavigation(false);
+      void goto(directMessagePath(existing));
+      return;
+    }
+    const publicHandle = userPublicHandle(targetUser);
+    if (!publicHandle || openingUserDm) return;
+    const generation = loadGeneration;
+    openingUserDm = true;
+    error = '';
+    try {
+      const result = await api<
+        Channel | { status: 'queued'; operation_id: string; pair_key: string }
+      >('/users/@me/channels', {
+        method: 'POST',
+        body: JSON.stringify({ handle: publicHandle })
+      });
+      if (generation !== loadGeneration) return;
+      if ('status' in result) {
+        saveNotice = $t('ui_the_recipient_s_instance_is_unavailable_your__f9ccf77b');
+        return;
+      }
+      closeMobileNavigation(false);
+      void goto(directMessagePath(result));
+    } catch (caught) {
+      if (generation !== loadGeneration) return;
+      error =
+        caught instanceof ApiError &&
+        (caught.code === 'CANNOT_DM_USER' || caught.code === 'DM_PRIVACY_REJECTED')
+          ? 'This person’s privacy settings do not allow a direct message.'
+          : userErrorMessage(caught, $t('ui_could_not_open_the_conversation_try_again_6fdfb40a'));
+    } finally {
+      openingUserDm = false;
+    }
   }
 
   function myPresencePreference(): 'online' | 'idle' | 'dnd' | 'invisible' {
@@ -1015,6 +1126,7 @@
     void refreshGifConfiguration();
     const desktopViewport = window.matchMedia('(min-width: 741px)');
     const viewportChanged = () => {
+      compactHeader = !desktopViewport.matches;
       if (desktopViewport.matches) closeMobileNavigation(false);
     };
     const visibilityChanged = () => acknowledgeLatestIfVisible();
@@ -1138,6 +1250,7 @@
       profile = null;
       callBusy = false;
       mobileNavigationOpen = false;
+      dmContextMenu = null;
       loadingEarlier = false;
       hasLater = false;
       loadingLater = false;
@@ -3063,6 +3176,8 @@
           href={directMessagePath(item)}
           aria-current={matchesEntityRef(dmId, item, localDomain) ? 'page' : undefined}
           onclick={() => closeMobileNavigation(false)}
+          oncontextmenu={(event) => openDmContextMenu(event, item)}
+          onkeydown={(event) => openDmContextMenuFromKeyboard(event, item)}
         >
           <span class="avatar avatar-small presence-avatar">
             {#if isGroupDm(item)}
@@ -3232,7 +3347,7 @@
           aria-pressed={pinsOpen}
           disabled={!channelReady || !channel}
           title={$t('ui_pinned_messages_4c0dbc8c')}
-          onclick={togglePins}>📌</button
+          onclick={togglePins}><Icon name="pin" size={18} /></button
         >
         {#if channelReady && currentUser && channel?.encryption_mode === 'e2ee'}
           {#key entityRef(channel) + entityRef(currentUser)}
@@ -3242,6 +3357,14 @@
             />
           {/key}
         {:else if channelReady && channel}
+          {#if compactHeader}
+            <button
+              type="button"
+              class="icon-button"
+              aria-label={$t('ui_search_messages_ddf0602b')}
+              onclick={() => (messageSearchOpen = true)}><Icon name="search" size={19} /></button
+            >
+          {/if}
           <MessageSearch
             customEmojis={pickerEmojis}
             localHistory={previousMessages}
@@ -3251,7 +3374,7 @@
             accountRef={currentUser ? entityRef(currentUser) : null}
             {channel}
             users={[...(currentUser ? [currentUser] : []), ...(channel?.recipients ?? [])]}
-            placement="header"
+            placement={compactHeader ? 'dialog' : 'header'}
           />
         {:else}
           <button
@@ -3598,6 +3721,14 @@
             send();
           }}
         >
+          {#if uploads.length && !editingMessage}
+            <UploadPreviewTray
+              {uploads}
+              onRemove={removeUpload}
+              onSpoiler={uploadQueue.setSpoiler}
+              disabled={busy}
+            />
+          {/if}
           <input
             class="visually-hidden"
             bind:this={fileInput}
@@ -3764,14 +3895,6 @@
             onClose={() => (emojiPickerOpen = false)}
           />
         {/if}
-        {#if uploads.length && !editingMessage}
-          <UploadPreviewTray
-            {uploads}
-            onRemove={removeUpload}
-            onSpoiler={uploadQueue.setSpoiler}
-            disabled={busy}
-          />
-        {/if}
       </footer>
     {/if}
     {#if pinsOpen}
@@ -3807,6 +3930,34 @@
   />
 {/if}
 
+{#if dmContextMenu}
+  <DirectMessageContextMenu
+    channel={dmContextMenu.channel}
+    x={dmContextMenu.x}
+    y={dmContextMenu.y}
+    {currentUser}
+    relationships={entities.relationships.values}
+    isActiveConversation={matchesEntityRef(dmId, dmContextMenu.channel, localDomain)}
+    isUnread={Boolean(unreadFor(dmContextMenu.channel)?.unread)}
+    markingRead={Boolean(markingRead || markingSidebarReadKey)}
+    onClose={closeDmContextMenu}
+    onOpenConversation={(targetChannel) => {
+      closeMobileNavigation(false);
+      void goto(directMessagePath(targetChannel));
+    }}
+    onViewProfile={(targetUser, position) => {
+      profile = { user: targetUser, x: position.x, y: position.y };
+    }}
+    onMarkRead={(targetChannel) => markSidebarDmRead(targetChannel)}
+    onNotice={(message) => {
+      saveNotice = message;
+    }}
+    onError={(message) => {
+      error = message;
+    }}
+  />
+{/if}
+
 {#if profile}
   <UserProfileCard
     user={profile.user}
@@ -3815,6 +3966,12 @@
     y={profile.y}
     isSelf={Boolean(currentUser && entityKey(currentUser) === entityKey(profile.user))}
     onClose={() => (profile = null)}
+    onMessage={!groupConversation && recipient && sameEntity(recipient, profile.user)
+      ? undefined
+      : (targetUser) => {
+          profile = null;
+          void openDirectMessageWithUser(targetUser);
+        }}
     {applicationCommands}
     contextCommandAccountRef={currentUser ? entityRef(currentUser) : null}
     onApplicationCommand={executeContextCommand}
@@ -4055,6 +4212,21 @@
 {/if}
 
 <style>
+  @media (max-width: 520px) {
+    .channel-header {
+      gap: 0.35rem;
+      padding-inline: 0.5rem;
+    }
+    .channel-header-actions {
+      gap: 0.1rem;
+    }
+    .channel-title .channel-mark {
+      display: none;
+    }
+    .channel-header-actions :global(.message-search:not(.header-placement)) {
+      position: absolute;
+    }
+  }
   .system-notice-pane {
     height: 100%;
   }

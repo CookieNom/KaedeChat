@@ -89,6 +89,7 @@
   import MessagePollResult from './MessagePollResult.svelte';
   import RichEmbed from './RichEmbed.svelte';
   import MediaViewer from './MediaViewer.svelte';
+  import VideoPlayer from './VideoPlayer.svelte';
   import ReactionEmoji from './ReactionEmoji.svelte';
   import ReactionPicker from './ReactionPicker.svelte';
   import ReactionViewer from './ReactionViewer.svelte';
@@ -275,7 +276,24 @@
   const appContextCommands = $derived(messageAppContextCommands(applicationCommands, message));
   let reactionViewerInitialEmoji = $state<string | undefined>(undefined);
   let reactionViewerReturnFocus: HTMLElement | null = null;
-  let recentReactionValues = $state<string[]>([]);
+  let storedReactions = $derived(recentReactions(reactionUserKey, Infinity));
+  // Recents are shared between rooms. Custom reactions must still be available
+  // in this room after server membership or emoji role changes.
+  const recentReactionValues = $derived(
+    storedReactions
+      .filter(
+        (value) => !value.startsWith('<') || customEmojis.some((emoji) => emoji.value === value)
+      )
+      .slice(0, 4)
+  );
+  const hoverQuickReactions = $derived(recentReactionValues.slice(0, 3));
+  const hoverCanReact = $derived(Boolean(canReact && onToggleReaction));
+  const hoverHasMessageActions = $derived(
+    Boolean(onReply || onForward || forwardUnavailableReason)
+  );
+  function refreshRecentReactions() {
+    storedReactions = recentReactions(reactionUserKey, Infinity);
+  }
   let reactionBusy = $state(false);
   let mediaFailures = $state<Record<string, string>>({});
   let mediaAttempts = $state<Record<string, number>>({});
@@ -557,7 +575,7 @@
     if (!pickerOnly && !message.deleted_at) void loadBookmark();
     addMenuListeners();
     void tick().then(() => {
-      recentReactionValues = recentReactions(reactionUserKey);
+      refreshRecentReactions();
       if (!menuOpen || !menuElement) return;
       placeContextMenu(menuElement, pointerX, pointerY);
       if (reactionPickerOpen) menuElement.querySelector<HTMLInputElement>('input')?.focus();
@@ -662,7 +680,10 @@
     const state = reactionToggleState(message, value);
     if (!state || (!state.remove && !canReact && !(canReactToExisting && state.exists))) return;
     reactionBusy = true;
-    if (!state.remove) rememberReaction(reactionUserKey, state.emoji);
+    if (!state.remove) {
+      rememberReaction(reactionUserKey, state.emoji);
+      refreshRecentReactions();
+    }
     closeMenu(reactionPickerOnly);
     try {
       await onToggleReaction(message, state.emoji, state.remove);
@@ -926,9 +947,15 @@
     id={`${domIdPrefix}-${entityRef(message)}`}
     oncontextmenu={openContextMenu}
     onpointerenter={(event) => {
-      if (event.pointerType !== 'touch') rowHovered = true;
+      if (event.pointerType !== 'touch') {
+        rowHovered = true;
+        if (hoverCanReact) refreshRecentReactions();
+      }
     }}
     onpointerleave={() => (rowHovered = false)}
+    onfocusin={() => {
+      if (hoverCanReact) refreshRecentReactions();
+    }}
   >
     <span class="visually-hidden" role="status" aria-live="polite">{feedback}</span>
     {#if menuAvailable}
@@ -944,19 +971,68 @@
         {$t('ui_message_actions_f532ee1f')}
       </button>
     {/if}
-    {#if !groupSystemNotice && (onForward || forwardUnavailableReason) && !message.deleted_at && menuAvailable}
+    {#if !groupSystemNotice && (hoverCanReact || hoverHasMessageActions) && !message.deleted_at && menuAvailable}
       <div class="message-hover-toolbar" aria-label={$t('ui_message_quick_actions_a394f823')}>
-        <button
-          type="button"
-          title={forwardUnavailableReason ?? $t('ui_forward_f1c65e14')}
-          aria-label={forwardUnavailableReason ?? $t('ui_forward_message_c3922b22')}
-          disabled={!onForward}
-          onclick={onForward ? forwardMessage : undefined}
-        >
-          <svg viewBox="0 0 24 24" aria-hidden="true">
-            <path d="m14 5 6 7-6 7v-4H8a5 5 0 0 0-4 2c.5-5.5 3.3-9 10-9V5Z" />
-          </svg>
-        </button>
+        {#if hoverCanReact}
+          {#each hoverQuickReactions as emoji (emoji)}
+            {@const active = messageHasOwnReaction(message, emoji)}
+            <button
+              class="quick-reaction"
+              class:active
+              type="button"
+              disabled={reactionBusy}
+              aria-pressed={active}
+              title={`React with ${emoji}`}
+              aria-label={`React with ${emoji}`}
+              onclick={(event) => void toggleReaction(emoji, event)}
+            >
+              <ReactionEmoji value={emoji} />
+            </button>
+          {/each}
+          <button
+            type="button"
+            disabled={reactionBusy}
+            title={$t('ui_add_reaction_d97239a6')}
+            aria-label={$t('ui_add_reaction_d97239a6')}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen && reactionPickerOpen}
+            aria-controls={menuOpen ? `${domIdPrefix}-actions-${entityRef(message)}` : undefined}
+            onclick={openInlineReactionPicker}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="9" />
+              <path d="M8 14s1.5 2 4 2 4-2 4-2M9 9h.01M15 9h.01" />
+            </svg>
+          </button>
+        {/if}
+        {#if hoverCanReact && hoverHasMessageActions}
+          <span class="toolbar-divider" aria-hidden="true"></span>
+        {/if}
+        {#if onReply}
+          <button
+            type="button"
+            title={$t('ui_reply_c253f451')}
+            aria-label={$t('ui_reply_c253f451')}
+            onclick={replyToMessage}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m9 8-5 4 5 4v-3h4c3.5 0 5.8 1.4 7 4-.2-5.8-3.3-9-9-9H9Z" />
+            </svg>
+          </button>
+        {/if}
+        {#if onForward || forwardUnavailableReason}
+          <button
+            type="button"
+            title={forwardUnavailableReason ?? $t('ui_forward_f1c65e14')}
+            aria-label={forwardUnavailableReason ?? $t('ui_forward_message_c3922b22')}
+            disabled={!onForward}
+            onclick={onForward ? forwardMessage : undefined}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m14 5 6 7-6 7v-4H8a5 5 0 0 0-4 2c.5-5.5 3.3-9 10-9V5Z" />
+            </svg>
+          </button>
+        {/if}
       </div>
     {/if}
     <button
@@ -1363,8 +1439,8 @@
                     {:else}
                       {#key `${attachmentKey(attachment)}:${mediaAttempts[attachmentKey(attachment)] ?? 0}`}
                         <div class="attachment-video">
-                          <video
-                            use:authenticatedMedia={{
+                          <VideoPlayer
+                            authenticated={{
                               path: attachmentMediaPath(
                                 attachment.origin_domain,
                                 attachment.id,
@@ -1373,13 +1449,13 @@
                               ),
                               contentType: attachment.content_type
                             }}
+                            width={attachment.width ?? attachment.variants?.poster?.width ?? null}
+                            height={attachment.height ??
+                              attachment.variants?.poster?.height ??
+                              null}
+                            label={attachment.filename}
                             onerror={(event) => markMediaFailed(attachment, event)}
-                            controls
-                            playsinline
-                            preload="metadata"
-                          >
-                            <track kind="captions" />
-                          </video>
+                          />
                           <button type="button" onclick={() => (mediaViewer = attachment)}
                             >{$t('ui_open_viewer_59afcc39')}</button
                           >

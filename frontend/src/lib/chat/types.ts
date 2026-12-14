@@ -163,6 +163,7 @@ export interface CustomEmoji {
   media_hash: string | null;
   available?: boolean;
   roles?: string[];
+  denied_roles?: string[];
   creator_id?: string;
   creator_domain?: string;
   version?: string | null;

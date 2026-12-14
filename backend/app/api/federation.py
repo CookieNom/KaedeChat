@@ -215,6 +215,7 @@ from app.chat.events import (
 )
 from app.chat.expression_authorization import expression_custom_emoji_tokens
 from app.chat.expression_events import (
+    load_emoji_roles,
     publish_guild_emojis_update,
     publish_guild_stickers_update,
 )
@@ -11190,6 +11191,7 @@ async def federation_guild_snapshot(
         member_roles,
         overwrites,
         emojis=emojis,
+        emoji_roles=await load_emoji_roles(session, emojis),
         stickers=stickers,
         thread_members=thread_members,
         member_snapshot_at=snapshot_at,

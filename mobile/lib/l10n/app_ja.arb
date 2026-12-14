@@ -1,4 +1,37 @@
 {
+  "group_name_limit": "グループ名は32文字以内にしてください。",
+  "status_hint": "今の気分は？",
+  "status_choose_emoji": "ステータスの絵文字を選択",
+  "status_remove_emoji": "絵文字を削除",
+  "status_clear_after": "ステータスを消去するまでの時間",
+  "status_keep_until": "{time}まで保持",
+  "status_never": "自動で消去しない",
+  "status_4_hours": "4時間",
+  "status_today": "今日",
+  "status_tomorrow": "明日",
+  "status_custom": "カスタム",
+  "status_time": "時刻",
+  "status_minutes": "{amount, plural, other {分}}",
+  "status_hours": "{amount, plural, other {時間}}",
+  "status_days": "{amount, plural, other {日}}",
+  "status_increase": "時間を増やす",
+  "status_decrease": "時間を減らす",
+  "status_bad_duration": "1～{max}の数字を入力してください。",
+  "status_bad_time": "7日以内の未来の時刻を選択してください。",
+  "status_clears_at": "{date}{time}に消去",
+  "status_clear": "ステータスを消去",
+  "status_set": "カスタムステータスを設定",
+  "event_start_future": "開始時刻は現在より後に設定してください。",
+  "event_end_after_start": "終了時刻は開始時刻より後に設定してください。",
+  "profile_too_long": "あと{count}文字減らしてください",
+  "group_color": "グループの色",
+  "group_select": "ギルドを2～100件選択",
+  "group_blue": "青",
+  "group_purple": "紫",
+  "group_pink": "ピンク",
+  "group_orange": "オレンジ",
+  "group_green": "緑",
+  "group_teal": "青緑",
   "dm_privacy_asked": "{name}さんが暗号化の解除をリクエストしました",
   "@dm_privacy_asked": {
     "placeholders": {
@@ -8308,7 +8341,7 @@
   "@ui_you_need_create_manage_events_view_channel_an_fddba802": {
     "description": "Interface text in lib/src/features/guild/scheduled_events_tab.dart"
   },
-  "ui_location_or_link_8ad43dc1": "開催場所またはリンク",
+  "ui_location_or_link_8ad43dc1": "開催場所またはリンク（任意）",
   "@ui_location_or_link_8ad43dc1": {
     "description": "Interface text in lib/src/features/guild/scheduled_events_tab.dart"
   },

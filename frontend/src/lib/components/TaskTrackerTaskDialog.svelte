@@ -251,7 +251,15 @@
   }
 </script>
 
-<svelte:window onkeydown={keydown} />
+<svelte:window
+  onkeydown={keydown}
+  onpaste={(event) => {
+    if (event.defaultPrevented || busy || readOnly || assignmentOnly || !dialog) return;
+    const target = event.target;
+    if (target instanceof Element && target !== document.body && !dialog.contains(target)) return;
+    fieldsComponent?.handlePaste(event);
+  }}
+/>
 
 <div class="task-dialog-layer" use:portal>
   <button
@@ -269,11 +277,6 @@
     aria-modal="true"
     aria-labelledby="task-dialog-title"
     aria-busy={busy}
-    onpaste={(event) => {
-      if (!busy && !readOnly && !assignmentOnly) {
-        fieldsComponent?.handlePaste(event);
-      }
-    }}
   >
     <header>
       <div>

@@ -191,6 +191,7 @@ class GuildNavigationGroupItem(UnambiguousInputModel):
     kind: Literal["group"]
     id: str = Field(pattern=r"^[A-Za-z0-9_-]{1,36}$")
     name: str = Field(min_length=1, max_length=32)
+    color: str | None = Field(default=None, pattern=r"^#[0-9a-fA-F]{6}$")
     guilds: list[GuildNavigationRef] = Field(min_length=1, max_length=100)
     collapsed: bool = False
 

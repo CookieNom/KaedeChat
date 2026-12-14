@@ -2,13 +2,18 @@
   export type IconName =
     | 'arrow-left'
     | 'bell'
+    | 'bell-ring'
     | 'camera-flip'
     | 'check'
     | 'chevron-down'
     | 'chevron-right'
     | 'clock'
     | 'copy'
+    | 'download'
     | 'edit'
+    | 'eye'
+    | 'eye-off'
+    | 'file'
     | 'forum'
     | 'globe'
     | 'hash'
@@ -32,6 +37,7 @@
     | 'palette'
     | 'phone'
     | 'phone-off'
+    | 'pin'
     | 'poll'
     | 'plus'
     | 'search'
@@ -49,6 +55,10 @@
     | 'trash'
     | 'threads'
     | 'user'
+    | 'user-check'
+    | 'user-clock'
+    | 'user-minus'
+    | 'user-plus'
     | 'users'
     | 'upload'
     | 'video'
@@ -79,6 +89,9 @@
     <path d="m15 18-6-6 6-6M9 12h11" />
   {:else if name === 'bell'}
     <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+  {:else if name === 'bell-ring'}
+    <path d="M18 8a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9M10 21h4" />
+    <path d="M4 2C2.8 3.7 2 5.7 2 8M22 8c0-2.3-.8-4.3-2-6" />
   {:else if name === 'check'}
     <path d="m5 12 4 4L19 6" />
   {:else if name === 'chevron-down'}
@@ -91,9 +104,21 @@
   {:else if name === 'copy'}
     <rect x="8" y="8" width="12" height="12" rx="2" />
     <path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2" />
+  {:else if name === 'download'}
+    <path d="M12 3v12m-5-5 5 5 5-5M4 16v3a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-3" />
   {:else if name === 'edit'}
     <path d="M12 20h9" />
     <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z" />
+  {:else if name === 'eye'}
+    <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
+    <circle cx="12" cy="12" r="3" />
+  {:else if name === 'eye-off'}
+    <path
+      d="M10.6 5.1A10.8 10.8 0 0 1 12 5c6.4 0 10 7 10 7a17.6 17.6 0 0 1-3.2 4.3M6.6 6.7C4 8.4 2 12 2 12s3.6 7 10 7c1.9 0 3.6-.5 5.1-1.4M9.9 9.9a3 3 0 0 0 4.2 4.2M3 3l18 18"
+    />
+  {:else if name === 'file'}
+    <path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z" />
+    <path d="M14 3v6h6" />
   {:else if name === 'forum'}
     <path d="M7 17H5l-3 3V7a3 3 0 0 1 3-3h8a3 3 0 0 1 3 3v7a3 3 0 0 1-3 3Z" />
     <path d="M8 4V3h11a3 3 0 0 1 3 3v11l-3-3h-3" />
@@ -173,6 +198,8 @@
     <path
       d="M5.2 10.2a15.5 15.5 0 0 1 13.6 0l1.3.7a2 2 0 0 1 .8 2.6l-1.2 2.2a2 2 0 0 1-2.5.9l-2.4-1.1a2 2 0 0 1-1.1-1.8v-1.2a9 9 0 0 0-3.4 0v1.2a2 2 0 0 1-1.1 1.8l-2.4 1.1a2 2 0 0 1-2.5-.9l-1.2-2.2a2 2 0 0 1 .8-2.6Z"
     />
+  {:else if name === 'pin'}
+    <path d="m15 3 6 6-3 1-4 5v4l-9-9h4l5-4 1-3ZM9.5 14.5 3 21" />
   {:else if name === 'poll'}
     <path d="M5 20V10M12 20V4M19 20v-7" />
   {:else if name === 'plus'}
@@ -221,6 +248,20 @@
   {:else if name === 'user'}
     <circle cx="12" cy="8" r="4" />
     <path d="M4 21a8 8 0 0 1 16 0" />
+  {:else if name === 'user-check'}
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 11.2-4.5M16 14l2 2 4-4" />
+  {:else if name === 'user-clock'}
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 10.5-5.1" />
+    <circle cx="18" cy="16" r="4" />
+    <path d="M18 14.3V16l1.2.8" />
+  {:else if name === 'user-minus'}
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 13 0M16 11h6" />
+  {:else if name === 'user-plus'}
+    <circle cx="9" cy="8" r="3.5" />
+    <path d="M2.5 20a6.5 6.5 0 0 1 13 0M19 8v6M16 11h6" />
   {:else if name === 'users'}
     <circle cx="9" cy="7" r="4" />
     <path d="M2 21v-2a6 6 0 0 1 6-6h2a6 6 0 0 1 6 6v2M16 3.5a4 4 0 0 1 0 7M18 14a5 5 0 0 1 4 5v2" />

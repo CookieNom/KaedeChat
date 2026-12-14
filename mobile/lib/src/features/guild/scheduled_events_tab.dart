@@ -48,7 +48,7 @@ final class _GuildScheduledEventsTabState
     extends State<GuildScheduledEventsTab> {
   var _events = const <GuildScheduledEvent>[];
   var _loading = true;
-  EntityRef? _busy;
+  bool _busy = false;
   final _subscriptions = <EntityRef, bool>{};
   var _startedInitialEditor = false;
   var _requestGeneration = 0;
@@ -61,6 +61,7 @@ final class _GuildScheduledEventsTabState
   KaedeGuild? get _guild {
     final state = _liveState;
     if (state == null) return widget.guild;
+    if (state.user?.ref != widget.currentUser?.ref) return null;
     return state.guilds
         .where((guild) => guild.ref == widget.guild.ref)
         .firstOrNull;
@@ -99,7 +100,7 @@ final class _GuildScheduledEventsTabState
           _events = const <GuildScheduledEvent>[];
           _subscriptions.clear();
           _loading = false;
-          _busy = null;
+          _busy = false;
         }
       });
     }, fireImmediately: false);
@@ -111,7 +112,11 @@ final class _GuildScheduledEventsTabState
     if (!identical(oldWidget.liveController, widget.liveController)) {
       _listenLive();
     }
-    if (oldWidget.guild.ref != widget.guild.ref) {
+    if (oldWidget.guild.ref != widget.guild.ref ||
+        oldWidget.currentUser?.ref != widget.currentUser?.ref) {
+      _busy = false;
+      _requestGeneration++;
+      _startedInitialEditor = false;
       _events = const [];
       _subscriptions.clear();
       _loading = true;
@@ -127,11 +132,11 @@ final class _GuildScheduledEventsTabState
 
   Future<void> _load() async {
     final guild = _guild;
-    if (guild == null) return;
+    if (guild == null || _busy) return;
     final generation = ++_requestGeneration;
     try {
       final events = await widget.repository.scheduledEvents(guild.ref);
-      if (!mounted || generation != _requestGeneration || _guild == null) {
+      if (!mounted || !_isCurrent(generation)) {
         return;
       }
       setState(() {
@@ -150,7 +155,7 @@ final class _GuildScheduledEventsTabState
         });
       }
     } on Object catch (error) {
-      if (!mounted || generation != _requestGeneration || _guild == null) {
+      if (!mounted || !_isCurrent(generation)) {
         return;
       }
       setState(() => _loading = false);
@@ -158,6 +163,15 @@ final class _GuildScheduledEventsTabState
           L10n.of(context).ui_could_not_load_scheduled_events_99abfad3, error);
     }
   }
+
+  int _beginMutation() {
+    // An outstanding refresh must not overwrite the result of this update.
+    setState(() => _busy = true);
+    return ++_requestGeneration;
+  }
+
+  bool _isCurrent(int generation) =>
+      generation == _requestGeneration && _guild != null;
 
   List<GuildScheduledEvent> _sorted(Iterable<GuildScheduledEvent> events) =>
       events.toList(growable: false)
@@ -173,27 +187,23 @@ final class _GuildScheduledEventsTabState
     if (guild == null) return const <KaedeChannel>[];
     final own = event?.creatorRef == _currentUser?.ref;
     return guild.channels.where((channel) {
-      final expectedType = event?.entityType == ScheduledEventEntityType.stage
-          ? ChannelType.stage
-          : ChannelType.voice;
-      if (event != null
-          ? channel.type != expectedType
-          : channel.type != ChannelType.voice &&
-              channel.type != ChannelType.stage) {
-        return false;
-      }
       if (event == null) return canCreateScheduledEventInChannel(channel);
       return canManageScheduledEventInChannel(channel, ownEvent: own);
     }).toList()
       ..sort((left, right) => left.position.compareTo(right.position));
   }
 
+  bool _externalAllowed(GuildScheduledEvent? event) => event == null
+      ? _canCreateExternal
+      : _canManageExternal ||
+          (_canCreateExternal && event.creatorRef == _currentUser?.ref);
+
   bool _canManageEvent(GuildScheduledEvent event) {
     final guild = _guild;
-    if (guild == null) return false;
+    if (guild == null || guild.ref != event.guildRef) return false;
     final own = event.creatorRef == _currentUser?.ref;
     if (event.entityType == ScheduledEventEntityType.external) {
-      return _canManageExternal || (_canCreateExternal && own);
+      return _externalAllowed(event);
     }
     final channel = guild.channels
         .where((candidate) => candidate.ref == event.channelRef)
@@ -258,7 +268,7 @@ final class _GuildScheduledEventsTabState
           ),
           floatingActionButton: _canCreate
               ? FloatingActionButton.extended(
-                  onPressed: _busy == null ? () => _openEditor() : null,
+                  onPressed: _busy || _loading ? null : () => _openEditor(),
                   icon: Icon(Icons.add_rounded),
                   label: Text(L10n.of(context).ui_create_event_d0c67bc5),
                 )
@@ -270,7 +280,8 @@ final class _GuildScheduledEventsTabState
         .where((candidate) => candidate.ref == event.channelRef)
         .firstOrNull;
     final live = event.status == ScheduledEventStatus.active;
-    final busy = _busy == event.ref;
+    final following = _subscriptions[event.ref] ?? event.meSubscribed;
+    final canManage = _canManageEvent(event);
     final coverUri = publicAssetUri(
       event.ref.domain,
       event.imageHash,
@@ -377,59 +388,26 @@ final class _GuildScheduledEventsTabState
                                 ? L10n.of(context).ui_voice_value0_1a9aab79(
                                     (channel?.name ?? 'Unavailable channel')
                                         .toString())
-                                : L10n.of(context).ui_external_value0_4ec4fb6a(
-                                    (event.location ?? 'Location unavailable')
-                                        .toString()),
+                                : event.location?.trim().isNotEmpty == true
+                                    ? L10n.of(context)
+                                        .ui_external_value0_4ec4fb6a(
+                                            event.location!.trim())
+                                    : L10n.of(context).ui_external_29951daa,
                         style: TextStyle(color: context.kaede.muted),
                       ),
                       if (event.description?.trim().isNotEmpty == true) ...[
                         SizedBox(height: 6),
                         Text(event.description!),
                       ],
-                      SizedBox(height: 10),
-                      Wrap(
-                        spacing: 6,
-                        runSpacing: 6,
-                        children: [
-                          ActionButton(
-                            kind: ActionButtonKind.outlined,
-                            onPressed:
-                                busy ? null : () => _toggleSubscription(event),
-                            icon: Icon(
-                              _subscriptions[event.ref] == true
-                                  ? Icons.notifications_active_outlined
-                                  : Icons.notifications_none_rounded,
-                              size: 17,
-                            ),
-                            label: Text(
-                              _subscriptions[event.ref] == true
-                                  ? L10n.of(context).ui_following_9fa2c938
-                                  : L10n.of(context).ui_notify_me_33a8c85a,
-                            ),
-                          ),
-                          ActionButton(
-                            kind: ActionButtonKind.text,
-                            onPressed:
-                                busy ? null : () => _showSubscribers(event),
-                            icon: Icon(Icons.people_outline_rounded, size: 17),
-                            label: Text(L10n.of(context)
-                                .ui_value0_interested_33671f07(
-                                    (event.userCount).toString())),
-                          ),
-                        ],
-                      ),
                     ],
                   ),
                 ),
-                if (_canManageEvent(event))
+                if (canManage)
                   PopupMenuButton<String>(
-                    enabled: !busy,
+                    enabled: !_busy,
                     tooltip: L10n.of(context).ui_event_actions_802fbccc,
                     onSelected: (action) => _eventAction(event, action),
                     itemBuilder: (_) => [
-                      PopupMenuItem(
-                          value: 'edit',
-                          child: Text(L10n.of(context).ui_edit_c2c76cb1)),
                       if (event.status == ScheduledEventStatus.scheduled) ...[
                         PopupMenuItem(
                             value: 'start',
@@ -440,14 +418,16 @@ final class _GuildScheduledEventsTabState
                           child:
                               Text(L10n.of(context).ui_cancel_event_5413821b),
                         ),
+                        PopupMenuDivider(),
                       ],
-                      if (event.status == ScheduledEventStatus.active)
+                      if (event.status == ScheduledEventStatus.active) ...[
                         PopupMenuItem(
                           value: 'complete',
                           child:
                               Text(L10n.of(context).ui_complete_event_4468bef2),
                         ),
-                      PopupMenuDivider(),
+                        PopupMenuDivider(),
+                      ],
                       PopupMenuItem(
                         value: 'delete',
                         child: Text(
@@ -459,11 +439,73 @@ final class _GuildScheduledEventsTabState
                   ),
               ],
             ),
+            SizedBox(height: 10),
+            Wrap(
+              spacing: 6,
+              runSpacing: 6,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: [
+                Semantics(
+                  selected: following,
+                  child: ActionButton(
+                    kind: ActionButtonKind.icon,
+                    tooltip: following
+                        ? L10n.of(context).ui_following_9fa2c938
+                        : L10n.of(context).ui_notify_me_33a8c85a,
+                    onPressed: _busy ? null : () => _toggleSubscription(event),
+                    style: _cardIconButtonStyle(
+                      context,
+                      active: following,
+                    ),
+                    icon: Icon(
+                      following
+                          ? Icons.notifications_active_outlined
+                          : Icons.notifications_none_rounded,
+                      size: 19,
+                    ),
+                  ),
+                ),
+                ActionButton(
+                  kind: ActionButtonKind.text,
+                  onPressed: _busy ? null : () => _showSubscribers(event),
+                  icon: Icon(Icons.people_outline_rounded, size: 17),
+                  label: Text(L10n.of(context).ui_value0_interested_33671f07(
+                      (event.userCount).toString())),
+                ),
+                if (canManage)
+                  ActionButton(
+                    kind: ActionButtonKind.icon,
+                    tooltip: L10n.of(context).ui_edit_event_041c41b1,
+                    onPressed: _busy ? null : () => _openEditor(event),
+                    style: _cardIconButtonStyle(context),
+                    icon: const Icon(Icons.edit_outlined, size: 19),
+                  ),
+              ],
+            ),
           ],
         ),
       ),
     );
   }
+
+  ButtonStyle _cardIconButtonStyle(
+    BuildContext context, {
+    bool active = false,
+  }) =>
+      IconButton.styleFrom(
+        backgroundColor:
+            active ? context.kaede.coralSoft : context.kaede.raised,
+        foregroundColor: active ? context.kaede.coralText : context.kaede.text,
+        disabledBackgroundColor: context.kaede.raised.withValues(alpha: .55),
+        disabledForegroundColor: context.kaede.muted,
+        minimumSize: const Size(44, 44),
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(KaedeRadius.small),
+          side: BorderSide(
+            color: active ? context.kaede.coral : context.kaede.borderStrong,
+          ),
+        ),
+      );
 
   Widget _statusChip(ScheduledEventStatus status) => Container(
         padding: EdgeInsets.symmetric(horizontal: 7, vertical: 2),
@@ -491,9 +533,6 @@ final class _GuildScheduledEventsTabState
 
   Future<void> _eventAction(GuildScheduledEvent event, String action) async {
     switch (action) {
-      case 'edit':
-        await _openEditor(event);
-        return;
       case 'start':
         await _transition(event, ScheduledEventStatus.active);
         return;
@@ -522,27 +561,38 @@ final class _GuildScheduledEventsTabState
   }
 
   Future<void> _openEditor([GuildScheduledEvent? event]) async {
-    if (event != null && !_canManageEvent(event) ||
+    if (_busy ||
+        event != null && !_canManageEvent(event) ||
         event == null && !_canCreate) {
       return;
     }
+    final originalGuild = _guild?.ref;
+    final originalUser = _currentUser?.ref;
     final result = await showScheduledEventEditor(
       context,
       event: event,
       eventChannels: _eventChannelsFor(event),
-      allowExternal: _canCreateExternal ||
-          event?.entityType == ScheduledEventEntityType.external,
+      allowExternal: _externalAllowed(event),
     );
-    if (result == null || !mounted) return;
+    if (result == null ||
+        !mounted ||
+        _busy ||
+        originalGuild != _guild?.ref ||
+        originalUser != _currentUser?.ref) {
+      return;
+    }
     final guild = _guild;
-    final targetAllowed =
-        result.draft.entityType == ScheduledEventEntityType.external
-            ? event == null
-                ? _canCreateExternal
-                : _canManageEvent(event)
-            : _eventChannelsFor(event).any(
-                (channel) => channel.ref == result.draft.channelRef,
-              );
+    final targetAllowed = result.draft.entityType ==
+            ScheduledEventEntityType.external
+        ? _externalAllowed(event)
+        : _eventChannelsFor(event).any(
+            (channel) =>
+                channel.ref == result.draft.channelRef &&
+                channel.type ==
+                    (result.draft.entityType == ScheduledEventEntityType.stage
+                        ? ChannelType.stage
+                        : ChannelType.voice),
+          );
     if (guild == null ||
         !targetAllowed ||
         (event != null && !_canManageEvent(event))) {
@@ -552,7 +602,7 @@ final class _GuildScheduledEventsTabState
       );
       return;
     }
-    setState(() => _busy = event?.ref ?? guild.ref);
+    final generation = _beginMutation();
     var detailsSaved = false;
     try {
       var saved = event == null
@@ -560,7 +610,7 @@ final class _GuildScheduledEventsTabState
               .createScheduledEvent(guild.ref, result.draft)
           : await widget.repository
               .updateScheduledEvent(guild.ref, event, result.draft);
-      if (!mounted) return;
+      if (!mounted || !_isCurrent(generation)) return;
       setState(() {
         _events = _sorted([
           ..._events.where((candidate) => candidate.ref != saved.ref),
@@ -583,7 +633,7 @@ final class _GuildScheduledEventsTabState
           saved,
         );
       }
-      if (!mounted) return;
+      if (!mounted || !_isCurrent(generation)) return;
       setState(() {
         _events = _sorted([
           ..._events.where((candidate) => candidate.ref != saved.ref),
@@ -594,6 +644,7 @@ final class _GuildScheduledEventsTabState
           ? L10n.of(context).ui_event_created_af2b8d87
           : L10n.of(context).ui_event_updated_06a28672);
     } on Object catch (error) {
+      if (!mounted || !_isCurrent(generation)) return;
       _showError(
         detailsSaved
             ? L10n.of(context)
@@ -602,7 +653,7 @@ final class _GuildScheduledEventsTabState
         error,
       );
     } finally {
-      if (mounted) setState(() => _busy = null);
+      if (mounted && _isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
@@ -610,17 +661,17 @@ final class _GuildScheduledEventsTabState
     GuildScheduledEvent event,
     ScheduledEventStatus status,
   ) async {
+    if (!mounted) return;
     final guild = _guild;
-    if (guild == null || !_canManageEvent(event)) return;
-    setState(() => _busy = event.ref);
+    if (_busy || guild == null || !_canManageEvent(event)) return;
+    final generation = _beginMutation();
     try {
-      if (!_canManageEvent(event)) return;
       final updated = await widget.repository.transitionScheduledEvent(
         guild.ref,
         event,
         status,
       );
-      if (!mounted) return;
+      if (!mounted || !_isCurrent(generation)) return;
       setState(() {
         _events = status == ScheduledEventStatus.completed ||
                 status == ScheduledEventStatus.canceled
@@ -641,46 +692,48 @@ final class _GuildScheduledEventsTabState
           L10n.of(context).ui_event_updated_06a28672,
       });
     } on Object catch (error) {
+      if (!mounted || !_isCurrent(generation)) return;
       _showError(L10n.of(context).ui_could_not_update_the_event_status_2b5833ff,
           error);
     } finally {
-      if (mounted) setState(() => _busy = null);
+      if (mounted && _isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
   Future<void> _delete(GuildScheduledEvent event) async {
+    if (!mounted) return;
     final guild = _guild;
-    if (guild == null || !_canManageEvent(event)) return;
-    setState(() => _busy = event.ref);
+    if (_busy || guild == null || !_canManageEvent(event)) return;
+    final generation = _beginMutation();
     try {
-      if (!_canManageEvent(event)) return;
       await widget.repository.deleteScheduledEvent(guild.ref, event);
-      if (!mounted) return;
+      if (!mounted || !_isCurrent(generation)) return;
       setState(() => _events =
           _events.where((candidate) => candidate.ref != event.ref).toList());
       _showNotice(L10n.of(context).ui_scheduled_event_deleted_db644ba9);
     } on Object catch (error) {
+      if (!mounted || !_isCurrent(generation)) return;
       _showError(
           L10n.of(context).ui_could_not_delete_the_scheduled_event_6b996da6,
           error);
     } finally {
-      if (mounted) setState(() => _busy = null);
+      if (mounted && _isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
   Future<void> _toggleSubscription(GuildScheduledEvent event) async {
     final guild = _guild;
-    if (guild == null) return;
+    if (_busy || guild == null || guild.ref != event.guildRef) return;
     final known = _subscriptions[event.ref] ?? event.meSubscribed;
     final next = !known;
-    setState(() => _busy = event.ref);
+    final generation = _beginMutation();
     try {
       await widget.repository.setScheduledEventSubscription(
         guild.ref,
         event,
         subscribed: next,
       );
-      if (!mounted) return;
+      if (!mounted || !_isCurrent(generation)) return;
       setState(() {
         _subscriptions[event.ref] = next;
         final delta = next ? 1 : -1;
@@ -700,22 +753,24 @@ final class _GuildScheduledEventsTabState
             : L10n.of(context).ui_event_notifications_turned_off_09c23258,
       );
     } on Object catch (error) {
+      if (!mounted || !_isCurrent(generation)) return;
       _showError(
           L10n.of(context).ui_could_not_update_event_notifications_487032b0,
           error);
     } finally {
-      if (mounted) setState(() => _busy = null);
+      if (mounted && _isCurrent(generation)) setState(() => _busy = false);
     }
   }
 
   Future<void> _showSubscribers(GuildScheduledEvent event) async {
     final guild = _guild;
-    if (guild == null) return;
+    if (_busy || guild == null || guild.ref != event.guildRef) return;
     var subscribers = <ScheduledEventSubscriber>[];
     var loading = true;
     var initialLoadRequested = false;
     Object? failure;
-    Future<void> loadMore(StateSetter update) async {
+    Future<void> loadMore(BuildContext sheet, StateSetter update) async {
+      if (!mounted || !sheet.mounted || _guild?.ref != guild.ref) return;
       update(() {
         loading = true;
         failure = null;
@@ -726,6 +781,7 @@ final class _GuildScheduledEventsTabState
           event,
           after: subscribers.lastOrNull?.user.ref,
         );
+        if (!mounted || !sheet.mounted || _guild?.ref != guild.ref) return;
         subscribers = [
           ...subscribers,
           ...page.where(
@@ -742,7 +798,7 @@ final class _GuildScheduledEventsTabState
         failure = error;
       } finally {
         loading = false;
-        update(() {});
+        if (sheet.mounted) update(() {});
       }
     }
 
@@ -756,7 +812,7 @@ final class _GuildScheduledEventsTabState
           if (!initialLoadRequested) {
             initialLoadRequested = true;
             WidgetsBinding.instance
-                .addPostFrameCallback((_) => loadMore(update));
+                .addPostFrameCallback((_) => loadMore(context, update));
           }
           return SafeArea(
             child: SizedBox(
@@ -787,8 +843,9 @@ final class _GuildScheduledEventsTabState
                                   ),
                                   SizedBox(height: 12),
                                   ActionButton(
-                                    onPressed:
-                                        loading ? null : () => loadMore(update),
+                                    onPressed: loading
+                                        ? null
+                                        : () => loadMore(context, update),
                                     child: Text(
                                         L10n.of(context).ui_try_again_213e90fa),
                                   ),
@@ -825,8 +882,9 @@ final class _GuildScheduledEventsTabState
                                   padding: EdgeInsets.all(16),
                                   child: ActionButton(
                                     kind: ActionButtonKind.outlined,
-                                    onPressed:
-                                        loading ? null : () => loadMore(update),
+                                    onPressed: loading
+                                        ? null
+                                        : () => loadMore(context, update),
                                     child: Text(
                                       loading
                                           ? L10n.of(context).ui_loading_c4e2f181
@@ -909,12 +967,19 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
   final name = TextEditingController(text: event?.name ?? '');
   final description = TextEditingController(text: event?.description ?? '');
   final location = TextEditingController(text: event?.location ?? '');
-  var entityType = event?.entityType ?? ScheduledEventEntityType.voice;
-  var channelRef = event?.channelRef ??
-      eventChannels
-          .where((channel) => channel.type == ChannelType.voice)
-          .firstOrNull
-          ?.ref;
+  final voice = eventChannels
+      .where((channel) => channel.type == ChannelType.voice)
+      .firstOrNull;
+  final stage = eventChannels
+      .where((channel) => channel.type == ChannelType.stage)
+      .firstOrNull;
+  var entityType = event?.entityType ??
+      (voice != null
+          ? ScheduledEventEntityType.voice
+          : stage != null
+              ? ScheduledEventEntityType.stage
+              : ScheduledEventEntityType.external);
+  var channelRef = event == null ? (voice ?? stage)?.ref : event.channelRef;
   var startTime = event?.startTime ??
       DateTime.now().add(Duration(hours: 1)).copyWith(
             second: 0,
@@ -935,14 +1000,28 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
   String draftState() => jsonEncode([
         name.text.trim(),
         description.text.trim(),
-        location.text.trim(),
+        entityType == ScheduledEventEntityType.external
+            ? location.text.trim()
+            : null,
         entityType.name,
-        channelRef?.wire,
+        entityType == ScheduledEventEntityType.external
+            ? null
+            : channelRef?.wire,
         startTime.toIso8601String(),
         endTime?.toIso8601String(),
         recurrence.name
       ]);
   final savedDraft = draftState();
+  String? timeError(BuildContext context) {
+    if (startTime != event?.startTime && !startTime.isAfter(DateTime.now())) {
+      return L10n.of(context).event_start_future;
+    }
+    if (endTime != null && !endTime!.isAfter(startTime)) {
+      return L10n.of(context).event_end_after_start;
+    }
+    return null;
+  }
+
   String? validation;
   final result = await showModalBottomSheet<ScheduledEventEditorResult>(
     context: context,
@@ -959,7 +1038,7 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
             .toList(growable: false);
         Future<void> pickStart() async {
           final value = await _pickDateTime(context, startTime);
-          if (value != null) update(() => startTime = value);
+          if (value != null && context.mounted) update(() => startTime = value);
         }
 
         Future<void> pickEnd() async {
@@ -967,10 +1046,14 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
             context,
             endTime ?? startTime.add(Duration(hours: 1)),
           );
-          if (value != null) update(() => endTime = value);
+          if (value != null && context.mounted) update(() => endTime = value);
         }
 
         void submit() {
+          if (timeError(context) != null) {
+            update(() {});
+            return;
+          }
           try {
             final draft = ScheduledEventDraft(
               name: name.text,
@@ -1063,7 +1146,7 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                           final selected = await ImagePicker().pickImage(
                             source: ImageSource.gallery,
                           );
-                          if (selected != null) {
+                          if (selected != null && context.mounted) {
                             update(() {
                               coverFile = selected;
                               removeCover = false;
@@ -1114,10 +1197,12 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                     items: [
                       DropdownMenuItem(
                         value: ScheduledEventEntityType.stage,
+                        enabled: stage != null,
                         child: Text(L10n.of(context).ui_stage_channel_8ff46126),
                       ),
                       DropdownMenuItem(
                         value: ScheduledEventEntityType.voice,
+                        enabled: voice != null,
                         child: Text(L10n.of(context).ui_voice_channel_d243a4f2),
                       ),
                       if (allowExternal)
@@ -1130,20 +1215,23 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                         ? null
                         : (value) => update(() {
                               entityType = value ?? entityType;
-                              final expected =
-                                  entityType == ScheduledEventEntityType.stage
-                                      ? ChannelType.stage
-                                      : ChannelType.voice;
-                              channelRef = eventChannels
-                                  .where((channel) => channel.type == expected)
-                                  .firstOrNull
-                                  ?.ref;
+                              channelRef = event?.entityType == entityType
+                                  ? event?.channelRef
+                                  : switch (entityType) {
+                                      ScheduledEventEntityType.stage =>
+                                        stage?.ref,
+                                      ScheduledEventEntityType.voice =>
+                                        voice?.ref,
+                                      ScheduledEventEntityType.external => null,
+                                    };
                               validation = null;
                             }),
                   ),
                   SizedBox(height: 10),
                   if (entityType != ScheduledEventEntityType.external)
                     DropdownButtonFormField<EntityRef>(
+                      key: ValueKey(entityType),
+                      isExpanded: true,
                       initialValue: matchingChannels
                               .any((channel) => channel.ref == channelRef)
                           ? channelRef
@@ -1161,7 +1249,8 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                         for (final channel in matchingChannels)
                           DropdownMenuItem(
                             value: channel.ref,
-                            child: Text(channel.name ?? 'Voice channel'),
+                            child: Text(channel.name ?? 'Voice channel',
+                                overflow: TextOverflow.ellipsis),
                           ),
                       ],
                       onChanged: (value) => update(() => channelRef = value),
@@ -1226,11 +1315,7 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                   SizedBox(height: 10),
                   ListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: Text(
-                      entityType != ScheduledEventEntityType.external
-                          ? L10n.of(context).ui_ends_optional_a76279e6
-                          : L10n.of(context).ui_ends_fe231bbb,
-                    ),
+                    title: Text(L10n.of(context).ui_ends_optional_a76279e6),
                     subtitle: Text(
                       endTime == null
                           ? L10n.of(context).ui_no_end_time_8247d188
@@ -1238,8 +1323,7 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                     ),
                     trailing: Wrap(
                       children: [
-                        if (endTime != null &&
-                            entityType != ScheduledEventEntityType.external)
+                        if (endTime != null)
                           ActionButton(
                             kind: ActionButtonKind.icon,
                             tooltip:
@@ -1256,32 +1340,31 @@ Future<ScheduledEventEditorResult?> showScheduledEventEditor(
                       ],
                     ),
                   ),
-                  if (validation != null) ...[
+                  if ((timeError(context) ?? validation) case final error?) ...[
                     SizedBox(height: 8),
                     Text(
-                      validation!,
+                      error,
                       style: TextStyle(color: context.kaede.danger),
                     ),
                   ],
                   SizedBox(height: 16),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.end,
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    alignment: WrapAlignment.end,
                     children: [
                       ActionButton(
                         kind: ActionButtonKind.text,
                         onPressed: () => Navigator.pop(sheetContext),
                         child: Text(L10n.of(context).ui_cancel_35afca3b),
                       ),
-                      SizedBox(width: 8),
                       SaveButton(
                         controllers: [name, description, location],
                         isValid: () =>
                             name.text.trim().isNotEmpty &&
-                            (endTime == null || endTime!.isAfter(startTime)) &&
-                            (entityType == ScheduledEventEntityType.external
-                                ? location.text.trim().isNotEmpty &&
-                                    endTime != null
-                                : channelRef != null),
+                            timeError(context) == null &&
+                            (entityType == ScheduledEventEntityType.external ||
+                                channelRef != null),
                         hasChanges: () =>
                             event == null ||
                             draftState() != savedDraft ||
@@ -1312,11 +1395,13 @@ Future<DateTime?> _pickDateTime(
   BuildContext context,
   DateTime initial,
 ) async {
+  final today = DateUtils.dateOnly(DateTime.now());
+  final last = today.add(const Duration(days: 3650));
   final date = await showDatePicker(
     context: context,
-    initialDate: initial,
-    firstDate: DateTime.now().subtract(Duration(days: 1)),
-    lastDate: DateTime.now().add(Duration(days: 3650)),
+    initialDate: initial.isBefore(today) ? today : initial,
+    firstDate: today,
+    lastDate: initial.isAfter(last) ? initial : last,
   );
   if (date == null || !context.mounted) return null;
   final time = await showTimePicker(

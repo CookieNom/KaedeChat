@@ -190,6 +190,7 @@ from app.bots.worker_targets import worker_target_allowed
 from app.chat.audit_payloads import AuditLogEntryPayload
 from app.chat.channel_access import effective_channel_nsfw
 from app.chat.e2ee_membership import publish_e2ee_policy_updates
+from app.chat.expression_events import guild_emoji_payloads
 from app.chat.forwarding import (
     FORWARD_SOURCE_AUTHORIZATION_EVENT,
     FORWARDABLE_MESSAGE_TYPES,
@@ -197,7 +198,6 @@ from app.chat.forwarding import (
 )
 from app.chat.payloads import (
     channel_payload,
-    emoji_payload,
     guild_payload,
     role_payload,
     sticker_payload,
@@ -250,7 +250,6 @@ from app.db.models import (
     DMConversation,
     DMParticipant,
     Emoji,
-    EmojiRoleRestriction,
     Guild,
     GuildMember,
     GuildScheduledEvent,
@@ -4513,27 +4512,7 @@ async def bot_list_emojis(
         .where(Emoji.guild_id == guild.id, Emoji.guild_domain == guild.origin_domain)
         .order_by(Emoji.name, Emoji.id)
     )
-    emojis = list(rows)
-    restrictions = list(
-        await session.scalars(
-            select(EmojiRoleRestriction).where(
-                EmojiRoleRestriction.guild_id == guild.id,
-                EmojiRoleRestriction.guild_domain == guild.origin_domain,
-            )
-        )
-    )
-    role_refs: dict[tuple[int, str], list[str]] = {}
-    for restriction in restrictions:
-        role_refs.setdefault((restriction.emoji_id, restriction.emoji_domain), []).append(
-            f"{restriction.role_id}@{restriction.role_domain}"
-        )
-    return [
-        emoji_payload(
-            emoji,
-            sorted(role_refs.get((emoji.id, emoji.origin_domain), [])),
-        )
-        for emoji in emojis
-    ]
+    return await guild_emoji_payloads(session, list(rows))
 
 
 @router.post("/guilds/{guild_ref}/emojis/tickets", status_code=201)

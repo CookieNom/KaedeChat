@@ -214,6 +214,46 @@ afterEach(async () => {
 });
 
 describe('live channel route permissions', () => {
+  it('keeps the selected member when an owner opens a ban confirmation from the profile', async () => {
+    guild.owner_id = actor.id;
+    guild.permissions = Permission.ADMINISTRATOR.toString();
+    const target = { ...actor, id: '8', username: 'Target', handle: 'Target@chat.example' };
+    const banPath = `${root}/bans/8%40chat.example`;
+    const originalApi = network.api.getMockImplementation()!;
+    network.api.mockImplementation(async (path: string, ...args: unknown[]) => {
+      if (path === banPath) return;
+      if (path === '/users/@me/relationships') return [];
+      return originalApi(path, ...args);
+    });
+    await render();
+    dispatch('GUILD_MEMBERS_CHUNK', {
+      guild_id: guild.id,
+      guild_domain: guild.origin_domain,
+      members: [
+        { guild_id: guild.id, guild_domain: guild.origin_domain, user: target, role_ids: [] }
+      ]
+    });
+    await tick();
+    document.querySelector<HTMLButtonElement>('.roster-member')!.click();
+    await tick();
+    document
+      .querySelector<HTMLButtonElement>('.user-popover-icon-btn[aria-label="More options"]')!
+      .click();
+    await tick();
+    const ban = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+      (button) => button.textContent?.trim() === 'Ban'
+    );
+    ban!.click();
+    await tick();
+    expect(document.querySelector('#moderation-dialog-title')?.textContent).toContain('Target');
+    expect(network.api).not.toHaveBeenCalledWith(banPath, expect.anything());
+    document
+      .querySelector<HTMLButtonElement>('.confirmation-dialog button[type="submit"]')!
+      .click();
+    expect(network.api).toHaveBeenCalledWith(banPath, expect.objectContaining({ method: 'PUT' }));
+    await vi.waitFor(() => expect(document.querySelector('.roster-member')).toBeNull());
+  });
+
   it('reads verified history while a rekey keeps sending disabled', async () => {
     Object.assign(guild.channels![0], { encryption_mode: 'e2ee', encryption_state: 'rekeying' });
     const originalApi = network.api.getMockImplementation()!;
@@ -463,6 +503,8 @@ describe('channel menus and voice actions', () => {
     expect(settings.pathname).toBe(network.page.url.pathname);
     expect(settings.hash).toBe('#profile');
     network.setUrl(settings);
+    await tick();
+    await vi.dynamicImportSettled();
     await vi.waitFor(() => expect(document.querySelector('dialog[open] #profile')).not.toBeNull());
     const back = document.querySelector<HTMLAnchorElement>('dialog[open] .settings-back')!;
     expect(back.textContent).toContain('Back to call');

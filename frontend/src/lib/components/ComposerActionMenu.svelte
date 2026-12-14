@@ -20,6 +20,10 @@
   let open = $state(false);
   let root = $state<HTMLElement | null>(null);
 
+  $effect(() => {
+    if (disabled && open) open = false;
+  });
+
   function choose(action: () => void) {
     open = false;
     action();
@@ -50,7 +54,16 @@
     aria-expanded={open}
     onclick={(event) => {
       event.stopPropagation();
+      if (!disabled && canAttach && event.detail >= 2) {
+        open = false;
+        return;
+      }
       open = !open;
+    }}
+    ondblclick={(event) => {
+      event.stopPropagation();
+      if (disabled || !canAttach) return;
+      choose(onAttach);
     }}
   >
     <Icon name="plus" size={21} />
@@ -94,6 +107,7 @@
     color: var(--text-muted);
     background: transparent;
     cursor: pointer;
+    user-select: none;
   }
 
   .attach-button:hover:not(:disabled),

@@ -104,6 +104,13 @@ def test_discord_entity_field_contract_supports_stage_voice_and_external() -> No
         scheduled_start_time=now,
         scheduled_end_time=now + timedelta(hours=1),
     )
+    _validate_entity_fields(
+        entity_type=EXTERNAL,
+        channel=None,
+        entity_metadata=None,
+        scheduled_start_time=now,
+        scheduled_end_time=None,
+    )
 
     with pytest.raises(HTTPException) as stage:
         _validate_entity_fields(
@@ -116,15 +123,25 @@ def test_discord_entity_field_contract_supports_stage_voice_and_external() -> No
     assert stage.value.detail["code"] == "SCHEDULED_EVENT_ENTITY_FIELDS_INVALID"
     assert "voice and stage" in stage.value.detail["message"].lower()
 
-    with pytest.raises(HTTPException) as external:
+    with pytest.raises(HTTPException) as external_channel:
         _validate_entity_fields(
             entity_type=EXTERNAL,
-            channel=None,
-            entity_metadata={"location": "Town Hall"},
+            channel=channel,
+            entity_metadata=None,
             scheduled_start_time=now,
             scheduled_end_time=None,
         )
-    assert external.value.detail["code"] == "SCHEDULED_EVENT_END_TIME_REQUIRED"
+    assert external_channel.value.detail["code"] == "SCHEDULED_EVENT_ENTITY_FIELDS_INVALID"
+
+    with pytest.raises(HTTPException) as external_end:
+        _validate_entity_fields(
+            entity_type=EXTERNAL,
+            channel=None,
+            entity_metadata=None,
+            scheduled_start_time=now,
+            scheduled_end_time=now - timedelta(minutes=1),
+        )
+    assert external_end.value.detail["code"] == "SCHEDULED_EVENT_END_TIME_INVALID"
 
 
 def test_status_transitions_match_discord_terminal_semantics() -> None:
@@ -468,6 +485,36 @@ async def test_creator_interaction_guard_with_manager_bypass(
         interactions_allowed.assert_not_awaited()
     else:
         assert interactions_allowed.await_args.args[-1] == Permission.CREATE_EVENTS
+
+
+@pytest.mark.asyncio
+async def test_channel_manager_cannot_move_event_outside_their_channel(monkeypatch) -> None:
+    event = event_model()
+    channel = SimpleNamespace(id=30, origin_domain="chat.example", type=2)
+    guild = SimpleNamespace(id=10, origin_domain="chat.example")
+    monkeypatch.setattr(scheduled_events_api, "_proxy_human", AsyncMock(return_value=(False, None)))
+    monkeypatch.setattr(scheduled_events_api, "local_guild", AsyncMock(return_value=guild))
+    monkeypatch.setattr(
+        scheduled_events_api, "scheduled_event_for_guild", AsyncMock(return_value=event)
+    )
+    monkeypatch.setattr(scheduled_events_api, "require_permissions", AsyncMock())
+    monkeypatch.setattr(
+        scheduled_events_api,
+        "get_permissions",
+        AsyncMock(side_effect=[Permission.MANAGE_EVENTS, 0]),
+    )
+    with pytest.raises(HTTPException) as denied:
+        await scheduled_events_api.patch_scheduled_event(
+            guild_ref=SimpleNamespace(),
+            event_ref=SimpleNamespace(),
+            payload=ScheduledEventPatch(entity_type=EXTERNAL, channel_id=None),
+            auth=SimpleNamespace(user=SimpleNamespace(id=8, origin_domain="chat.example")),
+            session=SimpleNamespace(get=AsyncMock(return_value=channel)),
+            redis=SimpleNamespace(),
+            settings=SimpleNamespace(),
+        )
+    assert denied.value.status_code == 403
+    assert event.channel_id == channel.id
 
 
 @pytest.mark.asyncio

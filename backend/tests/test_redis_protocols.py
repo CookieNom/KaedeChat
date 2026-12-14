@@ -72,6 +72,46 @@ async def test_session_claim_reserves_each_visible_slot_and_rejects_overflow(red
 
 
 @pytest.mark.asyncio
+async def test_gateway_reuses_only_disconnected_sessions_at_capacity(redis_scope) -> None:
+    redis, domain = redis_scope
+    user = User(id=7, origin_domain=domain, is_local=True, username="maple")
+    index = f"gateway:user-sessions:{domain}:7"
+    sessions = [f"{domain}-{i}" for i in range(gateway.USER_SESSION_LIMIT)]
+    for session in sessions:
+        assert await gateway.claim_user_gateway_session(redis, user, session)
+        await gateway.store_gateway_session(redis, session, user, "auth", [])
+        assert await gateway.resume_user_gateway_session(redis, user, session, "auth", "owner")
+
+    # Resuming just before expiry must keep the original session through replay.
+    expiring = sessions[0]
+    for key in (gateway.session_key(expiring), gateway.session_progress_key(expiring), index):
+        await redis.expire(key, 15)
+    assert await gateway.resume_user_gateway_session(redis, user, expiring, "auth", "resumed")
+    for key in (gateway.session_key(expiring), gateway.session_progress_key(expiring), index):
+        assert await redis.ttl(key) > 15
+
+    assert not await gateway.claim_user_gateway_session(redis, user, f"{domain}-overflow")
+    disconnected = sessions[-1]
+    await gateway.release_owned_lease(redis, gateway.connection_owner_key(disconnected), "owner")
+    assert await redis.exists(gateway.session_progress_key(disconnected))
+
+    # Two fresh handshakes race for the one disconnected slot.
+    results = await asyncio.gather(
+        *(gateway.claim_user_gateway_session(redis, user, f"{domain}-new-{i}") for i in range(2))
+    )
+    assert sum(results) == 1
+    assert await redis.zcard(index) == gateway.USER_SESSION_LIMIT
+    assert not await redis.exists(
+        gateway.session_key(disconnected), gateway.session_progress_key(disconnected)
+    )
+    # A resume that read the old session before reclamation cannot take it back.
+    assert not await gateway.resume_user_gateway_session(redis, user, disconnected, "auth", "late")
+    for session in sessions[:-1]:
+        assert await redis.zscore(index, session) is not None
+        assert await redis.exists(gateway.session_key(session))
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("initial_generation", [0, 1_789_956_123_456_789])
 async def test_presence_renewal_fences_old_expiry_and_preserves_empty_arrays(
     redis_scope, monkeypatch, initial_generation

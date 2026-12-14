@@ -10,6 +10,13 @@
   import { page } from '$app/state';
   import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
   import ContextMenu, { type ContextMenuItem } from '$lib/components/ContextMenu.svelte';
+  import DirectMessageContextMenu from '$lib/components/DirectMessageContextMenu.svelte';
+  import {
+    contextMenuAnchorFromEvent,
+    isRelationshipMutating,
+    changeRelationship
+  } from '$lib/chat/relationship-actions.svelte';
+  import { markConversationsRead } from '$lib/notifications/read-actions';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { apiErrorMessage } from '$lib/api/errors';
   import { firstNavigableChannel } from '$lib/chat/channels';
@@ -29,6 +36,8 @@
   } from '$lib/chat/types';
   import {
     applyUserProfileToHomeProjections,
+    isApplicationUser,
+    isSystemUser,
     userDisplayName,
     userPublicHandle
   } from '$lib/chat/users';
@@ -41,6 +50,8 @@
   import { directMessageUnreadCount, guildMentionCount } from '$lib/notifications/counts';
   import { applyIncomingMessage, applyReadStateDispatch } from '$lib/notifications/read-state';
   import UserProfileCard from '$lib/components/UserProfileCard.svelte';
+  import { guildNavigation } from '$lib/stores/guild-navigation.svelte';
+  import { reconcileGuildNavigation } from '$lib/guild-navigation';
   import GuildRail from '$lib/components/GuildRail.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import MessageSearch from '$lib/components/MessageSearch.svelte';
@@ -48,6 +59,12 @@
   import { onMount, tick } from 'svelte';
 
   let guilds = $state<Guild[]>([]);
+  let rail: GuildRail;
+  const guildLayout = $derived(reconcileGuildNavigation(guildNavigation.navigation, guilds));
+  const guildsByKey = $derived(new Map(guilds.map((guild) => [entityKey(guild), guild])));
+  const canCreateGroup = $derived(
+    guildLayout.items.filter((item) => item.kind === 'guild').length >= 2
+  );
   let directMessages = $state<Channel[]>([]);
   let readStates = $state<ReadStateStatus[]>([]);
   let relationships = $state<Relationship[]>([]);
@@ -59,7 +76,8 @@
   let error = $state('');
   let notice = $state('');
   let busy = $state(false);
-  let relationshipBusy = $state(false);
+  let mutatingRelationshipActions = $state<Record<string, 'accept' | 'remove' | 'unblock'>>({});
+  let failedAvatars = $state<Record<string, true>>({});
   let loading = $state(true);
   let navigationOpen = $state(false);
   let navigationDrawer: HTMLElement | null = null;
@@ -73,6 +91,7 @@
   let groupName = $state('');
   let groupMemberKeys = $state<string[]>([]);
   let profilePopover = $state<{ user: UserSummary; x: number; y: number } | null>(null);
+  let profileLookupGeneration = 0;
   let loadGeneration = 0;
   let snapshotGeneration = 0;
   let guildRevision = 0;
@@ -84,6 +103,18 @@
   const incomingRequests = $derived(relationships.filter((item) => item.type === 'pending_in'));
   const outgoingRequests = $derived(relationships.filter((item) => item.type === 'pending_out'));
   const blockedUsers = $derived(relationships.filter((item) => item.type === 'blocked'));
+  type FriendsSection = 'friends' | 'pending' | 'blocked' | 'add';
+  let selectedSection = $state<FriendsSection | null>(null);
+  const pendingCount = $derived(incomingRequests.length + outgoingRequests.length);
+  const friendsSection = $derived(
+    (selectedSection === 'pending' && !pendingCount) ||
+      (selectedSection === 'blocked' && !blockedUsers.length)
+      ? 'friends'
+      : (selectedSection ??
+          (incomingRequests.length || (!friends.length && outgoingRequests.length)
+            ? 'pending'
+            : 'friends'))
+  );
   const newDmFriends = $derived(friendsWithoutVisibleDm(relationships, directMessages));
   const filteredNewDmFriends = $derived(filterDmFriends(newDmFriends, handle));
   const groupFriends = $derived(friends.map((item) => item.user));
@@ -103,6 +134,7 @@
 
   function navigationKeydown(event: KeyboardEvent) {
     if (!navigationOpen || !navigationDrawer) return;
+    if (profilePopover || dmContextMenu || relationshipContextMenu) return;
     if (event.key === 'Escape') {
       event.preventDefault();
       closeNavigation();
@@ -332,9 +364,7 @@
           api<Guild[]>('/users/@me/guilds'),
           api<Channel[]>('/users/@me/channels'),
           api<ReadStateStatus[]>('/users/@me/read-states'),
-          chatEntities.currentUser
-            ? [...chatEntities.relationships.values]
-            : api<Relationship[]>('/users/@me/relationships'),
+          chatEntities.currentUser ? null : api<Relationship[]>('/users/@me/relationships'),
           api<UserSummary>('/users/@me')
         ]);
       if (routeGeneration !== loadGeneration || snapshot !== snapshotGeneration) return;
@@ -342,7 +372,10 @@
       directMessages = loadedDms;
       readStates = loadedReadStates;
       if (relationshipRevision === startingRelationshipRevision) {
-        relationships = loadedRelationships;
+        if (loadedRelationships && !chatEntities.currentUser) {
+          chatEntities.relationships.replace(loadedRelationships);
+        }
+        relationships = [...chatEntities.relationships.values];
       }
       currentUser = loadedUser;
       replay(batch);
@@ -367,27 +400,28 @@
     user: Relationship['user'],
     action: 'accept' | 'remove' | 'unblock'
   ) {
-    if (relationshipBusy) return;
+    const key = entityKey(user);
+    if (mutatingRelationshipActions[key] || isRelationshipMutating(user)) return;
     const generation = loadGeneration;
-    relationshipBusy = true;
+    mutatingRelationshipActions = { ...mutatingRelationshipActions, [key]: action };
     error = '';
     notice = '';
     try {
-      const userPath = encodeURIComponent(entityRef(user));
-      await api(`/users/@me/relationships/${userPath}${action === 'unblock' ? '/block' : ''}`, {
-        method: action === 'accept' ? 'PUT' : 'DELETE'
-      });
-      if (generation !== loadGeneration) return;
-      const loadedRelationships = await api<Relationship[]>('/users/@me/relationships');
-      if (generation !== loadGeneration) return;
-      relationships = loadedRelationships;
+      const prior = relationships.find((item) => sameEntity(item.user, user))?.type;
+      const updated = await changeRelationship(user, action);
+      if (!updated || generation !== loadGeneration) return;
+      relationships = updated;
       relationshipRevision += 1;
       notice =
         action === 'accept'
-          ? 'Friend request accepted.'
+          ? $t('friend_request_accepted')
           : action === 'unblock'
-            ? 'User unblocked.'
-            : 'Relationship updated.';
+            ? $t('dm_user_unblocked')
+            : prior === 'friend'
+              ? $t('dm_friend_removed')
+              : prior === 'pending_in'
+                ? $t('friend_request_ignored')
+                : $t('friend_request_cancelled');
     } catch (caught) {
       if (generation !== loadGeneration) return;
       error = userErrorMessage(
@@ -395,7 +429,11 @@
         $t('ui_could_not_update_this_relationship_try_again_6b69ab67')
       );
     } finally {
-      if (generation === loadGeneration) relationshipBusy = false;
+      if (generation === loadGeneration) {
+        const next = { ...mutatingRelationshipActions };
+        delete next[key];
+        mutatingRelationshipActions = next;
+      }
     }
   }
 
@@ -406,16 +444,21 @@
     error = '';
     notice = '';
     try {
-      await api<Relationship>('/users/@me/relationships', {
+      const result = await api<Relationship>('/users/@me/relationships', {
         method: 'POST',
         body: JSON.stringify({ handle: friendHandle.trim() })
       });
       if (generation !== loadGeneration) return;
-      relationships = await api<Relationship[]>('/users/@me/relationships');
-      if (generation !== loadGeneration) return;
+      if (chatEntities.isBlocked(result.user)) return;
+      chatEntities.relationships.upsert(result);
+      relationships = [...chatEntities.relationships.values];
       relationshipRevision += 1;
       friendHandle = '';
-      notice = $t('ui_friend_request_sent_e05e1bac');
+      selectedSection = result.type === 'friend' ? 'friends' : 'pending';
+      notice =
+        result.type === 'friend'
+          ? $t('friend_request_accepted')
+          : $t('ui_friend_request_sent_e05e1bac');
     } catch (caught) {
       if (generation !== loadGeneration) return;
       error = userErrorMessage(
@@ -534,9 +577,59 @@
     messageDialogError = '';
   }
 
+  function openUserProfile(targetUser: UserSummary, anchor: { x: number; y: number }) {
+    const key = entityKey(targetUser);
+    const cachedUser = chatEntities.users.get(key);
+    const relationshipUser = relationships.find((item) => sameEntity(item.user, targetUser))?.user;
+    const mergedUser: UserSummary = {
+      ...(cachedUser ?? targetUser),
+      ...(relationshipUser ?? {}),
+      ...targetUser
+    };
+    profilePopover = { user: mergedUser, x: anchor.x, y: anchor.y };
+    const lookupGeneration = ++profileLookupGeneration;
+    const routeGeneration = loadGeneration;
+    const publicHandle = userPublicHandle(mergedUser);
+    const isSelf = Boolean(currentUser && sameEntity(currentUser, mergedUser));
+    if (!publicHandle || isSelf || isSystemUser(mergedUser)) return;
+    void api<UserSummary>(`/users/lookup?handle=${encodeURIComponent(publicHandle)}`)
+      .then((resolved) => {
+        if (
+          routeGeneration !== loadGeneration ||
+          lookupGeneration !== profileLookupGeneration ||
+          !resolved ||
+          !sameEntity(resolved, mergedUser)
+        ) {
+          return;
+        }
+        chatEntities.applyUserProfile(resolved);
+        const projected = applyUserProfileToHomeProjections(
+          directMessages,
+          relationships,
+          profilePopover?.user ?? null,
+          resolved
+        );
+        directMessages = projected.directMessages;
+        relationships = projected.relationships;
+        if (profilePopover && projected.selectedUser && sameEntity(profilePopover.user, resolved)) {
+          profilePopover = { ...profilePopover, user: projected.selectedUser };
+        }
+      })
+      .catch(() => {
+        // Keep the cached profile snapshot visible when remote lookup is offline.
+      });
+  }
+
+  function showIdentityProfile(user: UserSummary, event: MouseEvent) {
+    const trigger = event.currentTarget as HTMLElement;
+    const avatar = trigger.querySelector<HTMLElement>('.avatar') ?? trigger;
+    const bounds = avatar.getBoundingClientRect();
+    openUserProfile(user, { x: Math.round(bounds.right + 8), y: Math.round(bounds.top) });
+  }
+
   function showProfile(user: UserSummary, event: MouseEvent) {
     const bounds = (event.currentTarget as HTMLElement).getBoundingClientRect();
-    profilePopover = { user, x: bounds.right + 8, y: bounds.top };
+    openUserProfile(user, { x: Math.round(bounds.left), y: Math.round(bounds.bottom + 6) });
   }
 
   async function joinGuild() {
@@ -573,136 +666,366 @@
       if (generation === loadGeneration) busy = false;
     }
   }
-  let dmContextMenu = $state<{ channel: Channel; x: number; y: number } | null>(null);
+  let dmContextMenu = $state<{
+    channel: Channel;
+    x: number;
+    y: number;
+    trigger: HTMLElement | null;
+  } | null>(null);
+  let relationshipContextMenu = $state<{
+    user: UserSummary;
+    x: number;
+    y: number;
+    trigger: HTMLElement | null;
+  } | null>(null);
+  let markingDmReadKey = $state<string | null>(null);
 
-  const dmContextMenuItems = $derived.by((): ContextMenuItem[] => {
-    if (!dmContextMenu) return [];
-    const channel = dmContextMenu.channel;
-    const href = directMessagePath(channel);
-    return [
-      {
-        id: 'open-dm',
-        label: 'Open conversation',
-        icon: 'message',
-        onSelect: () => {
-          closeNavigation(false);
-          void goto(href);
-        }
-      },
-      {
-        id: 'copy-dm-link',
-        label: 'Copy conversation link',
-        icon: 'copy',
-        onSelect: () => {
-          void navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
-        }
-      },
-      { kind: 'separator', id: 'sep-dm-new' },
-      {
-        id: 'new-dm',
-        label: $t('ui_new_message_78f5975a'),
-        icon: 'plus',
-        onSelect: () => {
-          newMessageOpen = true;
-        }
-      }
-    ];
-  });
+  function closeDmContextMenu(restoreFocus = false) {
+    const trigger = dmContextMenu?.trigger ?? null;
+    dmContextMenu = null;
+    if (restoreFocus && trigger) void tick().then(() => trigger.focus());
+  }
+
+  function closeRelationshipContextMenu(restoreFocus = false) {
+    const trigger = relationshipContextMenu?.trigger ?? null;
+    relationshipContextMenu = null;
+    if (restoreFocus && trigger) void tick().then(() => trigger.focus());
+  }
 
   function openDmContextMenu(event: MouseEvent, channel: Channel) {
     if (shouldAllowNativeContextMenu(event.target)) return;
     event.preventDefault();
     event.stopPropagation();
-    dmContextMenu = { channel, x: event.clientX, y: event.clientY };
+    relationshipContextMenu = null;
+    const anchor = contextMenuAnchorFromEvent(event);
+    dmContextMenu = { channel, x: anchor.x, y: anchor.y, trigger: anchor.trigger };
   }
+
+  function openDmContextMenuFromKeyboard(event: KeyboardEvent, channel: Channel) {
+    if (event.key !== 'ContextMenu' && !(event.shiftKey && event.key === 'F10')) return;
+    if (event.target !== event.currentTarget || !(event.currentTarget instanceof HTMLElement))
+      return;
+    event.preventDefault();
+    event.stopPropagation();
+    relationshipContextMenu = null;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    dmContextMenu = {
+      channel,
+      x: Math.round(bounds.left + Math.min(bounds.width, 32)),
+      y: Math.round(bounds.top + Math.min(bounds.height, 24)),
+      trigger: event.currentTarget
+    };
+  }
+
+  function openRelationshipContextMenu(event: MouseEvent, targetRelationship: Relationship) {
+    if (shouldAllowNativeContextMenu(event.target)) return;
+    event.preventDefault();
+    event.stopPropagation();
+    dmContextMenu = null;
+    const anchor = contextMenuAnchorFromEvent(event);
+    relationshipContextMenu = {
+      user: targetRelationship.user,
+      x: anchor.x,
+      y: anchor.y,
+      trigger: anchor.trigger
+    };
+  }
+
+  async function markDmRead(target: Channel) {
+    const key = entityKey(target);
+    if (markingDmReadKey) return;
+    const generation = loadGeneration;
+    markingDmReadKey = key;
+    error = '';
+    try {
+      await markConversationsRead({ channel: entityRef(target) });
+      if (generation !== loadGeneration) return;
+      readStates = [...chatEntities.readStates.values];
+    } catch (caught) {
+      if (generation !== loadGeneration) return;
+      error = userErrorMessage(
+        caught,
+        $t('ui_could_not_mark_the_channel_as_read_try_again_a173f51d')
+      );
+    } finally {
+      if (markingDmReadKey === key) markingDmReadKey = null;
+    }
+  }
+
+  async function toggleRelationshipBlock(target: UserSummary, blocked: boolean) {
+    const generation = loadGeneration;
+    error = '';
+    notice = '';
+    try {
+      const updated = await changeRelationship(target, blocked ? 'block' : 'unblock');
+      if (!updated || generation !== loadGeneration) return;
+      relationships = updated;
+      relationshipRevision += 1;
+      notice = blocked ? $t('dm_user_blocked') : $t('dm_user_unblocked');
+    } catch (caught) {
+      if (generation !== loadGeneration) return;
+      error = userErrorMessage(caught, $t('profile_block_failed'));
+    }
+  }
+
+  const relationshipContextMenuItems = $derived.by((): ContextMenuItem[] => {
+    if (!relationshipContextMenu) return [];
+    const targetUser = relationshipContextMenu.user;
+    const menuX = relationshipContextMenu.x;
+    const menuY = relationshipContextMenu.y;
+    const activeRelationship = relationships.find((item) => sameEntity(item.user, targetUser));
+    const relationType = activeRelationship?.type ?? 'none';
+    const publicHandle = userPublicHandle(targetUser);
+    const mutating =
+      Boolean(mutatingRelationshipActions[entityKey(targetUser)]) ||
+      isRelationshipMutating(targetUser);
+    const items: ContextMenuItem[] = [
+      {
+        id: 'view-profile',
+        label: $t('ui_view_profile_d4788f25'),
+        icon: 'user',
+        onSelect: () => {
+          openUserProfile(targetUser, { x: menuX, y: menuY });
+        }
+      }
+    ];
+
+    if (relationType !== 'blocked') {
+      items.push({
+        id: 'message-user',
+        label: $t('ui_message_2f77668a'),
+        icon: 'message',
+        disabled: busy || mutating || !publicHandle,
+        subtitle: !publicHandle ? $t('ui_profile_unavailable_158e5a22') : undefined,
+        onSelect: () => {
+          if (publicHandle) void openDirectMessage(publicHandle);
+        }
+      });
+    }
+
+    if (publicHandle) {
+      items.push({
+        id: 'copy-username',
+        label: $t('ui_copy_username_7ba3cdab'),
+        icon: 'copy',
+        onSelect: async () => {
+          try {
+            if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
+            await navigator.clipboard.writeText(`@${publicHandle.replace(/^@/, '')}`);
+            notice = $t('dm_username_copied');
+          } catch {
+            error = $t('dm_clipboard_denied');
+          }
+        }
+      });
+    }
+
+    items.push({ kind: 'separator', id: 'sep-friend-actions' });
+
+    if (relationType === 'pending_in') {
+      items.push(
+        {
+          id: 'accept-request',
+          label: $t('ui_accept_89713b9c'),
+          icon: 'check',
+          disabled: mutating,
+          onSelect: () => updateRelationship(targetUser, 'accept')
+        },
+        {
+          id: 'ignore-request',
+          label: $t('ui_ignore_fce77c34'),
+          icon: 'x',
+          disabled: mutating,
+          onSelect: () => updateRelationship(targetUser, 'remove')
+        }
+      );
+    } else if (relationType === 'pending_out') {
+      items.push({
+        id: 'cancel-request',
+        label: $t('ui_cancel_request_56196683'),
+        icon: 'x',
+        disabled: mutating,
+        onSelect: () => updateRelationship(targetUser, 'remove')
+      });
+    } else if (relationType === 'friend') {
+      items.push({
+        id: 'remove-friend',
+        label: $t('dm_remove_friend'),
+        icon: 'x',
+        danger: true,
+        disabled: mutating,
+        subtitle: mutating ? $t('ui_updating_dfe40efe') : undefined,
+        onSelect: () => updateRelationship(targetUser, 'remove')
+      });
+    }
+
+    const isBlocked = relationType === 'blocked';
+    items.push({
+      id: isBlocked ? 'unblock-user' : 'block-user',
+      label: isBlocked ? $t('ui_unblock_712da631') : $t('profile_block'),
+      icon: 'shield',
+      danger: !isBlocked,
+      disabled: mutating || targetUser.profile_resolved === false,
+      subtitle:
+        targetUser.profile_resolved === false
+          ? $t('ui_profile_unavailable_158e5a22')
+          : mutating
+            ? $t('ui_updating_dfe40efe')
+            : undefined,
+      onSelect: () => toggleRelationshipBlock(targetUser, !isBlocked)
+    });
+
+    return items;
+  });
 </script>
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- route helpers resolve the typed template before substituting encoded parameters -->
 
 {#snippet relationshipRow(relationship: Relationship)}
-  <article>
-    <span class="avatar avatar-medium presence-avatar">
-      {#if relationship.type === 'friend' && relationship.user.avatar_hash}
-        <img
-          src={assetUrl(relationship.user.avatar_hash, 'thumbnail_128', relationship.user)}
-          alt=""
-          referrerpolicy="no-referrer"
-        />
+  {@const user = relationship.user}
+  {@const key = entityKey(user)}
+  {@const avatarSrc = user.avatar_hash ? assetUrl(user.avatar_hash, 'thumbnail_128', user) : ''}
+  {@const publicHandle = userPublicHandle(user)}
+  {@const formattedHandle = publicHandle ? `@${publicHandle.replace(/^@/, '')}` : null}
+  {@const customStatus = statusText(user, $statusClock)}
+  {@const bioPreview = user.bio?.replace(/\s+/g, ' ').trim() || ''}
+  {@const activeAction = mutatingRelationshipActions[key] ?? null}
+  {@const rowBusy = Boolean(activeAction) || isRelationshipMutating(user)}
+  <article
+    class="relationship-row"
+    class:relationship-row-friend={relationship.type === 'friend'}
+    oncontextmenu={(event) => openRelationshipContextMenu(event, relationship)}
+  >
+    <button
+      type="button"
+      class="relationship-identity"
+      aria-label={`${$t('ui_view_profile_d4788f25')}: ${userDisplayName(user)}`}
+      onclick={(event) => showIdentityProfile(user, event)}
+    >
+      <span class="avatar avatar-medium" class:presence-avatar={relationship.type === 'friend'}>
+        {#if avatarSrc && !failedAvatars[avatarSrc]}
+          <img
+            src={avatarSrc}
+            alt=""
+            referrerpolicy="no-referrer"
+            onerror={() => (failedAvatars = { ...failedAvatars, [avatarSrc]: true })}
+          />
+        {:else}
+          {user.profile_resolved === false ? '•' : user.username.slice(0, 1).toUpperCase()}
+        {/if}
+        {#if relationship.type === 'friend'}
+          <PresenceIndicator {user} />
+        {/if}
+      </span>
+      <span class="relationship-copy">
+        <span class="relationship-name-line">
+          <strong>{userDisplayName(user)}</strong>
+          {#if isApplicationUser(user)}
+            <small class="relationship-bot-badge">{$t('ui_bot_fb000ced')}</small>
+          {/if}
+        </span>
+        <small class="relationship-meta">
+          <span class="relationship-handle"
+            >{formattedHandle ?? $t('ui_profile_unavailable_158e5a22')}</span
+          >
+          {#if relationship.type === 'friend' && customStatus}
+            <span class="relationship-meta-sep" aria-hidden="true">·</span>
+            <span class="relationship-status">{customStatus}</span>
+          {/if}
+        </small>
+        {#if relationship.type === 'pending_in' && (bioPreview || customStatus)}
+          <small class="relationship-preview">{bioPreview || customStatus}</small>
+        {/if}
+      </span>
+    </button>
+    <div class="relationship-actions">
+      {#if relationship.type !== 'friend'}
+        <button
+          type="button"
+          class="secondary-button small-button relationship-view"
+          aria-label={$t('ui_view_profile_d4788f25')}
+          title={$t('ui_view_profile_d4788f25')}
+          onclick={(event) => showProfile(user, event)}
+        >
+          <Icon name="user" size={15} /><span>{$t('ui_view_profile_d4788f25')}</span>
+        </button>
+      {/if}
+      {#if relationship.type === 'pending_in'}
+        <button
+          type="button"
+          class="primary-button small-button"
+          disabled={rowBusy}
+          onclick={() => updateRelationship(user, 'accept')}
+        >
+          <Icon name="check" size={15} />
+          <span
+            >{activeAction === 'accept'
+              ? $t('ui_updating_dfe40efe')
+              : $t('ui_accept_89713b9c')}</span
+          >
+        </button>
+        <button
+          type="button"
+          class="secondary-button small-button"
+          disabled={rowBusy}
+          onclick={() => updateRelationship(user, 'remove')}
+        >
+          <span
+            >{activeAction === 'remove'
+              ? $t('ui_updating_dfe40efe')
+              : $t('ui_ignore_fce77c34')}</span
+          >
+        </button>
+      {:else if relationship.type === 'friend'}
+        <button
+          type="button"
+          class="secondary-button small-button"
+          disabled={busy || rowBusy || !publicHandle}
+          title={!publicHandle ? $t('ui_profile_unavailable_158e5a22') : undefined}
+          onclick={() => {
+            if (publicHandle) void openDirectMessage(publicHandle);
+          }}
+        >
+          <Icon name="message" size={15} /><span>{$t('ui_message_2f77668a')}</span>
+        </button>
+        <button
+          type="button"
+          class="secondary-button small-button relationship-more"
+          aria-label={$t('friend_context_menu_label', { name: userDisplayName(user) })}
+          title={$t('profile_more_options')}
+          aria-haspopup="menu"
+          aria-expanded={relationshipContextMenu
+            ? sameEntity(relationshipContextMenu.user, user)
+            : false}
+          onclick={(event) => openRelationshipContextMenu(event, relationship)}
+        >
+          <Icon name="more" size={18} />
+        </button>
       {:else}
-        {relationship.user.profile_resolved === false
-          ? '•'
-          : relationship.user.username.slice(0, 1).toUpperCase()}
+        <button
+          type="button"
+          class="secondary-button small-button"
+          disabled={rowBusy}
+          onclick={() =>
+            updateRelationship(user, relationship.type === 'blocked' ? 'unblock' : 'remove')}
+        >
+          <span>
+            {rowBusy
+              ? $t('ui_updating_dfe40efe')
+              : relationship.type === 'blocked'
+                ? $t('ui_unblock_712da631')
+                : $t('ui_cancel_request_56196683')}
+          </span>
+        </button>
       {/if}
-      {#if relationship.type === 'friend'}
-        <PresenceIndicator user={relationship.user} />
-      {/if}
-    </span>
-    <span class="relationship-copy">
-      <strong>{userDisplayName(relationship.user)}</strong>
-      <small
-        >{statusText(relationship.user, $statusClock) ||
-          userPublicHandle(relationship.user) ||
-          $t('ui_profile_unavailable_158e5a22')}</small
-      >
-    </span>
-    {#if relationship.type === 'pending_in'}
-      <button
-        class="primary-button small-button"
-        disabled={relationshipBusy}
-        onclick={() => updateRelationship(relationship.user, 'accept')}
-        >{$t('ui_accept_89713b9c')}</button
-      >
-      <button
-        class="secondary-button small-button"
-        disabled={relationshipBusy}
-        onclick={() => updateRelationship(relationship.user, 'remove')}
-        >{$t('ui_ignore_fce77c34')}</button
-      >
-    {:else if relationship.type === 'friend'}
-      <button
-        class="secondary-button small-button"
-        onclick={(event) => showProfile(relationship.user, event)}
-      >
-        <Icon name="user" size={15} />{$t('ui_view_profile_d4788f25')}
-      </button>
-      <button
-        class="secondary-button small-button"
-        disabled={busy || !userPublicHandle(relationship.user)}
-        onclick={() => {
-          const publicHandle = userPublicHandle(relationship.user);
-          if (publicHandle) void openDirectMessage(publicHandle);
-        }}
-      >
-        <Icon name="message" size={15} />{$t('ui_message_2f77668a')}
-      </button>
-      <button
-        class="secondary-button small-button"
-        disabled={relationshipBusy}
-        onclick={() => updateRelationship(relationship.user, 'remove')}
-        >{$t('ui_remove_c3812fc4')}</button
-      >
-    {:else}
-      <button
-        class="secondary-button small-button"
-        disabled={relationshipBusy}
-        onclick={() =>
-          updateRelationship(
-            relationship.user,
-            relationship.type === 'blocked' ? 'unblock' : 'remove'
-          )}
-      >
-        {relationship.type === 'blocked'
-          ? $t('ui_unblock_712da631')
-          : $t('ui_cancel_request_56196683')}
-      </button>
-    {/if}
+    </div>
   </article>
 {/snippet}
 
 <svelte:head
   ><title
     >{$t('ui_value0_kaede_chat_4bf52868', {
-      value0: String(friendsView ? 'Friends' : 'Home')
+      value0: friendsView ? $t('ui_friends_bd104d1b') : $t('ui_home_3a786953')
     })}</title
   ></svelte:head
 >
@@ -710,6 +1033,7 @@
 
 <main class="home-app">
   <GuildRail
+    bind:this={rail}
     {guilds}
     homeHref={resolve('home')}
     homeActive
@@ -785,6 +1109,7 @@
           href={directMessagePath(channel)}
           onclick={() => closeNavigation(false)}
           oncontextmenu={(event) => openDmContextMenu(event, channel)}
+          onkeydown={(event) => openDmContextMenuFromKeyboard(event, channel)}
         >
           <span class="avatar avatar-small presence-avatar">
             {#if isGroupDm(channel)}
@@ -883,20 +1208,44 @@
       onJump={jumpToSearchResult}
     />
 
-    <div class="home-scroll" aria-busy={loading}>
+    <div class="home-scroll" class:friends-view={friendsView} aria-busy={loading}>
       {#if friendsView}
-        <section class="friends-hero">
-          <div>
-            <p class="eyebrow">{$t('ui_your_people_e252b32e')}</p>
-            <h1>{$t('ui_friends_bd104d1b')}</h1>
-            <p>{$t('ui_manage_connections_and_requests_across_this_i_6dc754ae')}</p>
-          </div>
-          <div class="friend-summary" aria-label={$t('ui_relationship_summary_a80223eb')}>
-            <span><strong>{friends.length}</strong> friends</span>
-            <span><strong>{incomingRequests.length}</strong> incoming</span>
-            <span><strong>{outgoingRequests.length}</strong> sent</span>
-          </div>
-        </section>
+        <nav class="friends-tabs" aria-label={$t('ui_friends_bd104d1b')}>
+          <button
+            type="button"
+            aria-pressed={friendsSection === 'friends'}
+            onclick={() => (selectedSection = 'friends')}
+          >
+            {$t('ui_all_friends_c0cb9e20')}
+          </button>
+          {#if pendingCount}
+            <button
+              type="button"
+              aria-pressed={friendsSection === 'pending'}
+              onclick={() => (selectedSection = 'pending')}
+            >
+              {$t('ui_pending_331551b0')}
+              <span class="unread-badge">{pendingCount}</span>
+            </button>
+          {/if}
+          {#if blockedUsers.length}
+            <button
+              type="button"
+              aria-pressed={friendsSection === 'blocked'}
+              onclick={() => (selectedSection = 'blocked')}
+            >
+              {$t('profile_blocked')}
+            </button>
+          {/if}
+          <button
+            class="primary-button"
+            type="button"
+            aria-pressed={friendsSection === 'add'}
+            onclick={() => (selectedSection = 'add')}
+          >
+            <Icon name="user-plus" size={17} />{$t('profile_add_friend')}
+          </button>
+        </nav>
       {:else}
         <section class="home-hero">
           <div>
@@ -932,21 +1281,73 @@
       {/if}
 
       {#if !friendsView}
+        {#if incomingRequests.length}
+          <a class="home-requests-callout" href={resolve('home/friends')}>
+            <span class="home-requests-avatars" aria-hidden="true">
+              {#each incomingRequests.slice(0, 3) as request (entityKey(request.user))}
+                {@const reqAvatar = request.user.avatar_hash
+                  ? assetUrl(request.user.avatar_hash, 'thumbnail_128', request.user)
+                  : ''}
+                <span class="avatar avatar-small">
+                  {#if reqAvatar && !failedAvatars[reqAvatar]}
+                    <img
+                      src={reqAvatar}
+                      alt=""
+                      referrerpolicy="no-referrer"
+                      onerror={() => (failedAvatars = { ...failedAvatars, [reqAvatar]: true })}
+                    />
+                  {:else}
+                    {request.user.profile_resolved === false
+                      ? '•'
+                      : request.user.username.slice(0, 1).toUpperCase()}
+                  {/if}
+                </span>
+              {/each}
+            </span>
+            <span class="home-requests-copy">
+              <strong>{$t('ui_incoming_requests_b9bbd089')}</strong>
+              <small>
+                {incomingRequests
+                  .slice(0, 2)
+                  .map((item) => userDisplayName(item.user))
+                  .join(', ')}{incomingRequests.length > 2
+                  ? ` +${incomingRequests.length - 2}`
+                  : ''}
+              </small>
+            </span>
+            <span class="unread-badge"
+              >{incomingRequests.length > 99 ? '99+' : incomingRequests.length}</span
+            >
+            <Icon name="chevron-right" size={18} />
+          </a>
+        {/if}
+
         <section class="home-section">
           <div class="home-section-heading">
             <div>
               <p>{$t('ui_guilds_25df5134')}</p>
               <h2>{$t('ui_your_communities_605352da')}</h2>
             </div>
-            <span>{guilds.length}</span>
+            {#if canCreateGroup && guildNavigation.loaded}
+              <button
+                class="secondary-button"
+                disabled={guildNavigation.saving}
+                onclick={() => rail.openGroupEditor()}
+              >
+                <Icon name="plus" size={16} />{$t('group_create')}
+              </button>
+            {:else}
+              <span>{guilds.length}</span>
+            {/if}
           </div>
           {#if loading}
             <div class="guild-grid skeleton-grid" aria-hidden="true">
               <span></span><span></span><span></span>
             </div>
           {:else if guilds.length}
-            <div class="guild-grid">
-              {#each guilds as guild (entityKey(guild))}
+            {#snippet guildCard(ref: string)}
+              {@const guild = guildsByKey.get(ref)}
+              {#if guild}
                 <a class="guild-card" href={guildLandingPath(guild)}>
                   <span class="guild-card-icon">
                     {#if guild.icon_hash}
@@ -968,6 +1369,33 @@
                     <Icon name="chevron-right" size={18} />
                   {/if}
                 </a>
+              {/if}
+            {/snippet}
+            <div class="guild-grid">
+              {#each guildLayout.items as item (item.kind === 'group' ? item.id : item.guild)}
+                {#if item.kind === 'guild'}
+                  {@render guildCard(item.guild)}
+                {:else}
+                  <section
+                    class="guild-grid community-group"
+                    style:--group-color={item.color ?? 'var(--accent)'}
+                  >
+                    <header>
+                      <h3>{item.name}</h3>
+                      <button
+                        class="secondary-button"
+                        disabled={guildNavigation.saving}
+                        aria-label={$t('group_edit', { name: item.name })}
+                        onclick={() => rail.openGroupEditor(item)}
+                      >
+                        <Icon name="edit" size={16} />{$t('ui_edit_guild_group_8b3fd6c5')}
+                      </button>
+                    </header>
+                    {#each item.guilds as ref (ref)}
+                      {@render guildCard(ref)}
+                    {/each}
+                  </section>
+                {/if}
               {/each}
             </div>
           {:else}
@@ -1073,45 +1501,15 @@
       {/if}
 
       {#if friendsView}
-        <section class="friend-add-panel">
-          <span class="friend-add-icon"><Icon name="users" size={22} /></span>
-          <div>
-            <p class="eyebrow">{$t('ui_add_a_friend_33275c37')}</p>
-            <h2>{$t('friend_connect_by_username')}</h2>
-            <p>{$t('friend_username_help')}</p>
-          </div>
-          <form
-            class="friend-add-form"
-            onsubmit={(event) => {
-              event.preventDefault();
-              void requestFriendship();
-            }}
-          >
-            <label class="form-field compact-field">
-              <span>{$t('friend_username_label')}</span>
-              <input
-                bind:value={friendHandle}
-                placeholder={`friend or friend@${currentUser?.origin_domain ?? 'example.net'}`}
-                autocomplete="off"
-                required
-              />
-            </label>
-            <button class="primary-button" disabled={busy || !friendHandle.trim()}>
-              {busy ? $t('ui_sending_b8ed5279') : $t('ui_send_request_3a69f897')}
-            </button>
-          </form>
-        </section>
-
-        {#if incomingRequests.length}
+        {#if friendsSection === 'pending' && incomingRequests.length}
           <section class="home-section relationship-section">
             <div class="home-section-heading">
               <div>
-                <p>{$t('ui_pending_331551b0')}</p>
                 <h2>{$t('ui_incoming_requests_b9bbd089')}</h2>
               </div>
               <span>{incomingRequests.length}</span>
             </div>
-            <div class="relationship-list">
+            <div class="relationship-list incoming-request-list">
               {#each incomingRequests as relationship (entityKey(relationship.user))}
                 {@render relationshipRow(relationship)}
               {/each}
@@ -1119,11 +1517,40 @@
           </section>
         {/if}
 
-        {#if outgoingRequests.length}
+        {#if friendsSection === 'add'}
+          <section class="friend-add-panel">
+            <span class="friend-add-icon"><Icon name="users" size={22} /></span>
+            <div>
+              <p class="eyebrow">{$t('ui_add_a_friend_33275c37')}</p>
+              <h2>{$t('friend_connect_by_username')}</h2>
+              <p>{$t('friend_username_help')}</p>
+            </div>
+            <form
+              class="friend-add-form"
+              onsubmit={(event) => {
+                event.preventDefault();
+                void requestFriendship();
+              }}
+            >
+              <label class="form-field compact-field">
+                <span>{$t('friend_username_label')}</span>
+                <input
+                  bind:value={friendHandle}
+                  placeholder={`friend@${currentUser?.origin_domain ?? 'example.net'}`}
+                  autocomplete="off"
+                  required
+                />
+              </label>
+              <button class="primary-button" disabled={busy || !friendHandle.trim()}>
+                {busy ? $t('ui_sending_b8ed5279') : $t('ui_send_request_3a69f897')}
+              </button>
+            </form>
+          </section>
+        {/if}
+        {#if friendsSection === 'pending' && outgoingRequests.length}
           <section class="home-section relationship-section">
             <div class="home-section-heading">
               <div>
-                <p>{$t('ui_pending_331551b0')}</p>
                 <h2>{$t('ui_sent_requests_874d69d6')}</h2>
               </div>
               <span>{outgoingRequests.length}</span>
@@ -1136,39 +1563,38 @@
           </section>
         {/if}
 
-        <section class="home-section relationship-section">
-          <div class="home-section-heading">
-            <div>
-              <p>{$t('ui_people_7db20897')}</p>
-              <h2>{$t('ui_all_friends_c0cb9e20')}</h2>
-            </div>
-            <span>{friends.length}</span>
-          </div>
-          <div class="relationship-list">
-            {#each friends as relationship (entityKey(relationship.user))}
-              {@render relationshipRow(relationship)}
-            {:else}
-              <div class="empty-state compact-empty">
-                <span><Icon name="users" /></span>
-                <h3>{$t('ui_no_friends_yet_ebf0ef17')}</h3>
-                <p>{$t('ui_send_a_request_using_someone_s_full_federated_1b7089ee')}</p>
+        {#if friendsSection === 'friends' && !loading}
+          <section class="home-section relationship-section">
+            <div class="home-section-heading">
+              <div>
+                <h2>{$t('ui_all_friends_c0cb9e20')}</h2>
               </div>
-            {/each}
-          </div>
-        </section>
-
-        {#if blockedUsers.length}
-          <details class="blocked-relationships">
-            <summary>
-              <span>{$t('ui_blocked_users_f8173cd6')}</span><small>{blockedUsers.length}</small
-              ><Icon name="chevron-down" size={16} />
-            </summary>
+              <span>{friends.length}</span>
+            </div>
+            <div class="relationship-list">
+              {#each friends as relationship (entityKey(relationship.user))}
+                {@render relationshipRow(relationship)}
+              {:else}
+                <div class="empty-state compact-empty">
+                  <span><Icon name="users" /></span>
+                  <h3>{$t('ui_no_friends_yet_ebf0ef17')}</h3>
+                  <p>{$t('ui_send_a_request_using_someone_s_full_federated_1b7089ee')}</p>
+                </div>
+              {/each}
+            </div>
+          </section>
+        {:else if friendsSection === 'blocked'}
+          <section class="home-section relationship-section">
+            <div class="home-section-heading">
+              <h2>{$t('ui_blocked_users_f8173cd6')}</h2>
+              <span>{blockedUsers.length}</span>
+            </div>
             <div class="relationship-list">
               {#each blockedUsers as relationship (entityKey(relationship.user))}
                 {@render relationshipRow(relationship)}
               {/each}
             </div>
-          </details>
+          </section>
         {/if}
       {/if}
     </div>
@@ -1176,12 +1602,45 @@
 </main>
 
 {#if dmContextMenu}
-  <ContextMenu
+  <DirectMessageContextMenu
+    channel={dmContextMenu.channel}
     x={dmContextMenu.x}
     y={dmContextMenu.y}
-    label={`${dmTitle(dmContextMenu.channel)} conversation menu`}
-    items={dmContextMenuItems}
-    onClose={() => (dmContextMenu = null)}
+    {currentUser}
+    {relationships}
+    isUnread={Boolean(unreadFor(dmContextMenu.channel)?.unread)}
+    markingRead={Boolean(markingDmReadKey)}
+    onClose={closeDmContextMenu}
+    onOpenConversation={(target) => {
+      closeNavigation(false);
+      void goto(directMessagePath(target));
+    }}
+    onViewProfile={(user, position) => {
+      openUserProfile(user, position);
+    }}
+    onMarkRead={(target) => markDmRead(target)}
+    onRelationshipsChanged={(updated) => {
+      relationships = updated;
+      relationshipRevision += 1;
+    }}
+    onNotice={(message) => {
+      error = '';
+      notice = message;
+    }}
+    onError={(message) => {
+      notice = '';
+      error = message;
+    }}
+  />
+{/if}
+
+{#if relationshipContextMenu}
+  <ContextMenu
+    x={relationshipContextMenu.x}
+    y={relationshipContextMenu.y}
+    label={$t('friend_context_menu_label', { name: userDisplayName(relationshipContextMenu.user) })}
+    items={relationshipContextMenuItems}
+    onClose={closeRelationshipContextMenu}
   />
 {/if}
 
@@ -1376,14 +1835,51 @@
 {#if profilePopover}
   <UserProfileCard
     user={profilePopover.user}
+    presence={chatEntities.presenceFor(profilePopover.user)}
     x={profilePopover.x}
     y={profilePopover.y}
     isSelf={Boolean(currentUser && entityKey(currentUser) === entityKey(profilePopover.user))}
     onClose={() => (profilePopover = null)}
+    onRelationshipChange={(updated) => {
+      relationships = updated;
+      relationshipRevision += 1;
+    }}
     onMessage={(user) => {
       profilePopover = null;
+      const existing = directMessages.find(
+        (item) => !isGroupDm(item) && item.recipients?.[0] && sameEntity(item.recipients[0], user)
+      );
+      if (existing) {
+        closeNavigation(false);
+        void goto(directMessagePath(existing));
+        return;
+      }
       const publicHandle = userPublicHandle(user);
       if (publicHandle) void openDirectMessage(publicHandle);
     }}
   />
 {/if}
+
+<style>
+  .community-group {
+    grid-column: 1 / -1;
+    border-inline-start: 4px solid var(--group-color);
+    background: color-mix(in srgb, var(--group-color) 9%, transparent);
+    border-radius: 14px;
+    padding: 0.75rem;
+  }
+  .community-group header {
+    grid-column: 1 / -1;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+  }
+  .community-group h3 {
+    overflow-wrap: anywhere;
+  }
+  .home-section-heading {
+    flex-wrap: wrap;
+  }
+</style>

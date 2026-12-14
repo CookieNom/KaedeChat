@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   customEmojiTokenFromMailto,
   mentionPresentation,
+  renderMessageMarkdown,
   roleMentionPresentation,
   roleMentionTokenFromMailto,
   splitSpoilers,
@@ -135,5 +136,40 @@ describe('message markdown tokenization', () => {
       customEmojiTokenFromMailto('before <a:party:', '85903466177765376@kaede.chat', '>')
     ).toBe('<a:party:85903466177765376@kaede.chat>');
     expect(customEmojiTokenFromMailto('<:x:', '85903466177765376@kaede.chat', '>')).toBeUndefined();
+  });
+
+  it('marks emoji-only custom emoji messages as jumbo and keeps inline ones normal', () => {
+    const token = '<:cat_gun:85903466177765376@kaede.chat>';
+    const single = document.createElement('div');
+    single.innerHTML = renderMessageMarkdown(token);
+    expect(single.querySelectorAll('img.chat-custom-emoji.chat-custom-emoji-jumbo')).toHaveLength(
+      1
+    );
+
+    const multiple = document.createElement('div');
+    multiple.innerHTML = renderMessageMarkdown(`${token} ${token}\n${token}`);
+    expect(multiple.querySelectorAll('img.chat-custom-emoji.chat-custom-emoji-jumbo')).toHaveLength(
+      3
+    );
+
+    const inline = document.createElement('div');
+    inline.innerHTML = renderMessageMarkdown(`nice ${token}`);
+    expect(inline.querySelectorAll('img.chat-custom-emoji')).toHaveLength(1);
+    expect(inline.querySelectorAll('.chat-custom-emoji-jumbo')).toHaveLength(0);
+
+    const formatted = document.createElement('div');
+    formatted.innerHTML = renderMessageMarkdown(`**${token}**`);
+    expect(formatted.querySelectorAll('img.chat-custom-emoji')).toHaveLength(1);
+    expect(formatted.querySelectorAll('.chat-custom-emoji-jumbo')).toHaveLength(0);
+
+    const spoilered = document.createElement('div');
+    spoilered.innerHTML = renderMessageMarkdown(`||${token}||`);
+    expect(spoilered.querySelectorAll('.chat-spoiler')).toHaveLength(1);
+    expect(spoilered.querySelectorAll('.chat-custom-emoji-jumbo')).toHaveLength(0);
+
+    const tooMany = document.createElement('div');
+    tooMany.innerHTML = renderMessageMarkdown(Array.from({ length: 28 }, () => token).join(' '));
+    expect(tooMany.querySelectorAll('img.chat-custom-emoji')).toHaveLength(28);
+    expect(tooMany.querySelectorAll('.chat-custom-emoji-jumbo')).toHaveLength(0);
   });
 });

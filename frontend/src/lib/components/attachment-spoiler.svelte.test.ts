@@ -26,7 +26,7 @@ it('does not render spoiler media before explicit reveal, and can hide it again'
   await unmount(component);
 });
 
-it('offers a queued attachment spoiler toggle without removing or sending the file', async () => {
+it('provides Discord-style card actions without opening an editor on thumbnail click, and closes the editor easily', async () => {
   const onSpoiler = vi.fn();
   const onRemove = vi.fn();
   const component = mount(UploadPreviewTray, {
@@ -45,20 +45,52 @@ it('offers a queued attachment spoiler toggle without removing or sending the fi
     }
   });
   flushSync();
+
+  // Clicking the preview thumbnail itself never pops open a modal pane.
+  flushSync(() => document.querySelector<HTMLElement>('.upload-preview-media')!.click());
+  expect(document.querySelector('dialog')).toBeNull();
+
+  // Top-right action toolbar toggles spoiler directly on the card.
   flushSync(() => document.querySelector<HTMLButtonElement>('[aria-pressed]')!.click());
   expect(onSpoiler).toHaveBeenCalledWith('a', true);
   expect(onRemove).not.toHaveBeenCalled();
-  flushSync(() =>
-    document.querySelector<HTMLButtonElement>('[aria-label="Edit attachment photo.png"]')!.click()
-  );
+
+  // Explicit pencil button opens the Modify Attachment dialog.
+  const editButton = document.querySelector<HTMLButtonElement>(
+    '[aria-label="Edit attachment photo.png"]'
+  )!;
+  flushSync(() => editButton.click());
   expect(document.querySelector('dialog')?.open).toBe(true);
+
   const checkbox = document.querySelector<HTMLInputElement>('dialog input[type="checkbox"]')!;
   flushSync(() => {
     checkbox.checked = true;
     checkbox.dispatchEvent(new Event('change', { bubbles: true }));
   });
   expect(onSpoiler).toHaveBeenCalledTimes(2);
-  flushSync(() => document.querySelector<HTMLButtonElement>('dialog button')!.click());
+
+  // Closes via top-right close button.
+  flushSync(() => document.querySelector<HTMLButtonElement>('dialog .editor-close')!.click());
   expect(document.querySelector('dialog')).toBeNull();
+
+  // Closes via backdrop click on the dialog element.
+  flushSync(() => editButton.click());
+  const dialog = document.querySelector<HTMLDialogElement>('dialog')!;
+  flushSync(() => dialog.dispatchEvent(new MouseEvent('click', { bubbles: true })));
+  expect(document.querySelector('dialog')).toBeNull();
+
+  // Closes via Escape key.
+  flushSync(() => editButton.click());
+  flushSync(() =>
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  );
+  expect(document.querySelector('dialog')).toBeNull();
+
+  // Direct 1-click trash button removes the attachment.
+  flushSync(() =>
+    document.querySelector<HTMLButtonElement>('[aria-label="Remove photo.png"]')!.click()
+  );
+  expect(onRemove).toHaveBeenCalledWith('a');
+
   await unmount(component);
 });

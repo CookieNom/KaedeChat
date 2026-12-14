@@ -222,11 +222,9 @@ export function scheduledEventPayload(draft: ScheduledEventDraft): Record<string
   }
 
   const location = draft.location.trim();
-  if (!location) throw new Error('Add the location or link for this external event.');
-  if (!scheduledEndTime) throw new Error('Choose an end time for this external event.');
   return {
     channel_id: null,
-    entity_metadata: { location },
+    entity_metadata: location ? { location } : null,
     name,
     privacy_level: 2,
     scheduled_start_time: scheduledStartTime,

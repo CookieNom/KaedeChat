@@ -1478,6 +1478,7 @@ def test_custom_field_definitions_values_and_nonce_compatibility() -> None:
             {"id": "estimate", "name": "Estimate", "type": "number"},
             {"id": "done", "name": "Approved", "type": "checkbox"},
             {"id": "files", "name": "Files", "type": "attachments"},
+            {"id": "drafts", "name": "Drafts", "type": "attachments"},
             {"id": "notes", "name": "Notes", "type": "textarea"},
             {"id": "date", "name": "Review date", "type": "date"},
         ]
@@ -1509,6 +1510,8 @@ def test_custom_field_definitions_values_and_nonce_compatibility() -> None:
         {"date": "2026-02-30"},
         {"files": [{"name": "Oops", "url": "javascript:alert(1)", "type": "image"}]},
         {"files": [{"name": "Oops", "url": "https://example.com/file", "type": []}]},
+        {"files": [values["files"][0], values["files"][0]]},
+        {"files": values["files"], "drafts": [{**values["files"][0], "name": "Duplicate"}]},
         {"notes": "x" * 10001},
     ):
         with pytest.raises(ValueError):

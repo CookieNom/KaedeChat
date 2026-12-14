@@ -1,14 +1,40 @@
 from __future__ import annotations
 
-from collections import defaultdict
+from collections.abc import Sequence
 
 from redis.asyncio import Redis
-from sqlalchemy import select
+from sqlalchemy import select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.events import guild_topic, publish_dispatch
 from app.chat.payloads import emoji_payload, soundboard_sound_payload, sticker_payload
 from app.db.models import Emoji, EmojiRoleRestriction, Guild, SoundboardSound, Sticker
+
+EmojiRoles = dict[tuple[int, str], tuple[list[str], list[str]]]
+
+
+async def load_emoji_roles(session: AsyncSession, emojis: Sequence[Emoji]) -> EmojiRoles:
+    """Read both restriction lists together for the requested emoji collection."""
+    roles: EmojiRoles = {(item.id, item.origin_domain): ([], []) for item in emojis}
+    if not roles:
+        return roles
+    rule = EmojiRoleRestriction
+    rows = await session.execute(
+        select(rule.emoji_id, rule.emoji_domain, rule.role_id, rule.role_domain, rule.allowed)
+        .where(tuple_(rule.emoji_id, rule.emoji_domain).in_(list(roles)))
+        .order_by(rule.emoji_domain, rule.emoji_id, rule.role_domain, rule.role_id)
+    )
+    for emoji_id, emoji_domain, role_id, role_domain, allowed in rows.tuples():
+        allow, deny = roles[(emoji_id, emoji_domain)]
+        (allow if allowed else deny).append(f"{role_id}@{role_domain}")
+    return roles
+
+
+async def guild_emoji_payloads(
+    session: AsyncSession, emojis: Sequence[Emoji]
+) -> list[dict[str, object]]:
+    rules = await load_emoji_roles(session, emojis)
+    return [emoji_payload(item, *rules[(item.id, item.origin_domain)]) for item in emojis]
 
 
 async def publish_guild_emojis_update(
@@ -28,29 +54,6 @@ async def publish_guild_emojis_update(
             .order_by(Emoji.origin_domain, Emoji.id)
         )
     )
-    roles_by_emoji: dict[tuple[int, str], list[str]] = defaultdict(list)
-    role_rows = (
-        await session.execute(
-            select(
-                EmojiRoleRestriction.emoji_id,
-                EmojiRoleRestriction.emoji_domain,
-                EmojiRoleRestriction.role_id,
-                EmojiRoleRestriction.role_domain,
-            )
-            .where(
-                EmojiRoleRestriction.guild_id == guild.id,
-                EmojiRoleRestriction.guild_domain == guild.origin_domain,
-            )
-            .order_by(
-                EmojiRoleRestriction.emoji_domain,
-                EmojiRoleRestriction.emoji_id,
-                EmojiRoleRestriction.role_domain,
-                EmojiRoleRestriction.role_id,
-            )
-        )
-    ).tuples()
-    for emoji_id, emoji_domain, role_id, role_domain in role_rows:
-        roles_by_emoji[(emoji_id, emoji_domain)].append(f"{role_id}@{role_domain}")
     await publish_dispatch(
         redis,
         guild_topic(guild.origin_domain, guild.id),
@@ -58,10 +61,7 @@ async def publish_guild_emojis_update(
         {
             "guild_id": str(guild.id),
             "guild_domain": guild.origin_domain,
-            "emojis": [
-                emoji_payload(item, roles_by_emoji[(item.id, item.origin_domain)])
-                for item in emojis
-            ],
+            "emojis": await guild_emoji_payloads(session, emojis),
         },
     )
 

@@ -29,6 +29,8 @@
   import { clearActiveE2EEState } from '$lib/e2ee/client';
   import { isNativeDesktop, nativeError, nativeInvoke } from '$lib/platform/native';
   import { assetUrl } from '$lib/media/assets';
+  import AvatarCropDialog from '$lib/components/AvatarCropDialog.svelte';
+  import type { NormalizedCrop } from '$lib/media/crop';
   import { prepareImageForUpload } from '$lib/media/image-prepare';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
   import {
@@ -111,27 +113,32 @@
         settings.age_restricted_dm_commands_enabled !==
           savedSettings.age_restricted_dm_commands_enabled)
   );
+  let avatarFile = $state<File | null>(null);
+  let avatarInput = $state<HTMLInputElement | null>(null);
+  let bannerInput = $state<HTMLInputElement | null>(null);
   let assetProgress = $state(0);
   let assetStage = $state<'uploading' | 'processing' | null>(null);
   let lifecycle = 0;
   let routeController: AbortController | null = null;
   let displayName = $state('');
   let bio = $state('');
-  let customStatus = $state('');
+  let statusDraft = $state<string | null>(null);
   let duration = $state<number | null>(null);
-  const statusDirty = $derived(
-    customStatus !== (profile?.custom_status ?? '') ||
-      duration !== (profile?.custom_status_expires_at ? -1 : null)
-  );
+  let statusDurationError = $state('');
   const savedStatus = $derived(statusText(profile, $statusClock));
-  const previewStatus = $derived(statusDirty ? customStatus : savedStatus);
+  const customStatus = $derived(statusDraft ?? savedStatus);
+  const statusDirty = $derived(
+    customStatus !== savedStatus ||
+      duration !== (savedStatus && profile?.custom_status_expires_at ? -1 : null)
+  );
   function setStatusDraft(value: string) {
     if (!savedStatus && duration === -1) duration = null;
-    customStatus = value;
+    statusDraft = value === savedStatus ? null : value;
   }
   function resetStatus(user: UserProfile) {
-    customStatus = user.custom_status ?? '';
-    duration = user.custom_status_expires_at ? -1 : null;
+    statusDraft = null;
+    duration = statusText(user, $statusClock) && user.custom_status_expires_at ? -1 : null;
+    statusDurationError = '';
   }
   const profileDirty = $derived(
     !!profile &&
@@ -190,9 +197,11 @@
   const invalidReason = $derived(
     customStatus.length > 128
       ? $t('settings_status_too_long')
-      : schedules && !schedules.isValid()
-        ? $t('settings_schedule_invalid')
-        : ''
+      : statusDurationError || (customStatus.trim() && duration === 0)
+        ? statusDurationError || 'Choose a valid clear time.'
+        : schedules && !schedules.isValid()
+          ? $t('settings_schedule_invalid')
+          : ''
   );
 
   $effect(() => {
@@ -708,7 +717,7 @@
     }
   }
 
-  async function uploadAsset(kind: 'avatar' | 'banner', file: File) {
+  async function uploadAsset(kind: 'avatar' | 'banner', file: File, crop?: NormalizedCrop) {
     const controller = routeController;
     if (busy || !loaded || !controller) return;
     const generation = lifecycle;
@@ -719,8 +728,13 @@
     try {
       const prepared = await prepareImageForUpload(file, {
         maxWidth: kind === 'avatar' ? 512 : 1920,
-        maxHeight: kind === 'avatar' ? 512 : 1080
+        maxHeight: kind === 'avatar' ? 512 : 1080,
+        crop,
+        cropAnimatedGif: kind === 'avatar'
       });
+      if (crop && (crop.width < 1 || crop.height < 1) && !prepared.cropApplied) {
+        throw new Error($t('avatar_crop_error'));
+      }
       if (controller.signal.aborted || generation !== lifecycle) return;
       if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(prepared.contentType)) {
         throw new Error($t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205'));
@@ -816,6 +830,17 @@
     }
   }
 </script>
+
+{#if avatarFile}
+  <AvatarCropDialog
+    file={avatarFile}
+    onCancel={() => (avatarFile = null)}
+    onSave={(crop) => {
+      if (avatarFile) void uploadAsset('avatar', avatarFile, crop);
+      avatarFile = null;
+    }}
+  />
+{/if}
 
 <svelte:window
   onbeforeunload={(event) => {
@@ -975,6 +1000,21 @@
                   src={assetUrl(profile.banner_hash, 'original')}
                   alt=""
                 />{:else}<span aria-hidden="true"></span>{/if}
+              <button
+                type="button"
+                class="profile-banner-trigger"
+                disabled={busy || !loaded}
+                aria-label={$t('ui_change_banner_6ca19843')}
+                title={$t('ui_change_banner_6ca19843')}
+                onclick={() => {
+                  if (!busy && loaded) bannerInput?.click();
+                }}
+              >
+                <span class="profile-media-overlay" aria-hidden="true">
+                  <Icon name="image" size={16} />
+                  <span>{$t('ui_change_banner_6ca19843')}</span>
+                </span>
+              </button>
             </div>
             <div class="profile-card-body">
               {#if profile}<ProfileIntro
@@ -982,23 +1022,28 @@
                     ...profile,
                     display_name: displayName,
                     bio,
-                    custom_status: previewStatus,
+                    custom_status: customStatus,
                     custom_status_expires_at: null
                   }}
                   presence={presenceControl.state?.effective_status ?? 'online'}
+                  disabled={busy || !loaded}
+                  onEditAvatar={() => {
+                    if (!busy && loaded) avatarInput?.click();
+                  }}
                 />{/if}
             </div>
             <div class="profile-media-actions">
               <label class="secondary-button">
                 <Icon name="user" size={16} />{$t('ui_change_avatar_732392ee')}
                 <input
+                  bind:this={avatarInput}
                   class="visually-hidden"
                   type="file"
                   accept="image/png,image/jpeg,image/gif,image/webp"
-                  disabled={busy}
+                  disabled={busy || !loaded}
                   onchange={(event) => {
                     const file = event.currentTarget.files?.[0];
-                    if (file) void uploadAsset('avatar', file);
+                    if (file && !busy && loaded) avatarFile = file;
                     event.currentTarget.value = '';
                   }}
                 />
@@ -1016,13 +1061,14 @@
               <label class="secondary-button">
                 <Icon name="image" size={16} />{$t('ui_change_banner_6ca19843')}
                 <input
+                  bind:this={bannerInput}
                   class="visually-hidden"
                   type="file"
                   accept="image/png,image/jpeg,image/gif,image/webp"
-                  disabled={busy}
+                  disabled={busy || !loaded}
                   onchange={(event) => {
                     const file = event.currentTarget.files?.[0];
-                    if (file) void uploadAsset('banner', file);
+                    if (file && !busy && loaded) void uploadAsset('banner', file);
                     event.currentTarget.value = '';
                   }}
                 />
@@ -1074,8 +1120,9 @@
                 /></label
               >
               <StatusField
-                bind:value={() => previewStatus, setStatusDraft}
+                bind:value={() => customStatus, setStatusDraft}
                 bind:minutes={duration}
+                bind:invalidReason={statusDurationError}
                 expires={savedStatus ? profile?.custom_status_expires_at : null}
                 disabled={busy}
               />

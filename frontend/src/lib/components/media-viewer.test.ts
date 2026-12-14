@@ -2,11 +2,16 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync, tick } from 'svelte';
 import MediaViewer from './MediaViewer.svelte';
+import VideoPlayer from './VideoPlayer.svelte';
 import type { Attachment } from '$lib/chat/types';
+import { downloadAuthenticatedMedia } from '$lib/media/authenticated';
 
 vi.mock('$lib/media/authenticated', () => ({
   attachmentMediaPath: () => '/media/1/original',
-  authenticatedMedia: () => ({ destroy() {} }),
+  authenticatedMedia: (node: HTMLElement, source: { path: string }) => {
+    node.setAttribute('src', source.path);
+    return { destroy() {} };
+  },
   downloadAuthenticatedMedia: vi.fn()
 }));
 let component: ReturnType<typeof mount> | undefined;
@@ -38,6 +43,24 @@ describe('media viewer zoom', () => {
     flushSync();
     const button = (label: string) =>
       document.querySelector<HTMLButtonElement>(`button[aria-label="${label}"]`)!;
+    let finishDownload!: () => void;
+    vi.mocked(downloadAuthenticatedMedia).mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          finishDownload = resolve;
+        })
+    );
+    const downloadButton = button('Download');
+    expect(downloadButton.textContent?.trim()).toBe('');
+    expect(downloadButton.querySelector('svg')).not.toBeNull();
+    downloadButton.click();
+    flushSync();
+    expect(downloadButton.disabled).toBe(true);
+    expect(downloadAuthenticatedMedia).toHaveBeenCalledOnce();
+    finishDownload();
+    await Promise.resolve();
+    await tick();
+    expect(downloadButton.disabled).toBe(false);
     const fit = button('Fit image to window');
     expect(fit.textContent?.trim()).toBe('Fit');
     expect(fit.disabled).toBe(true);
@@ -67,5 +90,90 @@ describe('media viewer zoom', () => {
     expect(button('Zoom out').disabled).toBe(true);
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
     expect(closed).toHaveBeenCalledOnce();
+  });
+
+  it('shows a loading spinner instead of unloaded video controls in the preview window until ready', async () => {
+    const target = document.createElement('div');
+    document.body.append(target);
+    component = mount(MediaViewer, {
+      target,
+      props: {
+        attachment: {
+          id: '2',
+          origin_domain: 'chat.example',
+          filename: 'model.mp4',
+          content_type: 'video/mp4',
+          size: 4096,
+          width: null,
+          height: null
+        } as Attachment,
+        onClose: vi.fn()
+      }
+    });
+    flushSync();
+
+    const loading = document.querySelector<HTMLElement>('.media-viewer-stage [role="status"]');
+    const video = document.querySelector<HTMLVideoElement>('.media-viewer-stage video')!;
+    expect(loading).not.toBeNull();
+    expect(loading?.getAttribute('aria-label')).toBe('Loading model.mp4');
+    expect(video.controls).toBe(false);
+    expect(video.classList.contains('is-loading')).toBe(true);
+
+    video.dispatchEvent(new Event('loadeddata'));
+    await tick();
+
+    expect(document.querySelector('.media-viewer-stage [role="status"]')).toBeNull();
+    expect(video.controls).toBe(true);
+    expect(video.classList.contains('is-loading')).toBe(false);
+  });
+
+  it('shows a sized loading placeholder for inline message videos until media data arrives', async () => {
+    const target = document.createElement('div');
+    document.body.append(target);
+    component = mount(VideoPlayer, {
+      target,
+      props: {
+        authenticated: { path: '/media/chat.example/3/original', contentType: 'video/mp4' },
+        width: 1024,
+        height: 576,
+        label: 'clip.mp4'
+      }
+    });
+    flushSync();
+
+    const loading = target.querySelector<HTMLElement>('[role="status"]')!;
+    const video = target.querySelector<HTMLVideoElement>('video')!;
+    expect(loading.getAttribute('aria-label')).toBe('Loading clip.mp4');
+    expect(loading.style.width).toBe('520px');
+    expect(video.controls).toBe(false);
+    expect(video.classList.contains('is-loading')).toBe(true);
+
+    video.dispatchEvent(new Event('loadeddata'));
+    await tick();
+
+    expect(target.querySelector('[role="status"]')).toBeNull();
+    expect(video.controls).toBe(true);
+    expect(video.classList.contains('is-loading')).toBe(false);
+  });
+
+  it('allows manual playback when a browser defers preloading the video', () => {
+    vi.useFakeTimers();
+    try {
+      component = mount(VideoPlayer, {
+        target: document.body,
+        props: {
+          authenticated: { path: '/media/chat.example/3/original', contentType: 'video/mp4' },
+          label: 'clip.mp4'
+        }
+      });
+      flushSync();
+      const video = document.querySelector('video')!;
+      expect(video.controls).toBe(false);
+      flushSync(() => vi.runOnlyPendingTimers());
+      expect(video.controls).toBe(true);
+      expect(document.querySelector('[role="status"]')).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

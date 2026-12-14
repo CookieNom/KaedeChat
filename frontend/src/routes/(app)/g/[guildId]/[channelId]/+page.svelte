@@ -7560,6 +7560,14 @@
                   send();
                 }}
               >
+                {#if uploads.length && !editingMessage}
+                  <UploadPreviewTray
+                    {uploads}
+                    onRemove={removeUpload}
+                    onSpoiler={uploadQueue.setSpoiler}
+                    disabled={busy}
+                  />
+                {/if}
                 <input
                   class="visually-hidden"
                   bind:this={fileInput}
@@ -7741,14 +7749,6 @@
                   onSelect={chooseEmoji}
                   onStickerSelect={chooseSticker}
                   onClose={() => (emojiPickerOpen = false)}
-                />
-              {/if}
-              {#if uploads.length && !editingMessage}
-                <UploadPreviewTray
-                  {uploads}
-                  onRemove={removeUpload}
-                  onSpoiler={uploadQueue.setSpoiler}
-                  disabled={busy}
                 />
               {/if}
             {:else}

@@ -1,16 +1,22 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
+import 'package:kaede_mobile/src/domain/reaction_emoji.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 
 enum ProfileField { name, status, bio }
+
+enum _CustomClearMode { duration, time }
+
+enum _DurationUnit { minutes, hours, days }
 
 Future<void> editProfileField(
     BuildContext context, KaedeUser user, ProfileField field) async {
@@ -30,10 +36,21 @@ class _Editor extends ConsumerStatefulWidget {
 }
 
 class _EditorState extends ConsumerState<_Editor> {
+  static const int _choiceKeep = -1;
+  static const int _choiceNone = 0;
+  static const int _choiceToday = -2;
+  static const int _choiceCustom = -3;
+  static const int _maxStatusDurationMinutes = 10080;
+
   late final TextEditingController text;
+  late final TextEditingController customAmount;
   late final String original;
   late final int initialDuration;
   late int duration;
+  _CustomClearMode customMode = _CustomClearMode.duration;
+  _DurationUnit customUnit = _DurationUnit.hours;
+  late DateTime customDate;
+  late TimeOfDay customTime;
   String emoji = '';
   String? error;
   bool saving = false;
@@ -53,24 +70,136 @@ class _EditorState extends ConsumerState<_Editor> {
     final first = original.split(' ').first;
     if (status &&
         first.characters.length == 1 &&
-        RegExp(r'[\p{Extended_Pictographic}\p{Regional_Indicator}\u20e3]',
-                unicode: true)
-            .hasMatch(first)) {
+        tryParseReactionEmoji(first) != null) {
       emoji = first;
     }
     text = TextEditingController(
         text: original.substring(emoji.length).trimLeft());
+    customAmount = TextEditingController(text: '2');
     initialDuration =
         status && original.isNotEmpty && widget.user.statusExpiresAt != null
-            ? -1
-            : 0;
+            ? _choiceKeep
+            : _choiceNone;
     duration = initialDuration;
   }
 
   @override
   void dispose() {
     text.dispose();
+    customAmount.dispose();
     super.dispose();
+  }
+
+  int _unitFactor(_DurationUnit unit) => switch (unit) {
+        _DurationUnit.minutes => 1,
+        _DurationUnit.hours => 60,
+        _DurationUnit.days => 1440,
+      };
+
+  int _unitMax(_DurationUnit unit) =>
+      _maxStatusDurationMinutes ~/ _unitFactor(unit);
+
+  void _seedTimeFromDuration(int minutes) {
+    final target = DateTime.now().add(Duration(minutes: minutes));
+    customDate = DateUtils.dateOnly(target);
+    customTime = TimeOfDay.fromDateTime(target);
+  }
+
+  int _minutesUntil(DateTime target, DateTime now) =>
+      (target.difference(now).inMicroseconds / Duration.microsecondsPerMinute)
+          .ceil();
+
+  int? _customMinutes(DateTime now) {
+    if (customMode == _CustomClearMode.duration) {
+      final parsed = int.tryParse(customAmount.text.trim());
+      if (parsed == null || parsed < 1 || parsed > _unitMax(customUnit)) {
+        return null;
+      }
+      return parsed * _unitFactor(customUnit);
+    }
+
+    final day = customDate;
+    final target = DateTime(
+      day.year,
+      day.month,
+      day.day,
+      customTime.hour,
+      customTime.minute,
+    );
+    // Local times skipped by a daylight saving change normalize to a different hour.
+    if (!DateUtils.isSameDay(day, target) ||
+        TimeOfDay.fromDateTime(target) != customTime) {
+      return null;
+    }
+    final minutes = _minutesUntil(target, now);
+    return minutes >= 1 && minutes <= _maxStatusDurationMinutes
+        ? minutes
+        : null;
+  }
+
+  int? _resolvedDurationMinutes() {
+    final now = DateTime.now();
+    if (duration == _choiceNone || duration == _choiceKeep) return null;
+    if (duration == _choiceToday) {
+      return _minutesUntil(DateTime(now.year, now.month, now.day + 1), now);
+    }
+    if (duration == _choiceCustom) return _customMinutes(now);
+    return duration;
+  }
+
+  void _stepCustomAmount(int delta) {
+    final max = _unitMax(customUnit);
+    final current = int.tryParse(customAmount.text.trim()) ?? 0;
+    final next = (current + delta).clamp(1, max);
+    setState(() {
+      customAmount.text = '$next';
+    });
+  }
+
+  void _selectCustomUnit(_DurationUnit nextUnit) {
+    final max = _unitMax(nextUnit);
+    final current = int.tryParse(customAmount.text.trim());
+    setState(() {
+      customUnit = nextUnit;
+      if (current != null && current > max) {
+        customAmount.text = '$max';
+      } else if (current != null && current < 1) {
+        customAmount.text = '1';
+      }
+    });
+  }
+
+  Widget _statusControls(
+    BuildContext context, {
+    required Widget control,
+    required Widget dropdown,
+    bool dropdownFirst = false,
+  }) {
+    if (MediaQuery.sizeOf(context).width < 420 ||
+        MediaQuery.textScalerOf(context).scale(16) > 18) {
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          dropdownFirst ? dropdown : control,
+          const SizedBox(height: 8),
+          dropdownFirst ? control : dropdown,
+        ],
+      );
+    }
+    return Row(children: [
+      dropdownFirst ? Expanded(child: dropdown) : control,
+      const SizedBox(width: 8),
+      dropdownFirst ? control : Expanded(child: dropdown),
+    ]);
+  }
+
+  Future<void> _pickCustomTime() async {
+    final picked = await showTimePicker(
+      context: context,
+      initialTime: customTime,
+    );
+    if (!mounted || picked == null) return;
+    setState(() => customTime = picked);
   }
 
   Future<void> pickEmoji() async {
@@ -99,6 +228,14 @@ class _EditorState extends ConsumerState<_Editor> {
 
   Future<void> save() async {
     if (saving) return;
+    final resolvedMinutes = status ? _resolvedDurationMinutes() : null;
+    if (status &&
+        value.isNotEmpty &&
+        duration == _choiceCustom &&
+        resolvedMinutes == null) {
+      setState(() {});
+      return;
+    }
     final controller = ref.read(mobileControllerProvider.notifier);
     if (ref.read(mobileControllerProvider).user?.ref != widget.user.ref) return;
     setState(() {
@@ -114,9 +251,9 @@ class _EditorState extends ConsumerState<_Editor> {
       final updated =
           await controller.repository.updateProfile(<String, Object?>{
         key: value.isEmpty ? null : value,
-        if (status && duration != -1)
+        if (status && duration != _choiceKeep)
           'custom_status_duration_minutes':
-              duration == 0 || value.isEmpty ? null : duration,
+              duration == _choiceNone || value.isEmpty ? null : resolvedMinutes,
       });
       if (!mounted) return;
       if (ref.read(mobileControllerProvider).user?.ref == updated.ref) {
@@ -144,6 +281,26 @@ class _EditorState extends ConsumerState<_Editor> {
     final expiry = widget.user.statusExpiresAt?.toLocal();
     final format = MaterialLocalizations.of(context);
     final tooLong = value.runes.length > limit;
+    final now = DateTime.now();
+    final showCustom = status && value.isNotEmpty && duration == _choiceCustom;
+    final minutes = showCustom ? _customMinutes(now) : null;
+    final customInvalid = showCustom && minutes == null;
+    final parsedAmount = int.tryParse(customAmount.text.trim()) ?? 0;
+    final maxAmount = _unitMax(customUnit);
+    String timeLabel(TimeOfDay time) => format.formatTimeOfDay(
+          time,
+          alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context),
+        );
+    String dateLabel(DateTime date) {
+      if (DateUtils.isSameDay(now, date)) return strings.status_today;
+      if (DateUtils.isSameDay(
+          DateTime(now.year, now.month, now.day + 1), date)) {
+        return strings.status_tomorrow;
+      }
+      return format.formatMediumDate(date);
+    }
+
+    final target = minutes == null ? null : now.add(Duration(minutes: minutes));
     return PopScope(
         canPop: !saving,
         child: AlertDialog(
@@ -175,16 +332,17 @@ class _EditorState extends ConsumerState<_Editor> {
                           onChanged: (_) => setState(() {}),
                           decoration: InputDecoration(
                             hintText: status
-                                ? "What's on your mind?"
+                                ? strings.status_hint
                                 : widget.field == ProfileField.name
                                     ? widget.user.username
                                     : null,
                             errorText: tooLong
-                                ? 'Shorten by ${value.runes.length - limit} characters'
+                                ? strings.profile_too_long(
+                                    value.runes.length - limit)
                                 : null,
                             prefixIcon: status
                                 ? IconButton(
-                                    tooltip: 'Choose status emoji',
+                                    tooltip: strings.status_choose_emoji,
                                     onPressed: saving ? null : pickEmoji,
                                     icon: emoji.isEmpty
                                         ? const Icon(
@@ -196,7 +354,7 @@ class _EditorState extends ConsumerState<_Editor> {
                             suffixIcon: emoji.isEmpty
                                 ? null
                                 : IconButton(
-                                    tooltip: 'Remove emoji',
+                                    tooltip: strings.status_remove_emoji,
                                     onPressed: saving
                                         ? null
                                         : () => setState(() => emoji = ''),
@@ -204,34 +362,247 @@ class _EditorState extends ConsumerState<_Editor> {
                           )),
                       if (status) ...[
                         DropdownButtonFormField<int>(
+                            key: ValueKey<int>(duration),
                             isExpanded: true,
                             initialValue: duration,
-                            decoration:
-                                const InputDecoration(labelText: 'Clear after'),
+                            decoration: InputDecoration(
+                                labelText: strings.status_clear_after),
                             items: [
-                              if (initialDuration == -1 && expiry != null)
-                                DropdownMenuItem(
-                                    value: -1,
+                              if (initialDuration == _choiceKeep &&
+                                  expiry != null)
+                                DropdownMenuItem<int>(
+                                    value: _choiceKeep,
                                     child: Text(
-                                        'Keep until ${format.formatShortDate(expiry)} ${format.formatTimeOfDay(TimeOfDay.fromDateTime(expiry))}',
+                                        strings.status_keep_until(
+                                            '${format.formatShortDate(expiry)} ${timeLabel(TimeOfDay.fromDateTime(expiry))}'),
                                         overflow: TextOverflow.ellipsis)),
-                              for (final item in const {
-                                0: "Don't clear",
-                                15: '15 minutes',
-                                30: '30 minutes',
-                                60: '1 hour',
-                                240: '4 hours',
-                                480: '8 hours',
-                                1440: '24 hours',
-                                10080: '7 days'
+                              for (final item in <int, String>{
+                                _choiceNone: strings.status_never,
+                                30: strings.ui_30_minutes_80e4b47f,
+                                60: strings.ui_1_hour_0c43fb4a,
+                                240: strings.status_4_hours,
+                                _choiceToday: strings.status_today,
+                                _choiceCustom: strings.status_custom,
                               }.entries)
-                                DropdownMenuItem(
+                                DropdownMenuItem<int>(
                                     value: item.key, child: Text(item.value)),
                             ],
                             onChanged: saving || value.isEmpty
                                 ? null
-                                : (next) =>
-                                    setState(() => duration = next ?? 0)),
+                                : (next) => setState(
+                                    () => duration = next ?? _choiceNone)),
+                        if (showCustom)
+                          Container(
+                            margin: const EdgeInsets.only(top: 10),
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                              color: context.kaede.raised,
+                              borderRadius: BorderRadius.circular(12),
+                              border: Border.all(color: context.kaede.border),
+                            ),
+                            child: Column(
+                              mainAxisSize: MainAxisSize.min,
+                              crossAxisAlignment: CrossAxisAlignment.stretch,
+                              children: [
+                                SegmentedButton<_CustomClearMode>(
+                                  showSelectedIcon: false,
+                                  segments: <ButtonSegment<_CustomClearMode>>[
+                                    ButtonSegment<_CustomClearMode>(
+                                      value: _CustomClearMode.duration,
+                                      label: Text(strings.ui_duration_d4c7492d),
+                                    ),
+                                    ButtonSegment<_CustomClearMode>(
+                                      value: _CustomClearMode.time,
+                                      label: Text(strings.status_time),
+                                    ),
+                                  ],
+                                  selected: <_CustomClearMode>{customMode},
+                                  onSelectionChanged: saving
+                                      ? null
+                                      : (selection) {
+                                          final nextMode = selection.first;
+                                          if (nextMode == customMode) return;
+                                          setState(() {
+                                            if (nextMode ==
+                                                _CustomClearMode.time) {
+                                              _seedTimeFromDuration(
+                                                  minutes ?? 120);
+                                            } else if (minutes != null) {
+                                              customUnit = minutes % 1440 == 0
+                                                  ? _DurationUnit.days
+                                                  : minutes % 60 == 0
+                                                      ? _DurationUnit.hours
+                                                      : _DurationUnit.minutes;
+                                              customAmount.text =
+                                                  '${minutes ~/ _unitFactor(customUnit)}';
+                                            }
+                                            customMode = nextMode;
+                                          });
+                                        },
+                                ),
+                                const SizedBox(height: 10),
+                                if (customMode == _CustomClearMode.duration)
+                                  _statusControls(
+                                    context,
+                                    control: DecoratedBox(
+                                      decoration: BoxDecoration(
+                                        borderRadius: BorderRadius.circular(10),
+                                        border: Border.all(
+                                            color: context.kaede.borderStrong),
+                                      ),
+                                      child: Row(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          IconButton(
+                                            tooltip: strings.status_decrease,
+                                            onPressed: saving ||
+                                                    parsedAmount <= 1
+                                                ? null
+                                                : () => _stepCustomAmount(-1),
+                                            icon: const Icon(Icons.remove,
+                                                size: 18),
+                                          ),
+                                          Flexible(
+                                            child: SizedBox(
+                                              width: 72,
+                                              child: TextField(
+                                                controller: customAmount,
+                                                enabled: !saving,
+                                                textAlign: TextAlign.center,
+                                                keyboardType:
+                                                    TextInputType.number,
+                                                inputFormatters: [
+                                                  FilteringTextInputFormatter
+                                                      .digitsOnly
+                                                ],
+                                                onChanged: (_) =>
+                                                    setState(() {}),
+                                                decoration:
+                                                    const InputDecoration(
+                                                  isDense: true,
+                                                  border: InputBorder.none,
+                                                  contentPadding:
+                                                      EdgeInsets.symmetric(
+                                                          vertical: 8),
+                                                ),
+                                              ),
+                                            ),
+                                          ),
+                                          IconButton(
+                                            tooltip: strings.status_increase,
+                                            onPressed: saving ||
+                                                    parsedAmount >= maxAmount
+                                                ? null
+                                                : () => _stepCustomAmount(1),
+                                            icon:
+                                                const Icon(Icons.add, size: 18),
+                                          ),
+                                        ],
+                                      ),
+                                    ),
+                                    dropdown:
+                                        DropdownButtonFormField<_DurationUnit>(
+                                      isExpanded: true,
+                                      initialValue: customUnit,
+                                      items: [
+                                        for (final entry in {
+                                          _DurationUnit.minutes: strings
+                                              .status_minutes(parsedAmount),
+                                          _DurationUnit.hours: strings
+                                              .status_hours(parsedAmount),
+                                          _DurationUnit.days:
+                                              strings.status_days(parsedAmount),
+                                        }.entries)
+                                          DropdownMenuItem(
+                                              value: entry.key,
+                                              child: Text(entry.value)),
+                                      ],
+                                      onChanged: saving
+                                          ? null
+                                          : (next) {
+                                              if (next != null) {
+                                                _selectCustomUnit(next);
+                                              }
+                                            },
+                                    ),
+                                  )
+                                else
+                                  _statusControls(
+                                    context,
+                                    dropdownFirst: true,
+                                    dropdown: DropdownButtonFormField<DateTime>(
+                                      isExpanded: true,
+                                      initialValue: customDate,
+                                      items: [
+                                        for (final date in {
+                                          for (var offset = 0;
+                                              offset <= 7;
+                                              offset++)
+                                            DateTime(now.year, now.month,
+                                                now.day + offset),
+                                          customDate,
+                                        })
+                                          DropdownMenuItem(
+                                            value: date,
+                                            child: Text(dateLabel(date),
+                                                overflow:
+                                                    TextOverflow.ellipsis),
+                                          ),
+                                      ],
+                                      onChanged: saving
+                                          ? null
+                                          : (next) {
+                                              if (next != null) {
+                                                setState(
+                                                    () => customDate = next);
+                                              }
+                                            },
+                                    ),
+                                    control: OutlinedButton.icon(
+                                      onPressed:
+                                          saving ? null : _pickCustomTime,
+                                      icon:
+                                          const Icon(Icons.schedule, size: 16),
+                                      label: Text(timeLabel(customTime)),
+                                    ),
+                                  ),
+                                if (customInvalid) ...[
+                                  const SizedBox(height: 8),
+                                  Text(
+                                    customMode == _CustomClearMode.duration
+                                        ? strings.status_bad_duration(maxAmount)
+                                        : strings.status_bad_time,
+                                    style: TextStyle(
+                                      fontSize: 12,
+                                      color:
+                                          Theme.of(context).colorScheme.error,
+                                    ),
+                                  ),
+                                ] else if (target != null) ...[
+                                  const SizedBox(height: 8),
+                                  Row(
+                                    children: [
+                                      Icon(Icons.schedule,
+                                          size: 14, color: context.kaede.muted),
+                                      const SizedBox(width: 5),
+                                      Flexible(
+                                        child: Text(
+                                          strings.status_clears_at(
+                                              dateLabel(target),
+                                              timeLabel(TimeOfDay.fromDateTime(
+                                                  target))),
+                                          style: TextStyle(
+                                            fontSize: 12,
+                                            color: context.kaede.muted,
+                                          ),
+                                        ),
+                                      ),
+                                    ],
+                                  ),
+                                ],
+                              ],
+                            ),
+                          ),
                         if (original.isNotEmpty)
                           TextButton(
                               onPressed: saving
@@ -240,11 +611,11 @@ class _EditorState extends ConsumerState<_Editor> {
                                       text.clear();
                                       setState(() {
                                         emoji = '';
-                                        duration = 0;
+                                        duration = _choiceNone;
                                       });
                                       unawaited(save());
                                     },
-                              child: const Text('Clear status')),
+                              child: Text(strings.status_clear)),
                       ],
                       if (error != null)
                         Text(error!,
@@ -258,6 +629,7 @@ class _EditorState extends ConsumerState<_Editor> {
               ActionButton(
                   onPressed: saving ||
                           tooLong ||
+                          customInvalid ||
                           (original == value &&
                               (value.isEmpty || duration == initialDuration))
                       ? null
@@ -345,7 +717,7 @@ class ProfileStatusBubble extends StatelessWidget {
                           horizontal: 12, vertical: 11),
                       child: Row(mainAxisSize: MainAxisSize.min, children: [
                         Flexible(
-                            child: Text(status ?? 'Set a custom status',
+                            child: Text(status ?? L10n.of(context).status_set,
                                 style: const TextStyle(height: 1.35))),
                         if (editable) ...[
                           const SizedBox(width: 6),

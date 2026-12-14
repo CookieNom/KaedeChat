@@ -90,6 +90,7 @@ def validate_values(fields: list[dict[str, Any]], values: object) -> dict[str, A
     if not isinstance(values, dict) or len(values) > 50:
         raise ValueError("custom fields must be an object with at most 50 entries")
     definitions = {field["id"]: field for field in fields}
+    seen_attachment_refs: set[str] = set()
     result = {}
     for key, value in values.items():
         if key not in definitions:
@@ -150,6 +151,11 @@ def validate_values(fields: list[dict[str, Any]], values: object) -> dict[str, A
                     )
                     for item in value
                 )
+            if valid:
+                refs = [item["id"] if "id" in item else item["url"] for item in value]
+                valid = len(set(refs)) == len(refs) and seen_attachment_refs.isdisjoint(refs)
+                if valid:
+                    seen_attachment_refs.update(refs)
         if not valid:
             raise ValueError(f"Invalid value for {field['name']}")
         result[key] = value

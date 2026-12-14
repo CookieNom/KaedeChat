@@ -13,6 +13,7 @@ import 'package:kaede_mobile/src/domain/role_colors.dart';
 import 'package:kaede_mobile/src/features/chat/channel_view.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart';
 import 'package:kaede_mobile/src/features/home/mobile_shell.dart';
+import 'package:kaede_mobile/src/features/shared/profile_editor.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
@@ -235,6 +236,45 @@ void main() {
   });
 
   for (final size in [const Size(320, 640), const Size(1024, 768)]) {
+    testWidgets('custom status enforces the seven-day limit at ${size.width}px',
+        (tester) async {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(ProviderScope(
+        child: MaterialApp(
+          theme: kaedeTheme(),
+          home: Scaffold(
+            body: Builder(
+              builder: (context) => TextButton(
+                onPressed: () =>
+                    editProfileField(context, _user(), ProfileField.status),
+                child: const Text('Edit status'),
+              ),
+            ),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Edit status'));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Reading');
+      await tester.pump();
+      await tester.tap(find.text('Don’t clear'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Custom').last);
+      await tester.pumpAndSettle();
+      final save = find.widgetWithText(FilledButton, 'Save');
+      final amount = find.byType(TextField).last;
+      await tester.enterText(amount, '169');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.enterText(amount, '168');
+      await tester.pump();
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets(
         'shared profile reconciles an incoming request at ${size.width}px',
         (tester) async {
@@ -309,11 +349,15 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Send friend request'), findsNothing);
       expect(find.text('Accept'), findsNothing);
+      await tester.ensureVisible(find.text('Retry'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Retry'));
       await tester.pumpAndSettle();
       expect(loads, 2);
       expect(find.text('Sent you a friend request'), findsOneWidget);
       expect(find.text('Decline'), findsOneWidget);
+      await tester.ensureVisible(find.text('Accept'));
+      await tester.pumpAndSettle();
       await tester.tap(find.text('Accept'));
       await tester.tap(find.text('Accept'));
       // Dio dispatches through multiple asynchronous interceptors while the UI stays busy.
@@ -330,8 +374,17 @@ void main() {
       accept.complete();
       await tester.pumpAndSettle();
       expect(accepts, 1);
-      expect(find.text('Remove friend'), findsOneWidget);
       expect(find.text('Accept'), findsNothing);
+      expect(find.byIcon(Icons.how_to_reg_rounded), findsOneWidget);
+      await tester.tap(find.byKey(const ValueKey('profile-friend-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Remove friend'), findsOneWidget);
+      await tester.tapAt(Offset.zero);
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('profile-more-button')));
+      await tester.pumpAndSettle();
+      expect(find.text('Block user'), findsOneWidget);
+      expect(find.text('Copy user ID'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

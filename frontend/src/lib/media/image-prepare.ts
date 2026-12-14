@@ -19,6 +19,7 @@ export interface PrepareImageOptions {
   maxHeight: number;
   fit?: 'contain' | 'square';
   crop?: NormalizedCrop | null;
+  cropAnimatedGif?: boolean;
   maxAnimationDurationMs?: number;
   maxAnimationFrames?: number;
 }
@@ -331,6 +332,32 @@ async function renderPngBlob(
   });
 }
 
+async function cropAnimatedAvatar(
+  file: File,
+  crop: NormalizedCrop,
+  frameCount: number
+): Promise<File> {
+  if (typeof Worker === 'undefined') {
+    const { cropGif } = await import('./gif-crop');
+    return cropGif(file, crop, frameCount);
+  }
+  // Decode untrusted frames off the UI thread and stop a stalled decoder.
+  const worker = new Worker(new URL('./gif-crop.worker.ts', import.meta.url), { type: 'module' });
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<File>((resolve, reject) => {
+      const fail = () => reject(new Error('Could not crop this GIF. Try a smaller image.'));
+      timeout = setTimeout(fail, 15_000);
+      worker.onerror = fail;
+      worker.onmessage = ({ data }: MessageEvent<File | null>) => (data ? resolve(data) : fail());
+      worker.postMessage({ file, crop: { ...crop }, frameCount });
+    });
+  } finally {
+    clearTimeout(timeout);
+    worker.terminate();
+  }
+}
+
 export async function prepareImageForUpload(
   file: File,
   options: PrepareImageOptions
@@ -358,6 +385,15 @@ export async function prepareImageForUpload(
       throw new Error(
         `Animated images can be at most ${Math.round(maxDurationMs / 1000)} seconds long.`
       );
+    }
+    if (
+      options.cropAnimatedGif &&
+      contentType === 'image/gif' &&
+      options.crop &&
+      hasCustomCrop(options.crop)
+    ) {
+      const cropped = await cropAnimatedAvatar(file, options.crop, animation.frameCount);
+      return { file: cropped, contentType, ...animation, convertedToPng: false, cropApplied: true };
     }
     return {
       file,

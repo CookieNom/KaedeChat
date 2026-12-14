@@ -70,6 +70,9 @@ final _urlPattern = RegExp(r'https?://[^\s<>"\u0027]+', caseSensitive: false);
 const _messageTokenPattern =
     r'(<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[A-Za-z0-9.-]{1,253}>|<@&[1-9][0-9]{0,18}@[A-Za-z0-9.-]+>|<@[1-9][0-9]{0,18}(?:@[A-Za-z0-9.-]+)?>|@[A-Za-z0-9_.-]{1,64}@[A-Za-z0-9.-]+|#[A-Za-z0-9_-]{1,100})';
 final _messageTokenRegExp = RegExp(_messageTokenPattern);
+final _jumboCustomEmojiPattern = RegExp(
+  r'^(?:<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[A-Za-z0-9.-]{1,253}>\s*){1,27}$',
+);
 
 String _interactionAcknowledgementRef(Map<String, Object?> acknowledged) {
   final rawRef = acknowledged['interaction_ref'];
@@ -969,6 +972,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
         'kaede-custom-emoji': _MessageTokenBuilder(
           state: state,
           kind: _MessageTokenKind.emoji,
+          emojiSize: _jumboCustomEmojiPattern.hasMatch(data) ? 48 : 24,
         ),
       },
       // Selectable text renders a SelectableText, which on mobile installs a
@@ -11179,10 +11183,15 @@ final class _SpoilerTextState extends State<_SpoilerText> {
 enum _MessageTokenKind { user, role, channel, emoji }
 
 final class _MessageTokenBuilder extends MarkdownElementBuilder {
-  _MessageTokenBuilder({required this.state, required this.kind});
+  _MessageTokenBuilder({
+    required this.state,
+    required this.kind,
+    this.emojiSize = 24,
+  });
 
   final MobileState state;
   final _MessageTokenKind kind;
+  final double emojiSize;
 
   @override
   Widget? visitElementAfterWithContext(
@@ -11197,7 +11206,7 @@ final class _MessageTokenBuilder extends MarkdownElementBuilder {
       final emoji = tryParseReactionEmoji(token);
       final ref = emoji?.customRef;
       if (emoji == null || ref == null) return Text(token, style: style);
-      return CustomEmojiImage(ref: ref, label: emoji.label, size: 22);
+      return CustomEmojiImage(ref: ref, label: emoji.label, size: emojiSize);
     }
 
     var label = token;

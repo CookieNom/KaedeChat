@@ -2275,7 +2275,7 @@ void main() {
       guild('20@home.example', 'New'),
     ];
 
-    test('preserves composite references and appends newly joined guilds', () {
+    test('dissolves a stale group and preserves composite references', () {
       final navigation = GuildNavigation.fromJson(<String, Object?>{
         'items': <Object?>[
           <String, Object?>{
@@ -2294,13 +2294,7 @@ void main() {
         reconciled.toJson(),
         <String, Object?>{
           'items': <Object?>[
-            <String, Object?>{
-              'kind': 'group',
-              'id': 'friends',
-              'name': 'Friends',
-              'guilds': <String>['10@remote.example'],
-              'collapsed': true,
-            },
+            <String, Object?>{'kind': 'guild', 'guild': '10@remote.example'},
             <String, Object?>{'kind': 'guild', 'guild': '10@home.example'},
             <String, Object?>{'kind': 'guild', 'guild': '20@home.example'},
           ],
@@ -2317,12 +2311,26 @@ void main() {
         'group_1',
         'Favorites',
         <EntityRef>[guilds[0].ref, guilds[1].ref],
+        color: '#3977de',
       );
+      navigation = GuildNavigation.fromJson(navigation.toJson());
       navigation = reorderGuildNavigation(navigation, 1, 0);
 
       expect(navigation.items.first, isA<GuildNavigationGuildItem>());
       final group = navigation.items.last as GuildNavigationGroupItem;
+      expect(group.color, '#3977de');
       expect(group.guilds, <EntityRef>[guilds[0].ref, guilds[1].ref]);
+      navigation = replaceGuildNavigationGroup(
+        updateGuildNavigationGroup(navigation, group.id, collapsed: true),
+        group.id,
+        group.name,
+        [guilds[1].ref, guilds[2].ref],
+      );
+      final edited = navigation.items.first as GuildNavigationGroupItem;
+      expect(edited.color, group.color);
+      expect(edited.collapsed, isTrue);
+      expect((navigation.items.last as GuildNavigationGuildItem).guild,
+          guilds[0].ref);
       expect(
         ungroupGuildNavigation(navigation, group.id)
             .items

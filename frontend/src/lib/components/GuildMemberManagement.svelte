@@ -515,6 +515,8 @@
   }
   .filters label {
     display: flex;
+    min-width: 0;
+    max-width: 100%;
     align-items: center;
     gap: 8px;
   }

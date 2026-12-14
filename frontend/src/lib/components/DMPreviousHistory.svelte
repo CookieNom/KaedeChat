@@ -117,6 +117,7 @@
     </div>{:else if item.kind === 'message'}<MessageRow
       message={item.message}
       compact={item.compact}
+      mentionUsers={chatEntities.users.values}
       actionsEnabled={false}
     />{/if}
 {/each}

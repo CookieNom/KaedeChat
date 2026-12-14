@@ -320,4 +320,76 @@ describe('Discord parity interactions', () => {
       );
     }
   );
+
+  it('shows quick reactions, add reaction, reply, and forward in the message hover toolbar', async () => {
+    for (const emoji of ['🎉', '🎉', '🎉', '🔥', '🔥', '😎']) rememberReaction('hover-test', emoji);
+    // A frequently used emoji from a different room is no longer available here.
+    for (let i = 0; i < 4; i++) rememberReaction('hover-test', '<:secret:19@chat.example>');
+    const message = {
+      id: '11',
+      origin_domain: 'chat.example',
+      channel_id: '2',
+      channel_domain: 'chat.example',
+      content: 'Hello hover toolbar',
+      flags: 0,
+      message_type: 0,
+      created_at: '2026-01-01T00:00:00Z',
+      edited_at: null,
+      author: {
+        id: '7',
+        origin_domain: 'chat.example',
+        username: 'author',
+        display_name: null,
+        avatar_hash: null
+      },
+      attachments: [],
+      embeds: [],
+      components: [],
+      sticker_items: [],
+      reactions: []
+    } as unknown as Message;
+    const onToggleReaction = vi.fn();
+    const onReply = vi.fn();
+    const onForward = vi.fn();
+    component = createClassComponent({
+      component: MessageRow,
+      target: document.body,
+      props: {
+        message,
+        canReact: true,
+        onToggleReaction,
+        onReply,
+        onForward,
+        reactionUserKey: 'hover-test'
+      }
+    });
+    flushSync();
+    await tick();
+
+    const toolbar = document.querySelector('.message-hover-toolbar')!;
+    expect(toolbar).not.toBeNull();
+    const quickButtons = [...toolbar.querySelectorAll<HTMLButtonElement>('button.quick-reaction')];
+    expect(quickButtons.map((item) => item.title)).toEqual([
+      'React with 🎉',
+      'React with 🔥',
+      'React with 😎'
+    ]);
+
+    quickButtons[0].click();
+    await vi.waitFor(() => expect(onToggleReaction).toHaveBeenCalledWith(message, '🎉', false));
+    const addReactionButton = toolbar.querySelector<HTMLButtonElement>(
+      'button[aria-label="Add reaction"]'
+    )!;
+    await vi.waitFor(() => expect(addReactionButton.disabled).toBe(false));
+
+    toolbar.querySelector<HTMLButtonElement>('button[aria-label="Reply"]')!.click();
+    expect(onReply).toHaveBeenCalledExactlyOnceWith(message);
+
+    toolbar.querySelector<HTMLButtonElement>('button[aria-label="Forward message"]')!.click();
+    expect(onForward).toHaveBeenCalledExactlyOnceWith(message);
+
+    addReactionButton.click();
+    await tick();
+    expect(document.querySelector('.message-context-menu .reaction-picker')).not.toBeNull();
+  });
 });

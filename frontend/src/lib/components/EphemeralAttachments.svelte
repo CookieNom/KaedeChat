@@ -12,6 +12,7 @@
     downloadAuthenticatedMedia
   } from '$lib/media/authenticated';
   import MediaViewer from './MediaViewer.svelte';
+  import VideoPlayer from './VideoPlayer.svelte';
   import { onDestroy } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { createMediaObjectURL, revokeMediaObjectURL } from '$lib/media/content-revocation';
@@ -196,15 +197,14 @@
               />
             </a>
           {:else if attachment.content_type.startsWith('video/')}
-            <video
+            <VideoPlayer
               src={encryptedUrl}
-              controls
-              playsinline
-              preload="metadata"
-              aria-label={attachment.filename}
-            >
-              <track kind="captions" />
-            </video>
+              width={attachment.width ?? attachment.variants?.poster?.width ?? null}
+              height={attachment.height ?? attachment.variants?.poster?.height ?? null}
+              maxWidth={480}
+              maxHeight={360}
+              label={attachment.filename}
+            />
           {:else if attachment.content_type.startsWith('audio/')}
             <audio src={encryptedUrl} controls preload="metadata" aria-label={attachment.filename}>
               <track kind="captions" />
@@ -272,19 +272,18 @@
                 />
               </button>
             {:else if attachment.content_type.startsWith('video/')}
-              <video
-                use:authenticatedMedia={{
+              <VideoPlayer
+                authenticated={{
                   path: path(attachment, 'original'),
                   contentType: attachment.content_type
                 }}
+                width={attachment.width ?? attachment.variants?.poster?.width ?? null}
+                height={attachment.height ?? attachment.variants?.poster?.height ?? null}
+                maxWidth={480}
+                maxHeight={360}
+                label={attachment.filename}
                 onerror={(event) => failed(attachment, event)}
-                controls
-                playsinline
-                preload="metadata"
-                aria-label={attachment.filename}
-              >
-                <track kind="captions" />
-              </video>
+              />
             {:else if attachment.content_type.startsWith('audio/')}
               <audio
                 use:authenticatedMedia={{
@@ -347,8 +346,7 @@
     background: transparent;
     cursor: zoom-in;
   }
-  img,
-  video {
+  img {
     display: block;
     width: auto;
     height: auto;

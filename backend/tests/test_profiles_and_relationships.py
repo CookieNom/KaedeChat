@@ -1158,3 +1158,70 @@ async def test_relationship_notifications_queue_mobile_push_only_for_incoming_ac
         assert args[-1] == f"relationship:42@{target_domain}:{relation_type}"
         if relation_type == "pending_in":
             assert args[6:8] == ("New friend request", "Maple sent you a friend request.")
+
+
+@pytest.mark.asyncio
+async def test_refresh_remote_user_publishes_user_update_to_relationship_viewers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.federation import users as federation_users
+
+    refreshed = User(
+        id=42,
+        origin_domain="remote.example",
+        username="maple",
+        display_name="Maple",
+        avatar_hash="a" * 64,
+        banner_hash="b" * 64,
+        bio="Hello from federation",
+        is_local=False,
+        profile_resolved=True,
+    )
+    session = SimpleNamespace(commit=AsyncMock())
+    redis = SimpleNamespace(eval=AsyncMock(return_value=1))
+    response = SimpleNamespace(
+        status_code=200,
+        content=b"{}",
+        headers={"content-type": "application/json"},
+    )
+    publish = AsyncMock()
+    monkeypatch.setattr(federation_users, "signed_request", AsyncMock(return_value=response))
+    monkeypatch.setattr(
+        federation_users,
+        "decode_federation_response_json",
+        lambda _response: {
+            "id": "42",
+            "origin_domain": "remote.example",
+            "account_type": "human",
+            "username": "maple",
+            "display_name": "Maple",
+            "avatar_hash": "a" * 64,
+            "banner_hash": "b" * 64,
+            "bio": "Hello from federation",
+            "profile_version": 2,
+        },
+    )
+    monkeypatch.setattr(federation_users, "upsert_remote_user", AsyncMock(return_value=refreshed))
+    monkeypatch.setattr(
+        federation_users,
+        "_profile_refresh_topics",
+        AsyncMock(return_value=["user:local.example:7"]),
+    )
+    monkeypatch.setattr(federation_users, "publish_dispatch", publish)
+
+    result = await federation_users.refresh_remote_user(
+        cast(Any, session),
+        cast(Any, SimpleNamespace(domain="local.example")),
+        cast(Any, redis),
+        "maple",
+        "remote.example",
+    )
+
+    assert result is refreshed
+    session.commit.assert_awaited_once()
+    publish.assert_awaited_once()
+    assert publish.await_args.args[1] == "user:local.example:7"
+    assert publish.await_args.args[2] == "USER_UPDATE"
+    assert publish.await_args.args[3]["avatar_hash"] == "a" * 64
+    assert publish.await_args.args[3]["banner_hash"] == "b" * 64
+    assert publish.await_args.args[3]["bio"] == "Hello from federation"

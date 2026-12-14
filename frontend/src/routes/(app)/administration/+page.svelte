@@ -11,6 +11,7 @@
     type InstanceStats
   } from '$lib/components/InstanceStatistics.svelte';
   import ReportExternal from '$lib/components/ReportExternal.svelte';
+  import VideoPlayer from '$lib/components/VideoPlayer.svelte';
   import Icon, { type IconName } from '$lib/components/Icon.svelte';
   import { authenticatedMedia, downloadAuthenticatedMedia } from '$lib/media/authenticated';
   import { onMount } from 'svelte';
@@ -1528,16 +1529,16 @@
                                       : $t('ui_reported_attachment_preview_c0d5978c')}
                                   />
                                 {:else if contentType.startsWith('video/')}
-                                  <video
-                                    use:authenticatedMedia={{
+                                  <VideoPlayer
+                                    authenticated={{
                                       path: reportAttachmentPath(report, attachment, 'original'),
                                       contentType
                                     }}
-                                    controls
-                                    preload="metadata"
-                                  >
-                                    <track kind="captions" />
-                                  </video>
+                                    maxWidth={680}
+                                    maxHeight={420}
+                                    radius="10px"
+                                    label={attachment.filename ?? ''}
+                                  />
                                 {:else}
                                   <audio
                                     use:authenticatedMedia={{
@@ -2100,8 +2101,7 @@
     margin-top: 0.75rem;
   }
 
-  .report-attachment-preview img,
-  .report-attachment-preview video {
+  .report-attachment-preview img {
     display: block;
     width: auto;
     height: auto;

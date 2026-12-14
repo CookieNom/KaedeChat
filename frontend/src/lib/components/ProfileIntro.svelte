@@ -15,21 +15,28 @@
     presence,
     editable = false,
     disabled = false,
-    onSaved
+    onSaved,
+    onEditAvatar
   }: {
     user: UserSummary;
     presence?: string;
     editable?: boolean;
     disabled?: boolean;
     onSaved?: (user: UserSummary) => void;
+    onEditAvatar?: () => void;
   } = $props();
   type Field = 'custom_status' | 'display_name' | 'bio';
   let field = $state<Field | null>(null);
   let draft = $state('');
   let minutes = $state<number | null>(null);
+  let durationError = $state('');
   let busy = $state(false);
   let error = $state('');
   let form = $state<HTMLFormElement>();
+  let brokenAvatarSrc = $state<string | null>(null);
+  const avatarSrc = $derived(
+    user.avatar_hash ? assetUrl(user.avatar_hash, 'thumbnail_128', user) : ''
+  );
   const status = $derived(statusText(user, $statusClock));
   const bubble = $derived(field === 'custom_status' ? draft.trim() : status);
   const expiry = $derived(status ? user.custom_status_expires_at : null);
@@ -37,10 +44,14 @@
   const changed = $derived(
     draft.trim() !== original || (field === 'custom_status' && minutes !== (expiry ? -1 : null))
   );
-  const invalid = $derived(!changed || (field === 'custom_status' && draft.length > 128));
+  const invalid = $derived(
+    !changed ||
+      (field === 'custom_status' && (draft.length > 128 || Boolean(durationError) || minutes === 0))
+  );
   async function edit(key: Field) {
     if (disabled || busy) return;
     error = '';
+    durationError = '';
     draft = key === 'custom_status' ? status : (user[key] ?? '');
     minutes = expiry ? -1 : null;
     field = key;
@@ -92,14 +103,33 @@
   <div class="portrait">
     <div class="picture">
       <span class="face">
-        {#if user.avatar_hash}<img
-            src={assetUrl(user.avatar_hash, 'thumbnail_128', user)}
+        {#if avatarSrc && brokenAvatarSrc !== avatarSrc}<img
+            src={avatarSrc}
             alt=""
+            referrerpolicy="no-referrer"
+            onerror={() => (brokenAvatarSrc = avatarSrc)}
           />{:else}{user.profile_resolved === false
             ? '•'
             : user.username.slice(0, 1).toUpperCase()}{/if}
       </span>
-      {#if editable}<a href={resolve('settings#profile')} aria-label="Change your profile picture"
+      {#if onEditAvatar}
+        <button
+          type="button"
+          class="avatar-trigger"
+          {disabled}
+          aria-label={$t('ui_change_avatar_732392ee')}
+          title={$t('ui_change_avatar_732392ee')}
+          onclick={() => {
+            if (!disabled) onEditAvatar();
+          }}
+        >
+          <span class="avatar-edit-overlay" aria-hidden="true">
+            <Icon name="edit" size={20} />
+          </span>
+        </button>
+      {:else if editable}<a
+          href={resolve('settings#profile')}
+          aria-label="Change your profile picture"
         ></a>{/if}
       {#if presence}<i
           class={presence}
@@ -145,7 +175,13 @@
       }}
     >
       {#if field === 'custom_status'}
-        <StatusField bind:value={draft} bind:minutes expires={expiry} disabled={busy} />
+        <StatusField
+          bind:value={draft}
+          bind:minutes
+          bind:invalidReason={durationError}
+          expires={expiry}
+          disabled={busy}
+        />
       {:else if field === 'display_name'}
         <label
           >{$t('ui_display_name_2b7f6a84')}<input
@@ -223,6 +259,7 @@
   }
   .picture {
     position: relative;
+    z-index: 1;
     flex: none;
   }
   .face {
@@ -247,6 +284,41 @@
   }
   .picture a:hover {
     background: #0003;
+  }
+  .avatar-trigger {
+    position: absolute;
+    inset: 5px;
+    display: grid;
+    place-items: center;
+    padding: 0;
+    border: 0;
+    border-radius: 50%;
+    background: transparent;
+    color: #fff;
+    cursor: pointer;
+    overflow: hidden;
+  }
+  .avatar-trigger:disabled {
+    cursor: not-allowed;
+    filter: none;
+    opacity: 1;
+  }
+  .avatar-trigger:focus-visible {
+    outline: 3px solid var(--focus);
+    outline-offset: 2px;
+  }
+  .avatar-edit-overlay {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    background: rgb(0 0 0 / 50%);
+    opacity: 0;
+    transition: opacity 150ms ease;
+  }
+  .avatar-trigger:not(:disabled):hover .avatar-edit-overlay,
+  .avatar-trigger:not(:disabled):focus-visible .avatar-edit-overlay {
+    opacity: 1;
   }
   .picture i {
     position: absolute;
@@ -347,7 +419,7 @@
     cursor: pointer;
     font-size: 0.84rem;
   }
-  button:not(.primary-button):hover:not(:disabled) {
+  button:not(.primary-button, .avatar-trigger):hover:not(:disabled) {
     background: var(--surface-hover);
     color: var(--text);
   }

@@ -485,5 +485,10 @@ async def refresh_remote_user(
         raise FederationNetworkError("remote profile refresh returned mismatched identity")
     user = await upsert_remote_user(session, settings, profile)
     user.updated_at = datetime.now(UTC)
+    topics = await _profile_refresh_topics(session, user) if user.profile_resolved else []
     await session.commit()
+    if topics:
+        payload = user_payload(user)
+        for topic in topics:
+            await publish_dispatch(redis, topic, "USER_UPDATE", payload)
     return user

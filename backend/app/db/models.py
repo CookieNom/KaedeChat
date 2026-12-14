@@ -4096,10 +4096,10 @@ class GuildScheduledEvent(Base, FederatedIdMixin, TimestampMixin):
             "(entity_type IN (1,2) AND channel_id IS NOT NULL "
             "AND entity_metadata IS NULL) OR "
             "(entity_type = 3 AND channel_id IS NULL "
-            "AND scheduled_end_time IS NOT NULL "
-            "AND entity_metadata IS NOT NULL "
+            "AND (entity_metadata IS NULL OR "
+            "(entity_metadata ? 'location' "
             "AND jsonb_typeof(entity_metadata->'location') = 'string' "
-            "AND char_length(entity_metadata->>'location') BETWEEN 1 AND 100)",
+            "AND char_length(entity_metadata->>'location') BETWEEN 1 AND 100)))",
             name="entity_fields_match_type",
         ),
         CheckConstraint(
@@ -4734,6 +4734,7 @@ class EmojiRoleRestriction(Base):
     role_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
     guild_id: Mapped[int] = mapped_column(BigInteger)
     guild_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
+    allowed: Mapped[bool] = mapped_column(Boolean, server_default=true(), nullable=False)
     __table_args__ = (
         PrimaryKeyConstraint("emoji_id", "emoji_domain", "role_id", "role_domain"),
         ForeignKeyConstraint(

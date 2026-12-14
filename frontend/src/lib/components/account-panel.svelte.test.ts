@@ -53,6 +53,14 @@ it('edits and clears status, persists presence, and exposes profile/account acti
       expect(input.autocomplete).toBe('off');
       expect(input.value).toBe('Reading');
       const duration = document.querySelector('form select') as HTMLSelectElement;
+      expect([...duration.options].map((option) => option.textContent?.trim())).toEqual([
+        "Don't clear",
+        '30 minutes',
+        '1 hour',
+        '4 hours',
+        'Today',
+        'Custom'
+      ]);
       // happy-dom does not expose the selected option via :checked.
       const selected = [...duration.options].find((option) => option.value === '60')!;
       vi.spyOn(duration, 'querySelector').mockReturnValue(selected);
@@ -141,6 +149,142 @@ it('keeps the status editor and shows an error when saving fails', async () => {
     );
     expect(document.querySelector('textarea')).not.toBeNull();
     expect(save.disabled).toBe(false);
+  } finally {
+    await unmount(component);
+  }
+});
+
+it('supports Today and Custom duration and specific-time clear options with validation', async () => {
+  api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path.endsWith('/settings')) return { presence_preference: 'online' };
+    return init ? { ...user, ...JSON.parse(String(init.body)) } : user;
+  });
+  const component = mount(AccountPanel, { target: document.body, props: { user } });
+  try {
+    flushSync();
+    document
+      .querySelector('[popover]')!
+      .dispatchEvent(Object.assign(new Event('toggle'), { newState: 'open' }));
+    await vi.waitFor(() => {
+      flushSync();
+      expect(api).toHaveBeenCalledTimes(2);
+      expect(document.querySelector<HTMLButtonElement>('.status-bubble')?.disabled).toBe(false);
+    });
+
+    // 1. "Today" preset calculates minutes until local midnight
+    flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
+    let clearSelect = document.querySelector<HTMLSelectElement>('form select')!;
+    flushSync(() => {
+      clearSelect.value = 'today';
+      clearSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    document
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/users/@me', expect.objectContaining({ method: 'PATCH' }))
+    );
+    const todayPatch = JSON.parse(
+      String(api.mock.calls.find((call) => call[1]?.method === 'PATCH')?.[1]?.body)
+    );
+    expect(todayPatch.custom_status_duration_minutes).toBeGreaterThanOrEqual(1);
+    expect(todayPatch.custom_status_duration_minutes).toBeLessThanOrEqual(1440);
+
+    // 2. "Custom" -> Duration mode validates bounds and computes minutes
+    api.mockClear();
+    flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
+    clearSelect = document.querySelector<HTMLSelectElement>('form select')!;
+    flushSync(() => {
+      clearSelect.value = 'custom';
+      clearSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const save = document.querySelector<HTMLButtonElement>('form .primary-button')!;
+    const amountInput = document.querySelector<HTMLInputElement>(
+      'input[aria-label="Duration amount"]'
+    )!;
+    const unitSelect = document.querySelector<HTMLSelectElement>(
+      'select[aria-label="Duration unit"]'
+    )!;
+    expect(amountInput.value).toBe('2');
+    expect(unitSelect.value).toBe('hours');
+    expect(save.disabled).toBe(false);
+
+    // Out-of-range (> 7 days) disables Save and explains why
+    flushSync(() => {
+      amountInput.value = '200';
+      amountInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(save.disabled).toBe(true);
+    expect(document.querySelector('.custom-hint.error')?.textContent).toContain('168 hours');
+
+    // Valid custom duration (45 minutes) submits 45
+    flushSync(() => {
+      unitSelect.value = 'minutes';
+      unitSelect.dispatchEvent(new Event('change', { bubbles: true }));
+      amountInput.value = '45';
+      amountInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(save.disabled).toBe(false);
+    document
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/users/@me', {
+        method: 'PATCH',
+        body: JSON.stringify({ custom_status: '🎵 Reading', custom_status_duration_minutes: 45 })
+      })
+    );
+
+    // 3. "Custom" -> Specific time mode validates past vs future times
+    api.mockClear();
+    flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
+    clearSelect = document.querySelector<HTMLSelectElement>('form select')!;
+    flushSync(() => {
+      clearSelect.value = 'custom';
+      clearSelect.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    const specificTimeTab = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role="tab"]')
+    ).find((tab) => tab.textContent?.trim() === 'Specific time')!;
+    flushSync(() => specificTimeTab.click());
+
+    const daySelect = document.querySelector<HTMLSelectElement>('select[aria-label="Clear day"]')!;
+    const timeInput = document.querySelector<HTMLInputElement>('input[aria-label="Clear time"]')!;
+    const saveTimeBtn = document.querySelector<HTMLButtonElement>('form .primary-button')!;
+
+    // Pick Today at 00:00 -> in the past, disables Save
+    flushSync(() => {
+      daySelect.value = '0';
+      daySelect.dispatchEvent(new Event('change', { bubbles: true }));
+      timeInput.value = '00:00';
+      timeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(saveTimeBtn.disabled).toBe(true);
+    expect(document.querySelector('.custom-hint.error')?.textContent).toBe(
+      'Choose a time in the future.'
+    );
+
+    // Pick Tomorrow at 09:30 -> valid future time within 7 days
+    flushSync(() => {
+      daySelect.value = '1';
+      daySelect.dispatchEvent(new Event('change', { bubbles: true }));
+      timeInput.value = '09:30';
+      timeInput.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(saveTimeBtn.disabled).toBe(false);
+    expect(document.querySelector('.custom-hint')?.textContent).toContain('Clears in');
+
+    document
+      .querySelector('form')!
+      .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+    await vi.waitFor(() =>
+      expect(api).toHaveBeenCalledWith('/users/@me', expect.objectContaining({ method: 'PATCH' }))
+    );
+    const specificPatch = JSON.parse(
+      String(api.mock.calls.find((call) => call[1]?.method === 'PATCH')?.[1]?.body)
+    );
+    expect(specificPatch.custom_status_duration_minutes).toBeGreaterThan(0);
+    expect(specificPatch.custom_status_duration_minutes).toBeLessThanOrEqual(2880);
   } finally {
     await unmount(component);
   }

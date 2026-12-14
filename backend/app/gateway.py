@@ -353,11 +353,42 @@ return {allowed and 1 or 0, math.max(client_retry, global_retry), math.floor(glo
 
 CLAIM_USER_SESSION_SCRIPT = """
 redis.call('ZREMRANGEBYSCORE', KEYS[1], '-inf', tonumber(ARGV[2]))
-if redis.call('ZCARD', KEYS[1]) >= tonumber(ARGV[1]) then return 0 end
+local limit = tonumber(ARGV[1])
+if redis.call('ZCARD', KEYS[1]) >= limit then
+    -- Only request candidate keys on the full path. Dragonfly requires every
+    -- key accessed by the script to be explicitly declared.
+    if #KEYS == 2 then return redis.call('ZRANGE', KEYS[1], 0, limit - 1) end
+    for i = 1, #ARGV - 4 do
+        local owner, session, progress = unpack(KEYS, 3 * i, 3 * i + 2)
+        -- A pending reservation has no auth_session_id yet. Keep it even
+        -- during the brief interval before its connection owner is set.
+        if redis.call('EXISTS', owner) == 0
+            and (redis.call('EXISTS', session) == 0
+                or redis.call('HEXISTS', session, 'auth_session_id') == 1)
+            and redis.call('ZREM', KEYS[1], ARGV[4 + i]) == 1 then
+            redis.call('DEL', session, progress)
+            break
+        end
+    end
+    if redis.call('ZCARD', KEYS[1]) >= limit then return 0 end
+end
 redis.call('HSET', KEYS[2], 'reserved', '1')
 redis.call('EXPIRE', KEYS[2], 15)
 redis.call('ZADD', KEYS[1], tonumber(ARGV[2]) + 15000, ARGV[3])
 redis.call('EXPIRE', KEYS[1], tonumber(ARGV[4]))
+return 1
+"""
+
+RESUME_USER_SESSION_SCRIPT = """
+-- A fresh connection may have reclaimed this slot since the resume snapshot.
+if redis.call('HGET', KEYS[1], 'auth_session_id') ~= ARGV[1] then return 0 end
+if not redis.call('ZSCORE', KEYS[3], ARGV[4]) then return 0 end
+redis.call('SET', KEYS[2], ARGV[2], 'EX', ARGV[3])
+redis.call('ZADD', KEYS[3], ARGV[5], ARGV[4])
+-- Keep the original identity and progress alive while replay is in flight.
+redis.call('EXPIRE', KEYS[1], ARGV[6])
+redis.call('EXPIRE', KEYS[4], ARGV[6])
+redis.call('EXPIRE', KEYS[3], tonumber(ARGV[6]) + 60)
 return 1
 """
 
@@ -1297,6 +1328,14 @@ def session_progress_key(session_id: str) -> str:
     return f"{session_key(session_id)}:progress"
 
 
+def connection_owner_key(session_id: str) -> str:
+    return f"gateway:connection-owner:{session_id}"
+
+
+def user_sessions_key(user: User) -> str:
+    return f"gateway:user-sessions:{user.origin_domain}:{user.id}"
+
+
 def encode_gateway_progress(cursors: dict[str, int], topics: list[str]) -> str:
     return json.dumps(
         {"cursors": cursors, "topics": topics},
@@ -1320,17 +1359,55 @@ def decode_gateway_progress(raw: object) -> tuple[dict[str, int], list[str]]:
 
 
 async def claim_user_gateway_session(redis: Redis, user: User, session_id: str) -> bool:
+    """Keep resume history bounded by reclaiming the oldest disconnected slot when full."""
+    keys = [user_sessions_key(user), session_key(session_id)]
+    args = [
+        str(USER_SESSION_LIMIT),
+        str(int(time.time() * 1000)),
+        session_id,
+        str(SESSION_TTL_SECONDS + 60),
+    ]
+    result = await cast(
+        Awaitable[object],
+        redis.eval(CLAIM_USER_SESSION_SCRIPT, len(keys), *keys, *args),
+    )
+    if not isinstance(result, list):
+        return bool(result)
+    for candidate in result:
+        keys.extend(
+            (
+                connection_owner_key(candidate),
+                session_key(candidate),
+                session_progress_key(candidate),
+            )
+        )
+        args.append(candidate)
+    return bool(
+        await cast(
+            Awaitable[object],
+            redis.eval(CLAIM_USER_SESSION_SCRIPT, len(keys), *keys, *args),
+        )
+    )
+
+
+async def resume_user_gateway_session(
+    redis: Redis, user: User, session_id: str, auth_session_id: str, owner: str
+) -> bool:
     result = await cast(
         Awaitable[object],
         redis.eval(
-            CLAIM_USER_SESSION_SCRIPT,
-            2,
-            f"gateway:user-sessions:{user.origin_domain}:{user.id}",
+            RESUME_USER_SESSION_SCRIPT,
+            4,
             session_key(session_id),
-            str(USER_SESSION_LIMIT),
-            str(int(time.time() * 1000)),
+            connection_owner_key(session_id),
+            user_sessions_key(user),
+            session_progress_key(session_id),
+            auth_session_id,
+            owner,
+            str(CONNECTION_OWNER_TTL_SECONDS),
             session_id,
-            str(SESSION_TTL_SECONDS + 60),
+            str(int(time.time() * 1000) + SESSION_TTL_SECONDS * 1000),
+            str(SESSION_TTL_SECONDS),
         ),
     )
     return bool(result)
@@ -1342,17 +1419,17 @@ async def touch_gateway_session(redis: Redis, session_id: str) -> None:
     if user_id is None or domain is None:
         return
     expires_at_ms = int(time.time() * 1000) + SESSION_TTL_SECONDS * 1000
-    user_sessions_key = f"gateway:user-sessions:{domain}:{user_id}"
-    await redis.zadd(user_sessions_key, {session_id: expires_at_ms})
-    await redis.expire(user_sessions_key, SESSION_TTL_SECONDS + 60)
+    index = f"gateway:user-sessions:{domain}:{user_id}"
+    # A late write from a replaced connection must not recreate a reclaimed slot.
+    await redis.zadd(index, {session_id: expires_at_ms}, xx=True)
+    await redis.expire(index, SESSION_TTL_SECONDS + 60)
 
 
 async def discard_gateway_session(redis: Redis, user: User, session_id: str) -> None:
     """Remove a fresh handshake that never became resumable."""
-    user_sessions_key = f"gateway:user-sessions:{user.origin_domain}:{user.id}"
     async with redis.pipeline(transaction=True) as pipeline:
         pipeline.delete(session_key(session_id), session_progress_key(session_id))
-        pipeline.zrem(user_sessions_key, session_id)
+        pipeline.zrem(user_sessions_key(user), session_id)
         await pipeline.execute()
 
 
@@ -2676,7 +2753,7 @@ async def fanout_loop(
                 await websocket.send_json({"op": GatewayOp.INVALID_SESSION, "d": False})
                 return
             channel = str(message["channel"])
-            if channel == f"gateway:connection-owner:{gateway_session_id}":
+            if channel == connection_lock_key:
                 if not secrets.compare_digest(str(message["data"]), connection_owner):
                     await websocket.send_json({"op": GatewayOp.INVALID_SESSION, "d": False})
                     return
@@ -2803,7 +2880,7 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
         pubsub = await subscription_hub.open()
         if op == GatewayOp.RESUME:
             gateway_session_id = str(data.get("session_id") or "")
-            connection_lock_key = f"gateway:connection-owner:{gateway_session_id}"
+            connection_lock_key = connection_owner_key(gateway_session_id)
             connection_owner = secrets.token_urlsafe(16)
             stored = await redis.hgetall(  # type: ignore[misc]
                 session_key(gateway_session_id)
@@ -2861,11 +2938,11 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
                 log.info("gateway_resume_rejected", reason="topic_membership_changed")
                 await websocket.send_json({"op": GatewayOp.INVALID_SESSION, "d": False})
                 return
-            await redis.set(
-                connection_lock_key,
-                connection_owner,
-                ex=CONNECTION_OWNER_TTL_SECONDS,
-            )
+            if not await resume_user_gateway_session(
+                redis, user, gateway_session_id, grant.session_id, connection_owner
+            ):
+                await websocket.send_json({"op": GatewayOp.INVALID_SESSION, "d": False})
+                return
             channels = [
                 *(f"dispatch:{topic}" for topic in topics),
                 f"auth:revoke:{grant.session_id}",
@@ -2932,7 +3009,7 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
                 )
                 return
             fresh_session = (user, gateway_session_id)
-            connection_lock_key = f"gateway:connection-owner:{gateway_session_id}"
+            connection_lock_key = connection_owner_key(gateway_session_id)
             connection_owner = secrets.token_urlsafe(16)
             if not await redis.set(
                 connection_lock_key,

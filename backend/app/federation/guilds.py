@@ -18,6 +18,7 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from app.automod.schemas import AutoModActionInput, AutoModRuleCreate
 from app.chat.custom_emojis import (
+    add_emoji_role_rules,
     canonical_reaction_emoji,
     canonical_unicode_reaction_emoji,
 )
@@ -36,6 +37,7 @@ from app.chat.e2ee_membership import (
     GUILD_E2EE_OPTIONAL_REKEY_EVENTS,
     pause_guild_e2ee_for_membership_change,
 )
+from app.chat.expression_events import EmojiRoles
 from app.chat.message_flags import (
     MESSAGE_FLAG_HAS_SNAPSHOT,
     MESSAGE_FLAG_IS_COMPONENTS_V2,
@@ -1718,6 +1720,32 @@ def _event_ref(
     )
 
 
+def _emoji_role_rules(
+    raw: dict[str, Any], guild_id: int, guild_domain: str
+) -> dict[tuple[int, str], bool]:
+    rules: dict[tuple[int, str], bool] = {}
+    for field, allowed in (("roles", True), ("denied_roles", False)):
+        refs = raw.get(field, [])
+        if not isinstance(refs, list) or len(refs) > 100:
+            raise ValueError("emoji roles are invalid")
+        for ref in refs:
+            if not isinstance(ref, str) or "@" not in ref:
+                raise ValueError("emoji role reference is invalid")
+            raw_id, raw_domain = ref.rsplit("@", 1)
+            role_id = database_snowflake(raw_id, "emoji role id")
+            if normalize_domain(raw_domain) != guild_domain or (allowed and role_id == guild_id):
+                raise ValueError("emoji role is outside the guild or invalid")
+            key = (role_id, guild_domain)
+            if key in rules:
+                raise ValueError("emoji roles must be unique")
+            rules[key] = allowed
+    if any(rules.values()) and any(
+        not allowed and role_id != guild_id for (role_id, _), allowed in rules.items()
+    ):
+        raise ValueError("emoji allow lists may only deny @everyone")
+    return rules
+
+
 def _event_datetime(raw: object, label: str, *, optional: bool = False) -> datetime | None:
     if raw is None and optional:
         return None
@@ -1993,15 +2021,14 @@ async def _validated_scheduled_event(
         raise ValueError("scheduled event entity authority is invalid")
     metadata = raw.get("entity_metadata")
     if entity_type == 3:
-        if not isinstance(metadata, dict):
-            raise ValueError("external scheduled event metadata is invalid")
-        _projection_text(
-            metadata.get("location"),
-            "scheduled event location",
-            maximum=100,
-        )
-        if end is None:
-            raise ValueError("external scheduled event end is required")
+        if metadata is not None:
+            if not isinstance(metadata, dict):
+                raise ValueError("external scheduled event metadata is invalid")
+            _projection_text(
+                metadata.get("location"),
+                "scheduled event location",
+                maximum=100,
+            )
     elif metadata is not None:
         raise ValueError("channel scheduled event metadata is invalid")
     recurrence = validate_recurrence_projection(
@@ -4092,7 +4119,6 @@ async def apply_guild_mutation_event(
             name = raw.get("name")
             media_hash = raw.get("media_hash")
             available = raw.get("available", True)
-            role_refs = raw.get("roles", [])
             if (
                 not isinstance(name, str)
                 or re.fullmatch(r"[A-Za-z0-9_]{2,32}", name) is None
@@ -4100,30 +4126,19 @@ async def apply_guild_mutation_event(
                 or re.fullmatch(r"[0-9a-f]{64}", media_hash) is None
                 or not isinstance(raw.get("animated"), bool)
                 or not isinstance(available, bool)
-                or not isinstance(role_refs, list)
-                or len(role_refs) > 100
             ):
                 raise ValueError("emoji mutation fields are invalid")
-            parsed_roles: list[tuple[int, str]] = []
-            for role_ref in role_refs:
-                if not isinstance(role_ref, str) or "@" not in role_ref:
-                    raise ValueError("emoji mutation role reference is invalid")
-                raw_id, raw_domain = role_ref.rsplit("@", 1)
-                resolved_role = (
-                    database_snowflake(raw_id, "emoji role id"),
-                    normalize_domain(raw_domain),
+            rules = _emoji_role_rules(raw, locked.id, locked.origin_domain)
+            if rules:
+                existing = await session.execute(
+                    select(Role.id, Role.origin_domain).where(
+                        Role.guild_id == locked.id,
+                        Role.guild_domain == locked.origin_domain,
+                        tuple_(Role.id, Role.origin_domain).in_(list(rules)),
+                    )
                 )
-                if resolved_role[1] != locked.origin_domain or resolved_role[0] == locked.id:
-                    raise ValueError("emoji mutation role is outside the guild")
-                role = await session.get(Role, resolved_role)
-                if role is None or (role.guild_id, role.guild_domain) != (
-                    locked.id,
-                    locked.origin_domain,
-                ):
+                if set(existing.tuples()) != set(rules):
                     raise ValueError("emoji mutation role does not exist")
-                parsed_roles.append(resolved_role)
-            if len(parsed_roles) != len(set(parsed_roles)):
-                raise ValueError("emoji mutation roles must be unique")
             duplicate_name = await session.scalar(
                 select(Emoji.id).where(
                     Emoji.guild_id == locked.id,
@@ -4162,17 +4177,7 @@ async def apply_guild_mutation_event(
                     EmojiRoleRestriction.emoji_domain == emoji.origin_domain,
                 )
             )
-            for role_id, role_domain in parsed_roles:
-                session.add(
-                    EmojiRoleRestriction(
-                        emoji_id=emoji.id,
-                        emoji_domain=emoji.origin_domain,
-                        role_id=role_id,
-                        role_domain=role_domain,
-                        guild_id=locked.id,
-                        guild_domain=locked.origin_domain,
-                    )
-                )
+            add_emoji_role_rules(session, emoji, rules)
             dispatch_type = (
                 "GUILD_EMOJI_CREATE" if event_type.endswith("create") else "GUILD_EMOJI_UPDATE"
             )
@@ -5877,6 +5882,10 @@ def validate_guild_snapshot(
             raise ValueError("guild snapshot emoji media identity is invalid")
         if not isinstance(raw.get("animated"), bool):
             raise ValueError("guild snapshot emoji animation flag is invalid")
+        if not isinstance(raw.get("available", True), bool):
+            raise ValueError("guild snapshot emoji availability flag is invalid")
+        if not role_refs.issuperset(_emoji_role_rules(raw, guild_id, origin)):
+            raise ValueError("guild snapshot emoji role does not exist")
         _event_resource_version(raw, "emoji")
         emoji_refs.add(ref)
         emoji_names.add(name.casefold())
@@ -6250,6 +6259,7 @@ def guild_snapshot_payload(
     overwrites: list[ChannelOverwrite],
     *,
     emojis: list[Emoji] | None = None,
+    emoji_roles: EmojiRoles | None = None,
     stickers: list[Sticker] | None = None,
     thread_members: list[ThreadMember] | None = None,
     member_snapshot_at: datetime,
@@ -6440,6 +6450,11 @@ def guild_snapshot_payload(
                 "guild_domain": item.guild_domain,
                 "name": item.name,
                 "animated": item.animated,
+                "available": item.available,
+                "roles": emoji_roles[(item.id, item.origin_domain)][0] if emoji_roles else [],
+                "denied_roles": emoji_roles[(item.id, item.origin_domain)][1]
+                if emoji_roles
+                else [],
                 "media_hash": item.media_hash,
                 "version": item.updated_at.isoformat(),
             }
@@ -6760,6 +6775,20 @@ async def apply_guild_snapshot(
         channel_version = _apply_event_resource_version(loaded_channel, raw, "channel")
         if channel_version is not None:
             versioned_resources.append((loaded_channel, channel_version))
+    # Legacy snapshots omitted restrictions. Only replace explicit projections.
+    projected_emoji_ids = [
+        int(raw["id"])
+        for raw in snapshot.get("emojis", [])
+        if "roles" in raw or "denied_roles" in raw
+    ]
+    if projected_emoji_ids:
+        await session.execute(
+            delete(EmojiRoleRestriction).where(
+                EmojiRoleRestriction.guild_id == guild.id,
+                EmojiRoleRestriction.guild_domain == origin,
+                EmojiRoleRestriction.emoji_id.in_(projected_emoji_ids),
+            )
+        )
     for raw in snapshot.get("emojis", []):
         loaded_emoji = await session.get(Emoji, (int(raw["id"]), str(raw["origin_domain"])))
         if loaded_emoji is None:
@@ -6779,6 +6808,9 @@ async def apply_guild_snapshot(
         loaded_emoji.name = str(raw["name"])
         loaded_emoji.animated = bool(raw["animated"])
         loaded_emoji.media_hash = str(raw["media_hash"])
+        if "available" in raw:
+            loaded_emoji.available = raw["available"]
+        add_emoji_role_rules(session, loaded_emoji, _emoji_role_rules(raw, guild.id, origin))
         emoji_version = _apply_event_resource_version(loaded_emoji, raw, "emoji")
         if emoji_version is not None:
             versioned_resources.append((loaded_emoji, emoji_version))

@@ -365,10 +365,44 @@ export function validatePreparedForwardResponse(
   return { source, destinations };
 }
 
+function matchesForwardSource(
+  message: Record<string, unknown>,
+  sourceMessageRef: string,
+  nonce: string
+): boolean {
+  // Public snapshots hide the source IDs. The prepared proof binds the
+  // echoed nonce to both the source and this destination.
+  if (message.forwarded_message_id === null && message.forwarded_message_domain === null) {
+    const snapshots = message.message_snapshots;
+    if (
+      message.forwarded_message_ref !== null ||
+      message.client_nonce !== nonce ||
+      !Array.isArray(snapshots) ||
+      snapshots.length !== 1 ||
+      record(message.message_reference, 'Forward reference').type !== 1
+    )
+      return false;
+    const snapshot = record(snapshots[0], 'Forward snapshot');
+    return (
+      exactFields(snapshot, ['message']) &&
+      snapshot.message !== null &&
+      typeof snapshot.message === 'object' &&
+      !Array.isArray(snapshot.message)
+    );
+  }
+  return (
+    (message.client_nonce == null || message.client_nonce === nonce) &&
+    typeof message.forwarded_message_id === 'string' &&
+    typeof message.forwarded_message_domain === 'string' &&
+    `${message.forwarded_message_id}@${message.forwarded_message_domain}` === sourceMessageRef &&
+    (message.forwarded_message_ref == null || message.forwarded_message_ref === sourceMessageRef)
+  );
+}
+
 export function validateForwardMessageResult(
   value: unknown,
   sourceMessageRef: string,
-  requestedDestinations: ReadonlySet<string>
+  requestedDestinations: ReadonlyMap<string, string>
 ): ForwardMessageResult {
   const raw = record(value, 'Forward result');
   if (
@@ -386,22 +420,17 @@ export function validateForwardMessageResult(
     const messageRef = parseCanonicalEntityRef(
       `${String(message.id)}@${String(message.origin_domain)}`
     );
-    const forwardedRef =
-      typeof message.forwarded_message_id === 'string' &&
-      typeof message.forwarded_message_domain === 'string'
-        ? `${message.forwarded_message_id}@${message.forwarded_message_domain}`
-        : null;
+    const nonce = requestedDestinations.get(String(item.destination_channel_ref));
     if (
       !exactFields(item, ['destination_channel_ref', 'message']) ||
       !destination ||
-      !requestedDestinations.has(String(item.destination_channel_ref)) ||
+      !nonce ||
       observed.has(String(item.destination_channel_ref)) ||
       !messageRef ||
       messageRef.origin_domain !== destination.origin_domain ||
       message.channel_id !== destination.id ||
       message.channel_domain !== destination.origin_domain ||
-      forwardedRef !== sourceMessageRef ||
-      (message.forwarded_message_ref != null && message.forwarded_message_ref !== sourceMessageRef)
+      !matchesForwardSource(message, sourceMessageRef, nonce)
     ) {
       throw new Error('Forward result changed its requested lineage.');
     }
@@ -431,7 +460,7 @@ export function validateForwardMessageResult(
   });
   if (
     observed.size !== requestedDestinations.size ||
-    [...requestedDestinations].some((destination) => !observed.has(destination))
+    [...requestedDestinations.keys()].some((destination) => !observed.has(destination))
   ) {
     throw new Error('Forward result omitted a requested destination.');
   }
@@ -861,6 +890,6 @@ export async function executePreparedForward({
   return validateForwardMessageResult(
     await submitPreparedMessageForward(sourceChannelRef, sourceMessageRef, refreshedMessages),
     sourceMessageRef,
-    new Set(requested.keys())
+    requested
   );
 }

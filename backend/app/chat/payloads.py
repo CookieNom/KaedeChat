@@ -123,7 +123,11 @@ def guild_payload(guild: Guild) -> dict[str, object]:
     }
 
 
-def emoji_payload(emoji: Emoji, role_ids: list[str] | None = None) -> dict[str, object]:
+def emoji_payload(
+    emoji: Emoji,
+    role_ids: list[str] | None = None,
+    denied_role_ids: list[str] | None = None,
+) -> dict[str, object]:
     return {
         "id": str(emoji.id),
         "origin_domain": emoji.origin_domain,
@@ -133,6 +137,7 @@ def emoji_payload(emoji: Emoji, role_ids: list[str] | None = None) -> dict[str, 
         "animated": emoji.animated,
         "available": True if emoji.available is None else emoji.available,
         "roles": role_ids or [],
+        "denied_roles": denied_role_ids or [],
         "media_hash": emoji.media_hash,
         "creator_id": str(emoji.creator_id),
         "creator_domain": emoji.creator_domain,

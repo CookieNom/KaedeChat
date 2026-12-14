@@ -2,7 +2,16 @@
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
   import ForumEmojiField from '$lib/components/ForumEmojiField.svelte';
-  import { customEmojiToken } from '$lib/chat/emojis';
+  import {
+    canonicalizeEmojiRoleRules,
+    customEmojiToken,
+    emojiRoleRulesEqual,
+    isEmojiEveryoneAllowed,
+    isEmojiRoleAllowed,
+    setEmojiRoleAllowed,
+    sortEmojiPermissionRoles,
+    summarizeEmojiRoleAccess
+  } from '$lib/chat/emojis';
   import ColorPicker from '$lib/components/ColorPicker.svelte';
   import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
   import { t } from '$lib/ui/locale';
@@ -289,6 +298,8 @@
   let guildAssetStage = $state<GuildAssetStage | null>(null);
   let guildAssetProgress = $state(0);
   let guildAssetError = $state('');
+  let guildIconInput = $state<HTMLInputElement | null>(null);
+  let guildBannerInput = $state<HTMLInputElement | null>(null);
   let emojiName = $state('');
   let emojiFile = $state<File | null>(null);
   let emojiContentType = $state('');
@@ -297,7 +308,11 @@
   let emojiBusy = $state(false);
   let emojiError = $state('');
   let emojiSelectionToken = 0;
-  let emojiDrafts = $state<Record<string, { name: string; roles: string[] }>>({});
+  let emojiDrafts = $state<
+    Record<string, { name: string; roles: string[]; denied_roles: string[] }>
+  >({});
+  let editingEmojiKey = $state<string | null>(null);
+  let emojiRoleSearch = $state('');
   let stickerName = $state('');
   let stickerDescription = $state('');
   let stickerFile = $state<File | null>(null);
@@ -532,6 +547,8 @@
     emojiBusy = false;
     emojiError = '';
     emojiDrafts = {};
+    editingEmojiKey = null;
+    emojiRoleSearch = '';
     stickerName = '';
     stickerDescription = '';
     stickerFile = null;
@@ -675,13 +692,17 @@
 
   function initializeExpressionDrafts(target: Guild) {
     emojiDrafts = Object.fromEntries(
-      (target.emojis ?? []).map((emoji) => [
-        entityKey(emoji),
-        {
-          name: emoji.name,
-          roles: [...(emoji.roles ?? [])]
-        }
-      ])
+      (target.emojis ?? []).map((emoji) => {
+        const canonical = canonicalizeEmojiRoleRules(target, emoji);
+        return [
+          entityKey(emoji),
+          {
+            name: emoji.name,
+            roles: canonical.roles,
+            denied_roles: canonical.denied_roles
+          }
+        ];
+      })
     );
     stickerDrafts = Object.fromEntries(
       (target.stickers ?? []).map((sticker) => [
@@ -828,12 +849,21 @@
     return canEditExpression(sticker.creator_id, sticker.creator_domain);
   }
 
-  function canEditEmojiRoleRestrictions(emoji: CustomEmoji): boolean {
-    if (!canEditEmoji(emoji)) return false;
-    return (emoji.roles ?? []).every((reference) => {
-      const role = guild?.roles?.find((candidate) => entityRef(candidate) === reference);
-      return Boolean(role && canManageExpressionRole(role));
+  const sortedEmojiRoles = $derived(guild ? sortEmojiPermissionRoles(guild) : []);
+  const filteredEmojiRoles = $derived.by(() => {
+    const query = emojiRoleSearch.trim().toLowerCase();
+    if (!query || !guild) return sortedEmojiRoles;
+    return sortedEmojiRoles.filter((role) => {
+      const label = role.id === guild?.id ? '@everyone' : role.name;
+      return label.toLowerCase().includes(query);
     });
+  });
+
+  function toggleEditingEmoji(emoji: CustomEmoji) {
+    if (emojiBusy || !canEditEmoji(emoji)) return;
+    const key = entityKey(emoji);
+    editingEmojiKey = editingEmojiKey === key ? null : key;
+    emojiRoleSearch = '';
   }
 
   function canReorderRole(role: Role): boolean {
@@ -1234,6 +1264,13 @@
         )
       )
         return $t('ui_emoji_names_use_2_32_letters_numbers_or_under_d0100112');
+      if (
+        changedEmojis.some((item) => {
+          const rules = emojiDrafts[entityKey(item)];
+          return rules.roles.length > 100 || rules.denied_roles.length > 100;
+        })
+      )
+        return $t('emoji_role_limit');
       for (const sticker of changedStickers) {
         const reason = stickerValidation(sticker);
         if (reason) return reason;
@@ -2315,9 +2352,11 @@
           created
         ]
       };
+      const createdRules = canonicalizeEmojiRoleRules(guild, created);
       patchEmojiDraft(created, {
         name: created.name,
-        roles: created.roles ?? []
+        roles: createdRules.roles,
+        denied_roles: createdRules.denied_roles
       });
       emojiSelectionToken += 1;
       emojiName = '';
@@ -2348,6 +2387,10 @@
       await api(`/guilds/${encodeURIComponent(guildId)}/emojis/${encodeURIComponent(emoji.id)}`, {
         method: 'DELETE'
       });
+      if (editingEmojiKey === entityKey(emoji)) {
+        editingEmojiKey = null;
+        emojiRoleSearch = '';
+      }
       guild = {
         ...guild,
         emojis: (guild.emojis ?? []).filter((item) => entityKey(item) !== entityKey(emoji))
@@ -2360,46 +2403,67 @@
     }
   }
 
-  function patchEmojiDraft(emoji: CustomEmoji, patch: Partial<{ name: string; roles: string[] }>) {
+  function patchEmojiDraft(
+    emoji: CustomEmoji,
+    patch: Partial<{ name: string; roles: string[]; denied_roles: string[] }>
+  ) {
     const key = entityKey(emoji);
+    const fallbackRules = guild
+      ? canonicalizeEmojiRoleRules(guild, emoji)
+      : { roles: emoji.roles ?? [], denied_roles: emoji.denied_roles ?? [] };
     emojiDrafts = {
       ...emojiDrafts,
       [key]: {
         ...(emojiDrafts[key] ?? {
           name: emoji.name,
-          roles: emoji.roles ?? []
+          roles: fallbackRules.roles,
+          denied_roles: fallbackRules.denied_roles
         }),
         ...patch
       }
     };
   }
 
+  function toggleEmojiRoleAllowance(emoji: CustomEmoji, role: Role, allowed: boolean) {
+    if (!guild || emojiBusy || !canEditEmoji(emoji) || !canManageExpressionRole(role)) return;
+    const key = entityKey(emoji);
+    const current = emojiDrafts[key] ?? {
+      name: emoji.name,
+      ...canonicalizeEmojiRoleRules(guild, emoji)
+    };
+    const roleRefValue = entityRef(role);
+    if (isEmojiRoleAllowed(guild, roleRefValue, current) === allowed) return;
+    patchEmojiDraft(emoji, setEmojiRoleAllowed(guild, current, roleRefValue, allowed));
+  }
+
   function emojiDirty(emoji: CustomEmoji) {
     const value = emojiDrafts[entityKey(emoji)];
-    return (
-      !!value &&
-      (value.name.trim() !== emoji.name ||
-        (canEditEmojiRoleRestrictions(emoji) &&
-          JSON.stringify([...value.roles].sort()) !==
-            JSON.stringify([...(emoji.roles ?? [])].sort())))
-    );
+    if (!value || !guild) return false;
+    return value.name.trim() !== emoji.name || !emojiRoleRulesEqual(guild, value, emoji);
   }
 
   async function updateEmoji(emoji: CustomEmoji) {
-    if (!emojiDirty(emoji)) return;
+    if (emojiBusy || !canEditEmoji(emoji) || !emojiDirty(emoji)) return;
     const draftValue = emojiDrafts[entityKey(emoji)];
     if (!guild || !draftValue || !canEditEmoji(emoji) || emojiBusy) return;
     emojiBusy = true;
     emojiError = '';
     error = '';
     try {
+      const canonicalRules = canonicalizeEmojiRoleRules(guild, draftValue);
+      const roleChanged = !emojiRoleRulesEqual(guild, canonicalRules, emoji);
       const updated = await api<CustomEmoji>(
         `/guilds/${encodeURIComponent(guildId)}/emojis/${encodeURIComponent(emoji.id)}`,
         {
           method: 'PATCH',
           body: JSON.stringify({
             name: draftValue.name.trim(),
-            ...(canEditEmojiRoleRestrictions(emoji) ? { role_ids: draftValue.roles } : {})
+            ...(roleChanged
+              ? {
+                  role_ids: canonicalRules.roles,
+                  denied_role_ids: canonicalRules.denied_roles
+                }
+              : {})
           })
         }
       );
@@ -2409,9 +2473,11 @@
           entityKey(item) === entityKey(updated) ? updated : item
         )
       };
+      const updatedRules = canonicalizeEmojiRoleRules(guild, updated);
       patchEmojiDraft(updated, {
         name: updated.name,
-        roles: updated.roles ?? []
+        roles: updatedRules.roles,
+        denied_roles: updatedRules.denied_roles
       });
       notice = `:${updated.name}: was updated.`;
     } catch (caught) {
@@ -4431,15 +4497,54 @@
                 {:else}
                   <span aria-hidden="true"></span>
                 {/if}
+                {#if canManageGuildAssets}
+                  <button
+                    type="button"
+                    class="profile-banner-trigger"
+                    disabled={busy}
+                    aria-label={$t('ui_change_banner_6ca19843')}
+                    title={$t('ui_change_banner_6ca19843')}
+                    onclick={() => {
+                      if (!busy) guildBannerInput?.click();
+                    }}
+                  >
+                    <span class="profile-media-overlay" aria-hidden="true">
+                      <Icon name="image" size={16} />
+                      <span>{$t('ui_change_banner_6ca19843')}</span>
+                    </span>
+                  </button>
+                {/if}
               </div>
               <div class="profile-card-body">
-                <span class="avatar avatar-large guild-avatar">
-                  {#if guild.icon_hash}
-                    <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
-                  {:else}
-                    {guild.name.slice(0, 2).toUpperCase()}
-                  {/if}
-                </span>
+                {#if canManageGuildAssets}
+                  <button
+                    type="button"
+                    class="avatar avatar-large guild-avatar guild-avatar-trigger"
+                    disabled={busy}
+                    aria-label={$t('ui_change_icon_87f2c4e6')}
+                    title={$t('ui_change_icon_87f2c4e6')}
+                    onclick={() => {
+                      if (!busy) guildIconInput?.click();
+                    }}
+                  >
+                    {#if guild.icon_hash}
+                      <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
+                    {:else}
+                      {guild.name.slice(0, 2).toUpperCase()}
+                    {/if}
+                    <span class="profile-avatar-overlay" aria-hidden="true">
+                      <Icon name="edit" size={20} />
+                    </span>
+                  </button>
+                {:else}
+                  <span class="avatar avatar-large guild-avatar">
+                    {#if guild.icon_hash}
+                      <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
+                    {:else}
+                      {guild.name.slice(0, 2).toUpperCase()}
+                    {/if}
+                  </span>
+                {/if}
                 <div class="profile-identity">
                   <strong>{name || guild.name}</strong>
                   <span>{guild.origin_domain}</span>
@@ -4457,13 +4562,14 @@
                     <label class="secondary-button">
                       <Icon name="server" size={16} />{$t('ui_change_icon_87f2c4e6')}
                       <input
+                        bind:this={guildIconInput}
                         class="visually-hidden"
                         type="file"
                         accept="image/png,image/jpeg,image/gif,image/webp"
                         disabled={busy}
                         onchange={(event) => {
                           const file = event.currentTarget.files?.[0];
-                          if (file) void uploadGuildAsset('icon', file);
+                          if (file && !busy) void uploadGuildAsset('icon', file);
                           event.currentTarget.value = '';
                         }}
                       />
@@ -4481,13 +4587,14 @@
                     <label class="secondary-button">
                       <Icon name="image" size={16} />{$t('ui_change_banner_6ca19843')}
                       <input
+                        bind:this={guildBannerInput}
                         class="visually-hidden"
                         type="file"
                         accept="image/png,image/jpeg,image/gif,image/webp"
                         disabled={busy}
                         onchange={(event) => {
                           const file = event.currentTarget.files?.[0];
-                          if (file) void uploadGuildAsset('banner', file);
+                          if (file && !busy) void uploadGuildAsset('banner', file);
                           event.currentTarget.value = '';
                         }}
                       />
@@ -5483,7 +5590,7 @@
                               {/if}
                             </div>
                             <div class="webhook-fields">
-                              <label class="form-field compact-field webhook-name-field">
+                              <label class="form-field compact-field">
                                 <span
                                   >{$t('ui_name_dcd1d522')}
                                   <small
@@ -5733,20 +5840,72 @@
             {/if}
             <div class="emoji-management-grid">
               {#each guild?.emojis ?? [] as emoji (entityKey(emoji))}
+                {@const emojiKey = entityKey(emoji)}
                 {@const editable = canEditEmoji(emoji)}
-                <article class="emoji-management-item expression-management-item">
-                  {#if emoji.media_hash}
-                    <img
-                      src={assetUrl(emoji.media_hash, 'thumbnail_128', emoji.origin_domain)}
-                      alt={`:${emoji.name}:`}
-                    />
-                  {/if}
-                  {#if emojiDrafts[entityKey(emoji)]}
-                    <div class="expression-fields">
+                {@const draft = emojiDrafts[emojiKey]}
+                {@const isEditing = editable && editingEmojiKey === emojiKey && Boolean(draft)}
+                {@const displayName = (draft?.name ?? emoji.name).trim() || emoji.name}
+                {@const dirty = editable && emojiDirty(emoji)}
+                {@const roleAccessSummary = summarizeEmojiRoleAccess(guild, draft ?? emoji, $t)}
+                <article
+                  class="emoji-management-item"
+                  class:emoji-management-item-expanded={isEditing}
+                >
+                  {#if isEditing && draft}
+                    {@const everyoneAllowed = isEmojiEveryoneAllowed(guild, draft)}
+                    <div class="emoji-editor-header">
+                      <div class="emoji-editor-identity">
+                        {#if emoji.media_hash}
+                          <img
+                            class="emoji-preview-image"
+                            src={assetUrl(emoji.media_hash, 'thumbnail_128', emoji.origin_domain)}
+                            alt={`:${emoji.name}:`}
+                          />
+                        {:else}
+                          <span class="emoji-preview-placeholder" aria-hidden="true">☺</span>
+                        {/if}
+                        <div class="emoji-summary-meta">
+                          <div class="emoji-summary-title">
+                            <strong>:{displayName}:</strong>
+                            {#if dirty}
+                              <span class="emoji-dirty-pill">{$t('emoji_unsaved_badge')}</span>
+                            {/if}
+                          </div>
+                          <small>
+                            <strong
+                              >{emoji.available === false
+                                ? $t('ui_unavailable_ca184496')
+                                : $t('ui_available_e6744473')}</strong
+                            >
+                          </small>
+                        </div>
+                      </div>
+                      <div class="emoji-editor-actions">
+                        <button
+                          class="secondary-button danger-button"
+                          type="button"
+                          disabled={emojiBusy}
+                          onclick={() => void deleteEmoji(emoji)}
+                        >
+                          <Icon name="trash" size={15} />{$t('ui_delete_e2d0a549')}
+                        </button>
+                        <button
+                          class="secondary-button"
+                          type="button"
+                          disabled={emojiBusy}
+                          aria-expanded="true"
+                          onclick={() => toggleEditingEmoji(emoji)}
+                        >
+                          {$t('ui_done_11a6767d')}
+                        </button>
+                      </div>
+                    </div>
+
+                    <div class="emoji-editor-body">
                       <label class="form-field compact-field">
                         <span>{$t('ui_name_dcd1d522')}</span>
                         <input
-                          value={emojiDrafts[entityKey(emoji)].name}
+                          value={draft.name}
                           pattern={'[A-Za-z0-9_]{2,32}'}
                           minlength="2"
                           maxlength="32"
@@ -5755,57 +5914,133 @@
                             patchEmojiDraft(emoji, { name: event.currentTarget.value })}
                         />
                       </label>
-                      <label class="form-field compact-field">
-                        <span
-                          >{$t('ui_role_restrictions_42263853')}
-                          <small>{$t('ui_none_means_everyone_9b433987')}</small></span
-                        >
-                        <select
-                          multiple
-                          size="3"
-                          value={emojiDrafts[entityKey(emoji)].roles}
-                          disabled={emojiBusy || !canEditEmojiRoleRestrictions(emoji)}
-                          onchange={(event) =>
-                            patchEmojiDraft(emoji, {
-                              roles: Array.from(
-                                event.currentTarget.selectedOptions,
-                                (option) => option.value
-                              )
-                            })}
-                        >
-                          {#each (guild.roles ?? []).filter((role) => role.id !== guild?.id && canManageExpressionRole(role)) as role (entityKey(role))}
-                            <option value={entityRef(role)}>{role.name}</option>
+
+                      <div class="emoji-role-access-panel">
+                        <div class="emoji-role-access-heading">
+                          <div>
+                            <strong>{$t('emoji_role_access')}</strong>
+                            <small
+                              >{everyoneAllowed
+                                ? $t('emoji_role_access_everyone_allowed_hint')
+                                : $t('emoji_role_access_everyone_denied_hint')}</small
+                            >
+                          </div>
+                          {#if sortedEmojiRoles.length > 6}
+                            <input
+                              class="emoji-role-search"
+                              type="search"
+                              bind:value={emojiRoleSearch}
+                              placeholder={$t('emoji_filter_roles')}
+                              aria-label={$t('emoji_filter_roles')}
+                            />
+                          {/if}
+                        </div>
+
+                        <div class="emoji-role-permission-list">
+                          {#each filteredEmojiRoles as role (entityKey(role))}
+                            {@const isEveryone = role.id === guild.id}
+                            {@const roleLabel = isEveryone ? '@everyone' : role.name}
+                            {@const allowed = isEmojiRoleAllowed(guild, entityRef(role), draft)}
+                            {@const manageable = canManageExpressionRole(role)}
+                            <div class="overwrite-permission-row emoji-role-permission-row">
+                              <div class="emoji-role-label">
+                                <svg class="role-color-dot" viewBox="0 0 10 10" aria-hidden="true">
+                                  <circle
+                                    cx="5"
+                                    cy="5"
+                                    r="5"
+                                    fill={role.color
+                                      ? roleColorValue(role.color)
+                                      : 'var(--text-muted)'}
+                                  />
+                                </svg>
+                                <span>
+                                  <strong title={roleLabel}>{roleLabel}</strong>
+                                  {#if isEveryone}
+                                    <small>{$t('emoji_everyone_description')}</small>
+                                  {:else if !manageable}
+                                    <small>{$t('emoji_role_above_yours')}</small>
+                                  {/if}
+                                </span>
+                              </div>
+                              <div
+                                class="permission-tristate permission-bistate"
+                                role="group"
+                                aria-label={`${roleLabel} — ${$t('emoji_role_access')}`}
+                              >
+                                <button
+                                  class="allow"
+                                  class:active={allowed}
+                                  type="button"
+                                  disabled={emojiBusy || !manageable}
+                                  aria-pressed={allowed}
+                                  aria-label={$t('emoji_allow_role', { role: roleLabel })}
+                                  title={!manageable
+                                    ? $t('emoji_role_above_yours')
+                                    : $t('emoji_allow_role', { role: roleLabel })}
+                                  onclick={() => toggleEmojiRoleAllowance(emoji, role, true)}
+                                  >✓</button
+                                >
+                                <button
+                                  class="deny"
+                                  class:active={!allowed}
+                                  type="button"
+                                  disabled={emojiBusy || !manageable}
+                                  aria-pressed={!allowed}
+                                  aria-label={$t('emoji_disable_role', { role: roleLabel })}
+                                  title={!manageable
+                                    ? $t('emoji_role_above_yours')
+                                    : $t('emoji_disable_role', { role: roleLabel })}
+                                  onclick={() => toggleEmojiRoleAllowance(emoji, role, false)}
+                                  >×</button
+                                >
+                              </div>
+                            </div>
+                          {:else}
+                            <p class="field-hint emoji-role-empty">
+                              {$t('ui_no_matching_roles_available_59ac1598')}
+                            </p>
                           {/each}
-                        </select>
-                        {#if editable && !canEditEmojiRoleRestrictions(emoji)}
-                          <small>
-                            {$t('ui_a_restriction_is_above_your_highest_role_you__dc49c1b4')}
-                          </small>
-                        {/if}
-                      </label>
-                      <p class="field-hint">
-                        <strong
-                          >{emoji.available === false
-                            ? $t('ui_unavailable_ca184496')
-                            : $t('ui_available_e6744473')}</strong
-                        >
-                        {$t('ui_availability_is_controlled_by_the_server_and__709ec772')}
-                      </p>
-                    </div>
-                    {#if editable}
-                      <div class="row-actions expression-actions">
-                        <button
-                          class="secondary-button danger-button"
-                          type="button"
-                          disabled={emojiBusy}
-                          onclick={() => void deleteEmoji(emoji)}>{$t('ui_delete_e2d0a549')}</button
-                        >
+                        </div>
                       </div>
-                    {:else}
-                      <small class="field-hint"
-                        >{$t('ui_only_its_creator_or_an_expression_manager_can_e0175c0c')}</small
+                    </div>
+                  {:else}
+                    <div class="emoji-summary-row">
+                      {#if emoji.media_hash}
+                        <img
+                          class="emoji-preview-image"
+                          src={assetUrl(emoji.media_hash, 'thumbnail_128', emoji.origin_domain)}
+                          alt={`:${emoji.name}:`}
+                        />
+                      {:else}
+                        <span class="emoji-preview-placeholder" aria-hidden="true">☺</span>
+                      {/if}
+                      <div class="emoji-summary-meta">
+                        <div class="emoji-summary-title">
+                          <strong>:{displayName}:</strong>
+                          {#if dirty}
+                            <span class="emoji-dirty-pill">{$t('emoji_unsaved_badge')}</span>
+                          {/if}
+                        </div>
+                        <small>
+                          {roleAccessSummary} · {emoji.available === false
+                            ? $t('ui_unavailable_ca184496')
+                            : $t('ui_available_e6744473')}
+                        </small>
+                      </div>
+                      <button
+                        class="secondary-button emoji-edit-trigger"
+                        type="button"
+                        disabled={emojiBusy || !editable}
+                        aria-expanded="false"
+                        title={!editable
+                          ? $t('ui_only_its_creator_or_an_expression_manager_can_e0175c0c')
+                          : undefined}
+                        onclick={() => toggleEditingEmoji(emoji)}
                       >
-                    {/if}
+                        <Icon name="edit" size={15} />{$t('ui_edit_464c4ffd')}
+                      </button>
+                    </div>
                   {/if}
                 </article>
               {:else}
@@ -5832,6 +6067,9 @@
                     value0: String(guild?.stickers?.length ?? 0),
                     value1: String(guild?.sticker_limit ?? 60)
                   })}
+                  {#if guild?.stickers?.length}{$t(
+                      'ui_availability_is_controlled_by_the_server_and__709ec772'
+                    )}{/if}
                 </p>
               </div>
             </div>
@@ -5999,55 +6237,52 @@
                       alt={sticker.name}
                     />{/if}
                   {#if stickerDrafts[entityKey(sticker)]}
-                    <div class="expression-fields">
-                      <label class="form-field compact-field">
-                        <span>{$t('ui_name_dcd1d522')}</span>
-                        <input
-                          value={stickerDrafts[entityKey(sticker)].name}
-                          minlength="2"
-                          maxlength="30"
-                          disabled={stickerBusy || !editable}
-                          oninput={(event) =>
-                            patchStickerDraft(sticker, { name: event.currentTarget.value })}
-                        />
-                      </label>
-                      <label class="form-field compact-field">
-                        <span>{$t('ui_description_526e0087')}</span>
-                        <input
-                          value={stickerDrafts[entityKey(sticker)].description}
-                          minlength="2"
-                          maxlength="100"
-                          disabled={stickerBusy || !editable}
-                          oninput={(event) =>
-                            patchStickerDraft(sticker, {
-                              description: event.currentTarget.value
-                            })}
-                        />
-                      </label>
-                      <label class="form-field compact-field">
-                        <span
-                          >{$t('ui_tags_1331275b')}
-                          <small>{$t('ui_comma_separated_f46a9874')}</small></span
-                        >
-                        <input
-                          value={stickerDrafts[entityKey(sticker)].tags}
-                          maxlength="200"
-                          disabled={stickerBusy || !editable}
-                          oninput={(event) =>
-                            patchStickerDraft(sticker, { tags: event.currentTarget.value })}
-                        />
-                      </label>
+                    <label class="form-field compact-field">
+                      <span>{$t('ui_name_dcd1d522')}</span>
+                      <input
+                        value={stickerDrafts[entityKey(sticker)].name}
+                        minlength="2"
+                        maxlength="30"
+                        disabled={stickerBusy || !editable}
+                        oninput={(event) =>
+                          patchStickerDraft(sticker, { name: event.currentTarget.value })}
+                      />
+                    </label>
+                    <label class="form-field compact-field">
+                      <span>{$t('ui_description_526e0087')}</span>
+                      <input
+                        value={stickerDrafts[entityKey(sticker)].description}
+                        minlength="2"
+                        maxlength="100"
+                        disabled={stickerBusy || !editable}
+                        oninput={(event) =>
+                          patchStickerDraft(sticker, {
+                            description: event.currentTarget.value
+                          })}
+                      />
+                    </label>
+                    <label class="form-field expression-tags">
+                      <span
+                        >{$t('ui_tags_1331275b')}
+                        <small>{$t('ui_comma_separated_f46a9874')}</small></span
+                      >
+                      <input
+                        value={stickerDrafts[entityKey(sticker)].tags}
+                        maxlength="200"
+                        disabled={stickerBusy || !editable}
+                        oninput={(event) =>
+                          patchStickerDraft(sticker, { tags: event.currentTarget.value })}
+                      />
+                    </label>
+                    <div class="expression-footer">
                       <p class="field-hint">
                         <strong
                           >{sticker.available === false
                             ? $t('ui_unavailable_ca184496')
                             : $t('ui_available_e6744473')}</strong
                         >
-                        {$t('ui_availability_is_controlled_by_the_server_and__709ec772')}
                       </p>
-                    </div>
-                    {#if editable}
-                      <div class="row-actions expression-actions">
+                      {#if editable}
                         <button
                           class="secondary-button danger-button"
                           type="button"
@@ -6055,12 +6290,12 @@
                           onclick={() => void deleteSticker(sticker)}
                           >{$t('ui_delete_e2d0a549')}</button
                         >
-                      </div>
-                    {:else}
-                      <small class="field-hint"
-                        >{$t('ui_only_its_creator_or_an_expression_manager_can_db7c4796')}</small
-                      >
-                    {/if}
+                      {:else}
+                        <small class="field-hint"
+                          >{$t('ui_only_its_creator_or_an_expression_manager_can_db7c4796')}</small
+                        >
+                      {/if}
+                    </div>
                   {/if}
                 </article>
               {:else}

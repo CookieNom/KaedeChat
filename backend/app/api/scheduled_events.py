@@ -30,6 +30,7 @@ from app.chat.payloads import member_payload, user_payload
 from app.chat.permissions import get_permissions, require_permissions
 from app.chat.postcommit import publish_committed_dispatches, queue_postcommit_dispatch
 from app.chat.schemas import RequestModel, cleaned_nonempty
+from app.core.channel_types import GUILD_STAGE_VOICE_CHANNEL, GUILD_VOICE_CHANNEL
 from app.core.permissions import Permission
 from app.core.rate_limits import CLIENT_RATE_LIMITS, enforce_client_rate_limit
 from app.core.settings import Settings, get_settings
@@ -342,10 +343,13 @@ async def _event_channel(
         )
     channel_id, channel_domain = channel_ref.resolve(guild.origin_domain)
     channel = await session.get(Channel, (channel_id, channel_domain))
+    expected_type = (
+        GUILD_STAGE_VOICE_CHANNEL if entity_type == STAGE_INSTANCE else GUILD_VOICE_CHANNEL
+    )
     if (
         channel is None
         or channel.unavailable
-        or channel.type != (13 if entity_type == STAGE_INSTANCE else 2)
+        or channel.type != expected_type
         or (channel.guild_id, channel.guild_domain) != (guild.id, guild.origin_domain)
     ):
         raise _error(
@@ -422,7 +426,6 @@ async def _require_event_management(
     actor: User,
     event: GuildScheduledEvent,
 ) -> None:
-    own_event = (event.creator_id, event.creator_domain) == (actor.id, actor.origin_domain)
     channel: Channel | None = None
     if event.entity_type in CHANNEL_EVENT_TYPES:
         channel = await session.get(Channel, (event.channel_id, event.channel_domain))
@@ -432,6 +435,18 @@ async def _require_event_management(
                 "SCHEDULED_EVENT_CHANNEL_INVALID",
                 "The voice channel for this scheduled event is unavailable.",
             )
+    await _require_event_management_at(session, redis, guild, actor, event, channel)
+
+
+async def _require_event_management_at(
+    session: AsyncSession,
+    redis: Redis,
+    guild: Guild,
+    actor: User,
+    event: GuildScheduledEvent,
+    channel: Channel | None,
+) -> None:
+    own_event = (event.creator_id, event.creator_domain) == (actor.id, actor.origin_domain)
     permissions = await get_permissions(session, redis, guild, actor, channel=channel)
     can_manage = bool(permissions & Permission.MANAGE_EVENTS)
     can_manage_own = own_event and bool(permissions & Permission.CREATE_EVENTS)
@@ -448,7 +463,7 @@ async def _require_event_management(
             actor,
             Permission.CREATE_EVENTS,
         )
-    if channel is not None and event.entity_type == STAGE_INSTANCE:
+    if channel is not None and channel.type == GUILD_STAGE_VOICE_CHANNEL:
         await require_permissions(
             session,
             redis,
@@ -485,17 +500,13 @@ def _validate_entity_fields(
             )
     elif entity_type == EXTERNAL:
         location = entity_metadata.get("location") if entity_metadata else None
-        if channel is not None or not isinstance(location, str) or not location:
+        if channel is not None or (
+            entity_metadata is not None and (not isinstance(location, str) or not location)
+        ):
             raise _error(
                 400,
                 "SCHEDULED_EVENT_ENTITY_FIELDS_INVALID",
-                "External events require entity_metadata.location and must not have a channel.",
-            )
-        if scheduled_end_time is None:
-            raise _error(
-                400,
-                "SCHEDULED_EVENT_END_TIME_REQUIRED",
-                "External events require a scheduled end time.",
+                "External events cannot have a channel. If provided, location cannot be empty.",
             )
     if scheduled_end_time is not None and scheduled_end_time <= scheduled_start_time:
         raise _error(
@@ -1285,44 +1296,10 @@ async def patch_scheduled_event(
         scheduled_start_time=start_time,
         scheduled_end_time=end_time,
     )
-    if channel is not None and (channel.id, channel.origin_domain) != (
-        event.channel_id,
-        event.channel_domain,
-    ):
-        own_event = (event.creator_id, event.creator_domain) == (
-            auth.user.id,
-            auth.user.origin_domain,
-        )
-        management_permissions = (
-            Permission.CREATE_EVENTS | Permission.MANAGE_EVENTS
-            if own_event
-            else Permission.MANAGE_EVENTS
-        )
-        permissions = await get_permissions(session, redis, guild, auth.user, channel=channel)
-        if not permissions & management_permissions:
-            raise _error(
-                403,
-                "MISSING_PERMISSIONS",
-                "You need permission to manage events in the new voice channel.",
-            )
-        if entity_type == STAGE_INSTANCE:
-            await require_permissions(
-                session,
-                redis,
-                guild,
-                auth.user,
-                STAGE_INSTANCE_MODERATOR_PERMISSIONS,
-                channel=channel,
-            )
-        else:
-            await require_permissions(
-                session,
-                redis,
-                guild,
-                auth.user,
-                VOICE_CHANNEL_ACCESS_PERMISSIONS,
-                channel=channel,
-            )
+    destination = (channel.id, channel.origin_domain) if channel is not None else (None, None)
+    if destination != (event.channel_id, event.channel_domain):
+        # Channel-specific grants do not confer permission to publish a guild-wide event.
+        await _require_event_management_at(session, redis, guild, auth.user, event, channel)
     new_status = (
         payload.status if "status" in fields and payload.status is not None else event.status
     )

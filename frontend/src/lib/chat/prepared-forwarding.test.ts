@@ -417,7 +417,43 @@ describe('prepared secure forwarding', () => {
     expect(submitted.client_nonce).toBe(nonce);
   });
 
+  it('binds a public snapshot with hidden source IDs to the prepared destination nonce', () => {
+    const requested = new Map([['2@local.example', 'forward-123']]);
+    const message = {
+      id: '11',
+      origin_domain: 'local.example',
+      channel_id: '2',
+      channel_domain: 'local.example',
+      client_nonce: 'forward-123',
+      forwarded_message_id: null,
+      forwarded_message_domain: null,
+      forwarded_message_ref: null,
+      message_reference: { type: 1 },
+      message_snapshots: [{ message: { content: 'hello' } }]
+    };
+    const validate = (overrides = {}) =>
+      validateForwardMessageResult(
+        {
+          forwards: [
+            { destination_channel_ref: '2@local.example', message: { ...message, ...overrides } }
+          ],
+          failures: []
+        },
+        '9@source.example',
+        requested
+      );
+
+    expect(validate().forwards[0].message).toEqual(message);
+    expect(() => validate({ client_nonce: 'other' })).toThrow(/requested lineage/u);
+    expect(() => validate({ message_snapshots: [] })).toThrow(/requested lineage/u);
+    expect(() => validate({ forwarded_message_id: '91' })).toThrow(/requested lineage/u);
+    expect(() => validate({ forwarded_message_ref: '91@source.example' })).toThrow(
+      /requested lineage/u
+    );
+  });
+
   it('binds every forward result to one requested destination and source', () => {
+    const requested = new Map([['2@local.example', 'forward-123']]);
     const result = {
       forwards: [
         {
@@ -434,9 +470,18 @@ describe('prepared secure forwarding', () => {
       ],
       failures: []
     };
-    expect(
-      validateForwardMessageResult(result, '9@source.example', new Set(['2@local.example']))
-    ).toEqual(result);
+    expect(validateForwardMessageResult(result, '9@source.example', requested)).toEqual(result);
+    const [forward] = result.forwards;
+    expect(() =>
+      validateForwardMessageResult(
+        {
+          forwards: [{ ...forward, message: { ...forward.message, client_nonce: 'other' } }],
+          failures: []
+        },
+        '9@source.example',
+        requested
+      )
+    ).toThrow(/requested lineage/u);
     expect(() =>
       validateForwardMessageResult(
         {
@@ -449,7 +494,7 @@ describe('prepared secure forwarding', () => {
           ]
         },
         '9@source.example',
-        new Set(['2@local.example'])
+        requested
       )
     ).toThrow(/requested lineage/u);
     expect(() =>
@@ -467,15 +512,11 @@ describe('prepared secure forwarding', () => {
           ]
         },
         '9@source.example',
-        new Set(['2@local.example'])
+        requested
       )
     ).toThrow(/requested lineage/u);
     expect(() =>
-      validateForwardMessageResult(
-        { forwards: [], failures: [] },
-        '9@source.example',
-        new Set(['2@local.example'])
-      )
+      validateForwardMessageResult({ forwards: [], failures: [] }, '9@source.example', requested)
     ).toThrow(/omitted/u);
     expect(() =>
       validateForwardMessageResult(
@@ -490,7 +531,7 @@ describe('prepared secure forwarding', () => {
           ]
         },
         '9@source.example',
-        new Set(['2@local.example'])
+        requested
       )
     ).toThrow(/requested lineage/u);
   });

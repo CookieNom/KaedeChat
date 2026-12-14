@@ -24,11 +24,13 @@ final class GuildNavigationGroupItem extends GuildNavigationItem {
     required this.id,
     required this.name,
     required this.guilds,
+    this.color,
     this.collapsed = false,
   });
 
   final String id;
   final String name;
+  final String? color;
   final List<EntityRef> guilds;
   final bool collapsed;
 
@@ -40,6 +42,7 @@ final class GuildNavigationGroupItem extends GuildNavigationItem {
       GuildNavigationGroupItem(
         id: id,
         name: name ?? this.name,
+        color: color,
         guilds: guilds ?? this.guilds,
         collapsed: collapsed ?? this.collapsed,
       );
@@ -49,6 +52,7 @@ final class GuildNavigationGroupItem extends GuildNavigationItem {
         'kind': 'group',
         'id': id,
         'name': name,
+        if (color != null) 'color': color,
         'guilds': guilds.map((guild) => guild.wire).toList(),
         'collapsed': collapsed,
       };
@@ -74,6 +78,7 @@ final class GuildNavigation {
         }
         final id = raw['id'];
         final name = raw['name'];
+        final color = raw['color'];
         final rawGuilds = raw['guilds'];
         if (raw['kind'] != 'group' ||
             id is! String ||
@@ -93,11 +98,17 @@ final class GuildNavigation {
             // Ignore a malformed member without losing the rest of the layout.
           }
         }
-        if (guilds.isNotEmpty) {
+        if (guilds.length == 1) {
+          items.add(GuildNavigationGuildItem(guilds.single));
+        } else if (guilds.isNotEmpty) {
           items.add(
             GuildNavigationGroupItem(
               id: id,
-              name: name.trim().substring(0, name.trim().length.clamp(0, 32)),
+              color: color is String &&
+                      RegExp(r'^#[0-9a-fA-F]{6}$').hasMatch(color)
+                  ? color.toLowerCase()
+                  : null,
+              name: String.fromCharCodes(name.trim().runes.take(32)),
               guilds: List.unmodifiable(guilds),
               collapsed: raw['collapsed'] == true,
             ),
@@ -117,6 +128,18 @@ final class GuildNavigation {
       };
 }
 
+void _appendGroupMembers(
+  List<GuildNavigationItem> items,
+  GuildNavigationGroupItem group,
+  List<EntityRef> members,
+) {
+  if (members.length == 1) {
+    items.add(GuildNavigationGuildItem(members.single));
+  } else if (members.isNotEmpty) {
+    items.add(group.copyWith(guilds: members));
+  }
+}
+
 GuildNavigation reconcileGuildNavigation(
   GuildNavigation navigation,
   List<KaedeGuild> guilds,
@@ -134,7 +157,7 @@ GuildNavigation reconcileGuildNavigation(
         final members = item.guilds
             .where((guild) => accessible.contains(guild) && seen.add(guild))
             .toList(growable: false);
-        if (members.isNotEmpty) items.add(item.copyWith(guilds: members));
+        _appendGroupMembers(items, item, members);
     }
   }
   for (final guild in guilds) {
@@ -183,10 +206,11 @@ GuildNavigation createGuildNavigationGroup(
   GuildNavigation navigation,
   String id,
   String name,
-  List<EntityRef> selected,
-) {
+  List<EntityRef> selected, {
+  String? color,
+}) {
   final selectedSet = selected.toSet();
-  if (selectedSet.isEmpty) return navigation;
+  if (selectedSet.length < 2 || selectedSet.length > 100) return navigation;
   final items = <GuildNavigationItem>[];
   var insertion = navigation.items.length;
   for (final item in navigation.items) {
@@ -200,7 +224,7 @@ GuildNavigation createGuildNavigationGroup(
       if (guilds.length != item.guilds.length) {
         insertion = insertion.clamp(0, items.length);
       }
-      if (guilds.isNotEmpty) items.add(item.copyWith(guilds: guilds));
+      _appendGroupMembers(items, item, guilds);
       continue;
     }
     items.add(item);
@@ -210,7 +234,8 @@ GuildNavigation createGuildNavigationGroup(
     GuildNavigationGroupItem(
       id: id,
       name: name.trim().isEmpty ? 'Guild group' : name.trim(),
-      guilds: List.unmodifiable(selected),
+      color: color,
+      guilds: List.unmodifiable(selectedSet),
     ),
   );
   return GuildNavigation(items: List.unmodifiable(items));
@@ -220,15 +245,22 @@ GuildNavigation replaceGuildNavigationGroup(
   GuildNavigation navigation,
   String id,
   String name,
-  List<EntityRef> selected,
-) {
+  List<EntityRef> selected, {
+  String? color,
+}) {
   final selectedSet = selected.toSet();
-  if (selectedSet.isEmpty) return navigation;
+  if (selectedSet.length < 2 || selectedSet.length > 100) return navigation;
   final items = <GuildNavigationItem>[];
   var insertion = navigation.items.length;
+  bool collapsed = false;
   for (final item in navigation.items) {
     if (item is GuildNavigationGroupItem && item.id == id) {
       insertion = items.length;
+      collapsed = item.collapsed;
+      color ??= item.color;
+      items.addAll(item.guilds
+          .where((guild) => !selectedSet.contains(guild))
+          .map(GuildNavigationGuildItem.new));
       continue;
     }
     if (item is GuildNavigationGuildItem && selectedSet.contains(item.guild)) {
@@ -237,7 +269,7 @@ GuildNavigation replaceGuildNavigationGroup(
     if (item is GuildNavigationGroupItem) {
       final guilds =
           item.guilds.where((guild) => !selectedSet.contains(guild)).toList();
-      if (guilds.isNotEmpty) items.add(item.copyWith(guilds: guilds));
+      _appendGroupMembers(items, item, guilds);
       continue;
     }
     items.add(item);
@@ -247,7 +279,9 @@ GuildNavigation replaceGuildNavigationGroup(
     GuildNavigationGroupItem(
       id: id,
       name: name.trim().isEmpty ? 'Guild group' : name.trim(),
-      guilds: List.unmodifiable(selected),
+      color: color,
+      collapsed: collapsed,
+      guilds: List.unmodifiable(selectedSet),
     ),
   );
   return GuildNavigation(items: List.unmodifiable(items));

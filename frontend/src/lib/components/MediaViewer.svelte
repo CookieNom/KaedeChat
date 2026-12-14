@@ -10,6 +10,8 @@
   } from '$lib/media/authenticated';
   import { portal } from '$lib/ui/portal';
   import { onDestroy, onMount, tick } from 'svelte';
+  import Icon from './Icon.svelte';
+  import VideoPlayer from './VideoPlayer.svelte';
 
   const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 3, 4];
 
@@ -27,12 +29,10 @@
       attachment.private_media_url
     )
   );
-  // Media is an authenticated API route rather than a Svelte page. The cast
-  // keeps SvelteKit's base-path handling without pretending this dynamic URL
-  // is part of the generated page-route union.
   const isVideo = $derived(attachment.content_type.startsWith('video/'));
   let loadError = $state('');
   let downloadError = $state('');
+  let downloading = $state(false);
   let mediaAttempt = $state(0);
   let zoomIndex = $state(0);
   let stage: HTMLDivElement;
@@ -50,6 +50,8 @@
   }
 
   async function download() {
+    if (downloading) return;
+    downloading = true;
     downloadError = '';
     try {
       await downloadAuthenticatedMedia(
@@ -61,6 +63,8 @@
         caught,
         `Could not download ${attachment.filename}. Try again.`
       );
+    } finally {
+      downloading = false;
     }
   }
 
@@ -122,18 +126,57 @@
     if (event.target === event.currentTarget) onClose();
   }}
 >
-  <dialog open class="media-viewer" aria-label={attachment.filename}>
+  <dialog
+    open
+    class="media-viewer"
+    class:download-failed={Boolean(downloadError)}
+    aria-label={attachment.filename}
+  >
     <header>
       <div>
-        <strong>{attachment.filename}</strong>
+        <strong title={attachment.filename}>{attachment.filename}</strong>
         <small>{attachment.content_type}</small>
       </div>
-      {#if onReport}<button type="button" class="report-media" onclick={onReport}
-          >{$t('ui_report_message_0a1e3c52')}</button
-        >{/if}
-      <button type="button" onclick={() => void download()}>{$t('ui_download_d6eafe82')}</button>
-      <button type="button" aria-label={$t('ui_close_media_viewer_cc533a56')} onclick={onClose}
-        >×</button
+      {#if onReport}
+        <button
+          type="button"
+          class="report-media"
+          onclick={onReport}
+          aria-label={$t('ui_report_message_0a1e3c52')}
+          title={$t('ui_report_message_0a1e3c52')}
+        >
+          <span>{$t('ui_report_message_0a1e3c52')}</span>
+          <svg
+            aria-hidden="true"
+            viewBox="0 0 24 24"
+            width="18"
+            height="18"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.8"
+            stroke-linejoin="round"
+          >
+            <path d="M5 22V4c5-5 9 4 15 0v11c-6 4-10-5-15 0" />
+          </svg>
+        </button>
+      {/if}
+      <button
+        type="button"
+        class="media-viewer-icon-button"
+        aria-label={$t('ui_download_d6eafe82')}
+        title={$t('ui_download_d6eafe82')}
+        disabled={downloading}
+        aria-busy={downloading}
+        onclick={() => void download()}
+      >
+        <Icon name="download" size={18} />
+      </button>
+      <button
+        type="button"
+        class="media-viewer-icon-button"
+        aria-label={$t('ui_close_media_viewer_cc533a56')}
+        title={$t('ui_close_media_viewer_cc533a56')}
+        onclick={onClose}><Icon name="x" size={18} /></button
       >
     </header>
     {#if downloadError}<p class="form-error" role="alert">{downloadError}</p>{/if}
@@ -151,15 +194,12 @@
       {:else}
         {#key mediaAttempt}
           {#if isVideo}
-            <video
-              use:authenticatedMedia={{ path: originalUrl, contentType: attachment.content_type }}
+            <VideoPlayer
+              variant="viewer"
+              authenticated={{ path: originalUrl, contentType: attachment.content_type }}
+              label={attachment.filename}
               onerror={mediaFailed}
-              controls
-              playsinline
-              preload="metadata"
-            >
-              <track kind="captions" />
-            </video>
+            />
           {:else}
             <div
               class="media-viewer-image-canvas"
@@ -205,3 +245,33 @@
     {/if}
   </dialog>
 </div>
+
+<style>
+  .media-viewer {
+    padding: 0;
+  }
+  .media-viewer small {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .report-media svg {
+    display: none;
+  }
+  @media (max-width: 480px) {
+    .report-media span {
+      display: none;
+    }
+    .report-media svg {
+      display: block;
+    }
+  }
+  .media-viewer.download-failed {
+    grid-template-rows: auto auto minmax(0, 1fr);
+  }
+  .media-viewer .form-error {
+    margin: 0;
+    padding: 0.5rem 0.8rem;
+    overflow-wrap: anywhere;
+  }
+</style>

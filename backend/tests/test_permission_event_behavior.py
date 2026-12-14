@@ -940,8 +940,11 @@ async def test_collection_name_role_projection(
     )
 
     class RoleRows:
-        def tuples(self) -> list[tuple[int, str, int, str]]:
-            return [(1, "chat.example", 9, "chat.example")]
+        def tuples(self) -> list[tuple[int, str, int, str, bool]]:
+            return [
+                (1, "chat.example", 9, "chat.example", True),
+                (1, "chat.example", guild.id, guild.origin_domain, False),
+            ]
 
     session = SimpleNamespace(
         scalars=AsyncMock(side_effect=[[emoji], [sticker], [sound]]),
@@ -971,7 +974,9 @@ async def test_collection_name_role_projection(
         "GUILD_STICKERS_UPDATE",
         "GUILD_SOUNDBOARD_SOUNDS_UPDATE",
     ]
-    assert published.await_args_list[0].args[3]["emojis"][0]["roles"] == ["9@chat.example"]
+    projected = published.await_args_list[0].args[3]["emojis"][0]
+    assert projected["roles"] == ["9@chat.example"]
+    assert projected["denied_roles"] == [f"{guild.id}@{guild.origin_domain}"]
     assert published.await_args_list[1].args[3]["stickers"][0]["name"] == "wave"
     assert published.await_args_list[2].args[3]["soundboard_sounds"][0]["name"] == "chime"
 
