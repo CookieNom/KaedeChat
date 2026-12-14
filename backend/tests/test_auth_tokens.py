@@ -388,13 +388,22 @@ async def test_superseded_refresh_token_is_accepted_only_within_grace_period(
     session.scalar = AsyncMock(return_value=record)
     session.commit = AsyncMock()
 
+    redis = FakeRedis()
+    store = AccessTokenStore(redis, 900)  # type: ignore[arg-type]
+    grant = AccessGrant(42, "alpha.test", record.id)
+    old = await store.issue(grant)
     if not accepted:
         with pytest.raises(InvalidTokenError):
-            await rotate_refresh_token(session, FakeRedis(), auth_settings(), superseded)  # type: ignore[arg-type]
+            await rotate_refresh_token(session, redis, auth_settings(), superseded)  # type: ignore[arg-type]
         assert record.revoked_at is not None
+        assert redis.published == [("auth:revoke:session-three", "revoked")]
+        assert await store.get(old) is None
         return
 
-    issued = await rotate_refresh_token(session, FakeRedis(), auth_settings(), superseded)  # type: ignore[arg-type]
+    issued = await rotate_refresh_token(session, redis, auth_settings(), superseded)  # type: ignore[arg-type]
+    assert not redis.published
+    assert await store.get(old) is None
+    assert await store.get(issued.access_token) == grant
     assert record.revoked_at is None
     assert record.refresh_token_hash == token_hash(issued.refresh_token)
     # Retries keep presenting the superseded token, and must not slide the window.

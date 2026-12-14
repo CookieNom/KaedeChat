@@ -1,5 +1,7 @@
 <script lang="ts">
+  import { guildLandingPath } from '$lib/navigation/guild-landing';
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
+  import GuildWelcome from '$lib/components/GuildWelcome.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
   import ForumEmojiField from '$lib/components/ForumEmojiField.svelte';
   import {
@@ -23,7 +25,7 @@
   import { resolve } from '$app/paths';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { loadAuthConfiguration } from '$lib/auth/config';
-  import { firstNavigableChannel, groupChannels } from '$lib/chat/channels';
+  import { groupChannels } from '$lib/chat/channels';
   import { canReadAnnouncementChannel } from '$lib/chat/announcements';
   import {
     canAccessGuildExpressionSettings,
@@ -71,6 +73,7 @@
     UserSummary
   } from '$lib/chat/types';
   import { userDisplayName, userPublicHandle } from '$lib/chat/users';
+  import UploadProgress from '$lib/components/UploadProgress.svelte';
   import Icon from '$lib/components/Icon.svelte';
   import GuildAuditLog from '$lib/components/GuildAuditLog.svelte';
   import GuildMemberPicker from '$lib/components/GuildMemberPicker.svelte';
@@ -281,6 +284,7 @@
   let instanceBanDuration = $state('permanent');
   let invites = $state<InviteSummary[]>([]);
   let scheduledEvents = $state<ScheduledEvent[]>([]);
+  let avatarUpload = $state<{ id: string; progress: number } | null>(null);
   let webhooks = $state<WebhookSummary[]>([]);
   let newWebhookName = $state('');
   let webhookNameDrafts = $state<Record<string, string>>({});
@@ -349,6 +353,8 @@
 
   let name = $state('');
   let description = $state('');
+  let welcomeEnabled = $state(true);
+  let welcomeChannel = $state('');
   let guildHistoryPolicy = $state<'disabled' | 'full_retained'>('disabled');
   let guildNotificationLevel = $state<GuildNotificationLevel>('mentions');
   let guildNotificationDraft = $state<GuildNotificationLevel>('mentions');
@@ -534,6 +540,7 @@
     instanceBans = [];
     invites = [];
     scheduledEvents = [];
+    avatarUpload = null;
     webhooks = [];
     webhookNameDrafts = {};
     webhookChannelDrafts = {};
@@ -1048,8 +1055,7 @@
 
   function donePath(): string {
     if (channelOnly && selectedChannel) return channelPath(selectedChannel);
-    const channel = firstNavigableChannel(guild?.channels);
-    return channel ? channelPath(channel) : resolve('home');
+    return guild ? guildLandingPath(guild, currentUserRef) : resolve('home');
   }
 
   const channelPanels = $derived.by(() => {
@@ -1174,6 +1180,8 @@
     !!guild &&
       (name !== guild.name ||
         description.trim() !== (guild.description ?? '') ||
+        welcomeEnabled !== (guild.welcome_enabled ?? true) ||
+        welcomeChannel !== (guild.system_channel_id ?? '') ||
         guildHistoryPolicy !== (guild.federated_history_policy ?? 'disabled'))
   );
   const roleDirty = $derived(
@@ -1724,6 +1732,8 @@
     if (guild) {
       name = guild.name;
       description = guild.description ?? '';
+      welcomeEnabled = guild.welcome_enabled ?? true;
+      welcomeChannel = guild.system_channel_id ?? '';
       guildHistoryPolicy = guild.federated_history_policy ?? 'disabled';
     }
     if (guild && (changedEmojis.length || changedStickers.length)) {
@@ -1815,6 +1825,8 @@
       initializeExpressionDrafts(loaded);
       name = loaded.name;
       description = loaded.description ?? '';
+      welcomeEnabled = loaded.welcome_enabled ?? true;
+      welcomeChannel = loaded.system_channel_id ?? '';
       guildHistoryPolicy = loaded.federated_history_policy ?? 'disabled';
       guildNotificationLevel = notificationSettings.level;
       guildNotificationDraft = notificationSettings.level;
@@ -2088,6 +2100,10 @@
         body: JSON.stringify({
           name,
           description: description.trim() || null,
+          welcome_enabled: welcomeEnabled,
+          ...(welcomeChannel !== (guild?.system_channel_id ?? '')
+            ? { system_channel_id: welcomeChannel || null }
+            : {}),
           federated_history_policy: guildHistoryPolicy
         })
       });
@@ -2096,6 +2112,8 @@
         guild = mergeGuildState(guild, updated);
         name = guild.name;
         description = guild.description ?? '';
+        welcomeEnabled = guild.welcome_enabled ?? true;
+        welcomeChannel = guild.system_channel_id ?? '';
         guildHistoryPolicy = guild.federated_history_policy ?? 'disabled';
       }
       notice = $t('ui_overview_saved_aaf90806');
@@ -3488,15 +3506,18 @@
     file: File | null,
     input: HTMLInputElement
   ) {
-    if (!file || !canManageWebhook(webhook)) return;
+    if (!file || busy || !canManageWebhook(webhook)) return;
     if (!file.size) {
       error = $t('ui_choose_a_non_empty_image_file_b81ea05c');
       input.value = '';
       return;
     }
+    const uploadGeneration = loadGeneration;
     return run(async (targetGuild, generation) => {
       const signal = routeController?.signal;
       if (!signal) return;
+      avatarUpload = { id: webhook.id, progress: 0 };
+      const transfer = avatarUpload;
       const prepared = await prepareImageForUpload(file, { maxWidth: 512, maxHeight: 512 });
       if (signal.aborted) return;
       if (!acceptedImageTypes.has(prepared.contentType)) {
@@ -3513,7 +3534,13 @@
         },
         signal
       );
-      await uploadObject(ticket, prepared.file, () => undefined, signal);
+      await uploadObject(
+        ticket,
+        prepared.file,
+        (progress) => (transfer.progress = progress),
+        signal
+      );
+      transfer.progress = 100;
       let updated: WebhookSummary | null = null;
       for (let attempt = 0; attempt < 45; attempt += 1) {
         const result = await commitGuildWebhookAvatar(targetGuild, webhook, ticket.id, signal);
@@ -3534,6 +3561,8 @@
       webhooks = webhooks.map((item) => (item.id === updated?.id ? updated : item));
       input.value = '';
       notice = $t('ui_webhook_avatar_updated_a4a0a1f5');
+    }).finally(() => {
+      if (uploadGeneration === loadGeneration) avatarUpload = null;
     });
   }
 
@@ -4261,6 +4290,12 @@
             links: [
               { href: '#overview', icon: 'server', label: $t('ui_overview_d4b1ea57') },
               {
+                href: '#welcome',
+                icon: 'message',
+                label: $t('welcome_messages'),
+                visible: canManageGuild
+              },
+              {
                 href: '#onboarding',
                 icon: 'users',
                 label: $t('settings_onboarding'),
@@ -4688,6 +4723,14 @@
             </form>
           </div>
         </section>
+        {#if canManageGuild}
+          <GuildWelcome
+            channels={guild.channels ?? []}
+            bind:enabled={welcomeEnabled}
+            bind:channelId={welcomeChannel}
+            busy={busy || savingAllChanges}
+          />
+        {/if}
         {#if canManageGuild && canManageRoles}<GuildOnboarding
             bind:this={onboarding}
             {guild}
@@ -5579,6 +5622,9 @@
                                   }}
                                 />
                               </label>
+                              {#if avatarUpload?.id === webhook.id}
+                                <UploadProgress progress={avatarUpload.progress} />
+                              {/if}
                               {#if webhook.avatar_hash}
                                 <button
                                   class="danger-text-button"

@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { MediaQuery } from 'svelte/reactivity';
+  import DMDetails from '$lib/components/DMDetails.svelte';
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
+  import { guildLandingPath } from '$lib/navigation/guild-landing';
   import { presenceControl } from '$lib/stores/presence.svelte';
   import PresenceIndicator from '$lib/components/PresenceIndicator.svelte';
   let saveNotice = $state('');
@@ -31,8 +35,8 @@
   } from '$lib/chat/emojis';
   import { stickerItem, stickerOptions, type StickerOption } from '$lib/chat/stickers';
   import { autosizeTextarea } from '$lib/ui/autosize';
-  import { firstNavigableChannel } from '$lib/chat/channels';
   import { dmTitle, groupDmSubtitle, isGroupDm, ownsGroupDm } from '$lib/chat/direct-messages';
+  import { leaveGroupDm } from '$lib/chat/group-dm';
   import { completionAt, replaceCompletion } from '$lib/chat/completion';
   import {
     commandAttachmentOptionIds,
@@ -85,6 +89,7 @@
     reactionUpdateFromDispatch,
     type ReactionDispatchName
   } from '$lib/chat/reaction-state';
+  import { contentSafety } from '$lib/chat/content-safety.svelte';
   import { currentTtsPreferences, speakTtsMessage, ttsCommand } from '$lib/chat/tts';
   import {
     applyBulkMessageDelete,
@@ -98,6 +103,7 @@
   } from '$lib/chat/poll-state';
   import {
     discardAttachments,
+    messageCount,
     pendingMessageSend,
     type PendingMessageSend,
     withoutSubmittedUploads
@@ -174,7 +180,7 @@
     type ReadStateDispatch
   } from '$lib/notifications/read-state';
   import { ReadAcknowledgementQueue } from '$lib/notifications/read-ack';
-  import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
+  import { directMessagePath } from '$lib/navigation/routes';
   import { chatEntities as entities } from '$lib/stores/entities.svelte';
   import VoiceDock from '$lib/voice/VoiceDock.svelte';
   import InCallSettings from '../../settings/InCallSettings.svelte';
@@ -210,6 +216,7 @@
   });
   let gifPickerEnabled = $state(false);
   let e2eeActivationEnabled = $state(false);
+  let gifTrigger = $state<HTMLButtonElement>();
   let gifPickerOpen = $state(false);
   let messageSearchOpen = $state(false);
   let newMessageOpen = $state(false);
@@ -295,7 +302,7 @@
   let callBusy = $state(false);
   let callRevision = 0;
   let mobileNavigationOpen = $state(false);
-  let compactHeader = $state(false);
+  const compactHeader = new MediaQuery('(max-width: 900px)');
   let mobileNavigationToggle = $state<HTMLButtonElement | null>(null);
   let mobileNavigationDrawer = $state<HTMLElement | null>(null);
   let mobileNavigationClose = $state<HTMLButtonElement | null>(null);
@@ -322,6 +329,7 @@
   let e2eeSafetyNumber = $state('');
   let applicationCommands = $state<ApplicationCommand[]>([]);
   let selectedApplicationCommand = $state<ApplicationCommand | null>(null);
+  const count = $derived(messageCount(content));
   let commandOptionValues = $state<CommandComposerValues>({});
   let commandNotice = $state('');
   let pollDialogOpen = $state(false);
@@ -363,11 +371,6 @@
     acknowledged: markMessageAcknowledged,
     warningChanged: (message) => (readStateWarning = message)
   });
-
-  function guildLandingPath(guild: Guild): string {
-    const target = firstNavigableChannel(guild.channels);
-    return target ? guildChannelPath(guild, target) : resolve('home');
-  }
 
   async function openMobileNavigation() {
     mobileNavigationOpen = true;
@@ -459,6 +462,28 @@
   const recipient = $derived(channel?.recipients?.[0] ?? null);
   const conversationTitle = $derived(dmTitle(channel));
   const groupConversation = $derived(isGroupDm(channel));
+  const wideDm = new MediaQuery('(min-width: 1100px)');
+  let sidebarOpen = $state(true);
+  let drawerOpen = $state(false);
+  let groupNameInput = $state<HTMLInputElement>();
+  let inviteInput = $state<HTMLInputElement>();
+  const detailsOpen = $derived(wideDm.current ? sidebarOpen : drawerOpen);
+  const detailsLabel = $derived(
+    groupConversation
+      ? detailsOpen
+        ? $t('ui_hide_member_list_367ab366')
+        : $t('ui_show_member_list_466240e0')
+      : detailsOpen
+        ? $t('dm_hide_profile')
+        : $t('dm_show_profile')
+  );
+  function setDetails(open: boolean) {
+    if (wideDm.current) sidebarOpen = open;
+    else drawerOpen = open;
+  }
+  $effect(() => {
+    if (wideDm.current) drawerOpen = false;
+  });
   const groupOwner = $derived(Boolean(channel && ownsGroupDm(channel, currentUser)));
   const currentReadState = $derived(channel ? unreadFor(channel) : undefined);
 
@@ -815,14 +840,16 @@
     }
     if (dispatch.t === 'MESSAGE_CREATE') {
       const message = dispatch.d as Message;
+      // Replayed messages can finish decrypting after the safety check completes.
+      const speak = contentSafety.ready ? speakTtsMessage : undefined;
       if (isCurrentChannel(message.channel_id, message.channel_domain)) {
         if (message.e2ee && channel && e2eeClient) {
           void decryptConversationMessages(e2eeClient, channel, [message]).then(([decrypted]) => {
-            speakTtsMessage(decrypted, entityRef(channel));
+            speak?.(decrypted, entityRef(channel));
             if (!hasLater && !jumpingHistory) reconcile(decrypted);
           });
         } else {
-          speakTtsMessage(message, channel ? entityRef(channel) : null);
+          speak?.(message, channel ? entityRef(channel) : null);
           if (!hasLater && !jumpingHistory) reconcile(message);
         }
         if (
@@ -841,10 +868,10 @@
         );
         if (message.e2ee && target?.encryption_mode === 'e2ee' && e2eeClient) {
           void decryptConversationMessages(e2eeClient, target, [message]).then(([decrypted]) =>
-            speakTtsMessage(decrypted, channel ? entityRef(channel) : null)
+            speak?.(decrypted, channel ? entityRef(channel) : null)
           );
         } else if (!message.e2ee) {
-          speakTtsMessage(message, channel ? entityRef(channel) : null);
+          speak?.(message, channel ? entityRef(channel) : null);
         }
         setReadStates(applyIncomingMessage(readStates, message, currentUser, target ?? null));
       }
@@ -1130,7 +1157,6 @@
     void refreshGifConfiguration();
     const desktopViewport = window.matchMedia('(min-width: 741px)');
     const viewportChanged = () => {
-      compactHeader = !desktopViewport.matches;
       if (desktopViewport.matches) closeMobileNavigation(false);
     };
     const visibilityChanged = () => acknowledgeLatestIfVisible();
@@ -1180,7 +1206,6 @@
     const start = composerInput?.selectionStart ?? composerCursor;
     const end = composerInput?.selectionEnd ?? start;
     const next = `${content.slice(0, start)}${value}${content.slice(end)}`;
-    if (next.length > 3000) return;
     content = next;
     composerCursor = start + value.length;
     emojiPickerOpen = false;
@@ -1254,6 +1279,7 @@
       profile = null;
       callBusy = false;
       mobileNavigationOpen = false;
+      drawerOpen = false;
       memberMenu.close();
       dmContextMenu = null;
       loadingEarlier = false;
@@ -1677,7 +1703,8 @@
   }
 
   function acknowledge(message: Message): Promise<void> {
-    if (manualUnreadPaused || document.querySelector('dialog[open]')) return Promise.resolve();
+    if (!contentSafety.ready || manualUnreadPaused || document.querySelector('dialog[open]'))
+      return Promise.resolve();
     return readAcknowledgements.acknowledge({
       ...message,
       read_version:
@@ -1732,6 +1759,11 @@
     }
   }
 
+  $effect(() => {
+    // The retained timeline can already be at the bottom when it becomes visible again.
+    if (contentSafety.ready) untrack(acknowledgeLatestIfVisible);
+  });
+
   function acknowledgeLatestIfVisible() {
     if (document.querySelector('dialog[open]')) return;
     if (manualUnreadPaused) return;
@@ -1754,6 +1786,7 @@
   }
 
   async function send(retry?: PendingMessageSend) {
+    if (!retry && count.overLimit) return;
     if (systemConversation || encryptionPaused || busy || !channelReady || !channel) return;
     const text = content.trim();
     if (editingMessage && !retry) {
@@ -2377,18 +2410,24 @@
     }
   }
 
-  async function leaveGroup() {
-    if (!channel || groupBusy) return;
+  async function leaveGroup(target: Channel) {
+    if (groupBusy) return;
     groupBusy = true;
     groupError = '';
     try {
-      await api(`/users/@me/channels/${encodeURIComponent(entityRef(channel))}/group/leave`, {
-        method: 'POST'
-      });
-      groupDialog?.close();
-      window.location.assign(resolve('home'));
+      await leaveGroupDm(target);
+      if (matchesEntityRef(dmId, target, localDomain)) {
+        groupDialog?.close();
+        window.location.assign(resolve('home'));
+      }
     } catch (caught) {
-      groupError = userErrorMessage(caught, $t('ui_could_not_leave_this_group_try_again_0845f089'));
+      const message = userErrorMessage(
+        caught,
+        $t('ui_could_not_leave_this_group_try_again_0845f089')
+      );
+      if (groupDialog?.open) groupError = message;
+      else error = message;
+    } finally {
       groupBusy = false;
     }
   }
@@ -3120,7 +3159,7 @@
     homeHref={resolve('home')}
     homeActive
     {homeUnreadCount}
-    guildHref={guildLandingPath}
+    guildHref={(target) => guildLandingPath(target, draftAccount)}
     mentionCount={(item) => guildMentionCount(readStates, item)}
   />
   <aside
@@ -3261,29 +3300,44 @@
           <span class="channel-mark direct" aria-hidden="true">
             {groupConversation ? '✦' : '@'}
           </span>
-          <div>
-            {#if groupConversation}
+          {#if groupConversation && channel}
+            {@const renameLabel = $t('ui_rename_value0_bb7a240d', { value0: conversationTitle })}
+            <button
+              class="group-title-button"
+              type="button"
+              title={renameLabel}
+              aria-label={renameLabel}
+              aria-haspopup="dialog"
+              onclick={async () => {
+                openGroupSettings();
+                await tick();
+                groupNameInput?.focus();
+                groupNameInput?.select();
+              }}
+            >
               <strong>{conversationTitle}</strong>
-            {:else if recipient}
-              <button
-                class="profile-title-button"
-                type="button"
-                onclick={(event) => openProfile(recipient, event)}
-                >{userDisplayName(recipient)}</button
-              >
-            {:else}
-              <strong>{$t('ui_conversation_ccca1817')}</strong>
-            {/if}
-            {#if groupConversation && channel}
               <span>{groupDmSubtitle(channel)}</span>
-            {:else if recipient}
-              <span
-                >{recipient.profile_resolved === false
-                  ? $t('ui_profile_unavailable_158e5a22')
-                  : recipient.handle}</span
-              >
-            {/if}
-          </div>
+              <Icon name="edit" size={15} />
+            </button>
+          {:else}
+            <div>
+              {#if recipient}
+                <button
+                  class="profile-title-button"
+                  type="button"
+                  onclick={(event) => openProfile(recipient, event)}
+                  >{userDisplayName(recipient)}</button
+                >
+                <span
+                  >{recipient.profile_resolved === false
+                    ? $t('ui_profile_unavailable_158e5a22')
+                    : recipient.handle}</span
+                >
+              {:else}
+                <strong>{$t('ui_conversation_ccca1817')}</strong>
+              {/if}
+            </div>
+          {/if}
         </div>
       </div>
       <div class="channel-header-actions">
@@ -3331,17 +3385,6 @@
             <Icon name="shield" size={18} />
           </button>
         {/if}
-        {#if groupConversation}
-          <button
-            class="icon-button"
-            type="button"
-            aria-label={$t('ui_group_settings_ba4062f8')}
-            title={$t('ui_group_settings_ba4062f8')}
-            onclick={openGroupSettings}
-          >
-            <Icon name="users" size={19} />
-          </button>
-        {/if}
         <button
           class:active={pinsOpen}
           class="icon-button"
@@ -3354,6 +3397,31 @@
           title={$t('ui_pinned_messages_4c0dbc8c')}
           onclick={togglePins}><Icon name="pin" size={18} /></button
         >
+        {#if !systemConversation && !activeCall}
+          <button
+            class="icon-button"
+            type="button"
+            aria-label={$t('ui_start_call_99e5d804')}
+            title={$t('ui_start_call_99e5d804')}
+            onclick={startCall}
+            disabled={!channelReady || callBusy}
+          >
+            <Icon name="phone" size={20} />
+          </button>
+        {/if}
+        {#if channelReady && currentUser && !systemConversation && (groupConversation || recipient)}
+          <button
+            class="icon-button member-roster-toggle"
+            class:active={detailsOpen}
+            type="button"
+            aria-label={detailsLabel}
+            title={detailsLabel}
+            aria-expanded={detailsOpen}
+            onclick={() => setDetails(!detailsOpen)}
+          >
+            <Icon name={groupConversation ? 'users' : 'user'} size={19} />
+          </button>
+        {/if}
         {#if channelReady && currentUser && channel?.encryption_mode === 'e2ee'}
           {#key entityRef(channel) + entityRef(currentUser)}
             <DeviceMessageSearch
@@ -3362,7 +3430,7 @@
             />
           {/key}
         {:else if channelReady && channel}
-          {#if compactHeader}
+          {#if compactHeader.current}
             <button
               type="button"
               class="icon-button"
@@ -3379,7 +3447,7 @@
             accountRef={currentUser ? entityRef(currentUser) : null}
             {channel}
             users={[...(currentUser ? [currentUser] : []), ...(channel?.recipients ?? [])]}
-            placement={compactHeader ? 'dialog' : 'header'}
+            placement={compactHeader.current ? 'dialog' : 'header'}
           />
         {:else}
           <button
@@ -3388,18 +3456,6 @@
             disabled
             aria-label={$t('ui_search_messages_ddf0602b')}><Icon name="search" size={18} /></button
           >
-        {/if}
-        {#if !systemConversation && !activeCall}
-          <button
-            class="icon-button"
-            type="button"
-            aria-label={$t('ui_start_call_99e5d804')}
-            title={$t('ui_start_call_99e5d804')}
-            onclick={startCall}
-            disabled={!channelReady || callBusy}
-          >
-            <Icon name="phone" size={20} />
-          </button>
         {/if}
       </div>
     </header>
@@ -3817,11 +3873,12 @@
                 : undefined}
               aria-label={$t('ui_direct_message_cd3e1605')}
               placeholder={`Message ${conversationTitle}`}
-              rows="1"
-              maxlength="3000"></textarea>
+              aria-invalid={count.overLimit}
+              rows="1"></textarea>
           {/if}
           {#if (gifPickerEnabled || gifConfigurationError) && !editingMessage && !selectedApplicationCommand}
             <button
+              bind:this={gifTrigger}
               class="gif-button"
               class:active={gifPickerOpen}
               type="button"
@@ -3853,12 +3910,13 @@
               }}>☺</button
             >
           {/if}
-          <small class="composer-count"
-            >{selectedApplicationCommand ? '' : `${content.length}/3000`}</small
+          <small class="composer-count" class:over-limit={count.overLimit}
+            >{selectedApplicationCommand ? '' : count.label}</small
           >
           <button
             class="send-button"
             disabled={busy ||
+              count.overLimit ||
               !channelReady ||
               !channel ||
               uploads.some((item) => item.status === 'uploading') ||
@@ -3890,7 +3948,11 @@
           </p>
         {/if}
         {#if gifPickerOpen}
-          <GifPicker onSelect={chooseGif} onClose={() => (gifPickerOpen = false)} />
+          <GifPicker
+            trigger={gifTrigger}
+            onSelect={chooseGif}
+            onClose={() => (gifPickerOpen = false)}
+          />
         {/if}
         {#if emojiPickerOpen}
           <EmojiPicker
@@ -3903,6 +3965,29 @@
           />
         {/if}
       </footer>
+    {/if}
+    {#if detailsOpen && channelReady && channel && currentUser && !systemConversation && (groupConversation || recipient)}
+      {#key entityRef(channel)}
+        <DMDetails
+          {channel}
+          {currentUser}
+          drawer={!wideDm.current}
+          onClose={() => setDetails(false)}
+          onProfile={(user, position) => {
+            drawerOpen = false;
+            profile = { user, ...position };
+          }}
+          onMessage={(user) => {
+            drawerOpen = false;
+            void openDirectMessageWithUser(user);
+          }}
+          onSettings={(invite) => {
+            drawerOpen = false;
+            openGroupSettings();
+            if (invite) inviteInput?.focus();
+          }}
+        />
+      {/key}
     {/if}
     {#if pinsOpen}
       <PinnedMessagesPanel
@@ -3947,6 +4032,8 @@
     isActiveConversation={matchesEntityRef(dmId, dmContextMenu.channel, localDomain)}
     isUnread={Boolean(unreadFor(dmContextMenu.channel)?.unread)}
     markingRead={Boolean(markingRead || markingSidebarReadKey)}
+    {groupBusy}
+    onLeaveGroup={leaveGroup}
     onClose={closeDmContextMenu}
     onOpenConversation={(targetChannel) => {
       closeMobileNavigation(false);
@@ -3985,7 +4072,7 @@
   />
 {/if}
 
-<dialog class="action-dialog" bind:this={privacySettings}>
+<dialog {@attach dismissOnBackdrop} class="action-dialog" bind:this={privacySettings}>
   <form method="dialog">
     <h2>{$t('dm_privacy_title')}</h2>
     <p>
@@ -4009,7 +4096,7 @@
     </footer>
   </form>
 </dialog>
-<dialog class="action-dialog" bind:this={draftDialog}>
+<dialog {@attach dismissOnBackdrop} class="action-dialog" bind:this={draftDialog}>
   <form method="dialog">
     <h2>{$t('dm_privacy_draft_question')}</h2>
     <p>{$t('dm_privacy_draft_explain')}</p>
@@ -4033,6 +4120,7 @@
   </form>
 </dialog>
 <dialog
+  {@attach dismissOnBackdrop}
   bind:this={groupDialog}
   class="action-dialog group-dm-dialog"
   onclose={() => {
@@ -4078,7 +4166,15 @@
       <label class="form-field">
         <span>{$t('ui_group_name_762ebb70')}</span>
         <input
+          bind:this={groupNameInput}
           bind:value={groupName}
+          disabled={groupBusy}
+          onkeydown={(event) => {
+            if (event.key === 'Enter' && !event.isComposing) {
+              event.preventDefault();
+              void updateGroupName();
+            }
+          }}
           maxlength="100"
           placeholder={$t('ui_optional_group_name_ed1f40c9')}
         />
@@ -4097,6 +4193,7 @@
       <label class="form-field">
         <span>{$t('ui_add_a_friend_33275c37')}</span>
         <input
+          bind:this={inviteInput}
           bind:value={groupInviteHandle}
           placeholder="@friend@example.net"
           autocomplete="off"
@@ -4213,7 +4310,12 @@
     </section>
     {#if groupError}<p class="form-error" role="alert">{groupError}</p>{/if}
     <footer>
-      <button class="group-leave-button" type="button" disabled={groupBusy} onclick={leaveGroup}>
+      <button
+        class="group-leave-button"
+        type="button"
+        disabled={groupBusy}
+        onclick={() => channel && leaveGroup(channel)}
+      >
         <Icon name="logout" size={17} />{$t('ui_leave_group_3475393d')}
       </button>
       <button class="secondary-button" type="button" onclick={() => groupDialog?.close()}
@@ -4233,6 +4335,43 @@
 {/if}
 
 <style>
+  .dm-message-pane:has(> :global(aside.dm-details)) {
+    grid-template-columns: minmax(0, 1fr) clamp(260px, 21vw, 320px);
+  }
+  .channel-header {
+    grid-column: 1/-1;
+  }
+
+  .group-title-button {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    column-gap: 0.45rem;
+    min-width: 0;
+    padding: 0.25rem 0.4rem;
+    border: 0;
+    border-radius: 0.5rem;
+    background: transparent;
+    color: var(--text);
+    text-align: left;
+    cursor: pointer;
+  }
+
+  .group-title-button:hover,
+  .group-title-button:focus-visible {
+    background: var(--accent-soft);
+  }
+
+  .group-title-button span {
+    color: var(--text-muted);
+    font-size: 0.75rem;
+  }
+
+  .group-title-button :global(svg) {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+
   @media (max-width: 520px) {
     .channel-header {
       gap: 0.35rem;
@@ -4240,6 +4379,10 @@
     }
     .channel-header-actions {
       gap: 0.1rem;
+    }
+    .group-title-button {
+      padding-inline: 0;
+      column-gap: 0.25rem;
     }
     .channel-title .channel-mark {
       display: none;

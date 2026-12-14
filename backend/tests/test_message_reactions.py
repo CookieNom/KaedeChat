@@ -1,6 +1,6 @@
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import httpx
 import pytest
@@ -366,6 +366,7 @@ async def test_local_bulk_delete_queues_one_aggregate_federation_event(
     query_result = SimpleNamespace(tuples=lambda: [])
     session = SimpleNamespace(
         execute=AsyncMock(return_value=query_result),
+        add=Mock(),
         scalars=AsyncMock(return_value=messages),
         flush=AsyncMock(),
         commit=AsyncMock(),
@@ -401,7 +402,12 @@ async def test_local_bulk_delete_queues_one_aggregate_federation_event(
         cast(Any, session),
         cast(Any, SimpleNamespace()),
         cast(Any, SimpleNamespace(domain="guild.example")),
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
+    audit = session.add.call_args.args[0]
+    assert audit.action_type == 73
+    assert audit.target_ref == {"channel_id": "30"}
+    assert audit.changes == [{"key": "message_count", "new_value": 2}]
 
     assert queued.await_count == 1
     assert queued.await_args.args[4] == "guild.message.bulk_delete"

@@ -417,6 +417,9 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
   Future<void> _moveTask(TrackerTask task) async {
     final board = _board;
     if (board == null) return;
+    final state = ref.read(mobileControllerProvider);
+    final canEdit = trackerTaskCanEdit(board, task, state.user?.ref);
+    if (!canEdit && !board.allows(TrackerPermission.createTasks)) return;
     final target = await _showTrackerOverlay<TrackerTaskMoveDraft>(
       show: (builder) => showModalBottomSheet<TrackerTaskMoveDraft>(
         context: context,
@@ -427,7 +430,9 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
       ),
       builder: (sheetContext) => TrackerTaskMoveSheet(
         task: task,
-        lanes: board.lanes,
+        lanes: canEdit
+            ? board.lanes
+            : board.lanes.where((lane) => lane.ref == task.laneRef).toList(),
         tasks: board.tasks,
       ),
     );
@@ -1086,6 +1091,7 @@ final class _TrackerLaneSection extends StatelessWidget {
                     task: task,
                     lane: lane,
                     canEdit: trackerTaskCanEdit(board, task, actor),
+                    canReorder: canCreate && tasks.length > 1,
                     canAssign: trackerTaskCanAssign(board, task, actor),
                     busy: busy,
                     multipleLanes: board.lanes.length > 1,
@@ -1145,6 +1151,7 @@ final class _TrackerTaskRow extends StatelessWidget {
     required this.lane,
     required this.canEdit,
     required this.canAssign,
+    required this.canReorder,
     required this.busy,
     required this.multipleLanes,
     required this.open,
@@ -1158,6 +1165,7 @@ final class _TrackerTaskRow extends StatelessWidget {
   final TrackerLane lane;
   final bool canEdit;
   final bool canAssign;
+  final bool canReorder;
   final bool busy;
   final bool multipleLanes;
   final VoidCallback open;
@@ -1276,7 +1284,7 @@ final class _TrackerTaskRow extends StatelessWidget {
                 ),
                 SizedBox(width: 6),
                 _AssigneeAvatar(user: task.assignee),
-                if (canEdit || canAssign)
+                if (canEdit || canAssign || canReorder)
                   PopupMenuButton<String>(
                     tooltip: L10n.of(context)
                         .ui_actions_for_value0_8ee73038((task.key).toString()),
@@ -1289,17 +1297,19 @@ final class _TrackerTaskRow extends StatelessWidget {
                       _ => null,
                     },
                     itemBuilder: (_) => [
-                      PopupMenuItem(
-                        value: 'edit',
-                        child: Text(canEdit
-                            ? L10n.of(context).ui_edit_task_26f254e2
-                            : L10n.of(context).ui_assign_task_aec97f21),
-                      ),
-                      if (canEdit) ...[
+                      if (canEdit || canAssign)
+                        PopupMenuItem(
+                          value: 'edit',
+                          child: Text(canEdit
+                              ? L10n.of(context).ui_edit_task_26f254e2
+                              : L10n.of(context).ui_assign_task_aec97f21),
+                        ),
+                      if (canEdit || canReorder)
                         PopupMenuItem(
                             value: 'move',
                             child: Text(
                                 L10n.of(context).ui_move_or_reorder_3c03397a)),
+                      if (canEdit) ...[
                         PopupMenuItem(
                           value: 'toggle',
                           child: Text(task.completed
@@ -1706,26 +1716,28 @@ final class _TrackerTaskMoveSheetState extends State<TrackerTaskMoveSheet> {
               ],
             ),
             SizedBox(height: 12),
-            DropdownButtonFormField<EntityRef>(
-              key: ValueKey('tracker-task-move-lane'),
-              initialValue: _lane,
-              decoration: InputDecoration(
-                labelText: L10n.of(context).ui_lane_ef16844f,
-                prefixIcon: Icon(Icons.view_week_outlined),
+            if (widget.lanes.length > 1) ...[
+              DropdownButtonFormField<EntityRef>(
+                key: ValueKey('tracker-task-move-lane'),
+                initialValue: _lane,
+                decoration: InputDecoration(
+                  labelText: L10n.of(context).ui_lane_ef16844f,
+                  prefixIcon: Icon(Icons.view_week_outlined),
+                ),
+                items: [
+                  for (final lane in widget.lanes)
+                    DropdownMenuItem(value: lane.ref, child: Text(lane.name)),
+                ],
+                onChanged: (lane) {
+                  if (lane == null) return;
+                  setState(() {
+                    _lane = lane;
+                    _position = _tasksFor(lane).length;
+                  });
+                },
               ),
-              items: [
-                for (final lane in widget.lanes)
-                  DropdownMenuItem(value: lane.ref, child: Text(lane.name)),
-              ],
-              onChanged: (lane) {
-                if (lane == null) return;
-                setState(() {
-                  _lane = lane;
-                  _position = _tasksFor(lane).length;
-                });
-              },
-            ),
-            SizedBox(height: 14),
+              SizedBox(height: 14),
+            ],
             DropdownButtonFormField<int>(
               key: ValueKey('tracker-task-move-position-${_lane.wire}'),
               initialValue: _position,

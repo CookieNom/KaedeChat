@@ -8,8 +8,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.events import guild_topic
 from app.chat.guild_revision import queue_guild_mutation, wake_queued_guild_federation
-from app.chat.payloads import message_payload
 from app.chat.postcommit import publish_committed_dispatches, queue_postcommit_dispatch
+from app.chat.system_messages import persist_guild_notice
 from app.core.settings import Settings
 from app.core.snowflake import SnowflakeGenerator
 from app.db.materialization import materialize_updated_at
@@ -18,13 +18,10 @@ from app.db.models import (
     Guild,
     GuildMember,
     GuildScheduledEvent,
-    Message,
-    MessageProjection,
     StageInstance,
     User,
 )
 from app.federation.guilds import lock_current_guild
-from app.federation.replication import profile_from_user
 from app.federation.terminal_rooms import lock_terminal_room
 from app.scheduled_events.service import (
     event_creator,
@@ -67,50 +64,17 @@ async def persist_stage_system_message(
         guild.origin_domain,
     ):
         raise ValueError("Stage system message channel does not belong to the guild")
-    message = Message(
-        id=message_id if message_id is not None else await snowflake.mint(),
-        origin_domain=settings.domain,
-        channel_id=channel.id,
-        channel_domain=channel.origin_domain,
-        author_id=author.id,
-        author_domain=author.origin_domain,
-        content=topic,
-        encryption_policy_generation=channel.encryption_policy_generation,
-        encryption_epoch=channel.encryption_epoch,
-        message_type=message_type,
-        flags=0,
-        mention_user_refs=[],
-    )
-    session.add(message)
-    await session.flush()
-    channel.last_message_id = message.id
-    channel.last_message_domain = message.origin_domain
-    session.add(
-        MessageProjection(
-            message_id=message.id,
-            message_domain=message.origin_domain,
-            channel_id=channel.id,
-            channel_domain=channel.origin_domain,
-            mention_user_refs=[],
-        )
-    )
-    rendered = message_payload(message, author, [])
-    await queue_guild_mutation(
+    return await persist_guild_notice(
         session,
         settings,
-        guild,
-        author,
-        "guild.message.create",
-        {"message": rendered, "author": profile_from_user(author)},
+        snowflake,
+        guild=guild,
         channel=channel,
+        author=author,
+        message_type=message_type,
+        content=topic,
+        message_id=message_id,
     )
-    queue_postcommit_dispatch(
-        session,
-        guild_topic(guild.origin_domain, guild.id),
-        "MESSAGE_CREATE",
-        rendered,
-    )
-    return rendered
 
 
 async def _automatic_stage_author(

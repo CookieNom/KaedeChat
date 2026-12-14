@@ -1,7 +1,9 @@
+import { asset } from '$app/paths';
+import { isMentionRecipient, isPingedReply } from '$lib/chat/mentions';
 import { userErrorMessage } from '$lib/api/client';
 import { entityKey } from '$lib/chat/refs';
 import { fetchChannel } from '$lib/chat/threads';
-import type { Message, PresenceStatus, UserSummary } from '$lib/chat/types';
+import type { Channel, Message, PresenceStatus, UserSummary } from '$lib/chat/types';
 import { userDisplayName } from '$lib/chat/users';
 import { assetUrl } from '$lib/media/assets';
 import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
@@ -84,11 +86,7 @@ export function shouldNotifyForMessage(
   if (isDirectMessage) return true;
   if (guildLevel === 'none') return false;
   if (guildLevel === 'all') return true;
-  const mentions = Array.isArray(message.mention_user_refs) ? message.mention_user_refs : [];
-  return mentions.some(
-    (reference) =>
-      reference.id === currentUser.id && reference.origin_domain === currentUser.origin_domain
-  );
+  return isMentionRecipient(message, currentUser);
 }
 
 export function notificationAuthorName(author: UserSummary | null | undefined): string {
@@ -243,8 +241,55 @@ export class BrowserNotifications {
     this.#syncHealth();
   }
 
+  #allowsNotification(message: Message, currentUser: UserSummary, channel: Channel): boolean {
+    const projectedPresence = chatEntities.presenceFor(currentUser);
+    if (presenceControl.state?.suppress_notifications) return false;
+    const currentPresence = resolveNotificationPresence(
+      presenceControl.state?.effective_status ?? null,
+      projectedPresence
+    );
+    const isDirectMessage = channel.guild_id === null;
+    const guildLevel =
+      channel.guild_id && channel.guild_domain
+        ? (this.#guildLevels.get(
+            guildNotificationPreferenceKey({
+              guild_id: channel.guild_id,
+              guild_domain: channel.guild_domain
+            })
+          ) ?? 'mentions')
+        : 'mentions';
+    return shouldNotifyForMessage(
+      message,
+      currentUser,
+      isDirectMessage,
+      guildLevel,
+      currentPresence
+    );
+  }
+
   notifyMessage(message: Message): void {
-    if (document.visibilityState === 'visible' && document.hasFocus()) return;
+    if (document.visibilityState === 'visible' && document.hasFocus()) {
+      const user = chatEntities.currentUser;
+      if (
+        !this.enabled ||
+        !this.#settingsLoaded ||
+        !this.#guildPreferencesLoaded ||
+        !user ||
+        !isPingedReply(message, user) ||
+        typeof Audio === 'undefined'
+      )
+        return;
+      const channel = chatEntities.channels.get(`${message.channel_id}@${message.channel_domain}`);
+      if (
+        channel &&
+        channel.member?.notification_level !== 'none' &&
+        this.#allowsNotification(message, user, channel)
+      ) {
+        // Autoplay may be blocked until the first interaction with the app.
+        void new Audio(asset('sounds/reply.wav')).play().catch(() => {});
+      }
+      return;
+    }
     if (!this.#settingsLoaded || !this.#guildPreferencesLoaded) {
       this.#queuePending(message);
       return;
@@ -347,25 +392,9 @@ export class BrowserNotifications {
       if (document.visibilityState === 'visible' && document.hasFocus()) return true;
     }
     if (!this.enabled) return true;
-    const projectedPresence = chatEntities.presenceFor(currentUser);
-    if (presenceControl.state?.suppress_notifications) return true;
-    const currentPresence = resolveNotificationPresence(
-      presenceControl.state?.effective_status ?? null,
-      projectedPresence
-    );
     this.#healthIssues.delete('entities');
+    if (!this.#allowsNotification(message, currentUser, channel)) return true;
     const isDirectMessage = channel.guild_id === null;
-    const guildLevel =
-      channel.guild_id && channel.guild_domain
-        ? (this.#guildLevels.get(
-            guildNotificationPreferenceKey({
-              guild_id: channel.guild_id,
-              guild_domain: channel.guild_domain
-            })
-          ) ?? 'mentions')
-        : 'mentions';
-    if (!shouldNotifyForMessage(message, currentUser, isDirectMessage, guildLevel, currentPresence))
-      return true;
 
     const author =
       message.author ?? chatEntities.users.get(`${message.author_id}@${message.author_domain}`);

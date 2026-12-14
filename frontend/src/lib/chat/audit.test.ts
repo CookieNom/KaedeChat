@@ -3,6 +3,8 @@ import {
   AUDIT_ACTION_OPTIONS,
   auditActionFilterValue,
   auditActionLabel,
+  auditActorName,
+  canViewGuildAuditLog,
   auditChangeDescription,
   auditFieldLabel,
   auditLogQueryString,
@@ -66,6 +68,30 @@ describe('guild audit helpers', () => {
     expect(auditActionLabel({ action_type: 192, target_type: 'voice_channel' })).toMatch(
       /voice.*channel.*status.*set/i
     );
+  });
+
+  it('shows the audit shortcut only to qualified owners, admins and audit viewers', () => {
+    const user = { id: '7', origin_domain: 'remote.example' };
+    const guild = { owner_id: '7', origin_domain: 'home.example', permissions: '0' } as Guild;
+    expect(canViewGuildAuditLog(guild, user)).toBe(false);
+    expect(canViewGuildAuditLog({ ...guild, owner_domain: user.origin_domain }, user)).toBe(true);
+    expect(canViewGuildAuditLog({ ...guild, permissions: '128' }, user)).toBe(true);
+    expect(canViewGuildAuditLog({ ...guild, permissions: '8' }, user)).toBe(true);
+  });
+
+  it('identifies a departed member without describing a self-kick', () => {
+    const left = {
+      ...entry,
+      action_type: 1001,
+      target_type: 'member',
+      target_ref: { id: '2', origin_domain: entry.actor_domain, username: 'mika' }
+    };
+    const actor = auditActorName(left, []);
+    expect(auditSummary(actor, left, 'mika')).toBe('@mika@chat.example left the server');
+    expect(auditSummary(actor, { ...left, action_type: 1000 }, 'mika')).toBe(
+      '@mika@chat.example joined the server'
+    );
+    expect(auditActionLabel({ ...left, action_type: 20 })).toBe('Member kicked');
   });
 
   it('keeps every action/target filter combination unique', () => {
@@ -169,6 +195,9 @@ describe('guild audit helpers', () => {
     expect(auditChangeDescription({ key: 'enabled', old_value: false, new_value: true })).toMatch(
       /no.+yes/i
     );
+    expect(
+      auditChangeDescription({ key: 'message_count', new_value: 4, added: null, removed: null })
+    ).toBe('4');
     expect(auditFieldLabel('rtc_region')).toMatch(/rtc.*region/i);
   });
 

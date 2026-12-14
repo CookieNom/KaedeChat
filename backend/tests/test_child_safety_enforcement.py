@@ -201,7 +201,9 @@ async def test_two_prebind_findings_restore_only_after_both_dismissed_and_read_d
     for index, case in enumerate(cases):
         session = SimpleNamespace(
             scalars=AsyncMock(side_effect=[[evidence[index]], attachments]),
-            get=AsyncMock(return_value=original),
+            get=AsyncMock(
+                side_effect=lambda model, key, **kw: original if model is Message else None
+            ),
             scalar=AsyncMock(return_value=cases[1].id if index == 0 else None),
         )
         await enforcement.apply_case_review(session, config(), case, "dismissed", None, None)

@@ -128,6 +128,7 @@ def restriction_update_context(
     query_result = Mock()
     query_result.one_or_none.return_value = (row, application(), bot_user())
     session = SimpleNamespace(
+        add=Mock(),
         execute=AsyncMock(return_value=query_result),
         commit=AsyncMock(),
     )
@@ -171,10 +172,11 @@ async def test_local_restriction_noop_preserves_revision_and_runtime_grants(
         Guild(id=70, origin_domain="guild.example", name="Guild"),
         EntityRef("20@apps.example"),
         [EntityRef(item) for item in normalized],
-        cast(Any, SimpleNamespace(user=SimpleNamespace())),
+        cast(Any, SimpleNamespace(user=SimpleNamespace(id=10, origin_domain="guild.example"))),
         cast(Any, session),
         cast(Any, SimpleNamespace()),
         cast(Any, SimpleNamespace(domain="guild.example")),
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
 
     assert result["channel_restrictions"] == normalized
@@ -206,10 +208,11 @@ async def test_local_restriction_change_rotates_revision_and_runtime_grants(
         Guild(id=70, origin_domain="guild.example", name="Guild"),
         EntityRef("20@apps.example"),
         [EntityRef("8")],
-        cast(Any, SimpleNamespace(user=SimpleNamespace())),
+        cast(Any, SimpleNamespace(user=SimpleNamespace(id=10, origin_domain="guild.example"))),
         cast(Any, session),
         cast(Any, SimpleNamespace()),
         cast(Any, SimpleNamespace(domain="guild.example")),
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
 
     assert row.channel_restrictions == normalized

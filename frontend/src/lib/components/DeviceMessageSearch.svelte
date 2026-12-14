@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { t } from '$lib/ui/locale';
   import type { Message } from '$lib/chat/types';
   import { entityRef } from '$lib/chat/refs';
@@ -26,7 +27,12 @@
 >
   <Icon name="search" size={18} />
 </button>
-<dialog bind:this={dialog} onclose={() => (query = '')} aria-label={$t('device_search')}>
+<dialog
+  {@attach dismissOnBackdrop}
+  bind:this={dialog}
+  onclose={() => (query = '')}
+  aria-label={$t('device_search')}
+>
   <header>
     <strong>{$t('device_search')}</strong>
     <form method="dialog"><button type="submit">{$t('ui_close_7d9eb7ac')}</button></form>

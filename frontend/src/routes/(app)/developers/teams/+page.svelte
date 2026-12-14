@@ -454,7 +454,6 @@
     border-radius: 9px;
     padding: 0.72rem 0.8rem;
     color: var(--text);
-    background: var(--input-bg, var(--bg));
     font: inherit;
   }
   input:focus,

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
+  import { guildLandingPath } from '$lib/navigation/guild-landing';
   import { statusText, statusClock } from '$lib/chat/status';
   import PresenceIndicator from '$lib/components/PresenceIndicator.svelte';
   import AccountPanel from '$lib/components/AccountPanel.svelte';
@@ -23,6 +25,7 @@
   import { invitedChannel, loadInvitePreview } from '$lib/chat/invite-preview';
   import { filterDmFriends, friendsWithoutVisibleDm } from '$lib/chat/dm-picker';
   import { dmTitle, isGroupDm, promoteDirectMessage } from '$lib/chat/direct-messages';
+  import { leaveGroupDm } from '$lib/chat/group-dm';
   import { normalizeInviteReference } from '$lib/chat/invites';
   import { entityKey, entityRef, sameEntity } from '$lib/chat/refs';
   import type {
@@ -170,11 +173,6 @@
     window.location.assign(
       `${directMessagePath(result.channel)}?${new URLSearchParams({ around: entityRef(result.message) })}`
     );
-  }
-
-  function guildLandingPath(guild: Guild): string {
-    const channel = firstNavigableChannel(guild.channels);
-    return channel ? guildChannelPath(guild, channel) : resolve('home');
   }
 
   function applyDispatch(dispatch: Dispatch) {
@@ -729,6 +727,21 @@
     };
   }
 
+  let groupBusy = $state(false);
+
+  async function leaveGroup(target: Channel) {
+    if (groupBusy) return;
+    groupBusy = true;
+    try {
+      await leaveGroupDm(target);
+      directMessages = directMessages.filter((item) => !sameEntity(item, target));
+    } catch (caught) {
+      error = userErrorMessage(caught, $t('ui_could_not_leave_this_group_try_again_0845f089'));
+    } finally {
+      groupBusy = false;
+    }
+  }
+
   async function markDmRead(target: Channel) {
     const key = entityKey(target);
     if (markingDmReadKey) return;
@@ -1039,7 +1052,7 @@
     homeHref={resolve('home')}
     homeActive
     {homeUnreadCount}
-    guildHref={guildLandingPath}
+    guildHref={(target) => guildLandingPath(target, currentUser ? entityRef(currentUser) : null)}
     mentionCount={guildUnread}
   />
 
@@ -1349,7 +1362,10 @@
             {#snippet guildCard(ref: string)}
               {@const guild = guildsByKey.get(ref)}
               {#if guild}
-                <a class="guild-card" href={guildLandingPath(guild)}>
+                <a
+                  class="guild-card"
+                  href={guildLandingPath(guild, currentUser ? entityRef(currentUser) : null)}
+                >
                   <span class="guild-card-icon">
                     {#if guild.icon_hash}
                       <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
@@ -1611,6 +1627,8 @@
     {relationships}
     isUnread={Boolean(unreadFor(dmContextMenu.channel)?.unread)}
     markingRead={Boolean(markingDmReadKey)}
+    {groupBusy}
+    onLeaveGroup={leaveGroup}
     onClose={closeDmContextMenu}
     onOpenConversation={(target) => {
       closeNavigation(false);
@@ -1648,6 +1666,7 @@
 <NewMessageDialog bind:open={newMessageOpen} />
 
 <dialog
+  {@attach dismissOnBackdrop}
   bind:this={messageDialog}
   class="action-dialog dm-picker-dialog"
   onclose={() => {

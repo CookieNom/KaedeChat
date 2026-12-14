@@ -447,7 +447,7 @@ import CryptoKit
       try session.setCategory(
         .playAndRecord,
         mode: .voiceChat,
-        options: [.allowBluetooth, .allowBluetoothA2DP, .allowAirPlay]
+        options: [.mixWithOthers, .allowBluetooth, .allowBluetoothA2DP, .allowAirPlay]
       )
     } catch {
       recordDebugEvent("callkit_audio_session_failed code=\((error as NSError).code)")

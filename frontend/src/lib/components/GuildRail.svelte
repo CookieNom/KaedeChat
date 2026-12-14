@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   let saveNotice = $state('');
   import Toast from '$lib/components/Toast.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
@@ -6,6 +7,7 @@
 
   import { resolve } from '$app/paths';
   import type { Guild } from '$lib/chat/types';
+  import { canViewGuildAuditLog } from '$lib/chat/audit';
   import { entityKey } from '$lib/chat/refs';
   import {
     MAX_GROUP_GUILDS,
@@ -21,7 +23,11 @@
     type GuildNavigationGroupItem
   } from '$lib/guild-navigation';
   import { assetUrl } from '$lib/media/assets';
-  import { guildApplicationDirectoryPath, guildSettingsPath } from '$lib/navigation/routes';
+  import {
+    guildApplicationDirectoryPath,
+    guildAuditLogPath,
+    guildSettingsPath
+  } from '$lib/navigation/routes';
   import { guildNavigation } from '$lib/stores/guild-navigation.svelte';
   import { placeContextMenu } from '$lib/ui/context-menu';
   import { tick } from 'svelte';
@@ -418,7 +424,7 @@
       <path d="M4 10.5 12 4l8 6.5v8a1.5 1.5 0 0 1-1.5 1.5h-4v-6h-5v6h-4A1.5 1.5 0 0 1 4 18.5z" />
     </svg>
     {#if homeNotificationCount}
-      <small class="rail-unread">{compactBadge(homeNotificationCount)}</small>
+      <span class="rail-unread">{compactBadge(homeNotificationCount)}</span>
     {/if}
   </a>
   <div class="spine-separator" aria-hidden="true"></div>
@@ -461,7 +467,7 @@
           {:else}
             {guild.name.slice(0, 2).toUpperCase()}
           {/if}
-          {#if mentions}<small class="rail-unread">{compactBadge(mentions)}</small>{/if}
+          {#if mentions}<span class="rail-unread">{compactBadge(mentions)}</span>{/if}
         </a>
       {/if}
     {:else}
@@ -567,7 +573,7 @@
                 {:else}
                   {member.guild.name.slice(0, 2).toUpperCase()}
                 {/if}
-                {#if mentions}<small class="rail-unread">{compactBadge(mentions)}</small>{/if}
+                {#if mentions}<span class="rail-unread">{compactBadge(mentions)}</span>{/if}
               </a>
             {/each}
           </div>
@@ -652,6 +658,17 @@
           <Icon name="settings" size={17} />
           <span>{$t('ui_overview_d4b1ea57')}</span>
         </a>
+        {#if canViewGuildAuditLog(guildContextMenu.guild, chatEntities.currentUser)}
+          <a
+            role="menuitem"
+            tabindex="-1"
+            href={guildAuditLogPath(guildContextMenu.guild)}
+            onclick={() => closeGuildContextMenu()}
+          >
+            <Icon name="shield" size={17} />
+            <span>{$t('ui_audit_log_e4d36f9a')}</span>
+          </a>
+        {/if}
         <a
           role="menuitem"
           tabindex="-1"
@@ -669,6 +686,7 @@
 <CreateGuildDialog bind:open={createGuildOpen} />
 
 <dialog
+  {@attach dismissOnBackdrop}
   bind:this={editor}
   class="guild-group-dialog"
   aria-labelledby="guild-group-title"
@@ -1094,7 +1112,7 @@
     flex: none;
     accent-color: var(--accent);
   }
-  small {
+  .guild-group-dialog small {
     display: block;
     color: var(--text-muted);
   }

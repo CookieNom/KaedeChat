@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BioField from '$lib/components/BioField.svelte';
   import StatusField from '$lib/components/StatusField.svelte';
   import ProfileIntro from '$lib/components/ProfileIntro.svelte';
   import { statusText, statusClock } from '$lib/chat/status';
@@ -1126,17 +1127,7 @@
                 expires={savedStatus ? profile?.custom_status_expires_at : null}
                 disabled={busy}
               />
-              <label class="form-field compact-field"
-                ><span class="field-count"
-                  >{$t('ui_about_me_1359ec88')} <small>{bio.length}/500</small></span
-                >
-                <textarea
-                  autocomplete="off"
-                  bind:value={bio}
-                  maxlength="500"
-                  rows="3"
-                  disabled={busy}></textarea></label
-              >
+              <BioField bind:value={bio} disabled={busy} />
             </form>
           </div>
         </div>

@@ -227,6 +227,7 @@
   }
 
   function keydown(event: KeyboardEvent) {
+    if (document.body.classList.contains('media-viewer-open')) return;
     if (event.key === 'Escape' && !busy && !uploading) {
       event.preventDefault();
       requestClose();
@@ -276,7 +277,7 @@
     tabindex="-1"
     aria-modal="true"
     aria-labelledby="task-dialog-title"
-    aria-busy={busy}
+    aria-busy={busy || uploading}
   >
     <header>
       <div>
@@ -471,7 +472,7 @@
           : task
             ? $t('ui_save_changes_dd0ae7a5')
             : $t('ui_create_task_6f541e1b')}
-        savingLabel={$t('ui_saving_23e39291')}
+        savingLabel={uploading ? $t('ui_uploading_5ce44dd7') : $t('ui_saving_23e39291')}
         discardLabel={leaveAttempted ? 'Discard & close' : 'Discard'}
         attentionMessage="Save or discard your changes before closing."
         onSave={submit}
@@ -482,6 +483,9 @@
 </div>
 
 <style>
+  :global(body:has(.task-dialog-layer) .media-viewer-backdrop) {
+    z-index: 1201;
+  }
   .task-dialog-layer {
     position: fixed;
     z-index: 1200;

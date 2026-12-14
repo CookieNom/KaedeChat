@@ -70,9 +70,22 @@ final _urlPattern = RegExp(r'https?://[^\s<>"\u0027]+', caseSensitive: false);
 const _messageTokenPattern =
     r'(<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[A-Za-z0-9.-]{1,253}>|<@&[1-9][0-9]{0,18}@[A-Za-z0-9.-]+>|<@[1-9][0-9]{0,18}(?:@[A-Za-z0-9.-]+)?>|@[A-Za-z0-9_.-]{1,64}@[A-Za-z0-9.-]+|#[A-Za-z0-9_-]{1,100})';
 final _messageTokenRegExp = RegExp(_messageTokenPattern);
-final _jumboCustomEmojiPattern = RegExp(
-  r'^(?:<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[A-Za-z0-9.-]{1,253}>\s*){1,27}$',
+final _customEmojiToken = RegExp(
+  r'<a?:[A-Za-z0-9_]{2,32}:[1-9][0-9]{0,18}@[A-Za-z0-9.-]{1,253}>',
 );
+
+bool isEmojiOnlyMessage(String data) {
+  var count = 0;
+  final remaining = data.replaceAllMapped(_customEmojiToken, (_) {
+    count++;
+    return ' ';
+  });
+  for (final character in remaining.characters) {
+    if (character.trim().isEmpty) continue;
+    if (++count > 27 || !isUnicodeEmoji(character)) return false;
+  }
+  return count > 0 && count <= 27;
+}
 
 String _interactionAcknowledgementRef(Map<String, Object?> acknowledged) {
   final rawRef = acknowledged['interaction_ref'];
@@ -497,6 +510,8 @@ bool _groupMessages(
     previous.createdAtAvailable &&
     message.createdAtAvailable &&
     !startsNewDay &&
+    previous.messageType != 7 &&
+    message.messageType != 7 &&
     previous.authorRef == message.authorRef &&
     previous.reference == null &&
     message.reference == null &&
@@ -905,14 +920,11 @@ final class KaedeMessageMarkdown extends StatelessWidget {
   final Uri? omitMediaUrl;
   final bool allowExternalMedia;
 
-  // Single shared instance: the markdown body re-parses when the style sheet
-  // is not equal, and value-comparing this on every row rebuild would be
-  // wasted work. Identity-equal instances short-circuit the check.
-  static MarkdownStyleSheet _styleSheet(BuildContext context) =>
+  static MarkdownStyleSheet _styleSheet(BuildContext context, bool emojiOnly) =>
       MarkdownStyleSheet(
         p: TextStyle(
           color: context.kaede.text,
-          fontSize: 16,
+          fontSize: emojiOnly ? 48 : 16,
           height: 1.24,
         ),
         pPadding: EdgeInsets.zero,
@@ -942,6 +954,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
             ? content
             : _withoutVisibleMediaUrl(content, omitMediaUrl!))
         .trim();
+    final emojiOnly = isEmojiOnlyMessage(data);
     return MarkdownBody(
       key:
           ValueKey((_messageMarkdownRevision(data, state), allowExternalMedia)),
@@ -972,7 +985,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
         'kaede-custom-emoji': _MessageTokenBuilder(
           state: state,
           kind: _MessageTokenKind.emoji,
-          emojiSize: _jumboCustomEmojiPattern.hasMatch(data) ? 48 : 24,
+          emojiSize: emojiOnly ? 60 : 30,
         ),
       },
       // Selectable text renders a SelectableText, which on mobile installs a
@@ -982,7 +995,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
       // 'Copy text' and 'Copy message link' instead.
       selectable: false,
       softLineBreak: true,
-      styleSheet: _styleSheet(context),
+      styleSheet: _styleSheet(context, emojiOnly),
       onTapLink: (_, href, __) async {
         final uri = Uri.tryParse(href ?? '');
         if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
@@ -995,7 +1008,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
 }
 
 final class _StickerMessage extends StatelessWidget {
-  const _StickerMessage({required this.sticker, this.size = 160});
+  const _StickerMessage({required this.sticker, required this.size});
 
   final ({String name, EntityRef ref}) sticker;
   final double size;
@@ -1024,7 +1037,7 @@ final class _StickerMessage extends StatelessWidget {
           ),
           errorWidget: (_, __, ___) => SizedBox(
             width: size,
-            height: 80,
+            height: size,
             child: Align(
               alignment: Alignment.centerLeft,
               child: Text(L10n.of(context)
@@ -6638,7 +6651,7 @@ final class _ReactionChip extends StatelessWidget {
             child: Row(
               mainAxisSize: MainAxisSize.min,
               children: [
-                ReactionEmojiGlyph(emoji: emoji, size: 16),
+                ReactionEmojiGlyph(emoji: emoji, size: 22),
                 SizedBox(width: 5),
                 Text(
                   L10n.of(context).ui_value0_26e9163c((count).toString()),
@@ -7298,7 +7311,7 @@ final class _MessageTile extends StatelessWidget {
   final bool compact;
   final VoidCallback? onQuickReaction;
   final VoidCallback? onMenu;
-  final ValueChanged<String>? onReaction;
+  final Future<void> Function(String)? onReaction;
   final Future<void> Function(RichComponent component, List<String> values)?
       onComponent;
   final Future<void> Function(int answerId, bool selected)? onPollVote;
@@ -7334,10 +7347,26 @@ final class _MessageTile extends StatelessWidget {
         onOpen: onOpenThread,
       );
     }
-    if ((message.messageType >= 3 && message.messageType <= 6) ||
+    final join = message.messageType == 7 &&
+        message.e2ee == null &&
+        !message.contentUnavailable &&
+        message.deletedAt == null &&
+        contentSafety.protect(message).safetyState == null &&
+        !message.safetyLocked;
+    final channel = state.activeChannel;
+    final wave = join &&
+            channel != null &&
+            message.authorRef != state.user?.ref &&
+            onReaction != null
+        ? reactionToggleDecision(channel, message, '👋')
+        : null;
+    if (join ||
+        (message.messageType >= 3 && message.messageType <= 6) ||
         message.messageType == 12 ||
         const <int>{27, 28, 29, 31}.contains(message.messageType)) {
       return _SystemMessageRow(
+        onWave: wave == null ? null : () => onReaction!('👋'),
+        waved: wave?.removing ?? false,
         message: message,
         knownChannels: state.guilds.expand((guild) => guild.channels),
         onJump: onJump,
@@ -7601,7 +7630,7 @@ final class _MessageTile extends StatelessWidget {
                         for (final sticker in stickers)
                           _StickerMessage(
                             sticker: sticker,
-                            size: stickers.length == 1 ? 160 : 120,
+                            size: stickers.length == 1 ? 96 : 72,
                           ),
                       ],
                     ),
@@ -10177,7 +10206,7 @@ final class _ForwardedMessageCardState
                         for (final item in source.stickerItems)
                           _StickerMessage(
                             sticker: (name: item.name, ref: item.ref),
-                            size: source.stickerItems.length == 1 ? 120 : 96,
+                            size: source.stickerItems.length == 1 ? 80 : 64,
                           ),
                       ],
                     ),
@@ -10565,10 +10594,14 @@ final class _SystemMessageRow extends StatelessWidget {
   const _SystemMessageRow({
     required this.message,
     required this.knownChannels,
+    this.onWave,
+    this.waved = false,
     this.onJump,
     this.onMenu,
   });
 
+  final Future<void> Function()? onWave;
+  final bool waved;
   final KaedeMessage message;
   final Iterable<KaedeChannel> knownChannels;
   final VoidCallback? onJump;
@@ -10580,6 +10613,7 @@ final class _SystemMessageRow extends StatelessWidget {
       3 => Icons.person_add_alt_1_rounded,
       4 => Icons.logout_rounded,
       6 => Icons.push_pin_rounded,
+      7 => Icons.arrow_forward_rounded,
       12 => Icons.campaign_outlined,
       27 => Icons.mic_external_on_rounded,
       28 => Icons.stop_circle_outlined,
@@ -10595,9 +10629,14 @@ final class _SystemMessageRow extends StatelessWidget {
     final text = switch (message.messageType) {
       6 =>
         '${message.author?.name ?? 'A member'} pinned a message to this channel.',
+      7 =>
+        '${message.author?.name ?? 'A member'} ${L10n.of(context).welcome_joined}',
       12 => channelFollowSystemMessageText(message, knownChannels),
       _ => stageText ?? message.content ?? 'Group membership changed.',
     };
+    final waves = message.reactionCounts['👋'] ?? 0;
+    final waveLabel =
+        waved ? L10n.of(context).welcome_waved : L10n.of(context).welcome_wave;
     return GestureDetector(
       behavior: HitTestBehavior.opaque,
       onLongPress: onMenu,
@@ -10626,10 +10665,23 @@ final class _SystemMessageRow extends StatelessWidget {
                 borderRadius: BorderRadius.circular(KaedeRadius.small),
                 child: Padding(
                   padding: EdgeInsets.symmetric(vertical: 4),
-                  child: Text(
-                    text,
-                    style: TextStyle(color: context.kaede.muted, fontSize: 13),
-                  ),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(text,
+                            style: TextStyle(
+                                color: context.kaede.muted, fontSize: 13)),
+                        if (onWave != null) ...[
+                          const SizedBox(height: 4),
+                          ActionButton(
+                            kind: ActionButtonKind.tonal,
+                            onPressed: onWave,
+                            label: Text(
+                                '👋  $waveLabel${waves > 0 ? ' · $waves' : ''}'),
+                          ),
+                        ] else if (message.messageType == 7 && waves > 0)
+                          Text('👋 $waves'),
+                      ]),
                 ),
               ),
             ),
@@ -11186,7 +11238,7 @@ final class _MessageTokenBuilder extends MarkdownElementBuilder {
   _MessageTokenBuilder({
     required this.state,
     required this.kind,
-    this.emojiSize = 24,
+    this.emojiSize = 30,
   });
 
   final MobileState state;

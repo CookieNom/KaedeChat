@@ -26,7 +26,7 @@ const freshMessages = new SvelteMap<string, string>();
 const freshAttachments = new SvelteSet<string>();
 const unavailableMessages = new SvelteSet<string>();
 const releasedMessages = new SvelteSet<string>();
-export const contentSafety = $state({ ready: false, error: '', revision: 0 });
+export const contentSafety = $state({ ready: false, resuming: false, error: '', revision: 0 });
 
 function storageKey(): string {
   return `kaede.content-safety:${account}`;
@@ -227,6 +227,9 @@ export function applyContentSafetyUpdate(value: unknown): void {
         }
       : value;
   if (!update.message_refs.length && !update.attachment_refs.length) return;
+  // A restriction can affect previews outside the message store. Drop retained
+  // route state before reopening the workspace with the new restrictions.
+  if (update.state !== 'released') contentSafety.resuming = false;
   for (const ref of update.message_refs) {
     if (update.state === 'released' && !['removed', 'hidden'].includes(messages[ref]?.state))
       releasedMessages.add(ref);
@@ -348,7 +351,11 @@ export async function reconcileSafetyReferences(
   }
 }
 
-export function invalidateContentSafety(): void {
+export function invalidateContentSafety(reason?: 'reconnecting'): void {
+  contentSafety.resuming =
+    reason === 'reconnecting' &&
+    (contentSafety.ready || contentSafety.resuming) &&
+    !contentSafety.error;
   generation += 1;
   contentSafety.ready = false;
   contentSafety.error = '';
@@ -356,6 +363,7 @@ export function invalidateContentSafety(): void {
 
 export function syncContentSafety(user: UserSummary): Promise<void> {
   const nextAccount = entityRef(user);
+  if (account !== nextAccount) contentSafety.resuming = false;
   const requestedGeneration = generation;
   if (sync) {
     if (syncingGeneration !== generation || account !== nextAccount) {
@@ -457,6 +465,7 @@ export function syncContentSafety(user: UserSummary): Promise<void> {
     chatEntities.messages.replace(chatEntities.messages.values.map(protectMessage));
     cursor = next;
     persist();
+    contentSafety.resuming = false;
     contentSafety.ready = true;
   })()
     .catch((error) => {

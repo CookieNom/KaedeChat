@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
-from typing import Any
+from typing import Any, Final, Literal
 
 from fastapi import HTTPException
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -66,3 +66,30 @@ async def add_audit_entry(
         audit_log_payload(entry).model_dump(mode="json"),
     )
     return entry
+
+
+# Kaede-specific events for self-service membership changes.
+MEMBER_JOIN: Final = 1000
+MEMBER_LEAVE: Final = 1001
+
+
+async def audit_membership(
+    session: AsyncSession,
+    snowflake: SnowflakeGenerator,
+    guild: Guild,
+    user: User,
+    action: Literal[1000, 1001],
+) -> None:
+    await add_audit_entry(
+        session,
+        snowflake,
+        guild,
+        user,
+        action,
+        target_type="member",
+        target_ref={
+            "id": str(user.id),
+            "origin_domain": user.origin_domain,
+            "username": user.username,
+        },
+    )

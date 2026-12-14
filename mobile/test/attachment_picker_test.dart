@@ -4,7 +4,13 @@ import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kaede_mobile/src/api/api_client.dart';
+import 'package:kaede_mobile/src/api/kaede_repository.dart';
+import 'package:kaede_mobile/src/auth/session_vault.dart';
+import 'package:kaede_mobile/src/core/refs.dart';
+import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/shared/attachment_picker.dart';
+import 'package:kaede_mobile/src/features/tracker/tracker_custom_fields.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 
 void main() {
@@ -84,6 +90,37 @@ void main() {
       expect(tester.takeException(), isNull);
     }, variant: TargetPlatformVariant.only(TargetPlatform.iOS));
   }
+
+  testWidgets('task attachments allow gallery or files after cancelling',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    await tester.pumpWidget(MaterialApp(
+      theme: kaedeTheme(),
+      home: Scaffold(
+        body: TrackerAttachments(
+          field: const TrackerField(
+              id: 'files', name: 'Attachments', type: 'attachments'),
+          values: const [],
+          channel: EntityRef.parse('3@chat.example'),
+          repository:
+              KaedeRepository(KaedeApiClient(vault: const SessionVault())),
+          onChanged: (_) =>
+              fail('Cancelling should leave attachments unchanged'),
+        ),
+      ),
+    ));
+
+    await tester.tap(find.text('Gallery'));
+    await tester.pumpAndSettle();
+    expect(calls.single.method, 'image');
+    expect(calls.single.arguments['allowMultipleSelection'], isTrue);
+
+    calls.clear();
+    await tester.tap(find.text('Files'));
+    await tester.pumpAndSettle();
+    expect(calls.single.method, 'any');
+  });
 
   testWidgets('filtered requests retain their picker type', (tester) async {
     await open(tester, type: FileType.image);

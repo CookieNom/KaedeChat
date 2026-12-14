@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { onMount } from 'svelte';
   import { moveCrop, type NormalizedCrop } from '$lib/media/crop';
   import { inspectImageAnimation } from '$lib/media/image-prepare';
@@ -74,7 +75,13 @@
   }
 </script>
 
-<dialog bind:this={dialog} class="action-dialog" aria-labelledby="avatar-title" oncancel={onCancel}>
+<dialog
+  {@attach dismissOnBackdrop}
+  bind:this={dialog}
+  class="action-dialog"
+  aria-labelledby="avatar-title"
+  oncancel={onCancel}
+>
   <form
     onsubmit={(event) => {
       event.preventDefault();

@@ -53,3 +53,22 @@ it('loads near the bottom once, preserves results, and stops at the last page', 
   expect(disconnect).toHaveBeenCalled();
   expect(document.body.textContent).not.toContain('Load more');
 });
+
+it('dismisses on pointer presses outside the picker except on its toggle', () => {
+  const trigger = document.createElement('button');
+  document.body.append(trigger);
+  const onClose = vi.fn();
+  vi.mocked(api).mockResolvedValueOnce({ items: [], next_page: null });
+  component = mount(GifPicker, {
+    target: document.body,
+    props: { trigger, onSelect: vi.fn(), onClose }
+  });
+  flushSync();
+
+  document.querySelector('.gif-search input')!.dispatchEvent(new PointerEvent('pointerdown'));
+  trigger.dispatchEvent(new PointerEvent('pointerdown'));
+  expect(onClose).not.toHaveBeenCalled();
+
+  document.body.dispatchEvent(new PointerEvent('pointerdown'));
+  expect(onClose).toHaveBeenCalledTimes(1);
+});

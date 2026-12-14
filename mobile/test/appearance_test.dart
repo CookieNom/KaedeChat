@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -235,9 +236,20 @@ void main() {
     });
   });
 
+  test('profile emoji requests stay on the viewer’s home instance', () {
+    final viewer = Domain('home.example');
+    final local = EntityRef.parse('7@home.example');
+    final remote = EntityRef.parse('8@remote.example');
+    expect(profileEmojiUrl(viewer, local).toString(),
+        'https://home.example/media/emojis/7/thumbnail_128');
+    expect(profileEmojiUrl(viewer, remote).toString(),
+        'https://home.example/media/profile-emojis/8@remote.example');
+    expect(profileEmojiUrl(null, remote), isNull);
+  });
+
   for (final size in [const Size(320, 640), const Size(1024, 768)]) {
-    testWidgets('custom status enforces the seven-day limit at ${size.width}px',
-        (tester) async {
+    Future<void> openProfileEditor(
+        WidgetTester tester, ProfileField field) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
       addTearDown(tester.view.resetPhysicalSize);
@@ -248,16 +260,37 @@ void main() {
           home: Scaffold(
             body: Builder(
               builder: (context) => TextButton(
-                onPressed: () =>
-                    editProfileField(context, _user(), ProfileField.status),
-                child: const Text('Edit status'),
+                onPressed: () => editProfileField(context, _user(), field),
+                child: const Text('Edit profile'),
               ),
             ),
           ),
         ),
       ));
-      await tester.tap(find.text('Edit status'));
+      await tester.tap(find.text('Edit profile'));
       await tester.pumpAndSettle();
+    }
+
+    testWidgets(
+        'bio save follows the Unicode code point limit at ${size.width}px',
+        (tester) async {
+      await openProfileEditor(tester, ProfileField.bio);
+      final save = find.widgetWithText(FilledButton, 'Save');
+      await tester.enterText(find.byType(TextField), "${'a' * 499}❤️");
+      await tester.pumpAndSettle();
+      expect(find.text('501/500'), findsOneWidget);
+      expect(find.text('Remove 1 character'), findsOneWidget);
+      expect(tester.widget<FilledButton>(save).onPressed, isNull);
+      await tester.enterText(find.byType(TextField), "${'a' * 498}❤️");
+      await tester.pumpAndSettle();
+      expect(find.text('500/500'), findsOneWidget);
+      expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('custom status enforces the seven-day limit at ${size.width}px',
+        (tester) async {
+      await openProfileEditor(tester, ProfileField.status);
       await tester.enterText(find.byType(TextField), 'Reading');
       await tester.pump();
       await tester.tap(find.text('Don’t clear'));

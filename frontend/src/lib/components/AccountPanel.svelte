@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import ProfileIntro from '$lib/components/ProfileIntro.svelte';
   import { statusText, statusClock } from '$lib/chat/status';
   import Toast from '$lib/components/Toast.svelte';
@@ -219,8 +220,10 @@
       class="close"
       aria-label="Close account menu"
       popovertarget={id}
-      popovertargetaction="hide">×</button
+      popovertargetaction="hide"
     >
+      <Icon name="x" size={18} strokeWidth={2.5} />
+    </button>
   </div>
   <div class="body">
     {#if displayed}
@@ -268,9 +271,9 @@
 
 {#if schedulesOpen}
   <dialog
+    {@attach dismissOnBackdrop}
     bind:this={schedulesDialog}
     class="schedules-modal"
-    closedby="any"
     aria-label="Presence schedules"
     onkeydown={(event) => {
       if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation();
@@ -366,14 +369,16 @@
     position: absolute;
     right: 8px;
     top: 8px;
+    display: grid;
+    place-items: center;
     width: 28px;
     height: 28px;
+    padding: 0;
     border: 0;
     border-radius: 50%;
     background: #0009;
     color: white;
     cursor: pointer;
-    font-size: 22px;
   }
   .body {
     display: grid;

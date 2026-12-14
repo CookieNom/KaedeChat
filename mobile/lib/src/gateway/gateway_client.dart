@@ -260,6 +260,7 @@ final class GatewayClient {
   GatewayClient({
     required this.tokens,
     GatewaySocketConnector? socketConnector,
+    this.foregroundProbeTimeout = const Duration(seconds: 3),
     this.transportReadyTimeout = const Duration(seconds: 12),
     this.sessionReadyTimeout = const Duration(seconds: 15),
     this.transportCloseTimeout = const Duration(seconds: 1),
@@ -270,6 +271,7 @@ final class GatewayClient {
   /// Refresh rejected credentials through the account's shared refresh path.
   final Future<SessionTokens?> Function(bool refresh) tokens;
   final GatewaySocketConnector _socketConnector;
+  final Duration foregroundProbeTimeout;
   final Duration transportReadyTimeout;
   final Duration sessionReadyTimeout;
   final Duration transportCloseTimeout;
@@ -279,6 +281,8 @@ final class GatewayClient {
   WebSocketChannel? _socket;
   StreamSubscription<Object?>? _subscription;
   Timer? _heartbeat;
+  late Duration _heartbeatCadence;
+  bool _renewingToken = false;
   Timer? _sessionReadyWatchdog;
   Timer? _recoveryWatchdog;
   SessionTokens? _tokens;
@@ -291,6 +295,7 @@ final class GatewayClient {
   bool _awaitingHeartbeatAck = false;
   Future<void>? _reconnecting;
   Future<void>? _foregroundReconnect;
+  Completer<bool>? _foregroundProbe;
   int _malformedFrames = 0;
   var _health = const GatewayHealth(
     GatewayConnectionPhase.offline,
@@ -330,19 +335,12 @@ final class GatewayClient {
     }
   }
 
-  /// Replaces a transport attempt that may have been suspended by the mobile
-  /// operating system while the app was in the background.
-  ///
-  /// Dart timers and socket handshakes are not guaranteed to resume promptly
-  /// after Android freezes a process. A fresh foreground attempt is therefore
-  /// generation-fenced from the old supervisor instead of waiting for its
-  /// stale backoff timer. The controller calls this only on a real background
-  /// to foreground transition, so even a socket whose health still appears
-  /// connected is replaced after Android may have suspended it.
+  /// Brief interruptions (including permission prompts) can leave a perfectly
+  /// healthy socket open. Verify it before replacing a suspended transport.
   Future<void> reconnectAfterForeground(SessionTokens tokens) {
     if (_foregroundReconnect case final pending?) return pending;
     late final Future<void> pending;
-    pending = _restartAfterForeground(tokens).whenComplete(() {
+    pending = _recoverAfterForeground(tokens).whenComplete(() {
       if (identical(_foregroundReconnect, pending)) {
         _foregroundReconnect = null;
       }
@@ -351,7 +349,28 @@ final class GatewayClient {
     return pending;
   }
 
-  Future<void> _restartAfterForeground(SessionTokens tokens) async {
+  Future<void> _recoverAfterForeground(SessionTokens tokens) async {
+    if (_health.isConnected &&
+        _socket != null &&
+        _tokens?.accountKey == tokens.accountKey) {
+      final generation = _generation;
+      // A renewal is already responding to a heartbeat acknowledgement.
+      if (_renewingToken) return;
+      final probe = Completer<bool>();
+      _foregroundProbe = probe;
+      if (!_awaitingHeartbeatAck) _sendHeartbeat(generation);
+      final alive = await probe.future
+          .timeout(foregroundProbeTimeout, onTimeout: () => false);
+      if (identical(_foregroundProbe, probe)) _foregroundProbe = null;
+      // A close or authentication failure during the probe is handled by the
+      // regular supervisor, including any required backoff or token refresh.
+      if (alive ||
+          _closed ||
+          generation != _generation ||
+          !_health.isConnected) {
+        return;
+      }
+    }
     _reconnecting = null;
     _reconnectAttempts = 0;
     await connect(tokens);
@@ -538,18 +557,7 @@ final class GatewayClient {
       // interval. Mobile main isolates can easily be delayed longer than that
       // while waking, decoding media, or changing networks, so renew at 75%
       // of the interval and send once immediately after authentication.
-      final heartbeatCadence = gatewayHeartbeatCadence(interval);
-      _heartbeat = Timer.periodic(heartbeatCadence, (_) {
-        if (_awaitingHeartbeatAck) {
-          unawaited(_reconnect(
-            generation,
-            reason: 'Realtime updates stopped responding. Reconnecting…',
-          ));
-          return;
-        }
-        _awaitingHeartbeatAck = true;
-        _send(GatewayOp.heartbeat, _sequence);
-      });
+      _heartbeatCadence = gatewayHeartbeatCadence(interval);
       final currentTokens = _tokens;
       if (currentTokens == null) {
         await _reconnect(
@@ -562,24 +570,31 @@ final class GatewayClient {
       if (_sessionId != null && _sequence != null) {
         _send(GatewayOp.resume, <String, Object?>{
           'token': token,
+          'heartbeat_auth': true,
           'session_id': _sessionId,
           'seq': _sequence
         });
       } else {
         _send(GatewayOp.identify, <String, Object?>{
           'token': token,
+          'heartbeat_auth': true,
           'properties': <String, String>{
             'os': 'mobile',
             'client': 'kaede-mobile'
           },
         });
       }
-      _awaitingHeartbeatAck = true;
-      _send(GatewayOp.heartbeat, _sequence);
+      _sendHeartbeat(generation);
       return;
     }
     if (op == GatewayOp.heartbeatAck.value) {
+      if (!_awaitingHeartbeatAck) return;
       _awaitingHeartbeatAck = false;
+      _foregroundProbe?.complete(true);
+      _foregroundProbe = null;
+      if (envelope.data case {'renew_token': true}) {
+        await _renewHeartbeatToken(generation);
+      }
       return;
     }
     if (op == GatewayOp.reconnect.value) {
@@ -678,10 +693,61 @@ final class GatewayClient {
     );
   }
 
-  void _send(GatewayOp op, Object? data) {
+  // A foreground probe or token renewal can land just before a scheduled
+  // heartbeat. Start a full acknowledgement window after every send.
+  void _sendHeartbeat(int generation, {String? token}) {
+    _heartbeat?.cancel();
+    _awaitingHeartbeatAck = true;
+    _heartbeat = Timer(_heartbeatCadence, () {
+      if (_closed || generation != _generation) return;
+      if (_awaitingHeartbeatAck || _renewingToken) {
+        unawaited(_reconnect(
+          generation,
+          reason: 'Realtime updates stopped responding. Reconnecting…',
+        ));
+        return;
+      }
+      _sendHeartbeat(generation);
+    });
+    _send(GatewayOp.heartbeat, _sequence, token: token);
+  }
+
+  Future<void> _renewHeartbeatToken(int generation) async {
+    final previous = _tokens;
+    if (previous == null || _renewingToken) return;
+    _renewingToken = true;
+    try {
+      // An HTTP request may already have rotated these credentials.
+      var current = await tokens(false);
+      if (_closed || generation != _generation) return;
+      if (current?.accountKey == previous.accountKey &&
+          current?.accessToken == previous.accessToken) {
+        current = await tokens(true);
+      }
+      if (_closed || generation != _generation) return;
+      if (current == null || current.accountKey != previous.accountKey) {
+        await disconnect();
+        return;
+      }
+      _tokens = current;
+      _sendHeartbeat(generation, token: current.accessToken);
+    } on Object {
+      if (_closed || generation != _generation) return;
+      _refreshTokens = true;
+      unawaited(_reconnect(generation));
+    } finally {
+      if (generation == _generation) _renewingToken = false;
+    }
+  }
+
+  void _send(GatewayOp op, Object? data, {String? token}) {
     final socket = _socket;
     if (socket == null || _closed) return;
-    final payload = jsonEncode(<String, Object?>{'op': op.value, 'd': data});
+    final payload = jsonEncode(<String, Object?>{
+      'op': op.value,
+      'd': data,
+      if (token != null) 'token': token,
+    });
     try {
       socket.sink.add(payload);
     } on Object {
@@ -765,10 +831,13 @@ final class GatewayClient {
   }
 
   Future<void> _disconnectTransport() async {
+    _foregroundProbe?.complete(false);
+    _foregroundProbe = null;
     _sessionReadyWatchdog?.cancel();
     _sessionReadyWatchdog = null;
     _heartbeat?.cancel();
     _heartbeat = null;
+    _renewingToken = false;
     _awaitingHeartbeatAck = false;
     // Detach first. Android can freeze a socket while the app is backgrounded,
     // and waiting indefinitely for that stale stream/sink to acknowledge

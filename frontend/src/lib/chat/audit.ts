@@ -1,6 +1,22 @@
-import { entityRef } from './refs';
+import { Permission } from '$lib/generated/permissions';
+import { isQualifiedGuildOwner } from './guild-admin';
+import { hasAllPermissions } from './permissions';
+import { entityRef, type FederatedIdentity } from './refs';
 import type { Guild, GuildMemberSummary } from './types';
 import { userDisplayName } from './users';
+
+export function canViewGuildAuditLog(
+  guild: Guild,
+  user: FederatedIdentity | null | undefined
+): boolean {
+  if (!user) return false;
+  if (isQualifiedGuildOwner(guild, entityRef(user))) return true;
+  try {
+    return hasAllPermissions(BigInt(guild.permissions ?? '0'), Permission.VIEW_AUDIT_LOG);
+  } catch {
+    return false;
+  }
+}
 
 export interface AuditLogChange {
   key: string;
@@ -68,7 +84,7 @@ export function canonicalAuditActorRef(value: string): string | null {
  * Actions Kaede currently emits or has a Discord-compatible implementation for.
  *
  * A few Kaede actions intentionally refine Discord's meanings. In particular,
- * channel permission operations use 15-17, role reordering uses 33, and codes
+ * older channel permission operations used 15-17, and codes
  * 25-27 also cover federated-instance moderation and ownership transfer. Keep
  * the target type in the key so those meanings remain unambiguous.
  */
@@ -79,7 +95,7 @@ export const AUDIT_ACTION_OPTIONS: readonly AuditActionOption[] = [
   {
     action_type: 11,
     target_type: 'channel_order',
-    label: 'Channel order updated',
+    label: 'Channel order updated (legacy)',
     verb: 'reordered'
   },
   { action_type: 12, target_type: 'channel', label: 'Channel deleted', verb: 'deleted' },
@@ -119,6 +135,9 @@ export const AUDIT_ACTION_OPTIONS: readonly AuditActionOption[] = [
     label: 'Channel permissions synced',
     verb: 'synced permissions for'
   },
+  { action_type: 16, target_type: 'channel_order', label: 'Channels reordered', verb: 'reordered' },
+  { action_type: 1000, target_type: 'member', label: 'Member joined', verb: 'joined' },
+  { action_type: 1001, target_type: 'member', label: 'Member left', verb: 'left' },
   { action_type: 20, target_type: 'member', label: 'Member kicked', verb: 'kicked' },
   { action_type: 21, target_type: 'guild', label: 'Members pruned', verb: 'pruned' },
   { action_type: 22, target_type: 'user', label: 'Member banned', verb: 'banned' },
@@ -186,6 +205,21 @@ export const AUDIT_ACTION_OPTIONS: readonly AuditActionOption[] = [
     label: 'Integration deleted',
     verb: 'deleted'
   },
+  {
+    action_type: 81,
+    target_type: 'application',
+    label: 'Bot encryption updated',
+    verb: 'updated encryption for'
+  },
+  {
+    action_type: 81,
+    target_type: 'webhook',
+    label: 'Webhook encryption updated',
+    verb: 'updated encryption for'
+  },
+  { action_type: 83, target_type: 'stage_instance', label: 'Stage started', verb: 'started' },
+  { action_type: 84, target_type: 'stage_instance', label: 'Stage updated', verb: 'updated' },
+  { action_type: 85, target_type: 'stage_instance', label: 'Stage ended', verb: 'ended' },
   { action_type: 90, target_type: 'sticker', label: 'Sticker created', verb: 'created' },
   { action_type: 91, target_type: 'sticker', label: 'Sticker updated', verb: 'updated' },
   { action_type: 92, target_type: 'sticker', label: 'Sticker deleted', verb: 'deleted' },
@@ -260,9 +294,9 @@ export const AUDIT_ACTION_OPTIONS: readonly AuditActionOption[] = [
   },
   {
     action_type: 144,
-    target_type: 'message',
-    label: 'AutoMod flagged a message',
-    verb: 'flagged a message from'
+    target_type: 'user',
+    label: 'AutoMod sent an alert',
+    verb: 'sent an alert about'
   },
   {
     action_type: 145,
@@ -277,14 +311,56 @@ export const AUDIT_ACTION_OPTIONS: readonly AuditActionOption[] = [
     verb: 'quarantined'
   },
   {
+    action_type: 163,
+    target_type: 'onboarding_prompt',
+    label: 'Onboarding question created',
+    verb: 'created'
+  },
+  {
+    action_type: 164,
+    target_type: 'onboarding_prompt',
+    label: 'Onboarding question updated',
+    verb: 'updated'
+  },
+  {
+    action_type: 165,
+    target_type: 'onboarding_prompt',
+    label: 'Onboarding question deleted',
+    verb: 'deleted'
+  },
+  {
+    action_type: 166,
+    target_type: 'guild',
+    label: 'Onboarding created',
+    verb: 'created onboarding for'
+  },
+  {
+    action_type: 167,
+    target_type: 'guild',
+    label: 'Onboarding updated',
+    verb: 'updated onboarding for'
+  },
+  {
+    action_type: 190,
+    target_type: 'guild',
+    label: 'Server guide created',
+    verb: 'created the guide for'
+  },
+  {
+    action_type: 191,
+    target_type: 'guild',
+    label: 'Server guide updated',
+    verb: 'updated the guide for'
+  },
+  {
     action_type: 192,
-    target_type: 'voice_channel',
+    target_type: 'channel',
     label: 'Voice channel status set',
     verb: 'set the status for'
   },
   {
     action_type: 193,
-    target_type: 'voice_channel',
+    target_type: 'channel',
     label: 'Voice channel status cleared',
     verb: 'cleared the status for'
   }
@@ -345,6 +421,10 @@ export function auditActorName(
   members: readonly GuildMemberSummary[]
 ): string {
   const member = members.find((candidate) => entityRef(candidate.user) === auditActorRef(entry));
+  if (!member && (entry.action_type === 1000 || entry.action_type === 1001)) {
+    const username = entry.target_ref?.username;
+    if (typeof username === 'string' && username) return `@${username}@${entry.actor_domain}`;
+  }
   return member
     ? member.nickname?.trim() || userDisplayName(member.user)
     : `@${entry.actor_id}@${entry.actor_domain}`;
@@ -394,6 +474,11 @@ export function auditTargetName(
         ? 'a voice channel'
         : 'a channel';
   }
+  if (entry.target_type === 'stage_instance') {
+    const topic =
+      entry.target_ref?.topic ?? entry.changes.find((change) => change.key === 'topic')?.new_value;
+    return topic ? `stage “${topic}”` : 'a stage';
+  }
   if (entry.target_type === 'thread') {
     const thread = guild.channels?.find((candidate) => entityRef(candidate) === ref);
     const name = thread?.name ?? targetName(entry);
@@ -405,7 +490,17 @@ export function auditTargetName(
       (candidate) =>
         candidate.id === String(channelId) && candidate.origin_domain === guild.origin_domain
     );
-    return channel?.name ? `permissions for #${channel.name}` : 'a channel permission override';
+    const location = channel?.name ? `in #${channel.name}` : 'in a channel';
+    if (!ref) return `a permission override ${location}`;
+    const role = guild.roles?.find((candidate) => entityRef(candidate) === ref);
+    const member = members.find((candidate) => entityRef(candidate.user) === ref);
+    const subject =
+      entry.target_ref?.type === 'role'
+        ? (role?.name ?? `role ${ref}`)
+        : member
+          ? userDisplayName(member.user)
+          : `@${ref}`;
+    return `a permission override for ${subject} ${location}`;
   }
   if (entry.target_type === 'role') {
     const role = guild.roles?.find((candidate) => entityRef(candidate) === ref);
@@ -468,7 +563,13 @@ export function auditTargetName(
   }
   if (entry.target_type === 'message') {
     const id = targetId(entry) ?? entry.target_ref?.message_id;
-    return id != null ? `message ${id}` : 'one or more messages';
+    const channel = guild.channels?.find(
+      (candidate) =>
+        candidate.id === entry.target_ref?.channel_id &&
+        candidate.origin_domain === guild.origin_domain
+    );
+    const message = id != null ? `message ${id}` : 'messages';
+    return channel ? `${message} in #${channel.name}` : message;
   }
   const name = targetName(entry);
   if (name) return name;
@@ -477,6 +578,10 @@ export function auditTargetName(
 }
 
 export function auditSummary(actor: string, entry: AuditLogEntry, target: string): string {
+  if (entry.action_type === 1000 || entry.action_type === 1001) {
+    return `${actor} ${entry.action_type === 1000 ? 'joined' : 'left'} the server`;
+  }
+  if (entry.action_type >= 143 && entry.action_type <= 146) actor = 'AutoMod';
   const verb = auditActionOption(entry)?.verb ?? 'performed an action on';
   return `${actor} ${verb} ${target}`;
 }
@@ -518,6 +623,7 @@ function displayAuditValue(value: unknown): string {
   }
   if (typeof value === 'object') {
     const item = value as Record<string, unknown>;
+    if (item.title != null) return String(item.title);
     if (item.name != null) return String(item.name);
     if (item.id != null && item.origin_domain != null) return `${item.id}@${item.origin_domain}`;
     if (item.id != null) return String(item.id);
@@ -527,7 +633,7 @@ function displayAuditValue(value: unknown): string {
 }
 
 export function auditChangeDescription(change: AuditLogChange): string {
-  if ('added' in change || 'removed' in change) {
+  if (change.added != null || change.removed != null) {
     return [
       change.added != null ? `Added ${displayAuditValue(change.added)}` : '',
       change.removed != null ? `Removed ${displayAuditValue(change.removed)}` : ''
@@ -535,6 +641,7 @@ export function auditChangeDescription(change: AuditLogChange): string {
       .filter(Boolean)
       .join(' • ');
   }
+  if (change.old_value == null) return displayAuditValue(change.new_value);
   return `${displayAuditValue(change.old_value)} → ${displayAuditValue(change.new_value)}`;
 }
 

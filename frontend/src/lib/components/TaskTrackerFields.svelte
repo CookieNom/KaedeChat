@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UploadProgress from './UploadProgress.svelte';
   import { api } from '$lib/api/client';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
   import { scrubImageMetadata } from '$lib/media/privacy-metadata';
@@ -79,10 +80,11 @@
   let activeAttachmentFieldId = $state('');
   let draggedAttachment = $state<{ fieldId: string; index: number } | null>(null);
   let dropTargetFieldId = $state('');
+  let snap = $state<{ slot: number; after: boolean; vertical: boolean } | null>(null);
   const uploadQueue: Array<{ fieldId: string; files: File[] }> = [];
   // Svelte proxies attachment objects when assigning them to the form.
   const attachmentFingerprints = new SvelteMap<string, string>();
-  let processingQueue = false;
+  let activeUpload = $state<{ fieldId: string; filename: string; progress: number } | null>(null);
   const controller = new AbortController();
   onDestroy(() => controller.abort());
 
@@ -261,8 +263,7 @@
   }
 
   async function processUploadQueue() {
-    if (processingQueue) return;
-    processingQueue = true;
+    if (uploading) return;
     uploading = true;
     const path = `/channels/${encodeURIComponent(channelRef)}/tracker/attachments`;
     let skippedDuplicate = false;
@@ -277,6 +278,8 @@
             error = 'Choose up to 10 attachments per field.';
             break;
           }
+          activeUpload = { fieldId: batch.fieldId, filename: original.name, progress: 0 };
+          const transfer = activeUpload;
           const fingerprint = await fileFingerprint(original);
           if (hasDuplicateInTask({ fingerprint })) {
             skippedDuplicate = true;
@@ -292,7 +295,15 @@
               size: file.size
             })
           });
-          await uploadObject(ticket, file, () => {}, controller.signal);
+          await uploadObject(
+            ticket,
+            file,
+            (progress) => {
+              transfer.progress = progress;
+            },
+            controller.signal
+          );
+          transfer.progress = 100;
           const attachment = await completeScannedMediaResource<
             Record<string, unknown>,
             TrackerAttachment & Record<string, unknown>
@@ -326,7 +337,7 @@
       if (!controller.signal.aborted)
         error = caught instanceof Error ? caught.message : 'Could not upload the file.';
     } finally {
-      processingQueue = false;
+      activeUpload = null;
       uploading = false;
     }
   }
@@ -382,6 +393,8 @@
     draggedAttachment = { fieldId, index };
     activeAttachmentFieldId = fieldId;
     if (event.dataTransfer) {
+      const name = (event.currentTarget as HTMLElement).querySelector('strong');
+      if (name) event.dataTransfer.setDragImage?.(name, 0, -12);
       event.dataTransfer.effectAllowed = 'move';
       event.dataTransfer.setData(ATTACHMENT_DRAG_MIME, 'move');
     }
@@ -389,6 +402,7 @@
 
   function endAttachmentDrag() {
     draggedAttachment = null;
+    snap = null;
     dropTargetFieldId = '';
   }
 
@@ -405,7 +419,9 @@
     if (sourceFieldId === targetFieldId) {
       const next = [...sourceList];
       next.splice(sourceIndex, 1);
-      next.splice(targetIndex ?? next.length, 0, moved);
+      // Snap points are gaps in the original list, before removing the source.
+      const gap = targetIndex ?? sourceList.length;
+      next.splice(gap > sourceIndex ? gap - 1 : gap, 0, moved);
       values[sourceFieldId] = next;
       error = '';
       return;
@@ -434,6 +450,36 @@
     error = '';
   }
 
+  function nearestSnap(event: DragEvent) {
+    const zone = event.currentTarget as HTMLElement;
+    const slots = Array.from(zone.querySelectorAll('.attachment-slot'), (el) =>
+      el.getBoundingClientRect()
+    );
+    if (!slots.length) return null;
+    const vertical = slots.length === 1 || slots[1].top !== slots[0].top;
+    const { clientX: x, clientY: y } = event;
+    const last = slots.length - 1;
+    if (y < slots[0].top) return { slot: 0, after: false, vertical };
+    if (y >= slots[last].bottom) return { slot: last, after: true, vertical };
+
+    // Split the gaps between rows, then snap to a card edge within that row.
+    // The last row may have fewer cards than the others.
+    let slot = 0;
+    for (let i = 1; i < slots.length; i++) {
+      const prev = slots[i - 1];
+      const next = slots[i];
+      if (next.top !== prev.top) {
+        if (y < (prev.bottom + next.top) / 2) break;
+        slot = i;
+      } else if (x >= (prev.right + next.left) / 2) {
+        slot = i;
+      }
+    }
+    const rect = slots[slot];
+    const after = vertical ? y >= rect.top + rect.height / 2 : x >= rect.left + rect.width / 2;
+    return { slot, after, vertical };
+  }
+
   function handleFieldDragOver(event: DragEvent, fieldId: string) {
     if (disabled) return;
     const hasAttachment = Boolean(draggedAttachment);
@@ -444,6 +490,7 @@
       event.dataTransfer.dropEffect = hasAttachment ? 'move' : 'copy';
     }
     dropTargetFieldId = fieldId;
+    snap = hasAttachment ? nearestSnap(event) : null;
   }
 
   function handleFieldDragLeave(event: DragEvent, fieldId: string) {
@@ -451,19 +498,21 @@
     const related = event.relatedTarget as Node | null;
     if (dropTargetFieldId === fieldId && (!related || !current.contains(related))) {
       dropTargetFieldId = '';
+      snap = null;
     }
   }
 
-  function handleFieldDrop(event: DragEvent, field: TrackerField, targetIndex?: number) {
+  function handleFieldDrop(event: DragEvent, field: TrackerField) {
     if (disabled) return;
     event.preventDefault();
     event.stopPropagation();
-    dropTargetFieldId = '';
     // Only move entries dragged from this editor. A drop from another window
     // cannot identify a field or an attachment in the current task.
     const dragged = draggedAttachment;
-    draggedAttachment = null;
+    const point = dropTargetFieldId === field.id ? snap : null;
+    endAttachmentDrag();
     if (dragged) {
+      const targetIndex = point ? point.slot + Number(point.after) : undefined;
       moveAttachment(dragged.fieldId, dragged.index, field.id, targetIndex);
       return;
     }
@@ -609,11 +658,12 @@
             {#if files(field).length}
               <div class="attachment-grid">
                 {#each files(field) as attachment, i (attachment)}
+                  {@const snapped = dropTargetFieldId === field.id && snap?.slot === i}
                   <div
                     class="attachment-slot"
-                    role="group"
-                    ondragover={(event) => handleFieldDragOver(event, field.id)}
-                    ondrop={(event) => handleFieldDrop(event, field, i)}
+                    class:snapped
+                    class:after={snapped && snap?.after}
+                    class:vertical={snapped && snap?.vertical}
                   >
                     <TaskTrackerAttachment
                       {attachment}
@@ -632,6 +682,9 @@
                 {/each}
               </div>
             {/if}
+            {#if activeUpload?.fieldId === field.id}
+              <UploadProgress progress={activeUpload.progress} filename={activeUpload.filename} />
+            {/if}
             {#if !disabled && files(field).length < 10}
               <label class="upload" class:disabled={uploading}>
                 <Icon name="upload" size={16} /> Upload files<input
@@ -642,7 +695,6 @@
                 /></label
               >
               <small>Paste or drop files here. Drag attachments to move them.</small>
-              {#if uploading}<small role="status">Uploading and checking files…</small>{/if}
               <div class="attachment-inputs">
                 <label
                   >File link<input
@@ -661,7 +713,7 @@
                   /></label
                 >
                 <label
-                  >Preview<select
+                  >File type<select
                     value={kinds[field.id] ?? 'file'}
                     onchange={(event) => {
                       kinds[field.id] = event.currentTarget.value as TrackerAttachment['type'];
@@ -870,6 +922,28 @@
   }
   .attachment-slot {
     min-width: 0;
+    position: relative;
+  }
+  .snapped::before {
+    content: '';
+    position: absolute;
+    pointer-events: none;
+    inset: 0 auto 0 calc(-0.3rem - 2px);
+    width: 4px;
+    border-radius: 4px;
+    background: var(--accent);
+    box-shadow: 0 0 6px var(--accent);
+  }
+  .snapped.after::before {
+    left: calc(100% + 0.3rem - 2px);
+  }
+  .snapped.vertical::before {
+    inset: calc(-0.3rem - 2px) 0 auto;
+    width: auto;
+    height: 4px;
+  }
+  .snapped.vertical.after::before {
+    top: calc(100% + 0.3rem - 2px);
   }
   .attachment-inputs {
     display: grid;

@@ -131,6 +131,20 @@ async def test_restricted_bot_audit_filter_hides_blocked_channels_and_partial_or
             ],
         ),
         typed_audit_entry(4, "role", {"id": "30", "name": "Moderator"}),
+        typed_audit_entry(5, "channel_overwrite", {"channel_id": "20", "id": "30"}),
+        typed_audit_entry(6, "channel_overwrite", {"channel_id": "21", "id": "30"}),
+        typed_audit_entry(
+            7,
+            "integration",
+            {"id": "30"},
+            changes=[{"key": "channel_ids", "new_value": ["21@chat.example"]}],
+        ),
+        typed_audit_entry(
+            8,
+            "guild",
+            {"id": "10"},
+            changes=[{"key": "system_channel_id", "old_value": "21", "new_value": "20"}],
+        ),
     ]
 
     filtered = await filter_restricted_bot_audit_entries(
@@ -140,7 +154,7 @@ async def test_restricted_bot_audit_filter_hides_blocked_channels_and_partial_or
         entries,
     )
 
-    assert [entry.id for entry in filtered] == ["1", "3", "4"]
+    assert [entry.id for entry in filtered] == ["1", "3", "4", "5"]
     assert [change.key for change in filtered[1].changes] == ["20@chat.example"]
     assert "secret" not in str([entry.model_dump(mode="json") for entry in filtered])
 

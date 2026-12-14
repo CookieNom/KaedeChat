@@ -1,3 +1,4 @@
+import { isMentionRecipient } from '$lib/chat/mentions';
 import { compareEntityRefs } from '$lib/chat/refs';
 import type { Channel, Message, ReadStateStatus, UserSummary } from '$lib/chat/types';
 
@@ -49,15 +50,7 @@ export function applyIncomingMessage(
   ) {
     return readStates;
   }
-  // Older retained gateway events may contain `{}` here because Lua cjson
-  // collapsed empty JSON arrays while assigning their topic sequence. Treat
-  // malformed/legacy empty mention projections as empty so one event cannot
-  // abort all unread-state reducers in the tab.
-  const mentions = Array.isArray(message.mention_user_refs) ? message.mention_user_refs : [];
-  const mentioned = mentions.some(
-    (reference) =>
-      reference.id === currentUser.id && reference.origin_domain === currentUser.origin_domain
-  );
+  const mentioned = isMentionRecipient(message, currentUser);
   const existing = readStates.some(
     (state) =>
       state.channel_id === message.channel_id && state.channel_domain === message.channel_domain

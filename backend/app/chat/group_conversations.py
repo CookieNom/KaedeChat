@@ -25,6 +25,11 @@ from app.federation.dm_storage import (
     dm_message_storage_delta,
 )
 from app.federation.replication import profile_from_user
+from app.federation.terminal_rooms import (
+    queue_terminal_room_deletion,
+    remove_terminal_group_projection,
+)
+from app.media.tombstones import prepare_terminal_channel_media
 
 
 def unsupported_group_invite_proof(domain: str) -> HTTPException:
@@ -417,3 +422,57 @@ async def apply_authoritative_group_mutation(
     conversation.state_version += 1
     await session.flush()
     return before, await group_participants(session, conversation), False
+
+
+async def delete_empty_group(
+    session: AsyncSession,
+    settings: Settings,
+    conversation: DMConversation,
+    channel: Channel,
+    actor: User,
+) -> tuple[list[tuple[int, str]], set[str]]:
+    """Retire the group and any read-only history in the same transaction."""
+    purges: list[tuple[int, str]] = []
+    wakes: set[str] = set()
+    while True:
+        refs, destinations, media_wakes = await prepare_terminal_channel_media(
+            session, settings, channel
+        )
+        purges.extend(refs)
+        wakes.update(media_wakes)
+        if actor.origin_domain != settings.domain:
+            destinations.add(actor.origin_domain)
+        if destinations:
+            wakes.update(
+                await queue_terminal_room_deletion(
+                    session,
+                    settings,
+                    room_kind="group_dm",
+                    room_id=conversation.id,
+                    room_domain=conversation.origin_domain,
+                    actor=actor,
+                    event_type="dm.group.state",
+                    content=group_conversation_content(conversation, channel, [], deleted=True),
+                    context={},
+                    destinations=destinations,
+                )
+            )
+        # A protected safety message may require its channel FK. Detach
+        # that record from the rest of the history and remove its title.
+        previous_id = channel.dm_previous_id
+        successor_id = channel.id
+        channel.unavailable = True
+        channel.name = None
+        channel.dm_previous_id = None
+        channel.dm_successor_id = None
+        await remove_terminal_group_projection(
+            session, room_id=channel.id, room_domain=channel.origin_domain
+        )
+        if previous_id is None:
+            return purges, wakes
+        conversation, channel = await load_authoritative_group(
+            session, settings, previous_id, settings.domain, for_update=True
+        )
+        if channel.dm_successor_id != successor_id:
+            raise RuntimeError("group DM history link is inconsistent")
+        conversation.state_version += 1

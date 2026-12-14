@@ -110,9 +110,7 @@
     })
   );
   const uploadReady = $derived(!uploads.some((upload) => upload.status === 'uploading'));
-  const hasReadyAttachment = $derived(
-    uploads.some((upload) => upload.status === 'ready' && Boolean(upload.attachmentId))
-  );
+  const hasReadyAttachment = $derived(uploads.some((upload) => upload.status === 'ready'));
   const hasStarter = $derived(Boolean(message.trim() || hasReadyAttachment));
   const requireTag = $derived(forumRequiresTag(forum));
 
@@ -163,6 +161,7 @@
     )
       return;
     await onCreate({ name: title.trim(), content: message.trim(), appliedTagIds: postTags });
+    if (error) return;
     title = '';
     message = '';
     postTags = [];
@@ -536,7 +535,11 @@
             (requireTag && !postTags.length) ||
             !uploadReady}
         >
-          {busy ? $t('ui_posting_648a2ef4') : $t('ui_post_a5554622')}
+          {!uploadReady
+            ? $t('ui_uploading_5ce44dd7')
+            : busy
+              ? $t('ui_posting_648a2ef4')
+              : $t('ui_post_a5554622')}
         </button>
       </footer>
     </form>
@@ -867,6 +870,7 @@
 
   .post-copy-fields {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     min-width: 0;
     align-self: stretch;
     grid-template-rows: auto 1fr;
@@ -931,6 +935,7 @@
   }
 
   .composer-uploads {
+    min-width: 0;
     border-top: 1px solid var(--line);
     padding: 0 0.85rem 0.7rem;
   }

@@ -231,6 +231,14 @@ channel, in pages of 50. Message writes queue batched unread and mention
 projections. Permission cache keys use the guild generation and member
 version, and message creation doesn't invalidate them.
 
+Native clients set `heartbeat_auth: true` in the data of Identify and Resume.
+When an access token expires or rotates, the gateway pauses delivery and sends
+a heartbeat acknowledgement with `d.renew_token` set to true. Within 15 seconds
+the client replies with a heartbeat carrying its latest access token in the
+top-level `token` field. The replacement must match the original user, domain,
+and active login session. Sign-out still closes the connection immediately.
+Cookie clients and older clients reconnect to authenticate again.
+
 Human gateway sessions resume from shared per-topic streams. Each connection
 has a bounded queue, and overflow invalidates the session rather than dropping
 events. The bot gateway reconnects with a fresh Identify and saved topic

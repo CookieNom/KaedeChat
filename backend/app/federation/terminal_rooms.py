@@ -526,13 +526,13 @@ def _terminal_room_cleanup_candidates(
     )
 
 
-async def _remove_terminal_group_projection(
+async def remove_terminal_group_projection(
     session: AsyncSession,
     *,
     room_id: int,
     room_domain: str,
 ) -> bool:
-    """Remove a receiver's empty terminal projection after the replay horizon."""
+    """Remove an unavailable group once no members or protected messages remain."""
 
     conversation = await session.get(DMConversation, (room_id, room_domain))
     channel = await session.get(Channel, (room_id, room_domain))
@@ -660,7 +660,7 @@ async def cleanup_terminal_room_deletions(
             if room_kind == "guild":
                 if await session.get(Guild, (room_id, room_domain)) is not None:
                     continue
-            elif not await _remove_terminal_group_projection(
+            elif not await remove_terminal_group_projection(
                 session,
                 room_id=room_id,
                 room_domain=room_domain,

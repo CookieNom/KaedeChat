@@ -99,6 +99,15 @@ def user_payload(user: User) -> dict[str, object]:
     }
 
 
+def welcome_settings(guild: Guild, *, channel_visible: bool = False) -> dict[str, object]:
+    return {
+        "welcome_enabled": guild.welcome_enabled,
+        "system_channel_id": str(guild.system_channel_id)
+        if channel_visible and guild.system_channel_id is not None
+        else None,
+    }
+
+
 def guild_payload(guild: Guild) -> dict[str, object]:
     return {
         "id": str(guild.id),

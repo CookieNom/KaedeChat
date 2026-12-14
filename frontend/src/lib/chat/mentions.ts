@@ -1,3 +1,37 @@
+import type { FederatedIdentity } from './refs';
+import type { GuildMemberSummary, Message, Role } from './types';
+
+/** Use the delivered recipients, including opt-in reply pings without an @ in the text. */
+export function isMentionRecipient(message: Message, user: FederatedIdentity): boolean {
+  // Older gateway events may encode an empty list as {}.
+  return (
+    Array.isArray(message.mention_user_refs) &&
+    message.mention_user_refs.some(
+      (ref) => ref.id === user.id && ref.origin_domain === user.origin_domain
+    )
+  );
+}
+
+export function hasReplyReference(message: Message): boolean {
+  return (
+    message.message_type !== 21 &&
+    Boolean(
+      message.referenced_message_id ||
+      message.message_reference?.message_id ||
+      message.referenced_message
+    )
+  );
+}
+
+export function isPingedReply(message: Message, user: FederatedIdentity | null): boolean {
+  return Boolean(
+    user &&
+    hasReplyReference(message) &&
+    (message.author_id !== user.id || message.author_domain !== user.origin_domain) &&
+    isMentionRecipient(message, user)
+  );
+}
+
 interface MentionableUser {
   id: string;
   origin_domain: string;
@@ -78,5 +112,4 @@ export function expandedEncryptedGuildMentionRecipients(
   if (repliedUserRef) recipients.add(repliedUserRef);
   return [...recipients].sort();
 }
-import type { GuildMemberSummary, Role } from './types';
 import type { RichMessageMentionIntent } from '$lib/e2ee/client';

@@ -34,24 +34,23 @@
     const content = nav.closest('.settings-page')?.querySelector('.settings-content');
     if (!content) return;
     const dialog = nav.closest('dialog');
-    const scroller = dialog ?? document.documentElement;
     const scrollTarget = dialog ?? window;
     const getSections = () =>
       Array.from(content.querySelectorAll<HTMLElement>(':scope > section[id]'));
+
     const initial = getSections().find((section) => '#' + section.id === window.location.hash);
     initial?.scrollIntoView({ block: 'start', behavior: 'instant' });
 
     function update() {
       const sections = getSections();
-      const bottom =
-        scroller.scrollHeight > scroller.clientHeight &&
-        scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 1;
-      const threshold = Math.max(90, scroller.clientHeight * 0.22);
-      const active = bottom
-        ? sections.at(-1)
-        : (sections.findLast((section) => section.getBoundingClientRect().top <= threshold) ??
-          sections[0]);
-      if (active) current = '#' + active.id;
+      if (!sections.length) return;
+      // Match the anchor offset, including the sticky navigation on narrow screens.
+      const margin = parseFloat(getComputedStyle(sections[0]).scrollMarginTop) || 0;
+      const threshold = (dialog?.getBoundingClientRect().top ?? 0) + margin + 1;
+      const active =
+        sections.findLast((section) => section.getBoundingClientRect().top <= threshold) ??
+        sections[0];
+      current = '#' + active.id;
     }
     update();
     const observer = new ResizeObserver(update);

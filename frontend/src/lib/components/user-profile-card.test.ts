@@ -58,6 +58,58 @@ function button(label: string): HTMLButtonElement {
   return found!;
 }
 
+it('completes a custom emoji in the middle of a bio and renders the saved profile as plain text with emoji', async () => {
+  const user = { ...bot, account_type: 'human' as const, bio: 'Hi <b>there</b>' };
+  const bio = 'Hi <a:wave:123@chat.example> <b>there</b>';
+  mocks.api.mockImplementation(async (path) =>
+    path === '/users/@me/emojis'
+      ? [
+          {
+            id: '123',
+            origin_domain: 'chat.example',
+            name: 'wave',
+            animated: true,
+            media_hash: 'a'.repeat(64),
+            guild_id: '1',
+            guild_domain: 'chat.example'
+          }
+        ]
+      : { ...user, bio }
+  );
+  component = mount(UserProfileCard, {
+    target: document.body,
+    props: { user, isSelf: true, x: 0, y: 0, onClose: vi.fn() }
+  });
+  flushSync(() => button('Edit bio').click());
+  const input = document.querySelector('textarea')!;
+  flushSync(() => {
+    input.value = 'Hi :wav <b>there</b>';
+    input.setSelectionRange(7, 7);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role=option]')?.textContent).toContain(':wave:')
+  );
+  flushSync(() =>
+    input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }))
+  );
+  expect(input.value).toBe(bio);
+  button('Save').click();
+  await vi.waitFor(() =>
+    expect(document.querySelector('.bio img')?.getAttribute('src')).toBe(
+      '/media/profile-emojis/123@chat.example'
+    )
+  );
+  flushSync(() => document.querySelector('.bio img')!.dispatchEvent(new Event('error')));
+  expect(document.querySelector('.bio img')).toBeNull();
+  expect(document.querySelector('.bio')?.textContent).toContain(':wave:');
+  expect(document.querySelector('.bio')?.textContent).toContain('<b>there</b>');
+  expect(mocks.api).toHaveBeenCalledWith('/users/@me', {
+    method: 'PATCH',
+    body: JSON.stringify({ bio })
+  });
+});
+
 it('shares bot profile controls, 3-dots menu actions, and links to local federated authorization', async () => {
   mocks.api.mockResolvedValue({
     bot_ref: '7@apps.remote',
@@ -100,6 +152,10 @@ it('shares bot profile controls, 3-dots menu actions, and links to local federat
     '/application-directory/bot-profiles/7%40apps.remote',
     { signal: expect.any(AbortSignal) }
   );
+  button('Copy username').click();
+  await vi.waitFor(() => expect(writeText).toHaveBeenCalledExactlyOnceWith('@weather@apps.remote'));
+  writeText.mockClear();
+
   const invite = [...document.querySelectorAll('a')].find((a) =>
     a.textContent?.includes('Add bot')
   )!;
@@ -108,10 +164,13 @@ it('shares bot profile controls, 3-dots menu actions, and links to local federat
   );
 
   button('More options').click();
-  await vi.waitFor(() => expect(button('Copy username')).toBeTruthy());
+  await vi.waitFor(() => expect(button('Copy user ID')).toBeTruthy());
   expect(button('Block user').disabled).toBe(false);
   expect(findButton('Add friend')).toBeUndefined();
-  button('Copy username').click();
+  const menuCopy = [...document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')].find(
+    (item) => item.textContent?.trim() === 'Copy username'
+  );
+  menuCopy!.click();
   await vi.waitFor(() => expect(writeText).toHaveBeenCalledWith('@weather@apps.remote'));
 
   button('More options').click();
@@ -156,8 +215,8 @@ it('keeps profiles and role removal usable when installation is unavailable', as
   button('Remove Weather reports').click();
   await vi.waitFor(() => expect(onRoleChange).toHaveBeenCalledWith(bot, role, false));
   button('More options').click();
-  await vi.waitFor(() => expect(button('Copy username')).toBeTruthy());
-  expect(button('Copy user ID')).toBeTruthy();
+  await vi.waitFor(() => expect(button('Copy user ID')).toBeTruthy());
+  expect(document.querySelector('[role="menu"]')?.textContent).toContain('Copy username');
 });
 
 it('shows the system badge without friendship, app installation, or message actions', async () => {

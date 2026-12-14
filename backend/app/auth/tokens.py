@@ -105,12 +105,15 @@ class AccessTokenStore:
     async def revoke_token(self, token: str) -> None:
         await self.redis.delete(f"auth:access:{token_key(token)}")
 
-    async def revoke_session(self, session_id: str) -> None:
+    async def retire_access_tokens(self, session_id: str) -> None:
         set_key = f"auth:session_access:{session_id}"
         digests = await cast(Awaitable[set[str]], self.redis.smembers(set_key))
         if digests:
             await self.redis.delete(*(f"auth:access:{digest}" for digest in digests))
         await self.redis.delete(set_key)
+
+    async def revoke_session(self, session_id: str) -> None:
+        await self.retire_access_tokens(session_id)
         await self.redis.publish(f"auth:revoke:{session_id}", "revoked")
 
 

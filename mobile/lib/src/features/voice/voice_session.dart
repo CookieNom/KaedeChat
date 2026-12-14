@@ -164,11 +164,29 @@ typedef MobileVoiceStatePublisher = Future<void> Function({
 });
 
 @visibleForTesting
-bool voiceCanBeginProtectedJoin({
-  required bool isAndroid,
+bool voiceMicrophoneRequested({
+  required bool pushToTalk,
+  required bool pushHeld,
   required bool appActive,
 }) =>
-    !isAndroid || appActive;
+    !pushToTalk || (appActive && pushHeld);
+
+@visibleForTesting
+enum VoiceServiceAction { none, start, reuse, waitForResume }
+
+@visibleForTesting
+VoiceServiceAction resolveVoiceServiceAction({
+  required bool isAndroid,
+  required bool appActive,
+  required bool recovering,
+  required bool serviceActive,
+}) {
+  if (!isAndroid) return VoiceServiceAction.none;
+  if (recovering && serviceActive) return VoiceServiceAction.reuse;
+  return appActive
+      ? VoiceServiceAction.start
+      : VoiceServiceAction.waitForResume;
+}
 
 const _voiceBluetoothDeniedMessage =
     'Allow Nearby devices access to find and use Bluetooth headsets.';
@@ -484,6 +502,7 @@ final class VoiceSession extends ChangeNotifier {
   var _microphoneBusy = false;
   var _initialMicrophoneStarting = false;
   var _backgroundServiceActive = false;
+  var _backgroundServiceHasMicrophone = false;
   var _deafened = false;
   var _camera = false;
   var _cameraPosition = CameraPosition.front;
@@ -543,8 +562,13 @@ final class VoiceSession extends ChangeNotifier {
   bool get canSpeak => _canSpeak;
   bool get canStream => _canStream;
   bool get canUseVad => _canUseVad;
+  bool get _microphoneRequested => voiceMicrophoneRequested(
+        pushToTalk: _pushToTalk,
+        pushHeld: _pushHeld,
+        appActive: _appActive,
+      );
   bool get _microphoneShouldPublish =>
-      _canSpeak && !_muted && (!_pushToTalk || _pushHeld);
+      _canSpeak && !_muted && _microphoneRequested;
   String? get error => _error;
   String? get activeElsewhereClient => _activeElsewhereClient;
   EntityRef? get endedCallRef => _endedCallRef;
@@ -696,8 +720,10 @@ final class VoiceSession extends ChangeNotifier {
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     if (!active) {
       _backgroundServiceActive = false;
+      _backgroundServiceHasMicrophone = false;
     } else if (isAndroid && result) {
       _backgroundServiceActive = true;
+      _backgroundServiceHasMicrophone = microphone;
     }
     return result;
   }
@@ -724,7 +750,22 @@ final class VoiceSession extends ChangeNotifier {
         List<int>.generate(32, (_) => random.nextInt(256)),
       ).replaceAll('=', '');
     }
-    await _disposeRoom(notify: false, silent: force);
+    // Keep Android's existing foreground service across a replacement room.
+    // Once backgrounded we cannot stop and restart it or add capture types.
+    final recovering = force &&
+        !takeover &&
+        _recoverableDisconnect &&
+        _room?.connectionState == ConnectionState.disconnected &&
+        _channel?.ref == target.ref &&
+        _callRef == callRef;
+    final isAndroid =
+        !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+    final retainService = recovering && _backgroundServiceActive;
+    await _disposeRoom(
+      notify: false,
+      silent: force,
+      retainService: retainService,
+    );
     if (generation != _generation) return;
     _screen = false;
     _channel = target;
@@ -741,16 +782,17 @@ final class VoiceSession extends ChangeNotifier {
 
     Room? candidate;
     EventsListener<RoomEvent>? candidateEvents;
-    var backgroundServiceStarted = false;
+    var backgroundServiceStarted = retainService;
     var connectedSuccessfully = false;
     var step = 'start_voice';
     try {
-      final isAndroid =
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
-      if (!voiceCanBeginProtectedJoin(
+      final serviceAction = resolveVoiceServiceAction(
         isAndroid: isAndroid,
         appActive: _appActive,
-      )) {
+        recovering: recovering,
+        serviceActive: _backgroundServiceActive,
+      );
+      if (serviceAction == VoiceServiceAction.waitForResume) {
         _retryJoinOnResume = true;
         throw KaedeException(
           code: 'VOICE_FOREGROUND_REQUIRED',
@@ -794,8 +836,7 @@ final class VoiceSession extends ChangeNotifier {
       final e2eeFuture = target.encryptionMode == 'e2ee' ? _e2eeClient() : null;
       e2eeFuture?.ignore();
 
-      var backgroundServiceHasMicrophone = false;
-      if (isAndroid) {
+      if (serviceAction == VoiceServiceAction.start) {
         final initialMicStatus = await micStatusFuture;
         if (generation != _generation) return;
         final startWithMicrophone =
@@ -804,8 +845,6 @@ final class VoiceSession extends ChangeNotifier {
           true,
           microphone: startWithMicrophone,
         );
-        backgroundServiceHasMicrophone =
-            backgroundServiceStarted && startWithMicrophone;
         if (generation != _generation) return;
         if (!backgroundServiceStarted) {
           _retryJoinOnResume = true;
@@ -966,7 +1005,7 @@ final class VoiceSession extends ChangeNotifier {
           _error = L10n
               .current.ui_voice_connection_interrupted_reconnecting_6458068c;
           notifyListeners();
-          if (_appActive) unawaited(_recoverDisconnectedRoom(room));
+          unawaited(_recoverDisconnectedRoom(room));
         })
         ..on<ParticipantConnectedEvent>((_) {
           if (_audibleRoom == room && !_deafened && !_recoverableDisconnect) {
@@ -1096,7 +1135,6 @@ final class VoiceSession extends ChangeNotifier {
         micGeneration: micGeneration,
         isAndroid: isAndroid,
         initialMicPermission: initialMicPermission,
-        backgroundServiceHasMicrophone: backgroundServiceHasMicrophone,
         requestedCamera: requestedCamera,
       );
       unawaited(adaptiveVideo.start(initialPublish: initialMedia));
@@ -1118,6 +1156,14 @@ final class VoiceSession extends ChangeNotifier {
         }
         DebugLog.instance
             .record(DebugEvent.voiceJoinFailed, step: step, error: exception);
+        // A network outage may outlast the background recovery attempt.
+        if (recovering &&
+            !_appActive &&
+            (exception is! KaedeException ||
+                exception.status == 0 ||
+                exception.status >= 500)) {
+          _retryJoinOnResume = true;
+        }
         final error = _friendly(exception, step: step);
         if (_room != null) await _disposeRoom(notify: false);
         ++_microphoneGeneration;
@@ -1156,13 +1202,17 @@ final class VoiceSession extends ChangeNotifier {
     required int micGeneration,
     required bool isAndroid,
     required permissions.PermissionStatus? initialMicPermission,
-    required bool backgroundServiceHasMicrophone,
     required bool requestedCamera,
   }) async {
     bool roomIsCurrent() => generation == _generation && _room == room;
     bool micIsCurrent() =>
         roomIsCurrent() && micGeneration == _microphoneGeneration && _canSpeak;
     if (_canSpeak && roomIsCurrent()) {
+      if (!_appActive && !(initialMicPermission?.isGranted ?? false)) {
+        _muted = true;
+        _notify();
+        return;
+      }
       final microphone = (initialMicPermission?.isGranted ?? false)
           ? initialMicPermission!
           : await permissions.Permission.microphone.request();
@@ -1170,7 +1220,7 @@ final class VoiceSession extends ChangeNotifier {
       if (microphone.isGranted) {
         if (micIsCurrent() && _microphoneShouldPublish) {
           final protected = !isAndroid ||
-              (backgroundServiceHasMicrophone && _appActive) ||
+              _backgroundServiceHasMicrophone ||
               (_appActive &&
                   await _activateBackgroundService(room, microphone: true));
           if (!roomIsCurrent()) return;
@@ -1321,7 +1371,7 @@ final class VoiceSession extends ChangeNotifier {
       final next = !_muted;
       final wasDeafened = _deafened;
       final room = _room;
-      final publish = !next && (!_pushToTalk || _pushHeld);
+      final publish = !next && _microphoneRequested;
       if (!next) {
         // Do not open capture until the authoritative session can publish the
         // unmute. Offline UI must fail closed for microphone privacy.
@@ -1381,6 +1431,7 @@ final class VoiceSession extends ChangeNotifier {
         return;
       }
       _muted = next;
+      if (next) _pushHeld = false;
       if (!next) _deafened = false;
       if (!publish && room != null && _appActive) {
         await _activateBackgroundService(room, microphone: false);
@@ -1772,6 +1823,7 @@ final class VoiceSession extends ChangeNotifier {
 
   Future<bool> _ensureBluetoothPermission() async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
+    if (!_appActive) return permissions.Permission.bluetoothConnect.isGranted;
     final results = await <permissions.Permission>[
       permissions.Permission.bluetoothConnect,
     ].request();
@@ -1823,6 +1875,9 @@ final class VoiceSession extends ChangeNotifier {
           _muted = true;
           _pushHeld = false;
           await room?.localParticipant?.setMicrophoneEnabled(false);
+        } else if (gainedSpeak && !_appActive) {
+          // A stage promotion must not open a new microphone in the background.
+          _muted = true;
         } else if (gainedSpeak) {
           final microphone = await permissions.Permission.microphone.request();
           if (_channel?.ref != target.ref || _room != room) return;
@@ -1979,15 +2034,12 @@ final class VoiceSession extends ChangeNotifier {
 
   Future<void> setPushHeld(bool held) {
     final room = _room;
-    if (room == null ||
-        !_pushToTalk ||
-        _muted ||
-        !_canSpeak ||
-        held == _pushHeld) {
-      return _pendingPushChange;
-    }
+    final canPress =
+        room != null && _pushToTalk && !_muted && _canSpeak && _appActive;
+    if (held == _pushHeld || (held && !canPress)) return _pendingPushChange;
     _pushHeld = held;
     notifyListeners();
+    if (room == null) return _pendingPushChange;
     Future<void> update() async {
       if (room != _room || !_pushToTalk || _pushHeld != held) return;
       if (held) {
@@ -2020,6 +2072,8 @@ final class VoiceSession extends ChangeNotifier {
   /// audio alive; transient reconnecting states continue to render as joined.
   void didEnterBackground() {
     _appActive = false;
+    // A touch release may never reach the app after switching to a video.
+    if (_pushHeld) unawaited(setPushHeld(false));
     _adaptiveVideo?.setVideoVisible(videoPip.active);
   }
 
@@ -2065,8 +2119,7 @@ final class VoiceSession extends ChangeNotifier {
   Future<void> _recoverDisconnectedRoom(Room room) async {
     final target = _channel;
     final call = _callRef;
-    if (!_appActive ||
-        target == null ||
+    if (target == null ||
         _room != room ||
         room.connectionState != ConnectionState.disconnected ||
         !_recoverableDisconnect ||
@@ -2347,7 +2400,11 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   Future<void>? _pendingDisposal;
-  Future<void> _disposeRoom({required bool notify, bool silent = false}) {
+  Future<void> _disposeRoom({
+    required bool notify,
+    bool silent = false,
+    bool retainService = false,
+  }) {
     final stopScreen =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.iOS && _screen;
     if (_pendingDisposal == null &&
@@ -2363,12 +2420,27 @@ final class VoiceSession extends ChangeNotifier {
       if (notify) notifyListeners();
       return Future<void>.value();
     }
-    return _pendingDisposal ??= _releaseRoom(notify: notify, silent: silent)
-        .whenComplete(() => _pendingDisposal = null);
+    final pending = _pendingDisposal;
+    if (pending != null) {
+      // A hangup or channel switch can supersede a recovery during teardown.
+      return pending.then((_) async {
+        if (!retainService && _backgroundServiceActive) {
+          await _setBackgroundServiceActive(false);
+        }
+      });
+    }
+    return _pendingDisposal = _releaseRoom(
+      notify: notify,
+      silent: silent,
+      retainService: retainService,
+    ).whenComplete(() => _pendingDisposal = null);
   }
 
-  Future<void> _releaseRoom(
-      {required bool notify, required bool silent}) async {
+  Future<void> _releaseRoom({
+    required bool notify,
+    required bool silent,
+    required bool retainService,
+  }) async {
     _occupancyTimer?.cancel();
     _occupancyTimer = null;
     _occupants.clear();
@@ -2385,6 +2457,8 @@ final class VoiceSession extends ChangeNotifier {
     _adaptiveVideo = null;
     videoPip.configure(null);
     _videoNotice = null;
+    // A touch belongs to this room. Its release may arrive during recovery.
+    _pushHeld = false;
     _room = null;
     _events = null;
     _voiceMediaPolicy = VoiceMediaPolicy.defaults;
@@ -2417,7 +2491,9 @@ final class VoiceSession extends ChangeNotifier {
       },
       stopBroadcastExtension:
           stopScreen ? _mediaQuality.stopIosBroadcastExtension : null,
-      stopBackgroundService: () => _setBackgroundServiceActive(false),
+      stopBackgroundService: retainService
+          ? (_screen ? _backgroundService.screenCaptureStopped : null)
+          : () => _setBackgroundServiceActive(false),
       stopMicrophone: room == null ? null : () => _stopMicrophoneCapture(room),
       disconnectRoom: room?.disconnect,
       disposeEvents: events?.dispose,

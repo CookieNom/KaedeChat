@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
 
@@ -488,6 +489,7 @@
   <div class="event-list">
     {#each events as event (scheduledEventRef(event))}
       {@const reference = scheduledEventRef(event)}
+      {@const canManage = canManageEvent(event)}
       {@const following = scheduledEventSubscriptionState(event, subscribed[reference])}
       {@const channel = channels.find((item) => entityRef(item) === eventChannelRef(event))}
       {@const recurrence = scheduledEventRecurrenceLabel(event.recurrence_rule)}
@@ -539,14 +541,7 @@
             >
               <Icon name={following ? 'bell-ring' : 'bell'} size={17} />
             </button>
-            <button
-              type="button"
-              onclick={() => void showSubscribers(event)}
-              disabled={subscriberLoading[reference]}
-            >
-              {$t('ui_value0_interested_5fd37df6', { value0: String(event.user_count ?? 0) })}
-            </button>
-            {#if canManageEvent(event)}
+            {#if canManage}
               <button
                 class="icon-action"
                 type="button"
@@ -557,6 +552,15 @@
               >
                 <Icon name="edit" size={17} />
               </button>
+            {/if}
+            <button
+              type="button"
+              onclick={() => void showSubscribers(event)}
+              disabled={subscriberLoading[reference]}
+            >
+              {$t('ui_value0_interested_5fd37df6', { value0: String(event.user_count ?? 0) })}
+            </button>
+            {#if canManage}
               {#if event.status === ScheduledEventStatus.scheduled}
                 <button
                   type="button"
@@ -636,6 +640,7 @@
 
 {#if editorOpen}
   <dialog
+    {@attach dismissOnBackdrop}
     bind:this={editor}
     class="event-modal"
     aria-labelledby="event-editor-title"
@@ -948,6 +953,7 @@
     white-space: pre-wrap;
   }
   .actions {
+    align-items: stretch;
     justify-content: flex-start;
     flex-wrap: wrap;
     gap: 8px;
@@ -957,11 +963,11 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    min-height: 36px;
+    min-height: 40px;
     box-sizing: border-box;
   }
   .icon-action {
-    width: 36px;
+    width: 40px;
     padding: 0;
     flex-shrink: 0;
   }
@@ -1117,12 +1123,6 @@
     article {
       grid-template-columns: 45px minmax(0, 1fr);
       padding: 12px;
-    }
-    .actions button {
-      min-height: 40px;
-    }
-    .icon-action {
-      width: 40px;
     }
   }
 </style>

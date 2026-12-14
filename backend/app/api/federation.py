@@ -181,6 +181,7 @@ from app.chat.announcement_identity import (
     federated_follow_key,
     qualified_follow_ref,
 )
+from app.chat.audit import MEMBER_JOIN, MEMBER_LEAVE, audit_membership
 from app.chat.channel_access import ChannelAccess, effective_channel_nsfw, load_channel_access
 from app.chat.custom_emojis import (
     CUSTOM_EMOJI_PATTERN,
@@ -233,6 +234,7 @@ from app.chat.forwarding import (
 from app.chat.group_conversations import (
     apply_authoritative_group_mutation,
     create_group_mutation_notice,
+    delete_empty_group,
     group_conversation_content,
     group_participants,
     load_authoritative_group,
@@ -296,10 +298,12 @@ from app.chat.poll_results import (
     authority_attested_direct_poll_result,
     authority_attested_dm_poll_mutation,
 )
+from app.chat.postcommit import publish_committed_dispatches
 from app.chat.privacy import blocked_between, lock_dm_policy, require_can_direct_message
 from app.chat.reaction_payloads import reaction_event_payload, reaction_payloads_for_messages
 from app.chat.rich_content import message_automod_text, uses_components_v2
 from app.chat.schemas import ChannelFollowCreate, MessageBulkDelete, ReactionCreate
+from app.chat.system_messages import welcome_member
 from app.chat.thread_limits import require_active_thread_capacity
 from app.chat.thread_membership import (
     RemovedThreadMembers,
@@ -547,7 +551,6 @@ from app.federation.storage import (
 )
 from app.federation.terminal_rooms import (
     lock_terminal_room,
-    queue_terminal_room_deletion,
     terminal_room_base_content,
 )
 from app.federation.tracker import (
@@ -2666,6 +2669,7 @@ async def _apply_authoritative_guild_leave(
     user_id: int,
     user_domain: str,
     missing_ok: bool,
+    snowflake: SnowflakeGenerator,
     e2ee_policy_channels: list[Channel] | None = None,
 ) -> tuple[bool, list[tuple[int, str]], list[RemovedThreadMembers]]:
     """Apply an idempotent remote leave at the guild authority."""
@@ -2722,6 +2726,8 @@ async def _apply_authoritative_guild_leave(
         reason="member_left",
     )
     leaving_user = await session.get(User, (user_id, user_domain))
+    if leaving_user is not None:
+        await audit_membership(session, snowflake, guild, leaving_user, MEMBER_LEAVE)
     await queue_guild_mutation(
         session,
         settings,
@@ -5677,6 +5683,7 @@ async def process_event(
                 home_leave_guild,
                 user_id=leave_user_id,
                 user_domain=envelope.actor.domain,
+                snowflake=snowflake,
                 missing_ok=True,
                 e2ee_policy_channels=e2ee_policy_channels,
             )
@@ -9732,48 +9739,29 @@ async def federation_group_dm_mutate(
         deleted=deleted,
         notice=notice_payload,
     )
-    local_media_purges: list[tuple[int, str]] = []
-    terminal_state_destinations: set[str] = set()
-    media_delivery_wakes: set[str] = set()
     if deleted:
-        (
-            local_media_purges,
-            terminal_state_destinations,
-            media_delivery_wakes,
-        ) = await prepare_terminal_channel_media(session, settings, channel)
+        purges, wakes = await delete_empty_group(session, settings, conversation, channel, actor)
+        await session.commit()
+        for destination in wakes:
+            await enqueue_best_effort(federation_deliver, destination)
+        for attachment_id, attachment_domain in purges:
+            await enqueue_best_effort(media_local_purge, attachment_id, attachment_domain)
+        return content
     # The authenticated actor's home requested this mutation, while this
     # instance is the conversation authority that signs the resulting state.
     # Preserve the semantic actor for notice and transition validation on
     # replicas without opening remote-actor signing to any other event type.
-    destinations = (
-        {user.origin_domain for user in [*before, *participants]} | terminal_state_destinations
-    ) - {settings.domain}
-    if deleted:
-        if participants or notice_payload is not None:
-            raise RuntimeError("terminal group state must not retain participants or a notice")
-        await queue_terminal_room_deletion(
-            session,
-            settings,
-            room_kind="group_dm",
-            room_id=conversation.id,
-            room_domain=conversation.origin_domain,
-            actor=actor,
-            event_type="dm.group.state",
-            content=content,
-            context={},
-            destinations=destinations,
-        )
-    else:
-        envelope = await build_envelope(
-            session,
-            settings,
-            "dm.group.state",
-            actor,
-            content,
-            authority_attested_actor=True,
-        )
-        for destination in destinations:
-            await queue_event(session, settings, destination, envelope)
+    destinations = {user.origin_domain for user in [*before, *participants]} - {settings.domain}
+    envelope = await build_envelope(
+        session,
+        settings,
+        "dm.group.state",
+        actor,
+        content,
+        authority_attested_actor=True,
+    )
+    for destination in destinations:
+        await queue_event(session, settings, destination, envelope)
     before_refs = {(item.id, item.origin_domain) for item in before}
     conversation_ref = (conversation.id, conversation.origin_domain)
     await session.commit()
@@ -9821,10 +9809,8 @@ async def federation_group_dm_mutate(
                 "CHANNEL_DELETE",
                 {"id": str(channel.id), "origin_domain": channel.origin_domain},
             )
-    for destination in destinations | media_delivery_wakes:
+    for destination in destinations:
         await enqueue_best_effort(federation_deliver, destination)
-    for attachment_id, attachment_domain in local_media_purges:
-        await enqueue_best_effort(media_local_purge, attachment_id, attachment_domain)
     return content
 
 
@@ -10262,6 +10248,7 @@ async def federation_guild_join(
             temporary=invite.temporary,
         )
         session.add(member)
+        await audit_membership(session, snowflake, guild, user, MEMBER_JOIN)
         granted_roles, _newly_granted = await grant_invite_roles(session, guild, member, invite)
         if user.account_type != "bot":
             e2ee_policy_channels.extend(
@@ -10320,6 +10307,7 @@ async def federation_guild_join(
             guild,
             user,
         )
+        await welcome_member(session, settings, snowflake, guild, user)
         await session.commit()
         await publish_e2ee_policy_updates(session, redis, settings, e2ee_policy_channels)
         await publish_dispatch(
@@ -10334,6 +10322,9 @@ async def federation_guild_join(
         )
         for destination in delivery_destinations:
             await enqueue_best_effort(federation_deliver, destination)
+        await wake_queued_guild_federation(guild)
+        seq = guild.last_event_seq
+        await publish_committed_dispatches(session, redis)
         await automod_post_commit.publish(redis)
     else:
         newly_granted: list[Role] = []
@@ -10403,6 +10394,7 @@ async def federation_guild_leave(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     require_guild_federation_access(principal)
     await enforce_federation_route_rate_limit(
@@ -10425,6 +10417,7 @@ async def federation_guild_leave(
         guild,
         user_id=user_id,
         user_domain=payload.user.domain,
+        snowflake=snowflake,
         missing_ok=False,
         e2ee_policy_channels=e2ee_policy_channels,
     )
@@ -14323,7 +14316,7 @@ async def federation_guild_message_operation(
     if payload.operation == "message.delete":
         if message_ref is None:
             raise RuntimeError("validated delete operation lost its message")
-        await delete_message(channel_ref, message_ref, auth, session, redis, settings)
+        await delete_message(channel_ref, message_ref, auth, session, redis, settings, snowflake)
         return {"deleted": True}
     if payload.operation == "message.bulk_delete":
         await bulk_delete_messages(
@@ -14333,6 +14326,7 @@ async def federation_guild_message_operation(
             session,
             redis,
             settings,
+            snowflake,
         )
         return {"deleted": True}
     if payload.operation == "reaction.remove_user":
@@ -14483,7 +14477,7 @@ async def federation_dm_message_operation(
         )
         return {"message": rendered}
     if payload.operation == "message.delete":
-        await delete_message(channel_ref, message_ref, auth, session, redis, settings)
+        await delete_message(channel_ref, message_ref, auth, session, redis, settings, snowflake)
         return {"deleted": True}
     if payload.operation == "reaction.add":
         if payload.emoji is None:

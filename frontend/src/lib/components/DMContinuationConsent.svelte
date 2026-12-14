@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { t } from '$lib/ui/locale';
   import { onMount, untrack } from 'svelte';
   import { api, userErrorMessage } from '$lib/api/client';
@@ -126,7 +127,7 @@
   }
 </script>
 
-<dialog class="action-dialog" bind:this={confirmation}>
+<dialog {@attach dismissOnBackdrop} class="action-dialog" bind:this={confirmation}>
   <form method="dialog">
     <h2>{$t('dm_privacy_question')}</h2>
     <p>{$t('dm_privacy_explain')}</p>

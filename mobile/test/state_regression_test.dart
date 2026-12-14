@@ -792,50 +792,135 @@ void main() {
       expect(health.message, contains('did not respond'));
     });
 
-    test('authenticates then heartbeats immediately after hello', () async {
+    test('renews credentials on a live socket and probes it on foreground',
+        () async {
       final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
-      final received = Completer<List<int>>();
       final frames = <Map<String, Object?>>[];
+      final sockets = <WebSocket>[];
       server.listen((request) async {
         final socket = await WebSocketTransformer.upgrade(request);
-        final ops = <int>[];
+        sockets.add(socket);
         socket.listen((raw) {
-          final payload = jsonDecode(raw as String) as Map<String, Object?>;
-          frames.add(payload);
-          ops.add(payload['op']! as int);
-          if (ops.length == 2 && !received.isCompleted) {
-            received.complete(List<int>.unmodifiable(ops));
+          final frame = jsonDecode(raw as String) as Map<String, Object?>;
+          frames.add(frame);
+          if (frame['op'] == GatewayOp.identify.value) {
+            socket.add(jsonEncode({
+              'op': GatewayOp.dispatch.value,
+              't': 'READY',
+              's': 7,
+              'd': {'session_id': 'abc'},
+            }));
+          } else if (frame['op'] == GatewayOp.heartbeat.value) {
+            socket.add(jsonEncode({
+              'op': GatewayOp.heartbeatAck.value,
+              'd': frames.length == 2 ? {'renew_token': true} : null,
+            }));
+            if (frame['token'] != null) {
+              socket.add(jsonEncode({
+                'op': GatewayOp.dispatch.value,
+                't': 'MESSAGE_CREATE',
+                's': 8,
+                'd': <String, Object?>{},
+              }));
+            }
           }
         });
-        socket.add(jsonEncode(<String, Object?>{
+        socket.add(jsonEncode({
           'op': GatewayOp.hello.value,
-          'd': <String, Object?>{'heartbeat_interval': 1000},
+          'd': {'heartbeat_interval': 41250},
         }));
       });
-      addTearDown(() => server.close(force: true));
-      final endpoint = Uri.parse('ws://127.0.0.1:${server.port}');
+      final requests = <bool>[];
+      final fresh = tokens.copyWith(accessToken: 'fresh');
       final client = GatewayClient(
-        tokens: (_) async => tokens,
-        socketConnector: (_) => IOWebSocketChannel.connect(endpoint),
-        transportReadyTimeout: const Duration(seconds: 1),
-        sessionReadyTimeout: const Duration(seconds: 1),
-        transportCloseTimeout: const Duration(milliseconds: 40),
+        tokens: (refresh) async {
+          requests.add(refresh);
+          return refresh ? fresh : tokens;
+        },
+        socketConnector: (_) => IOWebSocketChannel.connect(
+            Uri.parse('ws://127.0.0.1:${server.port}')),
       );
-      addTearDown(client.close);
-
+      addTearDown(() async {
+        await client.close();
+        for (final socket in sockets) {
+          await socket.close();
+        }
+        await server.close(force: true);
+      });
+      final continued =
+          client.events.firstWhere((event) => event.sequence == 8);
       await client.connect(tokens);
-
-      expect(
-        await received.future.timeout(const Duration(seconds: 1)),
-        <int>[GatewayOp.identify.value, GatewayOp.heartbeat.value],
-      );
+      await continued.timeout(const Duration(seconds: 5));
+      expect(frames.first['op'], GatewayOp.identify.value);
       expect(frames.first['d'], <String, Object?>{
         'token': tokens.accessToken,
+        'heartbeat_auth': true,
         'properties': <String, String>{
           'os': 'mobile',
           'client': 'kaede-mobile'
         },
       });
+      expect(frames[1], {'op': GatewayOp.heartbeat.value, 'd': null});
+      expect(frames[2],
+          {'op': GatewayOp.heartbeat.value, 'd': 7, 'token': 'fresh'});
+      expect(requests, [false, true]);
+
+      final probe = client.reconnectAfterForeground(fresh);
+      expect(client.reconnectAfterForeground(fresh), same(probe));
+      await probe.timeout(const Duration(seconds: 5));
+      expect(frames.last, {'op': GatewayOp.heartbeat.value, 'd': 8});
+      expect(sockets, hasLength(1));
+      expect(client.currentHealth.isConnected, isTrue);
+    });
+
+    test('replaces an unresponsive socket on foreground using resume',
+        () async {
+      final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      final sockets = <WebSocket>[];
+      server.listen((request) async {
+        final socket = await WebSocketTransformer.upgrade(request);
+        sockets.add(socket);
+        socket.listen((raw) {
+          final frame = jsonDecode(raw as String) as Map<String, Object?>;
+          if (frame['op'] == GatewayOp.heartbeat.value) return;
+          final first = sockets.length == 1;
+          if (!first) {
+            expect(frame['op'], GatewayOp.resume.value);
+            expect(frame['d'], containsPair('heartbeat_auth', true));
+          }
+          socket.add(jsonEncode({
+            'op': GatewayOp.dispatch.value,
+            't': first ? 'READY' : 'RESUMED',
+            's': first ? 0 : 1,
+            'd': {'session_id': 'abc'},
+          }));
+        });
+        socket.add(jsonEncode({
+          'op': GatewayOp.hello.value,
+          'd': {'heartbeat_interval': 41250},
+        }));
+      });
+      final client = GatewayClient(
+        tokens: (_) async => tokens,
+        socketConnector: (_) => IOWebSocketChannel.connect(
+            Uri.parse('ws://127.0.0.1:${server.port}')),
+        foregroundProbeTimeout: const Duration(milliseconds: 50),
+      );
+      addTearDown(() async {
+        await client.close();
+        for (final socket in sockets) {
+          await socket.close();
+        }
+        await server.close(force: true);
+      });
+      final ready = client.health.firstWhere((health) => health.isConnected);
+      await client.connect(tokens);
+      await ready.timeout(const Duration(seconds: 5));
+      await client
+          .reconnectAfterForeground(tokens)
+          .timeout(const Duration(seconds: 5));
+      expect(sockets, hasLength(2));
+      expect(client.currentHealth.isConnected, isTrue);
     });
   });
 

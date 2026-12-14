@@ -150,7 +150,8 @@ async def rotate_refresh_token(
     record.expires_at = min(
         now + timedelta(days=settings.refresh_sliding_days), record.absolute_expires_at
     )
-    await store.revoke_session(record.id)
+    # Rotation retires the bearer without signing out live connections.
+    await store.retire_access_tokens(record.id)
     access = await store.issue(AccessGrant(record.user_id, record.user_domain, record.id))
     try:
         await session.commit()

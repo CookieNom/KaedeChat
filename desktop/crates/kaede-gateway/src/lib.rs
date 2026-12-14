@@ -1,4 +1,4 @@
-use std::{future::Future, sync::Arc, time::Duration};
+use std::{future::Future, pin::Pin, sync::Arc, time::Duration};
 
 use futures_util::{SinkExt, StreamExt};
 use kaede_protocol::{GatewayCloseCode, GatewayEnvelope, GatewayOp, PROTOCOL_VERSION};
@@ -98,9 +98,8 @@ pub struct GatewayHandle {
     pub resume: Arc<Mutex<ResumeState>>,
 }
 
-/// Open the gateway using current account credentials on each connection.
-/// The provider receives `true` when the server rejected the previous token
-/// and the account session must refresh it before retrying.
+/// Open the gateway using current account credentials. The provider receives
+/// `true` when a rejected or expired credential needs to be rotated.
 #[must_use]
 pub fn spawn<F, Fut, E>(url: Url, token_provider: F) -> GatewayHandle
 where
@@ -133,9 +132,36 @@ where
     }
 }
 
+struct ConnectionAuth<'a, F, Fut> {
+    token: SecretString,
+    provider: &'a mut F,
+    // Owned outside the cancellable socket task so shutdown cannot interrupt
+    // storage of a rotated refresh token.
+    rotation: Option<Pin<Box<Fut>>>,
+}
+
+impl<F, Fut, E> ConnectionAuth<'_, F, Fut>
+where
+    F: Fn(bool) -> Fut,
+    Fut: Future<Output = Result<SecretString, E>>,
+{
+    async fn renew(&mut self) -> Result<(), E> {
+        // HTTP may have already rotated this same account's credentials.
+        let latest = (self.provider)(false).await?;
+        if latest.expose_secret() == self.token.expose_secret() {
+            let refreshed = self.rotation.insert(Box::pin((self.provider)(true))).await;
+            self.rotation = None;
+            self.token = refreshed?;
+        } else {
+            self.token = latest;
+        }
+        Ok(())
+    }
+}
+
 async fn run<F, Fut, E>(
     url: Url,
-    token_provider: F,
+    mut token_provider: F,
     event_tx: mpsc::Sender<GatewayEnvelope>,
     mut command_rx: mpsc::Receiver<GatewayCommand>,
     status_tx: watch::Sender<GatewayStatus>,
@@ -159,11 +185,20 @@ async fn run<F, Fut, E>(
         let result = match token_provider(refresh_token).await {
             Ok(token) => {
                 refresh_token = false;
-                tokio::select! {
+                let mut auth = ConnectionAuth {
+                    token,
+                    provider: &mut token_provider,
+                    rotation: None,
+                };
+                let outcome = tokio::select! {
                     biased;
-                    _ = stopped.changed() => break,
-                    result = connect_once(&url, &token, &event_tx, &mut command_rx, &status_tx, &resume) => result,
+                    _ = stopped.changed() => Ok(ConnectionEnd::Shutdown),
+                    result = connect_once(&url, &mut auth, &event_tx, &mut command_rx, &status_tx, &resume) => result,
+                };
+                if let Some(rotation) = auth.rotation {
+                    let _ = rotation.await;
                 }
+                outcome
             }
             Err(_) => Ok(ConnectionEnd::AuthenticationFailed),
         };
@@ -203,14 +238,18 @@ async fn run<F, Fut, E>(
 }
 
 #[allow(clippy::too_many_lines)] // Keep the socket handshake and recovery decisions together.
-async fn connect_once(
+async fn connect_once<F, Fut, E>(
     url: &Url,
-    token: &SecretString,
+    credentials: &mut ConnectionAuth<'_, F, Fut>,
     event_tx: &mpsc::Sender<GatewayEnvelope>,
     command_rx: &mut mpsc::Receiver<GatewayCommand>,
     status_tx: &watch::Sender<GatewayStatus>,
     resume: &Arc<Mutex<ResumeState>>,
-) -> Result<ConnectionEnd, GatewayError> {
+) -> Result<ConnectionEnd, GatewayError>
+where
+    F: Fn(bool) -> Fut,
+    Fut: Future<Output = Result<SecretString, E>>,
+{
     let (socket, _) = connect_async(url.as_str()).await?;
     let (mut writer, mut reader) = socket.split();
     let hello = time::timeout(IDENTIFY_TIMEOUT, reader.next())
@@ -235,23 +274,25 @@ async fn connect_once(
         return Err(GatewayError::InvalidHello);
     }
     let resume_snapshot = resume.lock().await.clone();
+    let token = credentials.token.expose_secret();
     let auth = if let (Some(session_id), Some(sequence)) =
         (resume_snapshot.session_id, resume_snapshot.sequence)
     {
         json!({
             "op": GatewayOp::Resume as u8,
-            "d": {"token": token.expose_secret(), "session_id": session_id, "seq": sequence}
+            "d": {"token": token, "heartbeat_auth": true, "session_id": session_id, "seq": sequence}
         })
     } else {
         json!({
             "op": GatewayOp::Identify as u8,
-            "d": {"token": token.expose_secret(), "v": PROTOCOL_VERSION, "properties": {
+            "d": {"token": token, "heartbeat_auth": true, "v": PROTOCOL_VERSION, "properties": {
                 "os": std::env::consts::OS, "client": "kaede-desktop"
             }}
         })
     };
     writer.send(Message::Text(auth.to_string().into())).await?;
-    let mut heartbeat = time::interval(Duration::from_millis(interval_ms));
+    // Match mobile's early renewal to leave room for scheduling and network stalls.
+    let mut heartbeat = time::interval(Duration::from_millis(interval_ms * 3 / 4));
     heartbeat.set_missed_tick_behavior(time::MissedTickBehavior::Delay);
     let mut heartbeat_acknowledged = true;
     let mut ready = false;
@@ -329,7 +370,23 @@ async fn connect_once(
                         *resume.lock().await = ResumeState::default();
                         return Ok(ConnectionEnd::Reconnect);
                     }
-                    op if op == GatewayOp::HeartbeatAck as u8 => heartbeat_acknowledged = true,
+                    op if op == GatewayOp::HeartbeatAck as u8 => {
+                        if envelope.d["renew_token"] == true {
+                            if credentials.renew().await.is_err() {
+                                return Ok(ConnectionEnd::AuthenticationFailed);
+                            }
+                            let sequence = resume.lock().await.sequence;
+                            writer.send(Message::Text(json!({
+                                "op": GatewayOp::Heartbeat as u8,
+                                "d": sequence,
+                                "token": credentials.token.expose_secret(),
+                            }).to_string().into())).await?;
+                            heartbeat_acknowledged = false;
+                            heartbeat.reset();
+                        } else {
+                            heartbeat_acknowledged = true;
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -496,6 +553,105 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn heartbeat_adopts_http_credentials_then_rotates_without_disconnect() {
+        use tokio::net::{TcpListener, TcpStream};
+        use tokio_tungstenite::{WebSocketStream, accept_async};
+
+        async fn send(socket: &mut WebSocketStream<TcpStream>, payload: Value) {
+            socket
+                .send(Message::Text(payload.to_string().into()))
+                .await
+                .expect("send frame");
+        }
+
+        async fn receive(socket: &mut WebSocketStream<TcpStream>) -> Value {
+            let frame = socket.next().await.expect("frame").expect("message");
+            serde_json::from_str(frame.to_text().expect("text")).expect("JSON")
+        }
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("listener");
+        let url = Url::parse(&format!(
+            "ws://{}/gateway",
+            listener.local_addr().expect("address")
+        ))
+        .expect("URL");
+        let calls = [
+            ("initial", false),
+            ("http", false),
+            ("http", false),
+            ("rotated", true),
+        ]
+        .into_iter();
+        let calls = std::sync::Mutex::new(calls);
+        let mut gateway = spawn(url, move |refresh| {
+            let (credential, expected) =
+                calls.lock().expect("calls").next().expect("provider call");
+            assert_eq!(refresh, expected);
+            std::future::ready(Ok::<_, ()>(SecretString::from(credential)))
+        });
+        time::timeout(Duration::from_secs(5), async {
+            let (stream, _) = listener.accept().await.expect("connection");
+            let mut socket = accept_async(stream).await.expect("WebSocket");
+            send(
+                &mut socket,
+                json!({
+                    "op": GatewayOp::Hello as u8, "d": {"heartbeat_interval": 1_000},
+                }),
+            )
+            .await;
+            assert_eq!(receive(&mut socket).await["d"]["token"], "initial");
+            send(
+                &mut socket,
+                json!({
+                    "op": GatewayOp::Dispatch as u8, "t": "READY", "s": 7,
+                    "d": {"session_id": "kept"},
+                }),
+            )
+            .await;
+            gateway.events.recv().await.expect("READY");
+            for token in ["http", "rotated"] {
+                let heartbeat = receive(&mut socket).await;
+                assert_eq!(heartbeat["op"], GatewayOp::Heartbeat as u8);
+                assert!(heartbeat.get("token").is_none());
+                send(
+                    &mut socket,
+                    json!({
+                        "op": GatewayOp::HeartbeatAck as u8, "d": {"renew_token": true},
+                    }),
+                )
+                .await;
+                assert_eq!(
+                    receive(&mut socket).await,
+                    json!({
+                        "op": GatewayOp::Heartbeat as u8, "d": 7, "token": token,
+                    })
+                );
+                send(
+                    &mut socket,
+                    json!({"op": GatewayOp::HeartbeatAck as u8, "d": null}),
+                )
+                .await;
+            }
+            send(
+                &mut socket,
+                json!({
+                    "op": GatewayOp::Dispatch as u8, "t": "MESSAGE_CREATE", "s": 8, "d": {},
+                }),
+            )
+            .await;
+            assert_eq!(gateway.events.recv().await.expect("message").s, Some(8));
+            assert_eq!(*gateway.status.borrow(), GatewayStatus::Connected);
+            gateway
+                .commands
+                .send(GatewayCommand::Shutdown)
+                .await
+                .expect("shutdown");
+        })
+        .await
+        .expect("in-place renewal");
+    }
+
+    #[tokio::test]
     #[allow(clippy::too_many_lines)] // One scripted exchange covers the full reconnect sequence.
     async fn reconnect_refreshes_credentials_and_recovers_a_rejected_resume() {
         use tokio::net::TcpListener;
@@ -524,6 +680,7 @@ mod tests {
                     .expect("HELLO");
                 let auth = decode_text(socket.next().await.expect("auth").expect("frame"))
                     .expect("auth payload");
+                assert_eq!(auth.d["heartbeat_auth"], true);
                 assert_eq!(
                     auth.d["token"],
                     if attempt == 0 { "expired" } else { "refreshed" }

@@ -2,6 +2,16 @@ import type { EncryptedFileManifest } from '$lib/e2ee/media';
 import type { EncryptedAllowedMentions } from '$lib/e2ee/client';
 import type { StickerItem } from './types';
 
+const MESSAGE_LIMIT = 3000;
+
+export function messageCount(content: string) {
+  const remaining = MESSAGE_LIMIT - content.length;
+  return {
+    overLimit: remaining < 0,
+    label: remaining < 0 ? String(remaining) : `${content.length}/${MESSAGE_LIMIT}`
+  };
+}
+
 export interface PendingMessageSend {
   clientNonce: string;
   content: string | null;

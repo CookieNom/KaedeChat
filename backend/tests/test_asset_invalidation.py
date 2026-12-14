@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 from datetime import UTC, datetime, timedelta
 from inspect import unwrap
 from types import SimpleNamespace
@@ -13,6 +14,7 @@ from sqlalchemy.dialects import postgresql
 from app import tasks
 from app.api import media as media_api
 from app.core.settings import Settings
+from app.core.types import EntityRef
 from app.db.bot_models import ApplicationEmoji
 from app.db.models import Attachment, Emoji, Guild, Message, Role, SoundboardSound, User
 from app.media import asset_invalidation, digest_revocation, service, tombstones
@@ -1367,3 +1369,62 @@ async def test_media_process_wakes_guild_asset_mutation_only_after_verdict_commi
     assert enqueue.await_args_list[1].args == (tasks.federation_deliver, REMOTE_DOMAIN)
     redis.aclose.assert_awaited_once()
     engine.dispose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_profile_emoji_only_fetches_known_verified_images(monkeypatch):
+    config = SimpleNamespace(domain=LOCAL_DOMAIN, media_max_emoji_bytes=1024)
+    ref = EntityRef(f"40@{REMOTE_DOMAIN}")
+    image = b"GIF89a-test"
+    session = SimpleNamespace(get=AsyncMock(return_value=None), scalar=AsyncMock(return_value=None))
+    peer = AsyncMock(return_value=SimpleNamespace(status_code=200, content=image))
+    monkeypatch.setattr(media_api, "signed_request", peer)
+    with pytest.raises(HTTPException) as unknown:
+        await media_api.profile_emoji(ref, session, config)
+    assert unknown.value.status_code == 404
+    peer.assert_not_awaited()
+
+    emoji = Emoji(available=True, media_hash=hashlib.sha256(image).hexdigest())
+    session.get.return_value = emoji
+    response = await media_api.profile_emoji(ref, session, config)
+    assert response.body == image
+    assert response.media_type == "image/gif"
+    assert "location" not in response.headers
+    peer.assert_awaited_once_with(
+        session,
+        config,
+        "GET",
+        REMOTE_DOMAIN,
+        "/media/profile-emojis/40",
+        max_response_bytes=1024,
+        guild_context=True,
+    )
+    for status, data in [(302, image), (200, image + b"changed"), (200, b"<svg/>")]:
+        peer.return_value = SimpleNamespace(status_code=status, content=data)
+        if data.startswith(b"<"):
+            emoji.media_hash = hashlib.sha256(data).hexdigest()
+        with pytest.raises(HTTPException) as rejected:
+            await media_api.profile_emoji(ref, session, config)
+        assert rejected.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_profile_emoji_source_serves_bytes_without_redirect(monkeypatch):
+    image = b"GIF89a-test"
+    config = SimpleNamespace(
+        domain=LOCAL_DOMAIN, media_max_emoji_bytes=1024, media_attachments_bucket="assets"
+    )
+    item = attachment(f"emoji:{LOCAL_DOMAIN}:40")
+    item.scan_status = "clean"
+    item.content_sha256 = hashlib.sha256(image).hexdigest()
+    item.object_key = "clean-key"
+    session = SimpleNamespace(commit=AsyncMock())
+    resolve = AsyncMock(return_value=item)
+    monkeypatch.setattr(media_api, "public_emoji_attachment", resolve)
+    storage = SimpleNamespace(get=AsyncMock(return_value=image))
+    monkeypatch.setattr(media_api, "S3Storage", lambda _: storage)
+    response = await media_api.profile_emoji(EntityRef("40"), session, config)
+    resolve.assert_awaited_once_with(40, session, config)
+    storage.get.assert_awaited_once_with("assets", "clean-key", max_bytes=1024)
+    assert response.body == image
+    assert "location" not in response.headers

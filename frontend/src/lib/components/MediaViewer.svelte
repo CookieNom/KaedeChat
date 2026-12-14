@@ -21,17 +21,25 @@
 
   const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 3, 4];
 
-  type MediaViewerProps =
-    | { attachment: Attachment; file?: undefined; onClose: () => void; onReport?: () => void }
-    | { file: File; attachment?: undefined; onClose: () => void; onReport?: undefined };
+  type MediaViewerProps = { onClose: () => void } & (
+    | { attachment: Attachment; file?: undefined; image?: undefined; onReport?: () => void }
+    | { file: File; attachment?: undefined; image?: undefined; onReport?: undefined }
+    | {
+        image: { name: string; url: string; loadImage?: () => Promise<Blob> };
+        attachment?: undefined;
+        file?: undefined;
+        onReport?: undefined;
+      }
+  );
 
-  let { attachment, file, onClose, onReport }: MediaViewerProps = $props();
+  let { attachment, file, image, onClose, onReport }: MediaViewerProps = $props();
 
   const filename = $derived(
-    attachment ? attachment.filename : displayAttachmentFilename(file!.name)
+    attachment ? attachment.filename : image ? image.name : displayAttachmentFilename(file!.name)
   );
   const subtitle = $derived.by(() => {
     if (attachment) return attachment.content_type;
+    if (image) return $t('ui_image_1aa4cb0b');
     const normalizedType = file!.type.split(';', 1)[0].trim();
     const size = formatAttachmentSize(file!.size);
     return normalizedType ? `${normalizedType} · ${size}` : size;
@@ -50,7 +58,7 @@
   const isVideo = $derived(
     attachment
       ? attachment.content_type.startsWith('video/')
-      : previewableMediaKind(file!) === 'video'
+      : !!file && previewableMediaKind(file) === 'video'
   );
   let localUrl = $state('');
   let previousFile: File | undefined;
@@ -273,7 +281,8 @@
               {:else}
                 <img
                   oncontextmenu={(event) => menu?.open(event, event.currentTarget)}
-                  src={localUrl}
+                  src={image?.url ?? localUrl}
+                  referrerpolicy="no-referrer"
                   onerror={mediaFailed}
                   alt={filename}
                 />
@@ -284,7 +293,7 @@
       {/if}
     </div>
     {#if !isVideo && !loadError}
-      <ImageContextMenu bind:this={menu} {onReport} />
+      <ImageContextMenu bind:this={menu} loadImage={image?.loadImage} {onReport} />
       <div class="media-viewer-zoom" aria-label={$t('ui_image_zoom_controls_a9eaa12f')}>
         <button
           type="button"

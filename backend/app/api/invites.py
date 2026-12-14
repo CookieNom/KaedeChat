@@ -33,7 +33,7 @@ from app.api.scheduled_events import (
     scheduled_event_invite_payload,
 )
 from app.automod.service import AutoModPostCommit, evaluate_member_profile
-from app.chat.audit import add_audit_entry, normalize_audit_reason
+from app.chat.audit import MEMBER_JOIN, add_audit_entry, audit_membership, normalize_audit_reason
 from app.chat.e2ee_membership import publish_e2ee_policy_updates
 from app.chat.events import guild_topic, publish_dispatch, user_topic
 from app.chat.guild_revision import (
@@ -50,7 +50,9 @@ from app.chat.invites import (
 from app.chat.onboarding import OnboardingConfig
 from app.chat.payloads import guild_payload, member_payload, user_payload
 from app.chat.permissions import get_permissions, require_permissions
+from app.chat.postcommit import publish_committed_dispatches
 from app.chat.schemas import InviteCreate
+from app.chat.system_messages import welcome_member
 from app.core.channel_types import GUILD_VOICE_CHANNEL_TYPES
 from app.core.errors import parse_upstream_error
 from app.core.permission_contract import required_permissions
@@ -2137,6 +2139,7 @@ async def accept_invite(
             temporary=invite.temporary,
         )
         session.add(member)
+        await audit_membership(session, snowflake, guild, auth.user, MEMBER_JOIN)
         granted_roles, _newly_granted = await grant_invite_roles(session, guild, member, invite)
         e2ee_policy_channels: list[Channel] = []
         invite.uses += 1
@@ -2165,6 +2168,7 @@ async def accept_invite(
             guild,
             auth.user,
         )
+        await welcome_member(session, settings, snowflake, guild, auth.user)
         await session.commit()
         # Guild sequence assignment updates the server-managed resource
         # version; reload it before synchronous dispatch serialization.
@@ -2187,6 +2191,7 @@ async def accept_invite(
             "GUILD_CREATE",
             guild_payload(guild),
         )
+        await publish_committed_dispatches(session, redis)
         await automod_post_commit.publish(redis)
     else:
         _granted_roles, newly_granted = await grant_invite_roles(session, guild, member, invite)

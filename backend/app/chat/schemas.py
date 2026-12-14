@@ -116,6 +116,8 @@ class GuildCreate(RequestModel):
 
 
 class GuildUpdate(RequestModel):
+    welcome_enabled: bool | None = Field(default=None, strict=True)
+    system_channel_id: WireSnowflake | None = None
     name: str | None = Field(default=None, min_length=2, max_length=100)
     description: str | None = Field(default=None, max_length=500)
     federated_history_policy: Literal["disabled", "full_retained"] | None = None
@@ -129,6 +131,8 @@ class GuildUpdate(RequestModel):
     def at_least_one_change(self) -> GuildUpdate:
         if not self.model_fields_set:
             raise ValueError("at least one guild field is required")
+        if "welcome_enabled" in self.model_fields_set and self.welcome_enabled is None:
+            raise ValueError("welcome_enabled cannot be null")
         if "name" in self.model_fields_set and self.name is None:
             raise ValueError("guild name cannot be null")
         if (

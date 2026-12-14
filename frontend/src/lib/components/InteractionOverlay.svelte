@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UploadProgress from './UploadProgress.svelte';
   import { t } from '$lib/ui/locale';
 
   import { userErrorMessage } from '$lib/api/client';
@@ -137,12 +138,13 @@
     if (!files || !requestContext) return;
     const maximum = component.max_values ?? 1;
     const selected = [...files].slice(0, maximum);
-    uploading = { ...uploading, [component.custom_id]: 1 };
+    if (submitting || Object.hasOwn(uploading, component.custom_id)) return;
     error = '';
     try {
       const tickets = [];
       const nextManifests: Record<string, EncryptedFileManifest> = {};
       for (const file of selected) {
+        uploading = { ...uploading, [component.custom_id]: 0 };
         const ticket = requestContext.e2ee
           ? await uploadEncryptedChannelFile(requestContext.channelRef, file, (progress) => {
               uploading = { ...uploading, [component.custom_id]: progress };
@@ -178,6 +180,7 @@
 
   async function submit(event: SubmitEvent) {
     event.preventDefault();
+    if (submitting || Object.keys(uploading).length) return;
     if (!active || !requestContext) {
       error = $t('ui_this_form_is_no_longer_connected_to_its_bot_i_8ca3a69b');
       return;
@@ -485,15 +488,11 @@
                     required={(upload.required ?? true) &&
                       (!Array.isArray(values[upload.custom_id]) ||
                         (values[upload.custom_id] as string[]).length === 0)}
-                    disabled={submitting || Boolean(uploading[upload.custom_id])}
+                    disabled={submitting || Object.hasOwn(uploading, upload.custom_id)}
                     onchange={(event) => void uploadFiles(upload, event.currentTarget.files)}
                   />
-                  {#if uploading[upload.custom_id]}
-                    <small
-                      >{$t('ui_uploading_value0_2b13142b', {
-                        value0: String(uploading[upload.custom_id])
-                      })}</small
-                    >
+                  {#if Object.hasOwn(uploading, upload.custom_id)}
+                    <UploadProgress progress={uploading[upload.custom_id]} />
                   {:else if uploadNames[upload.custom_id]?.length}
                     <small>{uploadNames[upload.custom_id].join(', ')}</small>
                   {/if}
@@ -507,7 +506,10 @@
           <button type="button" disabled={submitting} onclick={dismiss}
             >{$t('ui_cancel_19766ed6')}</button
           >
-          <button class="submit" type="submit" disabled={submitting}
+          <button
+            class="submit"
+            type="submit"
+            disabled={submitting || Object.keys(uploading).length > 0}
             >{submitting ? $t('ui_sending_b8ed5279') : $t('ui_submit_155f816c')}</button
           >
         </footer>

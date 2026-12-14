@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import type { UserSummary } from '$lib/chat/types';
   import { userDisplayName, userPublicHandle } from '$lib/chat/users';
   import { t } from '$lib/ui/locale';
@@ -21,6 +22,7 @@
 </script>
 
 <dialog
+  {@attach dismissOnBackdrop}
   bind:this={dialog}
   class="action-dialog"
   aria-labelledby="relationship-question"

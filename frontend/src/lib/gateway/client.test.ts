@@ -584,16 +584,21 @@ describe('GatewayClient lifecycle', () => {
     client.close();
   });
 
-  it('requests a fresh native snapshot once each time the workspace attaches', async () => {
-    const { GatewayClient } = await import('./client');
+  it('requests a fresh snapshot on attach without reporting native startup as an interruption', async () => {
+    const { GatewayClient, GATEWAY_STATUS_EVENT } = await import('./client');
     const invoke = vi
       .fn()
-      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce({ native_status: { state: 'connecting' } })
       .mockImplementation(() => new Promise(() => {}));
     vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
     const client = new GatewayClient();
+    const states: string[] = [];
+    client.addEventListener(GATEWAY_STATUS_EVENT, (event) => {
+      states.push((event as CustomEvent).detail.state);
+    });
     client.connect();
     await vi.advanceTimersByTimeAsync(0);
+    expect(states).toEqual(['connecting']);
     client.close();
     client.connect();
     expect(invoke.mock.calls).toEqual([
@@ -653,8 +658,11 @@ describe('GatewayClient lifecycle', () => {
     const socket = FakeWebSocket.instances[0];
     socket.message({ op: GatewayOp.HELLO, d: { heartbeat_interval: 1_000 } });
 
-    await vi.advanceTimersByTimeAsync(2_000);
-    expect(socket.closeCode).toBe(1012);
+    await vi.advanceTimersByTimeAsync(750);
+    expect(JSON.parse(socket.sent.at(-1)!)).toMatchObject({ op: GatewayOp.HEARTBEAT });
+    expect(socket.closeCode).toBeNull();
+    await vi.advanceTimersByTimeAsync(750);
+    expect(socket.closeCode).toBe(GatewayCloseCode.SESSION_TIMED_OUT);
     client.close();
   });
 
@@ -666,7 +674,7 @@ describe('GatewayClient lifecycle', () => {
 
     socket.message({ op: 999, d: null });
 
-    expect(socket.closeCode).toBe(1002);
+    expect(socket.closeCode).toBe(GatewayCloseCode.DECODE_ERROR);
     client.close();
   });
 

@@ -223,6 +223,50 @@ it('restores a refreshed tab on RESUMED before opening checked messages', async 
   expect(vi.mocked(api).mock.calls.filter(([path]) => path === '/users/@me')).toHaveLength(1);
 });
 
+it('retains a checked workspace through retries and resume only while messages stay available', async () => {
+  const reconnect = () =>
+    authenticatedGateway.client.dispatchEvent(
+      new CustomEvent('status', { detail: { state: 'reconnecting' } })
+    );
+  const check = vi.mocked(api);
+  check.mockResolvedValue(safetyPage);
+  reconnect();
+  expect(contentSafety.resuming).toBe(false);
+  gatewayEvent('READY', {
+    user: resumedUser,
+    guilds: [],
+    dm_channels: [],
+    read_states: [],
+    relationships: []
+  });
+  await vi.waitFor(() => expect(contentSafety.ready).toBe(true));
+  chatEntities.messages.upsert(message);
+  for (const state of ['released', 'removed']) {
+    reconnect();
+    reconnect();
+    expect(contentSafety.ready).toBe(false);
+    expect(contentSafety.resuming).toBe(true);
+    check.mockImplementation(async (path) =>
+      path === '/safety/content-status'
+        ? {
+            items: [
+              { state, message_refs: ['12@chat.example'], attachment_refs: [], reason: state }
+            ]
+          }
+        : safetyPage
+    );
+    const cleanup = Promise.withResolvers<void>();
+    const purge = vi.mocked(purgeSafetyE2EEState).mockClear().mockReturnValueOnce(cleanup.promise);
+    gatewayEvent('RESUMED', { relationships: [] });
+    await vi.waitFor(() => expect(purge).toHaveBeenCalledOnce());
+    expect(contentSafety.resuming).toBe(state === 'released');
+    expect(contentSafety.ready).toBe(false);
+    cleanup.resolve();
+    await vi.waitFor(() => expect(contentSafety.ready).toBe(true));
+    expect(contentSafety.resuming).toBe(false);
+  }
+});
+
 it.each(['READY', 'RESUMED'])(
   'keeps messages closed if relationships fail on %s',
   async (event) => {

@@ -1,7 +1,9 @@
 <script lang="ts">
+  import { isNativeDesktop, nativeInvoke } from '$lib/platform/native';
   import { api } from '$lib/api/client';
   import type { TrackerAttachment } from '$lib/task-tracker/types';
   import ImageContextMenu from './ImageContextMenu.svelte';
+  import MediaViewer from './MediaViewer.svelte';
   import TaskImageReport from './TaskImageReport.svelte';
   import { t } from '$lib/ui/locale';
   import Icon from './Icon.svelte';
@@ -30,21 +32,52 @@
 
   let image = $state<HTMLImageElement>();
   let menu = $state<ImageContextMenu>();
+  let previewUrl = $state('');
   let reporting = $state(false);
   let reported = $state(false);
   let url = $state('');
+  let openUrl = $state('');
   let busy = $state(false);
   let error = $state('');
-  let loadAttempt = $state(0);
+  let previewError = $state('');
+  let refresh: (() => void) | undefined;
+  let retriedPreview = false;
+  let retryCount = $state(0);
   const linkedUrl = $derived(attachment.id ? '' : safeUrl(attachment.url ?? ''));
   const isMedia = $derived(
     attachment.type === 'image' || attachment.type === 'video' || attachment.type === 'audio'
   );
 
+  const loadImage = $derived.by(() => {
+    const attachmentId = attachment.id;
+    if (!attachmentId || !isNativeDesktop()) return undefined;
+    return async () => {
+      const bytes = await nativeInvoke<ArrayBuffer | number[]>('native_tracker_image', {
+        channelRef,
+        attachmentId
+      });
+      return new Blob([new Uint8Array(bytes)]);
+    };
+  });
+
   function loadFile() {
     if (busy) return;
-    error = '';
-    loadAttempt += 1;
+    if (url && refresh) {
+      refresh();
+      return;
+    }
+    retriedPreview = false;
+    retryCount += 1;
+  }
+
+  function mediaFailed() {
+    if (attachment.id && !retriedPreview) {
+      retriedPreview = true;
+      retryCount += 1;
+      return;
+    }
+    url = '';
+    previewError = `Could not load the ${attachment.type}.`;
   }
 
   function safeUrl(value: string): string {
@@ -60,40 +93,60 @@
 
   $effect(() => {
     const id = attachment.id;
-    const attempt = loadAttempt;
-    const autoLoad = isMedia;
+    // Re-run the request when the user retries a failed attachment.
+    void retryCount;
     error = '';
-    url = linkedUrl;
+    previewError = '';
+    refresh = undefined;
+    url = openUrl = linkedUrl;
     busy = false;
     if (!id) {
       if (!linkedUrl) error = 'The attachment link is unavailable.';
       return;
     }
-    if (!attempt && !autoLoad) return;
     const controller = new AbortController();
-    busy = true;
-    void api<{ url: string }>(
-      `/channels/${encodeURIComponent(channelRef)}/tracker/attachments/read`,
-      {
-        method: 'POST',
-        signal: controller.signal,
-        body: JSON.stringify({ attachment_id: id })
-      }
-    )
-      .then((response) => {
+    const path = `/channels/${encodeURIComponent(channelRef)}/tracker/attachments/read`;
+    let timer: ReturnType<typeof setTimeout>;
+    let renewAt = 0;
+    function checkExpiry() {
+      if (busy || !renewAt || Date.now() < renewAt) return;
+      openUrl = '';
+      if (!document.hidden) void renew();
+    }
+    // Private links last 60 seconds. Renew Open without restarting an active player.
+    async function renew() {
+      clearTimeout(timer);
+      renewAt = 0;
+      error = '';
+      busy = true;
+      try {
+        const response = await api<{ url: string }>(path, {
+          method: 'POST',
+          signal: controller.signal,
+          body: JSON.stringify({ attachment_id: id })
+        });
         if (controller.signal.aborted) return;
         const resolved = safeUrl(response.url);
         if (!resolved) throw new Error('The attachment link is unavailable.');
-        url = resolved;
-      })
-      .catch((caught) => {
-        if (controller.signal.aborted) return;
-        error = caught instanceof Error ? caught.message : 'Could not load the attachment.';
-      })
-      .finally(() => {
+        openUrl = resolved;
+        if (!url && !previewError) url = resolved;
+        renewAt = Date.now() + 50_000;
+        timer = setTimeout(checkExpiry, 50_000);
+      } catch (caught) {
+        if (!controller.signal.aborted)
+          error = caught instanceof Error ? caught.message : 'Could not load the attachment.';
+      } finally {
         if (!controller.signal.aborted) busy = false;
-      });
-    return () => controller.abort();
+      }
+    }
+    refresh = renew;
+    document.addEventListener('visibilitychange', checkExpiry);
+    void renew();
+    return () => {
+      clearTimeout(timer);
+      document.removeEventListener('visibilitychange', checkExpiry);
+      controller.abort();
+    };
   });
 </script>
 
@@ -110,15 +163,14 @@
   ondragend={onDragEnd}
 >
   {#if attachment.type === 'image'}
-    {#if url && !error}
-      <a
-        class="image-link"
+    {#if url}
+      <button
+        type="button"
+        class="image-preview"
+        onclick={() => (previewUrl = openUrl || url)}
         oncontextmenu={(event) => image && menu?.open(event, image)}
-        href={url}
-        target="_blank"
-        rel="noopener noreferrer"
-        draggable="false"
-        title={`Open ${attachment.name}`}
+        aria-label={`Preview ${attachment.name}`}
+        title={`Preview ${attachment.name}`}
       >
         <img
           bind:this={image}
@@ -126,11 +178,12 @@
           alt={attachment.name}
           referrerpolicy="no-referrer"
           draggable="false"
-          onerror={() => (error = 'Could not load the image.')}
+          onerror={mediaFailed}
         />
-      </a>
+      </button>
       <ImageContextMenu
         bind:this={menu}
+        {loadImage}
         onReport={reportTarget && !reported ? () => (reporting = true) : undefined}
       />
       {#if reported}<span role="status">{$t('report_submitted')}</span>{/if}
@@ -138,14 +191,14 @@
       <div class="media-placeholder" role="status">Loading image…</div>
     {/if}
   {:else if attachment.type === 'video'}
-    {#if url && !error}
+    {#if url}
       <video
         src={url}
         controls
         playsinline
         preload="metadata"
         aria-label={attachment.name}
-        onerror={() => (error = 'Could not load the video.')}
+        onerror={mediaFailed}
       >
         <track kind="captions" />
       </video>
@@ -153,13 +206,13 @@
       <div class="media-placeholder" role="status">Loading video…</div>
     {/if}
   {:else if attachment.type === 'audio'}
-    {#if url && !error}
+    {#if url}
       <audio
         src={url}
         controls
         preload="metadata"
         aria-label={attachment.name}
-        onerror={() => (error = 'Could not load the audio.')}
+        onerror={mediaFailed}
       ></audio>
     {:else if busy}
       <div class="media-placeholder compact" role="status">Loading audio…</div>
@@ -172,10 +225,10 @@
       {#if linkedUrl}<small>{new URL(linkedUrl).host}</small>{/if}
     </strong>
     <div class="actions">
-      {#if error && (attachment.id || linkedUrl)}
+      {#if (previewError || error) && (attachment.id || linkedUrl)}
         <button type="button" disabled={busy} onclick={loadFile}>Retry</button>
       {/if}
-      {#if url && !error && attachment.type === 'image'}
+      {#if url && attachment.type === 'image'}
         <button
           type="button"
           aria-haspopup="menu"
@@ -185,12 +238,10 @@
           ><Icon name="more" size={18} /></button
         >
       {/if}
-      {#if url}
-        <a href={url} target="_blank" rel="noopener noreferrer" draggable="false">Open</a>
-      {:else if attachment.id && !isMedia}
-        <button type="button" disabled={busy} onclick={loadFile}
-          >{busy ? 'Loading…' : 'Load file'}</button
-        >
+      {#if openUrl}
+        <a href={openUrl} target="_blank" rel="noopener noreferrer" draggable="false">Open</a>
+      {:else if busy && !isMedia}
+        <span role="status">Loading…</span>
       {/if}
       {#if !disabled}<button
           class="remove"
@@ -202,8 +253,15 @@
       {/if}
     </div>
   </div>
-  {#if error}<p role="alert">{error}</p>{/if}
+  {#if previewError || error}<p role="alert">{previewError || error}</p>{/if}
 </div>
+
+{#if previewUrl}
+  <MediaViewer
+    image={{ name: attachment.name, url: previewUrl, loadImage }}
+    onClose={() => (previewUrl = '')}
+  />
+{/if}
 
 {#if reporting && reportTarget}
   <TaskImageReport
@@ -242,7 +300,8 @@
     grid-template-columns: minmax(0, 1fr);
     gap: 0.5rem;
   }
-  .image-link {
+  .image-preview {
+    cursor: zoom-in;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -314,7 +373,7 @@
   .heading a:hover {
     background: var(--surface-hover);
   }
-  button,
+  .heading button,
   .heading a {
     min-height: 36px;
     display: inline-flex;

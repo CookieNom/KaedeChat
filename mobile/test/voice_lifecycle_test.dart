@@ -187,19 +187,60 @@ void main() {
     expect(revoked.screen, isFalse);
   });
 
+  test('a stale push-to-talk press cannot publish during background recovery',
+      () {
+    expect(
+        voiceMicrophoneRequested(
+            pushToTalk: true, pushHeld: true, appActive: true),
+        isTrue);
+    expect(
+        voiceMicrophoneRequested(
+            pushToTalk: true, pushHeld: true, appActive: false),
+        isFalse);
+    expect(
+        voiceMicrophoneRequested(
+            pushToTalk: false, pushHeld: false, appActive: false),
+        isTrue);
+  });
+
+  test('background recovery can only reuse an existing Android service', () {
+    for (final recovering in [false, true]) {
+      for (final serviceActive in [false, true]) {
+        final action = resolveVoiceServiceAction(
+          isAndroid: true,
+          appActive: false,
+          recovering: recovering,
+          serviceActive: serviceActive,
+        );
+        expect(
+          action,
+          recovering && serviceActive
+              ? VoiceServiceAction.reuse
+              : VoiceServiceAction.waitForResume,
+        );
+      }
+    }
+    expect(
+      resolveVoiceServiceAction(
+        isAndroid: true,
+        appActive: true,
+        recovering: false,
+        serviceActive: false,
+      ),
+      VoiceServiceAction.start,
+    );
+    expect(
+      resolveVoiceServiceAction(
+        isAndroid: false,
+        appActive: false,
+        recovering: true,
+        serviceActive: false,
+      ),
+      VoiceServiceAction.none,
+    );
+  });
+
   test('resume policy decision', () {
-    expect(
-      voiceCanBeginProtectedJoin(isAndroid: true, appActive: false),
-      isFalse,
-    );
-    expect(
-      voiceCanBeginProtectedJoin(isAndroid: true, appActive: true),
-      isTrue,
-    );
-    expect(
-      voiceCanBeginProtectedJoin(isAndroid: false, appActive: false),
-      isTrue,
-    );
     expect(
       resolveVoiceResumeAction(
         connecting: false,

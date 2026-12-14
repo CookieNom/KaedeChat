@@ -1,6 +1,18 @@
 import { describe, expect, it } from 'vitest';
 
-import { discardAttachments, pendingMessageSend, withoutSubmittedUploads } from './outbox';
+import {
+  discardAttachments,
+  messageCount,
+  pendingMessageSend,
+  withoutSubmittedUploads
+} from './outbox';
+
+it('allows a full message and counts every extra character in the draft', () => {
+  const full = 'a'.repeat(3000);
+  expect(messageCount(full)).toEqual({ overLimit: false, label: '3000/3000' });
+  expect(messageCount(full + 'b')).toEqual({ overLimit: true, label: '-1' });
+  expect(messageCount(full + 'bc ')).toEqual({ overLimit: true, label: '-3' });
+});
 
 describe('pending message sends', () => {
   it('preserves an explicit nonce and snapshots mutable input arrays', () => {

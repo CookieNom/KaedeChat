@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 import app.gateway as gateway
+from app.auth.tokens import AccessGrant, AccessTokenStore
 from app.chat.events import (
     PUBLISH_EPHEMERAL_SCRIPT,
     PUBLISH_PRESENCE_SCRIPT,
@@ -1355,3 +1356,58 @@ async def test_contact_presence_snapshot_includes_friends_without_dms(monkeypatc
         "alpha.test",
         "friend",
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["renew", "wrong_session", "revoked", "legacy", "timeout"])
+async def test_heartbeat_renewal_requires_same_live_session(monkeypatch, case):
+    grant = AccessGrant(7, "home.test", "original")
+    replacement = AccessGrant(7, "home.test", "other") if case == "wrong_session" else grant
+    lookup = AsyncMock(side_effect=[None, replacement, grant])
+    monkeypatch.setattr(AccessTokenStore, "get", lookup)
+    check_session = AsyncMock(return_value=case != "revoked")
+    monkeypatch.setattr(gateway, "gateway_grant_is_current", check_session)
+    monkeypatch.setattr(gateway, "renew_presence_state", AsyncMock(return_value=False))
+    presence = AsyncMock()
+    monkeypatch.setattr(gateway, "publish_gateway_presence", presence)
+    redis = AsyncMock()
+    redis.hmget.return_value = [None, None]
+    socket = AsyncMock()
+    heartbeat = {"op": gateway.GatewayOp.HEARTBEAT, "d": 4}
+    socket.receive_json.side_effect = [
+        heartbeat,
+        {"op": gateway.GatewayOp.PRESENCE_UPDATE, "d": {"status": "idle"}},
+        TimeoutError() if case == "timeout" else {**heartbeat, "token": "fresh"},
+        heartbeat,
+        {"op": -1},
+    ]
+    subscription = gateway.GatewaySubscription(AsyncMock(), 10)
+    await gateway.fanout_loop(
+        socket,
+        redis,
+        subscription,
+        "old",
+        [],
+        "socket",
+        User(id=7),
+        None,
+        None,
+        grant,
+        "lease",
+        "owner",
+        4,
+        {},
+        heartbeat_auth=case != "legacy",
+    )
+    replies = [call.args[0] for call in socket.send_json.await_args_list]
+    challenge = {"op": gateway.GatewayOp.HEARTBEAT_ACK, "d": {"renew_token": True}}
+    ack = {"op": gateway.GatewayOp.HEARTBEAT_ACK, "d": None}
+    if case == "renew":
+        assert replies == [challenge, ack, ack]
+        assert lookup.await_args.args == ("fresh",)
+        check_session.assert_awaited_once_with(None, grant)
+        presence.assert_awaited_once()
+    else:
+        assert replies == ([] if case == "legacy" else [challenge])
+        presence.assert_not_awaited()
+        socket.close.assert_awaited_once_with(code=gateway.GatewayCloseCode.AUTHENTICATION_FAILED)

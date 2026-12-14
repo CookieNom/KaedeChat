@@ -6,7 +6,8 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import text
 
-from app.api.onboarding import safe_role
+from app.api import onboarding
+from app.api.onboarding import onboarding_changes, safe_role
 from app.chat.onboarding import (
     OnboardingAnswers,
     OnboardingConfig,
@@ -43,6 +44,40 @@ def config():
             ],
         }
     )
+
+
+@pytest.mark.asyncio
+async def test_unchanged_save_preserves_revision_and_skips_audit(monkeypatch):
+    previous = config()
+    guild = SimpleNamespace(onboarding=previous.model_dump(mode="json"))
+    monkeypatch.setattr(
+        onboarding, "proxy_authenticated_guild_management", AsyncMock(return_value=(False, None))
+    )
+    monkeypatch.setattr(onboarding, "local_guild", AsyncMock(return_value=guild))
+    monkeypatch.setattr(onboarding, "membership", AsyncMock())
+    monkeypatch.setattr(onboarding, "require_permissions", AsyncMock())
+    monkeypatch.setattr(onboarding, "response_for", AsyncMock(return_value=guild.onboarding))
+    audit = AsyncMock()
+    monkeypatch.setattr(onboarding, "add_audit_entry", audit)
+    result = await onboarding.update_onboarding(
+        "1", previous.model_copy(update={"rules_revision": 0}), SimpleNamespace(user=object())
+    )
+    assert result == previous.model_dump(mode="json")
+    audit.assert_not_awaited()
+
+
+def test_question_reordering_is_visible_in_onboarding_audit():
+    previous = config()
+    previous.questions.append(previous.questions[0].model_copy(update={"id": "languages"}))
+    current = previous.model_copy(deep=True)
+    current.questions.reverse()
+    assert onboarding_changes(previous, current) == [
+        {
+            "key": "question_order",
+            "old_value": ["interests", "languages"],
+            "new_value": ["languages", "interests"],
+        }
+    ]
 
 
 def test_answers_require_current_revision_and_valid_required_choices():

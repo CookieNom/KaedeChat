@@ -12,6 +12,7 @@ vi.mock('$lib/api/client', () => ({ api: mocks.api }));
 vi.mock('$lib/media/uploads', () => ({ uploadObject: mocks.uploadObject }));
 vi.mock('$lib/media/privacy-metadata', () => ({ scrubImageMetadata: mocks.scrubImageMetadata }));
 
+import TaskTrackerAttachment from './TaskTrackerAttachment.svelte';
 import TaskTrackerTaskDialog from './TaskTrackerTaskDialog.svelte';
 import type { TrackerField, TrackerLane, TrackerTask } from '$lib/task-tracker/types';
 import type { UserSummary } from '$lib/chat/types';
@@ -332,7 +333,57 @@ it('uploads multiple pasted images sequentially via window Ctrl+V and auto-displ
     'https://cdn.example.test/501%40example.test.png',
     'https://cdn.example.test/502%40example.test.png'
   ]);
+  document.querySelectorAll<HTMLImageElement>('.attachment img')[1].click();
+  flushSync();
+  expect(document.querySelector('.media-viewer img')?.getAttribute('src')).toBe(renderedSrcs[1]);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+  flushSync();
+  expect(document.querySelector('.media-viewer')).toBeNull();
+  expect(document.body.textContent).not.toContain('Discard & close');
+  expect(document.querySelector('.task-dialog')).toBeTruthy();
   expect(mocks.uploadObject).toHaveBeenCalledTimes(2);
+});
+
+it('saves the snapped order when dragging forward into a gap between cards', () => {
+  const onSave = vi.fn();
+  const files = ['a', 'b', 'c'].map((name) => ({
+    name,
+    url: `https://example.test/${name}`,
+    type: 'file' as const
+  }));
+  component = mount(TaskTrackerTaskDialog, {
+    target: document.body,
+    props: {
+      fields,
+      task: { ...existingTask, custom_values: { files } },
+      initialLane: lane,
+      lanes: [lane],
+      members: [],
+      currentUser: creator,
+      onSave,
+      onClose: vi.fn()
+    }
+  });
+  flushSync();
+  const grid = document.querySelector('.attachment-grid')!;
+  const slots = grid.querySelectorAll('.attachment-slot');
+  slots.forEach((el, i) => {
+    vi.spyOn(el, 'getBoundingClientRect').mockReturnValue(new DOMRect(0, i * 110, 200, 100));
+  });
+  slots[0].querySelector('.attachment')!.dispatchEvent(new Event('dragstart', { bubbles: true }));
+  grid.dispatchEvent(new MouseEvent('dragover', { bubbles: true, clientX: 80, clientY: 212 }));
+  flushSync();
+  expect(grid.querySelector('.snapped.after')).toBe(slots[1]);
+  grid.dispatchEvent(new Event('drop', { bubbles: true }));
+  flushSync();
+  expect(grid.querySelector('.snapped')).toBeNull();
+  document
+    .querySelector('form')!
+    .dispatchEvent(new Event('submit', { bubbles: true, cancelable: true }));
+  expect(onSave).toHaveBeenCalledWith(
+    expect.objectContaining({ custom_values: { files: [files[1], files[0], files[2]] } }),
+    lane
+  );
 });
 
 it('drags an image attachment between multiple attachment fields', () => {
@@ -519,6 +570,83 @@ it('blocks duplicate pasted images and duplicate links across attachment fields 
   expect(document.querySelectorAll('.attachment')).toHaveLength(2);
 });
 
+it('retries failed files and refreshes their signed links before expiry', async () => {
+  mocks.api
+    .mockRejectedValueOnce(new Error('File unavailable'))
+    .mockResolvedValueOnce({ url: 'https://cdn.example.test/notes.pdf' });
+  component = mount(TaskTrackerTaskDialog, {
+    target: document.body,
+    props: {
+      fields,
+      initialLane: lane,
+      lanes: [lane],
+      members: [],
+      onSave: vi.fn(),
+      onClose: vi.fn(),
+      readOnly: true,
+      task: {
+        ...existingTask,
+        custom_values: { files: [{ id: '52@example.test', name: 'notes.pdf', type: 'file' }] }
+      }
+    }
+  });
+  await vi.waitFor(() => expect(document.querySelector('.attachment [role="alert"]')).toBeTruthy());
+  const actions = document.querySelectorAll<HTMLButtonElement>('.attachment button');
+  expect(Array.from(actions, (button) => button.textContent?.trim())).toEqual(['Retry']);
+  vi.useFakeTimers();
+  try {
+    mocks.api.mockResolvedValueOnce({ url: 'https://cdn.example.test/renewed.pdf' });
+    actions[0].click();
+    await vi.advanceTimersByTimeAsync(0);
+    const href = () => document.querySelector('.attachment a')?.getAttribute('href');
+    expect(href()).toBe('https://cdn.example.test/notes.pdf');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(href()).toBe('https://cdn.example.test/renewed.pdf');
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('refreshes stale links after sleep without interrupting the preview and retries broken media once', async () => {
+  vi.useFakeTimers();
+  try {
+    mocks.api
+      .mockResolvedValueOnce({ url: 'https://cdn.example.test/initial.jpg' })
+      .mockRejectedValueOnce(new Error('Offline'))
+      .mockResolvedValueOnce({ url: 'https://cdn.example.test/retry.jpg' });
+    component = mount(TaskTrackerAttachment, {
+      target: document.body,
+      props: {
+        attachment: { id: '51@example.test', name: 'screen.jpg', type: 'image' },
+        channelRef: '1@example.test',
+        disabled: true,
+        onRemove: vi.fn()
+      }
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    const image = document.querySelector('.attachment img')!;
+    expect(image.getAttribute('src')).toContain('initial.jpg');
+    vi.setSystemTime(Date.now() + 90_000);
+    document.dispatchEvent(new Event('visibilitychange'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('.attachment a')).toBeNull();
+    expect(image.isConnected).toBe(true);
+    image.dispatchEvent(new Event('error'));
+    await vi.advanceTimersByTimeAsync(0);
+    const retried = document.querySelector('.attachment img')!;
+    expect(retried.getAttribute('src')).toContain('retry.jpg');
+    expect(document.querySelector('.attachment [role="alert"]')).toBeNull();
+    retried.dispatchEvent(new Event('error'));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(document.querySelector('.attachment [role="alert"]')?.textContent).toContain(
+      'Could not load'
+    );
+    expect(mocks.api).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('reports a saved image from read-only details without sharing its signed URL', async () => {
   const onSave = vi.fn();
   mocks.api
@@ -561,4 +689,55 @@ it('reports a saved image from read-only details without sharing its signed URL'
   });
   expect(init.body).not.toContain('secret');
   expect(onSave).not.toHaveBeenCalled();
+});
+
+it('copies a task image on desktop without reading pixels from the signed preview', async () => {
+  const invoke = vi.fn().mockResolvedValue(new Uint8Array([1, 2, 3]).buffer);
+  const png = new Blob(['converted'], { type: 'image/png' });
+  const write = vi.fn(async ([item]: { data: Record<string, Promise<Blob>> }[]) => {
+    expect(await item.data['image/png']).toBe(png);
+  });
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  vi.stubGlobal('navigator', { clipboard: { write } });
+  vi.stubGlobal(
+    'ClipboardItem',
+    class {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    }
+  );
+  vi.stubGlobal(
+    'createImageBitmap',
+    vi.fn().mockResolvedValue({ width: 2, height: 2, close: vi.fn() })
+  );
+  vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+    drawImage: vi.fn()
+  } as unknown as CanvasRenderingContext2D);
+  vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => callback(png));
+  try {
+    mocks.api.mockResolvedValueOnce({ url: 'https://cdn.example.test/image?secret' });
+    component = mount(TaskTrackerAttachment, {
+      target: document.body,
+      props: {
+        attachment: { id: '51@example.test', name: 'screen.jpg', type: 'image' },
+        channelRef: '1@example.test',
+        disabled: true,
+        onRemove: vi.fn()
+      }
+    });
+    await vi.waitFor(() => expect(document.querySelector('.attachment img')).toBeTruthy());
+    document
+      .querySelector('.attachment img')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true }));
+    flushSync();
+    document.querySelector<HTMLButtonElement>('[role="menuitem"]')!.click();
+    await vi.waitFor(() => expect(document.body.textContent).toContain('Image copied.'));
+    expect(invoke).toHaveBeenCalledWith('native_tracker_image', {
+      channelRef: '1@example.test',
+      attachmentId: '51@example.test'
+    });
+    expect(write).toHaveBeenCalledOnce();
+  } finally {
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  }
 });

@@ -6762,20 +6762,7 @@ final class _ShellBanners extends ConsumerWidget {
           ),
         if (state.phase == SessionPhase.ready &&
             !state.gatewayHealth.isConnected)
-          _StatusBanner(
-            icon: state.gatewayHealth.phase == GatewayConnectionPhase.offline
-                ? Icons.sync_problem_rounded
-                : Icons.sync_rounded,
-            background: context.kaede.warningSoft,
-            foreground: context.kaede.warning,
-            busy: state.gatewayHealth.phase != GatewayConnectionPhase.offline,
-            title: state.gatewayHealth.message ??
-                'Realtime updates are temporarily unavailable.',
-            actionLabel: 'Retry',
-            actionKey: ValueKey('retry-realtime-button'),
-            onAction: () =>
-                ref.read(mobileControllerProvider.notifier).retryRealtime(),
-          ),
+          _GatewayBanner(health: state.gatewayHealth),
         if (state.gatewayProtocolWarning case final warning?)
           _StatusBanner(
             icon: Icons.warning_amber_rounded,
@@ -6879,6 +6866,52 @@ final class _VoiceStatusStrip extends ConsumerWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// Keep short reconnects from shifting the conversation while the client
+/// retries. Changing status text during the same outage keeps the timer.
+final class _GatewayBanner extends ConsumerStatefulWidget {
+  const _GatewayBanner({required this.health});
+
+  final GatewayHealth health;
+
+  @override
+  ConsumerState<_GatewayBanner> createState() => _GatewayBannerState();
+}
+
+final class _GatewayBannerState extends ConsumerState<_GatewayBanner> {
+  late final Timer _grace;
+
+  @override
+  void initState() {
+    super.initState();
+    _grace = Timer(const Duration(seconds: 2), () => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    _grace.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_grace.isActive) return const SizedBox.shrink();
+    final offline = widget.health.phase == GatewayConnectionPhase.offline;
+    return _StatusBanner(
+      icon: offline ? Icons.sync_problem_rounded : Icons.sync_rounded,
+      background: context.kaede.warningSoft,
+      foreground: context.kaede.warning,
+      busy: !offline,
+      title: widget.health.message ??
+          'Realtime updates are temporarily unavailable.',
+      actionLabel: 'Retry',
+      actionKey: const ValueKey('retry-realtime-button'),
+      onAction: offline
+          ? () => ref.read(mobileControllerProvider.notifier).retryRealtime()
+          : null,
     );
   }
 }

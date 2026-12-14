@@ -781,7 +781,6 @@
     border-radius: 7px;
     padding: 0.55rem;
     color: var(--text);
-    background: var(--input-bg, var(--bg));
   }
   .items {
     display: grid;

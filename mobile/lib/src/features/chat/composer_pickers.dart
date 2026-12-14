@@ -383,16 +383,18 @@ bool customEmojiAvailableInChannel(
 
 List<ComposerCustomEmoji> composerCustomEmojis(
   Iterable<Map<String, Object?>> response,
-  KaedeChannel channel,
+  KaedeChannel? channel,
 ) {
   final items = response
+      .where((item) => channel != null || item['available'] != false)
       .map(ComposerCustomEmoji.tryParse)
       .whereType<ComposerCustomEmoji>()
-      .where((emoji) => customEmojiAvailableInChannel(emoji, channel))
+      .where((emoji) =>
+          channel == null || customEmojiAvailableInChannel(emoji, channel))
       .toList();
   items.sort((left, right) {
-    final leftLocal = left.guildRef == channel.guildRef;
-    final rightLocal = right.guildRef == channel.guildRef;
+    final leftLocal = left.guildRef == channel?.guildRef;
+    final rightLocal = right.guildRef == channel?.guildRef;
     if (leftLocal != rightLocal) return leftLocal ? -1 : 1;
     return left.name.toLowerCase().compareTo(right.name.toLowerCase());
   });
@@ -1110,8 +1112,8 @@ final class _ComposerStickerPickerState extends State<ComposerStickerPicker> {
                                       physics: NeverScrollableScrollPhysics(),
                                       gridDelegate:
                                           SliverGridDelegateWithMaxCrossAxisExtent(
-                                        maxCrossAxisExtent: 112,
-                                        mainAxisExtent: 116,
+                                        maxCrossAxisExtent: 96,
+                                        mainAxisExtent: 96,
                                         mainAxisSpacing: 6,
                                         crossAxisSpacing: 6,
                                       ),
@@ -1137,7 +1139,7 @@ final class _ComposerStickerPickerState extends State<ComposerStickerPicker> {
                                                   MainAxisAlignment.center,
                                               children: [
                                                 StickerImage(
-                                                    sticker: sticker, size: 82),
+                                                    sticker: sticker, size: 64),
                                                 Text(
                                                   sticker.name,
                                                   maxLines: 1,
@@ -1180,7 +1182,7 @@ final class ComposerEmojiPicker extends StatefulWidget {
   });
 
   final ComposerEmojiLoader loader;
-  final KaedeChannel channel;
+  final KaedeChannel? channel;
   final Map<String, List<String>> categories;
   final List<String> recent;
   final String semanticAction;
@@ -1371,7 +1373,7 @@ final class _ComposerEmojiPickerState extends State<ComposerEmojiPicker> {
         .toList();
 
     return LayoutBuilder(builder: (context, constraints) {
-      final columns = max(1, min(8, (constraints.maxWidth / 44).floor()));
+      final columns = max(1, (constraints.maxWidth / 52).floor());
       final cellSize = (constraints.maxWidth - (columns - 1) * 4) / columns;
       _sectionOffsets.clear();
       var offset = 0.0;
@@ -1423,7 +1425,12 @@ final class _ComposerEmojiPickerState extends State<ComposerEmojiPicker> {
                               }
                             },
                             borderRadius: BorderRadius.circular(10),
-                            child: Center(child: choice.build()),
+                            child: Center(
+                              child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: choice.build(),
+                              ),
+                            ),
                           ),
                         )),
                       );
@@ -1562,13 +1569,13 @@ final class _ComposerEmojiChoice {
       return CustomEmojiImage(
         ref: custom.ref,
         label: label,
-        size: 34,
+        size: 40,
       );
     }
     if (reactionEmoji != null) {
-      return ReactionEmojiGlyph(emoji: value, size: 34);
+      return ReactionEmojiGlyph(emoji: value, size: 40);
     }
-    return Text(emoji!, style: TextStyle(fontSize: 25));
+    return Text(emoji!, style: TextStyle(fontSize: 32));
   }
 }
 

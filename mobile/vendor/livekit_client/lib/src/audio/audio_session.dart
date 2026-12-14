@@ -286,8 +286,8 @@ class AndroidAudioSessionConfiguration {
 
   static const communication = AndroidAudioSessionConfiguration(
     audioMode: AndroidAudioMode.inCommunication,
-    manageAudioFocus: true,
-    focusMode: AndroidAudioFocusMode.gain,
+    // Keep communication routing without taking focus from media apps.
+    manageAudioFocus: false,
     streamType: AndroidAudioStreamType.voiceCall,
     usageType: AndroidAudioAttributesUsageType.voiceCommunication,
     contentType: AndroidAudioAttributesContentType.speech,

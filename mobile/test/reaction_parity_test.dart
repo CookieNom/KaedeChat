@@ -6,6 +6,14 @@ import 'package:kaede_mobile/src/features/chat/channel_view.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 
 void main() {
+  test('large message emoji count complete Unicode and custom emoji', () {
+    expect(isEmojiOnlyMessage('👩🏽‍💻❤️'), isTrue);
+    expect(isEmojiOnlyMessage('👋 <:party:7@remote.example>'), isTrue);
+    expect(isEmojiOnlyMessage('hello 👋'), isFalse);
+    expect(isEmojiOnlyMessage('👩🏽‍💻' * 27), isTrue);
+    expect(isEmojiOnlyMessage('👩🏽‍💻' * 28), isFalse);
+  });
+
   testWidgets('reaction picker returns the backend-canonical heart',
       (tester) async {
     final selected = <String>[];

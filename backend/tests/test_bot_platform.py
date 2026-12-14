@@ -142,6 +142,7 @@ from app.db.bot_models import (
 )
 from app.db.models import (
     Attachment,
+    AuditLogEntry,
     Channel,
     Guild,
     GuildMember,
@@ -3531,13 +3532,18 @@ async def test_post_transfer_install_uses_remote_owner_for_local_and_federated_c
         SimpleNamespace(user=caller),
         session,
         SimpleNamespace(),
-        SimpleNamespace(mint=AsyncMock(side_effect=[91, 92])),
+        SimpleNamespace(mint=AsyncMock(side_effect=[90, 91, 92, 93])),
         SimpleNamespace(domain=guild.origin_domain),
     )
 
     assert response["id"] == "92"
     assert persistence_order == ["add:Role", "flush", "add:BotInstallation"]
     added = [call.args[0] for call in session.add.call_args_list]
+    audits = [item for item in added if isinstance(item, AuditLogEntry)]
+    assert [(item.action_type, item.actor_domain) for item in audits] == [
+        (28, caller.origin_domain),
+        (80, caller.origin_domain),
+    ]
     installed = next(item for item in added if isinstance(item, BotInstallation))
     assert (installed.installer_id, installed.installer_domain) == (
         caller.id,
@@ -3607,6 +3613,7 @@ async def test_post_transfer_uninstall_uses_remote_owner_for_local_and_federated
     application = (
         SimpleNamespace(
             id=installed.application_id,
+            name="Weather",
             origin_domain=installed.application_domain,
             bot_user_id=installed.bot_user_id,
             bot_user_domain=installed.bot_user_domain,
@@ -3633,6 +3640,7 @@ async def test_post_transfer_uninstall_uses_remote_owner_for_local_and_federated
         position=1,
     )
     session = SimpleNamespace(
+        add=Mock(),
         scalar=AsyncMock(side_effect=[None, guild, remote_owner, application, installed]),
         scalars=AsyncMock(side_effect=[[role], [member]]),
         execute=AsyncMock(side_effect=[[], Mock(), [(role.id, role.origin_domain)]]),
@@ -3694,6 +3702,7 @@ async def test_post_transfer_uninstall_uses_remote_owner_for_local_and_federated
         session,
         redis,
         settings,
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
 
     assert installed.status == "revoked"
@@ -3774,6 +3783,7 @@ async def test_uninstall_cannot_remove_a_legacy_bot_guild_owner(
             session,
             SimpleNamespace(),
             SimpleNamespace(domain=guild.origin_domain),
+            snowflake=Mock(mint=AsyncMock(return_value=9001)),
         )
 
     assert denied.value.status_code == 409

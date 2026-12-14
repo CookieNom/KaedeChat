@@ -685,6 +685,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 ? null
                 : () => _removeAsset('banner'),
           ),
+          if (_saving) const LinearProgressIndicator(),
           if (_loadError case final warning?) ...[
             SizedBox(height: 16),
             Container(
@@ -735,16 +736,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                   enabled: !_saving,
                 ),
                 SizedBox(height: 16),
-                SettingsField(
-                  label: L10n.of(context).ui_about_me_974d6f90,
-                  controller: _bio,
-                  maxLines: 3,
-                  maxLength: 500,
-                  enabled: !_saving,
-                ),
+                BioField(controller: _bio, enabled: !_saving),
                 SizedBox(height: 16),
                 ActionButton(
-                  onPressed: _saving || !_profileChanged ? null : _saveProfile,
+                  onPressed: _saving ||
+                          !_profileChanged ||
+                          BioField.length(_bio.text) > BioField.maxLength
+                      ? null
+                      : _saveProfile,
                   icon: _saving
                       ? SizedBox.square(
                           dimension: 16,

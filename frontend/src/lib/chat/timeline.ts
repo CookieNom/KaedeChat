@@ -64,6 +64,8 @@ export function buildTimeline(
     }
     const compact =
       previous !== null &&
+      previous.message_type !== 7 &&
+      message.message_type !== 7 &&
       previous.author_id === message.author_id &&
       previous.author_domain === message.author_domain &&
       previous.webhook_id === message.webhook_id &&

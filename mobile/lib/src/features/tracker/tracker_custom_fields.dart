@@ -9,6 +9,7 @@ import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
 
@@ -534,8 +535,11 @@ class _TrackerAttachmentsState extends State<TrackerAttachments> {
   bool _busy = false, _cancelled = false;
   double? _progress;
   String? _status, _error;
-  Future<void> _upload() async {
-    if (_busy || widget.repository == null) return;
+  bool get _canUpload =>
+      !_busy && widget.values.length < 10 && widget.repository != null;
+
+  Future<void> _upload(FileType type) async {
+    if (!_canUpload) return;
     setState(() {
       _busy = true;
       _cancelled = false;
@@ -545,7 +549,7 @@ class _TrackerAttachmentsState extends State<TrackerAttachments> {
     widget.onBusyChanged?.call(true);
     try {
       final picked = await FilePicker.platform
-          .pickFiles(allowMultiple: true, withData: false);
+          .pickFiles(type: type, allowMultiple: true, withData: false);
       if (!mounted || _cancelled || picked == null) return;
       if (widget.values.length + picked.files.length > 10) {
         throw const UserInputException(
@@ -647,16 +651,17 @@ class _TrackerAttachmentsState extends State<TrackerAttachments> {
                   style:
                       TextStyle(color: Theme.of(context).colorScheme.error))),
         if (widget.onChanged != null)
-          Wrap(spacing: 8, children: [
+          Wrap(spacing: 8, runSpacing: 4, children: [
             ActionButton(
                 kind: ActionButtonKind.outlined,
-                onPressed: _busy ||
-                        widget.values.length >= 10 ||
-                        widget.repository == null
-                    ? null
-                    : _upload,
-                icon: const Icon(Icons.upload_file),
-                label: const Text('Upload files')),
+                onPressed: _canUpload ? () => _upload(FileType.image) : null,
+                icon: const Icon(Icons.photo_library_outlined),
+                label: Text(L10n.of(context).ui_gallery_d7b54cdd)),
+            ActionButton(
+                kind: ActionButtonKind.outlined,
+                onPressed: _canUpload ? () => _upload(FileType.any) : null,
+                icon: const Icon(Icons.folder_outlined),
+                label: Text(L10n.of(context).attachmentFiles)),
             ActionButton(
                 kind: ActionButtonKind.text,
                 onPressed: _busy || widget.values.length >= 10 ? null : _link,

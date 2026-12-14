@@ -29,6 +29,7 @@ from app.chat.events import publish_dispatch, user_topic
 from app.chat.group_conversations import (
     apply_authoritative_group_mutation,
     create_group_mutation_notice,
+    delete_empty_group,
     group_conversation_content,
     load_authoritative_group,
     reload_group_projection,
@@ -73,9 +74,7 @@ from app.federation.replication import (
     replicate_group_notice,
 )
 from app.federation.schemas import EventEnvelope, RemoteUserProfile
-from app.federation.terminal_rooms import queue_terminal_room_deletion
 from app.federation.users import resolve_handle
-from app.media.tombstones import prepare_terminal_channel_media
 from app.tasks import federation_deliver, media_local_purge
 
 router = APIRouter(prefix="/api/v1/users/@me/channels", tags=["direct messages"])
@@ -263,43 +262,24 @@ async def queue_group_state(
     participants: list[User],
     *,
     extra_domains: set[str] | None = None,
-    deleted: bool = False,
     notice: dict[str, object] | None = None,
 ) -> set[str]:
-    content = group_conversation_content(
-        conversation, channel, participants, deleted=deleted, notice=notice
-    )
+    content = group_conversation_content(conversation, channel, participants, notice=notice)
     destinations = {
         participant.origin_domain
         for participant in participants
         if participant.origin_domain != settings.domain
     } | (extra_domains or set())
     destinations.discard(settings.domain)
-    if deleted:
-        if notice is not None or participants:
-            raise RuntimeError("terminal group state must not retain participants or a notice")
-        await queue_terminal_room_deletion(
-            session,
-            settings,
-            room_kind="group_dm",
-            room_id=conversation.id,
-            room_domain=conversation.origin_domain,
-            actor=actor,
-            event_type="dm.group.state",
-            content=content,
-            context={},
-            destinations=destinations,
-        )
-    else:
-        envelope = await build_envelope(
-            session,
-            settings,
-            "dm.group.state",
-            actor,
-            content,
-        )
-        for destination in destinations:
-            await queue_event(session, settings, destination, envelope)
+    envelope = await build_envelope(
+        session,
+        settings,
+        "dm.group.state",
+        actor,
+        content,
+    )
+    for destination in destinations:
+        await queue_event(session, settings, destination, envelope)
     return destinations
 
 
@@ -509,11 +489,40 @@ async def open_direct_message_for(
         await lock_dm_policy(session, auth.user, target)
     if await blocked_between(session, auth.user, target):
         raise HTTPException(status_code=403, detail={"code": "CANNOT_DM_USER"})
-    if target.origin_domain == settings.domain and auth.user.account_type != "bot":
-        await require_can_direct_message(session, auth.user, target)
     first_handle = f"{auth.user.username}@{auth.user.origin_domain}"
     second_handle = f"{target.username}@{target.origin_domain}"
     pair_key = dm_pair_key(first_handle, second_handle)
+    # Reopening a listed conversation only reads history. Creation and sends
+    # still require the recipient's current policy, including on remote homes.
+    if auth.user.account_type == target.account_type == "human" and bot_capability is None:
+        existing = await session.scalar(
+            select(Channel)
+            .join(
+                DMConversation,
+                (DMConversation.id == Channel.id)
+                & (DMConversation.origin_domain == Channel.origin_domain),
+            )
+            .where(
+                DMConversation.pair_key == pair_key,
+                DMConversation.type == "direct",
+                Channel.type == 1,
+                Channel.guild_id.is_(None),
+                Channel.dm_successor_id.is_(None),
+                Channel.unavailable.is_(False),
+            )
+        )
+        if existing is not None:
+            participants = await conversation_participants(
+                session, existing.id, existing.origin_domain
+            )
+            if {(user.id, user.origin_domain) for user in participants} != {
+                (auth.user.id, auth.user.origin_domain),
+                (target.id, target.origin_domain),
+            }:
+                raise HTTPException(status_code=403, detail={"code": "CANNOT_DM_USER"})
+            return await rendered_dm_channel(session, settings, existing, auth.user, participants)
+    if target.origin_domain == settings.domain and auth.user.account_type != "bot":
+        await require_can_direct_message(session, auth.user, target)
     authority = dm_authority_domain(first_handle, second_handle)
     capability_envelope: EventEnvelope | None = None
     capability_payload: BotDMCapabilityPayload | None = None
@@ -1207,15 +1216,23 @@ async def mutate_group(
     notice_ref = (
         (notice_message.id, notice_message.origin_domain) if notice_message is not None else None
     )
-    local_media_purges: list[tuple[int, str]] = []
-    terminal_state_destinations: set[str] = set()
-    media_delivery_wakes: set[str] = set()
     if deleted:
-        (
-            local_media_purges,
-            terminal_state_destinations,
-            media_delivery_wakes,
-        ) = await prepare_terminal_channel_media(session, settings, channel)
+        user_id = auth.user.id
+        purges, wakes = await delete_empty_group(
+            session, settings, conversation, channel, auth.user
+        )
+        await session.commit()
+        for destination in wakes:
+            await enqueue_best_effort(federation_deliver, destination)
+        for attachment_id, attachment_domain in purges:
+            await enqueue_best_effort(media_local_purge, attachment_id, attachment_domain)
+        await publish_dispatch(
+            redis,
+            user_topic(settings.domain, user_id),
+            "CHANNEL_DELETE",
+            {"id": str(conversation_id), "origin_domain": conversation_domain},
+        )
+        return {"status": "left"}
     destinations = await queue_group_state(
         session,
         settings,
@@ -1223,8 +1240,7 @@ async def mutate_group(
         conversation,
         channel,
         participants,
-        extra_domains={user.origin_domain for user in before} | terminal_state_destinations,
-        deleted=deleted,
+        extra_domains={user.origin_domain for user in before},
         notice=notice_payload,
     )
     before_refs = {(user.id, user.origin_domain) for user in before}
@@ -1240,11 +1256,9 @@ async def mutate_group(
         notice_ref,
         participants,
     )
-    for destination in destinations | media_delivery_wakes:
+    for destination in destinations:
         await enqueue_best_effort(federation_deliver, destination)
-    for attachment_id, attachment_domain in local_media_purges:
-        await enqueue_best_effort(media_local_purge, attachment_id, attachment_domain)
-    if deleted or not any(
+    if not any(
         (user.id, user.origin_domain) == (auth.user.id, auth.user.origin_domain)
         for user in participants
     ):

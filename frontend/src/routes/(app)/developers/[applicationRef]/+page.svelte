@@ -2103,7 +2103,6 @@
     border-radius: 8px;
     padding: 0.7rem;
     color: var(--text);
-    background: var(--input-bg, var(--bg));
     font: inherit;
   }
   input:not([type='checkbox']):not([type='radio']),

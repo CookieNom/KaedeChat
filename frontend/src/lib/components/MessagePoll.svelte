@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { t } from '$lib/ui/locale';
 
   import { userErrorMessage } from '$lib/api/client';
@@ -194,7 +195,7 @@
   {#if error}<p role="alert">{error}</p>{/if}
 </section>
 
-<dialog bind:this={votersDialog} class="poll-voters-dialog">
+<dialog {@attach dismissOnBackdrop} bind:this={votersDialog} class="poll-voters-dialog">
   <div class="poll-voters-heading">
     <div>
       <small>{$t('ui_poll_voters_876a1b78')}</small>

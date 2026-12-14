@@ -27,6 +27,7 @@ _CHANNEL_SCOPED_TARGET_TYPES = frozenset(
         *_DIRECT_CHANNEL_TARGET_TYPES,
         "auto_mod_rule",
         "channel_order",
+        "channel_overwrite",
         "invite",
         "message",
         "scheduled_event",
@@ -39,6 +40,7 @@ _CHANNEL_VALUE_KEYS = frozenset(
         "channel_id",
         "channel_ref",
         "parent_id",
+        "system_channel_id",
         "target_channel_id",
         "target_channel_ref",
     }
@@ -46,6 +48,7 @@ _CHANNEL_VALUE_KEYS = frozenset(
 _CHANNEL_LIST_KEYS = frozenset(
     {
         "channel_ids",
+        "default_channel_ids",
         "channel_refs",
         "exempt_channels",
     }
@@ -104,7 +107,7 @@ def _change_channel_refs(
 ) -> tuple[set[ChannelRef], bool]:
     rendered = change.model_dump(mode="json", exclude_unset=True)
     refs, valid = _nested_channel_refs(rendered, default_domain)
-    if change.key not in _CHANNEL_VALUE_KEYS:
+    if change.key not in _CHANNEL_VALUE_KEYS and change.key not in _CHANNEL_LIST_KEYS:
         return refs, valid
     for field in ("old_value", "new_value", "added", "removed"):
         raw_value = rendered.get(field)
@@ -143,7 +146,7 @@ async def _resource_channel_refs(
             return {_target_id(entry, guild.origin_domain)}, True
         except ValueError:
             return set(), False
-    if target_type == "message":
+    if target_type in {"message", "channel_overwrite"}:
         message_refs, valid = _nested_channel_refs(entry.target_ref, guild.origin_domain)
         return message_refs, valid and bool(message_refs)
     if target_type == "channel_order":

@@ -52,7 +52,7 @@ internal class LKAudioSwitchManager(private val context: Context) {
 
   // Configuration. Defaults mirror a communication/VoIP session and match the
   // AudioSwitchHandler defaults in the LiveKit Android SDK.
-  private var manageAudioFocus = true
+  private var manageAudioFocus = false
   private var audioMode = AudioManager.MODE_IN_COMMUNICATION
   private var focusMode = AudioManager.AUDIOFOCUS_GAIN
   private var audioStreamType = AudioManager.STREAM_VOICE_CALL

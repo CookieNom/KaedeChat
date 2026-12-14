@@ -717,7 +717,7 @@ class AuthenticatedGatewayRuntime {
   #updateStatus = (event: Event) => {
     this.status = (event as CustomEvent<GatewayStatus>).detail;
     if (['connecting', 'reconnecting', 'offline'].includes(this.status.state)) {
-      invalidateContentSafety();
+      invalidateContentSafety(this.status.state === 'reconnecting' ? 'reconnecting' : undefined);
       if (this.#safetyBootstrap) {
         this.#safetyBootstrap = null;
         relationshipSnapshotUpdates = null;

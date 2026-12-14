@@ -32,6 +32,7 @@ from app.chat.payloads import (
     guild_payload,
     role_payload,
     sticker_payload,
+    welcome_settings,
 )
 from app.chat.permissions import (
     get_permissions,
@@ -394,6 +395,7 @@ async def create_guild(
     await wake_queued_guild_federation(guild)
     result = {
         **guild_payload(guild),
+        **welcome_settings(guild),
         "channels": [await channel_payload_for(session, redis, guild, auth.user, channel)],
     }
     try:
@@ -452,6 +454,19 @@ async def voice_message_capability(
     return await guild_voice_message_capability(session, guild)
 
 
+def _guild_with_channels(guild: Guild, channels: list[dict[str, object]]) -> dict[str, object]:
+    visible = any(
+        channel["id"] == str(guild.system_channel_id)
+        and channel["origin_domain"] == guild.origin_domain
+        for channel in channels
+    )
+    return {
+        **guild_payload(guild),
+        **welcome_settings(guild, channel_visible=visible),
+        "channels": channels,
+    }
+
+
 @router.get("/users/@me/guilds")
 async def list_my_guilds(
     auth: AuthenticatedUser = Depends(require_user),
@@ -504,9 +519,8 @@ async def list_my_guilds(
         permissions = await get_permissions(session, redis, guild, auth.user)
         result.append(
             {
-                **guild_payload(guild),
+                **_guild_with_channels(guild, channels_by_guild[(guild.id, guild.origin_domain)]),
                 "permissions": str(int(permissions)),
-                "channels": channels_by_guild[(guild.id, guild.origin_domain)],
             }
         )
     return result
@@ -569,16 +583,16 @@ async def get_guild(
     )
     permissions = await get_permissions(session, redis, guild, auth.user)
     actor_highest_role = await highest_role(session, guild, auth.user.id, auth.user.origin_domain)
+    visible_channels = [
+        await channel_payload_for(session, redis, guild, auth.user, channel)
+        for channel in channels
+        if await get_permissions(session, redis, guild, auth.user, channel=channel)
+        & Permission.VIEW_CHANNEL
+    ]
     return {
-        **guild_payload(guild),
+        **_guild_with_channels(guild, visible_channels),
         "permissions": str(int(permissions)),
         "actor_highest_role_id": str(actor_highest_role.id),
-        "channels": [
-            await channel_payload_for(session, redis, guild, auth.user, channel)
-            for channel in channels
-            if await get_permissions(session, redis, guild, auth.user, channel=channel)
-            & Permission.VIEW_CHANNEL
-        ],
         "roles": [role_payload(role) for role in roles],
         "emojis": await guild_emoji_payloads(session, emojis),
         "emoji_limit": settings.media_emoji_limit,
@@ -986,6 +1000,7 @@ async def put_overwrite(
             ChannelOverwrite.target_type == payload.target_type,
         )
     )
+    creating = overwrite is None
     empty_overwrite = payload.allow == 0 and payload.deny == 0
     if overwrite is None:
         changed_bits = payload.allow | payload.deny
@@ -1039,16 +1054,22 @@ async def put_overwrite(
         snapshot_required=True,
         e2ee_policy_channels=e2ee_policy_channels,
     )
-    await add_audit_entry(
-        session,
-        snowflake,
-        guild,
-        auth.user,
-        15,
-        target_type="channel",
-        target_ref={"id": str(channel.id)},
-        reason=reason,
-    )
+    if overwrite is not None:
+        await add_audit_entry(
+            session,
+            snowflake,
+            guild,
+            auth.user,
+            15 if empty_overwrite else 13 if creating else 14,
+            target_type="channel_overwrite",
+            target_ref={
+                "channel_id": str(channel.id),
+                "id": str(target_id),
+                "origin_domain": target_domain,
+                "type": payload.target_type,
+            },
+            reason=reason,
+        )
     await materialize_updated_at(session, channel)
     await session.commit()
     await wake_queued_guild_federation(guild)
@@ -1219,16 +1240,22 @@ async def delete_overwrite(
         e2ee_policy_channels=e2ee_policy_channels,
         pause_e2ee=overwrite is not None and bool(overwrite.allow | overwrite.deny),
     )
-    await add_audit_entry(
-        session,
-        snowflake,
-        guild,
-        auth.user,
-        16,
-        target_type="channel",
-        target_ref={"id": str(channel.id)},
-        reason=reason,
-    )
+    if overwrite is not None:
+        await add_audit_entry(
+            session,
+            snowflake,
+            guild,
+            auth.user,
+            15,
+            target_type="channel_overwrite",
+            target_ref={
+                "channel_id": str(channel.id),
+                "id": str(target_number),
+                "origin_domain": target_domain,
+                "type": target_type,
+            },
+            reason=reason,
+        )
     await materialize_updated_at(session, channel)
     await session.commit()
     await wake_queued_guild_federation(guild)

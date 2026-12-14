@@ -5190,6 +5190,7 @@ async def bot_delete_message(
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
     installation_id: int | None = Header(default=None, alias="X-Kaede-Bot-Installation"),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     message_id, message_domain = message_ref.resolve(settings.domain)
     message = await session.get(Message, (message_id, message_domain))
@@ -5213,6 +5214,7 @@ async def bot_delete_message(
         session,
         redis,
         settings,
+        snowflake,
     )
 
 
@@ -5225,6 +5227,7 @@ async def bot_bulk_delete_messages(
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
     installation_id: int | None = Header(default=None, alias="X-Kaede-Bot-Installation"),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     await installation_for_channel(
         session,
@@ -5235,7 +5238,7 @@ async def bot_bulk_delete_messages(
         installation_id,
     )
     return await bulk_delete_messages(
-        channel_ref, payload, user_auth(principal), session, redis, settings
+        channel_ref, payload, user_auth(principal), session, redis, settings, snowflake
     )
 
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UploadProgress from './UploadProgress.svelte';
   import { t } from '$lib/ui/locale';
 
   import { onMount } from 'svelte';
@@ -117,6 +118,9 @@
       </label>
     {/if}
 
+    {#if upload.status === 'uploading'}
+      <UploadProgress label={cleanName} progress={upload.progress} updating={upload.updating} />
+    {/if}
     {#if upload.error}
       <p class="editor-error" role="alert">{upload.error}</p>
     {/if}

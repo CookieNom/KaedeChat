@@ -501,3 +501,94 @@ async def test_cleanup_resumes_and_preserves_other_authors_and_new_content(migra
         build_leave.assert_awaited_once()
         assert build_leave.await_args.args[2] == "guild.leave.request"
         queue_leave.assert_awaited_once_with(session, settings, "remote.test", leave)
+
+        # The remaining member can still see the group. Leaving it also retires
+        # its read-only predecessor, without touching independent report files.
+        from app.api.dms import leave_group_direct_message
+        from app.db.bot_models import AbuseReport
+
+        assert not (await session.get(m.Channel, (51, domain))).unavailable
+        session.add(
+            m.Message(
+                id=53,
+                origin_domain=domain,
+                channel_id=50,
+                channel_domain=domain,
+                author_id=8,
+                author_domain=domain,
+                safety_state="pending_review",
+                content="Under review",
+            )
+        )
+        session.add(
+            AbuseReport(
+                id=54,
+                reporter_id=8,
+                reporter_domain=domain,
+                reporter_is_local=True,
+                target_type="message",
+                target_ref=f"53@{domain}",
+                category="spam",
+                evidence={"snapshot": "reported content"},
+            )
+        )
+        await session.flush()
+        for file_id in (55, 56, 57):
+            session.add(
+                m.Attachment(
+                    id=file_id,
+                    origin_domain=domain,
+                    uploader_id=8,
+                    uploader_domain=domain,
+                    upload_channel_id=51,
+                    upload_channel_domain=domain,
+                    message_id=52 if file_id == 55 else None,
+                    message_domain=domain if file_id == 55 else None,
+                    report_id=54 if file_id == 57 else None,
+                    filename="upload.txt",
+                    content_type="text/plain",
+                    size=10,
+                    object_key=f"upload/{file_id}",
+                )
+            )
+        await session.flush()
+        tombstone = AsyncMock(return_value=set())
+        enqueue = AsyncMock()
+        monkeypatch.setattr("app.media.tombstones.queue_terminal_attachment_tombstone", tombstone)
+        monkeypatch.setattr("app.api.dms.enqueue_best_effort", enqueue)
+        result = await leave_group_direct_message(
+            EntityRef(f"51@{domain}"),
+            SimpleNamespace(),
+            SimpleNamespace(user=users[1]),
+            session,
+            AsyncMock(),
+            AsyncMock(),
+            settings,
+        )
+        assert result == {"status": "left"}
+        session.expire_all()
+        assert await session.get(m.Channel, (51, domain)) is None
+        assert await session.get(m.DMConversation, (51, domain)) is None
+        assert await session.get(m.Message, (52, domain)) is None
+        retained = await session.get(m.Channel, (50, domain))
+        assert retained.unavailable and retained.dm_successor_id is None
+        assert await session.get(m.DMParticipant, (50, domain, 8, domain)) is None
+        assert (await session.get(m.Message, (53, domain))).safety_state == "pending_review"
+        assert {call.args[1] for call in enqueue.await_args_list} == {55, 56}
+        assert (await session.get(m.Attachment, (57, domain))).report_id == 54
+        assert (await session.get(AbuseReport, 54)).evidence == {"snapshot": "reported content"}
+
+        from app.safety import enforcement
+
+        monkeypatch.setattr(
+            enforcement,
+            "case_details",
+            lambda *_: {"message_snapshots": {f"53@{domain}": {"content": "original"}}},
+        )
+        case = SimpleNamespace(id=58, message_ref=f"53@{domain}", attachment_ref=None)
+        await enforcement.apply_case_review(session, settings, case, "dismissed", None, None)
+        await session.commit()
+        session.expire_all()
+        assert await session.get(m.Message, (53, domain)) is None
+        assert await session.get(m.Channel, (50, domain)) is None
+        assert await session.get(m.DMConversation, (50, domain)) is None

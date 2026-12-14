@@ -43,8 +43,14 @@ from app.chat.hierarchy import (
     require_unmanaged_role,
     role_reorder_allowed,
 )
-from app.chat.payloads import channel_payload, guild_payload, member_payload, role_payload
-from app.chat.permissions import require_bot_channel_grant, require_permissions
+from app.chat.payloads import (
+    channel_payload,
+    guild_payload,
+    member_payload,
+    role_payload,
+    welcome_settings,
+)
+from app.chat.permissions import get_permissions, require_bot_channel_grant, require_permissions
 from app.chat.schemas import (
     ChannelPositionBatch,
     ChannelUpdate,
@@ -53,6 +59,7 @@ from app.chat.schemas import (
     RolePositionBatch,
     RoleUpdate,
 )
+from app.chat.system_messages import welcome_channels
 from app.core.channel_types import GUILD_VOICE_CHANNEL_TYPES, validate_voice_channel_limits
 from app.core.permission_contract import required_permissions
 from app.core.permissions import Permission
@@ -157,12 +164,32 @@ async def update_guild(
     await require_permissions(
         session, redis, guild, auth.user, required_permissions("guild.update")
     )
+    if payload.system_channel_id is not None:
+        destination = await session.scalar(
+            welcome_channels(guild).where(Channel.id == payload.system_channel_id)
+        )
+        if destination is None:
+            raise HTTPException(status_code=400, detail={"code": "WELCOME_INVALID_CHANNEL"})
+        await require_permissions(
+            session, redis, guild, auth.user, Permission.VIEW_CHANNEL, channel=destination
+        )
     changes: list[dict[str, object]] = []
     history_policy_changed = False
     for field, value in payload.model_dump(exclude_unset=True).items():
         old = getattr(guild, field)
         if old != value:
-            changes.append({"key": field, "old_value": old, "new_value": value})
+            if field == "system_channel_id":
+                guild.system_channel_domain = guild.origin_domain if value is not None else None
+                old = str(old) if old is not None else None
+                changes.append(
+                    {
+                        "key": field,
+                        "old_value": old,
+                        "new_value": str(value) if value is not None else None,
+                    }
+                )
+            else:
+                changes.append({"key": field, "old_value": old, "new_value": value})
             setattr(guild, field, value)
             history_policy_changed = history_policy_changed or field == "federated_history_policy"
     if changes:
@@ -178,7 +205,9 @@ async def update_guild(
             guild,
             auth.user,
             "guild.update",
-            {"guild": guild_payload(guild)},
+            {"guild": {**guild_payload(guild), "welcome_enabled": guild.welcome_enabled}},
+            # Only permission-filtered snapshots may disclose the destination.
+            snapshot_required=any(change["key"] == "system_channel_id" for change in changes),
         )
         await add_audit_entry(
             session,
@@ -195,9 +224,24 @@ async def update_guild(
         await session.refresh(guild)
         await wake_queued_guild_federation(guild)
         await publish_dispatch(
-            redis, guild_topic(guild.origin_domain, guild.id), "GUILD_UPDATE", guild_payload(guild)
+            redis,
+            guild_topic(guild.origin_domain, guild.id),
+            "GUILD_UPDATE",
+            {**guild_payload(guild), "welcome_enabled": guild.welcome_enabled},
         )
-    return guild_payload(guild)
+    visible = False
+    if guild.system_channel_id is not None:
+        if guild.system_channel_id == payload.system_channel_id:
+            visible = True  # Validated above.
+        else:
+            current = await session.get(Channel, (guild.system_channel_id, guild.origin_domain))
+            visible = bool(
+                current is not None
+                and not current.unavailable
+                and await get_permissions(session, redis, guild, auth.user, channel=current)
+                & Permission.VIEW_CHANNEL
+            )
+    return {**guild_payload(guild), **welcome_settings(guild, channel_visible=visible)}
 
 
 @router.patch("/{guild_id}/channels/{channel_id}")
@@ -771,7 +815,7 @@ async def reorder_channels(
             snowflake,
             guild,
             auth.user,
-            11,
+            16,
             target_type="channel_order",
             target_ref={"guild_id": str(guild.id)},
             reason=reason,

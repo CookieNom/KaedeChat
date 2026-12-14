@@ -1,5 +1,6 @@
 <script lang="ts">
   let saveNotice = $state('');
+  import { guildLandingPath, rememberGuildChannel } from '$lib/navigation/guild-landing';
   import { presenceControl } from '$lib/stores/presence.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
@@ -18,6 +19,8 @@
   import GuildScheduledEvents from '$lib/components/GuildScheduledEvents.svelte';
   import AnnouncementFollowers from '$lib/components/AnnouncementFollowers.svelte';
   import { loadAuthConfiguration } from '$lib/auth/config';
+  import { canViewGuildAuditLog } from '$lib/chat/audit';
+  import { isQualifiedGuildOwner } from '$lib/chat/guild-admin';
   import type { GifResult } from '$lib/chat/gifs';
   import {
     customEmojiToken,
@@ -107,6 +110,7 @@
     hasAllPermissions,
     reconcileChannelPermissionProjection
   } from '$lib/chat/permissions';
+  import { contentSafety } from '$lib/chat/content-safety.svelte';
   import { currentTtsPreferences, speakTtsMessage, ttsCommand } from '$lib/chat/tts';
   import { canCreateScheduledEventInChannel } from '$lib/voice/stage-permissions';
   import { voiceStartTimeFromDispatch } from '$lib/voice/elapsed';
@@ -120,6 +124,7 @@
   } from '$lib/chat/self-moderation';
   import {
     discardAttachments,
+    messageCount,
     pendingMessageSend,
     type PendingMessageSend,
     withoutSubmittedUploads
@@ -250,6 +255,7 @@
     channelSettingsPath,
     directMessagePath,
     guildChannelPath,
+    guildAuditLogPath,
     guildSettingsPath,
     resolveApplicationDirectoryPath
   } from '$lib/navigation/routes';
@@ -345,6 +351,7 @@
   let applicationCommands = $state<ApplicationCommand[]>([]);
   let selectedApplicationCommand = $state<ApplicationCommand | null>(null);
   let nativeThreadComposer = $state(false);
+  const count = $derived(messageCount(content));
   let commandOptionValues = $state<CommandComposerValues>({});
   let commandNotice = $state('');
   const seenStageNotifications = new SvelteSet<string>();
@@ -352,6 +359,7 @@
   let forwardingMessage = $state<Message | null>(null);
   let publishingMessageRef = $state<string | null>(null);
   let gifPickerEnabled = $state(false);
+  let gifTrigger = $state<HTMLButtonElement>();
   let gifPickerOpen = $state(false);
   let messageSearchOpen = $state(false);
   let gifConfigurationError = $state('');
@@ -496,6 +504,10 @@
   let mobileNavigationToggle = $state<HTMLButtonElement | null>(null);
   let mobileNavigationDrawer = $state<HTMLElement | null>(null);
   let mobileNavigationClose = $state<HTMLButtonElement | null>(null);
+  let leavingGuild = $state(false);
+  const canLeaveGuild = $derived(
+    guild && currentUser && !isQualifiedGuildOwner(guild, entityRef(currentUser))
+  );
   let guildNameMenu = $state<HTMLDetailsElement | null>(null);
   const memberMenu = createMemberMenu();
   let memberRosterOpen = $state(true);
@@ -627,6 +639,17 @@
         ) ?? null)
       : null
   );
+  $effect(() => {
+    if (!draftAccount || !guild || !channel) return;
+    if (
+      !matchesEntityRef(guildId, guild, localDomain) ||
+      !matchesEntityRef(channelId, channel, localDomain)
+    )
+      return;
+    const target = isThreadChannel(channel) ? parentChannel : channel;
+    if (target) rememberGuildChannel(draftAccount, guild, target);
+  });
+
   const forumParent = $derived(isForumChannel(parentChannel) ? parentChannel : null);
   const headerChannel = $derived(forumParent ?? channel);
   const threadDirectoryParent = $derived(
@@ -1428,11 +1451,6 @@
     return `${window.location.origin}${guildChannelPath(guild, target)}`;
   }
 
-  function guildLandingPath(targetGuild: Guild): string {
-    const target = firstNavigableChannel(targetGuild.channels);
-    return target ? guildChannelPath(targetGuild, target) : resolve('home');
-  }
-
   async function openMobileNavigation() {
     mobileNavigationOpen = true;
     await tick();
@@ -2006,6 +2024,31 @@
 
   function dispatchTargetsCurrentChannel(targetId: string, targetDomain?: string): boolean {
     return targetDomain ? isCurrentChannel(targetId, targetDomain) : channel?.id === targetId;
+  }
+
+  async function leaveGuild() {
+    if (!guild || !canLeaveGuild || leavingGuild) return;
+    const target = guild;
+    const question = $t('ui_confirm_leave_guild', { name: target.name });
+    const warning = $t('ui_you_will_lose_access_to_this_guild_and_its_ca_7fbdc849');
+    if (!window.confirm(`${question}\n\n${warning}`)) return;
+
+    leavingGuild = true;
+    error = '';
+    if (guildNameMenu) guildNameMenu.open = false;
+    closeMobileNavigation(false);
+    try {
+      await api(`/guilds/${encodeURIComponent(entityRef(target))}/members/@me`, {
+        method: 'DELETE'
+      });
+      if (isCurrentGuild(target.id, target.origin_domain)) revokeActiveGuildAccess(target);
+    } catch (caught) {
+      if (isCurrentGuild(target.id, target.origin_domain)) {
+        error = userErrorMessage(caught, $t('ui_leave_guild_failed'));
+      }
+    } finally {
+      leavingGuild = false;
+    }
   }
 
   function isCurrentGuild(targetId: string, targetDomain: string): boolean {
@@ -2598,14 +2641,16 @@
   function applyDispatch(dispatch: Dispatch, decryptedUpdate = false) {
     if (dispatch.t === 'MESSAGE_CREATE') {
       const message = dispatch.d as Message;
+      // Replayed messages can finish decrypting after the safety check completes.
+      const speak = contentSafety.ready ? speakTtsMessage : undefined;
       if (isCurrentChannel(message.channel_id, message.channel_domain)) {
         if (message.e2ee && channel && e2eeClient) {
           void decryptConversationMessages(e2eeClient, channel, [message]).then(([decrypted]) => {
-            speakTtsMessage(decrypted, entityRef(channel));
+            speak?.(decrypted, entityRef(channel));
             if (!hasLater && !jumpingHistory) reconcile(decrypted);
           });
         } else {
-          speakTtsMessage(message, channel ? entityRef(channel) : null);
+          speak?.(message, channel ? entityRef(channel) : null);
           if (!hasLater && !jumpingHistory) reconcile(message);
         }
         if (
@@ -2624,10 +2669,10 @@
         );
         if (message.e2ee && target?.encryption_mode === 'e2ee' && e2eeClient) {
           void decryptConversationMessages(e2eeClient, target, [message]).then(([decrypted]) =>
-            speakTtsMessage(decrypted, channel ? entityRef(channel) : null)
+            speak?.(decrypted, channel ? entityRef(channel) : null)
           );
         } else if (!message.e2ee) {
-          speakTtsMessage(message, channel ? entityRef(channel) : null);
+          speak?.(message, channel ? entityRef(channel) : null);
         }
         setReadStates(applyIncomingMessage(readStates, message, currentUser, target ?? null));
       }
@@ -3460,7 +3505,6 @@
     const start = composerInput?.selectionStart ?? composerCursor;
     const end = composerInput?.selectionEnd ?? start;
     const next = `${content.slice(0, start)}${value}${content.slice(end)}`;
-    if (next.length > 3000) return;
     content = next;
     composerCursor = start + value.length;
     emojiPickerOpen = false;
@@ -4202,7 +4246,8 @@
   }
 
   function acknowledge(message: Message): Promise<void> {
-    if (manualUnreadPaused || document.querySelector('dialog[open]')) return Promise.resolve();
+    if (!contentSafety.ready || manualUnreadPaused || document.querySelector('dialog[open]'))
+      return Promise.resolve();
     if (!canReadMessageHistory) return Promise.resolve();
     return readAcknowledgements.acknowledge({
       ...message,
@@ -4286,6 +4331,22 @@
       threadEncryptionStatus =
         'Encryption setup is required before anyone can reply. Replies remain disabled.';
       throw caught;
+    }
+  }
+
+  async function uploadEncryptedStarterFile(target: Channel, item: PendingUpload) {
+    // Starter files stay queued locally until the new channel can encrypt them.
+    const previousProgress = item.progress;
+    item.status = 'uploading';
+    item.progress = 0;
+    try {
+      return await uploadEncryptedChannelFile(entityRef(target), item.file, (progress) => {
+        item.progress = progress;
+      });
+    } finally {
+      // Restore the queued file even on failure so the composer can retry.
+      item.progress = previousProgress;
+      item.status = 'ready';
     }
   }
 
@@ -4389,21 +4450,8 @@
           e2eeClient = client;
           const encryptedUploads: Awaited<ReturnType<typeof uploadEncryptedChannelFile>>[] = [];
           for (const item of pendingUploads) {
-            encryptedUploads.push(
-              await uploadEncryptedChannelFile(entityRef(createdChannel), item.file, (progress) => {
-                if (generation !== loadGeneration) return;
-                forumUploads = forumUploads.map((candidate) =>
-                  candidate.key === item.key
-                    ? { ...candidate, progress, status: 'uploading' }
-                    : candidate
-                );
-              })
-            );
-            forumUploads = forumUploads.map((candidate) =>
-              candidate.key === item.key
-                ? { ...candidate, progress: 100, status: 'ready' }
-                : candidate
-            );
+            encryptedUploads.push(await uploadEncryptedStarterFile(createdChannel, item));
+            if (generation !== loadGeneration) return;
           }
           const allowedMentions: EncryptedAllowedMentions = {
             parse: ['everyone', 'roles', 'users'],
@@ -4816,9 +4864,8 @@
         const encryptedUploads: Awaited<ReturnType<typeof uploadEncryptedChannelFile>>[] = [];
         for (const item of pendingUploads) {
           if (item.status !== 'ready') continue;
-          encryptedUploads.push(
-            await uploadEncryptedChannelFile(entityRef(createdChannel), item.file, () => {})
-          );
+          encryptedUploads.push(await uploadEncryptedStarterFile(createdChannel, item));
+          if (generation !== loadGeneration) return;
         }
         const manifests = encryptedUploads.map((item) => item.manifest);
         const encrypted = await client.encryptMessage(createdChannel, message, {
@@ -5055,6 +5102,11 @@
     forumUploads = withoutSubmittedUploads(forumUploads, attachmentIds);
   }
 
+  $effect(() => {
+    // The retained timeline can already be at the bottom when it becomes visible again.
+    if (contentSafety.ready) untrack(acknowledgeLatestIfVisible);
+  });
+
   function acknowledgeLatestIfVisible() {
     if (document.querySelector('dialog[open]')) return;
     if (manualUnreadPaused) return;
@@ -5076,6 +5128,7 @@
   }
 
   async function send(retry?: PendingMessageSend) {
+    if (!retry && count.overLimit) return;
     const text = content.trim();
     if (editingMessage && !retry) {
       if (channel?.archived) {
@@ -6534,7 +6587,10 @@
     {guilds}
     homeHref={resolve('home')}
     {homeUnreadCount}
-    guildHref={guildLandingPath}
+    guildHref={(target) =>
+      channel && guild && entityKey(target) === entityKey(guild)
+        ? guildChannelPath(guild, channel)
+        : guildLandingPath(target, draftAccount)}
     mentionCount={(item) => guildMentionCount(readStates, item)}
     activeGuildKey={guild ? entityKey(guild) : null}
   />
@@ -6589,6 +6645,28 @@
                 >
                   <Icon name="settings" size={17} />{$t('ui_server_settings_f2c21feb')}
                 </a>
+                {#if canViewGuildAuditLog(guild, currentUser)}
+                  <a
+                    href={guildAuditLogPath(guild)}
+                    onclick={(event) => {
+                      event.currentTarget.closest('details')?.removeAttribute('open');
+                      closeMobileNavigation(false);
+                    }}
+                  >
+                    <Icon name="shield" size={17} />{$t('ui_audit_log_e4d36f9a')}
+                  </a>
+                {/if}
+                {#if canLeaveGuild}
+                  <button
+                    class="leave-guild"
+                    type="button"
+                    disabled={leavingGuild}
+                    onclick={leaveGuild}
+                  >
+                    <Icon name="logout" size={17} />
+                    {leavingGuild ? $t('ui_leaving_guild') : $t('ui_leave_guild_92d9a021')}
+                  </button>
+                {/if}
               </div>
             </details>
           {:else}
@@ -7644,11 +7722,12 @@
                       : usableApplicationCommands.length
                         ? $t('ui_use_to_choose_an_app_command_e83ca31e')
                         : $t('ui_use_thread_to_create_a_thread_3987e965')}
-                    rows="1"
-                    maxlength="3000"></textarea>
+                    aria-invalid={count.overLimit}
+                    rows="1"></textarea>
                 {/if}
                 {#if (gifPickerEnabled || gifConfigurationError) && !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
                   <button
+                    bind:this={gifTrigger}
                     class="gif-button"
                     class:active={gifPickerOpen}
                     type="button"
@@ -7688,18 +7767,21 @@
                 {/if}
                 {#if nativeThreadComposer || selectedApplicationCommand}
                   <small class="composer-count"></small>
-                {:else if slowmodeRemaining > 0}
+                {:else if slowmodeRemaining > 0 && !count.overLimit}
                   <small
                     class="slowmode-indicator"
                     role="status"
                     title={$t('ui_slow_mode_is_active_25db08b6')}>⏱ {slowmodeRemaining}s</small
                   >
                 {:else}
-                  <small class="composer-count">{content.length}/3000</small>
+                  <small class="composer-count" class:over-limit={count.overLimit}
+                    >{count.label}</small
+                  >
                 {/if}
                 <button
                   class="send-button"
                   disabled={busy ||
+                    count.overLimit ||
                     (slowmodeRemaining > 0 &&
                       !nativeThreadComposer &&
                       !selectedApplicationCommand &&
@@ -7747,7 +7829,11 @@
                 </p>
               {/if}
               {#if gifPickerOpen}
-                <GifPicker onSelect={chooseGif} onClose={() => (gifPickerOpen = false)} />
+                <GifPicker
+                  trigger={gifTrigger}
+                  onSelect={chooseGif}
+                  onClose={() => (gifPickerOpen = false)}
+                />
               {/if}
               {#if emojiPickerOpen}
                 <EmojiPicker

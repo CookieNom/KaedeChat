@@ -2176,6 +2176,54 @@ async fn native_media_request(
 }
 
 #[tauri::command]
+async fn native_tracker_image(
+    channel_ref: EntityRef,
+    attachment_id: EntityRef,
+    state: State<'_, NativeState>,
+) -> Result<Response, NativeError> {
+    let account = state
+        .account
+        .read()
+        .await
+        .clone()
+        .ok_or_else(|| NativeError::local("NOT_AUTHENTICATED", "Sign in to continue."))?;
+    // Resolve a fresh capability through the board's access checks. Never accept
+    // a download URL from the webview or send session credentials to storage.
+    let response = native_api_request(
+        NativeRequest {
+            method: "POST".into(),
+            path: format!("channels/{channel_ref}/tracker/attachments/read"),
+            body: Some(json!({ "attachment_id": attachment_id })),
+            if_match: None,
+            headers: BTreeMap::new(),
+        },
+        state.clone(),
+    )
+    .await?;
+    require_current_account(&state, &account).await?;
+    let url = response
+        .body
+        .get("url")
+        .and_then(Value::as_str)
+        .and_then(|value| url::Url::parse(value).ok())
+        .filter(|url| {
+            url.scheme() == "https" && url.username().is_empty() && url.password().is_none()
+        })
+        .ok_or_else(|| NativeError::local("INVALID_MEDIA_URL", "Invalid task image link."))?;
+    let bytes = account
+        .api
+        .get_public_bytes_no_redirect(
+            &url,
+            ATTACHMENT_SAVE_MAX_BYTES,
+            PublicDownloadPolicy::PublicOnly,
+        )
+        .await
+        .map_err(NativeError::from)?;
+    require_current_account(&state, &account).await?;
+    Ok(Response::new(bytes.to_vec()))
+}
+
+#[tauri::command]
 async fn native_soundboard_media(
     url: String,
     authority_domain: String,
@@ -5219,6 +5267,7 @@ fn main() {
             native_api_request,
             native_media_request,
             native_revoke_media,
+            native_tracker_image,
             native_soundboard_media,
             native_upload_object,
             native_save_attachment,

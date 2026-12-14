@@ -1,15 +1,17 @@
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
 
-from app.api import federation, guild_lifecycle
-from app.chat.schemas import GuildOwnershipTransfer
+from app.api import federation, guild_lifecycle, guilds, management
+from app.chat import system_messages
+from app.chat.schemas import GuildOwnershipTransfer, GuildUpdate
+from app.core.permissions import Permission
 from app.core.types import EntityRef
 from app.db.bot_models import BotInstallation
-from app.db.models import Guild, GuildMember, User
+from app.db.models import Channel, Guild, GuildMember, User
 from app.federation.schemas import GuildLeaveRequest
 
 
@@ -47,6 +49,118 @@ def test_owner_checks_use_the_full_federated_identity() -> None:
 
     assert guild_lifecycle._is_owner(guild, make_user(1))
     assert not guild_lifecycle._is_owner(guild, make_user(1, "remote.example"))
+
+
+def test_guild_response_only_includes_visible_welcome_channel() -> None:
+    guild = make_guild()
+    guild.system_channel_id = 12
+    channels = [{"id": "11", "origin_domain": guild.origin_domain}]
+    assert guilds._guild_with_channels(guild, channels)["system_channel_id"] is None
+    channels.append({"id": "12", "origin_domain": guild.origin_domain})
+    assert guilds._guild_with_channels(guild, channels)["system_channel_id"] == "12"
+
+
+@pytest.mark.asyncio
+async def test_welcome_settings_save_disable_and_reset(monkeypatch) -> None:
+    guild = make_guild()
+    owner = make_user(1)
+    session = AsyncMock()
+    session.scalar.return_value = Channel(
+        id=12, origin_domain=guild.origin_domain, unavailable=False
+    )
+    session.get.return_value = session.scalar.return_value
+    permissions = AsyncMock(return_value=Permission.VIEW_CHANNEL)
+    monkeypatch.setattr(management, "get_permissions", permissions)
+    monkeypatch.setattr(management, "local_guild", AsyncMock(return_value=guild))
+    monkeypatch.setattr(management, "proxy_remote_guild_management", AsyncMock(return_value=None))
+    for name in (
+        "require_permissions",
+        "materialize_updated_at",
+        "queue_guild_mutation",
+        "add_audit_entry",
+        "publish_dispatch",
+    ):
+        monkeypatch.setattr(management, name, AsyncMock())
+
+    async def save(**data):
+        return await management.update_guild(
+            EntityRef("10"),
+            GuildUpdate.model_validate(data),
+            auth(owner),
+            session,
+            Mock(),
+            Mock(),
+            SimpleNamespace(domain=guild.origin_domain),
+            guild.updated_at.isoformat(),
+        )
+
+    configured = await save(system_channel_id="12")
+    assert configured["welcome_enabled"] is True
+    assert guild.system_channel_domain == guild.origin_domain
+    assert configured["system_channel_id"] == "12"
+    mutation = management.queue_guild_mutation.await_args
+    assert mutation.kwargs["snapshot_required"]
+    assert "system_channel_id" not in mutation.args[-1]["guild"]
+    assert "system_channel_id" not in management.publish_dispatch.await_args.args[-1]
+    disabled = await save(welcome_enabled=False)
+    assert disabled["welcome_enabled"] is False
+    assert disabled["system_channel_id"] == "12"
+    permissions.return_value = 0
+    hidden = await save(description="Updated")
+    assert hidden["system_channel_id"] is None
+    assert guild.system_channel_id == 12
+    reset = await save(welcome_enabled=True, system_channel_id=None)
+    assert reset["system_channel_id"] is None
+    assert guild.system_channel_domain is None
+    session.scalar.return_value = None
+    with pytest.raises(HTTPException) as error:
+        await save(system_channel_id="99")
+    assert error.value.detail["code"] == "WELCOME_INVALID_CHANNEL"
+    assert guild.system_channel_id is None
+
+
+@pytest.mark.asyncio
+async def test_welcome_uses_first_visible_channel_and_preserves_other_flags(monkeypatch) -> None:
+    guild = make_guild()
+    guild.system_channel_flags = 8
+    user = make_user(2, "remote.example")
+    hidden, visible = Channel(id=11), Channel(id=12)
+    session = AsyncMock()
+    session.scalars.return_value = [hidden, visible]
+    permissions = AsyncMock(side_effect=[(0, None), (Permission.VIEW_CHANNEL, None)])
+    monkeypatch.setattr(system_messages, "calculate_permissions", permissions)
+    persist = AsyncMock()
+    monkeypatch.setattr(system_messages, "persist_guild_notice", persist)
+
+    await system_messages.welcome_member(session, Mock(), Mock(), guild, user)
+    persist.assert_awaited_once()
+    assert persist.await_args.kwargs["channel"] is visible
+    assert persist.await_args.kwargs["author"] is user
+    assert persist.await_args.kwargs["message_type"] == 7
+
+    guild.welcome_enabled = False
+    await system_messages.welcome_member(session, Mock(), Mock(), guild, user)
+    persist.assert_awaited_once()
+    guild.welcome_enabled = True
+    assert guild.system_channel_flags == 8
+
+
+@pytest.mark.asyncio
+async def test_welcome_skips_private_destination_and_bot_joins(monkeypatch) -> None:
+    guild = make_guild()
+    guild.system_channel_id = 11
+    guild.system_channel_domain = guild.origin_domain
+    user = make_user(2)
+    session = AsyncMock()
+    session.scalars.return_value = [Channel(id=11)]
+    monkeypatch.setattr(system_messages, "calculate_permissions", AsyncMock(return_value=(0, None)))
+    persist = AsyncMock()
+    monkeypatch.setattr(system_messages, "persist_guild_notice", persist)
+    await system_messages.welcome_member(session, Mock(), Mock(), guild, user)
+    user.account_type = "bot"
+    await system_messages.welcome_member(session, Mock(), Mock(), guild, user)
+    session.scalars.assert_awaited_once()
+    persist.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -125,6 +239,7 @@ async def test_owner_must_transfer_or_delete_instead_of_leaving(monkeypatch) -> 
             session,
             AsyncMock(),
             SimpleNamespace(domain="chat.example"),  # type: ignore[arg-type]
+            snowflake=Mock(mint=AsyncMock(return_value=9001)),
         )
 
     assert caught.value.status_code == 409
@@ -381,6 +496,7 @@ async def test_remote_leave_revokes_locally_and_queues_without_peer_network(
         session,
         AsyncMock(),
         SimpleNamespace(domain="chat.example"),  # type: ignore[arg-type]
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
 
     assert response.status_code == 204
@@ -456,6 +572,7 @@ async def test_local_bot_leave_cleans_installation_role_and_publishes_after_comm
         order.append("member")
 
     session = AsyncMock()
+    session.add = Mock()
     session.get.return_value = member
     session.commit.side_effect = commit
     revoke = AsyncMock(return_value=[installation])
@@ -496,6 +613,7 @@ async def test_local_bot_leave_cleans_installation_role_and_publishes_after_comm
         session,
         AsyncMock(),
         SimpleNamespace(domain="chat.example", voice_enabled=False),  # type: ignore[arg-type]
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
 
     assert response.status_code == 204
@@ -537,6 +655,7 @@ async def test_authority_leave_skips_mutations_when_member_is_already_missing(mo
         user_domain=remote.origin_domain,
     )
     session = AsyncMock()
+    session.add = Mock()
 
     async def get_model(model: object, key: object) -> object | None:
         if model is GuildMember and key == (
@@ -597,7 +716,12 @@ async def test_authority_leave_skips_mutations_when_member_is_already_missing(mo
         user_id=remote.id,
         user_domain=remote.origin_domain,
         missing_ok=False,
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     ) == (True, [(90, guild.origin_domain)], [])
+    audit = session.add.call_args.args[0]
+    assert audit.action_type == 1001
+    assert (audit.actor_id, audit.actor_domain) == (remote.id, remote.origin_domain)
+    assert audit.target_ref["username"] == remote.username
     session.delete.assert_awaited_once_with(member)
     revoke.assert_awaited_once()
     cleanup.assert_awaited_once_with(
@@ -626,7 +750,9 @@ async def test_authority_leave_skips_mutations_when_member_is_already_missing(mo
         user_id=remote.id,
         user_domain=remote.origin_domain,
         missing_ok=True,
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     ) == (False, [], [])
+    session.add.assert_not_called()
     session.delete.assert_not_awaited()
 
     revoke.assert_awaited_once()
@@ -688,6 +814,7 @@ async def test_direct_authoritative_leave_publishes_role_cleanup_only_after_comm
         session,  # type: ignore[arg-type]
         AsyncMock(),
         SimpleNamespace(domain="chat.example"),  # type: ignore[arg-type]
+        snowflake=Mock(mint=AsyncMock(return_value=9001)),
     )
 
     assert response.status_code == 204
@@ -700,6 +827,7 @@ async def test_direct_authoritative_leave_publishes_role_cleanup_only_after_comm
         user_id=2,
         user_domain="remote.example",
         missing_ok=False,
+        snowflake=ANY,
         e2ee_policy_channels=[],
     )
 

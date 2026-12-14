@@ -7,6 +7,7 @@ from fastapi import HTTPException
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api import dms
 from app.api.calls import require_call_policy
 from app.api.channels import require_dm_send
 from app.chat.channel_access import ChannelAccess
@@ -163,3 +164,44 @@ async def test_remote_dm_send_serializes_and_rechecks_local_block(
     lock.assert_awaited_once()
     assert error.value.status_code == 403
     assert error.value.detail == {"code": "DM_PRIVACY_REJECTED"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("domain", ["alpha.localhost", "beta.localhost"])
+async def test_reopen_existing_dm_after_friend_removal(monkeypatch, domain):
+    actor = user(10, "alpha.localhost")
+    peer = user(20, domain)
+    actor.account_type = peer.account_type = "human"
+    channel = SimpleNamespace(id=30, origin_domain=domain)
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.return_value = channel
+    session.scalars.return_value = [actor, peer]
+    monkeypatch.setattr(dms, "enforce_client_rate_limit", AsyncMock())
+    monkeypatch.setattr(dms, "blocked_between", AsyncMock(return_value=False))
+    monkeypatch.setattr(dms, "rendered_dm_channel", AsyncMock(return_value={"id": "30"}))
+    monkeypatch.setattr("app.chat.privacy.can_direct_message", AsyncMock(return_value=False))
+
+    async def reopen():
+        return await dms.open_direct_message_for(
+            dms.DMOpenRequest(handle=f"{peer.username}@{domain}"),
+            Mock(),
+            SimpleNamespace(user=actor),
+            session,
+            AsyncMock(),
+            Mock(),
+            SimpleNamespace(domain=actor.origin_domain),
+            resolved_target=peer,
+        )
+
+    assert await reopen() == {"id": "30"}
+
+    session.scalars.return_value = [user(10, "other.localhost"), peer]
+    with pytest.raises(HTTPException) as denied:
+        await reopen()
+    assert denied.value.status_code == 403
+
+    if peer.is_local:
+        session.scalar.return_value = None
+        with pytest.raises(HTTPException) as denied:
+            await reopen()
+        assert denied.value.detail == {"code": "DM_PRIVACY_REJECTED"}

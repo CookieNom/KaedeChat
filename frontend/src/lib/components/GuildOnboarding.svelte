@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { t } from '$lib/ui/locale';
   import Toast from '$lib/components/Toast.svelte';
   import { tick, untrack } from 'svelte';
@@ -490,6 +491,7 @@
 
 {#if open}
   <dialog
+    {@attach dismissOnBackdrop}
     bind:this={dialog}
     class="onboarding-dialog"
     onclose={() => (open = false)}

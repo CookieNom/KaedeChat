@@ -416,6 +416,18 @@
     }
   }
 
+  let copyingUsername = $state(false);
+
+  async function copyUsername() {
+    if (!publicHandle || copyingUsername) return;
+    copyingUsername = true;
+    try {
+      await copyValue(`@${publicHandle.replace(/^@/, '')}`, $t('dm_username_copied'));
+    } finally {
+      copyingUsername = false;
+    }
+  }
+
   async function copyValue(value: string, successMessage: string) {
     closeBannerMenu(false);
     try {
@@ -584,7 +596,14 @@
 
     <div class="user-popover-content">
       {#key entityRef(user)}
-        <ProfileIntro {user} {presence} editable={isSelf} onSaved={(updated) => (user = updated)} />
+        <ProfileIntro
+          {user}
+          {presence}
+          editable={isSelf}
+          onCopyUsername={publicHandle ? copyUsername : undefined}
+          {copyingUsername}
+          onSaved={(updated) => (user = updated)}
+        />
       {/key}
 
       {#if supportsRelationships && relationshipType === 'pending_in'}
@@ -981,12 +1000,7 @@
       <div class="dropdown-separator" role="separator"></div>
     {/if}
     {#if publicHandle}
-      <button
-        type="button"
-        role="menuitem"
-        onclick={() =>
-          void copyValue(`@${publicHandle.replace(/^@/, '')}`, $t('dm_username_copied'))}
-      >
+      <button type="button" role="menuitem" disabled={copyingUsername} onclick={copyUsername}>
         <Icon name="copy" size={16} />
         <span class="dropdown-item-copy"><span>{$t('ui_copy_username_7ba3cdab')}</span></span>
       </button>

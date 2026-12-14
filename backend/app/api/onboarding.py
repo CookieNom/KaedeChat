@@ -130,6 +130,21 @@ async def get_onboarding(
     return await response_for(session, redis, guild, auth.user)
 
 
+def onboarding_changes(
+    previous: OnboardingConfig, current: OnboardingConfig
+) -> list[dict[str, Any]]:
+    changes = [
+        {"key": key, "old_value": getattr(previous, key), "new_value": getattr(current, key)}
+        for key in ("enabled", "rules", "default_channel_ids")
+        if getattr(previous, key) != getattr(current, key)
+    ]
+    before = [q.id for q in previous.questions]
+    after = [q.id for q in current.questions]
+    if before != after:
+        changes.append({"key": "question_order", "old_value": before, "new_value": after})
+    return changes
+
+
 @router.put("/{guild_ref}/onboarding")
 async def update_onboarding(
     guild_ref: EntityRef,
@@ -161,6 +176,10 @@ async def update_onboarding(
                 "message": "Another administrator changed onboarding. Reload before saving.",
             },
         )
+    # Rules revisions are server-owned. An unchanged save should neither
+    # invalidate another editor's revision nor create an empty audit event.
+    if payload.model_copy(update={"rules_revision": previous.rules_revision}) == previous:
+        return await response_for(session, redis, guild, auth.user)
     roles = {
         ref
         for question in payload.questions
@@ -211,18 +230,61 @@ async def update_onboarding(
         {"guild": guild_payload(guild)},
         snapshot_required=True,
     )
-    await add_audit_entry(
-        session,
-        snowflake,
-        guild,
-        auth.user,
-        1,
-        target_type="guild",
-        target_ref={"id": str(guild.id)},
-        changes=[
-            {"key": "onboarding", "old_value": previous.model_dump(), "new_value": guild.onboarding}
-        ],
-    )
+    previous_config = previous.model_dump()
+    old_questions = {q.id: q for q in previous.questions}
+    new_questions = {q.id: q for q in payload.questions}
+    for question_id in sorted(old_questions.keys() | new_questions.keys()):
+        before = old_questions.get(question_id)
+        after = new_questions.get(question_id)
+        if before == after:
+            continue
+        await add_audit_entry(
+            session,
+            snowflake,
+            guild,
+            auth.user,
+            163 if before is None else 165 if after is None else 164,
+            target_type="onboarding_prompt",
+            target_ref={"id": question_id, "name": (after or old_questions[question_id]).title},
+            changes=[
+                {
+                    "key": "question",
+                    "old_value": before.model_dump() if before else None,
+                    "new_value": after.model_dump() if after else None,
+                }
+            ],
+        )
+    if previous.guide != payload.guide or previous.welcome != payload.welcome:
+        await add_audit_entry(
+            session,
+            snowflake,
+            guild,
+            auth.user,
+            191 if previous.guide or previous.welcome != OnboardingConfig().welcome else 190,
+            target_type="guild",
+            target_ref={"id": str(guild.id)},
+            changes=[
+                {
+                    "key": key,
+                    "old_value": previous_config[key],
+                    "new_value": guild.onboarding[key],
+                }
+                for key in ("guide", "welcome")
+                if previous_config[key] != guild.onboarding[key]
+            ],
+        )
+    changes = onboarding_changes(previous, payload)
+    if changes:
+        await add_audit_entry(
+            session,
+            snowflake,
+            guild,
+            auth.user,
+            167 if previous.revision else 166,
+            target_type="guild",
+            target_ref={"id": str(guild.id)},
+            changes=changes,
+        )
     await session.commit()
     await wake_queued_guild_federation(guild)
     await publish_dispatch(

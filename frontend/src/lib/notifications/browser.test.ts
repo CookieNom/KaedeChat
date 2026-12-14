@@ -160,6 +160,50 @@ describe('browser notification settings', () => {
     expect(resolveNotificationPresence('invalid', 'idle')).toBe('idle');
   });
 
+  it('pings only the mentioned recipient of a focused reply and respects notification settings', () => {
+    const play = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      'Audio',
+      class {
+        play = play;
+      }
+    );
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true });
+    chatEntities.ingestCurrentUser(currentUser);
+    chatEntities.channels.upsert({
+      id: '10',
+      origin_domain: 'home.test',
+      guild_id: '3',
+      guild_domain: 'home.test'
+    } as Channel);
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: true });
+    notifications.applyGuildPreferences([]);
+    const reply = {
+      ...message,
+      channel_id: '10',
+      channel_domain: 'home.test',
+      referenced_message_id: '4',
+      mention_user_refs: [currentUser]
+    };
+    notifications.notifyMessage({ ...reply, mention_user_refs: [] });
+    notifications.notifyMessage({
+      ...reply,
+      mention_user_refs: [{ id: '1', origin_domain: 'remote.test' }]
+    });
+    notifications.notifyMessage({ ...reply, referenced_message_id: null });
+    notifications.notifyMessage({ ...reply, author_id: '1', author_domain: 'home.test' });
+    expect(play).not.toHaveBeenCalled();
+    notifications.notifyMessage(reply);
+    expect(play).toHaveBeenCalledTimes(1);
+    notifications.setGuildPreference({ id: '3', origin_domain: 'home.test' }, 'none');
+    notifications.notifyMessage(reply);
+    notifications.applyGuildPreferences([]);
+    notifications.apply({ browser_notifications: false });
+    notifications.notifyMessage(reply);
+    expect(play).toHaveBeenCalledTimes(1);
+  });
+
   it('queues an alert and exposes health guidance when browser permission was revoked', async () => {
     class DeniedNotification {
       static permission: NotificationPermission = 'denied';

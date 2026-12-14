@@ -851,6 +851,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
   final _message = TextEditingController();
   final _selectedTags = <String>{};
   final _attachments = <_ForumAttachment>[];
+  _ForumAttachment? _uploading;
   var _busy = false;
   String? _error;
   String? _encryptedDraftKey;
@@ -1011,6 +1012,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
           final encryptedUploads = <EncryptedMobileUpload>[];
           for (final attachment in _attachments) {
             if (!_authorized) return;
+            setState(() => _uploading = attachment);
             encryptedUploads.add(await uploadEncryptedFile(
               repository: controller.repository,
               channel: thread.ref,
@@ -1018,6 +1020,8 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
               filename: attachment.name,
               contentType: attachment.contentType,
             ));
+            if (!mounted) return;
+            setState(() => _uploading = null);
           }
           if (!_authorized) return;
           final allowedMentions = <String, Object?>{
@@ -1082,12 +1086,15 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
       final uploaded = <EntityRef>[];
       for (final attachment in _attachments) {
         if (!_authorized) return;
+        setState(() => _uploading = attachment);
         uploaded.add(await controller.repository.uploadAttachmentFile(
           channel: forum.ref,
           filename: attachment.name,
           contentType: attachment.contentType,
           file: attachment.file,
         ));
+        if (!mounted) return;
+        setState(() => _uploading = null);
       }
       final current = _channel;
       if (current == null ||
@@ -1111,7 +1118,12 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
             summary: L10n.of(context).ui_could_not_create_the_post_6cc87148));
       }
     } finally {
-      if (mounted) setState(() => _busy = false);
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _uploading = null;
+        });
+      }
     }
   }
 
@@ -1277,11 +1289,22 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
                   ListTile(
                     dense: true,
                     contentPadding: EdgeInsets.zero,
-                    leading: Icon(Icons.insert_drive_file_outlined),
+                    leading: _uploading == attachment
+                        ? SizedBox.square(
+                            dimension: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2,
+                              semanticsLabel: attachment.name,
+                            ),
+                          )
+                        : Icon(Icons.insert_drive_file_outlined),
                     title: Text(attachment.name),
-                    subtitle: Text(isAttachmentSpoiler(attachment.name)
-                        ? L10n.of(context).ui_spoiler_tap_to_edit_ca812f16
-                        : L10n.of(context).ui_tap_to_edit_attachment_240315ca),
+                    subtitle: _busy
+                        ? null
+                        : Text(isAttachmentSpoiler(attachment.name)
+                            ? L10n.of(context).ui_spoiler_tap_to_edit_ca812f16
+                            : L10n.of(context)
+                                .ui_tap_to_edit_attachment_240315ca),
                     onTap: _busy
                         ? null
                         : () async {

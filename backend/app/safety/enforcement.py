@@ -23,9 +23,11 @@ from app.db.bot_models import AbuseReport
 from app.db.models import (
     Attachment,
     Channel,
+    DMConversation,
     DMParticipant,
     Guild,
     GuildMember,
+    MediaTombstoneSource,
     Message,
     RemoteMediaCache,
     User,
@@ -588,6 +590,9 @@ async def apply_case_review(
             )
             if item is None or attachment.origin_domain != settings.domain:
                 continue
+            if await session.get(MediaTombstoneSource, (attachment.id, attachment.origin_domain)):
+                # A committed deletion can still be waiting for object storage.
+                continue
             data = await read_evidence(settings, item)
             reviewed_key = f"reviewed/{attachment.origin_domain}/{attachment.id}/{item.sha256}"
             await S3Storage(settings).put(
@@ -625,6 +630,34 @@ async def apply_case_review(
                     .limit(1)
                 )
                 if other is not None:
+                    continue
+                # A dismissal releases the retention lock. Do not recreate
+                # content after the last group member has left.
+                room = (restored.channel_id, restored.channel_domain)
+                deleted_group = await session.scalar(
+                    select(Channel.id)
+                    .join(
+                        DMConversation,
+                        (DMConversation.id == Channel.id)
+                        & (DMConversation.origin_domain == Channel.origin_domain),
+                    )
+                    .where(
+                        Channel.id == room[0],
+                        Channel.origin_domain == room[1],
+                        Channel.unavailable.is_(True),
+                        DMConversation.type == "group",
+                    )
+                )
+                if deleted_group is not None:
+                    restored.safety_state = None
+                    await session.flush()
+                    await session.delete(restored)
+                    if room[1] == settings.domain:
+                        from app.federation.terminal_rooms import remove_terminal_group_projection
+
+                        await remove_terminal_group_projection(
+                            session, room_id=room[0], room_domain=room[1]
+                        )
                     continue
                 for name in SNAPSHOT_FIELDS:
                     if name in snapshot:

@@ -482,6 +482,15 @@ select {
   cursor: pointer;
 }
 
+select:not([multiple]) :is(option, optgroup) {
+  color: var(--text);
+  background: var(--surface-raised);
+}
+
+select:not([multiple]) :is(option, optgroup):disabled {
+  color: var(--text-muted);
+}
+
 input::placeholder,
 textarea::placeholder {
   color: var(--text-muted);
@@ -2206,11 +2215,12 @@ progress {
   place-items: center;
   border: 3px solid var(--rail);
   border-radius: 999px;
-  padding: 2px 5px;
+  padding: 2px 4px;
   color: #fff;
   background: #d51f36;
   font-family: 'Inter Variable', Inter, system-ui, sans-serif;
   font-size: 0.875rem;
+  font-variant-numeric: tabular-nums;
   font-weight: 750;
   line-height: 1;
   pointer-events: none;
@@ -2374,6 +2384,10 @@ progress {
   font-weight: var(--weight-semibold);
   text-align: left;
   cursor: pointer;
+}
+
+.guild-name-menu-panel .leave-guild {
+  color: var(--danger);
 }
 
 .guild-name-menu-panel a:hover,
@@ -4046,6 +4060,11 @@ progress {
 .settings-content > section[id] {
   scroll-margin-top: 1rem;
   min-width: 0;
+}
+
+/* Keep every heading reachable even when the final settings section is short. */
+.settings-page:not(.channel-settings-page) .settings-content > section[id]:last-of-type {
+  min-height: calc(100dvh - 5rem);
 }
 
 .channel-settings-page #channels {
@@ -6533,6 +6552,15 @@ fieldset.native-device-grid > small {
   background: var(--surface-subtle);
 }
 
+.message-row.pinged-reply {
+  background: color-mix(in srgb, var(--warning) 11%, transparent);
+  box-shadow: inset 3px 0 var(--warning);
+}
+
+.message-row.pinged-reply:is(:hover, :focus-within) {
+  background: color-mix(in srgb, var(--warning) 17%, transparent);
+}
+
 .message-hover-toolbar {
   position: absolute;
   z-index: 2;
@@ -6690,6 +6718,32 @@ fieldset.native-device-grid > small {
   white-space: nowrap;
 }
 
+.join-arrow {
+  flex: 0 0 22px;
+  text-align: center;
+  color: var(--success, #26a269);
+  font-size: 1.25rem;
+}
+
+.join-notice strong {
+  color: var(--text);
+}
+.join-notice time {
+  margin-inline-start: 0.25rem;
+}
+.message-reactions.join-wave {
+  margin: 0.35rem 0 0 31px;
+}
+.message-reactions.join-wave button {
+  min-height: 38px;
+  padding-inline: 0.85rem;
+  font-weight: var(--weight-bold);
+}
+.message-row.group-system-notice .message-footer-actions {
+  grid-column: 1;
+  padding-inline-start: 31px;
+}
+
 .thread-created-message button {
   border: 0;
   padding: 0;
@@ -6773,6 +6827,7 @@ fieldset.native-device-grid > small {
 }
 
 .message-avatar:disabled {
+  filter: none;
   opacity: 1;
 }
 
@@ -8210,7 +8265,7 @@ fieldset.native-device-grid > small {
   border: 1px solid var(--line);
   border-bottom: 0;
   border-radius: var(--radius-md) var(--radius-md) 0 0;
-  padding: 0.48rem 0.72rem;
+  padding: 0.18rem 0.4rem 0.18rem 0.72rem;
   color: var(--text-soft);
   background: var(--surface-subtle);
   font-size: 0.7rem;
@@ -8233,17 +8288,40 @@ fieldset.native-device-grid > small {
 .reply-notify-toggle {
   display: inline-flex;
   align-items: center;
-  gap: 0.35rem;
+  min-height: 2rem;
+  gap: 0.3rem;
+  font-size: inherit;
+  font-weight: 500;
+  white-space: nowrap;
   color: var(--text-muted);
   cursor: pointer;
 }
 
-.reply-banner button {
-  border: 0;
+.reply-notify-toggle:has(:checked) {
   color: var(--accent-text);
+}
+
+.reply-notify-toggle input[type='checkbox'] {
+  width: 0.875rem;
+  height: 0.875rem;
+  min-height: 0;
+  margin: 0;
+}
+
+.reply-banner button {
+  width: 2rem;
+  height: 2rem;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: var(--text-soft);
   background: transparent;
-  font-weight: 700;
+  font-size: 1.1rem;
   cursor: pointer;
+}
+
+.reply-banner button:hover {
+  background: var(--surface-hover);
 }
 
 .editing-banner > span {
@@ -8954,6 +9032,15 @@ body.media-viewer-open {
   font-size: 0.61rem;
 }
 
+.composer-count.over-limit {
+  align-self: end;
+  line-height: 42px;
+  color: var(--danger);
+  font-size: 0.8rem;
+  font-weight: var(--weight-bold);
+  white-space: nowrap;
+}
+
 .slowmode-indicator {
   align-self: center;
   border-radius: 999px;
@@ -9316,12 +9403,6 @@ body.media-viewer-open {
   white-space: normal;
   -webkit-box-orient: vertical;
   -webkit-line-clamp: 2;
-}
-
-.upload-preview-copy progress {
-  width: 100%;
-  height: 4px;
-  accent-color: var(--accent);
 }
 
 .presence-dot {
@@ -10945,7 +11026,11 @@ body.media-viewer-open {
     width: auto;
   }
 
-  .composer-count {
+  .composer:has(.composer-count.over-limit) {
+    grid-template-columns: auto minmax(0, 1fr) auto auto auto auto;
+  }
+
+  .composer-count:not(.over-limit) {
     display: none;
   }
 

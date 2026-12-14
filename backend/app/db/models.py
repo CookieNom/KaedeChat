@@ -1163,6 +1163,16 @@ class Guild(Base, FederatedIdMixin, TimestampMixin):
     system_channel_flags: Mapped[int] = mapped_column(
         BigInteger, server_default="0", nullable=False
     )
+
+    @property
+    def welcome_enabled(self) -> bool:
+        # System channel flag 0 suppresses join notifications.
+        return not ((self.system_channel_flags or 0) & 1)
+
+    @welcome_enabled.setter
+    def welcome_enabled(self, enabled: bool) -> None:
+        self.system_channel_flags = ((self.system_channel_flags or 0) & ~1) | int(not enabled)
+
     rules_channel_id: Mapped[int | None] = mapped_column(BigInteger)
     rules_channel_domain: Mapped[str | None] = mapped_column(String(DOMAIN_LENGTH))
     public_updates_channel_id: Mapped[int | None] = mapped_column(BigInteger)

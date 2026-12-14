@@ -1752,6 +1752,15 @@ async def public_emoji(
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
 ) -> RedirectResponse:
+    attachment = await public_emoji_attachment(emoji_id, session, settings)
+    response = redirect_to_object(settings, attachment, variant, public=True)
+    await session.commit()
+    return response
+
+
+async def public_emoji_attachment(
+    emoji_id: int, session: AsyncSession, settings: Settings
+) -> Attachment:
     emoji = await session.get(Emoji, (int(emoji_id), settings.domain))
     application_emoji = (
         await session.scalar(
@@ -1835,9 +1844,82 @@ async def public_emoji(
         is not None
     ):
         raise HTTPException(status_code=404, detail={"code": "EMOJI_NOT_FOUND"})
-    response = redirect_to_object(settings, attachment, variant, public=True)
-    await session.commit()
-    return response
+    return attachment
+
+
+@router.get("/media/profile-emojis/{emoji_ref}")
+async def profile_emoji(
+    emoji_ref: EntityRef,
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    """Serve public emoji bytes without sending a profile viewer to another host."""
+    emoji_id, domain = emoji_ref.resolve(settings.domain)
+    missing = HTTPException(status_code=404, detail={"code": "EMOJI_NOT_FOUND"})
+    limit = settings.media_max_emoji_bytes
+    if domain == settings.domain:
+        attachment = await public_emoji_attachment(emoji_id, session, settings)
+        digest = attachment.content_sha256
+        bucket, key, _ = select_variant(settings, attachment, "original")
+        await session.commit()
+        try:
+            data = await S3Storage(settings).get(bucket, key, max_bytes=limit)
+        except StorageError as exc:
+            raise HTTPException(
+                status_code=503, detail={"code": "MEDIA_STORAGE_UNAVAILABLE"}
+            ) from exc
+    else:
+        # Only replicated records authorize a fetch. A token in free text
+        # must never be enough to cause discovery of an arbitrary peer.
+        emoji: Emoji | ApplicationEmoji | None = await session.get(Emoji, (emoji_id, domain))
+        if emoji is None:
+            emoji = await session.get(ApplicationEmoji, (emoji_id, domain))
+        if emoji is None or not emoji.available or not valid_content_digest(emoji.media_hash):
+            raise missing
+        digest = emoji.media_hash
+        if (
+            await session.scalar(
+                select(Attachment.id)
+                .where(
+                    Attachment.content_sha256 == digest,
+                    Attachment.scan_status.in_(DIGEST_REVOCATION_STATUSES),
+                )
+                .limit(1)
+            )
+            is not None
+        ):
+            raise missing
+        try:
+            # An unqualified ID always terminates at the peer. Never forward
+            # viewer headers or follow a peer's storage redirect.
+            result = await signed_request(
+                session,
+                settings,
+                "GET",
+                domain,
+                f"/media/profile-emojis/{emoji_id}",
+                max_response_bytes=limit,
+                guild_context=True,
+            )
+        except FederationNetworkError as exc:
+            raise HTTPException(
+                status_code=503, detail={"code": "REMOTE_MEDIA_UNAVAILABLE"}
+            ) from exc
+        if result.status_code != 200:
+            raise missing
+        data = result.content
+    mime = sniff_content_type(data)
+    if mime not in IMAGE_TYPES or hashlib.sha256(data).hexdigest() != digest:
+        raise missing
+    return Response(
+        data,
+        media_type=mime,
+        headers={
+            "Cache-Control": f"public, max-age={PUBLIC_MEDIA_REDIRECT_CACHE_SECONDS}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
 
 
 @router.get("/media/stickers/{sticker_id}/{variant}")

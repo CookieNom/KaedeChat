@@ -401,6 +401,7 @@
       <button disabled={currentPage === 0} onclick={() => (page = currentPage - 1)}
         >{$t('ui_previous_5d026d14')}</button
       >{#each pageNumbers as number (number)}<button
+          class="page-number"
           class:active={currentPage === number}
           aria-current={currentPage === number ? 'page' : undefined}
           aria-label={`Page ${number + 1}`}
@@ -711,13 +712,19 @@
   }
   nav {
     gap: 4px;
+    justify-content: center;
   }
   nav button {
     border-color: transparent;
     background: transparent;
   }
-  nav button.active {
+  nav .page-number {
+    min-width: 36px;
+    aspect-ratio: 1;
+    padding: 0;
     border-radius: 50%;
+  }
+  nav button.active {
     background: var(--accent);
     color: var(--on-accent, white);
   }
@@ -751,6 +758,16 @@
     }
     footer {
       justify-content: center;
+      padding-inline: 10px;
+    }
+    nav {
+      gap: 2px;
+    }
+    nav button {
+      padding-inline: 2px;
+    }
+    nav .page-number {
+      min-width: 32px;
     }
   }
 </style>

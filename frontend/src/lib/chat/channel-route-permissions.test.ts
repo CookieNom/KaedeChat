@@ -6,6 +6,8 @@ import { acknowledgeEncryptedRoom } from '$lib/e2ee/disclosures';
 import { Permission } from '$lib/generated/permissions';
 import { chatEntities } from '$lib/stores/entities.svelte';
 import type { Channel, Guild, Message } from './types';
+import { contentSafety, invalidateContentSafety } from './content-safety.svelte';
+import { applyTtsPreferences } from './tts';
 import { interactionResponses } from './interaction-responses.svelte';
 import { authenticatedGateway } from '$lib/gateway/runtime.svelte';
 import { activeVoice } from '$lib/voice/active.svelte';
@@ -135,6 +137,7 @@ async function render() {
   await tick();
 }
 beforeEach(() => {
+  contentSafety.ready = true;
   network.initializeE2EE.mockReset().mockResolvedValue(null);
   network.setParams({ guildId: '1@chat.example', channelId: '2@chat.example' });
   network.setUrl(network.page.url);
@@ -702,6 +705,41 @@ describe('channel menus and voice actions', () => {
 });
 
 describe('saved unread navigation', () => {
+  it('keeps replay silent and waits until the timeline is visible before marking it read', async () => {
+    const speak = vi.fn();
+    vi.spyOn(document, 'hasFocus').mockReturnValue(true);
+    vi.stubGlobal('speechSynthesis', { speak });
+    vi.stubGlobal('SpeechSynthesisUtterance', class {});
+    applyTtsPreferences({ enabled: true, playback: 'current', rate: 1 });
+    try {
+      await render();
+      await vi.waitFor(() =>
+        expect(network.api).toHaveBeenCalledWith(`${room}/ack`, expect.anything())
+      );
+      network.api.mockClear();
+      invalidateContentSafety('reconnecting');
+      dispatch('MESSAGE_CREATE', { ...message, id: '11', tts: true });
+      await tick();
+      expect(speak).not.toHaveBeenCalled();
+      expect(network.api).not.toHaveBeenCalledWith(`${room}/ack`, expect.anything());
+      contentSafety.resuming = false;
+      contentSafety.ready = true;
+      await tick();
+      expect(network.api).toHaveBeenCalledWith(
+        `${room}/ack`,
+        expect.objectContaining({
+          body: JSON.stringify({ message_id: '11@chat.example', read_version: 0 })
+        })
+      );
+      expect(speak).not.toHaveBeenCalled();
+      dispatch('MESSAGE_CREATE', { ...message, id: '12', tts: true });
+      expect(speak).toHaveBeenCalledOnce();
+    } finally {
+      applyTtsPreferences({});
+      vi.unstubAllGlobals();
+    }
+  });
+
   it.each([
     [0, false],
     [120, false],

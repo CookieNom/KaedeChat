@@ -2528,6 +2528,34 @@ async def deliver_ephemeral_topic_event(
     return sequence
 
 
+async def renew_gateway_token(
+    websocket: WebSocket,
+    store: AccessTokenStore,
+    grant: AccessGrant,
+    pending_commands: deque[dict[str, Any]],
+) -> str | None:
+    """Pause dispatch until the client proves it still owns this exact session."""
+    await websocket.send_json({"op": GatewayOp.HEARTBEAT_ACK, "d": {"renew_token": True}})
+    try:
+        async with asyncio.timeout(15):
+            while True:
+                payload = await websocket.receive_json()
+                if not isinstance(payload, dict):
+                    return None
+                if payload.get("op") == GatewayOp.HEARTBEAT:
+                    replacement = payload.get("token")
+                    if isinstance(replacement, str) and await store.get(replacement) == grant:
+                        return replacement
+                    return None
+                # A command may already be in flight when we request credentials.
+                # Bound the backlog and apply normal rate limits on replay.
+                if len(pending_commands) >= 8 or len(json.dumps(payload)) > 16384:
+                    return None
+                pending_commands.append(payload)
+    except (TimeoutError, ValueError):
+        return None
+
+
 async def fanout_loop(
     websocket: WebSocket,
     redis: Redis,
@@ -2543,18 +2571,29 @@ async def fanout_loop(
     connection_owner: str,
     sequence: int,
     cursors: dict[str, int],
+    *,
+    heartbeat_auth: bool = False,
 ) -> None:
     heartbeat_timeout = (HEARTBEAT_INTERVAL_MS / 1000) + 5
     heartbeat_deadline = asyncio.get_running_loop().time() + heartbeat_timeout
     grant_deadline = asyncio.get_running_loop().time() + settings.access_token_ttl_seconds
     auth_revalidation_deadline = asyncio.get_running_loop().time() + AUTH_REVALIDATION_SECONDS
+    store = AccessTokenStore(redis, settings.access_token_ttl_seconds)
+    pending_commands: deque[dict[str, Any]] = deque()
+
+    async def receive_command() -> Any:
+        if pending_commands:
+            return pending_commands.popleft()
+        return await websocket.receive_json()
+
     op_limiter = ConnectionOpLimiter()
     while True:
         remaining = heartbeat_deadline - asyncio.get_running_loop().time()
         if remaining <= 0:
+            log.info("gateway_disconnect", reason="heartbeat_timeout")
             await websocket.close(code=GatewayCloseCode.SESSION_TIMED_OUT)
             return
-        receive_task = asyncio.create_task(websocket.receive_json())
+        receive_task = asyncio.create_task(receive_command())
         event_task = asyncio.create_task(next_pubsub(pubsub))
         try:
             done, pending = await asyncio.wait(
@@ -2577,6 +2616,7 @@ async def fanout_loop(
             receive_task, event_task, return_exceptions=True
         )
         if not done:
+            log.info("gateway_disconnect", reason="heartbeat_timeout")
             await websocket.close(code=GatewayCloseCode.SESSION_TIMED_OUT)
             return
         if receive_task in done:
@@ -2592,12 +2632,27 @@ async def fanout_loop(
                 return
             if op == GatewayOp.HEARTBEAT:
                 now = asyncio.get_running_loop().time()
-                token_grant = await AccessTokenStore(redis, settings.access_token_ttl_seconds).get(
-                    token
-                )
+                token_grant = await store.get(token)
                 if now >= grant_deadline or token_grant != grant:
-                    await websocket.close(code=GatewayCloseCode.AUTHENTICATION_FAILED)
-                    return
+                    replacement = None
+                    if heartbeat_auth and token_grant in (None, grant):
+                        replacement = await renew_gateway_token(
+                            websocket, store, grant, pending_commands
+                        )
+                    if not replacement or replacement == token:
+                        log.info(
+                            "gateway_disconnect",
+                            reason="renewal_failed" if heartbeat_auth else "token_expired",
+                        )
+                        await websocket.close(code=GatewayCloseCode.AUTHENTICATION_FAILED)
+                        return
+                    if not op_limiter.admit():
+                        await websocket.close(code=GatewayCloseCode.RATE_LIMITED)
+                        return
+                    token = replacement
+                    now = asyncio.get_running_loop().time()
+                    grant_deadline = now + settings.access_token_ttl_seconds
+                    auth_revalidation_deadline = now
                 if not await renew_owned_lease(
                     redis,
                     connection_lock_key,
@@ -2608,6 +2663,7 @@ async def fanout_loop(
                     return
                 if now >= auth_revalidation_deadline:
                     if not await gateway_grant_is_current(sessionmaker, grant):
+                        log.info("gateway_disconnect", reason="session_inactive")
                         await websocket.close(code=GatewayCloseCode.AUTHENTICATION_FAILED)
                         return
                     auth_revalidation_deadline = now + AUTH_REVALIDATION_SECONDS
@@ -2759,6 +2815,7 @@ async def fanout_loop(
                     return
                 continue
             if channel.startswith("auth:revoke:"):
+                log.info("gateway_disconnect", reason="session_revoked")
                 await websocket.close(code=GatewayCloseCode.AUTHENTICATION_FAILED)
                 return
             try:
@@ -3142,6 +3199,9 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
             connection_owner,
             sequence,
             cursors,
+            heartbeat_auth=isinstance(explicit_token, str)
+            and bool(explicit_token)
+            and data.get("heartbeat_auth") is True,
         )
     except (
         TimeoutError,

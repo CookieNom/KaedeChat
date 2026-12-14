@@ -112,7 +112,7 @@ async def test_queued_persistence_and_federation_projection(
     queue_mutation = AsyncMock()
     queue_dispatch = Mock()
     monkeypatch.setattr(
-        "app.voice.stage_lifecycle.message_payload",
+        "app.chat.system_messages.message_payload",
         lambda message, _author, _attachments: {
             "id": str(message.id),
             "origin_domain": message.origin_domain,
@@ -123,11 +123,11 @@ async def test_queued_persistence_and_federation_projection(
         },
     )
     monkeypatch.setattr(
-        "app.voice.stage_lifecycle.profile_from_user",
+        "app.chat.system_messages.profile_from_user",
         lambda user: {"id": str(user.id), "origin_domain": user.origin_domain},
     )
-    monkeypatch.setattr("app.voice.stage_lifecycle.queue_guild_mutation", queue_mutation)
-    monkeypatch.setattr("app.voice.stage_lifecycle.queue_postcommit_dispatch", queue_dispatch)
+    monkeypatch.setattr("app.chat.system_messages.queue_guild_mutation", queue_mutation)
+    monkeypatch.setattr("app.chat.system_messages.queue_postcommit_dispatch", queue_dispatch)
     snowflake = SimpleNamespace(mint=AsyncMock(return_value=90))
     channel = stage_channel()
 

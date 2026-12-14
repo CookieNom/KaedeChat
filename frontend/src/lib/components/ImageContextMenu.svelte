@@ -2,7 +2,8 @@
   import { t } from '$lib/ui/locale';
   import ContextMenu from './ContextMenu.svelte';
 
-  let { onReport }: { onReport?: () => void } = $props();
+  let { onReport, loadImage }: { onReport?: () => void; loadImage?: () => Promise<Blob> } =
+    $props();
   let menu = $state<{ x: number; y: number; trigger: HTMLElement; image: HTMLImageElement } | null>(
     null
   );
@@ -30,6 +31,14 @@
   }
 
   async function png(image: HTMLImageElement): Promise<Blob> {
+    if (loadImage) {
+      const bitmap = await createImageBitmap(await loadImage());
+      try {
+        return encodePng(bitmap, bitmap.width, bitmap.height);
+      } finally {
+        bitmap.close();
+      }
+    }
     // External previews can display without CORS. Request pixel access only when copying.
     if (new URL(image.src).origin !== location.origin) {
       const source = image.src;
@@ -39,9 +48,17 @@
       image.src = source;
     }
     await image.decode();
+    return encodePng(image, image.naturalWidth, image.naturalHeight);
+  }
+
+  function encodePng(
+    image: HTMLImageElement | ImageBitmap,
+    width: number,
+    height: number
+  ): Promise<Blob> {
     const canvas = document.createElement('canvas');
-    canvas.width = image.naturalWidth;
-    canvas.height = image.naturalHeight;
+    canvas.width = width;
+    canvas.height = height;
     canvas.getContext('2d')!.drawImage(image, 0, 0);
     return new Promise((resolve, reject) =>
       canvas.toBlob((blob) => (blob ? resolve(blob) : reject(new Error('PNG conversion failed'))))

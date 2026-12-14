@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { onMount } from 'svelte';
   import { api, userErrorMessage } from '$lib/api/client';
   import { categories } from '$lib/reports/categories';
@@ -47,6 +48,7 @@
 </script>
 
 <dialog
+  {@attach dismissOnBackdrop}
   use:portal
   bind:this={dialog}
   class="action-dialog"

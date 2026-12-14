@@ -547,7 +547,6 @@
     border-radius: 9px;
     padding: 0.7rem;
     color: var(--text);
-    background: var(--input-bg, var(--bg));
     font: inherit;
   }
   textarea {

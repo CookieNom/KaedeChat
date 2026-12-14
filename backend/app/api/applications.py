@@ -80,6 +80,7 @@ from app.bots.target_discovery import (
     wake_application_target_deliveries,
 )
 from app.bots.worker_targets import worker_target_allowed
+from app.chat.audit import add_audit_entry
 from app.chat.e2ee_membership import publish_e2ee_policy_updates
 from app.chat.events import guild_topic, publish_dispatch
 from app.chat.guild_revision import (
@@ -2695,6 +2696,19 @@ async def install_bot(
             member_version=1,
         )
         session.add(member)
+        await add_audit_entry(
+            session,
+            snowflake,
+            guild,
+            auth.user,
+            28,
+            target_type="user",
+            target_ref={
+                "id": str(bot.id),
+                "origin_domain": bot.origin_domain,
+                "username": bot.username,
+            },
+        )
     role_id = await snowflake.mint()
     role = Role(
         id=role_id,
@@ -2814,6 +2828,15 @@ async def install_bot(
         rendered_existing_roles.append(role_payload(existing_role))
     rendered_role = role_payload(role)
     rendered_member = member_payload(member, bot, [role.id])
+    await add_audit_entry(
+        session,
+        snowflake,
+        guild,
+        auth.user,
+        80,
+        target_type="integration",
+        target_ref={"id": str(app.id), "origin_domain": app.origin_domain, "name": app.name},
+    )
     await session.commit()
     await publish_e2ee_policy_updates(session, redis, settings, paused_channels)
     await wake_application_target_deliveries(
@@ -3592,6 +3615,7 @@ async def _update_local_bot_channel_restrictions(
     session: AsyncSession,
     redis: Redis,
     settings: Settings,
+    snowflake: SnowflakeGenerator,
 ) -> dict[str, object]:
     permissions = await get_permissions(session, redis, guild, auth.user)
     if not permissions & Permission.MANAGE_GUILD:
@@ -3643,6 +3667,16 @@ async def _update_local_bot_channel_restrictions(
         settings,
         installation_ids=(installation.id,),
     )
+    await add_audit_entry(
+        session,
+        snowflake,
+        guild,
+        auth.user,
+        81,
+        target_type="integration",
+        target_ref={"id": str(app_id), "origin_domain": app_domain, "name": application.name},
+        changes=[{"key": "channel_ids", "old_value": current, "new_value": normalized}],
+    )
     installation.channel_restrictions = normalized
     installation.grant_revision += 1
     queue_installation_gateway_events(session, installation, "UPDATE")
@@ -3670,6 +3704,7 @@ async def update_bot_channel_restrictions(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> dict[str, object]:
     guild_id, guild_domain = guild_ref.resolve(settings.domain)
     if guild_domain != settings.domain:
@@ -3734,6 +3769,7 @@ async def update_bot_channel_restrictions(
         session,
         redis,
         settings,
+        snowflake,
     )
 
 
@@ -3745,6 +3781,7 @@ async def federation_update_bot_channel_restrictions(
     session: Annotated[AsyncSession, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> dict[str, object]:
     if principal.silenced:
         raise HTTPException(status_code=403, detail={"code": "INSTANCE_SILENCED"})
@@ -3774,6 +3811,7 @@ async def federation_update_bot_channel_restrictions(
         session,
         redis,
         settings,
+        snowflake,
     )
 
 
@@ -3784,6 +3822,7 @@ async def _uninstall_bot_from_local_guild(
     session: AsyncSession,
     redis: Redis,
     settings: Settings,
+    snowflake: SnowflakeGenerator,
 ) -> None:
     permissions = await get_permissions(session, redis, guild, auth.user)
     if not permissions & Permission.MANAGE_GUILD:
@@ -3895,6 +3934,19 @@ async def _uninstall_bot_from_local_guild(
                 force=True,
             )
             target_snapshot_queued = True
+    await add_audit_entry(
+        session,
+        snowflake,
+        guild,
+        auth.user,
+        82,
+        target_type="integration",
+        target_ref={
+            "id": str(app_id),
+            "origin_domain": app_domain,
+            "name": application.name if application else None,
+        },
+    )
     await session.commit()
     await publish_e2ee_policy_updates(session, redis, settings, paused_channels)
     if target_snapshot_queued:
@@ -3930,6 +3982,7 @@ async def uninstall_bot(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     guild_id, guild_domain = guild_ref.resolve(settings.domain)
     if guild_domain != settings.domain:
@@ -3958,7 +4011,9 @@ async def uninstall_bot(
     guild = await session.get(Guild, (guild_id, guild_domain), with_for_update=True)
     if guild is None:
         raise HTTPException(status_code=404, detail={"code": "GUILD_NOT_FOUND"})
-    await _uninstall_bot_from_local_guild(guild, application_ref, auth, session, redis, settings)
+    await _uninstall_bot_from_local_guild(
+        guild, application_ref, auth, session, redis, settings, snowflake
+    )
     return Response(status_code=204)
 
 
@@ -3973,6 +4028,7 @@ async def federation_uninstall_bot(
     session: Annotated[AsyncSession, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     if principal.silenced:
         raise HTTPException(status_code=403, detail={"code": "INSTANCE_SILENCED"})
@@ -3987,6 +4043,6 @@ async def federation_uninstall_bot(
         user=installer, grant=cast(Any, None), access_token="", cookie_authenticated=False
     )
     await _uninstall_bot_from_local_guild(
-        guild, payload.application_ref, auth, session, redis, settings
+        guild, payload.application_ref, auth, session, redis, settings, snowflake
     )
     return Response(status_code=204)

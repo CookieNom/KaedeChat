@@ -41,6 +41,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "ONBOARDING_CHANGED": "Another administrator changed the welcome setup. Reload it before saving your changes.",
     "ONBOARDING_DISABLED": "The welcome setup is not enabled for this guild. Return to the guild to continue.",
     "ONBOARDING_INVALID_ROLE": "Choose a role from this guild that does not grant moderation or administrator permissions, including through channel permissions.",
+    "WELCOME_INVALID_CHANNEL": "Choose an available, unencrypted text channel in this guild.",
     "ONBOARDING_INVALID_CHANNEL": "One of the selected welcome channels is unavailable or not allowed. Refresh the channel list and choose an available channel in this guild.",
     "VOICE_CLIENT_UPDATE_REQUIRED": "Update your Kaede client to join encrypted voice calls.",
     "VOICE_ACTIVE_ELSEWHERE": "Your account is already connected to voice on another device. Disconnect there or use the option to move the call to this device.",

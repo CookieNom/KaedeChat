@@ -130,6 +130,8 @@ export interface Guild {
   permissions?: string;
   actor_highest_role_id?: string;
   permission_generation: string;
+  welcome_enabled?: boolean;
+  system_channel_id?: string | null;
   federated_history_policy?: 'disabled' | 'full_retained';
   history_policy_generation?: string;
   unavailable: boolean;

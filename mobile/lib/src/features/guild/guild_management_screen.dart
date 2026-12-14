@@ -1039,6 +1039,8 @@ final class _OverviewTabState extends State<_OverviewTab> {
   late final _name = TextEditingController(text: widget.guild.name);
   late final _description =
       TextEditingController(text: widget.guild.description ?? '');
+  late var _welcome = widget.guild.welcomeEnabled;
+  late var _destination = widget.guild.systemChannelId ?? '';
   late var _history = widget.guild.federatedHistoryPolicy;
   var _notification = 'mentions';
   String? _notificationError;
@@ -1058,6 +1060,8 @@ final class _OverviewTabState extends State<_OverviewTab> {
       _guild = widget.guild;
       _name.text = widget.guild.name;
       _description.text = widget.guild.description ?? '';
+      _welcome = widget.guild.welcomeEnabled;
+      _destination = widget.guild.systemChannelId ?? '';
       _history = widget.guild.federatedHistoryPolicy;
       if (oldWidget.guild.ref != widget.guild.ref) {
         _notification = 'mentions';
@@ -1116,6 +1120,61 @@ final class _OverviewTabState extends State<_OverviewTab> {
     super.dispose();
   }
 
+  Widget _welcomeSettings(BuildContext context) {
+    final labels = L10n.of(context);
+    final channels = _guild.channels
+        .where((channel) =>
+            channel.type == ChannelType.text &&
+            channel.encryptionMode == 'plaintext')
+        .toList();
+    final missing = _destination.isNotEmpty &&
+        !channels.any((channel) => channel.ref.id.value == _destination);
+    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+      SwitchListTile.adaptive(
+        contentPadding: EdgeInsets.zero,
+        title: Text(labels.welcome_messages),
+        subtitle: Text(labels.welcome_hint),
+        value: _welcome,
+        onChanged: _busy ? null : (value) => setState(() => _welcome = value),
+      ),
+      if (_welcome) ...[
+        const SizedBox(height: 12),
+        DropdownButtonFormField<String>(
+          key: ValueKey(_destination),
+          initialValue: _destination,
+          isExpanded: true,
+          decoration: InputDecoration(
+            labelText: labels.welcome_channel,
+            helperMaxLines: 5,
+            helperText: channels.isEmpty
+                ? labels.welcome_empty
+                : missing
+                    ? labels.welcome_replace
+                    : _destination.isEmpty
+                        ? labels.welcome_default
+                        : labels.welcome_visibility,
+          ),
+          items: [
+            DropdownMenuItem(value: '', child: Text(labels.welcome_auto)),
+            if (missing)
+              DropdownMenuItem(
+                  value: _destination,
+                  enabled: false,
+                  child: Text(labels.welcome_missing)),
+            for (final channel in channels)
+              DropdownMenuItem(
+                  value: channel.ref.id.value,
+                  child: Text('# ${channel.name}',
+                      overflow: TextOverflow.ellipsis)),
+          ],
+          onChanged: _busy || (channels.isEmpty && !missing)
+              ? null
+              : (value) => setState(() => _destination = value ?? ''),
+        ),
+      ],
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) => _PageList(children: [
         _Panel(
@@ -1123,6 +1182,7 @@ final class _OverviewTabState extends State<_OverviewTab> {
           subtitle: L10n.of(context)
               .ui_identity_and_presentation_are_federated_to_ev_1b8fac78,
           child: Column(children: [
+            if (_busy) const LinearProgressIndicator(),
             Row(children: [
               GuildIcon(guild: _guild, size: 64, borderRadius: 19),
               SizedBox(width: 14),
@@ -1214,6 +1274,12 @@ final class _OverviewTabState extends State<_OverviewTab> {
               enabled: widget.canManage,
             ),
             SizedBox(height: 16),
+            if (widget.canManage) ...[
+              const Divider(),
+              _welcomeSettings(context),
+              const SizedBox(height: 16),
+              const Divider(),
+            ],
             SettingsChoiceRow(
               title: L10n.of(context).ui_federated_message_history_298c1048,
               subtitle: L10n.of(context)
@@ -1234,6 +1300,8 @@ final class _OverviewTabState extends State<_OverviewTab> {
                   hasChanges: () =>
                       _name.text.trim() != _guild.name ||
                       _description.text.trim() != (_guild.description ?? '') ||
+                      _welcome != _guild.welcomeEnabled ||
+                      _destination != (_guild.systemChannelId ?? '') ||
                       _history != _guild.federatedHistoryPolicy,
                   onPressed: _busy || !widget.canManage ? null : _save,
                   icon: Icon(Icons.save_outlined),
@@ -1357,6 +1425,9 @@ final class _OverviewTabState extends State<_OverviewTab> {
         'name': _name.text.trim(),
         'description':
             _description.text.trim().isEmpty ? null : _description.text.trim(),
+        'welcome_enabled': _welcome,
+        if (_destination != (_guild.systemChannelId ?? ''))
+          'system_channel_id': _destination.isEmpty ? null : _destination,
         'federated_history_policy': _history,
       });
       final updated = await widget.changed('Guild saved');
@@ -2185,6 +2256,7 @@ final class _RolesTab extends StatefulWidget {
 }
 
 final class _RolesTabState extends State<_RolesTab> {
+  bool _savingIcon = false;
   late List<KaedeRole> _roles = [...widget.guild.roles]
     ..sort((a, b) => b.position.compareTo(a.position));
 
@@ -2201,6 +2273,9 @@ final class _RolesTabState extends State<_RolesTab> {
   @override
   Widget build(BuildContext context) => Scaffold(
         backgroundColor: settingsSurface(context),
+        bottomNavigationBar: _savingIcon
+            ? const SafeArea(child: LinearProgressIndicator())
+            : null,
         body: ReorderableListView.builder(
           buildDefaultDragHandles: false,
           padding: EdgeInsets.all(14),
@@ -2313,8 +2388,9 @@ final class _RolesTabState extends State<_RolesTab> {
           },
         ),
         floatingActionButton: FloatingActionButton.extended(
-            onPressed: widget.actorRef == widget.guild.ownerRef ||
-                    widget.guild.allows(Permission.manageRoles)
+            onPressed: !_savingIcon &&
+                    (widget.actorRef == widget.guild.ownerRef ||
+                        widget.guild.allows(Permission.manageRoles))
                 ? () => _edit(null)
                 : null,
             icon: Icon(Icons.add_rounded),
@@ -2322,7 +2398,7 @@ final class _RolesTabState extends State<_RolesTab> {
       );
 
   bool _canMove(KaedeRole role) {
-    if (_isEveryoneRole(role)) return false;
+    if (_savingIcon || _isEveryoneRole(role)) return false;
     return widget.guild.allows(Permission.manageRoles) &&
             guildActorCanManageRole(
               guild: widget.guild,
@@ -2369,6 +2445,8 @@ final class _RolesTabState extends State<_RolesTab> {
         return;
       }
     }
+    if (!mounted) return;
+    if (draft.iconFile != null) setState(() => _savingIcon = true);
     KaedeRole? saved;
     try {
       if (draft.delete && role != null) {
@@ -2402,6 +2480,7 @@ final class _RolesTabState extends State<_RolesTab> {
           contentType: contentType,
           file: File(iconFile.path),
         );
+        if (!mounted) return;
         _upsertRole(saved);
       } else if (saved != null && draft.removeIcon && saved.iconHash != null) {
         saved =
@@ -2423,6 +2502,8 @@ final class _RolesTabState extends State<_RolesTab> {
       }
     } on Object catch (error) {
       if (mounted) _tabError(context, 'Could not update role', error);
+    } finally {
+      if (mounted && _savingIcon) setState(() => _savingIcon = false);
     }
   }
 
@@ -5867,7 +5948,7 @@ final class _WebhooksTabState extends State<_WebhooksTab> {
   List<Map<String, Object?>> _items = const [];
   var _loading = true;
   String? _busyWebhook;
-  var _uploadProgress = 0;
+  int? _uploadProgress;
   @override
   void initState() {
     super.initState();
@@ -5991,17 +6072,17 @@ final class _WebhooksTabState extends State<_WebhooksTab> {
                         ),
                       ],
                     )),
-              if (_busyWebhook != null && _uploadProgress > 0)
+              if (_uploadProgress case final progress?)
                 Padding(
                   padding: EdgeInsets.fromLTRB(12, 4, 12, 0),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
                       Text(
-                        _uploadProgress < 100
+                        progress < 100
                             ? L10n.of(context)
                                 .ui_uploading_webhook_avatar_value0_f73e9506(
-                                    (_uploadProgress).toString())
+                                    progress.toString())
                             : L10n.of(context)
                                 .ui_upload_complete_running_media_safety_checks_47ba9a1d,
                         style: TextStyle(
@@ -6012,8 +6093,8 @@ final class _WebhooksTabState extends State<_WebhooksTab> {
                       SizedBox(height: 6),
                       LinearProgressIndicator(
                         key: Key('webhook-avatar-upload-progress'),
-                        value: _uploadProgress < 100
-                            ? _uploadProgress / 100
+                        value: progress > 0 && progress < 100
+                            ? progress / 100
                             : null,
                       ),
                     ],
@@ -6191,7 +6272,7 @@ final class _WebhooksTabState extends State<_WebhooksTab> {
       if (mounted) {
         setState(() {
           _busyWebhook = null;
-          _uploadProgress = 0;
+          _uploadProgress = null;
         });
       }
     }
@@ -8592,10 +8673,22 @@ final List<GuildAuditActionDefinition> guildAuditActionDefinitions = [
   ),
   GuildAuditActionDefinition(
     actionType: 15,
+    targetType: 'channel_overwrite',
+    label: L10n.current.ui_channel_permissions_removed_4585d6e4,
+  ),
+  GuildAuditActionDefinition(
+    actionType: 16,
+    targetType: 'channel_order',
+    label: L10n.current.ui_channel_order_updated_691b36eb,
+  ),
+  GuildAuditActionDefinition(
+    actionType: 15,
+    targetType: 'channel',
     label: L10n.current.ui_channel_permissions_updated_7c7e5fbf,
   ),
   GuildAuditActionDefinition(
     actionType: 16,
+    targetType: 'channel',
     label: L10n.current.ui_channel_permissions_removed_4585d6e4,
   ),
   GuildAuditActionDefinition(
@@ -8826,6 +8919,22 @@ final List<GuildAuditActionDefinition> guildAuditActionDefinitions = [
     label: L10n.current.ui_member_quarantined_by_automod_554276b5,
     tone: GuildAuditActionTone.danger,
   ),
+  const GuildAuditActionDefinition(
+      actionType: 163, label: 'Onboarding question created'),
+  const GuildAuditActionDefinition(
+      actionType: 164, label: 'Onboarding question updated'),
+  const GuildAuditActionDefinition(
+      actionType: 165, label: 'Onboarding question deleted'),
+  const GuildAuditActionDefinition(
+      actionType: 166, label: 'Onboarding created'),
+  const GuildAuditActionDefinition(
+      actionType: 167, label: 'Onboarding updated'),
+  const GuildAuditActionDefinition(
+      actionType: 190, label: 'Server guide created'),
+  const GuildAuditActionDefinition(
+      actionType: 191, label: 'Server guide updated'),
+  const GuildAuditActionDefinition(actionType: 1000, label: 'Member joined'),
+  const GuildAuditActionDefinition(actionType: 1001, label: 'Member left'),
   GuildAuditActionDefinition(
       actionType: 192,
       label: L10n.current.ui_voice_channel_status_set_7459c4e8),
@@ -9147,6 +9256,8 @@ String guildAuditSummary(
 }) {
   final code = guildAuditActionCode(item);
   final targetType = '${item['target_type'] ?? ''}';
+  if (code == 1000) return '$actorName joined the server';
+  if (code == 1001) return '$actorName left the server';
   final verb = switch (code) {
     1 => 'updated',
     10 => 'created',
@@ -9155,6 +9266,8 @@ String guildAuditSummary(
     12 => 'deleted',
     13 => 'added permissions to',
     14 => 'updated permissions for',
+    15 when targetType == 'channel_overwrite' => 'removed permissions for',
+    16 when targetType == 'channel_order' => 'reordered',
     15 => 'updated permissions for',
     16 => 'removed a permission override from',
     17 => 'synced permissions for',
@@ -9213,6 +9326,13 @@ String guildAuditSummary(
     144 => 'flagged a message from',
     145 => 'timed out',
     146 => 'quarantined',
+    163 => 'created',
+    164 => 'updated',
+    165 => 'deleted',
+    166 => 'created onboarding for',
+    167 => 'updated onboarding for',
+    190 => 'created the guide for',
+    191 => 'updated the guide for',
     192 => 'set the voice status for',
     193 => 'removed the voice status from',
     _ => 'performed an action on',

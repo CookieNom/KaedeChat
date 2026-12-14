@@ -175,6 +175,7 @@
       staticOptions={actorOptions}
       value={actorFilter ? [actorFilter] : []}
       optional
+      searchPlaceholder={$t('ui_search_members_6497fc6f')}
       placeholder={$t('ui_everyone_da2e5dc5')}
       disabled={loading}
       onChange={chooseActor}
@@ -191,7 +192,9 @@
           aria-label={$t('ui_filter_by_an_exact_moderator_reference_e56f8069')}
           aria-describedby={actorReferenceError ? 'audit-actor-reference-error' : undefined}
         />
-        <button type="submit" disabled={loading}>{$t('ui_apply_31e392d1')}</button>
+        <button type="submit" disabled={loading || !actorReferenceInput.trim()}
+          >{$t('ui_apply_31e392d1')}</button
+        >
       </div>
     </label>
     {#if actorReferenceError}
@@ -299,8 +302,16 @@
     display: grid;
     grid-template-columns: minmax(10rem, 1fr) minmax(14rem, 1.35fr) minmax(10rem, 1fr) auto;
     gap: 0.75rem;
-    align-items: end;
-    margin-bottom: 1rem;
+    align-items: start;
+  }
+  .audit-toolbar > *,
+  .audit-toolbar select,
+  .audit-copy {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .audit-toolbar select {
+    width: 100%;
   }
   .audit-toolbar label {
     display: grid;
@@ -347,6 +358,7 @@
     font-weight: 500;
   }
   .audit-refresh {
+    margin-top: 1.4rem;
     display: inline-flex;
     gap: 0.4rem;
     align-items: center;
@@ -442,9 +454,17 @@
     cursor: not-allowed;
     opacity: 0.6;
   }
-  @container (max-width: 720px) {
+  @container (max-width: 900px) {
+    .audit-toolbar {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @container (max-width: 580px) {
     .audit-toolbar {
       grid-template-columns: minmax(0, 1fr);
+    }
+    .audit-refresh {
+      margin-top: 0;
     }
     .audit-title {
       flex-direction: column;

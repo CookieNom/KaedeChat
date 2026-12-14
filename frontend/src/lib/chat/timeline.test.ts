@@ -52,6 +52,11 @@ describe('buildTimeline', () => {
     }));
     const encrypted = { ...message('12'), e2ee: { operation: 'create' }, e2ee_verified: false };
     expect(buildTimeline(controls)).toEqual([]);
+    const join = { ...message('11'), message_type: 7 };
+    expect(buildTimeline([join, message('12')]).slice(1)).toMatchObject([
+      { message: join, compact: false },
+      { message: { id: '12' }, compact: false }
+    ]);
     const items = buildTimeline([...controls, encrypted], {
       id: '9',
       origin_domain: 'chat.example'

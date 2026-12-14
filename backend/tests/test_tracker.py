@@ -1293,8 +1293,10 @@ async def test_self_assignment_respects_member_interaction_blocks(
 
 
 @pytest.mark.asyncio
-async def test_cross_lane_move_normalizes_both_lanes_and_completion_state(
+@pytest.mark.parametrize("same_lane", [False, True])
+async def test_task_move_permissions_order_and_completion(
     monkeypatch: pytest.MonkeyPatch,
+    same_lane: bool,
 ) -> None:
     now = datetime(2026, 8, 26, 12, tzinfo=UTC)
     actor = user()
@@ -1361,13 +1363,15 @@ async def test_cross_lane_move_normalizes_both_lanes_and_completion_state(
         )
 
     moving = task(1, source_lane, 0)
+    creator = user(user_id=9) if same_lane else actor
+    moving.creator_id = creator.id
     source_tail = task(2, source_lane, 1)
     target_head = task(3, target_lane, 0)
     target_tail = task(4, target_lane, 1)
     context = TrackerContext(
-        access=cast(Any, SimpleNamespace()),
+        access=cast(Any, SimpleNamespace(guild=object(), channel=object())),
         board=board,
-        permissions=int(Permission.EDIT_OWN_TRACKER_TASKS),
+        permissions=int(Permission.VIEW_CHANNEL | Permission.CREATE_TRACKER_TASKS),
     )
     session = SimpleNamespace(add=lambda _row: None, commit=AsyncMock(), refresh=AsyncMock())
     queued: list[tuple[str, dict[str, object]]] = []
@@ -1377,12 +1381,16 @@ async def test_cross_lane_move_normalizes_both_lanes_and_completion_state(
         "ordered_tasks",
         AsyncMock(return_value=[moving, source_tail, target_head, target_tail]),
     )
-    monkeypatch.setattr(tracker_service, "lane_by_ref", AsyncMock(return_value=target_lane))
-    monkeypatch.setattr(tracker_service, "require_task_edit", AsyncMock(return_value=1))
+    destination = source_lane if same_lane else target_lane
+    monkeypatch.setattr(tracker_service, "lane_by_ref", AsyncMock(return_value=destination))
+    edit = AsyncMock(return_value=1)
+    require = AsyncMock(return_value=context.permissions)
+    monkeypatch.setattr(tracker_service, "require_task_edit", edit)
+    monkeypatch.setattr(tracker_service, "require_permissions", require)
     monkeypatch.setattr(
         tracker_service,
         "task_users",
-        AsyncMock(return_value={(actor.id, actor.origin_domain): actor}),
+        AsyncMock(return_value={(creator.id, creator.origin_domain): creator}),
     )
     monkeypatch.setattr(
         tracker_service,
@@ -1399,15 +1407,24 @@ async def test_cross_lane_move_normalizes_both_lanes_and_completion_state(
         auth(actor),
         EntityRef("50"),
         EntityRef("1"),
-        TrackerTaskMove(lane_id="61", position=1),
+        TrackerTaskMove(lane_id=str(destination.id), position=1),
         now.isoformat(),
     )
 
-    assert (moving.lane_id, moving.lane_domain) == (61, "home.example")
+    assert (moving.lane_id, moving.lane_domain) == (destination.id, "home.example")
     assert source_tail.position == 0
-    assert [target_head.position, moving.position, target_tail.position] == [0, 1, 2]
-    assert moving.completed_at is not None
-    assert rendered["lane_id"] == "61"
+    assert moving.position == 1
+    assert rendered["lane_id"] == str(destination.id)
+    if same_lane:
+        edit.assert_not_awaited()
+        assert (
+            require.await_args.args[-1] == Permission.VIEW_CHANNEL | Permission.CREATE_TRACKER_TASKS
+        )
+        assert moving.completed_at is None
+    else:
+        edit.assert_awaited_once()
+        assert [target_head.position, target_tail.position] == [0, 2]
+        assert moving.completed_at is not None
     session.commit.assert_awaited_once()
     assert [event_type for event_type, _payload in queued] == [
         "TRACKER_BOARD_UPDATE",

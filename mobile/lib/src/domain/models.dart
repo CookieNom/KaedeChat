@@ -1336,6 +1336,8 @@ final class KaedeGuild {
     this.stickerMaxBytes = 5 * 1024 * 1024,
     this.stickerBackgroundRemovalEnabled = false,
     this.federatedHistoryPolicy = 'disabled',
+    this.welcomeEnabled = true,
+    this.systemChannelId,
     this.actorHighestRoleId,
     this.syncStatus,
     this.syncErrorCode,
@@ -1369,6 +1371,8 @@ final class KaedeGuild {
           _boolean(json['sticker_background_removal_enabled']),
       federatedHistoryPolicy:
           _string(json['federated_history_policy']) ?? 'disabled',
+      welcomeEnabled: json['welcome_enabled'] != false,
+      systemChannelId: _string(json['system_channel_id']),
       actorHighestRoleId: _string(json['actor_highest_role_id']),
       syncStatus: _string(json['sync_status']),
       syncErrorCode: _string(json['sync_error_code']),
@@ -1397,6 +1401,8 @@ final class KaedeGuild {
   final int stickerMaxBytes;
   final bool stickerBackgroundRemovalEnabled;
   final String federatedHistoryPolicy;
+  final bool welcomeEnabled;
+  final String? systemChannelId;
   final String? actorHighestRoleId;
   final String? syncStatus;
   final String? syncErrorCode;
@@ -1427,6 +1433,8 @@ final class KaedeGuild {
         'sticker_max_bytes': stickerMaxBytes,
         'sticker_background_removal_enabled': stickerBackgroundRemovalEnabled,
         'federated_history_policy': federatedHistoryPolicy,
+        'welcome_enabled': welcomeEnabled,
+        'system_channel_id': systemChannelId,
         'actor_highest_role_id': actorHighestRoleId,
         'sync_status': syncStatus,
         'sync_error_code': syncErrorCode,
@@ -1463,6 +1471,8 @@ final class KaedeGuild {
         stickerMaxBytes: stickerMaxBytes,
         stickerBackgroundRemovalEnabled: stickerBackgroundRemovalEnabled,
         federatedHistoryPolicy: federatedHistoryPolicy,
+        welcomeEnabled: welcomeEnabled,
+        systemChannelId: systemChannelId,
         actorHighestRoleId: actorHighestRoleId,
         syncStatus: syncStatus,
         syncErrorCode: syncErrorCode,
@@ -1494,6 +1504,8 @@ final class KaedeGuild {
         stickerMaxBytes: stickerMaxBytes,
         stickerBackgroundRemovalEnabled: stickerBackgroundRemovalEnabled,
         federatedHistoryPolicy: federatedHistoryPolicy,
+        welcomeEnabled: welcomeEnabled,
+        systemChannelId: systemChannelId,
         actorHighestRoleId: actorHighestRoleId,
         syncStatus: syncStatus,
         syncErrorCode: syncErrorCode,

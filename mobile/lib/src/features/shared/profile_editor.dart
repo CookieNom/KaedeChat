@@ -1,10 +1,13 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
+import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
+import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/domain/reaction_emoji.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
@@ -275,7 +278,7 @@ class _EditorState extends ConsumerState<_Editor> {
     final strings = L10n.of(context);
     final limit = switch (widget.field) {
       ProfileField.name => 100,
-      ProfileField.bio => 500,
+      ProfileField.bio => BioField.maxLength,
       ProfileField.status => 128
     };
     final expiry = widget.user.statusExpiresAt?.toLocal();
@@ -317,49 +320,52 @@ class _EditorState extends ConsumerState<_Editor> {
                     mainAxisSize: MainAxisSize.min,
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      TextField(
-                          controller: text,
-                          enabled: !saving,
-                          autofocus: true,
-                          autofillHints: null,
-                          maxLines: status
-                              ? 3
-                              : widget.field == ProfileField.bio
-                                  ? 5
-                                  : 1,
-                          minLines: 1,
-                          maxLength: limit,
-                          onChanged: (_) => setState(() {}),
-                          decoration: InputDecoration(
-                            hintText: status
-                                ? strings.status_hint
-                                : widget.field == ProfileField.name
-                                    ? widget.user.username
-                                    : null,
-                            errorText: tooLong
-                                ? strings.profile_too_long(
-                                    value.runes.length - limit)
-                                : null,
-                            prefixIcon: status
-                                ? IconButton(
-                                    tooltip: strings.status_choose_emoji,
-                                    onPressed: saving ? null : pickEmoji,
-                                    icon: emoji.isEmpty
-                                        ? const Icon(
-                                            Icons.add_reaction_outlined)
-                                        : Text(emoji,
-                                            style:
-                                                const TextStyle(fontSize: 22)))
-                                : null,
-                            suffixIcon: emoji.isEmpty
-                                ? null
-                                : IconButton(
-                                    tooltip: strings.status_remove_emoji,
-                                    onPressed: saving
-                                        ? null
-                                        : () => setState(() => emoji = ''),
-                                    icon: const Icon(Icons.close)),
-                          )),
+                      if (widget.field == ProfileField.bio)
+                        BioField(
+                            controller: text,
+                            enabled: !saving,
+                            autofocus: true,
+                            onChanged: () => setState(() {}))
+                      else
+                        TextField(
+                            controller: text,
+                            enabled: !saving,
+                            autofocus: true,
+                            autofillHints: null,
+                            maxLines: status ? 3 : 1,
+                            minLines: 1,
+                            maxLength: limit,
+                            onChanged: (_) => setState(() {}),
+                            decoration: InputDecoration(
+                              hintText: status
+                                  ? strings.status_hint
+                                  : widget.field == ProfileField.name
+                                      ? widget.user.username
+                                      : null,
+                              errorText: tooLong
+                                  ? strings.profile_too_long(
+                                      value.runes.length - limit)
+                                  : null,
+                              prefixIcon: status
+                                  ? IconButton(
+                                      tooltip: strings.status_choose_emoji,
+                                      onPressed: saving ? null : pickEmoji,
+                                      icon: emoji.isEmpty
+                                          ? const Icon(
+                                              Icons.add_reaction_outlined)
+                                          : Text(emoji,
+                                              style: const TextStyle(
+                                                  fontSize: 22)))
+                                  : null,
+                              suffixIcon: emoji.isEmpty
+                                  ? null
+                                  : IconButton(
+                                      tooltip: strings.status_remove_emoji,
+                                      onPressed: saving
+                                          ? null
+                                          : () => setState(() => emoji = ''),
+                                      icon: const Icon(Icons.close)),
+                            )),
                       if (status) ...[
                         DropdownButtonFormField<int>(
                             key: ValueKey<int>(duration),
@@ -726,4 +732,208 @@ class ProfileStatusBubble extends StatelessWidget {
                       ]))))
         ]);
       });
+}
+
+class BioText extends StatelessWidget {
+  const BioText(this.value, {required this.viewerHome, super.key});
+  final Domain? viewerHome;
+  final String value;
+  static final _token =
+      RegExp(r'<a?:\w{2,32}:[1-9]\d{0,18}@[A-Za-z0-9.-]{1,253}>');
+
+  @override
+  Widget build(BuildContext context) {
+    final spans = <InlineSpan>[];
+    var start = 0;
+    for (final match in _token.allMatches(value)) {
+      final emoji = tryParseReactionEmoji(match[0]!);
+      if (emoji?.customRef case final ref?) {
+        spans.add(TextSpan(text: value.substring(start, match.start)));
+        final url = profileEmojiUrl(viewerHome, ref);
+        final label = emoji!.label;
+        if (url == null) {
+          spans.add(TextSpan(text: label));
+        } else {
+          spans.add(WidgetSpan(
+              alignment: PlaceholderAlignment.middle,
+              child: CachedNetworkImage(
+                imageUrl: url.toString(),
+                imageBuilder: (_, image) => Image(
+                    image: image, width: 20, height: 20, semanticLabel: label),
+                placeholder: (_, __) => Text(label),
+                errorWidget: (_, __, ___) => Text(label),
+              )));
+        }
+        start = match.end;
+      }
+    }
+    spans.add(TextSpan(text: value.substring(start)));
+    return Text.rich(TextSpan(children: spans),
+        style: const TextStyle(height: 1.4));
+  }
+}
+
+class BioField extends ConsumerStatefulWidget {
+  const BioField(
+      {required this.controller,
+      required this.enabled,
+      this.autofocus = false,
+      this.onChanged,
+      super.key});
+  static const maxLength = 500;
+  static int length(String text) => text.trim().runes.length;
+
+  final TextEditingController controller;
+  final bool enabled;
+  final bool autofocus;
+  final VoidCallback? onChanged;
+
+  @override
+  ConsumerState<BioField> createState() => _BioFieldState();
+}
+
+class _BioFieldState extends ConsumerState<BioField> {
+  final _focus = FocusNode();
+  static final _shortcode = RegExp(r'(?:^|\s):([\w.+-]*):?$');
+  Future<List<ComposerCustomEmoji>>? _custom;
+  bool _picking = false;
+
+  @override
+  void dispose() {
+    _focus.dispose();
+    super.dispose();
+  }
+
+  RegExpMatch? get _completion {
+    final value = widget.controller.value;
+    if (!value.selection.isValid || !value.selection.isCollapsed) return null;
+    return _shortcode
+        .firstMatch(value.text.substring(0, value.selection.start));
+  }
+
+  void _insert(String emoji, TextSelection selection) {
+    final controller = widget.controller;
+    final start = selection.isValid ? selection.start : controller.text.length;
+    final end = selection.isValid ? selection.end : start;
+    final next = controller.text.replaceRange(start, end, emoji);
+    controller.value = TextEditingValue(
+        text: next,
+        selection: TextSelection.collapsed(offset: start + emoji.length));
+    widget.onChanged?.call();
+    _focus.requestFocus();
+  }
+
+  Future<void> _pick() async {
+    if (_picking || !widget.enabled) return;
+    final selection = widget.controller.selection;
+    setState(() => _picking = true);
+    final emoji = await showModalBottomSheet<String>(
+      context: context,
+      isScrollControlled: true,
+      useSafeArea: true,
+      showDragHandle: true,
+      builder: (_) => ComposerEmojiPicker(
+        loader: ref.read(mobileControllerProvider.notifier).repository.emojis,
+        channel: null,
+        categories: defaultComposerEmojiCategories,
+      ),
+    );
+    if (!mounted) return;
+    setState(() => _picking = false);
+    if (emoji != null && widget.enabled) _insert(emoji, selection);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = L10n.of(context);
+    return Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          ValueListenableBuilder(
+            valueListenable: widget.controller,
+            builder: (context, value, _) {
+              final length = BioField.length(value.text);
+              final excess = length - BioField.maxLength;
+              return TextField(
+                controller: widget.controller,
+                enabled: widget.enabled,
+                focusNode: _focus,
+                autofocus: widget.autofocus,
+                maxLines: widget.autofocus ? 5 : 3,
+                minLines: widget.autofocus ? 1 : 3,
+                onChanged: (_) => widget.onChanged?.call(),
+                decoration: InputDecoration(
+                  labelText:
+                      widget.autofocus ? null : strings.ui_about_me_974d6f90,
+                  counterText: '$length/${BioField.maxLength}',
+                  errorMaxLines: 3,
+                  errorText:
+                      excess > 0 ? strings.profile_too_long(excess) : null,
+                  suffixIcon: IconButton(
+                      tooltip: strings.ui_add_emoji_a3203c4a,
+                      onPressed: widget.enabled && !_picking ? _pick : null,
+                      icon: const Icon(Icons.emoji_emotions_outlined)),
+                ),
+              );
+            },
+          ),
+          ListenableBuilder(
+              listenable: Listenable.merge([widget.controller, _focus]),
+              builder: (context, _) {
+                final match = _completion;
+                if (!widget.enabled || !_focus.hasFocus || match == null) {
+                  return const SizedBox.shrink();
+                }
+                final query = match[1]!.toLowerCase();
+                final selection = TextSelection(
+                    baseOffset: match.start + match[0]!.indexOf(':'),
+                    extentOffset: match.end);
+                _custom ??= ref
+                    .read(mobileControllerProvider.notifier)
+                    .repository
+                    .emojis()
+                    .then((items) => composerCustomEmojis(items, null));
+                return FutureBuilder<List<ComposerCustomEmoji>>(
+                    future: _custom,
+                    builder: (context, snapshot) {
+                      final choices = <String>[
+                        for (final item
+                            in snapshot.data ?? const <ComposerCustomEmoji>[])
+                          if (item.name.toLowerCase().contains(query))
+                            item.token,
+                        for (final entry
+                            in defaultComposerEmojiCategories.entries)
+                          if (entry.key.toLowerCase().contains(query))
+                            ...entry.value,
+                      ];
+                      if (choices.isEmpty) {
+                        if (snapshot.hasError) {
+                          return Text(strings.ui_could_not_load_emoji_a6afbb2f);
+                        }
+                        if (snapshot.connectionState ==
+                            ConnectionState.waiting) {
+                          return const LinearProgressIndicator();
+                        }
+                        return const SizedBox.shrink();
+                      }
+                      return SizedBox(
+                          height: 48,
+                          child: ListView.builder(
+                              scrollDirection: Axis.horizontal,
+                              itemCount: choices.length,
+                              itemBuilder: (context, index) {
+                                final item = choices[index];
+                                return IconButton(
+                                    tooltip:
+                                        tryParseReactionEmoji(item)?.label ??
+                                            item,
+                                    onPressed: () => _insert(item, selection),
+                                    icon: ReactionEmojiGlyph(
+                                        emoji: item, size: 26));
+                              }));
+                    });
+              })
+        ]);
+  }
 }

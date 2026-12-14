@@ -134,6 +134,7 @@ from app.chat.allowed_mentions import (
     contains_mention_tokens,
     resolve_allowed_mentions_projection,
 )
+from app.chat.audit import add_audit_entry
 from app.chat.channel_access import (
     ChannelAccess,
     effective_channel_nsfw,
@@ -3975,6 +3976,21 @@ async def put_local_command_permissions(
         guild,
         application,
         command,
+    )
+    await add_audit_entry(
+        session,
+        snowflake,
+        guild,
+        actor,
+        121,
+        target_type="application_command",
+        target_ref={
+            "id": str(scope_ref[0]),
+            "origin_domain": scope_ref[1],
+            "name": command.name if command else None,
+            "application_id": str(application.id),
+        },
+        changes=[{"key": "permission_count", "new_value": len(normalized)}],
     )
     queue_postcommit_dispatch(
         session,
@@ -9956,6 +9972,7 @@ async def delete_original_interaction_response(
     session: Annotated[AsyncSession, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     interaction, _ = await bot_interaction(
         session,
@@ -9995,6 +10012,7 @@ async def delete_original_interaction_response(
             session,
             redis,
             settings,
+            snowflake,
         )
     stored.deleted_at = datetime.now(UTC)
     relay_destinations = await queue_interaction_response_relays(
@@ -10422,6 +10440,7 @@ async def delete_interaction_followup(
     session: Annotated[AsyncSession, Depends(get_session)],
     redis: Annotated[Redis, Depends(get_redis)],
     settings: Annotated[Settings, Depends(get_settings)],
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     interaction, _ = await bot_interaction(
         session,
@@ -10448,6 +10467,7 @@ async def delete_interaction_followup(
                 session,
                 redis,
                 settings,
+                snowflake,
             )
     stored.deleted_at = datetime.now(UTC)
     relay_destinations = await queue_interaction_response_relays(

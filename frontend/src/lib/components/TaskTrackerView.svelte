@@ -447,10 +447,17 @@
     }
   }
 
+  function canMoveTask(task: TrackerTask, lane: TrackerLane): boolean {
+    return (
+      canEditTask(task) ||
+      (canCreate && task.lane_id === lane.id && task.lane_domain === lane.origin_domain)
+    );
+  }
+
   function startPointer(event: PointerEvent, task: TrackerTask) {
     if (!event.isPrimary || event.button !== 0 || pointer) return;
     suppressClick = false;
-    if (!canEditTask(task) || activeFilterCount || actionBusy) return;
+    if ((!canCreate && !canEditTask(task)) || activeFilterCount || actionBusy) return;
     if (event.pointerType === 'touch' && !(event.target as Element).closest('.drag-grip')) return;
     pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, task };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
@@ -460,6 +467,11 @@
     const hit = document.elementFromPoint(dragX, dragY);
     const lane = hit?.closest<HTMLElement>('[data-drop-lane]');
     dropLaneKey = lane && trackerRoot?.contains(lane) ? lane.dataset.dropLane! : '';
+    const target = visibleLanes.find((candidate) => entityKey(candidate) === dropLaneKey);
+    if (!pointer || !target || !canMoveTask(pointer.task, target)) {
+      dropLaneKey = '';
+      return;
+    }
     const row = hit?.closest<HTMLElement>('[data-task-index]');
     if (row) {
       const bounds = row.getBoundingClientRect();
@@ -587,7 +599,7 @@
     const lane = visibleLanes.find((candidate) => entityKey(candidate) === dropLaneKey);
     const index = dropIndex;
     clearDrag();
-    if (!task || !lane || activeFilterCount || actionBusy || !canEditTask(task)) return;
+    if (!task || !lane || activeFilterCount || actionBusy || !canMoveTask(task, lane)) return;
     const position = trackerDropPosition(task, lane, trackerTasksForLane(board, lane), index);
     if (position === null) return;
     void moveTask(task, lane, position);
@@ -607,7 +619,7 @@
   }
 
   async function moveTask(task: TrackerTask, lane: TrackerLane, position: number) {
-    if (!board || !canEditTask(task) || actionBusy) return;
+    if (!board || !canMoveTask(task, lane) || actionBusy) return;
     const previous = board;
     board = moveTaskInBoard(board, entityKey(task), lane, position);
     actionBusy = true;
@@ -943,25 +955,25 @@
           }
         ];
 
-        if (editable) {
-          if (activeFilterCount === 0) {
-            items.push(
-              { kind: 'separator', id: 'sep-task-order' },
-              {
-                id: 'move-task-up',
-                label: $t('ui_move_up_c66feb5e'),
-                disabled: actionBusy || taskIndex <= 0,
-                onSelect: () => void moveTask(task, lane, taskIndex - 1)
-              },
-              {
-                id: 'move-task-down',
-                label: $t('ui_move_down_40bb50da'),
-                disabled: actionBusy || taskIndex < 0 || taskIndex >= laneTasks.length - 1,
-                onSelect: () => void moveTask(task, lane, taskIndex + 1)
-              }
-            );
-          }
+        if (canMoveTask(task, lane) && activeFilterCount === 0) {
+          items.push(
+            { kind: 'separator', id: 'sep-task-order' },
+            {
+              id: 'move-task-up',
+              label: $t('ui_move_up_c66feb5e'),
+              disabled: actionBusy || taskIndex <= 0,
+              onSelect: () => void moveTask(task, lane, taskIndex - 1)
+            },
+            {
+              id: 'move-task-down',
+              label: $t('ui_move_down_40bb50da'),
+              disabled: actionBusy || taskIndex < 0 || taskIndex >= laneTasks.length - 1,
+              onSelect: () => void moveTask(task, lane, taskIndex + 1)
+            }
+          );
+        }
 
+        if (editable) {
           if (otherLanes.length > 0) {
             items.push(
               { kind: 'separator', id: 'sep-task-move' },
@@ -1449,8 +1461,7 @@
             <div class="lane-tasks" id={`tracker-lane-tasks-${lane.id}`}>
               {#each tasks as task, index (entityKey(task))}
                 {@const due = duePresentation(task)}
-                {@const editable = canEditTask(task)}
-                {@const movable = editable && activeFilterCount === 0}
+                {@const movable = canMoveTask(task, lane) && activeFilterCount === 0}
                 {@const taskId = taskDomId(task)}
                 <article
                   class:dragging={draggedTaskKey === entityKey(task)}
@@ -1548,34 +1559,36 @@
                         disabled={actionBusy || index === tasks.length - 1}
                         onclick={() => void moveTask(task, lane, index + 1)}>↓</button
                       >
-                      <label>
-                        <span class="visually-hidden"
-                          >{$t('ui_move_value0_to_another_status_82a591ec', {
-                            value0: String(task.key)
-                          })}</span
-                        >
-                        <select
-                          aria-label={`Move ${task.key} to status`}
-                          value={entityKey(lane)}
-                          disabled={actionBusy}
-                          onchange={(event) => {
-                            const target = lanes.find(
-                              (candidate) => entityKey(candidate) === event.currentTarget.value
-                            );
-                            if (target && entityKey(target) !== entityKey(lane)) {
-                              void moveTask(
-                                task,
-                                target,
-                                trackerTasksForLane(board, target).length
+                      {#if canEditTask(task)}
+                        <label>
+                          <span class="visually-hidden"
+                            >{$t('ui_move_value0_to_another_status_82a591ec', {
+                              value0: String(task.key)
+                            })}</span
+                          >
+                          <select
+                            aria-label={`Move ${task.key} to status`}
+                            value={entityKey(lane)}
+                            disabled={actionBusy}
+                            onchange={(event) => {
+                              const target = lanes.find(
+                                (candidate) => entityKey(candidate) === event.currentTarget.value
                               );
-                            }
-                          }}
-                        >
-                          {#each lanes as targetLane (entityKey(targetLane))}
-                            <option value={entityKey(targetLane)}>{targetLane.name}</option>
-                          {/each}
-                        </select>
-                      </label>
+                              if (target && entityKey(target) !== entityKey(lane)) {
+                                void moveTask(
+                                  task,
+                                  target,
+                                  trackerTasksForLane(board, target).length
+                                );
+                              }
+                            }}
+                          >
+                            {#each lanes as targetLane (entityKey(targetLane))}
+                              <option value={entityKey(targetLane)}>{targetLane.name}</option>
+                            {/each}
+                          </select>
+                        </label>
+                      {/if}
                     </div>
                   {/if}
                 </article>
@@ -2009,11 +2022,6 @@
     background: var(--surface-subtle);
     font: inherit;
     font-size: 0.73rem;
-  }
-
-  .task-move-controls option {
-    color: var(--text);
-    background: var(--surface-raised);
   }
 
   .tracker-search input {

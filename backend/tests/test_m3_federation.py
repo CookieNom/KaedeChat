@@ -4597,6 +4597,8 @@ def test_guild_snapshot_flattens_child_of_hidden_category() -> None:
         id=10,
         origin_domain="beta.localhost",
         next_event_seq=2,
+        welcome_enabled=False,
+        system_channel_id=12,
         name="Paper Lantern",
         description=None,
         icon_hash=None,
@@ -4705,6 +4707,8 @@ def test_guild_snapshot_flattens_child_of_hidden_category() -> None:
         next_member_cursor=("gamma.localhost", 77),
     )
 
+    assert payload["guild"]["welcome_enabled"] is False
+    assert payload["guild"]["system_channel_id"] == "12"
     assert payload["channels"][0]["parent_id"] is None
     assert payload["channels"][0]["parent_domain"] is None
     assert payload["member_snapshot_at"] == snapshot_at.isoformat()
@@ -4727,6 +4731,8 @@ def test_guild_snapshot_does_not_export_private_moderation_state() -> None:
         id=10,
         origin_domain="alpha.localhost",
         next_event_seq=2,
+        welcome_enabled=False,
+        system_channel_id=88,
         name="Private moderation",
         description=None,
         icon_hash=None,
@@ -4775,6 +4781,7 @@ def test_guild_snapshot_does_not_export_private_moderation_state() -> None:
         member_snapshot_at=datetime(2026, 7, 18, 12, 0, tzinfo=UTC),
     )
 
+    assert payload["guild"]["system_channel_id"] is None
     projected_member = payload["members"][0]
     assert "timeout_reason" not in projected_member
     assert "voice_flags" not in projected_member

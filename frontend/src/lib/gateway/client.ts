@@ -95,7 +95,9 @@ export class GatewayClient extends EventTarget {
         if (envelope && !this.#manualClose && generation === this.#nativeGeneration) {
           if ('native_status' in envelope) {
             const status = envelope.native_status;
-            if (status.state === 'connected') continue;
+            // Startup is already reported by connect(). Wait for READY/RESUMED
+            // before considering the native connection usable.
+            if (status.state === 'connecting' || status.state === 'connected') continue;
             this.#gatewayReady = false;
             this.#reportStatus({
               state: status.state === 'disconnected' ? 'offline' : 'reconnecting',
@@ -153,7 +155,7 @@ export class GatewayClient extends EventTarget {
       try {
         this.#receive(String(event.data));
       } catch {
-        this.#socket?.close(1002, 'Invalid gateway payload');
+        this.#socket?.close(GatewayCloseCode.DECODE_ERROR, 'Invalid gateway payload');
       }
     });
     socket.addEventListener('error', () => socket.close());
@@ -329,7 +331,7 @@ export class GatewayClient extends EventTarget {
     try {
       socket.send(JSON.stringify({ op: GatewayOp.VOICE_STATE_UPDATE, d: state }));
     } catch (caught) {
-      socket.close(1012, 'Gateway voice-state send failed');
+      socket.close(GatewayCloseCode.UNKNOWN_ERROR, 'Gateway voice-state send failed');
       throw caught;
     }
   }
@@ -346,7 +348,7 @@ export class GatewayClient extends EventTarget {
         hello.heartbeat_interval < 1_000 ||
         hello.heartbeat_interval > 120_000
       ) {
-        this.#socket?.close(1002, 'Invalid heartbeat interval');
+        this.#socket?.close(GatewayCloseCode.DECODE_ERROR, 'Invalid heartbeat interval');
         return;
       }
       const sessionId = sessionStorage.getItem('kaede.gateway.session');
@@ -361,14 +363,16 @@ export class GatewayClient extends EventTarget {
       }
       if (this.#heartbeat) clearInterval(this.#heartbeat);
       this.#heartbeatAcknowledged = true;
+      // Leave the same scheduling margin as mobile when a tab is throttled.
+      const cadence = Math.floor(hello.heartbeat_interval * 0.75);
       this.#heartbeat = setInterval(() => {
         if (!this.#heartbeatAcknowledged) {
-          this.#socket?.close(1012, 'Heartbeat not acknowledged');
+          this.#socket?.close(GatewayCloseCode.SESSION_TIMED_OUT, 'Heartbeat not acknowledged');
           return;
         }
         this.#heartbeatAcknowledged = false;
         this.#send({ op: GatewayOp.HEARTBEAT, d: this.#sequence });
-      }, hello.heartbeat_interval);
+      }, cadence);
       return;
     }
     if (envelope.op === GatewayOp.HEARTBEAT_ACK) {
@@ -442,7 +446,7 @@ export class GatewayClient extends EventTarget {
       return;
     }
     if (envelope.op === GatewayOp.RECONNECT) {
-      this.#socket?.close(1012);
+      this.#socket?.close(1000);
       return;
     }
     if (envelope.op === GatewayOp.INVALID_SESSION) {
@@ -477,7 +481,7 @@ export class GatewayClient extends EventTarget {
       try {
         this.#socket.send(JSON.stringify(command.browserPayload));
       } catch {
-        this.#socket.close(1012, 'Gateway command send failed');
+        this.#socket.close(GatewayCloseCode.UNKNOWN_ERROR, 'Gateway command send failed');
         return;
       }
       if (this.#pendingCommands.get(command.key) === command) {

@@ -1,3 +1,4 @@
+import { contentSafety, protectMessage } from './content-safety.svelte';
 import type { Message } from './types';
 
 export type TtsPlaybackMode = 'all' | 'current' | 'never';
@@ -98,20 +99,9 @@ export function shouldPlayTts(
   );
 }
 
-export function speakTtsMessage(
-  message: Pick<
-    Message,
-    | 'tts'
-    | 'content'
-    | 'channel_id'
-    | 'channel_domain'
-    | 'author'
-    | 'e2ee'
-    | 'e2ee_verified'
-    | 'decrypted_content'
-  >,
-  selectedChannelRef: string | null
-): void {
+export function speakTtsMessage(incoming: Message, selectedChannelRef: string | null): void {
+  if (!contentSafety.ready || !incoming.tts) return;
+  const message = protectMessage(incoming);
   const preferences = currentTtsPreferences();
   if (
     typeof speechSynthesis === 'undefined' ||

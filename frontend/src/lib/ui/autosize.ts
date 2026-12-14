@@ -16,15 +16,22 @@ export function autosizeTextarea(
     node.style.overflowY = node.scrollHeight > maxHeight ? 'auto' : 'hidden';
   }
 
-  node.addEventListener('input', resize);
-  queueMicrotask(resize);
+  let destroyed = false;
+  function scheduleResize() {
+    // Svelte can update the action before bind:value writes the new text.
+    queueMicrotask(() => {
+      if (!destroyed) resize();
+    });
+  }
+
+  scheduleResize();
   return {
     update(next) {
       maxHeight = next.maxHeight ?? 180;
-      resize();
+      scheduleResize();
     },
     destroy() {
-      node.removeEventListener('input', resize);
+      destroyed = true;
       node.style.removeProperty('height');
       node.style.removeProperty('overflow-y');
     }

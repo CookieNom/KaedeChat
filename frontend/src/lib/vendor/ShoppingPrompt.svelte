@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { shopping } from './shopping.svelte';
   let { domain }: { domain: string } = $props();
   let dialog: HTMLDialogElement;
@@ -9,6 +10,7 @@
 </script>
 
 <dialog
+  {@attach dismissOnBackdrop}
   bind:this={dialog}
   aria-labelledby="shopping-title"
   oncancel={() => {

@@ -586,7 +586,18 @@ _BOT_GUILD_MANAGEMENT_GROUPS: tuple[
         ),
     ),
     (
-        ("tracker.task.update", "tracker.task.move", "tracker.task.delete"),
+        ("tracker.task.move",),
+        _bot_contract(
+            "tasks.write",
+            Permission.VIEW_CHANNEL | Permission.EDIT_OWN_TRACKER_TASKS,
+            permission_alternatives=(
+                Permission.VIEW_CHANNEL | Permission.MANAGE_TRACKER_TASKS,
+                Permission.VIEW_CHANNEL | Permission.CREATE_TRACKER_TASKS,
+            ),
+        ),
+    ),
+    (
+        ("tracker.task.update", "tracker.task.delete"),
         _bot_contract(
             "tasks.write",
             Permission.VIEW_CHANNEL | Permission.EDIT_OWN_TRACKER_TASKS,

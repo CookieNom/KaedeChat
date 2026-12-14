@@ -327,6 +327,19 @@ async def lock_terminal_room_media_fences(
                 Message.channel_domain == room_domain,
             )
         )
+    extra_refs = []
+    if room_kind == "group_dm":
+        # Include unfinished uploads. Files submitted with a report have their
+        # own retention policy, even when uploaded from this channel.
+        extra_refs.append(
+            select(Attachment.id, Attachment.origin_domain).where(
+                Attachment.upload_channel_id == room_id,
+                Attachment.upload_channel_domain == room_domain,
+                Attachment.message_id.is_(None),
+                Attachment.report_id.is_(None),
+                Attachment.deleted_at.is_(None),
+            )
+        )
     routed_refs = select(
         MediaTombstoneDestination.attachment_id,
         MediaTombstoneDestination.attachment_domain,
@@ -336,7 +349,7 @@ async def lock_terminal_room_media_fences(
         MediaTombstoneDestination.room_domain == room_domain,
     )
     refs = sorted(
-        set((await session.execute(bound_refs.union(routed_refs))).tuples()),
+        set((await session.execute(bound_refs.union(routed_refs, *extra_refs))).tuples()),
         key=lambda ref: (ref[1], ref[0]),
     )
     for attachment_id, attachment_domain in refs:
@@ -1118,44 +1131,16 @@ async def prepare_terminal_channel_media(
     sweep enough object metadata to repair a lost post-commit purge wake.
     """
 
-    from app.federation.terminal_rooms import lock_terminal_room
-
-    await lock_terminal_room(session, "group_dm", channel.id, channel.origin_domain)
-    await session.scalar(
-        select(
-            func.pg_advisory_xact_lock(func.hashtextextended("kaede-remote-media-cache-budget", 0))
-        )
+    attachment_refs = await lock_terminal_room_media_fences(
+        session, room_kind="group_dm", room_id=channel.id, room_domain=channel.origin_domain
     )
-    bound_refs = (
-        select(Attachment.id, Attachment.origin_domain)
-        .join(
-            Message,
-            (Message.id == Attachment.message_id)
-            & (Message.origin_domain == Attachment.message_domain),
-        )
-        .where(
-            Message.channel_id == channel.id,
-            Message.channel_domain == channel.origin_domain,
-        )
-    )
-    routed_refs = select(
-        MediaTombstoneDestination.attachment_id,
-        MediaTombstoneDestination.attachment_domain,
-    ).where(
-        MediaTombstoneDestination.room_kind == "group_dm",
-        MediaTombstoneDestination.room_id == channel.id,
-        MediaTombstoneDestination.room_domain == channel.origin_domain,
-    )
-    attachment_refs = sorted(
-        set((await session.execute(bound_refs.union(routed_refs))).tuples()),
-        key=lambda ref: (ref[1], ref[0]),
-    )
-    for attachment_id, attachment_domain in attachment_refs:
-        await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
     attachments = list(
         await session.scalars(
             select(Attachment)
-            .where(tuple_(Attachment.id, Attachment.origin_domain).in_(attachment_refs))
+            .where(
+                tuple_(Attachment.id, Attachment.origin_domain).in_(attachment_refs),
+                Attachment.report_id.is_(None),
+            )
             .order_by(Attachment.origin_domain, Attachment.id)
             .with_for_update()
         )
@@ -1214,10 +1199,6 @@ async def prepare_terminal_channel_media(
             )
             .values(expires_at=datetime.now(UTC))
         )
-    message_refs = select(Message.id, Message.origin_domain).where(
-        Message.channel_id == channel.id,
-        Message.channel_domain == channel.origin_domain,
-    )
     await session.execute(
         update(ReadState)
         .where(
@@ -1228,19 +1209,11 @@ async def prepare_terminal_channel_media(
     )
     channel.last_message_id = None
     channel.last_message_domain = None
-    await session.execute(
-        update(Message)
-        .where(
-            Message.channel_id == channel.id,
-            Message.channel_domain == channel.origin_domain,
-            Message.referenced_message_id.is_not(None),
-        )
-        .values(referenced_message_id=None, referenced_message_domain=None)
-    )
     await session.flush()
     await session.execute(
         delete(Message).where(
-            tuple_(Message.id, Message.origin_domain).in_(message_refs),
+            Message.channel_id == channel.id,
+            Message.channel_domain == channel.origin_domain,
             Message.safety_state.is_(None),
         )
     )

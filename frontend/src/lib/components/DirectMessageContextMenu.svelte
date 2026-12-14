@@ -8,7 +8,12 @@
   import type { GuildModerationAction } from '$lib/chat/moderation';
   import { sameEntity } from '$lib/chat/refs';
   import type { Channel, Relationship, UserSummary } from '$lib/chat/types';
-  import { isSystemUser, userDisplayName, userPublicHandle } from '$lib/chat/users';
+  import {
+    isApplicationUser,
+    isSystemUser,
+    userDisplayName,
+    userPublicHandle
+  } from '$lib/chat/users';
   import { directMessagePath } from '$lib/navigation/routes';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { t } from '$lib/ui/locale';
@@ -31,6 +36,8 @@
     onOpenConversation,
     onViewProfile,
     onMarkRead,
+    onLeaveGroup,
+    groupBusy = false,
     onRelationshipsChanged,
     onNotice,
     onError
@@ -50,6 +57,8 @@
     onClose: (restoreFocus?: boolean) => void;
     onOpenConversation?: (channel: Channel) => void;
     onViewProfile: (user: UserSummary, position: { x: number; y: number }) => void;
+    onLeaveGroup?: (channel: Channel) => Promise<void>;
+    groupBusy?: boolean;
     onMarkRead?: (channel: Channel) => void | Promise<void>;
     onRelationshipsChanged?: (relationships: Relationship[]) => void;
     onNotice?: (message: string) => void;
@@ -80,12 +89,14 @@
     }
   }
 
-  async function handleRemoveFriend(target: UserSummary) {
+  async function handleFriendChange(target: UserSummary, action: 'add' | 'remove') {
     try {
-      const updated = await changeRelationship(target, 'remove');
+      const updated = await changeRelationship(target, action);
       if (!updated) return;
       onRelationshipsChanged?.(updated);
-      onNotice?.($t('dm_friend_removed'));
+      onNotice?.(
+        action === 'add' ? $t('ui_friend_request_sent_e05e1bac') : $t('dm_friend_removed')
+      );
     } catch (caught) {
       onError?.(
         userErrorMessage(caught, $t('ui_could_not_update_this_relationship_try_again_6b69ab67'))
@@ -177,6 +188,24 @@
       });
     }
 
+    if (targetChannel && isGroupDm(targetChannel) && onLeaveGroup) {
+      const leave = onLeaveGroup;
+      entries.push({ kind: 'separator', id: 'sep-leave' });
+      entries.push({
+        id: 'leave-group',
+        label: $t('ui_leave_group_3475393d'),
+        icon: 'logout',
+        danger: true,
+        disabled: groupBusy,
+        subtitle: groupBusy ? $t('ui_updating_dfe40efe') : undefined,
+        onSelect: async () => {
+          if (window.confirm($t('ui_confirm_leave_guild', { name: dmTitle(targetChannel) }))) {
+            await leave(targetChannel);
+          }
+        }
+      });
+    }
+
     if (supportsRelationships && targetRecipient) {
       entries.push({ kind: 'separator', id: 'sep-relationship' });
       if (targetRecipient.profile_resolved === false) {
@@ -198,8 +227,27 @@
             danger: true,
             disabled: relationshipBusy,
             subtitle: relationshipBusy ? $t('ui_updating_dfe40efe') : undefined,
-            onSelect: () => handleRemoveFriend(targetRecipient)
+            onSelect: () => handleFriendChange(targetRecipient, 'remove')
           });
+        } else if (targetChannel && publicHandle && !isApplicationUser(targetRecipient)) {
+          if (relationshipType === 'none') {
+            entries.push({
+              id: 'add-friend',
+              label: $t('profile_add_friend'),
+              icon: 'user-plus',
+              disabled: relationshipBusy,
+              subtitle: relationshipBusy ? $t('ui_updating_dfe40efe') : undefined,
+              onSelect: () => handleFriendChange(targetRecipient, 'add')
+            });
+          } else if (relationshipType === 'pending_out') {
+            entries.push({
+              id: 'request-sent',
+              label: $t('profile_request_sent'),
+              icon: 'user-clock',
+              disabled: true,
+              onSelect: () => undefined
+            });
+          }
         }
         const isBlocked = relationshipType === 'blocked';
         entries.push({

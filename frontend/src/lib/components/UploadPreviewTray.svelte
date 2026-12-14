@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UploadProgress from './UploadProgress.svelte';
   import { t } from '$lib/ui/locale';
 
   import {
@@ -128,16 +129,7 @@
         {#if upload.status === 'failed'}
           <small class="error" role="alert" title={upload.error}>{upload.error}</small>
         {:else if upload.status === 'uploading'}
-          <small>
-            {upload.updating
-              ? formatAttachmentSize(upload.file.size)
-              : `${formatAttachmentSize(upload.file.size)} · ${upload.progress}%`}
-          </small>
-          <progress
-            max="100"
-            value={upload.progress}
-            aria-label={`${cleanName} upload: ${upload.progress}%`}
-          ></progress>
+          <UploadProgress label={cleanName} progress={upload.progress} updating={upload.updating} />
         {/if}
       </div>
     </article>

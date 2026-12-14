@@ -47,7 +47,12 @@ from app.federation.replication import profile_from_user
 AUTOMOD_AUDIT_CREATE = 140
 AUTOMOD_AUDIT_UPDATE = 141
 AUTOMOD_AUDIT_DELETE = 142
-AUTOMOD_AUDIT_EXECUTE = 143
+AUTOMOD_AUDIT_ACTIONS = {
+    "block_message": 143,
+    "send_alert_message": 144,
+    "timeout": 145,
+    "block_member_interaction": 146,
+}
 RULE_LIMITS = {
     "keyword": 6,
     "spam": 1,
@@ -1130,21 +1135,21 @@ async def evaluate_member_profile(
         if not event_actions:
             continue
         creator = await session.get(User, (rule.creator_id, rule.creator_domain))
-        if creator is not None:
-            await add_audit_entry(
-                session,
-                snowflake,
-                guild,
-                creator,
-                AUTOMOD_AUDIT_EXECUTE,
-                target_type="user",
-                target_ref={"id": str(actor.id), "origin_domain": actor.origin_domain},
-                changes=[
-                    {"key": "rule_id", "new_value": str(rule.id)},
-                    {"key": "profile_field", "new_value": field_name},
-                ],
-            )
         for action, outcome, alert_message in event_actions:
+            if creator is not None and outcome != "failed":
+                await add_audit_entry(
+                    session,
+                    snowflake,
+                    guild,
+                    creator,
+                    AUTOMOD_AUDIT_ACTIONS[action.action_type],
+                    target_type="user",
+                    target_ref={"id": str(actor.id), "origin_domain": actor.origin_domain},
+                    changes=[
+                        {"key": "rule_id", "new_value": str(rule.id)},
+                        {"key": "profile_field", "new_value": field_name},
+                    ],
+                )
             event = _execution_dispatch(
                 guild,
                 rule,
@@ -1433,18 +1438,18 @@ async def evaluate_message(
             session.add(execution)
             event_actions.append((action, outcome, alert_message))
         creator = await session.get(User, (rule.creator_id, rule.creator_domain))
-        if creator is not None:
-            await add_audit_entry(
-                session,
-                snowflake,
-                guild,
-                creator,
-                AUTOMOD_AUDIT_EXECUTE,
-                target_type="user",
-                target_ref={"id": str(actor.id), "origin_domain": actor.origin_domain},
-                changes=[{"key": "rule_id", "new_value": str(rule.id)}],
-            )
         for action, outcome, alert_message in event_actions:
+            if creator is not None and outcome != "failed":
+                await add_audit_entry(
+                    session,
+                    snowflake,
+                    guild,
+                    creator,
+                    AUTOMOD_AUDIT_ACTIONS[action.action_type],
+                    target_type="user",
+                    target_ref={"id": str(actor.id), "origin_domain": actor.origin_domain},
+                    changes=[{"key": "rule_id", "new_value": str(rule.id)}],
+                )
             event = _execution_dispatch(
                 guild,
                 rule,

@@ -8,6 +8,8 @@
   import { userDisplayName, isSystemUser, isApplicationUser } from '$lib/chat/users';
   import { statusClock, statusText } from '$lib/chat/status';
   import { t } from '$lib/ui/locale';
+  import BioField from './BioField.svelte';
+  import BioText from './BioText.svelte';
   import StatusField from './StatusField.svelte';
   import Icon from './Icon.svelte';
   let {
@@ -15,6 +17,8 @@
     presence,
     editable = false,
     disabled = false,
+    onCopyUsername,
+    copyingUsername = false,
     onSaved,
     onEditAvatar
   }: {
@@ -22,6 +26,8 @@
     presence?: string;
     editable?: boolean;
     disabled?: boolean;
+    onCopyUsername?: () => void;
+    copyingUsername?: boolean;
     onSaved?: (user: UserSummary) => void;
     onEditAvatar?: () => void;
   } = $props();
@@ -161,9 +167,23 @@
       >{/if}
   </h2>
   <div class="handle">
-    {user.profile_resolved === false
-      ? $t('ui_profile_unavailable_kaede_will_refresh_it_aut_98439c44')
-      : '@' + user.handle.replace(/^@/, '')}
+    {#if user.profile_resolved === false}
+      {$t('ui_profile_unavailable_kaede_will_refresh_it_aut_98439c44')}
+    {:else}
+      <span>@{user.handle.replace(/^@/, '')}</span>
+      {#if onCopyUsername}
+        <button
+          type="button"
+          class="copy-username"
+          aria-label={$t('ui_copy_username_7ba3cdab')}
+          title={$t('ui_copy_username_7ba3cdab')}
+          disabled={copyingUsername}
+          onclick={onCopyUsername}
+        >
+          <Icon name="copy" size={14} />
+        </button>
+      {/if}
+    {/if}
   </div>
   {#if field}
     <form
@@ -193,14 +213,7 @@
           /></label
         >
       {:else}
-        <label
-          >{$t('ui_about_me_1359ec88')}<textarea
-            rows="4"
-            maxlength="500"
-            autocomplete="off"
-            bind:value={draft}
-            disabled={busy}></textarea></label
-        >
+        <BioField bind:value={draft} disabled={busy || disabled} rows={4} />
       {/if}
       {#if error}<p role="alert">{error}</p>{/if}
       <div class="buttons">
@@ -227,7 +240,7 @@
     </form>
   {:else if user.bio?.trim() || editable}
     <div class="bio">
-      {user.bio?.trim()}{#if editable}<button
+      <BioText value={user.bio?.trim() ?? ''} />{#if editable}<button
           class="pencil"
           aria-label="Edit bio"
           {disabled}
@@ -386,12 +399,27 @@
     flex: none;
     color: var(--text-muted);
   }
+  @media (hover: hover) {
+    .handle:not(:hover, :focus-within) .copy-username {
+      opacity: 0;
+    }
+    button.status-bubble:not(:hover, :focus-visible) :global(svg),
+    h2:not(:hover) .pencil:not(:focus-visible) :global(svg),
+    .bio:not(:hover) .pencil:not(:focus-visible) :global(svg) {
+      opacity: 0;
+    }
+  }
   h2 {
     margin: 0;
     font-size: 1.36rem;
     line-height: 1.25;
   }
   .handle {
+    display: flex;
+    width: fit-content;
+    align-items: center;
+    gap: 4px;
+    overflow-wrap: anywhere;
     color: var(--text-muted);
     font-size: 0.82rem;
     margin-top: 3px;
@@ -405,13 +433,27 @@
   }
   .pencil,
   .clear {
+    min-width: 32px;
+    min-height: 32px;
+  }
+  .copy-username {
+    flex: none;
+    width: 26px;
+    height: 26px;
+    padding: 0;
+  }
+  .copy-username:disabled {
+    cursor: wait;
+    opacity: 0.6;
+  }
+  .copy-username,
+  .pencil,
+  .clear {
     display: inline-flex;
     align-items: center;
     justify-content: center;
     gap: 6px;
     vertical-align: middle;
-    min-width: 32px;
-    min-height: 32px;
     border: 0;
     background: transparent;
     border-radius: 9px;
@@ -433,8 +475,7 @@
     gap: 6px;
     font-size: 0.85rem;
   }
-  form input,
-  form textarea {
+  form input {
     width: 100%;
     min-width: 0;
     padding: 10px;

@@ -176,6 +176,7 @@ from app.chat.schemas import (
     ReadStateUpdate,
     parse_actor_intent_headers,
 )
+from app.chat.system_messages import JOIN_MESSAGE_TYPE
 from app.chat.thread_limits import require_active_thread_capacity
 from app.chat.voice_messages import require_voice_message_guild_capacity
 from app.chat.webhook_limits import (
@@ -773,6 +774,7 @@ async def require_editable_message(session: AsyncSession, message: Message) -> N
     """Apply message-kind immutability consistently to every edit surface."""
 
     if message.message_type in {
+        JOIN_MESSAGE_TYPE,
         PIN_NOTICE_MESSAGE_TYPE,
         CHANNEL_FOLLOW_ADD_MESSAGE_TYPE,
         POLL_RESULT_MESSAGE_TYPE,
@@ -8122,6 +8124,7 @@ async def delete_message(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     access = await load_channel_access(session, settings, auth.user, channel_id)
     if access.guild is not None and access.guild.origin_domain != settings.domain:
@@ -8158,6 +8161,22 @@ async def delete_message(
         await require_channel_permissions(
             session, redis, access, auth.user, required_permissions("message.delete.other")
         )
+        if message.deleted_at is None:
+            await add_audit_entry(
+                session,
+                snowflake,
+                access.guild,
+                auth.user,
+                72,
+                target_type="message",
+                target_ref={
+                    "id": str(message.id),
+                    "origin_domain": message.origin_domain,
+                    "channel_id": str(channel.id),
+                    "author_id": str(message.author_id),
+                    "author_domain": message.author_domain,
+                },
+            )
     await commit_local_message_deletion(
         session,
         redis,
@@ -8177,6 +8196,7 @@ async def bulk_delete_messages(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     access = await load_channel_access(session, settings, auth.user, channel_id)
     if access.guild is not None and access.guild.origin_domain != settings.domain:
@@ -8243,6 +8263,18 @@ async def bulk_delete_messages(
         raise HTTPException(status_code=404, detail={"code": "MESSAGE_NOT_FOUND"})
     for protected_candidate in messages:
         ensure_message_mutable(protected_candidate)
+    deleted_count = sum(message.deleted_at is None for message in messages)
+    if deleted_count:
+        await add_audit_entry(
+            session,
+            snowflake,
+            access.guild,
+            auth.user,
+            73,
+            target_type="message",
+            target_ref={"channel_id": str(access.channel.id)},
+            changes=[{"key": "message_count", "new_value": deleted_count}],
+        )
     active_deleted_count = sum(
         message.deleted_at is None
         and (message.id, message.origin_domain)

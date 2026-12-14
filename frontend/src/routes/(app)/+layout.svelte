@@ -21,7 +21,7 @@
   import { developerMode } from '$lib/ui/developer-mode.svelte';
   import { applyLocale } from '$lib/ui/locale';
   import { applyTheme, type ThemePreference } from '$lib/ui/theme';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { contentSafety } from '$lib/chat/content-safety.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { presenceControl, type PresenceStatePayload } from '$lib/stores/presence.svelte';
@@ -62,6 +62,43 @@
     authenticatedGateway.status.state === 'connected' ||
       authenticatedGateway.status.state === 'degraded'
   );
+  const resuming = $derived(contentSafety.resuming && !contentSafety.error);
+  let workspace: HTMLDivElement;
+  let showDelayNotice = $state(false);
+  $effect(() => {
+    if (contentSafety.ready) {
+      showDelayNotice = false;
+      return;
+    }
+    // Use one grace period across retries and the ensuing availability check.
+    const timer = setTimeout(() => (showDelayNotice = true), 2000);
+    return () => clearTimeout(timer);
+  });
+  $effect.pre(() => {
+    if (!resuming) return;
+    // Top-layer dialogs and portalled menus can escape an inert ancestor.
+    // Unmount those views just as we do for a full session reset.
+    if (
+      Array.from(document.querySelectorAll('dialog[open], [role="dialog"], [role="menu"]')).some(
+        (overlay) => overlay.getClientRects().length > 0
+      ) ||
+      workspace.querySelector('iframe') ||
+      Array.from(workspace.querySelectorAll<HTMLMediaElement>('audio, video')).some(
+        (media) => !media.paused
+      )
+    ) {
+      contentSafety.resuming = false;
+      return;
+    }
+    const focused = document.activeElement;
+    if (!(focused instanceof HTMLElement) || !workspace.contains(focused)) return;
+    return () => {
+      void tick().then(() => {
+        if (contentSafety.ready && document.activeElement === document.body && focused.isConnected)
+          focused.focus({ preventScroll: true });
+      });
+    };
+  });
   const showNotificationPrompt = $derived(
     notificationSettingsLoaded &&
       chatEntities.currentUser &&
@@ -305,34 +342,42 @@
 </script>
 
 <div
+  bind:this={workspace}
   class="authenticated-workspace"
+  inert={resuming}
   style:--notification-space={showNotificationPrompt ? `${notificationPromptHeight + 20}px` : '0px'}
 >
-  {#if contentSafety.ready}
+  {#if contentSafety.ready || resuming}
     <AppInbox />
     {@render children()}
   {:else}
-    <div class="content-safety-check" role="status">
-      <strong
-        >{contentSafety.error
-          ? $t('safety_unavailable')
-          : canCheckMessages
-            ? $t('safety_checking')
-            : $t('safety_wait_connection')}</strong
-      >
-      {#if contentSafety.error}
-        <p>{contentSafety.error}</p>
-        {#if !canCheckMessages}<p>{$t('safety_wait_connection')}</p>{/if}
-        <button
-          type="button"
-          disabled={!canCheckMessages}
-          onclick={() => void authenticatedGateway.retryContentSafety().catch(() => undefined)}
-          >{$t('ui_try_again_d8b8392e')}</button
-        >
-      {/if}
+    <div class="workspace-placeholder" aria-hidden="true">
+      <strong>Kaede</strong>
+      {#if !contentSafety.error}<span></span>{/if}
     </div>
   {/if}
 </div>
+{#if !contentSafety.ready && (contentSafety.error || (canCheckMessages && (showDelayNotice || !resuming)) || authenticatedGateway.status.state === 'connecting')}
+  <div class="content-safety-check" role="status">
+    <strong
+      >{contentSafety.error
+        ? $t('safety_unavailable')
+        : canCheckMessages
+          ? $t('safety_checking')
+          : $t('safety_wait_connection')}</strong
+    >
+    {#if contentSafety.error}
+      <p>{contentSafety.error}</p>
+      {#if !canCheckMessages}<p>{$t('safety_wait_connection')}</p>{/if}
+      <button
+        type="button"
+        disabled={!canCheckMessages}
+        onclick={() => void authenticatedGateway.retryContentSafety().catch(() => undefined)}
+        >{$t('ui_try_again_d8b8392e')}</button
+      >
+    {/if}
+  </div>
+{/if}
 {#if contentSafety.ready}<CommandSwitcher />{/if}
 <IncomingCall ready={notificationSettingsLoaded} />
 {#if chatEntities.currentUser}<ShoppingPrompt
@@ -341,7 +386,7 @@
 {#if notificationSettingsLoaded}<LanguageSuggestion />{/if}
 {#if contentSafety.ready}<InteractionOverlay />{/if}
 
-{#if authenticatedGateway.status.state === 'reconnecting' || authenticatedGateway.status.state === 'offline' || authenticatedGateway.status.state === 'degraded'}
+{#if !contentSafety.error && ((authenticatedGateway.status.state === 'reconnecting' && showDelayNotice) || authenticatedGateway.status.state === 'offline' || (authenticatedGateway.status.state === 'degraded' && contentSafety.ready))}
   <aside
     class="realtime-status"
     class:offline={authenticatedGateway.status.state === 'offline'}
@@ -422,10 +467,86 @@
 {/if}
 
 <style>
+  /* Keep the scroll container laid out, but show only navigation while the
+     server checks messages. Inert also removes keyboard and assistive access. */
+  .authenticated-workspace[inert] :global(*) {
+    visibility: hidden !important;
+  }
+  .authenticated-workspace[inert]
+    :global(
+      :is(
+        .app-utility-bar,
+        .guild-spine,
+        .channel-sidebar,
+        .home-sidebar,
+        .member-roster,
+        .channel-header-primary
+      )
+    ) {
+    &,
+    & :global(*) {
+      visibility: visible !important;
+    }
+  }
+  .workspace-placeholder {
+    min-height: 100dvh;
+    background: linear-gradient(
+      to right,
+      var(--rail) 76px,
+      var(--sidebar) 76px 29%,
+      var(--surface) 29%
+    );
+  }
+  .workspace-placeholder strong {
+    display: block;
+    background: var(--rail);
+    color: var(--text-muted);
+    font: 600 12px / var(--app-utility-height) var(--font-display);
+    padding-left: 20px;
+  }
+  @media (max-width: 740px) {
+    .workspace-placeholder {
+      background: var(--surface);
+    }
+  }
+  .workspace-placeholder span,
+  .authenticated-workspace[inert] :global(.message-pane::after) {
+    content: '';
+    visibility: visible;
+    position: absolute;
+    inset: 45% auto auto calc(50% - 15px);
+    width: 24px;
+    height: 24px;
+    border: 3px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: checking 1s linear infinite;
+  }
+  @keyframes checking {
+    to {
+      transform: rotate(1turn);
+    }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .workspace-placeholder span,
+    .authenticated-workspace[inert] :global(.message-pane::after) {
+      animation: none;
+    }
+  }
   .content-safety-check {
-    margin: auto;
-    padding: 2rem;
-    max-width: 32rem;
+    position: fixed;
+    top: 12px;
+    left: 50%;
+    transform: translateX(-50%);
+    z-index: 125;
+    width: max-content;
+    max-width: min(32rem, calc(100vw - 24px));
+    padding: 12px 16px;
+    border: 1px solid var(--line);
+    border-radius: 12px;
+    background: var(--surface-raised);
+    color: var(--text);
+    box-shadow: var(--shadow-md);
     display: grid;
     gap: 1rem;
   }
@@ -436,10 +557,15 @@
     justify-self: start;
     min-height: 2.75rem;
     padding: 0.65rem 1rem;
-    border: 1px solid var(--border);
+    border: 1px solid var(--line);
     border-radius: 0.5rem;
-    background: var(--bg-secondary);
-    color: var(--text-primary);
+    background: var(--accent);
+    color: var(--on-accent);
+    cursor: pointer;
+  }
+  .content-safety-check button:disabled {
+    cursor: not-allowed;
+    opacity: 0.6;
   }
   .realtime-status {
     position: fixed;
@@ -447,6 +573,7 @@
     top: 12px;
     left: 50%;
     display: flex;
+    width: max-content;
     max-width: min(560px, calc(100vw - 24px));
     align-items: center;
     gap: 9px;
@@ -461,6 +588,10 @@
     font-weight: var(--weight-semibold);
   }
 
+  .authenticated-workspace[inert] ~ .realtime-status,
+  .authenticated-workspace[inert] ~ .content-safety-check {
+    top: 120px;
+  }
   .realtime-status.offline {
     border-color: color-mix(in srgb, var(--danger) 65%, var(--line));
     background: color-mix(in srgb, var(--surface-raised) 90%, var(--danger));

@@ -269,13 +269,7 @@ ReactionEmoji parseReactionEmoji(String input) {
     }
   }
 
-  final codepoints = input.runes
-      .where(
-        (codepoint) =>
-            codepoint != _textVariationSelector &&
-            codepoint != _emojiVariationSelector,
-      )
-      .toList(growable: false);
+  final codepoints = _emojiCodepoints(input);
   final value = String.fromCharCodes(codepoints);
   if (value.isEmpty || !_isUnicodeEmojiSequence(codepoints)) {
     throw FormatException(
@@ -388,6 +382,14 @@ ReactionEmoji? _structuredReactionEmoji(Object? value) {
   final prefix = rawAnimated == true ? 'a' : '';
   return parseReactionEmoji('<$prefix:$rawName:${ref.wire}>');
 }
+
+List<int> _emojiCodepoints(String input) => input.runes
+    .where((rune) =>
+        rune != _textVariationSelector && rune != _emojiVariationSelector)
+    .toList(growable: false);
+
+bool isUnicodeEmoji(String character) =>
+    _isUnicodeEmojiSequence(_emojiCodepoints(character));
 
 bool _isUnicodeEmojiSequence(List<int> codepoints) {
   if (codepoints.length == 2 &&

@@ -5,7 +5,16 @@
   import { loadGifFavorites, saveGifFavorites, type GifPage, type GifResult } from '$lib/chat/gifs';
   import { onDestroy, onMount } from 'svelte';
 
-  let { onSelect, onClose }: { onSelect: (gif: GifResult) => void; onClose: () => void } = $props();
+  let {
+    trigger,
+    onSelect,
+    onClose
+  }: {
+    trigger?: HTMLButtonElement;
+    onSelect: (gif: GifResult) => void;
+    onClose: () => void;
+  } = $props();
+  let picker: HTMLDivElement;
   let query = $state('');
   let items = $state<GifResult[]>([]);
   let favorites = $state<GifResult[]>([]);
@@ -94,11 +103,17 @@
     return { destroy: () => observer.disconnect() };
   }
 
+  function dismissOutside(event: PointerEvent) {
+    const path = event.composedPath();
+    if (!path.includes(picker) && !(trigger && path.includes(trigger))) onClose();
+  }
+
   function windowKeydown(event: KeyboardEvent) {
     if (event.key === 'Escape') onClose();
   }
 
   onMount(() => {
+    document.addEventListener('pointerdown', dismissOutside, true);
     window.addEventListener('keydown', windowKeydown);
     favorites = loadGifFavorites();
     void load();
@@ -106,6 +121,7 @@
   });
 
   onDestroy(() => {
+    document.removeEventListener('pointerdown', dismissOutside, true);
     window.removeEventListener('keydown', windowKeydown);
     request?.abort();
     if (debounce) clearTimeout(debounce);
@@ -113,6 +129,7 @@
 </script>
 
 <div
+  bind:this={picker}
   class="gif-picker"
   role="dialog"
   aria-modal="false"

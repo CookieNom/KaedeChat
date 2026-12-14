@@ -25,6 +25,10 @@ export function guildSettingsPath(guild: FederatedIdentity): string {
   return resolve(`g/${encodeURIComponent(entityRef(guild))}/settings`);
 }
 
+export function guildAuditLogPath(guild: FederatedIdentity): string {
+  return `${guildSettingsPath(guild)}#audit-log`;
+}
+
 export function guildIntegrationsPath(guild: FederatedIdentity): string {
   return resolve(`g/${encodeURIComponent(entityRef(guild))}/integrations`);
 }

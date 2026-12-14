@@ -18,6 +18,16 @@ const _assetVariants = <String>{
   'poster',
 };
 
+/// A profile's emoji domain is user input. Only the viewer's instance can
+/// serve the image or resolve it through the profile media proxy.
+Uri? profileEmojiUrl(Domain? viewerHome, EntityRef emoji) {
+  if (viewerHome == null) return null;
+  final path = emoji.domain == viewerHome
+      ? '/media/emojis/${emoji.id.value}/thumbnail_128'
+      : '/media/profile-emojis/${emoji.wire}';
+  return Uri.https(viewerHome.value, path);
+}
+
 /// Uses the picker-reported MIME type when it is supported, then falls back to
 /// a known extension. Unknown formats must not be mislabeled as JPEG because
 /// media processing validates the uploaded bytes.

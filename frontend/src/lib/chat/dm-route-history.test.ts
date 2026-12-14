@@ -413,7 +413,7 @@ it('clears the DM call stage cleanly when joining an already-ended call', async 
   });
 });
 
-it('opens the DM sidebar context menu inside an active conversation to view profile, remove friend, and block or unblock', async () => {
+it('opens the DM sidebar context menu inside an active conversation to view profile, remove or add a friend, and block or unblock', async () => {
   const otherFriend = {
     ...viewer,
     id: '9',
@@ -438,6 +438,9 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   let resolveBlock!: () => void;
   api.mockImplementation(async (path: string, init?: RequestInit) => {
     if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/relationships' && init?.method === 'POST') {
+      return { ...friendRelationships[0], type: 'pending_out' };
+    }
     if (path === '/users/@me/relationships') return [...chatEntities.relationships.values];
     if (path === '/users/@me/channels') {
       return [
@@ -469,6 +472,23 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
         }
       ];
     }
+    if (path === room + '/messages')
+      return [
+        {
+          id: '10',
+          origin_domain: 'chat.example',
+          channel_id: '2',
+          channel_domain: 'chat.example',
+          author: peer,
+          author_id: peer.id,
+          author_domain: peer.origin_domain,
+          content: 'See you on Saturday',
+          message_type: 0,
+          flags: 0,
+          mention_user_refs: [],
+          created_at: '2026-01-01T00:00:00Z'
+        }
+      ];
     if (path === room + '/calls/active') return { call: null, joined: false };
     if (path === '/users/@me/relationships/8%40chat.example' && init?.method === 'DELETE') {
       return undefined;
@@ -486,6 +506,7 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   });
 
   chatEntities.ingestCurrentUser(viewer);
+  initializeE2EE.mockResolvedValue(null);
   chatEntities.relationships.replace(friendRelationships);
   component = mount(Route, { target: document.body });
   flushSync();
@@ -500,12 +521,15 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
       document.querySelectorAll<HTMLButtonElement>('[role="menu"] [role="menuitem"]')
     ).find((item) => item.textContent?.includes(label));
 
+  expect(document.querySelector('[role="log"]')?.textContent).toContain('See you on Saturday');
+
   // Right-click the currently open 1:1 DM: opens menu directly on /home/[dmId]
   // without redundant "Open conversation", and supports View profile + Remove friend + Block user.
   activeDmLink.dispatchEvent(
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
   );
   flushSync();
+  expect(menuItem('Leave group')).toBeUndefined();
   expect(menuItem('Open conversation')).toBeUndefined();
   expect(menuItem('View profile')).toBeDefined();
   expect(menuItem('Remove friend')).toBeDefined();
@@ -536,6 +560,15 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   expect(removal.textContent).toContain('@Peer@chat.example');
   removal.querySelector<HTMLButtonElement>('button[value="cancel"]')!.click();
   await vi.waitFor(() => expect(document.querySelector('dialog[open]')).toBeNull());
+
+  const dialog = await requestRemoval();
+  vi.spyOn(dialog, 'getBoundingClientRect').mockReturnValue(new DOMRect(100, 100, 400, 200));
+  for (const x of [120, 10]) {
+    const position = { clientX: x, clientY: 150, bubbles: true };
+    dialog.dispatchEvent(new PointerEvent('pointerdown', position));
+    dialog.dispatchEvent(new MouseEvent('click', position));
+    expect(dialog.open).toBe(x === 120);
+  }
   expect(chatEntities.relationships.get('8@chat.example')?.type).toBe('friend');
   expect(api).not.toHaveBeenCalledWith('/users/@me/relationships/8%40chat.example', {
     method: 'DELETE'
@@ -548,6 +581,8 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
       method: 'DELETE'
     });
     expect(chatEntities.relationships.get('8@chat.example')).toBeUndefined();
+    expect(activeDmLink.isConnected).toBe(true);
+    expect(document.querySelector('[role="log"]')?.textContent).toContain('See you on Saturday');
   });
 
   activeDmLink.dispatchEvent(
@@ -556,6 +591,21 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   flushSync();
   expect(menuItem('Remove friend')).toBeUndefined();
   expect(menuItem('Block user')).toBeDefined();
+
+  menuItem('Add friend')!.click();
+  await vi.waitFor(() => {
+    expect(chatEntities.relationships.get('8@chat.example')?.type).toBe('pending_out');
+  });
+  expect(api).toHaveBeenCalledWith('/users/@me/relationships', {
+    method: 'POST',
+    body: JSON.stringify({ handle: '@Peer@chat.example' })
+  });
+  activeDmLink.dispatchEvent(
+    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+  );
+  flushSync();
+  expect(menuItem('Add friend')).toBeUndefined();
+  expect(menuItem('Friend request sent')?.disabled).toBe(true);
 
   // Right-click a different friend DM: includes "Open conversation", blocks with in-flight guard, then swaps to "Unblock".
   otherDmLink.dispatchEvent(
@@ -585,6 +635,7 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   // Once blocked, "Remove friend" and "Block user" are replaced by "Unblock".
   expect(menuItem('Remove friend')).toBeUndefined();
   expect(menuItem('Block user')).toBeUndefined();
+  expect(menuItem('Add friend')).toBeUndefined();
   expect(menuItem('Unblock')?.disabled).toBe(false);
   menuItem('Unblock')!.click();
   await vi.waitFor(() => expect(chatEntities.isBlocked(otherFriend)).toBe(false));
@@ -596,8 +647,22 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   flushSync();
   expect(menuItem('Open conversation')).toBeDefined();
   expect(menuItem('View profile')).toBeUndefined();
+  expect(menuItem('Add friend')).toBeUndefined();
   expect(menuItem('Remove friend')).toBeUndefined();
   expect(menuItem('Block user')).toBeUndefined();
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal('confirm', confirm);
+  try {
+    menuItem('Leave group')!.click();
+    expect(confirm).toHaveBeenCalledWith('Are you sure you want to leave Study Group?');
+    expect(api).toHaveBeenCalledWith('/users/@me/channels/4%40chat.example/group/leave', {
+      method: 'POST'
+    });
+    await vi.waitFor(() => expect(groupDmLink.isConnected).toBe(false));
+    expect(activeDmLink.isConnected).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 it('keeps the member menu inside group settings and opens profiles on left click', async () => {
@@ -612,6 +677,8 @@ it('keeps the member menu inside group settings and opens profiles on left click
           type: 3,
           conversation_type: 'group',
           name: 'Study Group',
+          owner_id: viewer.id,
+          owner_domain: viewer.origin_domain,
           recipients: [peer],
           encryption_mode: 'plaintext'
         }
@@ -622,9 +689,17 @@ it('keeps the member menu inside group settings and opens profiles on left click
   chatEntities.ingestCurrentUser(viewer);
   component = mount(Route, { target: document.body });
   await vi.waitFor(() =>
-    expect(document.querySelector('[aria-label="Group settings"]')).not.toBeNull()
+    expect(document.querySelector('[aria-label="Show member list"]')).not.toBeNull()
   );
-  document.querySelector<HTMLButtonElement>('[aria-label="Group settings"]')!.click();
+  document.querySelector<HTMLButtonElement>('[aria-label="Show member list"]')!.click();
+  flushSync();
+  const members = document.querySelector('[aria-label="Members"]')!;
+  const rows = members.querySelectorAll('button.roster-member');
+  expect(rows).toHaveLength(2);
+  expect(rows[0].textContent).toContain('Owner');
+  expect(rows[1].textContent).toContain(peer.username);
+  members.querySelector<HTMLButtonElement>('[aria-label="Group settings"]')!.click();
+  flushSync();
   const dialog = document.querySelector<HTMLDialogElement>('.group-dm-dialog')!;
   const [self, other] = dialog.querySelectorAll<HTMLButtonElement>('.group-member-profile');
   for (const row of [self, other]) {

@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import { hasReplyReference, isMentionRecipient, isPingedReply } from '$lib/chat/mentions';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { verifiedMessageContent } from '$lib/chat/reconcile';
   import { protectMessage } from '$lib/chat/content-safety.svelte';
@@ -301,15 +302,6 @@
   let menuListenersActive = false;
   let reactionPickerOnly = false;
   const closeExclusiveMenu = (restoreFocus: boolean) => closeMenu(restoreFocus);
-  const reactionEntries = $derived(Object.entries(message.reaction_counts ?? {}));
-  const stageSystemNotice = $derived([27, 28, 29, 31].includes(message.message_type));
-  const pinSystemNotice = $derived(message.message_type === 6);
-  const channelFollowSystemNotice = $derived(message.message_type === 12);
-  const groupSystemNotice = $derived(
-    [3, 4, 5, 6, 12, 18].includes(message.message_type) || stageSystemNotice
-  );
-  const threadCreatedNotice = $derived(message.message_type === 18);
-  const pinnableMessage = $derived([0, 19, 20, 23].includes(message.message_type));
   const reference = $derived(referencedMessage ?? message.referenced_message ?? null);
   const resolvedReference = $derived(chatEntities.isMessageBlocked(reference) ? null : reference);
   const presentedMessage = $derived(
@@ -322,6 +314,31 @@
       presentedMessage.safety_unavailable
     )
   );
+  const joinNotice = $derived(
+    message.message_type === 7 &&
+      !message.e2ee &&
+      !message.deleted_at &&
+      !safetyRestricted &&
+      !presentedMessage.content_unavailable
+  );
+  const waved = $derived(messageHasOwnReaction(message, '👋'));
+  const waves = $derived(message.reaction_counts?.['👋'] ?? 0);
+  const canWave = $derived(
+    onToggleReaction &&
+      (waved || canReact || (canReactToExisting && waves > 0)) &&
+      reactionUserKey !== entityRef({ id: message.author_id, origin_domain: message.author_domain })
+  );
+  const reactionEntries = $derived(
+    Object.entries(message.reaction_counts ?? {}).filter(([emoji]) => !joinNotice || emoji !== '👋')
+  );
+  const stageSystemNotice = $derived([27, 28, 29, 31].includes(message.message_type));
+  const pinSystemNotice = $derived(message.message_type === 6);
+  const channelFollowSystemNotice = $derived(message.message_type === 12);
+  const groupSystemNotice = $derived(
+    joinNotice || [3, 4, 5, 6, 12, 18].includes(message.message_type) || stageSystemNotice
+  );
+  const threadCreatedNotice = $derived(message.message_type === 18);
+  const pinnableMessage = $derived([0, 19, 20, 23].includes(message.message_type));
   $effect(() => {
     if (safetyRestricted) {
       mediaViewer = null;
@@ -356,13 +373,14 @@
   const channelFollowSystemText = $derived(
     channelFollowSystemMessageText(message, knownChannels, authorName())
   );
-  const hasMessageReference = $derived(
-    message.message_type !== 21 &&
-      Boolean(
-        message.referenced_message_id ||
-        message.message_reference?.message_id ||
-        message.referenced_message
-      )
+  const pingedReply = $derived(isPingedReply(message, chatEntities.currentUser));
+  const hasMessageReference = $derived(hasReplyReference(message));
+  const replyAuthorMentioned = $derived(
+    resolvedReference &&
+      isMentionRecipient(message, {
+        id: resolvedReference.author_id,
+        origin_domain: resolvedReference.author_domain
+      })
   );
   const interactionAttribution = $derived(interactionAttributionText(message));
 
@@ -941,6 +959,7 @@
       message.delivery_status === 'retrying'}
     class:failed={message.failed || message.delivery_status === 'failed'}
     class:compact
+    class:pinged-reply={pingedReply}
     class:group-system-notice={groupSystemNotice}
     class:menu-open={menuOpen}
     class="message-row"
@@ -958,6 +977,9 @@
     }}
   >
     <span class="visually-hidden" role="status" aria-live="polite">{feedback}</span>
+    {#if pingedReply}
+      <span class="visually-hidden">{$t('reply_mentioned_you')}</span>
+    {/if}
     {#if menuAvailable}
       <button
         class="visually-hidden"
@@ -1086,7 +1108,7 @@
           <span aria-hidden="true">↪</span>
           {#if resolvedReference}
             <strong
-              >{resolvedReference.author
+              >{replyAuthorMentioned ? '@' : ''}{resolvedReference.author
                 ? userDisplayName(resolvedReference.author)
                 : $t('ui_unknown_author_d5edd2d1')}</strong
             >
@@ -1143,6 +1165,51 @@
       {/if}
       {#if presentedMessage.content_unavailable}
         <p class="message-removed">{$t('ui_original_message_is_no_longer_available_eea619a3')}</p>
+      {:else if joinNotice}
+        <div class="group-system-message join-notice">
+          <span aria-hidden="true" class="join-arrow">→</span>
+          <span>
+            <strong style:color={authorColor}>{authorName()}</strong>
+            {$t('welcome_joined')}
+            <time datetime={message.created_at} title={accessibleTime()}>{visibleTime()}</time>
+          </span>
+        </div>
+        {#if canWave || waves}
+          <div class="message-reactions join-wave">
+            <button
+              type="button"
+              class:active={waved}
+              aria-pressed={waved}
+              disabled={!canWave || reactionBusy}
+              onclick={(event) => void toggleReaction('👋', event)}
+            >
+              <svg
+                width="20"
+                height="20"
+                viewBox="0 0 24 24"
+                aria-hidden="true"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.6"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <g transform="rotate(-22 12 12)">
+                  <path
+                    fill="#ffcd79"
+                    stroke="#ac6335"
+                    stroke-width="1.2"
+                    d="M7 13V6a1.5 1.5 0 0 1 3 0v5-7a1.5 1.5 0 0 1 3 0v7-6a1.5 1.5 0 0 1 3 0v7-4a1.5 1.5 0 0 1 3 0v7a7 7 0 0 1-13 3l-3-6a1.6 1.6 0 0 1 2.7-1.6L7 13Z"
+                  />
+                  <path stroke="#ac6335" stroke-width="1.2" d="M7 13q3 0 3 3" />
+                </g>
+                <path d="M2 7q0-3 3-5m14 0q3 1 3 4" />
+              </svg>
+              {#if canWave}{waved ? $t('welcome_waved') : $t('welcome_wave')}{/if}
+              {#if waves}<span>{waves}</span>{/if}
+            </button>
+          </div>
+        {/if}
       {:else if stageSystemNotice}
         <div class="group-system-message stage-system-message">
           <span class="group-system-icon" aria-hidden="true">🎙️</span>

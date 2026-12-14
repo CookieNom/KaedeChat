@@ -223,6 +223,8 @@ final class _GuildScheduledEventsTabState
               L10n.of(context).ui_this_guild_is_no_longer_available_d15ae27d))
       : Scaffold(
           backgroundColor: settingsSurface(context),
+          bottomNavigationBar:
+              _busy ? const SafeArea(child: LinearProgressIndicator()) : null,
           body: RefreshIndicator(
             onRefresh: _load,
             child: _loading

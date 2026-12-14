@@ -50,7 +50,12 @@ from app.chat.message_references import (
     validate_message_reference_projection,
 )
 from app.chat.onboarding import OnboardingConfig
-from app.chat.payloads import member_payload, render_message_payload, rich_thread_member_payload
+from app.chat.payloads import (
+    member_payload,
+    render_message_payload,
+    rich_thread_member_payload,
+    welcome_settings,
+)
 from app.chat.permissions import calculate_permissions
 from app.chat.pins import (
     CHANNEL_PIN_LIMIT,
@@ -3579,6 +3584,27 @@ async def apply_guild_mutation_event(
             locked.onboarding = OnboardingConfig.model_validate(raw["onboarding"]).model_dump(
                 mode="json"
             )
+        if "welcome_enabled" in raw:
+            if not isinstance(raw["welcome_enabled"], bool):
+                raise ValueError("invalid welcome setting")
+            locked.welcome_enabled = raw["welcome_enabled"]
+        if "system_channel_id" in raw:
+            target = raw["system_channel_id"]
+            destination = (
+                await session.get(
+                    Channel, (database_snowflake(target, "welcome channel"), locked.origin_domain)
+                )
+                if target is not None
+                else None
+            )
+            # Permission-filtered replicas may not have the selected channel.
+            if destination is not None and (destination.guild_id, destination.guild_domain) != (
+                locked.id,
+                locked.origin_domain,
+            ):
+                raise ValueError("welcome channel belongs to another guild")
+            locked.system_channel_id = destination.id if destination else None
+            locked.system_channel_domain = locked.origin_domain if destination else None
         if "federated_history_policy" in raw:
             history_policy = raw.get("federated_history_policy")
             if history_policy not in {"disabled", "full_retained"}:
@@ -3608,6 +3634,7 @@ async def apply_guild_mutation_event(
                 raw.get("permission_generation"), "permission generation"
             )
         dispatch = {**dispatch, **raw}
+        dispatch.pop("system_channel_id", None)
     elif event_type == "guild.tracker.board.invalidate":
         await apply_tracker_invalidation(session, locked, content, context)
         dispatch = {}
@@ -3866,6 +3893,8 @@ async def apply_guild_mutation_event(
             if raw_parent_id is not None
             else None
         )
+        if channel_ref == (locked.system_channel_id, locked.system_channel_domain):
+            locked.system_channel_id = locked.system_channel_domain = None
         deleted_type = channel.type if channel is not None else raw_deleted_type
         if channel is not None:
             if (channel.guild_id, channel.guild_domain) != (locked.id, locked.origin_domain):
@@ -6267,6 +6296,10 @@ def guild_snapshot_payload(
     snapshot_seq: int | None = None,
 ) -> dict[str, Any]:
     visible_channel_refs = {(channel.id, channel.origin_domain) for channel in channels}
+    welcome = welcome_settings(
+        guild,
+        channel_visible=(guild.system_channel_id, guild.origin_domain) in visible_channel_refs,
+    )
     return {
         "snapshot_seq": str(guild.next_event_seq - 1 if snapshot_seq is None else snapshot_seq),
         "snapshot_generation": str(getattr(guild, "snapshot_generation", 1) or 1),
@@ -6284,6 +6317,7 @@ def guild_snapshot_payload(
             "origin_domain": guild.origin_domain,
             "name": guild.name,
             "description": guild.description,
+            **welcome,
             "icon_hash": guild.icon_hash,
             "banner_hash": guild.banner_hash,
             "owner_id": str(guild.owner_id),
@@ -6604,6 +6638,16 @@ async def apply_guild_snapshot(
         versioned_resources.append((guild, guild_version))
     role_refs = {(int(raw["id"]), str(raw["origin_domain"])) for raw in snapshot["roles"]}
     channel_refs = {(int(raw["id"]), str(raw["origin_domain"])) for raw in snapshot_channels}
+    enabled = raw_guild.get("welcome_enabled", True)
+    if not isinstance(enabled, bool):
+        raise ValueError("invalid welcome setting")
+    guild.welcome_enabled = enabled
+    target = raw_guild.get("system_channel_id")
+    target_id = database_snowflake(target, "welcome channel") if target is not None else None
+    guild.system_channel_id = (
+        target_id if (target_id, guild.origin_domain) in channel_refs else None
+    )
+    guild.system_channel_domain = guild.origin_domain if guild.system_channel_id else None
     member_refs = {
         (int(raw["user"]["id"]), str(raw["user"]["origin_domain"])) for raw in snapshot_members
     }

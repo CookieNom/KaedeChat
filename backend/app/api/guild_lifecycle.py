@@ -24,7 +24,7 @@ from app.bots.installations import (
     revoke_installations_for_guild_member,
 )
 from app.chat.announcement_guards import announcement_dependencies_exist
-from app.chat.audit import add_audit_entry
+from app.chat.audit import MEMBER_LEAVE, add_audit_entry, audit_membership
 from app.chat.e2ee_membership import publish_e2ee_policy_updates
 from app.chat.events import guild_topic, publish_dispatch, user_topic
 from app.chat.guild_revision import (
@@ -318,6 +318,7 @@ async def leave_guild(
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> Response:
     actor_id = auth.user.id
     actor_domain = auth.user.origin_domain
@@ -328,6 +329,8 @@ async def leave_guild(
     )
     if member is None:
         raise HTTPException(status_code=404, detail={"code": "NOT_A_GUILD_MEMBER"})
+    if guild.origin_domain == settings.domain and not _is_owner(guild, auth.user):
+        await audit_membership(session, snowflake, guild, auth.user, MEMBER_LEAVE)
     await _remove_guild_membership(session, redis, settings, guild, auth.user, member)
     return Response(status_code=204)
 

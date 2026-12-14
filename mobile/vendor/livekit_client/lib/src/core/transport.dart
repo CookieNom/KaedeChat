@@ -384,7 +384,30 @@ class Transport extends Disposable {
       logger.fine('negotiate with sped (WARP)');
     }
 
-    final sdpParsed = sdp_transform.parse(offer.sdp ?? '');
+    // Video hints are optional. A parser or writer failure must not trigger a
+    // room reconnect that republishes the same camera and repeats the failure.
+    String? mungedSdp;
+    var appliedVideoStartBitrate = false;
+    try {
+      (mungedSdp, appliedVideoStartBitrate) = _prepareVideoOffer(offer.sdp ?? '');
+    } catch (error) {
+      logger.warning('Skipping video SDP hints (${error.runtimeType})');
+    }
+    try {
+      await setMungedSDP(sd: offer, munged: mungedSdp);
+    } catch (e) {
+      throw NegotiationError(e.toString());
+    }
+    // setMungedSDP falls back to the unmunged SDP on rejection. Only consume the one-shot
+    // hint once the SDP carrying it has been accepted locally.
+    if (appliedVideoStartBitrate && offer.sdp == mungedSdp) {
+      _hasAppliedVideoStartBitrate = true;
+    }
+    onOffer?.call(offer);
+  }
+
+  (String?, bool) _prepareVideoOffer(String sdp) {
+    final sdpParsed = sdp_transform.parse(sdp);
     // One value for every video m-section, written only on the first offer that carries local
     // video: the hint is connection-level in libwebrtc, so differing per-section values would
     // be last-writer-wins on m-section order. Offers before any video is published (data
@@ -401,9 +424,10 @@ class Transport extends Disposable {
       );
     }
     var appliedVideoStartBitrate = false;
+    var addedExtension = false;
     sdpParsed['media']?.forEach((media) {
       if (media['type'] == 'video') {
-        ensureVideoDDExtensionForSVC(media, media['type'], media['port'], media['protocol'], media['payloads']);
+        if (_addVideoDDExtensionForSVC(media)) addedExtension = true;
 
         // mung sdp for codec bitrate setting that can't apply by sendEncoding
         for (var trackbr in _bitrateTrackers) {
@@ -424,18 +448,8 @@ class Transport extends Disposable {
       }
     });
 
-    final mungedSdp = sdp_transform.write(sdpParsed, null);
-    try {
-      await setMungedSDP(sd: offer, munged: mungedSdp);
-    } catch (e) {
-      throw NegotiationError(e.toString());
-    }
-    // setMungedSDP falls back to the unmunged SDP on rejection. Only consume the one-shot
-    // hint once the SDP carrying it has been accepted locally.
-    if (appliedVideoStartBitrate && offer.sdp == mungedSdp) {
-      _hasAppliedVideoStartBitrate = true;
-    }
-    onOffer?.call(offer);
+    if (!addedExtension && !appliedVideoStartBitrate) return (null, false);
+    return (sdp_transform.write(sdpParsed, null), appliedVideoStartBitrate);
   }
 
   Future<void> addIceCandidate(rtc.RTCIceCandidate candidate) async {
@@ -485,41 +499,23 @@ class Transport extends Disposable {
     _bitrateTrackers.add(info);
   }
 
-  bool ensureVideoDDExtensionForSVC(
-    Map<String, dynamic> media,
-    String? type,
-    num port,
-    String protocol,
-    String? payloads,
-  ) {
-    final codec = media['rtp']?[0]?['codec']?.toLowerCase();
-    if (!isSVCCodec(codec)) {
-      return false;
-    }
+  bool _addVideoDDExtensionForSVC(Map<String, dynamic> media) {
+    // sdp_transform parses a single payload ID as an int and multiple IDs
+    // as a string. Only the first RTP codec matters for this extension.
+    final rtp = media['rtp'] as List?;
+    if (rtp == null || rtp.isEmpty) return false;
+    final codec = rtp.first['codec'];
+    if (codec is! String || !isSVCCodec(codec)) return false;
 
-    var maxID = 0;
-    bool ddFound = false;
     final List<dynamic>? ext = media['ext'];
-    if (ext != null) {
-      for (var e in ext) {
-        if (e['uri'] == ddExtensionURI) {
-          ddFound = true;
-          continue;
-        }
-        if (e['value'] > maxID) {
-          maxID = e['value'];
-        }
-      }
+    if (ext == null) return false;
+    var maxID = 0;
+    for (final e in ext) {
+      if (e['uri'] == ddExtensionURI) return false;
+      if (e['value'] > maxID) maxID = e['value'];
     }
-
-    if (!ddFound) {
-      ext?.add({
-        'value': maxID + 1,
-        'uri': ddExtensionURI,
-      });
-    }
-
-    return ddFound;
+    ext.add({'value': maxID + 1, 'uri': ddExtensionURI});
+    return true;
   }
 
   Future<void> setMungedSDP({required rtc.RTCSessionDescription sd, String? munged, bool? remote}) async {

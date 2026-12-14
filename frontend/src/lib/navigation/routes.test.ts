@@ -3,6 +3,7 @@ import {
   channelSettingsPath,
   directMessagePath,
   guildApplicationDirectoryPath,
+  guildAuditLogPath,
   guildChannelPath,
   guildIntegrationsPath,
   guildSettingsPath,
@@ -29,6 +30,7 @@ describe('federated application routes', () => {
 
   it('resolves guild settings and direct-message paths', () => {
     expect(guildSettingsPath(guild)).toBe('/g/100%40chat.example/settings');
+    expect(guildAuditLogPath(guild)).toBe('/g/100%40chat.example/settings#audit-log');
     expect(guildIntegrationsPath(guild)).toBe('/g/100%40chat.example/integrations');
     expect(guildApplicationDirectoryPath(guild)).toBe(
       '/application-directory?from=%2Fg%2F100%2540chat.example%2Fsettings'

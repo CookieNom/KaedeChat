@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UploadProgress from './UploadProgress.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
 
@@ -31,6 +32,7 @@
   let newChannelRef = $state('');
   let revealedExecutionUrl = $state('');
   let loading = $state(false);
+  let avatarProgress = $state<number | null>(null);
   let busyRef = $state('');
   let error = $state('');
   let notice = $state('');
@@ -239,6 +241,7 @@
     }
     const controller = new AbortController();
     busyRef = webhook.id;
+    avatarProgress = 0;
     error = '';
     notice = '';
     try {
@@ -252,7 +255,13 @@
         },
         controller.signal
       );
-      await uploadObject(ticket, file, () => undefined, controller.signal);
+      await uploadObject(
+        ticket,
+        file,
+        (progress) => (avatarProgress = progress),
+        controller.signal
+      );
+      avatarProgress = 100;
       let updated: WebhookSummary | null = null;
       for (let attempt = 0; attempt < 45; attempt += 1) {
         const result = await commitGuildWebhookAvatar(
@@ -279,6 +288,7 @@
       error = userErrorMessage(caught, $t('ui_could_not_update_the_webhook_avatar_5257094d'));
     } finally {
       controller.abort();
+      avatarProgress = null;
       busyRef = '';
     }
   }
@@ -406,6 +416,9 @@
                 }}
               />
             </label>
+            {#if busyRef === webhook.id && avatarProgress !== null}
+              <UploadProgress progress={avatarProgress} />
+            {/if}
             {#if webhook.avatar_hash}
               <button
                 class="danger-text"

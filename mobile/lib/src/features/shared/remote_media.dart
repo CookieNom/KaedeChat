@@ -631,6 +631,13 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
     _ProfileRelationshipData? relationship,
   }) {
     final self = widget.viewer != null && widget.viewer == user.ref;
+    final allowBioImages = !loading &&
+        !failed &&
+        user.profileResolved &&
+        (relationship == null ||
+            (relationship.ready &&
+                !const {'pending_in', 'pending_out', 'blocked'}
+                    .contains(relationship.type)));
     final presence = widget.presence;
     final memberOf = widget.memberOf;
     final createdAt = user.createdAt;
@@ -902,12 +909,13 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                                     child: Padding(
                                         padding: const EdgeInsets.symmetric(
                                             vertical: 10),
-                                        child: Text(
+                                        child: BioText(
                                             user.bio?.trim().isNotEmpty == true
                                                 ? user.bio!.trim()
                                                 : 'Add bio',
-                                            style:
-                                                const TextStyle(height: 1.4)))),
+                                            viewerHome: allowBioImages
+                                                ? widget.viewer?.domain
+                                                : null))),
                                 if (self)
                                   IconButton(
                                       tooltip: l10n.ui_about_me_974d6f90,

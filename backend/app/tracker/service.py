@@ -1433,10 +1433,23 @@ async def move_task(
     if task is None:
         raise HTTPException(status_code=404, detail={"code": "TRACKER_TASK_NOT_FOUND"})
     require_tracker_version(task.updated_at, if_match)
-    await require_task_edit(session, redis, context, auth.user, task)
     target_lane = await lane_by_ref(session, context.board, payload.lane_id, settings)
     source_ref = (task.lane_id, task.lane_domain)
     target_ref = (target_lane.id, target_lane.origin_domain)
+    if source_ref == target_ref and context.permissions & Permission.CREATE_TRACKER_TASKS:
+        guild = context.access.guild
+        if guild is None:
+            raise RuntimeError("tracker channel is not guild-scoped")
+        await require_permissions(
+            session,
+            redis,
+            guild,
+            auth.user,
+            required_permissions("tracker.task.create"),
+            channel=context.access.channel,
+        )
+    else:
+        await require_task_edit(session, redis, context, auth.user, task)
     source_tasks = [
         item
         for item in tasks
@@ -1451,7 +1464,9 @@ async def move_task(
     if payload.position > max_position:
         raise HTTPException(status_code=400, detail={"code": "TRACKER_POSITION_INVALID"})
     position_changed = source_ref != target_ref or task.position != payload.position
-    completion_changed = target_lane.completed != (task.completed_at is not None)
+    completion_changed = source_ref != target_ref and target_lane.completed != (
+        task.completed_at is not None
+    )
     mutation_version = (
         next_tracker_version(context.board.updated_at)
         if position_changed or completion_changed

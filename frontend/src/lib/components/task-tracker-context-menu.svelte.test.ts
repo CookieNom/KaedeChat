@@ -237,6 +237,29 @@ describe('TaskTrackerView context menus', () => {
     );
   });
 
+  it('lets creators reorder other members’ tasks without changing their status', async () => {
+    const board = makeBoard();
+    board.permissions = String(TrackerPermission.CREATE_TASKS);
+    board.tasks.push({ ...board.tasks[0], id: 'task-2', key: 'TASK-2', position: 1 });
+    board.lanes[0].task_count = 2;
+    fetchTrackerMock.mockResolvedValue(board);
+    await mountBoard();
+
+    expect(document.querySelectorAll('.task-summary .drag-grip')).toHaveLength(2);
+    expect(document.querySelector('.task-move-controls select')).toBeNull();
+    document
+      .querySelector('.tracker-task')!
+      .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
+    expect(menu.textContent).not.toMatch(/Edit task|Delete task|Planned/);
+    const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+    expect(items.find((item) => item.textContent?.includes('Move up'))?.disabled).toBe(true);
+    items.find((item) => item.textContent?.includes('Move down'))!.click();
+    await tick();
+    expect(moveTrackerTaskMock).toHaveBeenCalledWith(channel, board.tasks[0], board.lanes[0], 1);
+  });
+
   it('opens a task context menu to edit, move, or delete a task without opening the status menu', async () => {
     await mountBoard();
 
