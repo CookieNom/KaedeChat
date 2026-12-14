@@ -2,13 +2,15 @@
   import { t } from '$lib/ui/locale';
 
   import { onDestroy } from 'svelte';
+  import { displayAttachmentFilename, previewableMediaKind } from '$lib/media/local-preview';
   import Icon from './Icon.svelte';
 
   let { file }: { file: File } = $props();
   let objectUrl = $state('');
   let previous: File | null = null;
 
-  const cleanName = $derived(file.name.replace(/^(SPOILER_)+/, '') || file.name);
+  const cleanName = $derived(displayAttachmentFilename(file.name));
+  const mediaKind = $derived(previewableMediaKind(file));
   const extensionLabel = $derived.by(() => {
     const dot = cleanName.lastIndexOf('.');
     if (dot > 0 && dot < cleanName.length - 1) {
@@ -21,7 +23,7 @@
     if (file === previous) return;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     previous = file;
-    if (file.type.startsWith('image/') || file.type.startsWith('video/')) {
+    if (previewableMediaKind(file) !== null) {
       objectUrl = URL.createObjectURL(file);
     } else {
       objectUrl = '';
@@ -33,11 +35,20 @@
   });
 </script>
 
-{#if file.type.startsWith('image/')}
-  <img src={objectUrl} alt={`Preview of ${cleanName}`} />
-{:else if file.type.startsWith('video/')}
-  <video src={objectUrl} muted playsinline preload="metadata" aria-label={`Preview of ${cleanName}`}
-  ></video>
+{#if mediaKind === 'image'}
+  {#if objectUrl}
+    <img src={objectUrl} alt={`Preview of ${cleanName}`} />
+  {/if}
+{:else if mediaKind === 'video'}
+  {#if objectUrl}
+    <video
+      src={objectUrl}
+      muted
+      playsinline
+      preload="metadata"
+      aria-label={`Preview of ${cleanName}`}
+    ></video>
+  {/if}
 {:else}
   <div class="file-tile" aria-hidden="true">
     <Icon name={file.type.startsWith('audio/') ? 'music' : 'file'} size={30} strokeWidth={1.65} />

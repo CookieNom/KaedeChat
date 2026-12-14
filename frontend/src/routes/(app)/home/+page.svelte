@@ -76,7 +76,8 @@
   let error = $state('');
   let notice = $state('');
   let busy = $state(false);
-  let mutatingRelationshipActions = $state<Record<string, 'accept' | 'remove' | 'unblock'>>({});
+  type RowAction = 'accept' | 'dismiss-request' | 'remove' | 'unblock';
+  let mutatingRelationshipActions = $state<Record<string, RowAction>>({});
   let failedAvatars = $state<Record<string, true>>({});
   let loading = $state(true);
   let navigationOpen = $state(false);
@@ -396,10 +397,7 @@
     }
   }
 
-  async function updateRelationship(
-    user: Relationship['user'],
-    action: 'accept' | 'remove' | 'unblock'
-  ) {
+  async function updateRelationship(user: Relationship['user'], action: RowAction) {
     const key = entityKey(user);
     if (mutatingRelationshipActions[key] || isRelationshipMutating(user)) return;
     const generation = loadGeneration;
@@ -836,7 +834,7 @@
           label: $t('ui_ignore_fce77c34'),
           icon: 'x',
           disabled: mutating,
-          onSelect: () => updateRelationship(targetUser, 'remove')
+          onSelect: () => updateRelationship(targetUser, 'dismiss-request')
         }
       );
     } else if (relationType === 'pending_out') {
@@ -845,7 +843,7 @@
         label: $t('ui_cancel_request_56196683'),
         icon: 'x',
         disabled: mutating,
-        onSelect: () => updateRelationship(targetUser, 'remove')
+        onSelect: () => updateRelationship(targetUser, 'dismiss-request')
       });
     } else if (relationType === 'friend') {
       items.push({
@@ -968,10 +966,10 @@
           type="button"
           class="secondary-button small-button"
           disabled={rowBusy}
-          onclick={() => updateRelationship(user, 'remove')}
+          onclick={() => updateRelationship(user, 'dismiss-request')}
         >
           <span
-            >{activeAction === 'remove'
+            >{activeAction === 'dismiss-request'
               ? $t('ui_updating_dfe40efe')
               : $t('ui_ignore_fce77c34')}</span
           >
@@ -1007,7 +1005,10 @@
           class="secondary-button small-button"
           disabled={rowBusy}
           onclick={() =>
-            updateRelationship(user, relationship.type === 'blocked' ? 'unblock' : 'remove')}
+            updateRelationship(
+              user,
+              relationship.type === 'blocked' ? 'unblock' : 'dismiss-request'
+            )}
         >
           <span>
             {rowBusy

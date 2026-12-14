@@ -4,17 +4,23 @@
   import { scrubImageMetadata } from '$lib/media/privacy-metadata';
   import { completeScannedMediaResource } from '$lib/media/scanned';
   import { onDestroy } from 'svelte';
-  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
+  import { SvelteMap } from 'svelte/reactivity';
   import TaskTrackerAttachment from './TaskTrackerAttachment.svelte';
   import Icon from './Icon.svelte';
-  import type { TrackerField, TrackerValues, TrackerAttachment } from '$lib/task-tracker/types';
+  import type {
+    TrackerField,
+    TrackerValues,
+    TrackerAttachment,
+    TrackerTask
+  } from '$lib/task-tracker/types';
   import type { GuildMemberSummary, UserSummary } from '$lib/chat/types';
   import { chatEntities } from '$lib/stores/entities.svelte';
-  import { entityKey } from '$lib/chat/refs';
+  import { entityKey, entityRef } from '$lib/chat/refs';
   import GuildMemberPicker from './GuildMemberPicker.svelte';
   let {
     fields,
     channelRef,
+    savedTask = null,
     uploading = $bindable(false),
     values = $bindable({}),
     guildRef = null,
@@ -25,6 +31,7 @@
   }: {
     fields: TrackerField[];
     channelRef: string;
+    savedTask?: TrackerTask | null;
     uploading?: boolean;
     values?: TrackerValues;
     guildRef?: string | null;
@@ -44,6 +51,24 @@
   function files(field: TrackerField): TrackerAttachment[] {
     return (values[field.id] as TrackerAttachment[]) ?? [];
   }
+  function reportTarget(attachment: TrackerAttachment) {
+    if (!savedTask || !guildRef || attachment.type !== 'image') return;
+    for (const field of fields) {
+      if (field.type !== 'attachments') continue;
+      const saved = savedTask.custom_values?.[field.id];
+      if (!Array.isArray(saved)) continue;
+      const index = saved.findIndex(
+        (item) =>
+          typeof item === 'object' &&
+          (attachment.id ? item.id === attachment.id : item.url === attachment.url)
+      );
+      if (index >= 0)
+        return {
+          guildRef,
+          context: `Task image · Channel ${channelRef} · Task ${savedTask.key} (${entityRef(savedTask)}) · Field ${field.id} · Attachment #${index + 1} (${attachment.id ?? 'external link'})`
+        };
+    }
+  }
   function filesById(fieldId: string): TrackerAttachment[] {
     return (values[fieldId] as TrackerAttachment[]) ?? [];
   }
@@ -57,7 +82,6 @@
   const uploadQueue: Array<{ fieldId: string; files: File[] }> = [];
   // Svelte proxies attachment objects when assigning them to the form.
   const attachmentFingerprints = new SvelteMap<string, string>();
-  const addedLinks = new SvelteSet<string>();
   let processingQueue = false;
   const controller = new AbortController();
   onDestroy(() => controller.abort());
@@ -479,7 +503,6 @@
       const resolvedType = manualKinds[field.id]
         ? (kinds[field.id] ?? 'file')
         : (kinds[field.id] ?? inferAttachmentTypeFromUrl(url.href));
-      addedLinks.add(url.href);
       values[field.id] = [
         ...files(field),
         {
@@ -594,8 +617,8 @@
                   >
                     <TaskTrackerAttachment
                       {attachment}
+                      reportTarget={reportTarget(attachment)}
                       {channelRef}
-                      previewLink={Boolean(attachment.url && addedLinks.has(attachment.url))}
                       disabled={disabled || uploading}
                       draggable={!disabled && !uploading}
                       dragging={draggedAttachment?.fieldId === field.id &&

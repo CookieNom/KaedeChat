@@ -1,4 +1,8 @@
 {
+  "event_start_confirm": "「{name}」を今すぐ開始しますか？メンバーには開催中と表示されます。",
+  "event_undo_start": "開始を取り消す",
+  "event_start_undone": "イベントを元の予定に戻しました。",
+  "event_start_title": "イベントを開始しますか？",
   "group_name_limit": "グループ名は32文字以内にしてください。",
   "status_hint": "今の気分は？",
   "status_choose_emoji": "ステータスの絵文字を選択",
@@ -79,6 +83,8 @@
   "profile_incoming_friend_request": "フレンド申請が届いています",
   "profile_block": "ユーザーをブロック",
   "profile_block_help": "ブロックすると相手のメッセージが非表示になり、フレンドから削除されます。",
+  "profile_confirm_block": "{name}さんをブロックしますか？",
+  "profile_confirm_remove_friend": "{name}さんをフレンドから削除しますか？",
   "attachmentPhotosAndVideos": "写真と動画",
   "attachmentFiles": "ファイル",
   "@@locale": "ja",

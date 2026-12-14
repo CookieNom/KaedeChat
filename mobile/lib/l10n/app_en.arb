@@ -1,4 +1,15 @@
 {
+  "event_start_confirm": "Start “{name}” now? Members will see it as live.",
+  "event_undo_start": "Undo start",
+  "event_start_undone": "Event returned to its original schedule.",
+  "event_start_title": "Start event?",
+  "@event_start_confirm": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
   "group_name_limit": "Use at most 32 characters.",
   "status_hint": "What’s on your mind?",
   "status_choose_emoji": "Choose status emoji",
@@ -102,6 +113,10 @@
   "profile_incoming_friend_request": "Sent you a friend request",
   "profile_block": "Block user",
   "profile_block_help": "Blocking hides their messages and removes them as a friend.",
+  "profile_confirm_block": "Are you sure you want to block {name}?",
+  "@profile_confirm_block": {"placeholders": {"name": {"type": "String"}}},
+  "profile_confirm_remove_friend": "Are you sure you want to remove {name} from your friends?",
+  "@profile_confirm_remove_friend": {"placeholders": {"name": {"type": "String"}}},
 
   "attachmentPhotosAndVideos": "Photos and videos",
   "attachmentFiles": "Files",

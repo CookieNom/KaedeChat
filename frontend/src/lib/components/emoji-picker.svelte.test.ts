@@ -78,4 +78,27 @@ it('keeps the full catalog in sections and jumps from search without losing sele
   } finally {
     await unmount(component);
   }
+}, 15_000);
+
+it('dismisses the composer picker only when pressing outside the panel and its toggle', async () => {
+  const trigger = document.createElement('button');
+  document.body.append(trigger);
+  const onClose = vi.fn();
+  const component = mount(EmojiPicker, {
+    target: document.body,
+    props: { trigger, onClose, onSelect: vi.fn(), onStickerSelect: vi.fn() }
+  });
+  try {
+    flushSync();
+    const press = (target: Element) =>
+      target.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+    press(document.querySelector('.emoji-search input')!);
+    press(trigger);
+    expect(onClose).not.toHaveBeenCalled();
+    press(document.body);
+    expect(onClose).toHaveBeenCalledOnce();
+  } finally {
+    await unmount(component);
+    trigger.remove();
+  }
 });

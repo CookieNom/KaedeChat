@@ -351,7 +351,7 @@ export function editScheduledEvent(
 export function transitionScheduledEvent(
   guildRef: string,
   event: ScheduledEvent,
-  status: 2 | 3 | 4
+  status: ScheduledEventStatusValue
 ): Promise<ScheduledEvent> {
   return api<ScheduledEvent>(eventPath(guildRef, scheduledEventRef(event)), {
     method: 'PATCH',

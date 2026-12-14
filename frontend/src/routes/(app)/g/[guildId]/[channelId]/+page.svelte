@@ -205,6 +205,8 @@
   import ForwardMessageDialog from '$lib/components/ForwardMessageDialog.svelte';
   import ForumTagEmoji from '$lib/components/ForumTagEmoji.svelte';
   import ForumView from '$lib/components/ForumView.svelte';
+  import { createMemberMenu } from '$lib/chat/member-menu.svelte';
+  import DirectMessageContextMenu from '$lib/components/DirectMessageContextMenu.svelte';
   import GuildMemberRoster from '$lib/components/GuildMemberRoster.svelte';
   import { highestIconRole, memberRoleColor } from '$lib/chat/members';
   import EmojiPicker from '$lib/components/EmojiPicker.svelte';
@@ -356,6 +358,7 @@
   let gifConfigurationLoading = $state(false);
   let e2eeActivationEnabled = $state(false);
   let featureController: AbortController | null = null;
+  let emojiTrigger = $state<HTMLButtonElement>();
   let emojiPickerOpen = $state(false);
   let availableEmojis = $state<CustomEmoji[]>([]);
   let availableStickers = $state<GuildSticker[]>([]);
@@ -494,6 +497,7 @@
   let mobileNavigationDrawer = $state<HTMLElement | null>(null);
   let mobileNavigationClose = $state<HTMLButtonElement | null>(null);
   let guildNameMenu = $state<HTMLDetailsElement | null>(null);
+  const memberMenu = createMemberMenu();
   let memberRosterOpen = $state(true);
   let profile = $state<{ user: UserSummary; x: number; y: number } | null>(null);
   let moderationDialog = $state<{
@@ -3353,6 +3357,7 @@
     };
     const dismissTransientLayers = () => {
       closeChannelMenu(false);
+      memberMenu.close();
       profile = null;
       gifPickerOpen = false;
       emojiPickerOpen = false;
@@ -3589,6 +3594,7 @@
       reorderingChannels = false;
       channelOrderStatus = '';
       mobileNavigationOpen = false;
+      memberMenu.close();
       profile = null;
       moderationGeneration += 1;
       moderationController?.abort();
@@ -7666,6 +7672,7 @@
                 {/if}
                 {#if !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
                   <button
+                    bind:this={emojiTrigger}
                     class="emoji-button"
                     class:active={emojiPickerOpen}
                     type="button"
@@ -7744,6 +7751,7 @@
               {/if}
               {#if emojiPickerOpen}
                 <EmojiPicker
+                  trigger={emojiTrigger}
                   customEmojis={pickerEmojis}
                   stickers={pickerStickers}
                   onSelect={chooseEmoji}
@@ -7791,6 +7799,7 @@
       roles={guild?.roles ?? []}
       {presenceFor}
       onProfile={openProfile}
+      onMemberMenu={memberMenu.open}
       onClose={toggleMemberRoster}
     />
   {/if}
@@ -7822,6 +7831,24 @@
     channels={forwardDestinations}
     onForward={submitForward}
     onClose={() => (forwardingMessage = null)}
+  />
+{/if}
+
+{#if memberMenu.target}
+  <DirectMessageContextMenu
+    member={memberMenu.target.user}
+    x={memberMenu.target.x}
+    y={memberMenu.target.y}
+    {currentUser}
+    onClose={memberMenu.close}
+    onViewProfile={(user, position) => {
+      profile = { user, ...position };
+    }}
+    onMessage={messageUser}
+    moderationActions={moderationActionsFor(memberMenu.target.user)}
+    onModerate={requestModeration}
+    onNotice={(message) => (saveNotice = message)}
+    onError={(message) => (error = message)}
   />
 {/if}
 

@@ -229,20 +229,23 @@ it('auto-detects image, video, and audio link types and previews audio attachmen
   expect(previewSelect.value).toBe('video');
   attachButton.click();
   flushSync();
+  expect(document.querySelector('.attachment video[controls]')?.getAttribute('src')).toBe(
+    'https://cdn.example.test/repro.mp4'
+  );
 
   enterUrl('https://cdn.example.test/voice-note.mp3');
   expect(previewSelect.value).toBe('audio');
   attachButton.click();
   flushSync();
+  expect(document.querySelector('.attachment audio[controls]')?.getAttribute('src')).toBe(
+    'https://cdn.example.test/voice-note.mp3'
+  );
 
-  const previewButtons = Array.from(
-    document.querySelectorAll<HTMLButtonElement>('.attachment button')
-  ).filter((btn) => btn.textContent?.trim() === 'Preview');
-  previewButtons[1].click();
-  await vi.waitFor(() => {
-    flushSync();
-    expect(document.querySelector('.attachment audio[controls]')).not.toBeNull();
-  });
+  expect(
+    Array.from(document.querySelectorAll<HTMLButtonElement>('.attachment button')).some((btn) =>
+      /preview/i.test(btn.textContent ?? '')
+    )
+  ).toBe(false);
 
   document
     .querySelector('form')!
@@ -402,14 +405,15 @@ it('drags an image attachment between multiple attachment fields', () => {
   flushSync();
 
   expect(beforeField.querySelectorAll('.attachment')).toHaveLength(0);
-  // Viewing or moving a saved external link must not contact its host.
-  expect(afterZone.querySelector('.attachment img')).toBeNull();
-  expect(afterZone.textContent).toContain('cdn.example.test');
-  afterZone.querySelector<HTMLButtonElement>('.attachment button')!.click();
-  flushSync();
   expect(afterZone.querySelector('.attachment img')?.getAttribute('src')).toBe(
     'https://cdn.example.test/bug.png'
   );
+  expect(afterZone.textContent).toContain('cdn.example.test');
+  expect(
+    Array.from(afterZone.querySelectorAll<HTMLButtonElement>('.attachment button')).some((btn) =>
+      /preview/i.test(btn.textContent ?? '')
+    )
+  ).toBe(false);
 
   document
     .querySelector('form')!
@@ -513,4 +517,48 @@ it('blocks duplicate pasted images and duplicate links across attachment fields 
   afterBtn.click();
   flushSync();
   expect(document.querySelectorAll('.attachment')).toHaveLength(2);
+});
+
+it('reports a saved image from read-only details without sharing its signed URL', async () => {
+  const onSave = vi.fn();
+  mocks.api
+    .mockResolvedValueOnce({ url: 'https://cdn.example.test/image?secret' })
+    .mockResolvedValueOnce({ id: '21' });
+  component = mount(TaskTrackerTaskDialog, {
+    target: document.body,
+    props: {
+      fields,
+      initialLane: lane,
+      lanes: [lane],
+      members: [],
+      onSave,
+      onClose: vi.fn(),
+      readOnly: true,
+      guildRef: '9@example.test',
+      task: {
+        ...existingTask,
+        custom_values: { files: [{ id: '51@example.test', name: 'screen.png', type: 'image' }] }
+      }
+    }
+  });
+  await vi.waitFor(() => expect(document.querySelector('.attachment img')).toBeTruthy());
+  const event = new MouseEvent('contextmenu', { bubbles: true, cancelable: true });
+  document.querySelector('.attachment img')!.dispatchEvent(event);
+  flushSync();
+  expect(event.defaultPrevented).toBe(true);
+  const items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
+  expect(items.map((item) => item.textContent?.trim())).toEqual(['Copy image', 'Report image']);
+  items[1].click();
+  flushSync();
+  document.querySelector<HTMLButtonElement>('dialog button[type="submit"]')!.click();
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Report submitted.'));
+  const [path, init] = mocks.api.mock.calls[1];
+  expect(path).toBe('/reports');
+  expect(JSON.parse(init.body)).toMatchObject({
+    target_type: 'guild',
+    target_ref: '9@example.test',
+    description: expect.stringMatching(/10@example.test.*51@example.test/)
+  });
+  expect(init.body).not.toContain('secret');
+  expect(onSave).not.toHaveBeenCalled();
 });

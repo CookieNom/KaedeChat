@@ -53,7 +53,7 @@ notify-rust.workspace = true
 tauri-winrt-notification = "0.7.3"
 webview2-com = "0.39.1"
 winreg = "0.55.0"
-windows = { version = "0.62.2", features = ["UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
+windows = { version = "0.62.2", features = ["Foundation", "System", "UI_Shell", "Win32_UI_Input_KeyboardAndMouse", "Win32_UI_WindowsAndMessaging"] }
 
 [lints]
 workspace = true

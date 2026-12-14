@@ -1,11 +1,17 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
 
+  import {
+    displayAttachmentFilename,
+    formatAttachmentSize,
+    previewableMediaKind
+  } from '$lib/media/local-preview';
   import { isAttachmentSpoiler } from '$lib/media/spoilers';
   import type { PendingUpload } from '$lib/media/uploads';
   import AttachmentUploadEditor from './AttachmentUploadEditor.svelte';
   import FilePreview from './FilePreview.svelte';
   import Icon from './Icon.svelte';
+  import MediaViewer from './MediaViewer.svelte';
 
   let {
     uploads,
@@ -20,23 +26,16 @@
   } = $props();
 
   let editing = $state<string | null>(null);
+  let previewing = $state<string | null>(null);
   const selected = $derived(uploads.find((item) => item.key === editing));
-
-  function displayFilename(filename: string): string {
-    return filename.replace(/^(SPOILER_)+/, '') || filename;
-  }
-
-  function formatSize(size: number): string {
-    if (size < 1024) return `${size} B`;
-    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-    return `${(size / 1024 / 1024).toFixed(1)} MB`;
-  }
+  const previewUpload = $derived(uploads.find((item) => item.key === previewing));
 </script>
 
 <div class="upload-preview-tray" aria-label={$t('ui_message_attachments_724df319')}>
   {#each uploads as upload (upload.key)}
     {@const spoiler = isAttachmentSpoiler(upload.file.name)}
-    {@const cleanName = displayFilename(upload.file.name)}
+    {@const cleanName = displayAttachmentFilename(upload.file.name)}
+    {@const previewable = previewableMediaKind(upload.file) !== null}
     <article
       class="upload-preview-card"
       class:failed={upload.status === 'failed'}
@@ -70,6 +69,7 @@
           title={$t('ui_modify_attachment')}
           onclick={() => {
             if (disabled || upload.updating) return;
+            previewing = null;
             editing = upload.key;
           }}
         >
@@ -84,6 +84,7 @@
           onclick={() => {
             if (disabled) return;
             if (editing === upload.key) editing = null;
+            if (previewing === upload.key) previewing = null;
             onRemove(upload.key);
           }}
         >
@@ -91,24 +92,46 @@
         </button>
       </div>
 
-      <div class="upload-preview-media">
-        <div class="upload-preview-visual" class:spoiler>
-          <FilePreview file={upload.file} />
+      {#if previewable}
+        <button
+          type="button"
+          class="upload-preview-media previewable"
+          aria-label={$t('ui_preview_attachment', { name: cleanName })}
+          title={$t('ui_preview_attachment', { name: cleanName })}
+          onclick={() => {
+            editing = null;
+            previewing = upload.key;
+          }}
+        >
+          <span class="upload-preview-visual" class:spoiler>
+            <FilePreview file={upload.file} />
+          </span>
+          {#if spoiler}
+            <span class="upload-spoiler-badge">{$t('ui_spoiler_de665a83')}</span>
+          {/if}
+        </button>
+      {:else}
+        <div class="upload-preview-media">
+          <div class="upload-preview-visual" class:spoiler>
+            <FilePreview file={upload.file} />
+          </div>
+          {#if spoiler}
+            <span class="upload-spoiler-badge">{$t('ui_spoiler_de665a83')}</span>
+          {/if}
         </div>
-        {#if spoiler}
-          <span class="upload-spoiler-badge">{$t('ui_spoiler_de665a83')}</span>
-        {/if}
-      </div>
+      {/if}
 
       <div class="upload-preview-copy">
-        <strong title={`${cleanName} (${formatSize(upload.file.size)})`}>{cleanName}</strong>
+        <strong title={`${cleanName} (${formatAttachmentSize(upload.file.size)})`}
+          >{cleanName}</strong
+        >
         {#if upload.status === 'failed'}
           <small class="error" role="alert" title={upload.error}>{upload.error}</small>
         {:else if upload.status === 'uploading'}
           <small>
             {upload.updating
-              ? formatSize(upload.file.size)
-              : `${formatSize(upload.file.size)} · ${upload.progress}%`}
+              ? formatAttachmentSize(upload.file.size)
+              : `${formatAttachmentSize(upload.file.size)} · ${upload.progress}%`}
           </small>
           <progress
             max="100"
@@ -120,6 +143,10 @@
     </article>
   {/each}
 </div>
+
+{#if previewUpload}
+  <MediaViewer file={previewUpload.file} onClose={() => (previewing = null)} />
+{/if}
 
 {#if selected}
   <AttachmentUploadEditor

@@ -296,9 +296,12 @@
     margin-top: 8px;
   }
   .forwarded-stickers img {
-    width: min(150px, 38vw);
-    height: 150px;
+    display: block;
+    width: min(120px, 34vw);
+    height: auto;
+    max-height: 120px;
     object-fit: contain;
+    object-position: left center;
   }
   .forwarded-attachments img {
     display: block;

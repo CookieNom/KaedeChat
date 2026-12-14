@@ -15,6 +15,43 @@ String spoilerFilename(String filename, bool spoiler) {
   return 'SPOILER_${name.length > 247 ? name.substring(0, 247 - suffix.length) + suffix : name}';
 }
 
+void _showQueuedImageViewer(BuildContext context, File file) {
+  showDialog<void>(
+    context: context,
+    builder: (dialogContext) => Dialog.fullscreen(
+      backgroundColor: Colors.black.withValues(alpha: .92),
+      child: Stack(
+        children: [
+          InteractiveViewer(
+            minScale: .5,
+            maxScale: 6,
+            child: Center(
+              child: Image.file(
+                file,
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => const Icon(
+                  Icons.broken_image_outlined,
+                  color: Colors.white70,
+                  size: 36,
+                ),
+              ),
+            ),
+          ),
+          Positioned(
+            top: 12,
+            right: 12,
+            child: IconButton.filled(
+              tooltip: L10n.of(dialogContext).ui_close_image_viewer_909f8c30,
+              onPressed: () => Navigator.pop(dialogContext),
+              icon: const Icon(Icons.close_rounded),
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+}
+
 Future<bool?> showAttachmentSpoilerEditor(
   BuildContext context, {
   required File file,
@@ -22,6 +59,7 @@ Future<bool?> showAttachmentSpoilerEditor(
   required String contentType,
 }) {
   var spoiler = isAttachmentSpoiler(filename);
+  final cleanName = spoilerFilename(filename, false);
   return showModalBottomSheet<bool>(
     context: context,
     useSafeArea: true,
@@ -35,10 +73,21 @@ Future<bool?> showAttachmentSpoilerEditor(
             ConstrainedBox(
               constraints: BoxConstraints(
                   maxHeight: MediaQuery.sizeOf(context).height * .45),
-              child: Image.file(file,
-                  fit: BoxFit.contain,
-                  errorBuilder: (_, __, ___) =>
-                      const Icon(Icons.broken_image_outlined)),
+              child: Semantics(
+                button: true,
+                label: L10n.of(context).ui_open_image_value0_c2940755(
+                  cleanName,
+                ),
+                child: GestureDetector(
+                  onTap: () => _showQueuedImageViewer(context, file),
+                  child: Image.file(
+                    file,
+                    fit: BoxFit.contain,
+                    errorBuilder: (_, __, ___) =>
+                        const Icon(Icons.broken_image_outlined),
+                  ),
+                ),
+              ),
             ),
           Text(filename, maxLines: 2, overflow: TextOverflow.ellipsis),
           SwitchListTile(

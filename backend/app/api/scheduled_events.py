@@ -111,7 +111,7 @@ __all__ = (
 TERMINAL_STATUSES = frozenset({COMPLETED, CANCELED})
 VALID_STATUS_TRANSITIONS = {
     SCHEDULED: frozenset({ACTIVE, CANCELED}),
-    ACTIVE: frozenset({COMPLETED}),
+    ACTIVE: frozenset({SCHEDULED, COMPLETED}),
     COMPLETED: frozenset(),
     CANCELED: frozenset(),
 }
@@ -480,6 +480,25 @@ async def _require_event_management_at(
             actor,
             VOICE_CHANNEL_ACCESS_PERMISSIONS,
             channel=channel,
+        )
+
+
+def _validate_status_transition(event: GuildScheduledEvent, new_status: int) -> None:
+    if new_status == event.status:
+        return
+    if new_status not in VALID_STATUS_TRANSITIONS[event.status]:
+        raise _error(
+            400,
+            "SCHEDULED_EVENT_STATUS_TRANSITION_INVALID",
+            "This event cannot change to the requested status.",
+        )
+    if new_status == SCHEDULED and (
+        event.entity_id is not None or event.scheduled_start_time <= datetime.now(UTC)
+    ):
+        raise _error(
+            400,
+            "SCHEDULED_EVENT_STATUS_TRANSITION_INVALID",
+            "Only early starts without a live stage can be undone.",
         )
 
 
@@ -1303,12 +1322,7 @@ async def patch_scheduled_event(
     new_status = (
         payload.status if "status" in fields and payload.status is not None else event.status
     )
-    if new_status != event.status and new_status not in VALID_STATUS_TRANSITIONS[event.status]:
-        raise _error(
-            400,
-            "SCHEDULED_EVENT_STATUS_TRANSITION_INVALID",
-            "Use SCHEDULED to ACTIVE to COMPLETED, or cancel an event before it starts.",
-        )
+    _validate_status_transition(event, new_status)
     changes: list[dict[str, object]] = []
     assignments: dict[str, object] = {
         "name": payload.name if "name" in fields else event.name,

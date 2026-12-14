@@ -421,6 +421,12 @@ final class _GuildScheduledEventsTabState
                         PopupMenuDivider(),
                       ],
                       if (event.status == ScheduledEventStatus.active) ...[
+                        if (!event.hasLiveStage &&
+                            event.startTime.isAfter(DateTime.now()))
+                          PopupMenuItem(
+                            value: 'undoStart',
+                            child: Text(L10n.of(context).event_undo_start),
+                          ),
                         PopupMenuItem(
                           value: 'complete',
                           child:
@@ -534,7 +540,20 @@ final class _GuildScheduledEventsTabState
   Future<void> _eventAction(GuildScheduledEvent event, String action) async {
     switch (action) {
       case 'start':
-        await _transition(event, ScheduledEventStatus.active);
+        final strings = L10n.of(context);
+        if (await _confirm(
+          strings.event_start_title,
+          strings.event_start_confirm(event.name),
+          strings.ui_start_now_8235342f,
+          dismissLabel: strings.ui_cancel_35afca3b,
+        )) {
+          await _transition(event, ScheduledEventStatus.active);
+        }
+        return;
+      case 'undoStart':
+        if (!event.hasLiveStage && event.startTime.isAfter(DateTime.now())) {
+          await _transition(event, ScheduledEventStatus.scheduled);
+        }
         return;
       case 'complete':
         await _transition(event, ScheduledEventStatus.completed);
@@ -688,8 +707,7 @@ final class _GuildScheduledEventsTabState
           L10n.of(context).ui_event_completed_9f1611fc,
         ScheduledEventStatus.canceled =>
           L10n.of(context).ui_event_canceled_d1a5a2c4,
-        ScheduledEventStatus.scheduled =>
-          L10n.of(context).ui_event_updated_06a28672,
+        ScheduledEventStatus.scheduled => L10n.of(context).event_start_undone,
       });
     } on Object catch (error) {
       if (!mounted || !_isCurrent(generation)) return;
@@ -909,8 +927,9 @@ final class _GuildScheduledEventsTabState
   Future<bool> _confirm(
     String title,
     String message,
-    String label,
-  ) async =>
+    String label, {
+    String? dismissLabel,
+  }) async =>
       await showDialog<bool>(
         context: context,
         builder: (dialogContext) => AlertDialog(
@@ -920,7 +939,8 @@ final class _GuildScheduledEventsTabState
             ActionButton(
               kind: ActionButtonKind.text,
               onPressed: () => Navigator.pop(dialogContext, false),
-              child: Text(L10n.of(context).ui_keep_event_fcbe4da0),
+              child:
+                  Text(dismissLabel ?? L10n.of(context).ui_keep_event_fcbe4da0),
             ),
             ActionButton(
               onPressed: () => Navigator.pop(dialogContext, true),

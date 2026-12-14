@@ -2198,20 +2198,20 @@ progress {
 
 .rail-unread {
   position: absolute;
-  right: -5px;
-  bottom: -4px;
+  right: -6px;
+  bottom: -6px;
   display: grid;
-  min-width: 20px;
-  height: 20px;
+  min-width: 26px;
+  min-height: 26px;
   place-items: center;
   border: 3px solid var(--rail);
   border-radius: 999px;
-  padding: 0 0.25rem;
-  color: var(--on-accent);
-  background: var(--accent);
-  font-family: inherit;
-  font-size: 0.61rem;
-  font-weight: 800;
+  padding: 2px 5px;
+  color: #fff;
+  background: #d51f36;
+  font-family: 'Inter Variable', Inter, system-ui, sans-serif;
+  font-size: 0.875rem;
+  font-weight: 750;
   line-height: 1;
   pointer-events: none;
 }
@@ -2648,6 +2648,7 @@ progress {
 }
 
 .group-dm-dialog {
+  overflow-y: auto;
   width: min(560px, calc(100vw - 32px));
 }
 
@@ -2672,6 +2673,19 @@ progress {
 
 .group-dm-member {
   display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  border-radius: 10px;
+}
+
+.group-member-profile {
+  display: grid;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
   grid-template-columns: auto minmax(0, 1fr) auto;
   align-items: center;
   gap: 10px;
@@ -2684,15 +2698,20 @@ progress {
   background: var(--surface-hover);
 }
 
-.group-dm-member > span:nth-child(2) {
+.group-member-profile > span:nth-child(2) {
   display: grid;
   min-width: 0;
 }
 
-.group-dm-member small {
+.group-member-profile strong,
+.group-member-profile small {
   overflow: hidden;
-  color: var(--text-muted);
   text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.group-dm-member small {
+  color: var(--text-muted);
 }
 
 .owner-badge {
@@ -2722,6 +2741,12 @@ progress {
   min-height: 34px;
   padding: 6px 9px;
   opacity: 0;
+}
+
+@media (hover: none) {
+  .group-member-action {
+    opacity: 1;
+  }
 }
 
 .group-dm-member:hover .group-member-action,
@@ -7107,7 +7132,7 @@ fieldset.native-device-grid > small {
 
 .message-sticker {
   display: block;
-  width: min(240px, 55vw);
+  width: min(160px, 45vw);
   margin-top: 4px;
 }
 
@@ -7119,19 +7144,23 @@ fieldset.native-device-grid > small {
 }
 
 .message-stickers .message-sticker {
-  width: min(160px, 40vw);
+  width: min(128px, 36vw);
 }
 
 .message-stickers .message-sticker:only-child {
-  width: min(240px, 55vw);
+  width: min(160px, 45vw);
 }
 
 .message-sticker img {
   display: block;
   width: 100%;
-  max-height: 240px;
+  max-height: 160px;
   object-fit: contain;
   object-position: left center;
+}
+
+.message-stickers .message-sticker:not(:only-child) img {
+  max-height: 128px;
 }
 
 .emoji-management-grid {
@@ -9201,12 +9230,29 @@ body.media-viewer-open {
 .upload-preview-media {
   position: relative;
   display: grid;
+  box-sizing: border-box;
+  width: 100%;
   height: 136px;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   overflow: hidden;
+  border: 1px solid transparent;
   border-radius: 6px;
   padding: 0.25rem;
   background: color-mix(in srgb, var(--bg) 68%, var(--surface));
+}
+
+.upload-preview-media.previewable {
+  cursor: zoom-in;
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease;
+}
+
+.upload-preview-media.previewable:hover,
+.upload-preview-media.previewable:focus-visible {
+  border-color: var(--line-strong, var(--line));
+  background: color-mix(in srgb, var(--bg) 54%, var(--surface-hover, var(--surface)));
 }
 
 .upload-preview-visual {
@@ -9215,6 +9261,7 @@ body.media-viewer-open {
   height: 100%;
   min-width: 0;
   min-height: 0;
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   transition: filter 120ms ease;
 }

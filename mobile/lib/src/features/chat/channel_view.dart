@@ -995,7 +995,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
 }
 
 final class _StickerMessage extends StatelessWidget {
-  const _StickerMessage({required this.sticker, this.size = 240});
+  const _StickerMessage({required this.sticker, this.size = 160});
 
   final ({String name, EntityRef ref}) sticker;
   final double size;
@@ -7601,7 +7601,7 @@ final class _MessageTile extends StatelessWidget {
                         for (final sticker in stickers)
                           _StickerMessage(
                             sticker: sticker,
-                            size: stickers.length == 1 ? 240 : 150,
+                            size: stickers.length == 1 ? 160 : 120,
                           ),
                       ],
                     ),
@@ -10177,7 +10177,7 @@ final class _ForwardedMessageCardState
                         for (final item in source.stickerItems)
                           _StickerMessage(
                             sticker: (name: item.name, ref: item.ref),
-                            size: source.stickerItems.length == 1 ? 180 : 120,
+                            size: source.stickerItems.length == 1 ? 120 : 96,
                           ),
                       ],
                     ),

@@ -1,6 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, expect, it, vi } from 'vitest';
-import { mount, unmount } from 'svelte';
+import { flushSync, mount, unmount } from 'svelte';
 import UserProfileCard from './UserProfileCard.svelte';
 import PinnedMessagesPanel from './PinnedMessagesPanel.svelte';
 import type { Role, UserSummary } from '$lib/chat/types';
@@ -313,6 +313,11 @@ it('supports accepting, removing, adding, and canceling friendship from the bann
   button('Friends').click();
   await vi.waitFor(() => expect(button('Remove friend')).toBeTruthy());
   button('Remove friend').click();
+  flushSync();
+  const confirmation = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(confirmation.textContent).toContain('remove Weather from your friends?');
+  expect(mocks.api).toHaveBeenCalledTimes(2);
+  confirmation.querySelector<HTMLButtonElement>('button[value="confirm"]')!.click();
   await vi.waitFor(() => expect(button('Add friend').disabled).toBe(false));
   expect(mocks.api).toHaveBeenLastCalledWith(
     `/users/@me/relationships/${encodeURIComponent(`${member.id}@${member.origin_domain}`)}`,
@@ -386,6 +391,21 @@ it('blocks a friend from the 3-dots menu, prevents duplicate requests, and unblo
       })
   );
   button('Block user').click();
+  flushSync();
+  const confirmation = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(confirmation.textContent).toContain('block Weather?');
+  confirmation.querySelector<HTMLButtonElement>('button[value="cancel"]')!.click();
+  await vi.waitFor(() => expect(document.activeElement).toBe(button('More options')));
+  expect(chatEntities.isBlocked(user)).toBe(false);
+  expect(mocks.api).toHaveBeenCalledTimes(1);
+
+  button('More options').click();
+  flushSync();
+  button('Block user').click();
+  flushSync();
+  document.querySelector<HTMLButtonElement>('dialog[open] button[value="confirm"]')!.click();
+  await vi.waitFor(() => expect(mocks.api).toHaveBeenCalledTimes(2));
+  button('More options').click();
   await vi.waitFor(() => expect(button('Block user').disabled).toBe(true));
   button('Block user').click();
   expect(mocks.api).toHaveBeenCalledTimes(2);

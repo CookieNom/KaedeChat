@@ -350,10 +350,16 @@
       return;
     const targetRef = profileRef;
     const generation = profileRequestGeneration;
+    const trigger = action === 'block' ? moreButton : action === 'remove' ? friendButton : null;
+    if (trigger) closeBannerMenu(false);
     relationshipError = '';
     try {
       const updated = await changeRelationship(user, action);
-      if (!updated) return;
+      if (!updated) {
+        await tick();
+        trigger?.focus({ preventScroll: true });
+        return;
+      }
       onRelationshipChange?.(updated);
       if (generation !== profileRequestGeneration || profileRef !== targetRef) return;
       const current = chatEntities.relationships.get(targetRef);
@@ -601,7 +607,7 @@
               type="button"
               class="request-decline"
               disabled={relationshipBusy}
-              onclick={() => void applyRelationship('remove')}
+              onclick={() => void applyRelationship('dismiss-request')}
             >
               {$t('profile_decline')}
             </button>
@@ -825,7 +831,7 @@
         role="menuitem"
         class="danger-item"
         disabled={relationshipBusy}
-        onclick={() => void applyRelationship('remove')}
+        onclick={() => void applyRelationship('dismiss-request')}
       >
         <Icon name="user-minus" size={16} />
         <span class="dropdown-item-copy">
@@ -851,7 +857,7 @@
         role="menuitem"
         class="danger-item"
         disabled={relationshipBusy}
-        onclick={() => void applyRelationship('remove')}
+        onclick={() => void applyRelationship('dismiss-request')}
       >
         <Icon name="x" size={16} />
         <span class="dropdown-item-copy">

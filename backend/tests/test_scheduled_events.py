@@ -17,12 +17,12 @@ from app.api.scheduled_events import (
     EXTERNAL,
     SCHEDULED,
     STAGE_INSTANCE,
-    VALID_STATUS_TRANSITIONS,
     VOICE,
     ScheduledEventCreate,
     ScheduledEventPatch,
     ScheduledEventRecurrenceRule,
     _validate_entity_fields,
+    _validate_status_transition,
     active_scheduled_event_for_invite,
     scheduled_event_lifecycle_status,
     scheduled_event_payload,
@@ -144,13 +144,29 @@ def test_discord_entity_field_contract_supports_stage_voice_and_external() -> No
     assert external_end.value.detail["code"] == "SCHEDULED_EVENT_END_TIME_INVALID"
 
 
-def test_status_transitions_match_discord_terminal_semantics() -> None:
-    assert {
-        SCHEDULED: frozenset({ACTIVE, CANCELED}),
-        ACTIVE: frozenset({COMPLETED}),
-        COMPLETED: frozenset(),
-        CANCELED: frozenset(),
-    } == VALID_STATUS_TRANSITIONS
+def test_status_transitions_allow_undo_only_for_early_starts_without_a_live_stage() -> None:
+    for status, allowed in (
+        (SCHEDULED, {ACTIVE, CANCELED}),
+        (ACTIVE, {SCHEDULED, COMPLETED}),
+        (COMPLETED, set()),
+        (CANCELED, set()),
+    ):
+        event = event_model(status=status)
+        for target in (SCHEDULED, ACTIVE, COMPLETED, CANCELED):
+            if target in allowed or target == status:
+                _validate_status_transition(event, target)
+            else:
+                with pytest.raises(HTTPException):
+                    _validate_status_transition(event, target)
+
+    for active in (
+        event_model(status=ACTIVE, scheduled_start_time=datetime.now(UTC)),
+        event_model(status=ACTIVE, entity_type=STAGE_INSTANCE, entity_id=42),
+    ):
+        with pytest.raises(HTTPException) as error:
+            _validate_status_transition(active, SCHEDULED)
+        assert error.value.detail["code"] == "SCHEDULED_EVENT_STATUS_TRANSITION_INVALID"
+        _validate_status_transition(active, COMPLETED)
 
 
 def test_automatic_lifecycle_matches_discord_event_types() -> None:

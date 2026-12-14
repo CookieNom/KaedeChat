@@ -522,12 +522,27 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
     .dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   flushSync();
 
-  // Remove friend deletes the friendship and hides "Remove friend" afterward.
-  activeDmLink.dispatchEvent(
-    new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
-  );
-  flushSync();
-  menuItem('Remove friend')!.click();
+  const requestRemoval = async () => {
+    activeDmLink.dispatchEvent(
+      new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
+    );
+    flushSync();
+    await vi.waitFor(() => expect(menuItem('Remove friend')?.disabled).toBe(false));
+    menuItem('Remove friend')!.click();
+    flushSync();
+    return document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  };
+  const removal = await requestRemoval();
+  expect(removal.textContent).toContain('@Peer@chat.example');
+  removal.querySelector<HTMLButtonElement>('button[value="cancel"]')!.click();
+  await vi.waitFor(() => expect(document.querySelector('dialog[open]')).toBeNull());
+  expect(chatEntities.relationships.get('8@chat.example')?.type).toBe('friend');
+  expect(api).not.toHaveBeenCalledWith('/users/@me/relationships/8%40chat.example', {
+    method: 'DELETE'
+  });
+
+  const retry = await requestRemoval();
+  retry.querySelector<HTMLButtonElement>('button[value="confirm"]')!.click();
   await vi.waitFor(() => {
     expect(api).toHaveBeenCalledWith('/users/@me/relationships/8%40chat.example', {
       method: 'DELETE'
@@ -551,6 +566,10 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   expect(menuItem('Remove friend')).toBeDefined();
   menuItem('Block user')!.click();
   flushSync();
+  const block = document.querySelector<HTMLDialogElement>('dialog[open]')!;
+  expect(block.textContent).toContain('@OtherFriend@remote.example');
+  block.querySelector<HTMLButtonElement>('button[value="confirm"]')!.click();
+  await vi.waitFor(() => expect(resolveBlock).toBeDefined());
 
   // Re-opening while block is still in flight disables relationship actions to prevent duplicate clicks.
   otherDmLink.dispatchEvent(
@@ -579,4 +598,51 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   expect(menuItem('View profile')).toBeUndefined();
   expect(menuItem('Remove friend')).toBeUndefined();
   expect(menuItem('Block user')).toBeUndefined();
+});
+
+it('keeps the member menu inside group settings and opens profiles on left click', async () => {
+  api.mockImplementation(async (path: string) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return [
+        {
+          id: '2',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 3,
+          conversation_type: 'group',
+          name: 'Study Group',
+          recipients: [peer],
+          encryption_mode: 'plaintext'
+        }
+      ];
+    if (path === room + '/calls/active') return { call: null, joined: false };
+    return [];
+  });
+  chatEntities.ingestCurrentUser(viewer);
+  component = mount(Route, { target: document.body });
+  await vi.waitFor(() =>
+    expect(document.querySelector('[aria-label="Group settings"]')).not.toBeNull()
+  );
+  document.querySelector<HTMLButtonElement>('[aria-label="Group settings"]')!.click();
+  const dialog = document.querySelector<HTMLDialogElement>('.group-dm-dialog')!;
+  const [self, other] = dialog.querySelectorAll<HTMLButtonElement>('.group-member-profile');
+  for (const row of [self, other]) {
+    row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+    flushSync();
+    const menu = dialog.querySelector('[role="menu"]')!;
+    expect(menu.textContent).toContain('View profile');
+    expect(menu.textContent?.includes('Block user')).toBe(row === other);
+    expect(menu.textContent?.includes('Message')).toBe(row === other);
+    expect(menu.textContent).not.toContain('Ban');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    flushSync();
+    expect(dialog.open).toBe(true);
+  }
+  other.click();
+  flushSync();
+  expect(dialog.open).toBe(false);
+  await vi.waitFor(() =>
+    expect(document.querySelector('[aria-label="Peer\'s profile"]')).not.toBeNull()
+  );
 });

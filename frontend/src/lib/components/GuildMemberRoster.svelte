@@ -19,11 +19,13 @@
     roles = [],
     presenceFor,
     onProfile,
+    onMemberMenu,
     onClose
   }: {
     members: GuildMemberSummary[];
     roles?: Role[];
     presenceFor: (user: UserSummary) => PresenceStatus;
+    onMemberMenu: (user: UserSummary, event: MouseEvent | KeyboardEvent) => void;
     onProfile: (user: UserSummary, event: MouseEvent) => void;
     onClose: () => void;
   } = $props();
@@ -43,7 +45,9 @@
     class="roster-member"
     type="button"
     title={userPublicHandle(member.user) ?? displayName}
-    oncontextmenu={(event) => onProfile(member.user, event)}
+    aria-haspopup="menu"
+    oncontextmenu={(event) => onMemberMenu(member.user, event)}
+    onkeydown={(event) => onMemberMenu(member.user, event)}
     onclick={(event) => onProfile(member.user, event)}
     onpointerenter={(event) => {
       if (event.pointerType !== 'touch') hoveredMemberKey = memberKey;

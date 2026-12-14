@@ -2,6 +2,7 @@
   import { t } from '$lib/ui/locale';
 
   import { onMount } from 'svelte';
+  import { displayAttachmentFilename, formatAttachmentSize } from '$lib/media/local-preview';
   import { isAttachmentSpoiler } from '$lib/media/spoilers';
   import type { PendingUpload } from '$lib/media/uploads';
   import FilePreview from './FilePreview.svelte';
@@ -25,13 +26,7 @@
   let closed = false;
 
   const spoiler = $derived(isAttachmentSpoiler(upload.file.name));
-  const cleanName = $derived(upload.file.name.replace(/^(SPOILER_)+/, '') || upload.file.name);
-
-  function formatSize(size: number): string {
-    if (size < 1024) return `${size} B`;
-    if (size < 1024 * 1024) return `${(size / 1024).toFixed(1)} KB`;
-    return `${(size / 1024 / 1024).toFixed(1)} MB`;
-  }
+  const cleanName = $derived(displayAttachmentFilename(upload.file.name));
 
   function finishClose() {
     if (closed) return;
@@ -78,7 +73,7 @@
     <header class="editor-header">
       <div class="attachment-editor-heading">
         <h2 id="attachment-editor-title">{$t('ui_modify_attachment')}</h2>
-        <small>{formatSize(upload.file.size)}</small>
+        <small>{formatAttachmentSize(upload.file.size)}</small>
       </div>
       <button
         type="button"

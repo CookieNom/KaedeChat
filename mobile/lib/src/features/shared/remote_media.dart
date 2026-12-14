@@ -15,6 +15,7 @@ import 'package:kaede_mobile/src/features/settings/settings_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/developer_mode.dart';
 import 'package:kaede_mobile/src/features/shared/profile_editor.dart';
+import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -1143,15 +1144,28 @@ final class _ProfileRelationshipScopeState
   }
 
   Future<void> _run(
-      String? expectedType, Future<void> Function() action) async {
+    String? expectedType,
+    Future<void> Function() action, {
+    ({String message, String label})? confirmation,
+  }) async {
     if (!mounted || _busy) return;
-    final state = ref.read(mobileControllerProvider);
-    if (state.user?.ref != widget.viewer ||
-        state.relationshipType(widget.user.ref) != expectedType) {
-      return;
-    }
     setState(() => _busy = true);
     try {
+      if (confirmation != null) {
+        final confirmed = await showSettingsConfirmation(
+          context,
+          title: L10n.of(context).ui_confirm_a183c9ef,
+          message: confirmation.message,
+          actionLabel: confirmation.label,
+        );
+        if (!mounted || !confirmed) return;
+      }
+      // The account or relationship may have changed while the dialog was open.
+      final state = ref.read(mobileControllerProvider);
+      if (state.user?.ref != widget.viewer ||
+          state.relationshipType(widget.user.ref) != expectedType) {
+        return;
+      }
       await action();
     } on Object catch (error) {
       if (mounted &&
@@ -1184,6 +1198,7 @@ final class _ProfileRelationshipScopeState
   @override
   Widget build(BuildContext context) {
     final user = widget.user;
+    final l10n = L10n.of(context);
     final type = ref.watch(
         mobileControllerProvider.select((s) => s.relationshipType(user.ref)));
     final controller = ref.read(mobileControllerProvider.notifier);
@@ -1210,12 +1225,27 @@ final class _ProfileRelationshipScopeState
               _run('pending_in', () => controller.acceptFriend(user.ref)),
             ),
             removeRelationship: () => unawaited(
-              _run(type, () => controller.removeRelationship(user.ref)),
+              _run(
+                type,
+                () => controller.removeRelationship(user.ref),
+                confirmation: type == 'friend'
+                    ? (
+                        message: l10n.profile_confirm_remove_friend(user.name),
+                        label: l10n.ui_remove_friend_1b6055cb,
+                      )
+                    : null,
+              ),
             ),
             toggleBlock: () => unawaited(
               _run(
                 type,
                 () => controller.setUserBlocked(user, type != 'blocked'),
+                confirmation: type == 'blocked'
+                    ? null
+                    : (
+                        message: l10n.profile_confirm_block(user.name),
+                        label: l10n.profile_block,
+                      ),
               ),
             ),
           ),

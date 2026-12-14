@@ -5,9 +5,10 @@
     isRelationshipMutating,
     changeRelationship
   } from '$lib/chat/relationship-actions.svelte';
+  import type { GuildModerationAction } from '$lib/chat/moderation';
   import { sameEntity } from '$lib/chat/refs';
   import type { Channel, Relationship, UserSummary } from '$lib/chat/types';
-  import { isSystemUser, userPublicHandle } from '$lib/chat/users';
+  import { isSystemUser, userDisplayName, userPublicHandle } from '$lib/chat/users';
   import { directMessagePath } from '$lib/navigation/routes';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { t } from '$lib/ui/locale';
@@ -15,6 +16,10 @@
 
   let {
     channel,
+    member,
+    onMessage,
+    moderationActions = [],
+    onModerate,
     x,
     y,
     currentUser = null,
@@ -30,7 +35,11 @@
     onNotice,
     onError
   }: {
-    channel: Channel;
+    channel?: Channel;
+    member?: UserSummary;
+    onMessage?: (user: UserSummary) => void;
+    moderationActions?: GuildModerationAction[];
+    onModerate?: (user: UserSummary, action: GuildModerationAction['id']) => void;
     x: number;
     y: number;
     currentUser?: UserSummary | null;
@@ -39,7 +48,7 @@
     isUnread?: boolean;
     markingRead?: boolean;
     onClose: (restoreFocus?: boolean) => void;
-    onOpenConversation: (channel: Channel) => void;
+    onOpenConversation?: (channel: Channel) => void;
     onViewProfile: (user: UserSummary, position: { x: number; y: number }) => void;
     onMarkRead?: (channel: Channel) => void | Promise<void>;
     onRelationshipsChanged?: (relationships: Relationship[]) => void;
@@ -47,8 +56,9 @@
     onError?: (message: string) => void;
   } = $props();
 
-  const group = $derived(isGroupDm(channel));
-  const recipient = $derived(!group ? (channel.recipients?.[0] ?? null) : null);
+  const recipient = $derived(
+    member ?? (channel && !isGroupDm(channel) ? channel.recipients?.[0] : null)
+  );
   const publicHandle = $derived(recipient ? userPublicHandle(recipient) : null);
   const isSelf = $derived(Boolean(recipient && currentUser && sameEntity(currentUser, recipient)));
   const supportsRelationships = $derived(Boolean(recipient && !isSelf && !isSystemUser(recipient)));
@@ -100,7 +110,6 @@
     const targetRecipient = recipient;
     const menuX = x;
     const menuY = y;
-    const href = directMessagePath(targetChannel);
 
     if (targetRecipient) {
       entries.push({
@@ -113,18 +122,30 @@
       });
     }
 
-    if (!isActiveConversation) {
+    if (member && supportsRelationships && publicHandle && onMessage) {
+      const message = onMessage;
+      const user = member;
+      entries.push({
+        id: 'message',
+        label: $t('ui_message_2f77668a'),
+        icon: 'message',
+        onSelect: () => message(user)
+      });
+    }
+
+    if (targetChannel && !isActiveConversation && onOpenConversation) {
+      const open = onOpenConversation;
       entries.push({
         id: 'open-dm',
         label: $t('dm_open_conversation'),
         icon: 'message',
         onSelect: () => {
-          onOpenConversation(targetChannel);
+          open(targetChannel);
         }
       });
     }
 
-    if (isUnread && onMarkRead) {
+    if (targetChannel && isUnread && onMarkRead) {
       const handleMarkRead = onMarkRead;
       entries.push({
         id: 'mark-read',
@@ -145,13 +166,16 @@
       });
     }
 
-    entries.push({
-      id: 'copy-dm-link',
-      label: $t('dm_copy_link'),
-      icon: 'copy',
-      onSelect: () =>
-        copyToClipboard(new URL(href, window.location.origin).href, $t('dm_link_copied'))
-    });
+    if (targetChannel) {
+      const href = directMessagePath(targetChannel);
+      entries.push({
+        id: 'copy-dm-link',
+        label: $t('dm_copy_link'),
+        icon: 'copy',
+        onSelect: () =>
+          copyToClipboard(new URL(href, window.location.origin).href, $t('dm_link_copied'))
+      });
+    }
 
     if (supportsRelationships && targetRecipient) {
       entries.push({ kind: 'separator', id: 'sep-relationship' });
@@ -190,6 +214,25 @@
       }
     }
 
+    if (member && onModerate && moderationActions.length) {
+      const moderate = onModerate;
+      const user = member;
+      entries.push({ kind: 'separator', id: 'sep-moderation' });
+      for (const { id } of moderationActions) {
+        entries.push({
+          id,
+          label:
+            id === 'timeout'
+              ? $t('ui_timeout_70594d93')
+              : id === 'kick'
+                ? $t('ui_kick_37ca3cfb')
+                : $t('ui_ban_520ed297'),
+          icon: id === 'timeout' ? 'user-clock' : id === 'kick' ? 'user-minus' : 'shield',
+          danger: true,
+          onSelect: () => moderate(user, id)
+        });
+      }
+    }
     return entries;
   });
 </script>
@@ -197,7 +240,11 @@
 <ContextMenu
   {x}
   {y}
-  label={$t('dm_context_menu_label', { name: dmTitle(channel) })}
+  label={channel
+    ? $t('dm_context_menu_label', { name: dmTitle(channel) })
+    : member
+      ? userDisplayName(member)
+      : ''}
   {items}
   {onClose}
 />

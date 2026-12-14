@@ -403,6 +403,7 @@
           {fields}
           bind:uploading
           channelRef={`${initialLane.channel_id}@${initialLane.channel_domain}`}
+          savedTask={initialTask}
           bind:values={customValues}
           {guildRef}
           {members}

@@ -4535,14 +4535,29 @@ fn open_external_navigation(url: &url::Url) {
     }
     let url = url.to_string();
     std::thread::spawn(move || {
-        #[cfg(target_os = "windows")]
-        let mut command = std::process::Command::new("explorer.exe");
-        #[cfg(target_os = "macos")]
-        let mut command = std::process::Command::new("open");
-        #[cfg(not(any(target_os = "windows", target_os = "macos")))]
-        let mut command = std::process::Command::new("xdg-open");
-        if let Err(error) = command.arg(url).status() {
-            tracing::warn!(%error, "could not open external link");
+        #[cfg(windows)]
+        {
+            use windows::{Foundation::Uri, System::Launcher, core::HSTRING};
+
+            // Explorer can open Documents instead of following a signed attachment URL.
+            let result = Uri::CreateUri(&HSTRING::from(url.as_str()))
+                .and_then(|uri| Launcher::LaunchUriAsync(&uri))
+                .and_then(|launch| launch.join());
+            match result {
+                Ok(true) => {}
+                Ok(false) => tracing::warn!("Windows declined to open external link"),
+                Err(error) => tracing::warn!(code = error.code().0, "could not open external link"),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            #[cfg(target_os = "macos")]
+            let mut command = std::process::Command::new("open");
+            #[cfg(not(target_os = "macos"))]
+            let mut command = std::process::Command::new("xdg-open");
+            if let Err(error) = command.arg(url).status() {
+                tracing::warn!(%error, "could not open external link");
+            }
         }
     });
 }

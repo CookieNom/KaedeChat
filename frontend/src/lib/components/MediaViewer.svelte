@@ -8,40 +8,77 @@
     authenticatedMedia,
     downloadAuthenticatedMedia
   } from '$lib/media/authenticated';
+  import {
+    displayAttachmentFilename,
+    formatAttachmentSize,
+    previewableMediaKind
+  } from '$lib/media/local-preview';
   import { portal } from '$lib/ui/portal';
   import { onDestroy, onMount, tick } from 'svelte';
+  import ImageContextMenu from './ImageContextMenu.svelte';
   import Icon from './Icon.svelte';
   import VideoPlayer from './VideoPlayer.svelte';
 
   const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 3, 4];
 
-  let {
-    attachment,
-    onClose,
-    onReport
-  }: { attachment: Attachment; onClose: () => void; onReport?: () => void } = $props();
-  const originalUrl = $derived(
-    attachmentMediaPath(
-      attachment.origin_domain,
-      attachment.id,
-      'original',
-      attachment.history_media_url,
-      attachment.private_media_url
-    )
+  type MediaViewerProps =
+    | { attachment: Attachment; file?: undefined; onClose: () => void; onReport?: () => void }
+    | { file: File; attachment?: undefined; onClose: () => void; onReport?: undefined };
+
+  let { attachment, file, onClose, onReport }: MediaViewerProps = $props();
+
+  const filename = $derived(
+    attachment ? attachment.filename : displayAttachmentFilename(file!.name)
   );
-  const isVideo = $derived(attachment.content_type.startsWith('video/'));
+  const subtitle = $derived.by(() => {
+    if (attachment) return attachment.content_type;
+    const normalizedType = file!.type.split(';', 1)[0].trim();
+    const size = formatAttachmentSize(file!.size);
+    return normalizedType ? `${normalizedType} · ${size}` : size;
+  });
+  const originalUrl = $derived(
+    attachment
+      ? attachmentMediaPath(
+          attachment.origin_domain,
+          attachment.id,
+          'original',
+          attachment.history_media_url,
+          attachment.private_media_url
+        )
+      : ''
+  );
+  const isVideo = $derived(
+    attachment
+      ? attachment.content_type.startsWith('video/')
+      : previewableMediaKind(file!) === 'video'
+  );
+  let localUrl = $state('');
+  let previousFile: File | undefined;
   let loadError = $state('');
   let downloadError = $state('');
   let downloading = $state(false);
   let mediaAttempt = $state(0);
   let zoomIndex = $state(0);
+  let menu = $state<ImageContextMenu>();
   let stage: HTMLDivElement;
+  let closeButton: HTMLButtonElement | undefined = $state();
+  let previousFocus: HTMLElement | null = null;
+
+  $effect(() => {
+    if (file === previousFile) return;
+    if (localUrl) URL.revokeObjectURL(localUrl);
+    previousFile = file;
+    loadError = '';
+    localUrl = file ? URL.createObjectURL(file) : '';
+  });
 
   function mediaFailed(event: Event) {
     const target = event.currentTarget as HTMLImageElement | HTMLVideoElement;
     loadError =
       target.dataset.mediaErrorMessage ??
-      `Could not load ${attachment.filename}. Check your connection and try again.`;
+      (file
+        ? `Could not preview ${filename}.`
+        : `Could not load ${filename}. Check your connection and try again.`);
   }
 
   function retryMedia() {
@@ -50,7 +87,7 @@
   }
 
   async function download() {
-    if (downloading) return;
+    if (!attachment || downloading) return;
     downloading = true;
     downloadError = '';
     try {
@@ -94,6 +131,8 @@
 
   function keydown(event: KeyboardEvent) {
     if (event.key === 'Escape') {
+      event.preventDefault();
+      event.stopPropagation();
       onClose();
     } else if (!isVideo && (event.key === '+' || event.key === '=')) {
       event.preventDefault();
@@ -108,13 +147,19 @@
   }
 
   onMount(() => {
+    previousFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     window.addEventListener('keydown', keydown);
     document.body.classList.add('media-viewer-open');
+    closeButton?.focus();
   });
 
   onDestroy(() => {
+    if (localUrl) URL.revokeObjectURL(localUrl);
     window.removeEventListener('keydown', keydown);
     document.body.classList.remove('media-viewer-open');
+    if (previousFocus?.isConnected) {
+      previousFocus.focus();
+    }
   });
 </script>
 
@@ -130,12 +175,12 @@
     open
     class="media-viewer"
     class:download-failed={Boolean(downloadError)}
-    aria-label={attachment.filename}
+    aria-label={filename}
   >
     <header>
       <div>
-        <strong title={attachment.filename}>{attachment.filename}</strong>
-        <small>{attachment.content_type}</small>
+        <strong title={filename}>{filename}</strong>
+        <small>{subtitle}</small>
       </div>
       {#if onReport}
         <button
@@ -160,18 +205,21 @@
           </svg>
         </button>
       {/if}
+      {#if attachment}
+        <button
+          type="button"
+          class="media-viewer-icon-button"
+          aria-label={$t('ui_download_d6eafe82')}
+          title={$t('ui_download_d6eafe82')}
+          disabled={downloading}
+          aria-busy={downloading}
+          onclick={() => void download()}
+        >
+          <Icon name="download" size={18} />
+        </button>
+      {/if}
       <button
-        type="button"
-        class="media-viewer-icon-button"
-        aria-label={$t('ui_download_d6eafe82')}
-        title={$t('ui_download_d6eafe82')}
-        disabled={downloading}
-        aria-busy={downloading}
-        onclick={() => void download()}
-      >
-        <Icon name="download" size={18} />
-      </button>
-      <button
+        bind:this={closeButton}
         type="button"
         class="media-viewer-icon-button"
         aria-label={$t('ui_close_media_viewer_cc533a56')}
@@ -189,34 +237,54 @@
       {#if loadError}
         <div class="attachment-load-error" role="alert">
           <span>{loadError}</span>
-          <button type="button" onclick={retryMedia}>{$t('ui_try_again_d8b8392e')}</button>
+          {#if attachment}
+            <button type="button" onclick={retryMedia}>{$t('ui_try_again_d8b8392e')}</button>
+          {/if}
         </div>
-      {:else}
+      {:else if !file || localUrl}
         {#key mediaAttempt}
           {#if isVideo}
-            <VideoPlayer
-              variant="viewer"
-              authenticated={{ path: originalUrl, contentType: attachment.content_type }}
-              label={attachment.filename}
-              onerror={mediaFailed}
-            />
+            {#if attachment}
+              <VideoPlayer
+                variant="viewer"
+                authenticated={{ path: originalUrl, contentType: attachment.content_type }}
+                label={filename}
+                onerror={mediaFailed}
+              />
+            {:else}
+              <VideoPlayer variant="viewer" src={localUrl} label={filename} onerror={mediaFailed} />
+            {/if}
           {:else}
             <div
               class="media-viewer-image-canvas"
               style:width={`${ZOOM_LEVELS[zoomIndex] * 100}%`}
               style:height={`${ZOOM_LEVELS[zoomIndex] * 100}%`}
             >
-              <img
-                use:authenticatedMedia={{ path: originalUrl, contentType: attachment.content_type }}
-                onerror={mediaFailed}
-                alt={attachment.filename}
-              />
+              {#if attachment}
+                <img
+                  oncontextmenu={(event) => menu?.open(event, event.currentTarget)}
+                  use:authenticatedMedia={{
+                    path: originalUrl,
+                    contentType: attachment.content_type
+                  }}
+                  onerror={mediaFailed}
+                  alt={filename}
+                />
+              {:else}
+                <img
+                  oncontextmenu={(event) => menu?.open(event, event.currentTarget)}
+                  src={localUrl}
+                  onerror={mediaFailed}
+                  alt={filename}
+                />
+              {/if}
             </div>
           {/if}
         {/key}
       {/if}
     </div>
     {#if !isVideo && !loadError}
+      <ImageContextMenu bind:this={menu} {onReport} />
       <div class="media-viewer-zoom" aria-label={$t('ui_image_zoom_controls_a9eaa12f')}>
         <button
           type="button"

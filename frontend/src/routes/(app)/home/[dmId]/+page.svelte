@@ -16,6 +16,7 @@
   import { page } from '$app/state';
   import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
   import { contextMenuAnchorFromEvent } from '$lib/chat/relationship-actions.svelte';
+  import { createMemberMenu } from '$lib/chat/member-menu.svelte';
   import DirectMessageContextMenu from '$lib/components/DirectMessageContextMenu.svelte';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { loadAuthConfiguration } from '$lib/auth/config';
@@ -215,6 +216,7 @@
   let gifConfigurationError = $state('');
   let gifConfigurationLoading = $state(false);
   let featureController: AbortController | null = null;
+  let emojiTrigger = $state<HTMLButtonElement>();
   let emojiPickerOpen = $state(false);
   let availableEmojis = $state<CustomEmoji[]>([]);
   let availableStickers = $state<GuildSticker[]>([]);
@@ -308,6 +310,8 @@
   let openingUserDm = $state(false);
   let presencePreference = $state<'online' | 'idle' | 'dnd' | 'invisible'>('online');
   let readStateWarning = $state('');
+  const memberMenu = createMemberMenu();
+  let memberNotice = $state('');
   let groupDialog = $state<HTMLDialogElement | null>(null);
   let groupName = $state('');
   let groupInviteHandle = $state('');
@@ -1250,6 +1254,7 @@
       profile = null;
       callBusy = false;
       mobileNavigationOpen = false;
+      memberMenu.close();
       dmContextMenu = null;
       loadingEarlier = false;
       hasLater = false;
@@ -3834,6 +3839,7 @@
           {/if}
           {#if !editingMessage && !selectedApplicationCommand}
             <button
+              bind:this={emojiTrigger}
               class="emoji-button"
               class:active={emojiPickerOpen}
               type="button"
@@ -3888,6 +3894,7 @@
         {/if}
         {#if emojiPickerOpen}
           <EmojiPicker
+            trigger={emojiTrigger}
             customEmojis={pickerEmojis}
             stickers={pickerStickers}
             onSelect={chooseEmoji}
@@ -4025,7 +4032,34 @@
     </footer>
   </form>
 </dialog>
-<dialog bind:this={groupDialog} class="action-dialog group-dm-dialog">
+<dialog
+  bind:this={groupDialog}
+  class="action-dialog group-dm-dialog"
+  onclose={() => {
+    memberMenu.close();
+    memberNotice = '';
+  }}
+>
+  <Toast message={memberNotice} onDismiss={() => (memberNotice = '')} />
+  {#if memberMenu.target}
+    <DirectMessageContextMenu
+      member={memberMenu.target.user}
+      x={memberMenu.target.x}
+      y={memberMenu.target.y}
+      {currentUser}
+      onClose={memberMenu.close}
+      onViewProfile={(user, position) => {
+        groupDialog?.close();
+        profile = { user, ...position };
+      }}
+      onMessage={(user) => {
+        groupDialog?.close();
+        void openDirectMessageWithUser(user);
+      }}
+      onNotice={(message) => (memberNotice = message)}
+      onError={(message) => (groupError = message)}
+    />
+  {/if}
   <form method="dialog" onsubmit={(event) => event.preventDefault()}>
     <header>
       <div>
@@ -4123,61 +4157,48 @@
         <strong id="group-members-heading">{$t('ui_members_1044a4c0')}</strong>
         <small>{channel ? (channel.recipients?.length ?? 0) + 1 : 0}</small>
       </div>
-      {#if currentUser}
-        {@const selfKey = entityKey(currentUser)}
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="group-dm-member"
-          onpointerenter={(event) => {
-            if (event.pointerType !== 'touch') hoveredGroupMemberKey = selfKey;
-          }}
-          onpointerleave={() => {
-            if (hoveredGroupMemberKey === selfKey) hoveredGroupMemberKey = null;
-          }}
-        >
-          <span class="avatar avatar-small">
-            {#if currentUser.avatar_hash}
-              <AnimatedAssetImage
-                src={assetUrl(currentUser.avatar_hash, 'thumbnail_128', currentUser)}
-                kind="avatar"
-                hovered={hoveredGroupMemberKey === selfKey}
-              />
-            {:else}{currentUser.username.slice(0, 1).toUpperCase()}{/if}
-          </span>
-          <span
-            ><strong>{userDisplayName(currentUser)}</strong><small>{$t('ui_you_08b04193')}</small
-            ></span
-          >
-          {#if channel?.owner_id === currentUser.id && channel.owner_domain === currentUser.origin_domain}
-            <small class="owner-badge">{$t('ui_owner_4b1b8aa3')}</small>
-          {/if}
-        </div>
-      {/if}
-      {#each channel?.recipients ?? [] as member (entityKey(member))}
+      {#each [...(currentUser ? [currentUser] : []), ...(channel?.recipients ?? [])] as member (entityKey(member))}
         {@const memberKey = entityKey(member)}
-        <!-- svelte-ignore a11y_no_static_element_interactions -->
-        <div
-          class="group-dm-member"
-          onpointerenter={(event) => {
-            if (event.pointerType !== 'touch') hoveredGroupMemberKey = memberKey;
-          }}
-          onpointerleave={() => {
-            if (hoveredGroupMemberKey === memberKey) hoveredGroupMemberKey = null;
-          }}
-        >
-          <span class="avatar avatar-small">
-            {#if member.avatar_hash}
-              <AnimatedAssetImage
-                src={assetUrl(member.avatar_hash, 'thumbnail_128', member)}
-                kind="avatar"
-                hovered={hoveredGroupMemberKey === memberKey}
-              />
-            {:else}{member.username.slice(0, 1).toUpperCase()}{/if}
-          </span>
-          <span><strong>{userDisplayName(member)}</strong><small>{member.handle}</small></span>
-          {#if channel?.owner_id === member.id && channel.owner_domain === member.origin_domain}
-            <small class="owner-badge">{$t('ui_owner_4b1b8aa3')}</small>
-          {:else if groupOwner}
+        {@const self = currentUser && sameEntity(currentUser, member)}
+        {@const owner =
+          channel?.owner_id === member.id && channel.owner_domain === member.origin_domain}
+        <div class="group-dm-member">
+          <button
+            type="button"
+            class="group-member-profile"
+            aria-haspopup="menu"
+            onclick={(event) => {
+              groupDialog?.close();
+              openProfile(member, event);
+            }}
+            oncontextmenu={(event) => memberMenu.open(member, event)}
+            onkeydown={(event) => memberMenu.open(member, event)}
+            onpointerenter={(event) => {
+              if (event.pointerType !== 'touch') hoveredGroupMemberKey = memberKey;
+            }}
+            onpointerleave={() => {
+              if (hoveredGroupMemberKey === memberKey) hoveredGroupMemberKey = null;
+            }}
+          >
+            <span class="avatar avatar-small">
+              {#if member.avatar_hash}
+                <AnimatedAssetImage
+                  src={assetUrl(member.avatar_hash, 'thumbnail_128', member)}
+                  kind="avatar"
+                  hovered={hoveredGroupMemberKey === memberKey}
+                />
+              {:else}{member.username.slice(0, 1).toUpperCase()}{/if}
+            </span>
+            <span
+              ><strong>{userDisplayName(member)}</strong><small
+                >{self ? $t('ui_you_08b04193') : userPublicHandle(member)}</small
+              ></span
+            >
+            {#if owner}
+              <small class="owner-badge">{$t('ui_owner_4b1b8aa3')}</small>
+            {/if}
+          </button>
+          {#if !self && !owner && groupOwner}
             <button
               class="group-member-action"
               type="button"

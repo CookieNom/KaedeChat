@@ -276,7 +276,7 @@ void main() {
     });
 
     testWidgets(
-        'shared profile reconciles an incoming request at ${size.width}px',
+        'profile accepts a request and confirms removal and blocking at ${size.width}px',
         (tester) async {
       tester.view.physicalSize = size;
       tester.view.devicePixelRatio = 1;
@@ -289,6 +289,9 @@ void main() {
       final target = _user();
       final list = Completer<void>();
       final accept = Completer<void>();
+      final relationshipPath =
+          '/api/v1/users/@me/relationships/${target.ref.wire}';
+      final changes = <String>[];
       var accepts = 0;
       var loads = 0;
       final dio = Dio()
@@ -309,10 +312,13 @@ void main() {
             data = [
               {'type': 'pending_in', 'user': target.toJson()}
             ];
+          } else if (request.method == 'DELETE' ||
+              request.path.endsWith('/block')) {
+            changes.add('${request.method} ${request.path}');
+            data = <String, Object?>{};
           } else {
             expect(request.method, 'PUT');
-            expect(request.path,
-                '/api/v1/users/@me/relationships/${target.ref.wire}');
+            expect(request.path, relationshipPath);
             accepts++;
             await accept.future;
             data = {'type': 'friend', 'user': target.toJson()};
@@ -376,15 +382,35 @@ void main() {
       expect(accepts, 1);
       expect(find.text('Accept'), findsNothing);
       expect(find.byIcon(Icons.how_to_reg_rounded), findsOneWidget);
-      await tester.tap(find.byKey(const ValueKey('profile-friend-button')));
-      await tester.pumpAndSettle();
-      expect(find.text('Remove friend'), findsOneWidget);
-      await tester.tapAt(Offset.zero);
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('profile-more-button')));
-      await tester.pumpAndSettle();
-      expect(find.text('Block user'), findsOneWidget);
+
+      Future<void> tap(Finder finder) async {
+        await tester.tap(finder);
+        await tester.pumpAndSettle();
+      }
+
+      final friends = find.byKey(const ValueKey('profile-friend-button'));
+      final more = find.byKey(const ValueKey('profile-more-button'));
+      await tap(friends);
+      await tap(find.text('Remove friend'));
+      expect(find.textContaining('remove Maple from your friends'),
+          findsOneWidget);
+      await tap(find.text('Cancel'));
+      expect(changes, isEmpty);
+
+      await tap(friends);
+      await tap(find.text('Remove friend'));
+      await tap(find.widgetWithText(FilledButton, 'Remove friend'));
+      expect(changes, ['DELETE $relationshipPath']);
+
+      await tap(more);
       expect(find.text('Copy user ID'), findsOneWidget);
+      await tap(find.text('Block user'));
+      expect(find.textContaining('block Maple'), findsOneWidget);
+      expect(changes, hasLength(1));
+      await tap(find.widgetWithText(FilledButton, 'Block user'));
+      expect(
+          changes, ['DELETE $relationshipPath', 'PUT $relationshipPath/block']);
+      expect(find.text('Unblock'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pump();

@@ -102,6 +102,7 @@ final class GuildScheduledEvent {
     required this.createdAt,
     required this.updatedAt,
     required this.version,
+    this.hasLiveStage = false,
     this.channelRef,
     this.creator,
     this.description,
@@ -139,6 +140,7 @@ final class GuildScheduledEvent {
       endTime: json['scheduled_end_time'] == null
           ? null
           : DateTime.parse('${json['scheduled_end_time']}').toLocal(),
+      hasLiveStage: json['entity_id'] != null,
       status: ScheduledEventStatus.fromWire(json['status']),
       entityType: ScheduledEventEntityType.fromWire(json['entity_type']),
       location: metadata is Map ? metadata['location'] as String? : null,
@@ -163,6 +165,7 @@ final class GuildScheduledEvent {
   final String? description;
   final DateTime startTime;
   final DateTime? endTime;
+  final bool hasLiveStage;
   final ScheduledEventStatus status;
   final ScheduledEventEntityType entityType;
   final String? location;
@@ -185,6 +188,7 @@ final class GuildScheduledEvent {
         description: description,
         startTime: startTime,
         endTime: endTime,
+        hasLiveStage: hasLiveStage,
         status: status,
         entityType: entityType,
         location: location,

@@ -42,6 +42,11 @@
 
   let menuElement = $state<HTMLElement | null>(null);
 
+  function mountMenu(node: HTMLElement) {
+    // A modal dialog makes everything outside it inert, including body portals.
+    if (!node.closest('dialog')) return portal(node);
+  }
+
   function enabledMenuItems(): HTMLButtonElement[] {
     if (!menuElement) return [];
     return Array.from(
@@ -129,7 +134,7 @@
 
 <div
   bind:this={menuElement}
-  use:portal
+  use:mountMenu
   class="app-context-menu"
   role="menu"
   tabindex="-1"

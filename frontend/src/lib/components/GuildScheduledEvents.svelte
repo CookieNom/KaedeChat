@@ -25,6 +25,7 @@
     uploadScheduledEventImage,
     type ScheduledEvent,
     type ScheduledEventDraft,
+    type ScheduledEventStatusValue,
     type ScheduledEventUser
   } from '$lib/chat/scheduled-events';
   import type { Channel, UserSummary } from '$lib/chat/types';
@@ -70,6 +71,17 @@
   let busyRef = $state('');
   let error = $state('');
   let notice = $state('');
+  let now = $state(Date.now());
+  $effect(() => {
+    const starts = events
+      .filter((event) => event.status === ScheduledEventStatus.active && !event.entity_id)
+      .map((event) => Date.parse(event.scheduled_start_time))
+      .filter((time) => time > now);
+    if (!starts.length) return;
+    const delay = Math.min(Math.min(...starts) - Date.now(), 2_147_483_647);
+    const timer = setTimeout(() => (now = Date.now()), delay);
+    return () => clearTimeout(timer);
+  });
   let expandedRef = $state('');
   let subscriberPages = $state<Record<string, ScheduledEventUser[]>>({});
   let subscriberLoading = $state<Record<string, boolean>>({});
@@ -298,10 +310,20 @@
     }
   }
 
-  async function transition(event: ScheduledEvent, status: 2 | 3 | 4) {
+  async function transition(event: ScheduledEvent, status: ScheduledEventStatusValue) {
     const reference = scheduledEventRef(event);
     if (busyRef) return;
-    const label = status === 2 ? 'start' : status === 3 ? 'complete' : 'cancel';
+    if (
+      status === ScheduledEventStatus.active &&
+      !window.confirm($t('event_start_confirm', { name: event.name }))
+    )
+      return;
+    if (
+      status === ScheduledEventStatus.scheduled &&
+      Date.parse(event.scheduled_start_time) <= Date.now()
+    )
+      return;
+    const label = { 1: 'restore', 2: 'start', 3: 'complete', 4: 'cancel' }[status];
     if (
       status === 4 &&
       !window.confirm(`Cancel “${event.name}”? Subscribers will no longer see it.`)
@@ -315,8 +337,12 @@
       if (status === 3 || status === 4)
         publish(events.filter((item) => scheduledEventRef(item) !== reference));
       else replaceEvent(updated);
-      notice =
-        status === 2 ? 'Event started.' : status === 3 ? 'Event completed.' : 'Event canceled.';
+      notice = {
+        1: $t('event_start_undone'),
+        2: 'Event started.',
+        3: 'Event completed.',
+        4: 'Event canceled.'
+      }[status];
     } catch (caught) {
       error = userErrorMessage(caught, `Could not ${label} this scheduled event. Try again.`);
     } finally {
@@ -544,6 +570,13 @@
                   disabled={Boolean(busyRef)}>{$t('ui_cancel_19766ed6')}</button
                 >
               {:else if event.status === ScheduledEventStatus.active}
+                {#if !event.entity_id && Date.parse(event.scheduled_start_time) > now}
+                  <button
+                    type="button"
+                    onclick={() => void transition(event, ScheduledEventStatus.scheduled)}
+                    disabled={Boolean(busyRef)}>{$t('event_undo_start')}</button
+                  >
+                {/if}
                 <button
                   type="button"
                   onclick={() => void transition(event, 3)}

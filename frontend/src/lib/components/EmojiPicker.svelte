@@ -14,6 +14,7 @@
 
   let {
     inline = false,
+    trigger,
     customEmojis = [],
     stickers = [],
     onSelect,
@@ -21,12 +22,14 @@
     onClose
   }: {
     inline?: boolean;
+    trigger?: HTMLButtonElement;
     customEmojis?: CustomEmojiOption[];
     stickers?: StickerOption[];
     onSelect: (value: string) => void;
     onStickerSelect?: (sticker: StickerOption) => void;
     onClose: () => void;
   } = $props();
+  let picker: HTMLDivElement;
   let mode = $state<'emoji' | 'sticker'>('emoji');
   let query = $state('');
   let stickerQuery = $state('');
@@ -138,6 +141,19 @@
     }
   }
 
+  $effect(() => {
+    const button = trigger;
+    if (!button) return;
+
+    const dismissOutside = (event: PointerEvent) => {
+      const path = event.composedPath();
+      if (!path.includes(picker) && !path.includes(button)) onClose();
+    };
+
+    document.addEventListener('pointerdown', dismissOutside, true);
+    return () => document.removeEventListener('pointerdown', dismissOutside, true);
+  });
+
   onMount(() => {
     searchInput?.focus();
     void loadEmoji();
@@ -145,6 +161,7 @@
 </script>
 
 <div
+  bind:this={picker}
   class="emoji-picker"
   class:inline
   role="dialog"
