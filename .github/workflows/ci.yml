@@ -41,9 +41,15 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Prepare macOS Python toolcache path
+        if: runner.os == 'macOS'
+        run: |
+          if [ ! -e /Users/runner/hostedtoolcache ]; then
+            sudo mkdir -p /Users/runner "$RUNNER_TOOL_CACHE"
+            sudo chown -R "$(id -un):$(id -gn)" /Users/runner "$RUNNER_TOOL_CACHE"
+            ln -s "$RUNNER_TOOL_CACHE" /Users/runner/hostedtoolcache
+          fi
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        env:
-          AGENT_TOOLSDIRECTORY: ${{ runner.tool_cache }}
         with: { python-version: "3.13.15" }
       - run: python -m unittest discover -s .github/scripts -p 'test_*.py'
       - name: Check release inputs

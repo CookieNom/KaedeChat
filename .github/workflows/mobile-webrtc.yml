@@ -28,9 +28,15 @@ jobs:
         env:
           PLATFORM: ${{ inputs.platform }}
         run: '[[ "$PLATFORM" == android || "$PLATFORM" == ios ]]'
+      - name: Prepare macOS Python toolcache path
+        if: runner.os == 'macOS'
+        run: |
+          if [ ! -e /Users/runner/hostedtoolcache ]; then
+            sudo mkdir -p /Users/runner "$RUNNER_TOOL_CACHE"
+            sudo chown -R "$(id -un):$(id -gn)" /Users/runner "$RUNNER_TOOL_CACHE"
+            ln -s "$RUNNER_TOOL_CACHE" /Users/runner/hostedtoolcache
+          fi
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
-        env:
-          AGENT_TOOLSDIRECTORY: ${{ runner.tool_cache }}
         with: { python-version: "3.13.15" }
       - name: Restore patched native binaries
         id: native
