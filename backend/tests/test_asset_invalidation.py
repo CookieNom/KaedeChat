@@ -4,6 +4,7 @@ import hashlib
 import io
 from datetime import UTC, datetime, timedelta
 from inspect import unwrap
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import ANY, AsyncMock, Mock
@@ -1434,11 +1435,17 @@ async def test_profile_emoji_source_serves_bytes_without_redirect(monkeypatch):
 
 @pytest.mark.parametrize("fmt", ["TIFF", "HEIF"])
 async def test_federated_profile_emoji_preserves_source_digest_and_renders_webp(monkeypatch, fmt):
-    image = io.BytesIO()
-    exif = Image.Exif()
-    exif[271] = "private camera"
-    Image.new("RGBA", (200, 100), (125, 70, 10, 120)).save(image, format=fmt, exif=exif.tobytes())
-    data = image.getvalue()
+    if fmt == "HEIF":
+        # HEIF decoding can be available without an HEVC encoder.
+        data = (Path(__file__).parent / "fixtures/translucent.heic").read_bytes()
+    else:
+        image = io.BytesIO()
+        exif = Image.Exif()
+        exif[271] = "private camera"
+        Image.new("RGBA", (200, 100), (125, 70, 10, 120)).save(
+            image, format=fmt, exif=exif.tobytes()
+        )
+        data = image.getvalue()
     config = SimpleNamespace(domain=LOCAL_DOMAIN, media_max_emoji_bytes=1_000_000)
     emoji = Emoji(available=True, media_hash=hashlib.sha256(data).hexdigest())
     session = SimpleNamespace(

@@ -1,6 +1,7 @@
 import io
 import struct
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from urllib.parse import parse_qs, urlsplit
@@ -806,12 +807,16 @@ def test_webhook_token_generation_returns_distinct_tokens_and_hashes() -> None:
     [("HEIF", "image/heic"), ("TIFF", "image/tiff"), ("BMP", "image/bmp")],
 )
 def test_still_image_scan_and_preview(image_format: str, mime: str) -> None:
-    source = io.BytesIO()
-    exif = Image.Exif()
-    exif[271] = "private camera"
-    exif[274] = 6
-    Image.new("RGB", (160, 120), "red").save(source, format=image_format, exif=exif.tobytes())
-    data = source.getvalue()
+    if image_format == "HEIF":
+        # A 160x120 image with orientation 6, pre-encoded for decoder-only builds.
+        data = (Path(__file__).parent / "fixtures/rotated.heic").read_bytes()
+    else:
+        source = io.BytesIO()
+        exif = Image.Exif()
+        exif[271] = "private camera"
+        exif[274] = 6
+        Image.new("RGB", (160, 120), "red").save(source, format=image_format, exif=exif.tobytes())
+        data = source.getvalue()
     assert sniff_content_type(data) == mime
     assert inspect_image_for_photodna(data).frames == 1
     derivatives, _, _, width, height = image_derivatives(data, sizes=(160,))
