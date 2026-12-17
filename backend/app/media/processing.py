@@ -14,12 +14,16 @@ from typing import Any
 import blurhash  # type: ignore[import-untyped]
 import imagehash
 import numpy as np
-import pyvips  # type: ignore[import-untyped]
 from PIL import Image, ImageFile, ImageOps, UnidentifiedImageError
 
 from app.core.settings import Settings
 from app.media.image_formats import IMAGE_DATA_ERRORS, check_image_layout, frame_duration_ms
 from app.media.photodna_dimensions import MAX_ANIMATION_FRAMES, MAX_STATIC_SOURCE_PIXELS
+
+# isort: split
+# Load pillow_heif via image_formats first. The libvips HEIF plugin can otherwise
+# expose incompatible system libheif symbols to Pillow and abort the process.
+import pyvips  # type: ignore[import-untyped]
 
 Image.MAX_IMAGE_PIXELS = MAX_STATIC_SOURCE_PIXELS
 ImageFile.LOAD_TRUNCATED_IMAGES = False

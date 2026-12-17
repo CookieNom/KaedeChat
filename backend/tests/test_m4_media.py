@@ -8,7 +8,6 @@ from urllib.parse import parse_qs, urlsplit
 
 import httpx
 import pytest
-import pyvips  # type: ignore[import-untyped]
 from fastapi import HTTPException, Response
 from PIL import Image
 
@@ -881,6 +880,8 @@ def test_image_pipeline_emits_safe_metadata_and_preserves_animation(image_format
 
 
 def test_sticker_crop_preserves_animation_timing() -> None:
+    import pyvips  # type: ignore[import-untyped]
+
     source = io.BytesIO()
     frames = [Image.new("RGBA", (120, 80), color) for color in ("red", "blue")]
     frames[0].save(
