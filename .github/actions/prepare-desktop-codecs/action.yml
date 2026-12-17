@@ -4,6 +4,8 @@ runs:
   using: composite
   steps:
     - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      env:
+        AGENT_TOOLSDIRECTORY: ${{ runner.tool_cache }}
       with:
         python-version: "3.13.15"
     - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
