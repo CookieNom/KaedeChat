@@ -17,6 +17,7 @@ import 'package:go_router/go_router.dart';
 import 'package:intl/intl.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
+import 'package:kaede_mobile/src/api/privacy_metadata.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -42,6 +43,7 @@ import 'package:kaede_mobile/src/features/chat/dm_encryption_consent.dart';
 import 'package:kaede_mobile/src/features/chat/invite_card.dart';
 import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
 import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
+import 'package:kaede_mobile/src/features/chat/software_video.dart';
 import 'package:kaede_mobile/src/features/chat/spotify_preview.dart';
 import 'package:kaede_mobile/src/features/chat/swipe_to_reply.dart';
 import 'package:kaede_mobile/src/features/chat/voice_message_recorder.dart';
@@ -54,6 +56,7 @@ import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/features/tracker/tracker_channel_view.dart';
 import 'package:kaede_mobile/src/features/voice/voice_room.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
+import 'package:kaede_mobile/src/l10n/report_categories.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/storage/local_database.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
@@ -1128,6 +1131,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
   var _updatingComposer = false;
   var _notifyReply = true;
   var _sending = false;
+  var _pastingImage = false;
   var _automaticHistoryCheckScheduled = false;
   var _automaticHistoryLoadInFlight = false;
   String? _mentionQuery;
@@ -1920,7 +1924,10 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                 reply: _reply,
                 notifyReply: _notifyReply,
                 uploads: _uploads,
-                sending: _sending,
+                sending: _sending || _pastingImage,
+                onPasteImage: composerReady && _canPasteImage(channel.ref)
+                    ? (content) => _pasteImage(channel.ref, content)
+                    : null,
                 slowModeRemaining: _slowModeRemaining(channel),
                 compact: MediaQuery.sizeOf(context).width <= 360,
                 // Discovery remains available even when this channel denies
@@ -2933,15 +2940,17 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
   }
 
+  bool _canAttach(KaedeChannel channel) =>
+      channel.type == ChannelType.dm ||
+      channel.type == ChannelType.groupDm ||
+      channel.allows(Permission.attachFiles);
+
   Future<void> _showComposerActions(KaedeChannel channel) async {
     if (_sending || _composerChannel != channel.ref) return;
-    final canAttach = channel.type == ChannelType.dm ||
-        channel.type == ChannelType.groupDm ||
-        channel.allows(Permission.attachFiles);
     _composerFocus.unfocus();
     final action = await showComposerActionPicker(
       context,
-      canAttach: canAttach,
+      canAttach: _canAttach(channel),
       gifsAllowed: composerAllowsGifs(channel),
       canCreatePoll: canCreatePollInChannel(channel),
     );
@@ -2959,9 +2968,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
     switch (action) {
       case ComposerAction.attach:
-        if (channel.type != ChannelType.dm &&
-            channel.type != ChannelType.groupDm &&
-            !channel.allows(Permission.attachFiles)) {
+        if (!_canAttach(channel)) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(L10n.of(context)
                 .ui_you_cannot_attach_files_in_this_channel_8ac6abc5),
@@ -3178,6 +3185,68 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }, 'Could not send that GIF');
   }
 
+  bool _canPasteImage(EntityRef target) {
+    if (!mounted ||
+        _sending ||
+        _uploads.length >= 10 ||
+        _composerChannel != target) {
+      return false;
+    }
+    final channel = ref.read(mobileControllerProvider).activeChannel;
+    return channel != null && channel.ref == target && _canAttach(channel);
+  }
+
+  Future<void> _pasteImage(
+    EntityRef target,
+    KeyboardInsertedContent? content,
+  ) async {
+    if (_pastingImage || !_canPasteImage(target)) return;
+    setState(() => _pastingImage = true);
+    File? source;
+    try {
+      if (content == null) {
+        final path = await _clipboard.invokeMethod<String>('pasteImage');
+        if (path == null) throw const FormatException();
+        source = File(path);
+      } else {
+        // Android keyboards grant access for the duration of insertion only.
+        // Flutter already copied the bytes before releasing that grant.
+        final bytes = content.data;
+        final extension = _keyboardImageExtensions[content.mimeType];
+        if (bytes == null || bytes.isEmpty || extension == null) {
+          throw const FormatException();
+        }
+        final directory = await getTemporaryDirectory();
+        final id = DateTime.now().microsecondsSinceEpoch;
+        source = File('${directory.path}/kaede-upload-$id.$extension');
+        await source.writeAsBytes(bytes);
+      }
+      final path = source.path;
+      final size = await source.length();
+      if (!_canPasteImage(target)) return;
+      final name = 'image.${path.split('.').last}';
+      final upload = _PendingUpload(
+        commandKey: path.split('/').last,
+        name: name,
+        file: source,
+        size: size,
+        contentType: _contentType(name),
+        temporary: true,
+      );
+      setState(() => _uploads.add(upload));
+      source = null; // The draft now owns the temporary file.
+    } on Exception {
+      if (mounted && _composerChannel == target) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(L10n.of(context).ui_could_not_add_that_file_0b187501),
+        ));
+      }
+    } finally {
+      if (mounted) setState(() => _pastingImage = false);
+      if (source != null && await source.exists()) await source.delete();
+    }
+  }
+
   Future<void> _pickFiles() async {
     final additions = await _chooseFiles(10 - _uploads.length);
     if (additions.isNotEmpty && mounted) {
@@ -3350,7 +3419,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
   }
 
   Future<void> _send() async {
-    if (_sending || _composer.text.length > 3000) return;
+    if (_sending || _pastingImage || _composer.text.length > 3000) return;
     final state = ref.read(mobileControllerProvider);
     final channel = state.activeChannel;
     if (channel == null || _composerChannel != channel.ref) return;
@@ -4453,6 +4522,10 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
   }
 
   String _forwardDestinationLabel(KaedeChannel channel) {
+    if (channel.conversationType == 'group') {
+      return channel.groupDmTitle(ref.read(mobileControllerProvider).user,
+          emptyTitle: L10n.current.group_conversation_title);
+    }
     final name = channel.name?.trim();
     if (name?.isNotEmpty == true) {
       return channel.guildRef == null ? name! : '#$name';
@@ -5384,20 +5457,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     bool contextBlocked() => selectedContext().any((item) =>
         item.e2ee != null &&
         (!encryptedReportEvidenceAvailable(item) || !contextConsent));
-    const categories = <String, String>{
-      'spam': 'Spam',
-      'harassment': 'Harassment',
-      'hate': 'Hate',
-      'sexual_content': 'Sexual content',
-      'csam': 'Child sexual abuse material (CSAM)',
-      'violence': 'Violence',
-      'self_harm': 'Self-harm',
-      'impersonation': 'Impersonation',
-      'privacy': 'Privacy',
-      'malware': 'Malware',
-      'illegal_content': 'Illegal content',
-      'other': 'Other',
-    };
+    final categories = reportCategories(L10n.of(context));
     var category = 'spam';
     var disclose = false;
     var submitting = false;
@@ -5593,7 +5653,12 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                   SizedBox(height: 12),
                   DropdownButtonFormField<String>(
                     initialValue: category,
+                    isExpanded: true,
+                    isDense: false,
+                    itemHeight: null,
                     decoration: InputDecoration(
+                        contentPadding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 4),
                         labelText: L10n.of(context).ui_reason_41314139),
                     items: categories.entries
                         .map((entry) => DropdownMenuItem(
@@ -10873,6 +10938,28 @@ final class _VisibleAttachmentCard extends ConsumerStatefulWidget {
       _VisibleAttachmentCardState();
 }
 
+const _minPreviewAspectRatio = .65;
+
+final class _MediaPreviewBounds extends StatelessWidget {
+  const _MediaPreviewBounds({required this.child});
+
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) => LayoutBuilder(
+        builder: (context, constraints) => Align(
+          alignment: Alignment.centerLeft,
+          heightFactor: 1,
+          child: ConstrainedBox(
+            constraints: BoxConstraints(
+              maxHeight: constraints.maxWidth / _minPreviewAspectRatio,
+            ),
+            child: child,
+          ),
+        ),
+      );
+}
+
 final class _AttachmentStatusCard extends StatelessWidget {
   const _AttachmentStatusCard({
     required this.attachment,
@@ -10923,7 +11010,7 @@ final class _AttachmentStatusCard extends StatelessWidget {
     final width = attachment.width;
     final height = attachment.height;
     final ratio = width != null && height != null && width > 0 && height > 0
-        ? (width / height).clamp(.65, 2.4)
+        ? (width / height).clamp(_minPreviewAspectRatio, 2.4)
         : 16 / 9;
     return AspectRatio(aspectRatio: ratio, child: card);
   }
@@ -11302,8 +11389,11 @@ final class _MessageTokenBuilder extends MarkdownElementBuilder {
 final class _VisibleAttachmentCardState
     extends ConsumerState<_VisibleAttachmentCard> {
   late Future<File> _future;
+  Future<Uint8List>? _imagePreview;
   late KaedeAttachment _displayAttachment;
   File? _file;
+  File? _actionFile;
+  String? _detectedType;
   Timer? _statusTimer;
   Object? _statusError;
   var _statusFailures = 0;
@@ -11335,7 +11425,7 @@ final class _VisibleAttachmentCardState
         oldWidget.attachment.privateMediaUrl !=
             widget.attachment.privateMediaUrl) {
       _loadGeneration += 1;
-      _takeFile();
+      unawaited(_deleteFile(_takeFile()));
       _displayAttachment = _manifestAttachment(
         widget.attachment,
         widget.encryptedManifest,
@@ -11360,7 +11450,7 @@ final class _VisibleAttachmentCardState
       if (route != null) Navigator.of(viewer).removeRoute(route);
     }
     setState(() {
-      _file = null;
+      unawaited(_deleteFile(_takeFile()));
     });
   }
 
@@ -11422,6 +11512,7 @@ final class _VisibleAttachmentCardState
   }
 
   Future<File> _load([KaedeAttachment? resolved]) async {
+    _imagePreview = null;
     final generation = ++_loadGeneration;
     final attachment = resolved ?? _displayAttachment;
     contentSafety.requireAttachment(attachment.ref);
@@ -11431,14 +11522,9 @@ final class _VisibleAttachmentCardState
       '_',
     );
     final destination = File(
-      '${directory.path}/kaede-media-${attachment.ref.id.value}-$safeDomain-${_safeName(attachment.filename)}',
+      '${directory.path}/kaede-media-${attachment.ref.id.value}-$safeDomain-${DateTime.now().microsecondsSinceEpoch}-${_safeName(attachment.filename)}',
     );
     contentSafety.trackFile(attachment.ref, destination);
-    if (await destination.exists() && await destination.length() > 0) {
-      contentSafety.requireAttachment(attachment.ref);
-      _file = destination;
-      return destination;
-    }
     final manifest = widget.encryptedManifest;
     final downloaded = manifest == null
         ? await _downloadWithCapacityRetry(
@@ -11453,12 +11539,25 @@ final class _VisibleAttachmentCardState
             historyMediaUrl: attachment.historyMediaUrl,
             privateMediaUrl: attachment.privateMediaUrl,
           );
+    // Older encrypted uploads often recorded MOV and HEIC as generic files.
+    // Inspect only the locally authenticated bytes, never the encrypted stream.
+    String? detected;
+    if (manifest != null &&
+        attachment.contentType == 'application/octet-stream') {
+      try {
+        detected = await detectImageFileContentType(
+            downloaded, attachment.contentType);
+      } on FileSystemException {
+        // Allow the normal file action if the file can no longer be inspected.
+      }
+    }
     if (_disposed ||
         generation != _loadGeneration ||
         contentSafety.blocksAttachment(attachment.ref)) {
       await _deleteFile(downloaded);
       throw FileSystemException('Attachment load was cancelled.');
     }
+    _detectedType = detected;
     _file = downloaded;
     return downloaded;
   }
@@ -11491,12 +11590,21 @@ final class _VisibleAttachmentCardState
 
   File? _takeFile() {
     final file = _file;
+    _detectedType = null;
     _file = null;
-    return file;
+    final preview = _imagePreview;
+    _imagePreview = null;
+    if (preview != null) {
+      unawaited(preview
+          .then((bytes) => MemoryImage(bytes).evict())
+          .catchError((Object _) => false));
+    }
+    return identical(file, _actionFile) ? null : file;
   }
 
   Future<void> _deleteFile(File? file) async {
     if (file != null && await file.exists()) {
+      await FileImage(file).evict();
       try {
         await file.delete();
       } on FileSystemException {
@@ -11530,7 +11638,7 @@ final class _VisibleAttachmentCardState
     contentSafety.removeListener(_safetyChanged);
     _statusTimer?.cancel();
     _loadGeneration += 1;
-    _takeFile();
+    unawaited(_deleteFile(_takeFile()));
     super.dispose();
   }
 
@@ -11541,11 +11649,57 @@ final class _VisibleAttachmentCardState
     setState(() => _future = _load());
   }
 
-  void _openActions() => unawaited(widget.onActions?.call(
-        widget.attachment,
-        widget.encryptedManifest,
-        _file,
-      ));
+  Widget _imageFallback(KaedeAttachment attachment, File file) {
+    final failure = widget.compact
+        ? const Icon(Icons.broken_image_outlined, size: 16)
+        : const _MediaDecodeError(kind: 'image');
+    if (_disposed ||
+        file != _file ||
+        widget.encryptedManifest != null ||
+        attachment.encryptedManifest != null ||
+        attachment.scanStatus != 'clean' ||
+        attachment.privateMediaUrl != null ||
+        attachment.historyMediaUrl != null ||
+        contentSafety.blocksAttachment(attachment.ref)) {
+      return failure;
+    }
+    final path = attachmentMediaPath(attachment.ref)
+        .replaceFirst(RegExp(r'/original$'), '/thumbnail_1024');
+    final repository = ref.read(mobileControllerProvider.notifier).repository;
+    _imagePreview ??=
+        repository.mediaBytes(attachment.ref, path).then(Uint8List.fromList);
+    return FutureBuilder<Uint8List>(
+      future: _imagePreview,
+      builder: (context, snapshot) {
+        if (snapshot.hasError ||
+            _disposed ||
+            file != _file ||
+            contentSafety.blocksAttachment(attachment.ref)) {
+          return failure;
+        }
+        final bytes = snapshot.data;
+        if (bytes == null) {
+          return const Center(child: CircularProgressIndicator());
+        }
+        return Image.memory(bytes,
+            fit: widget.compact ? widget.compactFit : BoxFit.contain,
+            errorBuilder: (_, __, ___) => failure);
+      },
+    );
+  }
+
+  Future<void> _openActions() async {
+    final file = _file;
+    if (_actionFile != null || file == null) return;
+    _actionFile = file;
+    try {
+      await widget.onActions
+          ?.call(widget.attachment, widget.encryptedManifest, file);
+    } finally {
+      _actionFile = null;
+      if (file != _file) await _deleteFile(file);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -11626,7 +11780,7 @@ final class _VisibleAttachmentCardState
             imageHeight != null &&
             imageWidth > 0 &&
             imageHeight > 0
-        ? (imageWidth / imageHeight).clamp(.65, 2.4)
+        ? (imageWidth / imageHeight).clamp(_minPreviewAspectRatio, 2.4)
         : 16 / 9;
     return FutureBuilder<File>(
       future: _future,
@@ -11713,29 +11867,20 @@ final class _VisibleAttachmentCardState
               : loading;
         }
         final file = snapshot.data!;
-        if (attachment.contentType.startsWith('image/')) {
+        final displayType = _detectedType ?? attachment.contentType;
+        if (displayType.startsWith('image/')) {
           if (widget.compact) {
             return Image.file(
               file,
               fit: widget.compactFit,
               width: double.infinity,
               height: double.infinity,
-              errorBuilder: (_, __, ___) => ColoredBox(
-                color: context.kaede.hover,
-                child: Center(
-                  child: Icon(
-                    Icons.broken_image_outlined,
-                    size: 16,
-                    color: context.kaede.muted,
-                  ),
-                ),
-              ),
+              errorBuilder: (_, __, ___) => _imageFallback(attachment, file),
             );
           }
-          return AspectRatio(
-            aspectRatio: imageRatio,
-            child: Padding(
-              padding: EdgeInsets.only(top: 7),
+          return Padding(
+            padding: EdgeInsets.only(top: 7),
+            child: _MediaPreviewBounds(
               child: Semantics(
                 button: true,
                 label: L10n.of(context).ui_open_image_value0_c2940755(
@@ -11758,7 +11903,7 @@ final class _VisibleAttachmentCardState
                                   file,
                                   fit: BoxFit.contain,
                                   errorBuilder: (_, __, ___) =>
-                                      const _MediaDecodeError(kind: 'image'),
+                                      _imageFallback(attachment, file),
                                 ),
                               ),
                             ),
@@ -11783,8 +11928,11 @@ final class _VisibleAttachmentCardState
                       fit: BoxFit.contain,
                       width: double.infinity,
                       alignment: Alignment.centerLeft,
+                      frameBuilder: (_, child, frame, __) => frame == null
+                          ? AspectRatio(aspectRatio: imageRatio)
+                          : child,
                       errorBuilder: (_, __, ___) =>
-                          const _MediaDecodeError(kind: 'image'),
+                          _imageFallback(attachment, file),
                     ),
                   ),
                 ),
@@ -11792,7 +11940,7 @@ final class _VisibleAttachmentCardState
             ),
           );
         }
-        if (attachment.contentType.startsWith('video/')) {
+        if (displayType.startsWith('video/')) {
           return GestureDetector(
             onLongPress: widget.onActions == null ? null : _openActions,
             child: _FileVideo(file: file),
@@ -12108,7 +12256,7 @@ final class _VoiceWaveformPainter extends CustomPainter {
 
 final class _FileVideoState extends State<_FileVideo> {
   VideoPlayerController? controller;
-  Object? _error;
+  bool _software = false;
   var _prepareGeneration = 0;
 
   @override
@@ -12125,24 +12273,44 @@ final class _FileVideoState extends State<_FileVideo> {
 
   Future<void> _prepare() async {
     final generation = ++_prepareGeneration;
-    _error = null;
+    _software = false;
     final previous = controller;
     controller = null;
     await previous?.dispose();
+    if (!mounted || generation != _prepareGeneration) return;
     final next = VideoPlayerController.file(widget.file);
     try {
-      await next.initialize();
+      await next.initialize().timeout(const Duration(seconds: 20));
+      if (next.value.size.isEmpty || next.value.hasError) {
+        throw const FormatException();
+      }
       if (!mounted || generation != _prepareGeneration) {
         await next.dispose();
         return;
       }
+      next.addListener(_checkPlayer);
       setState(() => controller = next);
-    } on Object catch (error) {
+    } on Object {
       await next.dispose();
       if (mounted && generation == _prepareGeneration) {
-        setState(() => _error = error);
+        setState(() => _software = true);
       }
     }
+  }
+
+  void _checkPlayer() {
+    if (controller?.value.hasError == true) _switchPlayer();
+  }
+
+  void _switchPlayer() {
+    if (!mounted || _software) return;
+    final previous = controller;
+    previous?.removeListener(_checkPlayer);
+    setState(() {
+      controller = null;
+      _software = true;
+    });
+    unawaited(previous?.dispose());
   }
 
   @override
@@ -12155,15 +12323,18 @@ final class _FileVideoState extends State<_FileVideo> {
   @override
   Widget build(BuildContext context) {
     final player = controller;
-    if (_error != null) {
-      return Padding(
-        padding: EdgeInsets.only(top: 7),
-        child: _MediaDecodeError(
-          kind: 'video',
-          onRetry: () {
-            setState(() => _error = null);
-            unawaited(_prepare());
-          },
+    if (_software) {
+      return _MediaPreviewBounds(
+        child: SoftwareVideo(
+          key: ValueKey(widget.file.path),
+          file: widget.file,
+          error: _MediaDecodeError(
+            kind: 'video',
+            onRetry: () {
+              setState(() => _software = false);
+              unawaited(_prepare());
+            },
+          ),
         ),
       );
     }
@@ -12173,22 +12344,33 @@ final class _FileVideoState extends State<_FileVideo> {
     }
     return Padding(
       padding: EdgeInsets.only(top: 7),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(14),
-        child: AspectRatio(
-          aspectRatio: player.value.aspectRatio,
-          child: Stack(
-            alignment: Alignment.center,
-            children: [
-              VideoPlayer(player),
-              IconButton.filled(
-                onPressed: () => setState(() =>
-                    player.value.isPlaying ? player.pause() : player.play()),
-                icon: Icon(player.value.isPlaying
-                    ? Icons.pause_rounded
-                    : Icons.play_arrow_rounded),
-              ),
-            ],
+      child: _MediaPreviewBounds(
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(14),
+          child: AspectRatio(
+            aspectRatio: player.value.aspectRatio,
+            child: Stack(
+              alignment: Alignment.center,
+              children: [
+                VideoPlayer(player),
+                Positioned(
+                  top: 0,
+                  right: 0,
+                  child: IconButton.filledTonal(
+                    tooltip: L10n.of(context).media_try_player,
+                    onPressed: _switchPlayer,
+                    icon: const Icon(Icons.switch_video_outlined),
+                  ),
+                ),
+                IconButton.filled(
+                  onPressed: () => setState(() =>
+                      player.value.isPlaying ? player.pause() : player.play()),
+                  icon: Icon(player.value.isPlaying
+                      ? Icons.pause_rounded
+                      : Icons.play_arrow_rounded),
+                ),
+              ],
+            ),
           ),
         ),
       ),
@@ -13093,6 +13275,82 @@ final class _CommandSuggestions extends StatelessWidget {
   }
 }
 
+const _keyboardImageExtensions = {
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/gif': 'gif',
+  'image/webp': 'webp',
+};
+
+const _clipboard = MethodChannel('chat.kaede.mobile/clipboard');
+
+Widget composerContextMenu(
+  BuildContext context,
+  EditableTextState field, {
+  required VoidCallback? onPasteImage,
+}) {
+  Widget menu({VoidCallback? paste}) {
+    final label = L10n.of(context).pasteImage;
+    if (SystemContextMenu.isSupportedByField(field)) {
+      return SystemContextMenu.editableText(
+        editableTextState: field,
+        items: [
+          if (paste != null)
+            IOSSystemContextMenuItemCustom(title: label, onPressed: paste),
+          ...SystemContextMenu.getDefaultItems(field),
+        ],
+      );
+    }
+    return AdaptiveTextSelectionToolbar.buttonItems(
+      anchors: field.contextMenuAnchors,
+      buttonItems: [
+        if (paste != null)
+          ContextMenuButtonItem(label: label, onPressed: paste),
+        ...field.contextMenuButtonItems,
+      ],
+    );
+  }
+
+  if (onPasteImage == null ||
+      (defaultTargetPlatform != TargetPlatform.iOS &&
+          defaultTargetPlatform != TargetPlatform.android)) {
+    return menu();
+  }
+  return _ClipboardMenu(
+    key: ObjectKey(field),
+    builder: (available) => available
+        ? menu(paste: () {
+            field.hideToolbar();
+            onPasteImage();
+          })
+        : menu(),
+  );
+}
+
+// A single availability check belongs to the open menu, even when selection
+// handles move or the composer rebuilds. A new menu reads fresh clipboard state.
+final class _ClipboardMenu extends StatefulWidget {
+  const _ClipboardMenu({required this.builder, super.key});
+  final Widget Function(bool available) builder;
+
+  @override
+  State<_ClipboardMenu> createState() => _ClipboardMenuState();
+}
+
+final class _ClipboardMenuState extends State<_ClipboardMenu> {
+  final _available = _clipboard.invokeMethod<bool>('hasImage');
+
+  @override
+  Widget build(BuildContext context) => FutureBuilder<bool?>(
+        future: _available,
+        builder: (_, snapshot) =>
+            snapshot.connectionState != ConnectionState.done
+                ? const SizedBox.shrink()
+                : widget.builder(snapshot.data == true),
+      );
+}
+
 final class _Composer extends StatelessWidget {
   const _Composer(
       {required this.controller,
@@ -13110,6 +13368,7 @@ final class _Composer extends StatelessWidget {
       required this.onRemoveUpload,
       required this.onEditUpload,
       required this.onMore,
+      required this.onPasteImage,
       required this.onApps,
       required this.onMedia,
       this.idleAction,
@@ -13132,6 +13391,7 @@ final class _Composer extends StatelessWidget {
   final ValueChanged<_PendingUpload> onRemoveUpload;
   final ValueChanged<_PendingUpload> onEditUpload;
   final VoidCallback onMore;
+  final ValueChanged<KeyboardInsertedContent?>? onPasteImage;
   final VoidCallback onApps;
   final VoidCallback onMedia;
   final Widget? idleAction;
@@ -13139,6 +13399,7 @@ final class _Composer extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final paste = sending ? null : onPasteImage;
     final coolingDown = slowModeRemaining > Duration.zero;
     final seconds = (slowModeRemaining.inMilliseconds / 1000).ceil();
     return SafeArea(
@@ -13225,6 +13486,19 @@ final class _Composer extends StatelessWidget {
                     child: TextField(
                       controller: controller,
                       focusNode: focusNode,
+                      contextMenuBuilder: (context, field) =>
+                          composerContextMenu(context, field,
+                              onPasteImage:
+                                  paste == null ? null : () => paste(null)),
+                      contentInsertionConfiguration:
+                          defaultTargetPlatform == TargetPlatform.android &&
+                                  paste != null
+                              ? ContentInsertionConfiguration(
+                                  allowedMimeTypes:
+                                      _keyboardImageExtensions.keys.toList(),
+                                  onContentInserted: paste,
+                                )
+                              : null,
                       minLines: 1,
                       maxLines: 5,
                       textCapitalization: TextCapitalization.sentences,
@@ -13602,16 +13876,11 @@ String _safeName(String filename) =>
 
 String _contentType(String filename) {
   final extension = filename.split('.').last.toLowerCase();
-  return switch (extension) {
-    'png' => 'image/png',
-    'jpg' || 'jpeg' => 'image/jpeg',
-    'gif' => 'image/gif',
-    'webp' => 'image/webp',
-    'mp4' => 'video/mp4',
-    'webm' => 'video/webm',
-    'mp3' => 'audio/mpeg',
-    'ogg' => 'audio/ogg',
-    'pdf' => 'application/pdf',
-    _ => 'application/octet-stream',
-  };
+  return attachmentMediaType(filename) ??
+      switch (extension) {
+        'mp3' => 'audio/mpeg',
+        'ogg' => 'audio/ogg',
+        'pdf' => 'application/pdf',
+        _ => 'application/octet-stream',
+      };
 }

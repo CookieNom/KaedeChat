@@ -27,6 +27,7 @@ export default tseslint.config(
       'build/',
       'build-prevalidation/',
       '.svelte-kit/',
+      'static/hevc/',
       'src/lib/generated/',
       'src/lib/e2ee/wasm/kaede_e2ee.js',
       'src/lib/e2ee/wasm/kaede_e2ee.d.ts',

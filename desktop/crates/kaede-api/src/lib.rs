@@ -329,7 +329,7 @@ impl ApiClient {
 
     pub async fn get_bytes(&self, path: &str, max_bytes: usize) -> Result<Bytes, ApiClientError> {
         let url = self.endpoint.api_url(path)?;
-        self.get_authenticated_url_bytes(url, max_bytes).await
+        self.get_authenticated_url_bytes(url, max_bytes, None).await
     }
 
     /// Downloads an authenticated resource rooted outside `/api/v1` on the
@@ -340,19 +340,43 @@ impl ApiClient {
         max_bytes: usize,
     ) -> Result<Bytes, ApiClientError> {
         let url = self.endpoint.root_url(path)?;
-        self.get_authenticated_url_bytes(url, max_bytes).await
+        self.get_authenticated_url_bytes(url, max_bytes, None).await
+    }
+
+    /// Request an exclusive range without sending credentials to object storage.
+    /// A server ignoring Range returns the whole file so the player can reuse it.
+    pub async fn get_root_range(
+        &self,
+        path: &str,
+        max_bytes: usize,
+        range: Option<[usize; 2]>,
+    ) -> Result<Bytes, ApiClientError> {
+        let url = self.endpoint.root_url(path)?;
+        self.get_authenticated_url_bytes(url, max_bytes, range)
+            .await
     }
 
     async fn get_authenticated_url_bytes(
         &self,
         url: Url,
         max_bytes: usize,
+        range: Option<[usize; 2]>,
     ) -> Result<Bytes, ApiClientError> {
+        let range_header = match range {
+            Some([start, end]) if start < end && end <= max_bytes => {
+                Some(format!("bytes={start}-{}", end - 1))
+            }
+            Some(_) => return Err(ApiClientError::ResponseTooLarge),
+            None => None,
+        };
         let token = self.access_token.read().await.clone();
         let mut request = self
             .http
             .get(url.clone())
             .header(CLIENT_HEADER, CLIENT_KIND);
+        if let Some(value) = &range_header {
+            request = request.header(header::RANGE, value);
+        }
         if let Some(token) = token.as_ref() {
             request = request.bearer_auth(token.expose_secret());
         }
@@ -371,6 +395,9 @@ impl ApiClient {
                 && target.host_str() == url.host_str()
                 && target.port_or_known_default() == url.port_or_known_default();
             let mut redirected = self.http.get(target).header(CLIENT_HEADER, CLIENT_KIND);
+            if let Some(value) = &range_header {
+                redirected = redirected.header(header::RANGE, value);
+            }
             if same_origin && let Some(token) = token.as_ref() {
                 redirected = redirected.bearer_auth(token.expose_secret());
             }
@@ -381,13 +408,32 @@ impl ApiClient {
                 .await
                 .map(|_| Bytes::new());
         }
-        let length = response.content_length().unwrap_or(0);
-        if length > max_bytes as u64 {
-            return Err(ApiClientError::ResponseTooLarge);
+        let partial = response.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        if let Some([start, end]) = range
+            && partial
+        {
+            let expected = format!("bytes {start}-{}/", end - 1);
+            if !response
+                .headers()
+                .get(header::CONTENT_RANGE)
+                .and_then(|value| value.to_str().ok())
+                .is_some_and(|value| value.starts_with(&expected))
+            {
+                return Err(ApiClientError::ResponseTooLarge);
+            }
         }
-        let body = response.bytes().await?;
-        if body.len() > max_bytes {
-            return Err(ApiClientError::ResponseTooLarge);
+        let limit = match range {
+            Some([start, end]) if partial => end - start,
+            _ => max_bytes,
+        };
+        let body = Self::bounded_body(response, limit).await?;
+        if let Some([start, end]) = range {
+            if !partial && end <= body.len() {
+                return Ok(body);
+            }
+            if !partial || body.len() != end - start {
+                return Err(ApiClientError::ResponseTooLarge);
+            }
         }
         Ok(body)
     }
@@ -468,13 +514,20 @@ impl ApiClient {
             .no_proxy()
             .resolve_to_addrs(host, &addresses)
             .build()?;
-        let mut response = client.get(url.clone()).send().await?;
+        let response = client.get(url.clone()).send().await?;
         if response.status().is_redirection() {
             return Err(ApiClientError::InvalidRedirect);
         }
         if !response.status().is_success() {
             return Err(ApiClientError::DownloadRejected(response.status()));
         }
+        Self::bounded_body(response, max_bytes).await
+    }
+
+    async fn bounded_body(
+        mut response: reqwest::Response,
+        max_bytes: usize,
+    ) -> Result<Bytes, ApiClientError> {
         if response
             .content_length()
             .is_some_and(|length| length > max_bytes as u64)
@@ -1266,6 +1319,49 @@ mod tests {
             validate_public_download_addresses(&[], PublicDownloadPolicy::PublicOnly),
             Err(ApiClientError::UnsafeNetworkTarget)
         ));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn attachment_ranges_survive_redirects_without_forwarding_credentials()
+    -> Result<(), Box<dyn Error>> {
+        let home = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let storage = TcpListener::bind(("127.0.0.1", 0)).await?;
+        let origin = Url::parse(&format!("http://{}/", home.local_addr()?))?;
+        let endpoint = InstanceEndpoint::development(Domain::parse("dev.example")?, &origin)?;
+        let api = ApiClient::new(endpoint)?;
+        api.set_access_token(Some(secrecy::SecretString::from("test-token")))
+            .await;
+        let server = tokio::spawn(async move {
+            let redirect = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{}/clip\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                storage.local_addr()?
+            );
+            for (listener, reply, authenticated) in [
+                (&home, redirect.as_str(), true),
+                (
+                    &storage,
+                    "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 4-5/10\r\nContent-Length: 2\r\nConnection: close\r\n\r\nef",
+                    false,
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().await?;
+                let mut headers = Vec::new();
+                while !headers.ends_with(b"\r\n\r\n") && headers.len() < 4096 {
+                    headers.push(stream.read_u8().await?);
+                }
+                let request = String::from_utf8_lossy(&headers).to_ascii_lowercase();
+                assert!(request.contains("range: bytes=4-5\r\n"));
+                assert_eq!(request.contains("authorization:"), authenticated);
+                stream.write_all(reply.as_bytes()).await?;
+            }
+            Ok::<(), std::io::Error>(())
+        });
+        let bytes = api
+            .get_root_range("/media/dev.example/10/original", 10, Some([4, 6]))
+            .await?;
+        server.await??;
+        assert_eq!(bytes.as_ref(), b"ef");
         Ok(())
     }
 

@@ -10,12 +10,14 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, Response
 from fastapi.responses import RedirectResponse
 from pydantic import Field, field_validator, model_validator
 from redis.asyncio import Redis
-from sqlalchemy import func, select, tuple_, update
+from sqlalchemy import ColumnElement, String, case, func, or_, select, tuple_, update
+from sqlalchemy import cast as sql_cast
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.audit import audit
 from app.admin.auth import AdminPrincipal, require_admin, require_manageable_account
 from app.admin.instance_statistics import instance_statistics_statement
+from app.admin.report_emojis import snapshot_report_emojis
 from app.admin.report_enforcement import (
     publish_message_purge,
     publish_remote_user_guild_removals,
@@ -65,12 +67,14 @@ from app.db.bot_models import (
 from app.db.materialization import materialize_updated_at
 from app.db.models import (
     Attachment,
+    Channel,
     Instance,
     InstanceBlock,
     InstanceUserRestriction,
     MediaTombstoneSource,
     Message,
     Session,
+    TrackerTask,
     User,
 )
 from app.federation.client import signed_request
@@ -100,19 +104,6 @@ ADMIN_ROLES = {
 }
 REPORT_CREATE_LIMIT = ClientRateLimit("abuse-report-create", 10, 3600)
 REPORT_EVIDENCE_UPLOAD_LIMIT = ClientRateLimit("abuse-report-evidence-upload", 10, 3600)
-REPORT_CATEGORIES = {
-    "spam",
-    "harassment",
-    "hate",
-    "sexual_content",
-    "violence",
-    "self_harm",
-    "impersonation",
-    "privacy",
-    "malware",
-    "illegal_content",
-    "other",
-}
 ACCOUNT_ACTION_SECONDS: dict[str, int | None] = {
     "suspend_24h": 86_400,
     "suspend_7d": 604_800,
@@ -200,14 +191,24 @@ class ReportContextMessage(UnambiguousInputModel):
 
 class ReportCreate(UnambiguousInputModel):
     target_type: Literal[
-        "message", "attachment", "user", "bot", "application", "guild", "instance", "invite"
+        "message",
+        "attachment",
+        "user",
+        "bot",
+        "application",
+        "guild",
+        "instance",
+        "invite",
+        "task",
+        "forum_post",
     ]
     target_ref: str = Field(min_length=1, max_length=320)
     category: Literal[
         "spam",
         "harassment",
         "hate",
-        "sexual_content",
+        "revenge_porn",
+        "unsolicited_sexual_content",
         "violence",
         "self_harm",
         "impersonation",
@@ -236,6 +237,8 @@ class ReportCreate(UnambiguousInputModel):
 
     @model_validator(mode="after")
     def _focused_attachment_requires_message_target(self) -> ReportCreate:
+        if self.target_type in {"task", "forum_post"} and not EntityRef(self.target_ref).domain:
+            raise ValueError("content reports require a qualified reference")
         if self.context_messages and self.target_type != "message":
             raise ValueError("context requires a message report")
         if self.focused_attachment_ref is not None and self.target_type != "message":
@@ -248,6 +251,9 @@ class FederatedReportCreate(ReportCreate):
     source_report_ref: EntityRef
 
 
+CLOSED_REPORT_STATUSES = ("action_taken", "closed_no_action", "duplicate", "false_report")
+
+
 class ReportPatch(UnambiguousInputModel):
     status: Literal[
         "submitted",
@@ -257,6 +263,7 @@ class ReportPatch(UnambiguousInputModel):
         "needs_information",
         "action_taken",
         "closed_no_action",
+        "false_report",
         "duplicate",
         "reopened",
     ]
@@ -323,8 +330,55 @@ def grant_payload(grant: InstanceAdminGrant, user: User) -> dict[str, object]:
     }
 
 
+async def reporter_message_texts(
+    session: AsyncSession, reports: list[AbuseReport]
+) -> dict[int, str]:
+    """Never expose an old snapshot when its source is absent or under review."""
+    from app.safety.models import ChildSafetyCase
+
+    candidates: dict[int, tuple[str, str]] = {}
+    keys: set[tuple[int, str]] = set()
+    for report in reports:
+        if (
+            report.target_type not in {"message", "attachment"}
+            or report.category == "csam"
+            or report.evidence.get("photodna")
+            or not report.message_ref
+        ):
+            continue
+        content = report.evidence.get("content")
+        if not isinstance(content, str) or not content.strip():
+            continue
+        with suppress(ValueError):
+            ref = EntityRef(report.message_ref)
+            if ref.domain:
+                keys.add((ref.id, ref.domain))
+                candidates[report.id] = (str(ref), content)
+    if not keys:
+        return {}
+
+    # Restrict both lookups to the current page and check case status even if
+    # the safety state has yet to reach the message projection.
+    ref_column = sql_cast(Message.id, String) + "@" + Message.origin_domain
+    allowed = set(
+        await session.scalars(
+            select(ref_column).where(
+                tuple_(Message.id, Message.origin_domain).in_(keys),
+                Message.safety_state.is_(None),
+                ~select(ChildSafetyCase.id)
+                .where(
+                    ChildSafetyCase.message_ref == ref_column,
+                    ChildSafetyCase.status.in_(("pending", "confirmed")),
+                )
+                .exists(),
+            )
+        )
+    )
+    return {key: text for key, (ref_value, text) in candidates.items() if ref_value in allowed}
+
+
 def reporter_report_payload(report: AbuseReport) -> dict[str, object]:
-    return {
+    payload: dict[str, object] = {
         "id": str(report.id),
         "target_type": report.target_type,
         "target_ref": report.target_ref,
@@ -334,6 +388,12 @@ def reporter_report_payload(report: AbuseReport) -> dict[str, object]:
         "created_at": report.created_at.isoformat(),
         "updated_at": report.updated_at.isoformat(),
     }
+
+    if report.evidence.get("forwarded_report_id"):
+        payload["delivery"] = "forwarded"
+    elif report.evidence.get("local_only"):
+        payload["delivery"] = "local_only"
+    return payload
 
 
 def report_identity_payload(user: User | None) -> dict[str, object] | None:
@@ -652,8 +712,8 @@ async def administration_overview(
             statement = statement.where(usable_guild_installation())
         elif name == "open_reports":
             statement = statement.where(
-                AbuseReport.status.not_in(("action_taken", "closed_no_action", "duplicate")),
-                AbuseReport.evidence["report_authority"].astext.is_(None),
+                AbuseReport.status.not_in(CLOSED_REPORT_STATUSES),
+                *regular_report_conditions(),
             )
         counts[name] = int(await session.scalar(statement) or 0)
     return counts
@@ -1042,6 +1102,115 @@ async def patch_application_state(
     return {"ref": f"{app.id}@{app.origin_domain}", "status": app.status}
 
 
+async def content_report_evidence(
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    user: User,
+    payload: ReportCreate,
+) -> tuple[dict[str, object], str]:
+    ref = EntityRef(payload.target_ref)
+    if payload.target_type == "task":
+        task = await session.get(TrackerTask, ref.resolve(settings.domain))
+        if task is None:
+            raise HTTPException(status_code=404, detail={"code": "TASK_NOT_FOUND"})
+        channel_ref = EntityRef(f"{task.channel_id}@{task.channel_domain}")
+        access = await load_channel_access(session, settings, user, channel_ref)
+        await require_channel_permissions(
+            session, redis, access, user, required_permissions("tracker.read")
+        )
+        # Tasks are collaborative. The creator may not have written the reported text.
+        return {
+            "creator_ref": f"{task.creator_id}@{task.creator_domain}",
+            "channel_ref": str(channel_ref),
+            "guild_ref": f"{task.guild_id}@{task.guild_domain}",
+            "content": "\n".join(filter(None, (task.title, task.description))),
+        }, "plaintext"
+
+    access = await load_channel_access(session, settings, user, ref)
+    await require_channel_permissions(
+        session, redis, access, user, required_permissions("message.list")
+    )
+    post = access.channel
+    parent = (
+        await session.get(Channel, (post.parent_id, post.parent_domain))
+        if post.type == 11 and post.parent_id is not None
+        else None
+    )
+    if parent is None or parent.type != 15:
+        raise HTTPException(status_code=404, detail={"code": "FORUM_POST_NOT_FOUND"})
+    evidence: dict[str, object] = {
+        "channel_ref": str(ref),
+        "guild_ref": f"{post.guild_id}@{post.guild_domain}",
+        "forum_ref": f"{parent.id}@{parent.origin_domain}",
+        "content": post.name,
+    }
+    if post.owner_id is not None and post.owner_domain:
+        evidence["author_ref"] = f"{post.owner_id}@{post.owner_domain}"
+    if post.starter_message_id is not None:
+        starter = await session.get(Message, (post.starter_message_id, post.starter_message_domain))
+        if (
+            starter
+            and starter.deleted_at is None
+            and (starter.channel_id, starter.channel_domain) == (post.id, post.origin_domain)
+        ):
+            evidence["starter_ref"] = f"{starter.id}@{starter.origin_domain}"
+            if starter.e2ee is not None:
+                return evidence, "e2ee_metadata"
+            if starter.content:
+                evidence["content"] = f"{post.name}\n{starter.content}"
+    return evidence, "plaintext"
+
+
+async def forward_report(
+    session: AsyncSession, settings: Settings, authority: str, outbound: FederatedReportCreate
+) -> str | None:
+    content_report = outbound.target_type in {"task", "forum_post"}
+    # A retry uses a fresh request signature but the same source_report_ref.
+    for attempt in range(2):
+        try:
+            upstream = await signed_request(
+                session,
+                settings,
+                "POST",
+                authority,
+                "/_kaede/v1/reports",
+                payload=outbound.model_dump(mode="json"),
+                request_timeout=4 if content_report else 10,
+                guild_context=content_report,
+                max_response_bytes=64 * 1024,
+            )
+        except (FederationNetworkError, RuntimeError) as exc:
+            if content_report:
+                if attempt == 0:
+                    continue
+                return None
+            raise HTTPException(
+                status_code=502, detail={"code": "REPORT_AUTHORITY_UNAVAILABLE"}
+            ) from exc
+        if upstream.status_code != 201:
+            if content_report:
+                if attempt == 0 and upstream.status_code in {502, 503, 504}:
+                    continue
+                return None
+            raise HTTPException(status_code=502, detail={"code": "REPORT_AUTHORITY_REJECTED"})
+        try:
+            forwarded = decode_federation_response_json(upstream, max_response_bytes=64 * 1024)
+            if not isinstance(forwarded, dict):
+                raise TypeError
+            identifier = EntityRef(str(forwarded["id"]))
+            if identifier.domain is not None or not identifier.id:
+                raise ValueError
+            return str(identifier)
+        except (FederationNetworkError, KeyError, TypeError, ValueError) as exc:
+            if content_report:
+                return None
+            raise HTTPException(
+                status_code=502, detail={"code": "REPORT_AUTHORITY_INVALID_RESPONSE"}
+            ) from exc
+    return None
+
+
 @router.post("/reports", status_code=201)
 async def create_report(
     payload: ReportCreate,
@@ -1078,6 +1247,14 @@ async def create_report(
     message_ref: str | None = None
     report_encryption_mode = "plaintext"
     report_authority = settings.domain
+    if payload.target_type in {"task", "forum_post"}:
+        evidence, report_encryption_mode = await content_report_evidence(
+            session, redis, settings, auth.user, payload
+        )
+        report_authority = EntityRef(str(evidence["guild_ref"])).resolve(settings.domain)[1]
+        if payload.category == "csam" and isinstance(evidence.get("starter_ref"), str):
+            # Only a server-verified starter can participate in evidence capture.
+            message_ref = str(evidence["starter_ref"])
     if payload.message_ref is not None:
         message_id, message_domain = payload.message_ref.resolve(settings.domain)
         message = await session.get(Message, (message_id, message_domain))
@@ -1169,56 +1346,22 @@ async def create_report(
             evidence, report_encryption_mode = report_attachment_evidence(message, attachment)
     report_id = await snowflake.mint()
     report_status = "submitted"
-    if (
-        message_ref is not None
-        and report_authority != settings.domain
-        and payload.category != "csam"
-    ):
+    if report_authority != settings.domain and payload.category != "csam":
         outbound = FederatedReportCreate(
             **payload.model_dump(),
             reporter_ref=EntityRef(f"{auth.user.id}@{auth.user.origin_domain}"),
             source_report_ref=EntityRef(f"{report_id}@{settings.domain}"),
         )
-        try:
-            upstream = await signed_request(
-                session,
-                settings,
-                "POST",
-                report_authority,
-                "/_kaede/v1/reports",
-                payload=outbound.model_dump(mode="json"),
-                max_response_bytes=64 * 1024,
+        forwarded_id = await forward_report(session, settings, report_authority, outbound)
+        if forwarded_id is None:
+            # Keep this in the local review queue, including for older authorities.
+            evidence["local_only"] = True
+        else:
+            evidence.update(
+                {"report_authority": report_authority, "forwarded_report_id": forwarded_id}
             )
-        except (FederationNetworkError, RuntimeError) as exc:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "REPORT_AUTHORITY_UNAVAILABLE"},
-            ) from exc
-        if upstream.status_code != 201:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "REPORT_AUTHORITY_REJECTED"},
-            )
-        try:
-            forwarded = decode_federation_response_json(
-                upstream,
-                max_response_bytes=64 * 1024,
-            )
-            if not isinstance(forwarded, dict):
-                raise TypeError
-            forwarded_report_id = int(forwarded["id"])
-        except (FederationNetworkError, KeyError, TypeError, ValueError) as exc:
-            raise HTTPException(
-                status_code=502,
-                detail={"code": "REPORT_AUTHORITY_INVALID_RESPONSE"},
-            ) from exc
-        evidence.update(
-            {
-                "report_authority": report_authority,
-                "forwarded_report_id": str(forwarded_report_id),
-            }
-        )
-        report_status = "awaiting_remote"
+            report_status = "awaiting_remote"
+    await snapshot_report_emojis(session, evidence)
     report = AbuseReport(
         id=report_id,
         reporter_id=auth.user.id,
@@ -1236,7 +1379,7 @@ async def create_report(
     session.add(report)
     from app.safety.enforcement import intake_report
 
-    await intake_report(session, settings, report)
+    await intake_report(session, settings, report, snowflake)
     await session.commit()
     return reporter_report_payload(report)
 
@@ -1252,7 +1395,15 @@ async def create_federated_report(
 ) -> dict[str, object]:
     """Receive a user report at the instance authoritative for its channel."""
 
-    if payload.target_type != "message" or payload.message_ref is None:
+    content_report = payload.target_type in {"task", "forum_post"}
+    valid_message = payload.target_type == "message" and payload.message_ref is not None
+    valid_content = (
+        content_report
+        and payload.message_ref is None
+        and payload.disclosed_content is None
+        and not payload.disclosure_acknowledged
+    )
+    if payload.category == "csam" or not (valid_message or valid_content):
         raise HTTPException(status_code=422, detail={"code": "KAED_FED_REPORT_TARGET_INVALID"})
     reporter_id, reporter_domain = payload.reporter_ref.resolve(settings.domain)
     source_report_id, source_report_domain = payload.source_report_ref.resolve(settings.domain)
@@ -1266,6 +1417,9 @@ async def create_federated_report(
         refill_per_minute=5,
     )
     source_report_ref = f"{source_report_id}@{source_report_domain}"
+    await session.scalar(
+        select(func.pg_advisory_xact_lock(func.hashtextextended(f"report:{source_report_ref}", 0)))
+    )
     existing = await session.scalar(
         select(AbuseReport).where(
             AbuseReport.source == "user",
@@ -1274,6 +1428,13 @@ async def create_federated_report(
         )
     )
     if existing is not None:
+        if (
+            (existing.reporter_id, existing.reporter_domain) != (reporter_id, reporter_domain)
+            or (existing.target_type, existing.target_ref)
+            != (payload.target_type, payload.target_ref)
+            or existing.category != payload.category
+        ):
+            raise HTTPException(status_code=409, detail={"code": "KAED_FED_REPORT_CONFLICT"})
         return reporter_report_payload(existing)
     reporter = await session.get(User, (reporter_id, reporter_domain))
     if (
@@ -1283,74 +1444,94 @@ async def create_federated_report(
         or reporter.origin_domain != principal.origin
     ):
         raise HTTPException(status_code=404, detail={"code": "KAED_FED_REPORTER_NOT_FOUND"})
-    message_id, message_domain = payload.message_ref.resolve(settings.domain)
-    message = await session.get(Message, (message_id, message_domain))
-    if (
-        message is None
-        or message.deleted_at is not None
-        or message.channel_domain != settings.domain
-    ):
-        raise HTTPException(status_code=404, detail={"code": "KAED_FED_REPORT_MESSAGE_NOT_FOUND"})
-    message_ref = f"{message.id}@{message.origin_domain}"
-    if payload.target_ref != message_ref:
-        raise HTTPException(status_code=422, detail={"code": "KAED_FED_REPORT_TARGET_MISMATCH"})
-    access = await load_channel_access(
-        session,
-        settings,
-        reporter,
-        EntityRef(f"{message.channel_id}@{message.channel_domain}"),
-    )
-    await require_channel_permissions(
-        session,
-        redis,
-        access,
-        reporter,
-        required_permissions("message.list"),
-    )
-    attachments = list(
-        await session.scalars(
-            select(Attachment)
-            .where(
-                Attachment.message_id == message.id,
-                Attachment.message_domain == message.origin_domain,
-                Attachment.purpose == "attachment",
-                Attachment.deleted_at.is_(None),
+    message_ref: str | None = None
+    if payload.message_ref is None:
+        # Reconstruct evidence locally and validate current channel permissions.
+        evidence, encryption_mode = await content_report_evidence(
+            session, redis, settings, reporter, payload
+        )
+        if EntityRef(str(evidence["guild_ref"])).domain != settings.domain:
+            raise HTTPException(
+                status_code=404, detail={"code": "KAED_FED_REPORT_TARGET_NOT_FOUND"}
             )
-            .order_by(Attachment.created_at, Attachment.origin_domain, Attachment.id)
+    else:
+        message_id, message_domain = payload.message_ref.resolve(settings.domain)
+        message = await session.get(Message, (message_id, message_domain))
+        if (
+            message is None
+            or message.deleted_at is not None
+            or message.channel_domain != settings.domain
+        ):
+            raise HTTPException(
+                status_code=404, detail={"code": "KAED_FED_REPORT_MESSAGE_NOT_FOUND"}
+            )
+        message_ref = f"{message.id}@{message.origin_domain}"
+        if payload.target_ref != message_ref:
+            raise HTTPException(status_code=422, detail={"code": "KAED_FED_REPORT_TARGET_MISMATCH"})
+        access = await load_channel_access(
+            session,
+            settings,
+            reporter,
+            EntityRef(f"{message.channel_id}@{message.channel_domain}"),
         )
-    )
-    focused_attachment: Attachment | None = None
-    if payload.focused_attachment_ref is not None:
-        focused_id, focused_domain = payload.focused_attachment_ref.resolve(settings.domain)
-        focused_attachment = next(
-            (
-                item
-                for item in attachments
-                if (item.id, item.origin_domain) == (focused_id, focused_domain)
-            ),
-            None,
+        await require_channel_permissions(
+            session,
+            redis,
+            access,
+            reporter,
+            required_permissions("message.list"),
         )
-        if focused_attachment is None:
-            raise HTTPException(status_code=404, detail={"code": "KAED_FED_REPORT_MEDIA_NOT_FOUND"})
-    evidence, encryption_mode = report_message_evidence(
-        message,
-        disclosed_content=payload.disclosed_content,
-        disclosure_acknowledged=payload.disclosure_acknowledged,
-        attachments=attachments,
-        focused_attachment=focused_attachment,
-    )
-    if payload.context_messages:
-        evidence["context_messages"] = await report_context_evidence(
-            session, settings, message, payload.context_messages, access.channel.created_floor_id
+        attachments = list(
+            await session.scalars(
+                select(Attachment)
+                .where(
+                    Attachment.message_id == message.id,
+                    Attachment.message_domain == message.origin_domain,
+                    Attachment.purpose == "attachment",
+                    Attachment.deleted_at.is_(None),
+                )
+                .order_by(Attachment.created_at, Attachment.origin_domain, Attachment.id)
+            )
         )
+        focused_attachment: Attachment | None = None
+        if payload.focused_attachment_ref is not None:
+            focused_id, focused_domain = payload.focused_attachment_ref.resolve(settings.domain)
+            focused_attachment = next(
+                (
+                    item
+                    for item in attachments
+                    if (item.id, item.origin_domain) == (focused_id, focused_domain)
+                ),
+                None,
+            )
+            if focused_attachment is None:
+                raise HTTPException(
+                    status_code=404, detail={"code": "KAED_FED_REPORT_MEDIA_NOT_FOUND"}
+                )
+        evidence, encryption_mode = report_message_evidence(
+            message,
+            disclosed_content=payload.disclosed_content,
+            disclosure_acknowledged=payload.disclosure_acknowledged,
+            attachments=attachments,
+            focused_attachment=focused_attachment,
+        )
+        if payload.context_messages:
+            evidence["context_messages"] = await report_context_evidence(
+                session,
+                settings,
+                message,
+                payload.context_messages,
+                access.channel.created_floor_id,
+            )
     evidence["source_report_ref"] = source_report_ref
+    await snapshot_report_emojis(session, evidence)
     report = AbuseReport(
         id=await snowflake.mint(),
         reporter_id=reporter.id,
         reporter_domain=reporter.origin_domain,
         reporter_is_local=False,
-        target_type="message",
-        target_ref=message_ref,
+        target_type=payload.target_type,
+        target_ref=payload.target_ref,
         category=payload.category,
         description=payload.description,
         message_ref=message_ref,
@@ -1360,7 +1541,7 @@ async def create_federated_report(
     session.add(report)
     from app.safety.enforcement import intake_report
 
-    await intake_report(session, settings, report)
+    await intake_report(session, settings, report, snowflake)
     await session.commit()
     return reporter_report_payload(report)
 
@@ -1773,7 +1954,201 @@ async def my_reports(
             .limit(100)
         )
     )
-    return [reporter_report_payload(report) for report in reports]
+    visible = await reporter_message_texts(session, reports)
+    return [
+        {**reporter_report_payload(report), "has_message": report.id in visible}
+        for report in reports
+    ]
+
+
+@router.get("/reports/@me/{report_id}/message")
+async def my_report_message(
+    report_id: Annotated[int, Path(gt=0, le=2**63 - 1)],
+    response: Response,
+    auth: Annotated[AuthenticatedUser, Depends(require_user)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, str]:
+    report = await session.get(AbuseReport, report_id)
+    if (
+        report is None
+        or report.reporter_id != auth.user.id
+        or report.reporter_domain != auth.user.origin_domain
+        or (content := (await reporter_message_texts(session, [report])).get(report.id)) is None
+    ):
+        raise HTTPException(status_code=404, detail={"code": "REPORT_NOT_FOUND"})
+    response.headers["Cache-Control"] = "no-store"
+    return {"content": content}
+
+
+def regular_report_conditions() -> tuple[Any, ...]:
+    from app.safety.models import ChildSafetyReport
+
+    return (
+        AbuseReport.evidence["report_authority"].astext.is_(None),
+        AbuseReport.category != "csam",
+        AbuseReport.source != "photodna",
+        AbuseReport.evidence["photodna"].astext.is_(None),
+        ~AbuseReport.id.in_(select(ChildSafetyReport.report_id)),
+    )
+
+
+def report_subject_column() -> ColumnElement[str]:
+    return case(
+        (AbuseReport.target_type == "user", AbuseReport.target_ref),
+        (AbuseReport.target_type == "attachment", AbuseReport.evidence["uploader_ref"].astext),
+        else_=AbuseReport.evidence["author_ref"].astext,
+    )
+
+
+def qualified_report_subject(raw: ColumnElement[str], local_domain: str) -> ColumnElement[str]:
+    return case((raw.contains("@"), raw), else_=raw + "@" + local_domain)
+
+
+async def prior_report_counts(
+    session: AsyncSession, reports: list[AbuseReport], local_domain: str
+) -> dict[int, dict[str, int]]:
+    """Count earlier regular reports for each account before applying queue filters."""
+    subjects: set[str] = set()
+    for report in reports:
+        ref = report_subject_ref(report)
+        if ref:
+            with suppress(ValueError):
+                user_id, domain = EntityRef(ref).resolve(local_domain)
+                subjects.add(f"{user_id}@{domain}")
+                if domain == local_domain:
+                    subjects.add(str(user_id))
+    if not subjects:
+        return {}
+
+    # One window per account, including bare local IDs. Timestamps can tie on import.
+    raw = report_subject_column()
+    account = qualified_report_subject(raw, local_domain)
+    outcomes = (*CLOSED_REPORT_STATUSES, "open")
+    counts = []
+    for outcome in outcomes:
+        matches = (
+            AbuseReport.status.not_in(CLOSED_REPORT_STATUSES)
+            if outcome == "open"
+            else AbuseReport.status == outcome
+        )
+        counts.append(
+            func.count()
+            .filter(matches)
+            .over(
+                partition_by=account,
+                order_by=(AbuseReport.created_at, AbuseReport.id),
+                rows=(None, -1),
+            )
+            .label(outcome)
+        )
+    history = (
+        select(AbuseReport.id, *counts)
+        .where(*regular_report_conditions(), raw.in_(subjects))
+        .subquery()
+    )
+    rows = await session.execute(select(history).where(history.c.id.in_([r.id for r in reports])))
+    return {row["id"]: {key: row[key] for key in outcomes} for row in rows.mappings()}
+
+
+@router.get("/administration/reports/queue")
+async def report_queue(
+    principal: Annotated[AdminPrincipal, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
+    scope: Literal["open", "closed", "all"] = "open",
+    sort: Literal["newest", "oldest", "updated", "resolved"] = "newest",
+    query: Annotated[str, Query(max_length=150)] = "",
+    status: Annotated[str, Query(max_length=24)] = "",
+    category: Annotated[str, Query(max_length=32)] = "",
+    target: Annotated[str, Query(max_length=24)] = "",
+    page: Annotated[int, Query(ge=1)] = 1,
+) -> dict[str, object]:
+    principal.require("reports.read")
+    report = AbuseReport
+    statement = select(report).where(*regular_report_conditions())
+    term = query.strip().removeprefix("#")
+    if term:
+        subject = report_subject_column()
+        reporter = func.concat(report.reporter_id, "@", report.reporter_domain)
+        handle = func.concat(User.username, "@", User.origin_domain)
+        matching_users = (
+            select(func.concat(User.id, "@", User.origin_domain))
+            .where(
+                or_(
+                    handle.icontains(term, autoescape=True),
+                    User.display_name.icontains(term, autoescape=True),
+                )
+            )
+            .cte("matching_users")
+        )
+        refs = select(matching_users)
+        statement = statement.where(
+            or_(
+                reporter.in_(refs),
+                qualified_report_subject(subject, settings.domain).in_(refs),
+                *(
+                    field.icontains(term, autoescape=True)
+                    for field in (
+                        sql_cast(report.id, String),
+                        report.target_ref,
+                        report.message_ref,
+                        reporter,
+                        subject,
+                        report.description,
+                        report.resolution,
+                        func.concat(report.assigned_admin_id, "@", report.assigned_admin_domain),
+                        func.replace(report.category, "_", " "),
+                    )
+                ),
+            )
+        )
+    if category:
+        statement = statement.where(report.category == category)
+    if target:
+        statement = statement.where(report.target_type == target)
+    rows = await session.execute(
+        statement.with_only_columns(report.status, func.count()).group_by(report.status)
+    )
+    counts = {value: count for value, count in rows}
+    if scope != "all":
+        closed = report.status.in_(CLOSED_REPORT_STATUSES)
+        statement = statement.where(closed if scope == "closed" else ~closed)
+    if status:
+        statement = statement.where(report.status == status)
+    total = sum(
+        count
+        for value, count in counts.items()
+        if (not status or status == value)
+        and (scope == "all" or (scope == "closed") == (value in CLOSED_REPORT_STATUSES))
+    )
+    size = 25
+    page = min(page, max(1, (total + size - 1) // size))
+    orders: dict[str, Any] = {
+        "newest": report.created_at.desc(),
+        "oldest": report.created_at.asc(),
+        "updated": report.updated_at.desc(),
+        "resolved": report.resolved_at.desc().nulls_last(),
+    }
+    reports = list(
+        await session.scalars(
+            statement.order_by(orders[sort], report.id.desc()).offset((page - 1) * size).limit(size)
+        )
+    )
+    users = await report_identity_lookup(session, reports, settings.domain)
+    prior = await prior_report_counts(session, reports, settings.domain)
+    return {
+        "items": [
+            {
+                **report_payload_with_lookup(item, users, settings.domain),
+                "prior_reports": prior.get(item.id),
+            }
+            for item in reports
+        ],
+        "counts": counts,
+        "page": page,
+        "size": size,
+        "total": total,
+    }
 
 
 @router.get("/administration/reports")
@@ -1784,15 +2159,7 @@ async def list_reports(
     status: str | None = Query(default=None, max_length=24),
 ) -> list[dict[str, object]]:
     principal.require("reports.read")
-    from app.safety.models import ChildSafetyReport
-
-    statement = select(AbuseReport).where(
-        AbuseReport.evidence["report_authority"].astext.is_(None),
-        AbuseReport.category != "csam",
-        AbuseReport.source != "photodna",
-        AbuseReport.evidence["photodna"].astext.is_(None),
-        ~AbuseReport.id.in_(select(ChildSafetyReport.report_id)),
-    )
+    statement = select(AbuseReport).where(*regular_report_conditions())
     if status:
         statement = statement.where(AbuseReport.status == status)
     reports = list(await session.scalars(statement.order_by(AbuseReport.id.desc()).limit(500)))
@@ -2033,11 +2400,10 @@ async def patch_report(
     report.resolution = payload.resolution
     report.assigned_admin_id = principal.user.id
     report.assigned_admin_domain = principal.user.origin_domain
-    report.resolved_at = (
-        datetime.now(UTC)
-        if payload.status in {"action_taken", "closed_no_action", "duplicate"}
-        else None
-    )
+    if payload.status in CLOSED_REPORT_STATUSES:
+        report.resolved_at = report.resolved_at or datetime.now(UTC)
+    else:
+        report.resolved_at = None
     await audit(
         session,
         snowflake,

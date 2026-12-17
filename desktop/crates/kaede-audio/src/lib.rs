@@ -133,6 +133,14 @@ impl CaptureGate {
         f32::from_bits(self.level_bits.load(Ordering::Acquire))
     }
 
+    /// Read the existing peak before voice activation suppresses quiet input.
+    #[must_use]
+    pub fn silent_microphone(&self) -> bool {
+        !self.muted.load(Ordering::Acquire)
+            && !self.use_push_to_talk.load(Ordering::Acquire)
+            && self.level() == 0.0
+    }
+
     /// Counts audible outgoing frames so UI polls can detect short syllables.
     #[must_use]
     pub fn speech_frames(&self) -> u32 {

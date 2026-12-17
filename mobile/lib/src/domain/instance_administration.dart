@@ -127,14 +127,18 @@ final class AdministrationReport {
     required this.status,
     required this.resolution,
     required this.subjectRef,
+    this.priorReports,
     required this.reporterRef,
     required this.evidence,
     required this.encryptionMode,
     required this.createdAt,
+    this.resolvedAt,
+    this.updatedAt,
   });
 
   factory AdministrationReport.fromJson(AdministrationJson json) {
     final subject = json['subject_user'];
+    final prior = json['prior_reports'];
     final reporter = json['reporter_user'];
     return AdministrationReport(
       id: _requiredString(json, 'id'),
@@ -146,6 +150,7 @@ final class AdministrationReport {
       description: json['description'] as String?,
       status: _requiredString(json, 'status'),
       resolution: json['resolution'] as String?,
+      priorReports: prior is Map ? Map<String, int>.from(prior) : null,
       subjectRef: subject is Map && subject['ref'] != null
           ? '${subject['ref']}'
           : json['subject_ref'] as String?,
@@ -157,6 +162,8 @@ final class AdministrationReport {
           : const <String, Object?>{},
       encryptionMode: json['encryption_mode'] as String?,
       createdAt: DateTime.parse(_requiredString(json, 'created_at')),
+      updatedAt: DateTime.tryParse(json['updated_at'] as String? ?? ''),
+      resolvedAt: DateTime.tryParse(json['resolved_at'] as String? ?? ''),
     );
   }
 
@@ -170,10 +177,13 @@ final class AdministrationReport {
   final String status;
   final String? resolution;
   final String? subjectRef;
+  final Map<String, int>? priorReports;
   final String? reporterRef;
   final Map<String, Object?> evidence;
   final String? encryptionMode;
   final DateTime createdAt;
+  final DateTime? resolvedAt;
+  final DateTime? updatedAt;
 
   List<AdministrationReportAttachment> get attachments {
     final result = <AdministrationReportAttachment>[];

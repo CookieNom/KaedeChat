@@ -1,5 +1,6 @@
 import { isNativeDesktop, nativeInvoke, nativeInvokeBytes } from '$lib/platform/native';
-import { refreshSession } from '$lib/api/client';
+import { mediaCache } from '$lib/chat/device-cache';
+import { api, refreshSession } from '$lib/api/client';
 import { apiErrorMessage } from '$lib/api/errors';
 import { parseCanonicalEntityRef } from '$lib/chat/refs';
 import {
@@ -15,6 +16,8 @@ import {
 export interface AuthenticatedMediaSource {
   path: string;
   contentType: string;
+  size?: number;
+  fullPreview?: boolean;
 }
 
 type MediaElement = HTMLAudioElement | HTMLImageElement | HTMLVideoElement;
@@ -52,10 +55,15 @@ export function mediaCapacityRetryDelay(
   return Math.min(5000, Math.max(500, requested)) + stableJitter(key);
 }
 
-async function fetchAuthenticatedMedia(path: string, contentType: string, signal: AbortSignal) {
+async function fetchAuthenticatedMedia(
+  path: string,
+  contentType: string,
+  signal: AbortSignal,
+  range?: string
+) {
   const init: RequestInit = {
     credentials: 'same-origin',
-    headers: { Accept: contentType },
+    headers: { Accept: contentType, ...(range ? { Range: range } : {}) },
     cache: 'no-store',
     signal
   };
@@ -70,6 +78,109 @@ async function fetchAuthenticatedMedia(path: string, contentType: string, signal
     return fetch(path, init);
   }
   return response;
+}
+
+const requests = new Map<
+  string,
+  { controller: AbortController; users: number; reply: Promise<Uint8Array> }
+>();
+
+export async function fetchVideoRange(
+  path: string,
+  start: number,
+  end: number,
+  size: number,
+  signal: AbortSignal
+) {
+  signal.throwIfAborted();
+  assertMediaAvailable(path);
+  if (![start, end, size].every(Number.isSafeInteger) || start < 0 || end <= start || end > size)
+    throw new RangeError();
+  const cache = mediaCache(path, api);
+  if (!cache) {
+    const bytes = await requestVideoRange(path, start, end, size, signal);
+    signal.throwIfAborted();
+    assertMediaAvailable(path);
+    return bytes;
+  }
+  const variant = 'range-' + start + '-' + end;
+  const cached = (await cache.read('', [start, end])) ?? (await cache.readVariant(variant));
+  signal.throwIfAborted();
+  assertMediaAvailable(path);
+  if (cached) return new Uint8Array(cached);
+  const key = cache.key() + variant;
+  const data = await sharedDownload(key, signal, (abort) =>
+    requestVideoRange(path, start, end, size, abort)
+  );
+  assertMediaAvailable(path);
+  if (data.length === size || data.length >= 65536)
+    void cache.save(asBlobPart(data), data.length === size ? '' : variant);
+  return data;
+}
+
+async function sharedDownload(
+  key: string,
+  signal: AbortSignal,
+  download: (signal: AbortSignal) => Promise<Uint8Array>
+) {
+  signal.throwIfAborted();
+  let task = requests.get(key);
+  if (!task) {
+    const controller = new AbortController();
+    const reply = download(controller.signal);
+    task = { controller, reply, users: 0 };
+    requests.set(key, task);
+  }
+  task.users++;
+  const release = () => {
+    if (--task.users === 0) {
+      requests.delete(key);
+      task.controller.abort();
+    }
+  };
+  signal.addEventListener('abort', release, { once: true });
+  try {
+    const data = await task.reply;
+    signal.throwIfAborted();
+    return data;
+  } finally {
+    signal.removeEventListener('abort', release);
+    if (!signal.aborted) release();
+  }
+}
+
+async function requestVideoRange(
+  path: string,
+  start: number,
+  end: number,
+  size: number,
+  signal: AbortSignal
+) {
+  if (isNativeDesktop()) {
+    const data = asBytes(
+      await nativeInvoke<ArrayBuffer | Uint8Array | number[]>('native_media_request', {
+        path,
+        range: [start, end]
+      })
+    );
+    if (data.length !== end - start && data.length !== size)
+      throw new Error('Incomplete video response.');
+    return data;
+  }
+  const response = await fetchAuthenticatedMedia(
+    path,
+    'video/*, application/octet-stream;q=0.8, */*;q=0.1',
+    signal,
+    `bytes=${start}-${end - 1}`
+  );
+  const expected = response.status === 206 ? end - start : size;
+  const range = response.headers.get('Content-Range');
+  if (!response.ok || (range && range !== `bytes ${start}-${end - 1}/${size}`)) {
+    throw new Error('Could not read this part of the video.');
+  }
+  const data = await boundedBytes(response, Math.min(expected, 100 * 1024 * 1024));
+  if (data.length !== expected) throw new Error('Incomplete video response.');
+  return data;
 }
 
 async function boundedBytes(response: Response, maximum: number): Promise<Uint8Array> {
@@ -278,29 +389,40 @@ export function authenticatedMedia(node: MediaElement, source: AuthenticatedMedi
     node.removeAttribute('src');
     try {
       assertMediaAvailable(next.path);
-      if (!isNativeDesktop() && !isBoundedThumbnail(next)) {
+      const cache = mediaCache(next.path, api);
+      const photo =
+        next.path.split('?', 1)[0].endsWith('/original') &&
+        /^image\/(heic|heif|avif|jxl)$/.test(next.contentType);
+      const decodeOriginal = photo && next.fullPreview && (next.size ?? 0) <= 32 * 1024 * 1024;
+      const limit = decodeOriginal ? 32 * 1024 * 1024 : MAX_THUMBNAIL_BYTES;
+      if (
+        !isNativeDesktop() &&
+        !decodeOriginal &&
+        !isBoundedThumbnail(next) &&
+        !cache?.smallOriginal
+      ) {
         node.src = next.path;
         if (node instanceof HTMLMediaElement) node.load();
         return;
       }
-      let response: ArrayBuffer | Uint8Array | number[];
-      if (isNativeDesktop()) {
-        response = await nativeInvoke<ArrayBuffer | Uint8Array | number[]>('native_media_request', {
-          path: next.path
-        });
-      } else {
+      const cached = await cache?.read();
+      if (current !== generation) return;
+      const download = async (abort: AbortSignal) => {
+        if (isNativeDesktop()) {
+          return asBytes(
+            await nativeInvoke<ArrayBuffer | Uint8Array | number[]>('native_media_request', {
+              path: next.path
+            })
+          );
+        }
         let loaded: Uint8Array | null = null;
         for (let attempt = 0; loaded === null; attempt += 1) {
-          const fetched = await fetchAuthenticatedMedia(
-            next.path,
-            next.contentType,
-            requestController.signal
-          );
+          const fetched = await fetchAuthenticatedMedia(next.path, next.contentType, abort);
           if (fetched.ok) {
             const declared = Number(fetched.headers.get('content-length') ?? '0');
-            if (Number.isFinite(declared) && declared > MAX_THUMBNAIL_BYTES)
+            if (Number.isFinite(declared) && declared > limit)
               throw new Error('Media response exceeded its safe in-memory limit.');
-            loaded = await boundedBytes(fetched, MAX_THUMBNAIL_BYTES);
+            loaded = await boundedBytes(fetched, limit);
             break;
           }
           const detail = await errorDetail(fetched);
@@ -321,19 +443,40 @@ export function authenticatedMedia(node: MediaElement, source: AuthenticatedMedi
             failure.name = 'MediaLoadError';
             throw failure;
           }
-          await abortableDelay(delay, requestController.signal);
+          await abortableDelay(delay, abort);
         }
-        response = loaded ?? new Uint8Array();
-      }
+        return loaded;
+      };
+      const response =
+        cached && (isNativeDesktop() || cached.byteLength <= limit)
+          ? cached
+          : cache
+            ? await sharedDownload(cache.key() + '-inline', requestController.signal, download)
+            : await download(requestController.signal);
       if (current !== generation) return;
       assertMediaAvailable(next.path);
-      objectUrl = createMediaObjectURL(
-        trackMediaBlob(new Blob([asBlobPart(response)], { type: next.contentType }), next.path)
+      const bytes = asBlobPart(response);
+      if (!cached) cache?.save(bytes);
+      let blob = trackMediaBlob(
+        new Blob([bytes], { type: isBoundedThumbnail(next) ? 'image/webp' : next.contentType }),
+        next.path
       );
+      if (photo && blob.size <= 32 * 1024 * 1024) {
+        const { photoPreview } = await import('./photo');
+        blob = await photoPreview(blob, next.path).catch(() => blob);
+        if (current !== generation) return;
+      }
+      objectUrl = createMediaObjectURL(blob);
       node.src = objectUrl;
       if (node instanceof HTMLMediaElement) node.load();
     } catch (error) {
       if (current === generation && !requestController.signal.aborted) {
+        // Object storage may permit streaming playback but disallow CORS reads.
+        if (!isNativeDesktop() && !isBoundedThumbnail(next) && error instanceof TypeError) {
+          node.src = next.path;
+          if (node instanceof HTMLMediaElement) node.load();
+          return;
+        }
         node.setAttribute('data-media-error', 'true');
         if (error instanceof Error && error.name === 'MediaLoadError') {
           node.setAttribute('data-media-error-message', error.message);
@@ -361,7 +504,8 @@ export function authenticatedMedia(node: MediaElement, source: AuthenticatedMedi
 export async function authenticatedMediaBlob(
   source: AuthenticatedMediaSource,
   maximumBytes = 100 * 1024 * 1024,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  verifyAndDecrypt?: (ciphertext: Blob) => Promise<Blob>
 ): Promise<Blob> {
   assertMediaAvailable(source.path);
   const controller = new AbortController();
@@ -374,32 +518,49 @@ export async function authenticatedMediaBlob(
       throw new TypeError('Authenticated media size limit is invalid.');
     }
     if (signal?.aborted) throw new DOMException('Media request cancelled', 'AbortError');
-    if (isNativeDesktop()) {
-      const response = await nativeInvoke<ArrayBuffer | Uint8Array | number[]>(
-        'native_media_request',
-        {
-          path: source.path
-        }
-      );
-      const bytes = asBytes(response);
-      if (bytes.byteLength > maximumBytes) {
+    const cache = mediaCache(source.path, api);
+    // Separate authenticated ciphertext from older, unverified cache entries.
+    const variant = verifyAndDecrypt ? 'verified-v1' : '';
+    const cached = cache ? await cache.read(variant) : undefined;
+    const checked = async (buffer: ArrayBuffer) => {
+      const blob = trackMediaBlob(new Blob([buffer], { type: source.contentType }), source.path);
+      if (!verifyAndDecrypt) return blob;
+      const plaintext = await verifyAndDecrypt(blob);
+      signal.throwIfAborted();
+      assertMediaBlobAvailable(blob);
+      return trackMediaBlob(plaintext, source.path);
+    };
+    signal.throwIfAborted();
+    if (cached) {
+      if (cached.byteLength > maximumBytes)
         throw new Error('Media response exceeded its safe in-memory limit.');
+      return await checked(cached);
+    }
+    const download = async (abort: AbortSignal) => {
+      if (isNativeDesktop()) {
+        const bytes = asBytes(
+          await nativeInvoke<ArrayBuffer | Uint8Array | number[]>('native_media_request', {
+            path: source.path
+          })
+        );
+        if (bytes.byteLength > maximumBytes)
+          throw new Error('Media response exceeded its safe in-memory limit.');
+        return bytes;
       }
-      if (signal?.aborted) throw new DOMException('Media request cancelled', 'AbortError');
-      return trackMediaBlob(
-        new Blob([asBlobPart(bytes)], { type: source.contentType }),
-        source.path
-      );
-    }
-    const response = await fetchAuthenticatedMedia(source.path, source.contentType, signal);
-    if (!response.ok) throw new Error('Could not download the authenticated media.');
-    const declared = Number(response.headers.get('content-length') ?? '0');
-    if (Number.isFinite(declared) && declared > maximumBytes) {
-      throw new Error('Media response exceeded its safe in-memory limit.');
-    }
-    const bytes = await boundedBytes(response, maximumBytes);
+      const response = await fetchAuthenticatedMedia(source.path, source.contentType, abort);
+      if (!response.ok) throw new Error('Could not download the authenticated media.');
+      if (Number(response.headers.get('content-length')) > maximumBytes)
+        throw new Error('Media response exceeded its safe in-memory limit.');
+      return boundedBytes(response, maximumBytes);
+    };
+    const bytes = cache
+      ? await sharedDownload(cache.key() + '-full-' + maximumBytes, signal, download)
+      : await download(signal);
     if (signal.aborted) throw new DOMException('Media request cancelled', 'AbortError');
-    return trackMediaBlob(new Blob([asBlobPart(bytes)], { type: source.contentType }), source.path);
+    const buffer = asBlobPart(bytes);
+    const result = await checked(buffer);
+    void cache?.save(buffer, variant);
+    return result;
   } finally {
     unsubscribe();
   }

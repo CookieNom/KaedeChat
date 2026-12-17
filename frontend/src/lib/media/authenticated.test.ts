@@ -4,6 +4,7 @@ import {
   copyAuthenticatedImage,
   dmHistoryAttachmentMediaPath,
   downloadAuthenticatedMedia,
+  fetchVideoRange,
   saveMediaBlob,
   privateInteractionAttachmentMediaPath,
   isSafeSameOriginMediaPath,
@@ -86,6 +87,31 @@ describe('authenticated media download', () => {
       vi.unstubAllGlobals();
     }
   });
+});
+
+it('requests an exact video range and refuses a mismatched partial response', async () => {
+  const path = '/media/chat.example/90/original';
+  const part = (offset: number) =>
+    new Response(new Uint8Array([1, 2]), {
+      status: 206,
+      headers: { 'Content-Range': `bytes ${offset}-${offset + 1}/10` }
+    });
+  const fetcher = vi.fn().mockResolvedValueOnce(part(8)).mockResolvedValueOnce(part(0));
+  vi.stubGlobal('fetch', fetcher);
+  const signal = new AbortController().signal;
+  try {
+    expect(await fetchVideoRange(path, 8, 10, 10, signal)).toEqual(new Uint8Array([1, 2]));
+    expect(fetcher).toHaveBeenCalledWith(
+      path,
+      expect.objectContaining({
+        credentials: 'same-origin',
+        headers: expect.objectContaining({ Range: 'bytes=8-9' })
+      })
+    );
+    await expect(fetchVideoRange(path, 8, 10, 10, signal)).rejects.toThrow();
+  } finally {
+    vi.unstubAllGlobals();
+  }
 });
 
 describe('authenticated media capacity retry', () => {

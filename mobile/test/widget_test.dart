@@ -262,6 +262,26 @@ void main() {
   group('conversation parity navigation', () {
     final guild = EntityRef.parse('20@home.example');
 
+    test('unnamed groups show the current user first and only once', () {
+      KaedeUser member(String id, String name) => KaedeUser(
+            ref: EntityRef.parse('$id@home.example'),
+            username: name,
+            handle: '$name@home.example',
+          );
+      final me = member('1', 'Taylor');
+      final channel = KaedeChannel(
+        ref: EntityRef.parse('10@home.example'),
+        type: ChannelType.groupDm,
+        conversationType: 'group',
+        recipients: [member('2', 'Alex'), me, member('3', 'Sam')],
+        position: 0,
+        permissions: BigInt.zero,
+      );
+
+      expect(conversationHeaderTitle(channel, currentUser: me),
+          'Taylor, Alex, Sam');
+    });
+
     test('guild headers use the channel name and topic', () {
       final channel = KaedeChannel(
         ref: EntityRef.parse('10@home.example'),
@@ -478,6 +498,26 @@ void main() {
       if (messageSearchRouteCanDismiss(searchContext)) navigator.pop();
       await tester.pumpAndSettle();
       expect(find.text('Successor route'), findsOneWidget);
+    });
+
+    testWidgets('a long press or tap on the group title starts one rename',
+        (tester) async {
+      var requests = 0;
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: ConversationCompactHeader(
+              title: 'Book club',
+              onRename: () => requests++,
+            ),
+          ),
+        ),
+      );
+
+      await tester.longPress(find.text('Book club'));
+      expect(requests, 1);
+      await tester.tap(find.byIcon(Icons.edit_outlined));
+      expect(requests, 2);
     });
 
     testWidgets('320dp direct-message header keeps usable title space',

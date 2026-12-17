@@ -459,6 +459,16 @@ Future<void> showUserProfile(
   );
 }
 
+Future<void> copyProfileUsername(BuildContext context, KaedeUser user) async {
+  final handle = user.handle;
+  await Clipboard.setData(ClipboardData(
+    text: handle.startsWith('@') ? handle : '@$handle',
+  ));
+  if (context.mounted) {
+    showActionFeedback(context, L10n.of(context).profile_username_copied);
+  }
+}
+
 final class UserProfileSheet extends StatefulWidget {
   const UserProfileSheet({
     super.key,
@@ -611,16 +621,6 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
         body: const SafeArea(child: SettingsScreen()),
       ),
     ));
-  }
-
-  Future<void> _copyUsername(BuildContext context, KaedeUser user) async {
-    final handle = user.handle;
-    await Clipboard.setData(ClipboardData(
-      text: handle.startsWith('@') ? handle : '@$handle',
-    ));
-    if (context.mounted) {
-      showActionFeedback(context, L10n.of(context).profile_username_copied);
-    }
   }
 
   Widget _buildProfileLayout(
@@ -784,7 +784,7 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                               relationship: relationship,
                               onEditProfile: () => _openEditProfile(context),
                               onCopyUsername: () =>
-                                  unawaited(_copyUsername(context, user)),
+                                  unawaited(copyProfileUsername(context, user)),
                               onCopyUserId: () => unawaited(copyDeveloperId(
                                 context,
                                 value: user.ref.wire,

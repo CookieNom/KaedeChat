@@ -81,9 +81,17 @@ export interface NativeVoiceStatus {
   deafened?: boolean;
   input_level?: number;
   speech_frames?: number;
+  silent_microphone?: boolean;
   remote_participants?: Record<
     string,
-    { name: string; speaking: boolean; microphone: boolean; camera: boolean; screen: boolean }
+    {
+      name: string;
+      speaking: boolean;
+      loud_overlap?: boolean;
+      microphone: boolean;
+      camera: boolean;
+      screen: boolean;
+    }
   >;
   priority_speakers?: string[];
   listening_volumes?: Record<string, [number, number]>;

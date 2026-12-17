@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
+import 'dart:isolate';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:kaede_mobile/src/storage/crypto_worker.dart';
 import 'package:path/path.dart' as p;
@@ -10,7 +15,30 @@ import 'package:path_provider/path_provider.dart';
 import 'package:sqflite/sqflite.dart';
 
 final class LocalDatabase {
-  LocalDatabase._(this.database, this._cipher);
+  LocalDatabase._(this.database, this._cipher, this._cacheRoot);
+
+  // Drafts, the outbox and safety records retain their original key. Only
+  // replaceable message pages and downloaded media use the cache root.
+  final List<int>? _cacheRoot;
+  final _keys = <(String, String), Future<_LocalCipher>>{};
+
+  Future<_LocalCipher> _scoped(String account, String purpose) =>
+      _keys.putIfAbsent((account, purpose), () async {
+        final key = await Hkdf(hmac: Hmac.sha256(), outputLength: 32).deriveKey(
+          secretKey: SecretKey(_cacheRoot!),
+          nonce: utf8.encode('kaede.mobile.cache.v2'),
+          info: utf8.encode(jsonEncode([account, purpose])),
+        );
+        return _LocalCipher(await key.extractBytes(), _cipher._worker, true);
+      });
+
+  bool _unavailable(String kind) =>
+      _cacheRoot == null && kind.startsWith('messages:');
+
+  Future<_LocalCipher> _snapshotCipher(String account, String kind) =>
+      kind.startsWith('messages:')
+          ? _scoped(account, 'messages')
+          : Future.value(_cipher);
 
   final Database database;
   final _LocalCipher _cipher;
@@ -22,7 +50,8 @@ final class LocalDatabase {
   static Future<LocalDatabase> openWithDatabase(Database database) async {
     final random = Random.secure();
     final key = List<int>.generate(32, (_) => random.nextInt(256));
-    return LocalDatabase._(database, _LocalCipher(key));
+    return LocalDatabase._(database, _LocalCipher(key),
+        List<int>.generate(32, (_) => random.nextInt(256)));
   }
 
   static Future<LocalDatabase> open() async {
@@ -33,12 +62,20 @@ final class LocalDatabase {
     final legacyPath = p.join(directory.path, 'kaede-mobile.db');
     if (await databaseExists(legacyPath)) await deleteDatabase(legacyPath);
     final cipher = await _LocalCipher.create();
-    final worker = await CacheCryptoWorker.start(cipher.keyBytes);
+    List<int>? cacheRoot;
+    try {
+      cacheRoot =
+          (await _LocalCipher.create('kaede.mobile.disposable.v2')).keyBytes;
+    } on PlatformException {
+      // Never downgrade to the durable key or overwrite a locked cache.
+      // The chat timeline still works from in-memory state.
+    }
     final db = await openDatabase(
       p.join(directory.path, 'kaede-mobile-secure.db'),
-      version: 2,
+      version: 4,
       onConfigure: (database) async {
         await database.execute('PRAGMA foreign_keys = ON');
+        await database.execute('PRAGMA auto_vacuum = FULL');
         // journal_mode is a query-style PRAGMA: SQLite returns the mode it
         // actually selected. Android rejects it through execute(), leaving
         // the app on the native launch screen before runApp can be reached.
@@ -77,8 +114,30 @@ final class LocalDatabase {
             value TEXT NOT NULL
           )
         ''');
+        await createMediaCache(database);
       },
       onUpgrade: (database, oldVersion, _) async {
+        if (oldVersion == 3) {
+          await database
+              .execute('ALTER TABLE device_media RENAME TO legacy_media');
+          await database.execute('DROP INDEX IF EXISTS device_media_owner');
+        }
+        await createMediaCache(database);
+        if (oldVersion == 3) {
+          await database.execute("""
+            INSERT INTO media_objects SELECT account_key, path,
+              SUM(length(CAST(payload AS BLOB))), MAX(used) FROM legacy_media
+              GROUP BY account_key, path
+          """);
+          await database.execute("""
+            INSERT INTO media_chunks SELECT account_key,path,part,payload FROM legacy_media
+          """);
+          await database.execute("""
+            INSERT INTO device_media SELECT account_key,kind,entity_key,path,path
+              FROM legacy_media WHERE part=0
+          """);
+          await database.execute('DROP TABLE legacy_media');
+        }
         if (oldVersion >= 2) return;
         // Version 1 encrypted the message payload but left its destination in
         // plaintext. Encrypt existing destinations in place so a copied app
@@ -101,10 +160,579 @@ final class LocalDatabase {
         }
       },
     );
-    return LocalDatabase._(
+    if (cacheRoot != null) await reconcileCacheKey(db, cacheRoot);
+    final worker = await CacheCryptoWorker.start(cipher.keyBytes);
+    final local = LocalDatabase._(
       db,
       _LocalCipher(cipher._keyBytes, worker),
+      cacheRoot,
     );
+    final prefs =
+        await db.query('metadata', where: 'key=?', whereArgs: ['media_cache']);
+    if (prefs.isNotEmpty) {
+      final values = (prefs.single['value']! as String).split(',');
+      final saved = int.tryParse(values.first);
+      final limit = saved == null ? null : min(saved, maximumMediaLimit);
+      final days = int.tryParse(values.last);
+      if (limit != null && validMediaLimit(limit) && mediaAges.contains(days)) {
+        local.mediaLimit = limit;
+        local.mediaDays = days!;
+      }
+    }
+    // An interrupted large transfer may leave encrypted chunks without any
+    // published snapshot link. They cannot be used for playback.
+    if (cacheRoot != null) {
+      await db.delete('media_objects', where: 'NOT $_linked');
+      await local.pruneDeviceCache();
+    }
+    return local;
+  }
+
+  // A missing marker identifies legacy single-key caches. Changing the key
+  // and retiring its ciphertext must be atomic across interrupted launches.
+  @visibleForTesting
+  static Future<void> reconcileCacheKey(Database db, List<int> root) async {
+    final fingerprint = base64UrlEncode((await Sha256().hash(root)).bytes);
+    await db.transaction((tx) async {
+      final rows = await tx
+          .query('metadata', where: 'key=?', whereArgs: ['disposable_key_v2']);
+      if (rows.isNotEmpty && rows.single['value'] == fingerprint) return;
+      await tx.delete('media_objects');
+      await tx.delete('snapshots', where: "kind GLOB 'messages:*'");
+      await tx.insert(
+          'metadata', {'key': 'disposable_key_v2', 'value': fingerprint},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    });
+  }
+
+  // Payloads remain in encrypted chunks below Android's cursor window.
+  // Two separately authorized messages can reference one account-scoped blob.
+  static Future<void> createMediaCache(Database db) async {
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS media_objects (
+        account_key TEXT NOT NULL, object_key TEXT NOT NULL,
+        bytes INTEGER NOT NULL, used INTEGER NOT NULL,
+        PRIMARY KEY(account_key, object_key)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS media_chunks (
+        account_key TEXT NOT NULL, object_key TEXT NOT NULL,
+        part INTEGER NOT NULL, payload BLOB NOT NULL,
+        PRIMARY KEY(account_key, object_key, part),
+        FOREIGN KEY(account_key, object_key)
+          REFERENCES media_objects(account_key, object_key) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE IF NOT EXISTS device_media (
+        account_key TEXT NOT NULL, kind TEXT NOT NULL, entity_key TEXT NOT NULL,
+        path TEXT NOT NULL, object_key TEXT NOT NULL,
+        PRIMARY KEY(account_key, path),
+        FOREIGN KEY(account_key, kind, entity_key)
+          REFERENCES snapshots(account_key, kind, entity_key) ON DELETE CASCADE,
+        FOREIGN KEY(account_key, object_key)
+          REFERENCES media_objects(account_key, object_key) ON DELETE CASCADE
+      )
+    ''');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS device_media_owner ON device_media(account_key, kind, entity_key)');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS device_media_link ON device_media(account_key, object_key)');
+    await db.execute('''
+      CREATE TRIGGER IF NOT EXISTS media_link_removed AFTER DELETE ON device_media
+      BEGIN
+        DELETE FROM media_objects WHERE account_key=OLD.account_key
+          AND object_key=OLD.object_key AND NOT EXISTS (
+            SELECT 1 FROM device_media
+            WHERE account_key=OLD.account_key AND object_key=OLD.object_key
+          );
+      END
+    ''');
+  }
+
+  static const _mib = 1024 * 1024;
+  static const _gib = 1024 * _mib;
+  static const maxMediaBytes = 128 * _mib;
+  static const _batchParts = 4;
+  final _writing = <(String, String), Completer<void>>{};
+  static const _partSize = 256 * 1024;
+  int mediaGeneration = 0;
+  static const automaticMediaLimit = -1;
+  static const maximumMediaLimit = 2560;
+  static const mediaLimits = [
+    automaticMediaLimit,
+    0,
+    64,
+    128,
+    256,
+    512,
+    1024,
+    2048,
+    maximumMediaLimit
+  ];
+  static const mediaAges = [7, 30, 90, 0];
+  static const _storage = MethodChannel('chat.kaede.mobile/storage');
+  int mediaLimit = automaticMediaLimit;
+  int mediaDays = 30;
+  int? _available;
+  int _nextBudgetCheck = 0;
+
+  static bool validMediaLimit(int value) =>
+      value >= automaticMediaLimit && value <= maximumMediaLimit;
+
+  static int mediaBudget(int preference, int? available, int reclaimable) {
+    if (preference == 0 || (available != null && available < _gib)) return 0;
+    if (preference != automaticMediaLimit) {
+      return min(maximumMediaLimit, preference) * _mib;
+    }
+    if (available == null) return 128 * _mib;
+    return min(maximumMediaLimit * _mib, (available + reclaimable) ~/ 50);
+  }
+
+  int effectiveMediaBytes = 128 * _mib;
+  bool get mediaPaused => _available != null && _available! < 2 * _gib;
+  bool get mediaReduced => _available != null && _available! < 5 * _gib;
+  bool canCacheMedia(int size) =>
+      _cacheRoot != null &&
+      mediaLimit != 0 &&
+      !mediaPaused &&
+      size > 0 &&
+      size <= (mediaReduced ? 512 * 1024 : maxMediaBytes);
+
+  Future<int?> _freeSpace() async {
+    try {
+      final bytes = await _storage.invokeMethod<int>('availableBytes');
+      return bytes != null && bytes >= 0 ? bytes : null;
+    } on Object {
+      // Platform may not expose disk space. Use a conservative automatic cap.
+      return null;
+    }
+  }
+
+  Future<({int messages, int media})> cacheUsage(String account) async {
+    await _refreshBudget();
+    final totals = await database.rawQuery("""
+      SELECT
+        (SELECT coalesce(sum(length(cast(payload AS BLOB))),0) FROM snapshots
+         WHERE account_key=? AND kind LIKE 'messages:%') AS messages,
+        (SELECT coalesce(sum(bytes),0) FROM media_objects
+         WHERE account_key=?) AS media
+    """, [account, account]);
+    return (
+      messages: totals.single['messages']! as int,
+      media: totals.single['media']! as int
+    );
+  }
+
+  Future<void> configureMedia(String account, int limit, int days) async {
+    if (!validMediaLimit(limit) || !mediaAges.contains(days)) {
+      throw ArgumentError();
+    }
+    mediaGeneration++;
+    final free = await _freeSpace();
+    await database.transaction((tx) async {
+      await tx.insert(
+          'metadata', {'key': 'media_cache', 'value': '$limit,$days'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await _trimMedia(tx, limit, days, free);
+    });
+    _available = free;
+    mediaLimit = limit;
+    mediaDays = days;
+    mediaGeneration++;
+  }
+
+  Future<void> _refreshBudget() async {
+    _nextBudgetCheck = DateTime.now().millisecondsSinceEpoch +
+        const Duration(minutes: 1).inMilliseconds;
+    final free = await _freeSpace();
+    _available = free;
+    await database
+        .transaction((tx) => _trimMedia(tx, mediaLimit, mediaDays, free));
+  }
+
+  // One device-wide budget, with independent ownership and access per account.
+  Future<bool> _trimMedia(Transaction tx, int limit, int days, int? free,
+      {int incoming = 0}) async {
+    if (days != 0) {
+      await tx.delete('media_objects', where: 'used < ?', whereArgs: [
+        DateTime.now().subtract(Duration(days: days)).millisecondsSinceEpoch
+      ]);
+    }
+    var total = Sqflite.firstIntValue(
+        await tx.rawQuery('SELECT COALESCE(SUM(bytes),0) FROM media_objects'))!;
+    final budget = mediaBudget(limit, free, total);
+    effectiveMediaBytes = budget;
+    if (budget == 0) {
+      if (total > 0) await tx.delete('media_objects');
+      return false;
+    }
+    if (incoming > budget) return false;
+    if ((total + incoming) * 10 < budget * 9) return true;
+    // Unlinked objects are writes in progress. Count their bytes against
+    // the hard limit, but evict only complete objects, oldest first.
+    final oldest =
+        await tx.query('media_objects', where: _linked, orderBy: 'used ASC');
+    for (final item in oldest) {
+      if ((total + incoming) * 10 <= budget * 8) break;
+      if (incoming == 0 && total == item['bytes'] && total <= budget) break;
+      await tx.delete('media_objects',
+          where: 'account_key=? AND object_key=?',
+          whereArgs: [item['account_key'], item['object_key']]);
+      total -= item['bytes']! as int;
+    }
+    return total + incoming <= budget;
+  }
+
+  Future<void> pruneDeviceCache() async {
+    await _refreshBudget();
+    await database.delete('snapshots',
+        where: "kind LIKE 'messages:%' AND updated_at < ?",
+        whereArgs: [
+          DateTime.now()
+              .subtract(const Duration(days: 30))
+              .millisecondsSinceEpoch
+        ]);
+  }
+
+  Future<void> discardMedia(String account, String path) async {
+    await database.delete('device_media',
+        where: 'account_key=? AND path=?', whereArgs: [account, path]);
+  }
+
+  Future<void> removeCachedMessages(String account, Set<String> refs) async {
+    mediaGeneration++;
+    if (refs.isEmpty) return;
+    final keys = refs.toList();
+    for (var start = 0; start < keys.length; start += 250) {
+      final batch = keys.skip(start).take(250).toList();
+      await database.delete('snapshots',
+          where:
+              "account_key = ? AND kind LIKE 'messages:%' AND entity_key IN (${List.filled(batch.length, '?').join(',')})",
+          whereArgs: [account, ...batch]);
+    }
+  }
+
+  static Stream<File> temporaryMedia() async* {
+    final directory = await getTemporaryDirectory();
+    await for (final entry in directory.list(followLinks: false)) {
+      if (entry is File &&
+          entry.uri.pathSegments.last.startsWith('kaede-media-')) {
+        yield entry;
+      }
+    }
+  }
+
+  Future<void> clearDeviceCache(String account) async {
+    mediaGeneration++;
+    await clearSnapshotsWithPrefix(account, 'messages:');
+  }
+
+  static const _linked = '''EXISTS (
+    SELECT 1 FROM device_media d WHERE d.account_key=media_objects.account_key
+    AND d.object_key=media_objects.object_key
+  )''';
+
+  // Authenticate each chunk's account, identity, position and expected count
+  // with its bytes, without paying the storage cost of base64-encoded media.
+  static Uint8List _mediaHeader(
+          String account, String object, int index, int count) =>
+      utf8.encode(jsonEncode(['media-v1', account, object, index, count]));
+
+  // For instances without opaque identities, deduplicate only after
+  // download. Keep the digest device- and account-private and stream large
+  // files off the UI isolate. This key never authorizes another path.
+  static Future<String> _localIdentity(String account, List<int> key,
+          {List<int>? bytes, String? file}) =>
+      Isolate.run(() async {
+        final sink = await Hmac.sha256().newMacSink(secretKey: SecretKey(key));
+        sink.add(utf8.encode(jsonEncode(['media-local-v1', account])));
+        if (bytes != null) {
+          sink.add(bytes);
+        } else {
+          await for (final chunk in File(file!).openRead()) {
+            sink.add(chunk);
+          }
+        }
+        sink.close();
+        return 'local:${base64UrlEncode((await sink.mac()).bytes)}';
+      });
+
+  Future<void> saveMedia(String account, String channel, String message,
+      String path, List<int> bytes, int generation,
+      {String? identity}) async {
+    if (generation != mediaGeneration || !canCacheMedia(bytes.length)) return;
+    final data = Uint8List.fromList(bytes);
+    final object = identity ??
+        await _localIdentity(
+            account, (await _scoped(account, 'dedup')).keyBytes,
+            bytes: data);
+    await _storeMedia(
+        account,
+        channel,
+        message,
+        path,
+        object,
+        generation,
+        data.length,
+        (start, length) async =>
+            Uint8List.sublistView(data, start, start + length));
+  }
+
+  Future<void> saveMediaFile(String account, String channel, String message,
+      String path, File file, int generation,
+      {String? identity}) async {
+    final stat = await file.stat();
+    if (generation != mediaGeneration || !canCacheMedia(stat.size)) return;
+    final object = identity ??
+        await _localIdentity(
+            account, (await _scoped(account, 'dedup')).keyBytes,
+            file: file.path);
+    final input = await file.open();
+    try {
+      await _storeMedia(
+          account, channel, message, path, object, generation, stat.size,
+          (offset, length) async {
+        final bytes = await input.read(length);
+        if (offset + length == stat.size &&
+            (await file.stat()).modified != stat.modified) {
+          throw const FileSystemException('Media changed during caching.');
+        }
+        return bytes;
+      });
+    } finally {
+      await input.close();
+    }
+  }
+
+  Future<void> _storeMedia(
+      String account,
+      String channel,
+      String message,
+      String path,
+      String object,
+      int generation,
+      int length,
+      Future<List<int>> Function(int, int) read) async {
+    final key = (account, object);
+    // A second authorized path must acquire its own reference even if
+    // the same bytes are still being encrypted by another request.
+    while (_writing.containsKey(key)) {
+      await _writing[key]!.future;
+    }
+    if (generation != mediaGeneration || !canCacheMedia(length)) return;
+    _writing[key] = Completer<void>();
+    final count = (length + _partSize - 1) ~/ _partSize;
+    var published = false;
+    try {
+      _available = await _freeSpace();
+      if (!canCacheMedia(length)) {
+        if (_available != null && _available! < _gib) await _refreshBudget();
+        return;
+      }
+      // The largest index has the longest header. Include the AES-GCM nonce
+      // and tag in the estimate before evicting other files for this upload.
+      final overhead =
+          _mediaHeader(account, object, count - 1, count).length + 28;
+      if (length + count * overhead > effectiveMediaBytes) return;
+      final now = DateTime.now().millisecondsSinceEpoch;
+      published = await database.transaction((tx) async {
+        if (generation != mediaGeneration) return false;
+        final found = await tx.update('media_objects', {'used': now},
+            where: 'account_key=? AND object_key=? AND $_linked',
+            whereArgs: [account, object]);
+        if (found == 0) return false;
+        await _link(tx, account, channel, message, path, object);
+        return true;
+      });
+      if (published) return;
+      var stored = 0;
+      for (var start = 0; start < count; start += _batchParts) {
+        if (generation != mediaGeneration || !canCacheMedia(length)) return;
+        final batchEnd = min(count, start + _batchParts);
+        final items = <List<int>>[];
+        for (var i = start; i < batchEnd; i++) {
+          final offset = i * _partSize;
+          final size = min(_partSize, length - offset);
+          final data = await read(offset, size);
+          if (data.length != size) return;
+          items.add((BytesBuilder(copy: false)
+                ..add(_mediaHeader(account, object, i, count))
+                ..add(data))
+              .takeBytes());
+        }
+        final encrypted =
+            await (await _scoped(account, 'media')).encryptMedia(items);
+        final size = encrypted.fold<int>(0, (sum, item) => sum + item.length);
+        // Keep database transactions short so playback and chat updates can
+        // continue while a large video is encrypted on the worker isolate.
+        final proceed = await database.transaction((tx) async {
+          if (generation != mediaGeneration || !canCacheMedia(length)) {
+            return false;
+          }
+          if (!await _trimMedia(tx, mediaLimit, mediaDays, _available,
+              incoming: size)) {
+            return false;
+          }
+          stored += size;
+          if (stored > effectiveMediaBytes) return false;
+          if (start == 0) {
+            await tx.insert('media_objects', {
+              'account_key': account,
+              'object_key': object,
+              'bytes': stored,
+              'used': now
+            });
+          } else {
+            final updated = await tx.update('media_objects', {'bytes': stored},
+                where: 'account_key=? AND object_key=?',
+                whereArgs: [account, object]);
+            if (updated == 0) return false;
+          }
+          final batch = tx.batch();
+          for (var i = start; i < batchEnd; i++) {
+            batch.insert('media_chunks', {
+              'account_key': account,
+              'object_key': object,
+              'part': i,
+              'payload': encrypted[i - start]
+            });
+          }
+          await batch.commit(noResult: true);
+          if (batchEnd == count) {
+            await _link(tx, account, channel, message, path, object);
+          }
+          return true;
+        });
+        if (!proceed) return;
+      }
+      published = true;
+    } finally {
+      try {
+        if (!published) {
+          await database.delete('media_objects',
+              where: 'account_key=? AND object_key=? AND NOT $_linked',
+              whereArgs: [account, object]);
+        }
+      } finally {
+        _writing.remove(key)!.complete();
+      }
+    }
+  }
+
+  Future<void> _link(Transaction tx, String account, String channel,
+      String message, String path, String object) async {
+    await tx.delete('device_media',
+        where: 'account_key=? AND path=? AND object_key<>?',
+        whereArgs: [account, path, object]);
+    await tx.insert(
+        'device_media',
+        {
+          'account_key': account,
+          'kind': 'messages:$channel',
+          'entity_key': message,
+          'path': path,
+          'object_key': object
+        },
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  Future<List<int>?> cachedMedia(String account, String path,
+      {String? identity, String? channel, String? message}) async {
+    final bytes = BytesBuilder(copy: false);
+    final found = await _copyMedia(account, path, identity, channel, message,
+        (chunk) async => bytes.add(chunk));
+    return found ? bytes.takeBytes() : null;
+  }
+
+  Future<bool> restoreMediaFile(String account, String path, File destination,
+      {String? identity, String? channel, String? message}) async {
+    final temp = File('${destination.path}.part');
+    RandomAccessFile? output;
+    var finished = false;
+    try {
+      final found = await _copyMedia(account, path, identity, channel, message,
+          (chunk) async {
+        final sink = output ??= await temp.open(mode: FileMode.write);
+        await sink.writeFrom(chunk);
+      });
+      if (!found) return false;
+      await output?.close();
+      output = null;
+      await temp.rename(destination.path);
+      finished = true;
+      return true;
+    } finally {
+      await output?.close();
+      if (!finished && await temp.exists()) await temp.delete();
+    }
+  }
+
+  Future<bool> _copyMedia(
+      String account,
+      String path,
+      String? identity,
+      String? channel,
+      String? message,
+      Future<void> Function(List<int>) write) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final generation = mediaGeneration;
+    if (_cacheRoot == null || mediaLimit == 0) return false;
+    if (now >= _nextBudgetCheck) await _refreshBudget();
+    if (effectiveMediaBytes == 0) return false;
+    final minimum =
+        mediaDays == 0 ? 0 : now - Duration(days: mediaDays).inMilliseconds;
+    late final String object;
+    final count = await database.transaction((tx) async {
+      if (identity == null) {
+        final links = await tx.query('device_media',
+            columns: ['object_key'],
+            where: 'account_key=? AND path=?',
+            whereArgs: [account, path]);
+        if (links.isEmpty) return 0;
+        object = links.single['object_key']! as String;
+        // Server aliases require a fresh matching identity. Local hashes
+        // and legacy path keys are usable only via the original path.
+        if (object != path && !object.startsWith('local:')) return 0;
+      } else {
+        object = identity;
+      }
+      final found = await tx.update('media_objects', {'used': now},
+          where: 'account_key=? AND object_key=? AND used>=? AND $_linked',
+          whereArgs: [account, object, minimum]);
+      if (found == 0) return 0;
+      if (identity != null && channel != null && message != null) {
+        await _link(tx, account, channel, message, path, object);
+      }
+      return Sqflite.firstIntValue(await tx.rawQuery(
+          'SELECT count(*) FROM media_chunks WHERE account_key=? AND object_key=?',
+          [account, object]))!;
+    });
+    if (count == 0 || count > maxMediaBytes ~/ _partSize) return false;
+    for (var start = 0; start < count; start += _batchParts) {
+      if (generation != mediaGeneration) return false;
+      final rows = await database.query('media_chunks',
+          columns: ['payload'],
+          where: 'account_key=? AND object_key=? AND part>=?',
+          whereArgs: [account, object, start],
+          orderBy: 'part',
+          limit: _batchParts);
+      if (rows.length != min(count - start, _batchParts)) return false;
+      final parts = await (await _scoped(account, 'media'))
+          .decryptMedia([for (final row in rows) row['payload']!]);
+      for (var i = 0; i < parts.length; i++) {
+        final part = parts[i];
+        final header = _mediaHeader(account, object, start + i, count);
+        if (generation != mediaGeneration ||
+            part.length <= header.length ||
+            !listEquals(header, part.sublist(0, header.length))) {
+          return false;
+        }
+        await write(part.sublist(header.length));
+      }
+    }
+    return generation == mediaGeneration;
   }
 
   Future<void> putSnapshot(
@@ -112,21 +740,12 @@ final class LocalDatabase {
     String kind,
     String entityKey,
     Object? payload,
-  ) async =>
-      database.insert(
-        'snapshots',
-        <String, Object?>{
-          'account_key': accountKey,
-          'kind': kind,
-          'entity_key': entityKey,
-          'payload': await _cipher.encryptJson(payload),
-          'updated_at': DateTime.now().millisecondsSinceEpoch,
-        },
-        conflictAlgorithm: ConflictAlgorithm.replace,
-      );
+  ) =>
+      upsertSnapshots(accountKey, kind, {entityKey: payload});
 
   Future<List<Map<String, Object?>>> snapshots(
       String accountKey, String kind) async {
+    if (_unavailable(kind)) return [];
     final rows = await database.query(
       'snapshots',
       columns: const <String>['payload'],
@@ -134,7 +753,8 @@ final class LocalDatabase {
       whereArgs: <Object?>[accountKey, kind],
       orderBy: 'updated_at ASC',
     );
-    final values = await _cipher.decryptJsonBatch(
+    final values =
+        await (await _snapshotCipher(accountKey, kind)).decryptJsonBatch(
       rows.map((row) => row['payload']! as String).toList(),
     );
     return values.whereType<Map<Object?, Object?>>().map((value) {
@@ -154,13 +774,15 @@ final class LocalDatabase {
   /// conversations that have not been opened in this session.
   Future<List<Map<String, Object?>>> safetySnapshots(String accountKey) async {
     final rows = await database.query('snapshots',
-        columns: const ['payload'],
+        columns: const ['kind', 'payload'],
         where: 'account_key = ? AND kind != ?',
         whereArgs: [accountKey, 'content_safety']);
     return [
       for (final row in rows)
-        Map<String, Object?>.from(
-            await _cipher.decryptJson(row['payload']! as String) as Map),
+        if (!_unavailable(row['kind']! as String))
+          Map<String, Object?>.from(
+              await (await _snapshotCipher(accountKey, row['kind']! as String))
+                  .decryptJson(row['payload']! as String) as Map),
     ];
   }
 
@@ -172,7 +794,10 @@ final class LocalDatabase {
         where: 'account_key = ? AND kind != ?',
         whereArgs: [accountKey, 'content_safety']);
     for (final row in rows) {
-      if (blocked(await _cipher.decryptJson(row['payload']! as String))) {
+      if (_unavailable(row['kind']! as String)) continue;
+      if (blocked(
+          await (await _snapshotCipher(accountKey, row['kind']! as String))
+              .decryptJson(row['payload']! as String))) {
         await removeSnapshot(
             accountKey, row['kind']! as String, row['entity_key']! as String);
       }
@@ -191,11 +816,13 @@ final class LocalDatabase {
     String kind,
     Map<String, Object?> values,
   ) async {
+    if (_unavailable(kind)) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final keys = values.keys.toList();
     final encrypted = Map<String, String>.fromIterables(
       keys,
-      await _cipher.encryptJsonBatch(values.values.toList()),
+      await (await _snapshotCipher(accountKey, kind))
+          .encryptJsonBatch(values.values.toList()),
     );
     await database.transaction((transaction) async {
       await transaction.delete(
@@ -225,18 +852,12 @@ final class LocalDatabase {
     Map<String, Map<String, Object?>> groups,
   ) async {
     final now = DateTime.now().millisecondsSinceEpoch;
-    final flatValues = <Object?>[
-      for (final group in groups.values) ...group.values,
-    ];
-    final flatEncrypted = await _cipher.encryptJsonBatch(flatValues);
     final encrypted = <String, Map<String, String>>{};
-    var offset = 0;
     for (final group in groups.entries) {
-      final values = <String, String>{};
-      for (final entry in group.value.entries) {
-        values[entry.key] = flatEncrypted[offset++];
-      }
-      encrypted[group.key] = values;
+      if (_unavailable(group.key)) continue;
+      final cipher = await _snapshotCipher(accountKey, group.key);
+      encrypted[group.key] = Map.fromIterables(group.value.keys,
+          await cipher.encryptJsonBatch(group.value.values.toList()));
     }
     await database.transaction((transaction) async {
       for (final group in encrypted.entries) {
@@ -301,29 +922,28 @@ final class LocalDatabase {
     Map<String, Object?> values,
   ) async {
     if (values.isEmpty) return;
+    if (_unavailable(kind)) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final keys = values.keys.toList();
     final encrypted = Map<String, String>.fromIterables(
       keys,
-      await _cipher.encryptJsonBatch(values.values.toList()),
+      await (await _snapshotCipher(accountKey, kind))
+          .encryptJsonBatch(values.values.toList()),
     );
     await database.transaction((transaction) async {
       for (final entry in encrypted.entries) {
-        await transaction.insert(
-            'snapshots',
-            <String, Object?>{
-              'account_key': accountKey,
-              'kind': kind,
-              'entity_key': entry.key,
-              'payload': entry.value,
-              'updated_at': now,
-            },
-            conflictAlgorithm: ConflictAlgorithm.replace);
+        // REPLACE deletes the parent first and would cascade to unchanged media.
+        await transaction.rawInsert("""
+          INSERT INTO snapshots(account_key,kind,entity_key,payload,updated_at)
+          VALUES (?,?,?,?,?) ON CONFLICT(account_key,kind,entity_key)
+          DO UPDATE SET payload=excluded.payload, updated_at=excluded.updated_at
+        """, [accountKey, kind, entry.key, entry.value, now]);
       }
     });
   }
 
   Future<void> purgeAccount(String accountKey) async {
+    _keys.removeWhere((key, _) => key.$1 == accountKey);
     await database.transaction((transaction) async {
       await transaction.delete('snapshots',
           where: 'account_key = ?', whereArgs: <Object?>[accountKey]);
@@ -436,7 +1056,11 @@ final class LocalDatabase {
     );
   }
 
-  Future<void> close() => database.close();
+  Future<void> close() async {
+    _keys.clear();
+    await _cipher._worker?.close();
+    await database.close();
+  }
 }
 
 /// Exponential retry bounded at one minute so offline sends neither hammer the
@@ -466,7 +1090,8 @@ final class OutboxItem {
 }
 
 final class _LocalCipher {
-  _LocalCipher(this._keyBytes, [this._worker]) : _key = SecretKey(_keyBytes);
+  _LocalCipher(this._keyBytes, [this._worker, this._scoped = false])
+      : _key = SecretKey(_keyBytes);
 
   static const _storage = FlutterSecureStorage(
     aOptions: AndroidOptions(encryptedSharedPreferences: true),
@@ -485,23 +1110,75 @@ final class _LocalCipher {
   /// envelope formatting and validation still happen here so the on-disk
   /// format and error behavior are identical to the direct path.
   final CacheCryptoWorker? _worker;
+  final bool _scoped;
+  List<int>? get _override => _scoped ? _keyBytes : null;
 
   List<int> get keyBytes => _keyBytes;
 
-  static Future<_LocalCipher> create() async {
-    final stored = await _storage.read(key: _storageKey);
-    late final List<int> bytes;
-    if (stored == null) {
-      final random = Random.secure();
-      bytes = List<int>.generate(32, (_) => random.nextInt(256));
-      await _storage.write(key: _storageKey, value: base64UrlEncode(bytes));
-    } else {
-      bytes = base64Url.decode(stored);
-      if (bytes.length != 32) {
-        throw StateError('The protected local cache key is invalid.');
+  static Future<_LocalCipher> create([String name = _storageKey]) async {
+    final stored = await _storage.read(key: name);
+    if (stored != null) {
+      try {
+        final bytes = base64Url.decode(stored);
+        if (bytes.length == 32) return _LocalCipher(bytes);
+      } on FormatException {
+        // Handled like an invalid length below.
+      }
+      if (name == _storageKey) {
+        throw StateError('The protected local outbox key is invalid.');
       }
     }
+    // Only disposable records can recover from malformed keys. Storage
+    // access errors propagate to the caller and never trigger a reset.
+    final random = Random.secure();
+    final bytes = List<int>.generate(32, (_) => random.nextInt(256));
+    await _storage.write(key: name, value: base64UrlEncode(bytes));
     return _LocalCipher(bytes);
+  }
+
+  Future<List<Uint8List>> encryptMedia(List<List<int>> values) async {
+    final worker = _worker;
+    if (worker == null) {
+      return [
+        for (final data in values)
+          (await _algorithm.encrypt(data, secretKey: _key)).concatenation(),
+      ];
+    }
+    final encrypted = await worker.encryptBatch(values, key: _override);
+    return [
+      for (final (nonce, cipher, tag) in encrypted)
+        SecretBox(cipher, nonce: nonce, mac: Mac(tag)).concatenation()
+    ];
+  }
+
+  Future<List<List<int>>> decryptMedia(List<Object> values) async {
+    // Version 3 used the text envelope also used for message snapshots.
+    if (values.first is String) {
+      final parts = await decryptJsonBatch(values.cast<String>());
+      return [
+        for (final part in parts.cast<List<Object?>>())
+          (BytesBuilder(copy: false)
+                ..add(LocalDatabase._mediaHeader(part[0]! as String,
+                    part[1]! as String, part[2]! as int, part[3]! as int))
+                ..add(base64Decode(part[4]! as String)))
+              .takeBytes(),
+      ];
+    }
+    final boxes = [
+      for (final row in values)
+        SecretBox.fromConcatenation(row as Uint8List,
+            nonceLength: _algorithm.nonceLength,
+            macLength: _algorithm.macAlgorithm.macLength)
+    ];
+    final worker = _worker;
+    if (worker == null) {
+      return [
+        for (final box in boxes) await _algorithm.decrypt(box, secretKey: _key)
+      ];
+    }
+    return worker.decryptBatch(
+        [for (final box in boxes) (box.nonce, box.cipherText, box.mac.bytes)],
+        key: _override);
   }
 
   Future<String> encryptJson(Object? value) => encryptString(jsonEncode(value));
@@ -524,7 +1201,7 @@ final class _LocalCipher {
     final encoded = values
         .map((value) => utf8.encode(jsonEncode(value)))
         .toList(growable: false);
-    final triples = await worker.encryptBatch(encoded);
+    final triples = await worker.encryptBatch(encoded, key: _override);
     return triples
         .map(
           (triple) => 'v1:${base64UrlEncode(triple.$1)}:'
@@ -550,7 +1227,7 @@ final class _LocalCipher {
     for (final value in values) {
       rows.add(_envelopeTriple(value));
     }
-    final plains = await worker.decryptBatch(rows);
+    final plains = await worker.decryptBatch(rows, key: _override);
     return plains.map(utf8.decode).map(jsonDecode).toList(growable: false);
   }
 
@@ -569,7 +1246,8 @@ final class _LocalCipher {
   Future<String> encryptString(String value) async {
     final worker = _worker;
     if (worker != null) {
-      final (nonce, cipherText, mac) = await worker.encrypt(utf8.encode(value));
+      final (nonce, cipherText, mac) =
+          await worker.encrypt(utf8.encode(value), key: _override);
       return 'v1:${base64UrlEncode(nonce)}:'
           '${base64UrlEncode(cipherText)}:'
           '${base64UrlEncode(mac)}';
@@ -587,7 +1265,8 @@ final class _LocalCipher {
     final (nonce, cipherText, mac) = _envelopeTriple(value);
     final worker = _worker;
     if (worker != null) {
-      return utf8.decode(await worker.decrypt(nonce, cipherText, mac));
+      return utf8
+          .decode(await worker.decrypt(nonce, cipherText, mac, key: _override));
     }
     final box = SecretBox(cipherText, nonce: nonce, mac: Mac(mac));
     return utf8.decode(await _algorithm.decrypt(box, secretKey: _key));

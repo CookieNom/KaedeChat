@@ -23,6 +23,13 @@ single-instance.workspace = true
 tokio.workspace = true
 tracing.workspace = true
 url.workspace = true
+zeroize.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+dbus-secret-service = { version = "4.1", features = ["crypto-rust"] }
+
+[build-dependencies]
+cc = "1"
 
 [lints]
 workspace = true

@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 from fastapi import HTTPException
 from pydantic import ValidationError
+from sqlalchemy import create_engine
 from starlette.requests import Request
 
 from app.admin.auth import ROLE_CAPABILITIES, AdminPrincipal, require_manageable_account
@@ -21,6 +22,44 @@ from app.auth.account_status import (
 )
 from app.db.bot_models import AbuseReport, InstanceAdminGrant
 from app.db.models import InstanceUserRestriction, User
+
+
+@pytest.mark.asyncio
+async def test_prior_reports_count_only_earlier_visible_cases_for_the_same_account() -> None:
+    with create_engine("sqlite://").connect() as connection:
+        connection.exec_driver_sql("CREATE TABLE child_safety_reports (report_id INTEGER)")
+        connection.exec_driver_sql("INSERT INTO child_safety_reports VALUES (4)")
+        connection.exec_driver_sql("""
+            CREATE TABLE abuse_reports (
+              id INTEGER, target_type TEXT, target_ref TEXT, evidence TEXT, status TEXT,
+              created_at INTEGER DEFAULT 1, source TEXT DEFAULT 'user', category TEXT DEFAULT 'spam'
+            )
+        """)
+        connection.exec_driver_sql("""
+            INSERT INTO abuse_reports (id, target_type, target_ref, evidence, status) VALUES
+            (1, 'message', '91', '{"author_ref":"7@home.test"}', 'action_taken'),
+            (2, 'attachment', '92', '{"uploader_ref":"7@home.test"}', 'false_report'),
+            (3, 'user', '7@remote.test', '{}', 'action_taken'),
+            (4, 'user', '7', '{}', 'action_taken'),
+            (5, 'user', '7', '{}', 'in_review'),
+            (6, 'user', '7@home.test', '{}', 'duplicate'),
+            (7, 'user', '7@home.test', '{}', 'submitted')
+        """)
+        session = AsyncMock()
+        session.execute.side_effect = connection.execute
+        page = [
+            AbuseReport(id=5, target_type="user", target_ref="7"),
+            AbuseReport(id=7, target_type="user", target_ref="7@home.test"),
+        ]
+        counts = await admin_portal.prior_report_counts(session, page, "home.test")
+    assert counts[5] == {
+        "action_taken": 1,
+        "false_report": 1,
+        "open": 0,
+        "duplicate": 0,
+        "closed_no_action": 0,
+    }
+    assert counts[7] == {**counts[5], "open": 1, "duplicate": 1}
 
 
 def test_report_enforcement_requires_an_action_and_meaningful_reason() -> None:
@@ -48,6 +87,7 @@ def test_report_enforcement_requires_an_action_and_meaningful_reason() -> None:
         "needs_information",
         "action_taken",
         "closed_no_action",
+        "false_report",
         "duplicate",
         "reopened",
     ],
@@ -226,8 +266,10 @@ class FakeSession:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", ["closed_no_action", "false_report"])
 async def test_closing_report_refreshes_database_managed_timestamp(
     monkeypatch: pytest.MonkeyPatch,
+    outcome: str,
 ) -> None:
     now = datetime(2026, 8, 25, 12, tzinfo=UTC)
     report = cast(
@@ -261,16 +303,27 @@ async def test_closing_report_refreshes_database_managed_timestamp(
 
     result = await admin_portal.patch_report(
         43,
-        ReportPatch(status="closed_no_action", resolution="reviewed; no violation"),
+        ReportPatch.model_validate({"status": outcome, "resolution": "reviewed"}),
         principal,
         cast(Any, session),
         cast(Any, FakeSnowflake()),
     )
 
-    assert result["status"] == "closed_no_action"
+    assert result["status"] == outcome
     assert result["updated_at"] == "2026-08-25T12:00:01+00:00"
     assert report.resolved_at is not None
     assert session.refreshed is True
+
+    closed_at = report.resolved_at
+    for status in (outcome, "reopened"):
+        await admin_portal.patch_report(
+            43,
+            ReportPatch.model_validate({"status": status, "resolution": "updated note"}),
+            principal,
+            cast(Any, session),
+            cast(Any, FakeSnowflake()),
+        )
+        assert report.resolved_at == (closed_at if status == outcome else None)
 
 
 @pytest.mark.asyncio

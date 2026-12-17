@@ -505,7 +505,8 @@ Future<String?> showSettingsChoiceSheet(
           20, 8, 20, MediaQuery.of(sheetContext).viewInsets.bottom + 24),
       child: ConstrainedBox(
         constraints: const BoxConstraints(maxWidth: 560),
-        child: Column(
+        child: SingleChildScrollView(
+            child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -529,7 +530,7 @@ Future<String?> showSettingsChoiceSheet(
                 onSelected: () => Navigator.pop(sheetContext, choice.value),
               ),
           ],
-        ),
+        )),
       ),
     ),
   );

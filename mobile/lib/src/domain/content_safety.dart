@@ -13,6 +13,7 @@ final contentSafety = ContentSafety();
 
 final class ContentSafety extends ChangeNotifier {
   final Map<String, String> messages = {};
+  final Set<String> deletedMessages = {};
   final Map<String, String> attachments = {};
   final Map<String, Set<String>> _files = {};
   final Set<String> _orphanedFiles = {};
@@ -29,6 +30,7 @@ final class ContentSafety extends ChangeNotifier {
     accountKey = account;
     _database = database;
     messages.clear();
+    deletedMessages.clear();
     attachments.clear();
     _files.clear();
     _orphanedFiles.clear();
@@ -40,8 +42,10 @@ final class ContentSafety extends ChangeNotifier {
       final name = entry.uri.pathSegments.last;
       if (entry is File &&
           (name.startsWith('kaede-report-') ||
-              name.startsWith('kaede-forward-'))) {
-        // Report dialogs and legacy forwarding never resume across startups.
+              name.startsWith('kaede-forward-') ||
+              name.startsWith('kaede-media-'))) {
+        // Local viewers never resume across startups. Only encrypted cache
+        // rows are reusable after checking current access.
         _orphanedFiles.add(entry.path);
       }
     }
@@ -103,6 +107,10 @@ final class ContentSafety extends ChangeNotifier {
             throw const FormatException('Invalid safety reference.'),
       ];
     }
+    if (state == 'unavailable' && update['deleted'] == true) {
+      deletedMessages.addAll(parsed['message_refs']!);
+      _freshMessages.removeAll(parsed['message_refs']!);
+    }
     for (final (key, destination) in [
       ('message_refs', messages),
       ('attachment_refs', attachments),
@@ -135,7 +143,8 @@ final class ContentSafety extends ChangeNotifier {
   /// A complete authenticated response can restore access after a membership
   /// change or remote-history lookup. It never clears an actual safety verdict.
   bool acceptFreshMessage(KaedeMessage message) {
-    if (message.safetyState != null ||
+    if (deletedMessages.contains(message.ref.wire) ||
+        message.safetyState != null ||
         message.safetyLocked ||
         message.deletedAt != null) {
       return false;
@@ -208,10 +217,10 @@ final class ContentSafety extends ChangeNotifier {
     _files.putIfAbsent(ref.wire, () => <String>{}).add(file.path);
   }
 
-  bool get hasDestructiveRestrictions => [
-        ...messages.values,
-        ...attachments.values
-      ].any((state) => state == 'removed' || state == 'hidden');
+  bool get hasDestructiveRestrictions =>
+      deletedMessages.isNotEmpty ||
+      [...messages.values, ...attachments.values]
+          .any((state) => state == 'removed' || state == 'hidden');
 
   bool blocksValue(Object? value) =>
       _blocksValue(value, destructiveOnly: false);
@@ -256,6 +265,7 @@ final class ContentSafety extends ChangeNotifier {
 
   bool _blocksPlaintext(String? messageRef, String plaintext,
       {required bool destructiveOnly}) {
+    if (deletedMessages.contains(messageRef)) return true;
     if (_restricted(messages[messageRef], destructiveOnly: destructiveOnly)) {
       return true;
     }

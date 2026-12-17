@@ -29,7 +29,7 @@
   } = $props();
 
   import { categories } from '$lib/reports/categories';
-  let category = $state<(typeof categories)[number][0]>('spam');
+  let category = $state<(typeof categories)[number]>('spam');
   let description = $state('');
   let disclosureAcknowledged = $state(false);
   let busy = $state(false);
@@ -342,8 +342,8 @@
       <label>
         {$t('ui_reason_f81ab834')}
         <select bind:value={category} disabled={busy || Boolean(createdReportId)}>
-          {#each categories as [value, label] (value)}
-            <option {value}>{label}</option>
+          {#each categories as value (value)}
+            <option {value}>{$t('reports_' + value)}</option>
           {/each}
         </select>
       </label>
@@ -446,7 +446,7 @@
   }
   .report-dialog {
     box-sizing: border-box;
-    width: min(600px, 100%);
+    width: min(680px, 100%);
     max-height: 90dvh;
     overflow-y: auto;
     border: 1px solid var(--line);
@@ -511,6 +511,7 @@
   label {
     display: grid;
     gap: 0.55rem;
+    min-width: 0;
   }
   form {
     gap: 1rem;
@@ -573,5 +574,19 @@
   }
   .report-error {
     color: var(--danger, #ef6767);
+  }
+  @media (max-width: 420px) {
+    .report-backdrop {
+      padding-inline: 0.5rem;
+    }
+    .report-dialog {
+      padding-inline: 0.85rem;
+    }
+    select {
+      min-width: 0;
+      padding-inline: 0.4rem;
+      font-size: clamp(0.8125rem, 4vw, 0.875rem);
+      font-weight: 400;
+    }
   }
 </style>

@@ -56,10 +56,31 @@ extension InstanceAdministrationRepository on KaedeRepository {
     );
   }
 
-  Future<List<AdministrationReport>> administrationReports() async =>
-      (await api.getList('/api/v1/administration/reports'))
+  Future<({List<AdministrationReport> items, int page, int pages})>
+      administrationReports({
+    required String scope,
+    required String query,
+    required String sort,
+    required String status,
+    required int page,
+  }) async {
+    final data =
+        await api.getJson('/api/v1/administration/reports/queue', query: {
+      'scope': scope,
+      'query': query.trim(),
+      'sort': sort,
+      'status': status,
+      'page': page,
+    });
+    return (
+      items: (data['items']! as List<Object?>)
+          .cast<AdministrationJson>()
           .map(AdministrationReport.fromJson)
-          .toList(growable: false);
+          .toList(growable: false),
+      page: data['page']! as int,
+      pages: ((data['total']! as int) / (data['size']! as int)).ceil(),
+    );
+  }
 
   Future<AdministrationReport> updateAdministrationReport({
     required String reportId,

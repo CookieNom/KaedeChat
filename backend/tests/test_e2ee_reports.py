@@ -5,11 +5,12 @@ import json
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException, Response
 from pydantic import ValidationError
+from sqlalchemy import create_engine
 
 from app.admin.auth import AdminPrincipal
 from app.api import admin_portal
@@ -453,7 +454,7 @@ async def test_create_message_report_bundles_attachment_metadata(
             author_domain="alpha.localhost",
             channel_id=2,
             channel_domain="alpha.localhost",
-            content="message with media",
+            content="👍 <a:wave:42@beta.localhost> <:wave:42@alpha.localhost>",
             e2ee=None,
             deleted_at=None,
             created_at=timestamp,
@@ -482,6 +483,14 @@ async def test_create_message_report_bundles_attachment_metadata(
     class MessageReportSession:
         def __init__(self) -> None:
             self.added: AbuseReport | None = None
+
+        async def execute(self, statement: Any) -> list[tuple[object, ...]]:
+            query = str(statement.compile(compile_kwargs={"literal_binds": True}))
+            assert "42, 'beta.localhost'" in query
+            assert "42, 'alpha.localhost'" in query
+            if "application_emojis" in query:
+                return [(42, "alpha.localhost", "wave", False, "a" * 64, 31, "Bot", True)]
+            return [(42, "beta.localhost", "renamed", True, "b" * 64, 32, "Friends", True)]
 
         async def get(self, model: type[object], _key: object) -> object | None:
             return message if model is Message else None
@@ -523,8 +532,92 @@ async def test_create_message_report_bundles_attachment_metadata(
     assert session.added is not None
     assert session.added.target_ref == "1@alpha.localhost"
     assert session.added.evidence["attachment_ref"] == "9@alpha.localhost"
+    assert "custom_emojis" not in result
+    assert session.added.evidence["content"] == message.content
+    emojis = session.added.evidence["custom_emojis"]
+    assert emojis["42@alpha.localhost"]["source_type"] == "application"
+    assert emojis["42@beta.localhost"] == {
+        "name": "renamed",
+        "animated": True,
+        "media_hash": "b" * 64,
+        "available": True,
+        "source_type": "guild",
+        "source_ref": "32@beta.localhost",
+        "source_name": "Friends",
+    }
     bundled = cast(list[dict[str, Any]], session.added.evidence["attachments"])
     assert bundled[0]["content_type"] == "image/png"
+
+
+@pytest.mark.asyncio
+async def test_only_reporter_can_request_saved_message_text() -> None:
+    report = AbuseReport(
+        id=12,
+        reporter_id=7,
+        reporter_domain="home.test",
+        target_type="message",
+        message_ref="9@home.test",
+        evidence={"content": "saved text", "context_messages": [{"content": "private"}]},
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    session = AsyncMock()
+    session.scalars.side_effect = [[report], ["9@home.test"], ["9@home.test"]]
+    session.get.return_value = report
+    user = SimpleNamespace(id=7, origin_domain="home.test")
+    auth = cast(Any, SimpleNamespace(user=user))
+    [summary] = await admin_portal.my_reports(auth, session)
+    assert summary["has_message"] is True
+    assert "saved text" not in str(summary)
+    assert await admin_portal.my_report_message(12, Response(), auth, session) == {
+        "content": "saved text"
+    }
+    session.scalars.side_effect = [[report], [], []]
+    assert (await admin_portal.my_reports(auth, session))[0]["has_message"] is False
+    with pytest.raises(HTTPException) as hidden:
+        await admin_portal.my_report_message(12, Response(), auth, session)
+    assert hidden.value.status_code == 404
+    for user.id, user.origin_domain in [(8, "home.test"), (7, "other.test")]:
+        with pytest.raises(HTTPException) as raised:
+            await admin_portal.my_report_message(12, Response(), auth, session)
+        assert raised.value.status_code == 404
+    session.scalars.side_effect = [[report]]
+    report.evidence["content"] = " "
+    assert (await admin_portal.my_reports(auth, session))[0]["has_message"] is False
+
+
+@pytest.mark.asyncio
+async def test_saved_text_is_blocked_during_review_even_before_message_projection() -> None:
+    reports = [
+        AbuseReport(
+            id=i,
+            target_type="message",
+            message_ref=f"{i}@home.test",
+            evidence={"content": "snapshot"},
+        )
+        for i in range(1, 7)
+    ]
+    with create_engine("sqlite://").connect() as connection:
+        connection.exec_driver_sql(
+            "CREATE TABLE messages (id INTEGER, origin_domain TEXT, safety_state TEXT)"
+        )
+        connection.exec_driver_sql("""
+            INSERT INTO messages VALUES
+            (1, 'home.test', NULL), (2, 'home.test', 'pending_review'),
+            (3, 'home.test', 'removed'), (4, 'home.test', NULL),
+            (5, 'home.test', NULL), (6, 'other.test', NULL)
+        """)
+        connection.exec_driver_sql(
+            "CREATE TABLE child_safety_cases (id INTEGER, message_ref TEXT, status TEXT)"
+        )
+        connection.exec_driver_sql("""
+            INSERT INTO child_safety_cases VALUES
+            (1, '1@home.test', 'dismissed'), (2, '4@home.test', 'pending'),
+            (3, '5@home.test', 'confirmed')
+        """)
+        session = AsyncMock()
+        session.scalars.side_effect = connection.scalars
+        assert await admin_portal.reporter_message_texts(session, reports) == {1: "snapshot"}
 
 
 @pytest.mark.asyncio
@@ -611,8 +704,75 @@ async def test_remote_guild_message_report_is_forwarded_to_channel_authority(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["task", "forum_post"])
+@pytest.mark.parametrize("outcome", ["retry", "unsupported", "csam"])
+async def test_remote_content_report_delivery(
+    monkeypatch: pytest.MonkeyPatch, target: str, outcome: str
+) -> None:
+    evidence = {"guild_ref": "1@remote.test", "content": "Local snapshot"}
+    if target == "forum_post":
+        evidence["starter_ref"] = "6@author.test"
+    monkeypatch.setattr(
+        admin_portal, "content_report_evidence", AsyncMock(return_value=(evidence, "plaintext"))
+    )
+    monkeypatch.setattr(admin_portal, "enforce_keyed_rate_limit", AsyncMock())
+    monkeypatch.setattr("app.safety.enforcement.intake_report", AsyncMock())
+    send = AsyncMock(
+        side_effect=[
+            SimpleNamespace(status_code=422 if outcome == "unsupported" else 503),
+            SimpleNamespace(status_code=201),
+        ]
+    )
+    monkeypatch.setattr(admin_portal, "signed_request", send)
+    monkeypatch.setattr(
+        admin_portal, "decode_federation_response_json", lambda *_args, **_kwargs: {"id": "98"}
+    )
+    reporter = SimpleNamespace(id=4, origin_domain="home.test", is_local=True, account_type="human")
+    session = AsyncMock()
+
+    def stamp(report: AbuseReport) -> None:
+        report.created_at = report.updated_at = datetime.now(UTC)
+
+    session.add = Mock(side_effect=stamp)
+    result = await admin_portal.create_report(
+        ReportCreate(
+            target_type=cast(Any, target),
+            target_ref="3@remote.test",
+            category="csam" if outcome == "csam" else "spam",
+        ),
+        Response(),
+        cast(Any, SimpleNamespace(user=reporter)),
+        session,
+        AsyncMock(),
+        cast(Any, ReportSnowflake()),
+        cast(Any, SimpleNamespace(domain="home.test")),
+    )
+    report = session.add.call_args.args[0]
+    if outcome == "csam":
+        send.assert_not_awaited()
+        assert report.message_ref == evidence.get("starter_ref")
+    elif outcome == "unsupported":
+        send.assert_awaited_once()
+        assert result["delivery"] == "local_only"
+        assert report.status == "submitted"
+        assert "report_authority" not in report.evidence
+    else:
+        first, second = send.await_args_list
+        assert first.args[3] == "remote.test"
+        assert (
+            first.kwargs["payload"]["source_report_ref"]
+            == second.kwargs["payload"]["source_report_ref"]
+        )
+        assert "Local snapshot" not in str(first.kwargs["payload"])
+        assert result["delivery"] == "forwarded"
+        assert report.status == "awaiting_remote"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["message", "task", "forum_post"])
 async def test_channel_authority_stores_forwarded_report_from_remote_member(
     monkeypatch: pytest.MonkeyPatch,
+    target: str,
 ) -> None:
     timestamp = datetime(2026, 8, 25, 15, tzinfo=UTC)
     reporter = cast(
@@ -675,28 +835,43 @@ async def test_channel_authority_stores_forwarded_report_from_remote_member(
     monkeypatch.setattr(admin_portal, "load_channel_access", AsyncMock(return_value=object()))
     monkeypatch.setattr(admin_portal, "require_channel_permissions", AsyncMock(return_value=0))
 
-    result = await admin_portal.create_federated_report(
-        admin_portal.FederatedReportCreate(
-            target_type="message",
-            target_ref="1@gamma.localhost",
-            message_ref="1@gamma.localhost",
-            reporter_ref="4@alpha.localhost",
-            source_report_ref="123@alpha.localhost",
-            category="harassment",
-        ),
+    content_evidence = AsyncMock(
+        return_value=(
+            {"content": "authority-visible evidence", "guild_ref": "1@beta.localhost"},
+            "plaintext",
+        )
+    )
+    monkeypatch.setattr(admin_portal, "content_report_evidence", content_evidence)
+    request = admin_portal.FederatedReportCreate(
+        target_type=cast(Any, target),
+        target_ref="1@gamma.localhost",
+        message_ref=EntityRef("1@gamma.localhost") if target == "message" else None,
+        reporter_ref="4@alpha.localhost",
+        source_report_ref="123@alpha.localhost",
+        category="harassment",
+    )
+    args = (
         FederationPrincipal(origin="alpha.localhost", key_id="key"),
         cast(Any, session),
         cast(Any, object()),
         cast(Any, ReportSnowflake()),
         cast(Any, SimpleNamespace(domain="beta.localhost")),
     )
-
+    result = await admin_portal.create_federated_report(request, *args)
+    if target != "message":
+        content_evidence.assert_awaited_once()
+        content_evidence.return_value = ({"guild_ref": "9@unrelated.localhost"}, "plaintext")
+        with pytest.raises(HTTPException) as denied:
+            await admin_portal.create_federated_report(request, *args)
+        assert denied.value.status_code == 404
     assert result["status"] == "submitted"
     assert session.added is not None
     assert session.added.reporter_is_local is False
     assert session.added.reporter_domain == "alpha.localhost"
     assert session.added.evidence["source_report_ref"] == "123@alpha.localhost"
     assert session.added.evidence["content"] == "authority-visible evidence"
+    monkeypatch.setattr(session, "scalar", AsyncMock(side_effect=[None, session.added]))
+    assert await admin_portal.create_federated_report(request, *args) == result
 
 
 @pytest.mark.asyncio
@@ -1414,3 +1589,99 @@ def test_report_context_is_bounded_and_message_only() -> None:
     ]:
         with pytest.raises(ValidationError):
             ReportCreate(target_ref="3@alpha.localhost", category="spam", **fields)
+
+
+def test_report_requires_specific_sexual_content_reason() -> None:
+    target = {"target_type": "message", "target_ref": "3@alpha.localhost"}
+    for reason in ("revenge_porn", "unsolicited_sexual_content"):
+        report = ReportCreate.model_validate({**target, "category": reason})
+        assert report.category == reason
+    with pytest.raises(ValidationError, match="category"):
+        ReportCreate.model_validate({**target, "category": "sexual_content"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encrypted", [False, True])
+async def test_forum_report_keeps_title_without_disclosing_encrypted_body(
+    monkeypatch: pytest.MonkeyPatch, encrypted: bool
+) -> None:
+    domain = "alpha.localhost"
+    post = SimpleNamespace(
+        id=3,
+        origin_domain=domain,
+        name="Post title",
+        type=11,
+        guild_id=1,
+        guild_domain=domain,
+        parent_id=2,
+        parent_domain=domain,
+        owner_id=7,
+        owner_domain=domain,
+        starter_message_id=4,
+        starter_message_domain=domain,
+    )
+    starter = SimpleNamespace(
+        id=4,
+        origin_domain=domain,
+        channel_id=3,
+        channel_domain=domain,
+        deleted_at=None,
+        e2ee={"ciphertext": "opaque"} if encrypted else None,
+        content=None if encrypted else "Opening text",
+    )
+    session = AsyncMock()
+    session.get.side_effect = [SimpleNamespace(id=2, origin_domain=domain, type=15), starter]
+    monkeypatch.setattr(
+        admin_portal, "load_channel_access", AsyncMock(return_value=SimpleNamespace(channel=post))
+    )
+    monkeypatch.setattr(admin_portal, "require_channel_permissions", AsyncMock())
+    evidence, mode = await admin_portal.content_report_evidence(
+        session,
+        AsyncMock(),
+        cast(Any, SimpleNamespace(domain=domain)),
+        AsyncMock(),
+        ReportCreate(target_type="forum_post", target_ref=f"3@{domain}", category="spam"),
+    )
+    assert evidence["content"] == ("Post title" if encrypted else "Post title\nOpening text")
+    assert evidence["author_ref"] == f"7@{domain}"
+    assert mode == ("e2ee_metadata" if encrypted else "plaintext")
+    assert "opaque" not in json.dumps(evidence)
+
+
+@pytest.mark.asyncio
+async def test_task_report_requires_board_access_and_omits_file_urls(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    domain = "alpha.localhost"
+    session = AsyncMock()
+    session.get.return_value = SimpleNamespace(
+        channel_id=2,
+        channel_domain=domain,
+        guild_id=1,
+        guild_domain=domain,
+        creator_id=7,
+        creator_domain=domain,
+        title="Saved task",
+        description="Details",
+        custom_values={"files": [{"url": "https://example.com/private"}]},
+    )
+    access = AsyncMock()
+    permissions = AsyncMock(side_effect=HTTPException(status_code=403))
+    monkeypatch.setattr(admin_portal, "load_channel_access", access)
+    monkeypatch.setattr(admin_portal, "require_channel_permissions", permissions)
+    args = (
+        session,
+        AsyncMock(),
+        cast(Any, SimpleNamespace(domain=domain)),
+        AsyncMock(),
+        ReportCreate(target_type="task", target_ref=f"3@{domain}", category="spam"),
+    )
+    with pytest.raises(HTTPException) as denied:
+        await admin_portal.content_report_evidence(*args)
+    assert denied.value.status_code == 403
+    assert access.await_args.args[-1] == f"2@{domain}"
+    permissions.side_effect = None
+    evidence, _ = await admin_portal.content_report_evidence(*args)
+    assert evidence["content"] == "Saved task\nDetails"
+    assert "author_ref" not in evidence
+    assert "private" not in json.dumps(evidence)

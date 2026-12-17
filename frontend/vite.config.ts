@@ -18,6 +18,7 @@ const landingPage = normalizeLandingVariant(process.env.KAEDE_LANDING_PAGE);
 const operatorLegalConfig = resolveOperatorLegalConfig(process.env, landingPage);
 
 export default defineConfig({
+  worker: { format: 'es' },
   plugins: [
     sveltekit({
       adapter: adapter({ fallback: 'index.html' }),
@@ -53,6 +54,7 @@ export default defineConfig({
           // exact media.<authority> host. Runtime validation narrows each fetch.
           'connect-src': [
             'self',
+            'blob:',
             'wss:',
             'https:',
             'https://challenges.cloudflare.com',
@@ -72,6 +74,7 @@ export default defineConfig({
     })
   ],
   resolve: {
+    dedupe: ['mediabunny'],
     alias: { $lib: fileURLToPath(new URL('./src/lib', import.meta.url)) },
     ...(process.env.VITEST ? { conditions: ['browser'] } : {})
   },

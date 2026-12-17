@@ -19,6 +19,7 @@ import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/attachment_picker.dart';
+import 'package:kaede_mobile/src/features/shared/content_report.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
@@ -670,7 +671,7 @@ final class _ForumPostCard extends StatelessWidget {
                   ],
                   Expanded(
                     child: Text(
-                      post.name ?? 'Untitled post',
+                      post.name ?? L10n.of(context).forum_untitled,
                       maxLines: 2,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -678,6 +679,16 @@ final class _ForumPostCard extends StatelessWidget {
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: L10n.of(context).report_forum_post,
+                    icon: const Icon(Icons.flag_outlined, size: 20),
+                    onPressed: () async {
+                      await showContentReport(context,
+                          type: 'forum_post',
+                          reference: post.ref.wire,
+                          name: post.name);
+                    },
                   ),
                   if (!gallery && image != null) ...[
                     SizedBox(width: 12),
@@ -735,7 +746,8 @@ final class _ForumPostCard extends StatelessWidget {
                 children: [
                   Expanded(
                     child: Text(
-                      starter?.author?.name ?? 'Unknown author',
+                      starter?.author?.name ??
+                          L10n.of(context).forum_unknown_author,
                       maxLines: 1,
                       overflow: TextOverflow.ellipsis,
                       style: TextStyle(
@@ -1368,15 +1380,10 @@ final class _ForumAttachment {
 
 String _contentType(String filename) {
   final extension = filename.toLowerCase().split('.').lastOrNull;
-  return switch (extension) {
-    'png' => 'image/png',
-    'jpg' || 'jpeg' => 'image/jpeg',
-    'gif' => 'image/gif',
-    'webp' => 'image/webp',
-    'mp4' => 'video/mp4',
-    'webm' => 'video/webm',
-    'pdf' => 'application/pdf',
-    'txt' || 'md' => 'text/plain',
-    _ => 'application/octet-stream',
-  };
+  return attachmentMediaType(filename) ??
+      switch (extension) {
+        'pdf' => 'application/pdf',
+        'txt' || 'md' => 'text/plain',
+        _ => 'application/octet-stream',
+      };
 }

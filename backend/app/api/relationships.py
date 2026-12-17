@@ -186,7 +186,7 @@ async def request_friendship(
         await session.commit()
         await session.refresh(outgoing)
         await enqueue_best_effort(federation_deliver, target.origin_domain)
-        await notify_relationship(redis, auth.user, target, relation_type)
+        await notify_relationship(redis, auth.user, target, relation_type, notify_push=False)
         return relationship_payload(outgoing, target)
 
     incoming = await relationship(session, target, auth.user)
@@ -204,7 +204,7 @@ async def request_friendship(
             incoming.request_id = None
             await session.commit()
             await session.refresh(outgoing)
-            await notify_relationship(redis, auth.user, target, "friend")
+            await notify_relationship(redis, auth.user, target, "friend", notify_push=False)
             await notify_relationship(redis, target, auth.user, "friend")
             return relationship_payload(outgoing, target)
         raise HTTPException(status_code=409, detail={"code": "RELATIONSHIP_CONFLICT"})
@@ -218,7 +218,7 @@ async def request_friendship(
         await session.rollback()
         current = await reconcile_local_relationship_race(session, auth.user, target)
         relation_type = current.type
-    await notify_relationship(redis, auth.user, target, relation_type)
+    await notify_relationship(redis, auth.user, target, relation_type, notify_push=False)
     await notify_relationship(
         redis, target, auth.user, "friend" if relation_type == "friend" else "pending_in"
     )
@@ -253,7 +253,7 @@ async def accept_friendship(
         await session.commit()
         await session.refresh(incoming)
         await enqueue_best_effort(federation_deliver, target.origin_domain)
-        await notify_relationship(redis, auth.user, target, "friend")
+        await notify_relationship(redis, auth.user, target, "friend", notify_push=False)
         return relationship_payload(incoming, target)
     outgoing = await relationship(session, target, auth.user)
     if outgoing is None or outgoing.type != "pending_out":
@@ -264,7 +264,7 @@ async def accept_friendship(
     outgoing.request_id = None
     await session.commit()
     await session.refresh(incoming)
-    await notify_relationship(redis, auth.user, target, "friend")
+    await notify_relationship(redis, auth.user, target, "friend", notify_push=False)
     await notify_relationship(redis, target, auth.user, "friend")
     return relationship_payload(incoming, target)
 

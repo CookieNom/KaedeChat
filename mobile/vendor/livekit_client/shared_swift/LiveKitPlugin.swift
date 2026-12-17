@@ -374,9 +374,15 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         let automatic = args["automatic"] as? Bool ?? false
         let selectCategoryByEngineState = args["selectCategoryByEngineState"] as? Bool ?? false
         let forceSpeakerOutput = args["forceSpeakerOutput"] as? Bool ?? false
+        let route = args["route"] as? String
+        if route == "phone" || route == "bluetooth" {
+            // Use the duplex call port, not a separate media-only output.
+            configuration.categoryOptions.remove(.allowBluetoothA2DP)
+        }
         audioEngineObserver?.updatePolicy(configuration,
                                           automaticManagementEnabled: automatic,
                                           selectCategoryByEngineState: selectCategoryByEngineState,
+                                          route: route,
                                           forceSpeakerOutput: forceSpeakerOutput)
 
         let shouldApplyNow = !automatic || (audioEngineObserver?.isSessionActive ?? false)
@@ -808,6 +814,30 @@ public class LiveKitPlugin: NSObject, FlutterPlugin {
         }
 
         switch call.method {
+        #if os(iOS)
+        case "callAudioDevices":
+            let session = AVAudioSession.sharedInstance()
+            var devices = ["speaker": "Speaker"]
+            if UIDevice.current.userInterfaceIdiom == .phone {
+                devices["phone"] = "Phone"
+            }
+            for input in session.availableInputs ?? [] where input.portType == .bluetoothHFP {
+                devices["bluetooth"] = input.portName
+                break
+            }
+            if let output = session.currentRoute.outputs.first {
+                switch output.portType {
+                case .builtInReceiver: devices["selected"] = "phone"
+                case .builtInSpeaker: devices["selected"] = "speaker"
+                case .bluetoothHFP, .bluetoothA2DP, .bluetoothLE:
+                    // A playout-only session may have no available inputs.
+                    devices["bluetooth"] = devices["bluetooth"] ?? output.portName
+                    devices["selected"] = "bluetooth"
+                default: break
+                }
+            }
+            result(devices)
+        #endif
         case "configureNativeAudio":
             handleConfigureNativeAudio(args: args, result: result)
         case "setAppleAudioSessionAutomaticManagementEnabled":
@@ -902,6 +932,7 @@ extension LiveKitPlugin {
     /// Applies an `RTCAudioSessionConfiguration` to the shared `RTCAudioSession`.
     /// Returns `nil` on success or the thrown error. Safe to call on any thread.
     static func applyAudioSessionConfiguration(_ configuration: RTCAudioSessionConfiguration,
+                                               route: String?,
                                                forceSpeakerOutput: Bool,
                                                isActive: Bool) -> Error? {
         let rtcSession = RTCAudioSession.sharedInstance()
@@ -930,7 +961,27 @@ extension LiveKitPlugin {
             // session is active during a call even though isActive is false.
             if configuration.category == AVAudioSession.Category.playAndRecord.rawValue {
                 do {
-                    try rtcSession.overrideOutputAudioPort(forceSpeakerOutput ? .speaker : .none)
+                    // HFP input and output travel together. Clear the old
+                    // speaker override before selecting the new call port.
+                    let session = AVAudioSession.sharedInstance()
+                    if !forceSpeakerOutput {
+                        try rtcSession.overrideOutputAudioPort(.none)
+                    }
+                    if let route = route {
+                        let port: AVAudioSession.Port?
+                        switch route {
+                        case "phone": port = .builtInMic
+                        case "bluetooth": port = .bluetoothHFP
+                        default: port = nil
+                        }
+                        let input = session.availableInputs?.first { $0.portType == port }
+                        if session.preferredInput?.uid != input?.uid {
+                            try session.setPreferredInput(input)
+                        }
+                    }
+                    if forceSpeakerOutput {
+                        try rtcSession.overrideOutputAudioPort(.speaker)
+                    }
                 } catch {
                     // Before the external call system activates the session the
                     // override can fail. Tolerate it, the configuration itself
@@ -996,6 +1047,7 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     // options and speaker preference. False for an explicit per-platform
     // override or manual mode, where the config is applied verbatim.
     private var selectCategoryByEngineState = false
+    private var route: String?
     private var forceSpeakerOutput = false
     private var isAutomaticManagementEnabled = true
     // False when an external call system (CallKit) owns session activation:
@@ -1043,12 +1095,14 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     func updatePolicy(_ configuration: RTCAudioSessionConfiguration,
                       automaticManagementEnabled: Bool,
                       selectCategoryByEngineState: Bool,
+                      route: String?,
                       forceSpeakerOutput: Bool) {
         let cachedConfiguration = copyConfiguration(configuration)
         lock.lock()
         self.cachedConfiguration = cachedConfiguration
         self.isAutomaticManagementEnabled = automaticManagementEnabled
         self.selectCategoryByEngineState = selectCategoryByEngineState
+        self.route = route
         self.forceSpeakerOutput = forceSpeakerOutput
         lock.unlock()
     }
@@ -1059,11 +1113,13 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
     func applyCachedConfiguration() -> Error? {
         lock.lock()
         let resolved = effectiveConfigurationLocked(isRecordingEnabled: lastIsRecordingEnabled)
+        let route = self.route
         let forceSpeakerOutput = self.forceSpeakerOutput
         let isActive = isSessionActivationEnabled
         lock.unlock()
         guard let resolved else { return nil }
         return LiveKitPlugin.applyAudioSessionConfiguration(resolved.configuration,
+                                                            route: route,
                                                             forceSpeakerOutput: forceSpeakerOutput,
                                                             isActive: isActive)
     }
@@ -1072,12 +1128,14 @@ class LKAudioEngineObserver: NSObject, RTCAudioDeviceModuleDelegate {
         lock.lock()
         let shouldManageSession = isAutomaticManagementEnabled
         let resolved = effectiveConfigurationLocked(isRecordingEnabled: isRecordingEnabled)
+        let route = self.route
         let forceSpeakerOutput = self.forceSpeakerOutput
         let isActive = isSessionActivationEnabled
         lock.unlock()
 
         guard shouldManageSession, let resolved else { return nil }
         guard let error = LiveKitPlugin.applyAudioSessionConfiguration(resolved.configuration,
+                                                                       route: route,
                                                                        forceSpeakerOutput: forceSpeakerOutput,
                                                                        isActive: isActive)
         else { return nil }

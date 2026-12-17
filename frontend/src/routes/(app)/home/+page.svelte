@@ -18,7 +18,11 @@
     isRelationshipMutating,
     changeRelationship
   } from '$lib/chat/relationship-actions.svelte';
-  import { markConversationsRead } from '$lib/notifications/read-actions';
+  import {
+    canMarkUnread,
+    markConversationUnread,
+    markConversationsRead
+  } from '$lib/notifications/read-actions';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { apiErrorMessage } from '$lib/api/errors';
   import { firstNavigableChannel } from '$lib/chat/channels';
@@ -733,7 +737,7 @@
     if (groupBusy) return;
     groupBusy = true;
     try {
-      await leaveGroupDm(target);
+      if (!(await leaveGroupDm(target))) return;
       directMessages = directMessages.filter((item) => !sameEntity(item, target));
     } catch (caught) {
       error = userErrorMessage(caught, $t('ui_could_not_leave_this_group_try_again_0845f089'));
@@ -742,21 +746,24 @@
     }
   }
 
-  async function markDmRead(target: Channel) {
+  async function setDmUnread(target: Channel, unread: boolean) {
     const key = entityKey(target);
     if (markingDmReadKey) return;
     const generation = loadGeneration;
     markingDmReadKey = key;
     error = '';
     try {
-      await markConversationsRead({ channel: entityRef(target) });
+      if (unread) await markConversationUnread(target, () => generation === loadGeneration);
+      else await markConversationsRead({ channel: entityRef(target) });
       if (generation !== loadGeneration) return;
       readStates = [...chatEntities.readStates.values];
     } catch (caught) {
       if (generation !== loadGeneration) return;
       error = userErrorMessage(
         caught,
-        $t('ui_could_not_mark_the_channel_as_read_try_again_a173f51d')
+        unread
+          ? $t('chat_mark_unread_error')
+          : $t('ui_could_not_mark_the_channel_as_read_try_again_a173f51d')
       );
     } finally {
       if (markingDmReadKey === key) markingDmReadKey = null;
@@ -1140,7 +1147,7 @@
             {/if}
           </span>
           <span class="dm-list-label"
-            ><strong>{dmTitle(channel)}</strong>
+            ><strong>{dmTitle(channel, currentUser)}</strong>
             {#if channel.continuation_requester}<small
                 >{$t('dm_privacy_asked', { name: channel.continuation_requester })}</small
               >{/if}</span
@@ -1637,7 +1644,10 @@
     onViewProfile={(user, position) => {
       openUserProfile(user, position);
     }}
-    onMarkRead={(target) => markDmRead(target)}
+    onMarkRead={(target) => setDmUnread(target, false)}
+    onMarkUnread={canMarkUnread(unreadFor(dmContextMenu.channel))
+      ? (target) => setDmUnread(target, true)
+      : undefined}
     onRelationshipsChanged={(updated) => {
       relationships = updated;
       relationshipRevision += 1;

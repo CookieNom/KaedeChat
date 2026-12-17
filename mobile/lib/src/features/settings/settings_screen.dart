@@ -1402,7 +1402,15 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             value: _opusDtx,
             onChanged: _setOpusDtx,
           ),
-          const DebugSettings(),
+          DebugSettings(
+              database: ref.read(mobileControllerProvider.notifier).database,
+              account: ref
+                  .read(mobileControllerProvider.notifier)
+                  .api
+                  .tokens
+                  ?.accountKey,
+              clearCache:
+                  ref.read(mobileControllerProvider.notifier).clearDeviceCache),
           SettingsSectionHeader(
             L10n.of(context).ui_developer_34a3d9ed,
             subheading: L10n.of(context)

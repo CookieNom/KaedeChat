@@ -413,6 +413,53 @@ it('clears the DM call stage cleanly when joining an already-ended call', async 
   });
 });
 
+it('marks an inactive DM unread without moving the active conversation', async () => {
+  let unread = false;
+  api.mockImplementation(async (path: string, init?: RequestInit) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return ['2', '3'].map((id) => ({
+        id,
+        origin_domain: 'chat.example',
+        guild_id: null,
+        type: 1,
+        recipients: [{ ...peer, id: '1' + id }],
+        encryption_mode: 'plaintext'
+      }));
+    if (path === '/users/@me/read-states')
+      return [
+        {
+          channel_id: '3',
+          channel_domain: 'chat.example',
+          last_message_id: '42',
+          last_message_domain: 'remote.example',
+          unread,
+          mention_count: 0
+        }
+      ];
+    if (path === '/channels/3%40chat.example/ack') {
+      unread = JSON.parse(String(init?.body)).mark_unread;
+      return;
+    }
+    if (path === room + '/calls/active') return { call: null, joined: false };
+    return [];
+  });
+  chatEntities.ingestCurrentUser(viewer);
+  initializeE2EE.mockResolvedValue(null);
+  component = mount(Route, { target: document.body });
+  const links = () => document.querySelectorAll<HTMLAnchorElement>('.home-dm-list a');
+  await vi.waitFor(() => expect(links()).toHaveLength(2));
+  const other = Array.from(links()).find((link) => link.href.includes('/home/3'))!;
+  other.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+  flushSync();
+  const action = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
+    (item) => item.textContent?.includes('Mark Unread')
+  );
+  action!.click();
+  await vi.waitFor(() => expect(other.querySelector('.unread-badge')).not.toBeNull());
+  expect(document.querySelector('.read-position-banner')).toBeNull();
+});
+
 it('opens the DM sidebar context menu inside an active conversation to view profile, remove or add a friend, and block or unblock', async () => {
   const otherFriend = {
     ...viewer,
@@ -524,19 +571,19 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   expect(document.querySelector('[role="log"]')?.textContent).toContain('See you on Saturday');
 
   // Right-click the currently open 1:1 DM: opens menu directly on /home/[dmId]
-  // without redundant "Open conversation", and supports View profile + Remove friend + Block user.
+  // without redundant "Open Conversation", and supports View Profile + Remove Friend + Block User.
   activeDmLink.dispatchEvent(
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
   );
   flushSync();
-  expect(menuItem('Leave group')).toBeUndefined();
-  expect(menuItem('Open conversation')).toBeUndefined();
-  expect(menuItem('View profile')).toBeDefined();
-  expect(menuItem('Remove friend')).toBeDefined();
-  expect(menuItem('Block user')).toBeDefined();
+  expect(menuItem('Leave Group')).toBeUndefined();
+  expect(menuItem('Open Conversation')).toBeUndefined();
+  expect(menuItem('View Profile')).toBeDefined();
+  expect(menuItem('Remove Friend')).toBeDefined();
+  expect(menuItem('Block User')).toBeDefined();
 
-  // View profile opens UserProfileCard for that friend.
-  menuItem('View profile')!.click();
+  // View Profile opens UserProfileCard for that friend.
+  menuItem('View Profile')!.click();
   flushSync();
   await vi.waitFor(() =>
     expect(document.querySelector('[aria-label="Peer\'s profile"]')).not.toBeNull()
@@ -551,8 +598,8 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
       new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
     );
     flushSync();
-    await vi.waitFor(() => expect(menuItem('Remove friend')?.disabled).toBe(false));
-    menuItem('Remove friend')!.click();
+    await vi.waitFor(() => expect(menuItem('Remove Friend')?.disabled).toBe(false));
+    menuItem('Remove Friend')!.click();
     flushSync();
     return document.querySelector<HTMLDialogElement>('dialog[open]')!;
   };
@@ -589,10 +636,10 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
   );
   flushSync();
-  expect(menuItem('Remove friend')).toBeUndefined();
-  expect(menuItem('Block user')).toBeDefined();
+  expect(menuItem('Remove Friend')).toBeUndefined();
+  expect(menuItem('Block User')).toBeDefined();
 
-  menuItem('Add friend')!.click();
+  menuItem('Add Friend')!.click();
   await vi.waitFor(() => {
     expect(chatEntities.relationships.get('8@chat.example')?.type).toBe('pending_out');
   });
@@ -604,17 +651,17 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 120 })
   );
   flushSync();
-  expect(menuItem('Add friend')).toBeUndefined();
-  expect(menuItem('Friend request sent')?.disabled).toBe(true);
+  expect(menuItem('Add Friend')).toBeUndefined();
+  expect(menuItem('Friend Request Sent')?.disabled).toBe(true);
 
-  // Right-click a different friend DM: includes "Open conversation", blocks with in-flight guard, then swaps to "Unblock".
+  // Right-click a different friend DM: includes "Open Conversation", blocks with in-flight guard, then swaps to "Unblock".
   otherDmLink.dispatchEvent(
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 160 })
   );
   flushSync();
-  expect(menuItem('Open conversation')).toBeDefined();
-  expect(menuItem('Remove friend')).toBeDefined();
-  menuItem('Block user')!.click();
+  expect(menuItem('Open Conversation')).toBeDefined();
+  expect(menuItem('Remove Friend')).toBeDefined();
+  menuItem('Block User')!.click();
   flushSync();
   const block = document.querySelector<HTMLDialogElement>('dialog[open]')!;
   expect(block.textContent).toContain('@OtherFriend@remote.example');
@@ -626,16 +673,16 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 160 })
   );
   flushSync();
-  expect(menuItem('Block user')?.disabled).toBe(true);
-  expect(menuItem('Remove friend')?.disabled).toBe(true);
+  expect(menuItem('Block User')?.disabled).toBe(true);
+  expect(menuItem('Remove Friend')?.disabled).toBe(true);
 
   resolveBlock();
   await vi.waitFor(() => expect(chatEntities.isBlocked(otherFriend)).toBe(true));
 
-  // Once blocked, "Remove friend" and "Block user" are replaced by "Unblock".
-  expect(menuItem('Remove friend')).toBeUndefined();
-  expect(menuItem('Block user')).toBeUndefined();
-  expect(menuItem('Add friend')).toBeUndefined();
+  // Once blocked, "Remove Friend" and "Block User" are replaced by "Unblock".
+  expect(menuItem('Remove Friend')).toBeUndefined();
+  expect(menuItem('Block User')).toBeUndefined();
+  expect(menuItem('Add Friend')).toBeUndefined();
   expect(menuItem('Unblock')?.disabled).toBe(false);
   menuItem('Unblock')!.click();
   await vi.waitFor(() => expect(chatEntities.isBlocked(otherFriend)).toBe(false));
@@ -645,15 +692,16 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
     new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 80, clientY: 200 })
   );
   flushSync();
-  expect(menuItem('Open conversation')).toBeDefined();
-  expect(menuItem('View profile')).toBeUndefined();
-  expect(menuItem('Add friend')).toBeUndefined();
-  expect(menuItem('Remove friend')).toBeUndefined();
-  expect(menuItem('Block user')).toBeUndefined();
+  expect(menuItem('Open Conversation')).toBeDefined();
+  expect(menuItem('View Profile')).toBeUndefined();
+  expect(menuItem('Add Friend')).toBeUndefined();
+  expect(menuItem('Remove Friend')).toBeUndefined();
+  expect(menuItem('Block User')).toBeUndefined();
   const confirm = vi.fn(() => true);
   vi.stubGlobal('confirm', confirm);
   try {
-    menuItem('Leave group')!.click();
+    menuItem('Leave Group')!.click();
+    expect(confirm).toHaveBeenCalledTimes(1);
     expect(confirm).toHaveBeenCalledWith('Are you sure you want to leave Study Group?');
     expect(api).toHaveBeenCalledWith('/users/@me/channels/4%40chat.example/group/leave', {
       method: 'POST'
@@ -698,16 +746,49 @@ it('keeps the member menu inside group settings and opens profiles on left click
   expect(rows).toHaveLength(2);
   expect(rows[0].textContent).toContain('Owner');
   expect(rows[1].textContent).toContain(peer.username);
+  const actions = members.querySelectorAll<HTMLButtonElement>('button[aria-haspopup="menu"]');
+  expect(actions).toHaveLength(2);
+  chatEntities.relationships.upsert({
+    type: 'pending_in',
+    user: peer,
+    created_at: '2026-01-01T00:00:00Z',
+    updated_at: '2026-01-01T00:00:00Z'
+  });
+  for (const trigger of actions) {
+    trigger.click();
+    flushSync();
+    const menu = document.querySelector('[role="menu"]')!;
+    expect(menu.textContent).toContain('Copy User ID');
+    expect(menu.textContent?.includes('Message')).toBe(trigger === actions[1]);
+    expect(menu.textContent?.includes('Accept Friend Request')).toBe(trigger === actions[1]);
+    expect(menu.textContent).not.toContain('Add Friend');
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    flushSync();
+    expect(document.activeElement).toBe(trigger);
+  }
   members.querySelector<HTMLButtonElement>('[aria-label="Group settings"]')!.click();
   flushSync();
   const dialog = document.querySelector<HTMLDialogElement>('.group-dm-dialog')!;
+  const confirm = vi.fn(() => false);
+  vi.stubGlobal('confirm', confirm);
+  try {
+    api.mockClear();
+    dialog.querySelector<HTMLButtonElement>('.group-member-action')!.click();
+    expect(confirm).toHaveBeenCalledWith('Are you sure you want to remove Peer from this group?');
+    dialog.querySelector<HTMLButtonElement>('.group-leave-button')!.click();
+    expect(confirm).toHaveBeenCalledWith('Are you sure you want to leave Study Group?');
+    expect(api).not.toHaveBeenCalled();
+    expect(dialog.open).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
   const [self, other] = dialog.querySelectorAll<HTMLButtonElement>('.group-member-profile');
   for (const row of [self, other]) {
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     flushSync();
     const menu = dialog.querySelector('[role="menu"]')!;
-    expect(menu.textContent).toContain('View profile');
-    expect(menu.textContent?.includes('Block user')).toBe(row === other);
+    expect(menu.textContent).toContain('View Profile');
+    expect(menu.textContent?.includes('Block User')).toBe(row === other);
     expect(menu.textContent?.includes('Message')).toBe(row === other);
     expect(menu.textContent).not.toContain('Ban');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));

@@ -27,12 +27,13 @@ extension TrackerMediaRepository on KaedeRepository {
     }
 
     checkActive();
-    final prepared = await prepareImageFile(file, contentType);
+    final detected = await detectImageFileContentType(file, contentType);
+    final prepared = await prepareImageFile(file, detected);
     try {
       checkActive();
       final ticket = await trackerMedia(channel, 'ticket', {
         'filename': filename,
-        'content_type': contentType,
+        'content_type': detected,
         'size': await prepared.file.length(),
       });
       checkActive();
@@ -43,7 +44,8 @@ extension TrackerMediaRepository on KaedeRepository {
         throw const UserInputException(
             'The server returned an invalid upload ticket.');
       }
-      await api.putPresignedFile(url, prepared.file, contentType: contentType,
+      await api.putPresignedFile(url, prepared.file,
+          contentType: ticket['content_type'] as String? ?? detected,
           onProgress: (sent, total) {
         checkActive();
         onProgress?.call(sent, total);

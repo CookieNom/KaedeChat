@@ -1,4 +1,5 @@
 import io
+import struct
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -20,6 +21,7 @@ from app.core.settings import Settings
 from app.core.types import EntityRef
 from app.db.models import Attachment, Channel, Guild, Role, User
 from app.media.jobs import image_derivatives_are_current
+from app.media.photodna import PhotoDNAInputRejected, inspect_image_for_photodna
 from app.media.processing import (
     IMAGE_PIPELINE_VERSION,
     MediaValidationError,
@@ -203,6 +205,18 @@ async def test_external_bucket_creation_uses_region_and_temporary_credentials(
         (b"\x89PNG\r\n\x1a\nrest", "image/png"),
         (b"\xff\xd8\xffrest", "image/jpeg"),
         (b"GIF89arest", "image/gif"),
+        (b"\0\0\0\x18ftypqt  ", "video/quicktime"),
+        (b"\0\0\0\x18ftypM4V ", "video/mp4"),
+        (b"\0\0\0\x18ftyp3gp5", "video/3gpp"),
+        (b"\0\0\0\x14ftypmif1\0\0\0\0heic", "image/heic"),
+        (b"\0\0\0\x14ftypmif1\0\0\0\0avif", "image/avif"),
+        (b"\0\0\0\x10ftypmp42\0\0\0\0avif", "video/mp4"),
+        (b"\0\0\0\x18ftypcrx ", "application/octet-stream"),
+        (b"\x1aE\xdf\xa3\x42\x82\x88matroska", "video/x-matroska"),
+        (b"RIFF\0\0\0\0AVI ", "video/x-msvideo"),
+        (b"FLV\x01", "video/x-flv"),
+        (b"\x47" + b"\0" * 187, "application/octet-stream"),
+        ((b"\x47" + b"\0" * 187) * 3, "video/mp2t"),
         (b"%PDF-1.7", "application/pdf"),
         (b"plain text", "text/plain"),
         (b"MZ" + b"\0" * 30, "application/x-executable"),
@@ -219,6 +233,11 @@ def test_declared_mime_cannot_smuggle_active_content() -> None:
         validate_detected_type("image/png", "text/html")
     with pytest.raises(MediaValidationError):
         normalize_declared_type("image/svg+xml")
+    with pytest.raises(MediaValidationError):
+        validate_detected_type("video/mp4", "image/heic")
+    validate_detected_type(normalize_declared_type("video/x-m4v"), "video/quicktime")
+    validate_detected_type(normalize_declared_type("image/apng"), "image/png")
+    validate_detected_type("image/heic", "image/jpeg")
 
 
 @pytest.mark.parametrize("container", ["mp4", "webm"])
@@ -782,18 +801,54 @@ def test_webhook_token_generation_returns_distinct_tokens_and_hashes() -> None:
     assert token_digest(first) != token_digest(second)
 
 
-def test_image_pipeline_emits_safe_metadata_and_preserves_animation() -> None:
+@pytest.mark.parametrize(
+    ("image_format", "mime"),
+    [("HEIF", "image/heic"), ("TIFF", "image/tiff"), ("BMP", "image/bmp")],
+)
+def test_still_image_scan_and_preview(image_format: str, mime: str) -> None:
     source = io.BytesIO()
-    frames = [Image.new("RGB", (320, 180), color) for color in ("red", "blue", "green")]
+    exif = Image.Exif()
+    exif[271] = "private camera"
+    exif[274] = 6
+    Image.new("RGB", (160, 120), "red").save(source, format=image_format, exif=exif.tobytes())
+    data = source.getvalue()
+    assert sniff_content_type(data) == mime
+    assert inspect_image_for_photodna(data).frames == 1
+    derivatives, _, _, width, height = image_derivatives(data, sizes=(160,))
+    assert (width, height) == ((160, 120) if image_format == "BMP" else (120, 160))
+    with Image.open(io.BytesIO(derivatives[0].content)) as rendered:
+        assert not rendered.getexif()
+        assert rendered.size == (width, height)
+
+
+def test_multipage_tiff_is_rejected_before_scanning_or_previewing() -> None:
+    source = io.BytesIO()
+    page = Image.new("RGB", (160, 120), "red")
+    page.save(source, format="TIFF", save_all=True, append_images=[page.copy()])
+    with pytest.raises(PhotoDNAInputRejected):
+        inspect_image_for_photodna(source.getvalue())
+    with pytest.raises(MediaValidationError):
+        image_derivatives(source.getvalue())
+
+
+@pytest.mark.parametrize("image_format", ["GIF", "PNG", "AVIF", "WEBP"])
+def test_image_pipeline_emits_safe_metadata_and_preserves_animation(image_format: str) -> None:
+    source = io.BytesIO()
+    frames = [Image.new("RGBA", (320, 180), color) for color in ("red", "blue", "green")]
+    if image_format != "GIF":
+        frames[0].putalpha(128)
     frames[0].save(
         source,
-        format="GIF",
+        format=image_format,
         save_all=True,
         append_images=frames[1:],
         duration=[100, 200, 300],
         loop=0,
     )
+    inspection = inspect_image_for_photodna(source.getvalue())
+    assert (inspection.frames, inspection.duration_ms) == (3, 600)
     derivatives, blurhash, perceptual_hash, width, height = image_derivatives(source.getvalue())
+    assert all(item.animated and item.duration_ms == 600 for item in derivatives)
     assert [item.name for item in derivatives] == [
         "thumbnail_128",
         "thumbnail_512",
@@ -810,6 +865,8 @@ def test_image_pipeline_emits_safe_metadata_and_preserves_animation() -> None:
             assert rendered.size == expected_size
             assert rendered.n_frames == 3
             rendered.seek(0)
+            if image_format != "GIF":
+                assert rendered.convert("RGBA").getpixel((1, 1))[3] == 128
             first_frame = rendered.convert("RGB").getpixel((0, 0))
             rendered.seek(1)
             second_frame = rendered.convert("RGB").getpixel((0, 0))
@@ -885,3 +942,18 @@ def test_sticker_pipeline_enforces_dimensions_duration_and_derivative_metadata()
         image_derivatives(too_long.getvalue(), transform={"sticker": True})
     with pytest.raises(MediaValidationError, match="30 seconds"):
         image_derivatives(too_long.getvalue())
+
+
+@pytest.mark.parametrize("error", [struct.error("invalid EXIF"), TypeError("invalid EXIF")])
+def test_invalid_orientation_metadata_becomes_terminal_input_error(monkeypatch, error):
+    source = io.BytesIO()
+    exif = Image.Exif()
+    exif[274] = 6
+    Image.new("RGB", (70, 80)).save(source, format="TIFF", exif=exif.tobytes())
+
+    def invalid(_image):
+        raise error
+
+    monkeypatch.setattr("app.media.processing.ImageOps.exif_transpose", invalid)
+    with pytest.raises(MediaValidationError):
+        image_derivatives(source.getvalue())

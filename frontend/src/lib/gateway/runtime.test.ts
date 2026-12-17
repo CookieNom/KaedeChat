@@ -7,7 +7,10 @@ import { purgeSafetyE2EEState } from '$lib/e2ee/client';
 import { chatEntities } from '$lib/stores/entities.svelte';
 
 vi.mock('$lib/api/client', async () => ({ api: vi.fn(), ...(await import('$lib/api/errors')) }));
-vi.mock('$lib/e2ee/client', () => ({ purgeSafetyE2EEState: vi.fn() }));
+vi.mock('$lib/e2ee/client', () => ({
+  vaultCacheReferences: async () => ({ messageRefs: [], attachmentRefs: [] }),
+  purgeSafetyE2EEState: vi.fn()
+}));
 
 vi.mock('$lib/notifications/browser.svelte', () => ({
   browserNotifications: { notifyMessage: vi.fn() }
@@ -247,11 +250,16 @@ it('retains a checked workspace through retries and resume only while messages s
     expect(contentSafety.ready).toBe(false);
     expect(contentSafety.resuming).toBe(true);
     check.mockImplementation(async (path) =>
-      path === '/safety/content-status'
+      path === '/safety/cache-sync'
         ? {
-            items: [
-              { state, message_refs: ['12@chat.example'], attachment_refs: [], reason: state }
-            ]
+            ...safetyPage,
+            checked: 1,
+            bindings: {},
+            edits: {},
+            changes:
+              state === 'released'
+                ? []
+                : [{ state, message_refs: ['12@chat.example'], attachment_refs: [], reason: state }]
           }
         : safetyPage
     );

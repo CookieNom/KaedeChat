@@ -299,7 +299,11 @@ final class PushDestination {
         if (message != null) 'message_ref': message!.wire,
       };
 
-  String encode() => jsonEncode(_parameters);
+  String encode({String? account, String? event}) => jsonEncode({
+        ..._parameters,
+        if (account != null) 'account_key': account,
+        if (event != null) 'event_ref': event,
+      });
 
   Uri toUri() => Uri(
       scheme: 'kaede',
@@ -341,6 +345,53 @@ final class PushDestination {
       return PushDestination(channel: EntityRef.parse(text));
     } on Object {
       return null;
+    }
+  }
+}
+
+/// Matches only notifications whose action has been confirmed for this account.
+final class NotificationResolution {
+  const NotificationResolution(
+    this.account, {
+    this.positions = const {},
+    this.deleted = const {},
+    this.relationshipResolved,
+    this.endedCall,
+  });
+
+  final String account;
+  final Map<EntityRef, EntityRef> positions;
+  final Set<EntityRef> deleted;
+  final bool Function(EntityRef, String)? relationshipResolved;
+  final String? endedCall;
+
+  bool matches(String? payload) {
+    if (payload == null || !payload.startsWith('{')) return false;
+    try {
+      final data = jsonDecode(payload);
+      if (data is! Map<String, Object?> || data['account_key'] != account) {
+        return false;
+      }
+      if (endedCall != null && data['call_ref'] == endedCall) return true;
+      final event = data['event_ref'];
+      if (relationshipResolved != null &&
+          event is String &&
+          event.startsWith('relationship:')) {
+        final parts = event.split(':');
+        if (parts.length != 3 ||
+            !const {'pending_in', 'friend'}.contains(parts.last)) {
+          return false;
+        }
+        return relationshipResolved!(EntityRef.parse(parts[1]), parts.last);
+      }
+      final destination = PushDestination.parse(data);
+      final message = destination?.message;
+      if (message == null) return false;
+      final cursor = positions[destination?.channel];
+      return deleted.contains(message) ||
+          (cursor != null && compareReadPositions(message, cursor) <= 0);
+    } on FormatException {
+      return false;
     }
   }
 }
@@ -823,7 +874,12 @@ final class PushService {
       final raw = enriched ? data.remove('kaede_nse_payload') : null;
       final signature = enriched ? data.remove('kaede_nse_signature') : null;
       if (enriched) {
-        for (final key in const ['screen', 'channel_ref', 'message_ref']) {
+        for (final key in const [
+          'screen',
+          'channel_ref',
+          'message_ref',
+          'kaede_cleanup'
+        ]) {
           data.remove(key);
         }
       }
@@ -862,16 +918,20 @@ final class PushService {
       final notification = redemption.notification;
       if (notification != null) {
         _reportHealth(null);
-        if (notification.kind == NotificationKind.relationship &&
-            !_relationshipUpdates.isClosed) {
-          _relationshipUpdates.add(null);
-        }
         if (notification.isVisibleConversation(
             active: _appActive, channel: _visibleChannel)) {
           return;
         }
-        await _displayRedeemedNotification(
-            _local, notification, redemption.accountKey);
+        try {
+          await _displayRedeemedNotification(
+              _local, notification, redemption.accountKey);
+        } finally {
+          // A delayed request may already have been accepted on another device.
+          if (notification.kind == NotificationKind.relationship &&
+              !_relationshipUpdates.isClosed) {
+            _relationshipUpdates.add(null);
+          }
+        }
       } else if (redemption.showFallback) {
         _reportHealth(
           'Notification details could not be fetched securely. A private fallback alert was shown; open Kaede to refresh.',
@@ -1050,8 +1110,11 @@ final class PushService {
       senderKey: senderRef?.wire,
       sentAt: sentAt,
     );
+    if (!Platform.isAndroid) return;
     final avatarPath = await _notificationAvatar(senderAvatarUri);
-    if (avatarPath == null) return;
+    if (avatarPath == null || !await _stillDelivered(_local, id, payload)) {
+      return;
+    }
     await _showLocalNotification(
       _local,
       id: id,
@@ -1066,8 +1129,53 @@ final class PushService {
     );
   }
 
-  Future<void> dismissCall(String callId) =>
-      _local.cancel(stableNotificationId(callId));
+  // Coalesce snapshot and gateway updates into one tray lookup per batch.
+  final _resolutions = <NotificationResolution>[];
+
+  void dismissResolved(NotificationResolution resolution) {
+    if (!Platform.isIOS && !Platform.isAndroid) return;
+    _resolutions.add(resolution);
+    if (_resolutions.length == 1) {
+      scheduleMicrotask(() {
+        final batch = _resolutions.toList();
+        _resolutions.clear();
+        // OS failures must never turn a successful read or action into a retry.
+        _removeDelivered(batch).ignore();
+      });
+    }
+  }
+
+  Future<void> _removeDelivered(List<NotificationResolution> batch) async {
+    bool resolved(String? payload) =>
+        batch.any((item) => item.matches(payload));
+    if (Platform.isIOS) {
+      // APNs identifiers are strings and cannot be cancelled by plugin ID.
+      final delivered = await _nativePushState
+          .invokeMapMethod<String, String>('deliveredNotifications');
+      if (delivered == null) return;
+      final ids = [
+        for (final entry in delivered.entries)
+          if (resolved(entry.value)) entry.key
+      ];
+      if (ids.isNotEmpty) {
+        await _nativePushState.invokeMethod<void>('removeNotifications', ids);
+      }
+      return;
+    }
+    for (final item in await _local.getActiveNotifications()) {
+      final id = item.id;
+      if (id != null && resolved(item.tag)) {
+        await _local.cancel(id, tag: item.tag);
+      }
+    }
+  }
+
+  Future<void> dismissCall(String callId, {String? account}) {
+    if (Platform.isIOS && account != null) {
+      dismissResolved(NotificationResolution(account, endedCall: callId));
+    }
+    return _local.cancel(stableNotificationId(callId));
+  }
 
   Future<void> dispose() async {
     for (final subscription in _subscriptions) {
@@ -1118,7 +1226,12 @@ Future<void> _displayRedeemedNotification(
       return;
     }
   }
-  final payload = callPayload?.encode() ?? notification.destination?.encode();
+  final payload = callPayload?.encode() ??
+      notification.destination?.encode(
+          account: accountKey,
+          event: notification.kind == NotificationKind.relationship
+              ? notification.eventRef
+              : null);
   await _showLocalNotification(
     local,
     id: id,
@@ -1130,8 +1243,11 @@ Future<void> _displayRedeemedNotification(
     senderKey: notification.senderRef?.wire,
     sentAt: notification.sentAt,
   );
+  if (!Platform.isAndroid) return;
   final avatarPath = await _notificationAvatar(notification.senderAvatarUri);
-  if (avatarPath == null || (await vault.read())?.accountKey != accountKey) {
+  if (avatarPath == null ||
+      (await vault.read())?.accountKey != accountKey ||
+      !await _stillDelivered(local, id, payload)) {
     return;
   }
   await _showLocalNotification(
@@ -1146,6 +1262,17 @@ Future<void> _displayRedeemedNotification(
     senderAvatarPath: avatarPath,
     sentAt: notification.sentAt,
   );
+}
+
+// A slow avatar download must not repost a dismissed message.
+Future<bool> _stillDelivered(
+    FlutterLocalNotificationsPlugin local, int id, String? tag) async {
+  try {
+    return (await local.getActiveNotifications())
+        .any((item) => item.id == id && item.tag == tag);
+  } on Object {
+    return false;
+  }
 }
 
 const _maximumNotificationAvatarBytes = 512 * 1024;
@@ -1329,6 +1456,8 @@ Future<void> _showLocalNotification(
       android: AndroidNotificationDetails(
         channel.id,
         channel.name,
+        // Android exposes the tag but not the tap payload on active alerts.
+        tag: callPayload == null ? payload : null,
         channelDescription: channel.description,
         icon: '@drawable/ic_stat_kaede',
         largeIcon: senderAvatarPath == null

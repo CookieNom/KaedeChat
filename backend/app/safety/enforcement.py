@@ -18,6 +18,7 @@ from app.chat.permissions import calculate_permissions
 from app.chat.postcommit import queue_postcommit_dispatch
 from app.core.permissions import Permission
 from app.core.settings import Settings
+from app.core.snowflake import SnowflakeGenerator
 from app.core.types import EntityRef
 from app.db.bot_models import AbuseReport
 from app.db.models import (
@@ -394,10 +395,16 @@ async def preserve_attachment(
     )
 
 
-async def intake_report(session: AsyncSession, settings: Settings, report: AbuseReport) -> None:
+async def intake_report(
+    session: AsyncSession, settings: Settings, report: AbuseReport, snowflake: SnowflakeGenerator
+) -> None:
     from app.safety.service import capture_report
 
     if report.category != "csam":
+        if report.status != "awaiting_remote":
+            from app.admin.system_notices import notify_reviewers
+
+            await notify_reviewers(session, settings, snowflake, "report", report.id)
         return
     try:
         _ = settings.safety_evidence_key_bytes
@@ -413,7 +420,9 @@ async def intake_report(session: AsyncSession, settings: Settings, report: Abuse
     subject = (
         await session.get(User, (message.author_id, message.author_domain)) if message else None
     )
-    case = await capture_report(session, settings, report, message=message, subject=subject)
+    case = await capture_report(
+        session, settings, report, message=message, subject=subject, snowflake=snowflake
+    )
     attachments = (
         list(
             await session.scalars(

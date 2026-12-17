@@ -1,7 +1,11 @@
 import { api } from '$lib/api/client';
 import { isNativeDesktop, nativeInvokeBytes } from '$lib/platform/native';
 import type { EncryptedFileManifest } from '$lib/e2ee/media';
-import { detectImageFileContentType, scrubImageMetadata } from './privacy-metadata';
+import {
+  prepareImageUpload,
+  detectImageFileContentType,
+  scrubImageMetadata
+} from './privacy-metadata';
 
 export interface UploadTicket {
   id: string;
@@ -111,6 +115,7 @@ export async function uploadChannelFile(
   signal?: AbortSignal,
   voice?: VoiceUploadMetadata
 ): Promise<UploadTicket> {
+  file = await prepareImageUpload(file);
   const contentType = await detectImageFileContentType(file);
   if (signal?.aborted) throw new DOMException('Upload cancelled', 'AbortError');
   const ticket = await api<UploadTicket>(

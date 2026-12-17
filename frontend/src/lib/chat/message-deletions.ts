@@ -17,6 +17,7 @@ export function tombstoneMessage(message: Message, deletedAt = new Date().toISOS
   return {
     ...message,
     content: null,
+    referenced_message: null,
     sticker_items: [],
     embeds: [],
     components: [],

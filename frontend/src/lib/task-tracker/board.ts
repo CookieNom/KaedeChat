@@ -5,6 +5,7 @@ import type {
   TrackerFilters,
   TrackerGatewayDispatch,
   TrackerLane,
+  TrackerSort,
   TrackerTask
 } from './types';
 
@@ -152,15 +153,81 @@ export function moveLaneInBoard(
   };
 }
 
-export function filterTrackerTasks(tasks: TrackerTask[], filters: TrackerFilters): TrackerTask[] {
+export const defaultTrackerFilters: TrackerFilters = {
+  query: '',
+  priority: 'all',
+  assignee: '',
+  creator: '',
+  due: 'any',
+  status: 'all'
+};
+
+const priorityRank = { none: 0, low: 1, medium: 2, high: 3, urgent: 4 };
+const names = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+function personName(user: TrackerTask['creator']) {
+  return user.display_name?.trim() || user.username;
+}
+
+export function sortTrackerTasks(tasks: TrackerTask[], sort: TrackerSort): TrackerTask[] {
+  function compare(a: TrackerTask, b: TrackerTask): number {
+    switch (sort) {
+      case 'manual':
+        return 0;
+      case 'urgent':
+      case 'low':
+        return (priorityRank[a.priority] - priorityRank[b.priority]) * (sort === 'urgent' ? -1 : 1);
+      case 'soonest':
+      case 'latest':
+        if (!a.due_at || !b.due_at) return Number(!a.due_at) - Number(!b.due_at);
+        return (Date.parse(a.due_at) - Date.parse(b.due_at)) * (sort === 'soonest' ? 1 : -1);
+      case 'newest':
+      case 'oldest':
+        return (
+          (sort === 'newest' ? -1 : 1) *
+          (a.number.length - b.number.length || a.number.localeCompare(b.number))
+        );
+      case 'title':
+        return names.compare(a.title, b.title);
+      case 'creator':
+        return names.compare(personName(a.creator), personName(b.creator));
+      case 'assignee':
+        if (!a.assignee || !b.assignee) return Number(!a.assignee) - Number(!b.assignee);
+        return names.compare(personName(a.assignee), personName(b.assignee));
+    }
+  }
+  return [...tasks].sort((a, b) => compare(a, b) || compareTrackerTasks(a, b));
+}
+
+export function filterTrackerTasks(
+  tasks: TrackerTask[],
+  filters: TrackerFilters,
+  now = Date.now()
+): TrackerTask[] {
   const query = filters.query.trim().toLocaleLowerCase();
+  const start = new Date(now);
+  start.setHours(0, 0, 0, 0);
+  const end = new Date(start);
+  end.setDate(end.getDate() + (filters.due === 'week' ? 7 : 1));
   return tasks.filter((task) => {
     if (filters.priority !== 'all' && task.priority !== filters.priority) return false;
+    if (filters.creator && entityKey(task.creator) !== filters.creator) return false;
     if (
       filters.assignee &&
-      entityKey(task.assignee ?? { id: '', origin_domain: '' }) !== filters.assignee
+      (task.assignee ? entityKey(task.assignee) : 'unassigned') !== filters.assignee
     )
       return false;
+    if (filters.status !== 'all' && Boolean(task.completed_at) !== (filters.status === 'completed'))
+      return false;
+    if (filters.due !== 'any') {
+      const due = task.due_at ? Date.parse(task.due_at) : NaN;
+      if (filters.due === 'undated' ? Number.isFinite(due) : !Number.isFinite(due)) return false;
+      if (filters.due === 'overdue' && (task.completed_at || due >= now)) return false;
+      if (
+        (filters.due === 'today' || filters.due === 'week') &&
+        (due < start.getTime() || due >= end.getTime())
+      )
+        return false;
+    }
     if (!query) return true;
     return `${task.key} ${task.title} ${task.description ?? ''} ${task.assignee?.display_name ?? ''} ${task.assignee?.username ?? ''} ${task.creator.display_name ?? ''} ${task.creator.username}`
       .toLocaleLowerCase()

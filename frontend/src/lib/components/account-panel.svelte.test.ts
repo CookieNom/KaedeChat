@@ -44,6 +44,9 @@ it('edits and clears status, persists presence, and exposes profile/account acti
       expect(document.querySelector('.presence-picker-trigger')?.textContent).toContain('Idle')
     );
     expect(panel.querySelector('a[href="/accounts"]')).not.toBeNull();
+    expect(panel.querySelector('.actions a[href="/settings#profile"]')?.textContent?.trim()).toBe(
+      'Edit Profile / Change Avatar'
+    );
     expect(
       panel.querySelector('a[aria-label="Change your profile picture"]')?.getAttribute('href')
     ).toBe('/settings#profile');
@@ -81,14 +84,14 @@ it('edits and clears status, persists presence, and exposes profile/account acti
     });
     flushSync(() => document.querySelector<HTMLButtonElement>('.status-bubble')!.click());
     const clear = Array.from(document.querySelectorAll('button')).find(
-      (button) => button.textContent === 'Clear status'
+      (button) => button.textContent === 'Clear Status'
     )!;
     clear.click();
     await vi.waitFor(() =>
-      expect(document.querySelector('.status-bubble')?.textContent).toBe('Set a custom status')
+      expect(document.querySelector('.status-bubble')?.textContent).toBe('Set a Custom Status')
     );
     flushSync(() =>
-      document.querySelector<HTMLButtonElement>('[aria-label="Edit display name"]')!.click()
+      document.querySelector<HTMLButtonElement>('[aria-label="Edit Display Name"]')!.click()
     );
     const name = document.querySelector<HTMLInputElement>('form input')!;
     flushSync(() => {
@@ -356,7 +359,7 @@ it('sets a timed presence duration via the Discord-style flyout and opens schedu
     // Open status picker and expand Do Not Disturb duration submenu
     flushSync(() => document.querySelector<HTMLButtonElement>('.presence-picker-trigger')!.click());
     const dndChevron = document.querySelector<HTMLButtonElement>(
-      'button[aria-label="Set Do not disturb duration"]'
+      'button[aria-label="Set Do Not Disturb duration"]'
     )!;
     flushSync(() => dndChevron.click());
     const oneHour = Array.from(

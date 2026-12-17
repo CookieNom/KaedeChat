@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
+import anyio
 import structlog
 from redis.asyncio import Redis
 from sqlalchemy import and_, exists, func, or_, select
@@ -10,6 +11,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.core.settings import Settings
+from app.core.snowflake import SnowflakeGenerator
 from app.db.bot_models import AbuseReport
 from app.db.models import (
     Attachment,
@@ -23,10 +25,10 @@ from app.media.digest_revocation import (
     valid_content_digest,
 )
 from app.media.photodna import (
+    PhotoDNAAnimationDeferred,
     PhotoDNAFinding,
     PhotoDNAInputRejected,
     PhotoDNARateLimited,
-    inspect_image_for_photodna,
     photodna_report,
     photodna_report_values,
     scan_image,
@@ -56,6 +58,7 @@ from app.media.service import (
 from app.media.storage import S3Storage, StorageError
 
 log = structlog.get_logger()
+_IMAGE_RENDER_LIMITER = anyio.CapacityLimiter(1)
 
 # Official clients bound one upload attempt to at most 15 minutes (web), five
 # minutes (desktop), or three minutes (mobile). Wait strictly longer than the
@@ -191,6 +194,7 @@ async def process_attachment_record(
     before_terminal_commit: Callable[[Attachment], Awaitable[None]] | None = None,
     redis: Redis | None = None,
     allow_slow_animation: bool = True,
+    snowflake: SnowflakeGenerator | None = None,
 ) -> str:
     async def prepare_terminal_commit(attachment: Attachment) -> None:
         # Serialize the terminal transition with bind-time evidence checks and
@@ -382,16 +386,15 @@ async def process_attachment_record(
                     return "missing"
                 staging_key = immutable_key
             try:
-                if settings.photodna_enabled and not allow_slow_animation:
-                    inspection = inspect_image_for_photodna(data)
-                    if inspection.lane == "animation":
-                        return "deferred_animation"
-                user_key = f"{attachment.uploader_domain}:{attachment.uploader_id}"
-                finding = (
-                    await scan_image(data, settings, redis=redis, user_key=user_key)
-                    if redis is not None
-                    else await scan_image(data, settings)
+                finding = await scan_image(
+                    data,
+                    settings,
+                    redis=redis,
+                    user_key=f"{attachment.uploader_domain}:{attachment.uploader_id}",
+                    allow_slow_animation=allow_slow_animation,
                 )
+            except PhotoDNAAnimationDeferred:
+                return "deferred_animation"
             except PhotoDNARateLimited as exc:
                 log.info(
                     "media_photodna_rate_limited",
@@ -454,6 +457,7 @@ async def process_attachment_record(
                             finding,
                             subject=subject if attachment.report_id is None else None,
                             message=bound_message,
+                            snowflake=snowflake,
                         )
                     except Exception as exc:
                         await session.rollback()
@@ -481,14 +485,17 @@ async def process_attachment_record(
             return "rejected"
         derivatives: list[Derivative] = []
         if detected in IMAGE_TYPES:
-            derivatives, attachment.blurhash, attachment.perceptual_hash, width, height = (
-                image_derivatives(
-                    data,
-                    sizes=image_derivative_sizes(attachment.purpose),
-                    transform=(
-                        attachment.media_transform if attachment.purpose == "sticker" else None
-                    ),
-                )
+            sizes = image_derivative_sizes(attachment.purpose)
+            transform = attachment.media_transform if attachment.purpose == "sticker" else None
+            (
+                derivatives,
+                attachment.blurhash,
+                attachment.perceptual_hash,
+                width,
+                height,
+            ) = await anyio.to_thread.run_sync(
+                lambda: image_derivatives(data, sizes=sizes, transform=transform),
+                limiter=_IMAGE_RENDER_LIMITER,
             )
             attachment.width = width
             attachment.height = height

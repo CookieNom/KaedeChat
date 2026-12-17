@@ -10,7 +10,10 @@ vi.mock('$lib/api/client', async (original) => ({
   ...(await original<typeof import('$lib/api/client')>()),
   api: network.api
 }));
-vi.mock('$lib/e2ee/client', () => ({ purgeSafetyE2EEState: network.purge }));
+vi.mock('$lib/e2ee/client', () => ({
+  vaultCacheReferences: async () => ({ messageRefs: [], attachmentRefs: [] }),
+  purgeSafetyE2EEState: network.purge
+}));
 vi.mock('$lib/stores/entities.svelte', () => ({
   chatEntities: { messages: { values: network.messages, replace: vi.fn() } }
 }));
@@ -18,6 +21,7 @@ import {
   applyContentSafetyUpdate,
   contentSafety,
   invalidateContentSafety,
+  safetyMessageRestriction,
   syncContentSafety
 } from './content-safety.svelte';
 import { stripNetworkClientState } from '$lib/api/network-boundary';
@@ -75,11 +79,21 @@ it('checks saved messages and uploaded attachments while a failed send is still 
     } as Message,
     { id: '83', origin_domain: 'remote.example', queued: true } as Message
   );
-  network.api.mockResolvedValue({ items: [], next_cursor: '0', has_more: false });
+  network.api.mockResolvedValue({
+    items: [],
+    next_cursor: '0',
+    has_more: false,
+    checked: 2,
+    edits: {},
+    bindings: {},
+    changes: []
+  });
   await syncContentSafety(user);
-  expect(network.api).toHaveBeenCalledWith('/safety/content-status', {
+  expect(network.api).toHaveBeenCalledOnce();
+  expect(network.api).toHaveBeenCalledWith('/safety/cache-sync', {
     method: 'POST',
     body: JSON.stringify({
+      after: '0',
       message_refs: ['83@remote.example'],
       attachment_refs: ['54@home.example']
     })
@@ -134,4 +148,58 @@ it('invalidates request authorization revisions when reconnecting', async () => 
   });
   expect(stripNetworkClientState(message, before).safety_unavailable).toBe(true);
   await pending;
+});
+
+it('falls back to legacy cursor and inventory only for unsupported batch endpoints', async () => {
+  network.messages.push({ id: '85', origin_domain: 'remote.example' } as Message);
+  network.api
+    .mockRejectedValueOnce(new ApiError('UNSUPPORTED', 'Unsupported', 405))
+    .mockResolvedValueOnce({ items: [], next_cursor: '0', has_more: false })
+    .mockResolvedValueOnce({ items: [] });
+  await syncContentSafety(user);
+  expect(network.api.mock.calls.map(([path]) => path)).toEqual([
+    '/safety/cache-sync',
+    '/safety/client-state?after=0&limit=200',
+    '/safety/content-status'
+  ]);
+});
+
+it('does not release unchecked cache entries or retry individually after overload', async () => {
+  network.messages.push({ id: '86', origin_domain: 'remote.example' } as Message);
+  network.api.mockRejectedValueOnce(new ApiError('LIMIT', 'Limited', 429)).mockResolvedValueOnce({
+    items: [],
+    next_cursor: '0',
+    has_more: false,
+    changes: [],
+    edits: {},
+    bindings: {},
+    checked: 0
+  });
+  await expect(syncContentSafety(user)).rejects.toBeInstanceOf(ApiError);
+  await expect(syncContentSafety(user)).rejects.toThrow('Invalid cache sync');
+  expect(network.api).toHaveBeenCalledTimes(2);
+  expect(contentSafety.ready).toBe(false);
+});
+
+it('preserves a live review hold arriving during an older inventory check', async () => {
+  network.messages.push({ id: '87', origin_domain: 'remote.example' } as Message);
+  network.api.mockImplementationOnce(async () => {
+    applyContentSafetyUpdate({
+      state: 'pending_review',
+      reason: 'Review',
+      message_refs: ['87@remote.example'],
+      attachment_refs: []
+    });
+    return {
+      items: [],
+      next_cursor: '0',
+      has_more: false,
+      changes: [],
+      edits: {},
+      bindings: {},
+      checked: 1
+    };
+  });
+  await syncContentSafety(user);
+  expect(safetyMessageRestriction('87@remote.example')?.state).toBe('pending_review');
 });

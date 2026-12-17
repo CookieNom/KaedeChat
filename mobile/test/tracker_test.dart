@@ -16,6 +16,7 @@ import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart';
 import 'package:kaede_mobile/src/features/tracker/tracker_channel_view.dart';
 import 'package:kaede_mobile/src/features/tracker/tracker_custom_fields.dart';
 import 'package:kaede_mobile/src/features/tracker/tracker_field_settings.dart';
+import 'package:kaede_mobile/src/features/tracker/tracker_filters.dart';
 import 'package:kaede_mobile/src/gateway/gateway_client.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 
@@ -56,6 +57,33 @@ void main() {
         trackerLaneCanDelete(withEmptyDone, withEmptyDone.lanes.last),
         isTrue,
       );
+    });
+    test('combines task filters and sorts without changing the shared order',
+        () {
+      final board = TrackerBoard.fromJson(_boardJson());
+      final active = board.tasks.first;
+      final urgent = TrackerTask.fromJson({
+        ...active.toJson(),
+        'priority': 'urgent',
+        'due_at': '2026-01-01T00:00:00Z',
+        'position': 1,
+        'id': '24',
+        'number': '24',
+        'key': 'LOU-24'
+      });
+      final tasks = [active, urgent];
+      final now = DateTime.utc(2026, 1, 2);
+      expect(const TrackerFilters(sort: TrackerSort.newest).apply(tasks, now),
+          [urgent, active]);
+      expect(
+          TrackerFilters(
+                  priority: 'urgent',
+                  creator: active.creator.ref.wire,
+                  due: TrackerDue.overdue,
+                  query: 'SHIP')
+              .apply(tasks, now),
+          [urgent]);
+      expect(tasks.first, active);
     });
     test('uses exact BigInt checks for every high-bit tracker grant', () {
       final permissions = [

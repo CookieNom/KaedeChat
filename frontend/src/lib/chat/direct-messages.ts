@@ -1,3 +1,5 @@
+import { chatEntities } from '$lib/stores/entities.svelte';
+import { sameEntity } from './refs';
 import type { Channel, UserSummary } from './types';
 import { userDisplayName } from './users';
 
@@ -16,13 +18,20 @@ export function promoteDirectMessage(channels: Channel[], active: Channel): Chan
   ];
 }
 
-export function dmTitle(channel: Channel | null | undefined): string {
+export function dmTitle(
+  channel: Channel | null | undefined,
+  currentUser: UserSummary | null = chatEntities.currentUser
+): string {
   if (!channel) return 'Conversation';
   if (!isGroupDm(channel)) {
     return channel.recipients?.[0] ? userDisplayName(channel.recipients[0]) : 'Conversation';
   }
   if (channel.name?.trim()) return channel.name.trim();
-  const names = (channel.recipients ?? []).map(userDisplayName);
+  const recipients = channel.recipients ?? [];
+  const members = currentUser
+    ? [currentUser, ...recipients.filter((user) => !sameEntity(user, currentUser))]
+    : recipients;
+  const names = members.map(userDisplayName);
   if (!names.length) return 'Group conversation';
   return names.slice(0, 3).join(', ') + (names.length > 3 ? ` +${names.length - 3}` : '');
 }

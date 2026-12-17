@@ -55,6 +55,23 @@ final class NotificationService: UNNotificationServiceExtension {
         return
       }
       self.includeRedemption(data, wake: wake, state: state, content: fallback)
+      // Keep the same account-scoped identifiers as locally posted alerts.
+      if let account = state.accountKey, !account.isEmpty, let kind = result["kind"] as? String {
+        var cleanup = ["account_key": account]
+        switch kind {
+        case "direct_message", "mention", "guild_message":
+          cleanup["channel_ref"] = result["channel_ref"] as? String
+          cleanup["message_ref"] = result["message_ref"] as? String
+        case "relationship":
+          cleanup["event_ref"] = result["event_ref"] as? String
+        case "call":
+          cleanup["call_ref"] = result["event_ref"] as? String
+        default: break
+        }
+        if cleanup.count > 1, let encoded = try? JSONSerialization.data(withJSONObject: cleanup) {
+          fallback.userInfo["kaede_cleanup"] = String(data: encoded, encoding: .utf8)
+        }
+      }
       fallback.title = title
       fallback.body = body
       fallback.categoryIdentifier = self.category(for: result["kind"] as? String)
@@ -134,12 +151,14 @@ final class NotificationService: UNNotificationServiceExtension {
 }
 
 private struct RelayState: Decodable {
+  let accountKey: String?
   let home: String
   let installationID: String
   let routeID: String
   let wakeSecret: String
 
   enum CodingKeys: String, CodingKey {
+    case accountKey = "account_key"
     case home
     case installationID = "installation_id"
     case routeID = "route_id"

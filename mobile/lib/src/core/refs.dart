@@ -129,3 +129,9 @@ final class EntityRef {
   @override
   String toString() => key;
 }
+
+int compareReadPositions(EntityRef left, EntityRef right) {
+  final id =
+      BigInt.parse(left.id.value).compareTo(BigInt.parse(right.id.value));
+  return id != 0 ? id : left.domain.value.compareTo(right.domain.value);
+}

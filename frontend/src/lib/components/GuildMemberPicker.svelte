@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
   import ConversationIcon from './ConversationIcon.svelte';
   import { t } from '$lib/ui/locale';
 
@@ -23,6 +24,8 @@
     multiple = false,
     maxValues = 1,
     optional = false,
+    exactReference,
+    compact = false,
     placeholder = $t('ui_choose_a_member_c6aaa720'),
     entityName = 'people',
     searchPlaceholder = 'Search by name or federated username',
@@ -37,6 +40,8 @@
     multiple?: boolean;
     maxValues?: number;
     optional?: boolean;
+    exactReference?: (query: string) => string | null;
+    compact?: boolean;
     placeholder?: string | null;
     entityName?: string;
     searchPlaceholder?: string;
@@ -85,7 +90,9 @@
       (user) => filterUser(user) && selected.has(entityRef(user))
     );
     const selectedUsers = seen.filter((member) => selected.has(entityRef(member.user)));
-    const candidates = [
+    const reference = exactReference?.(query);
+    const candidates: StaticEntityOption[] = [
+      ...(reference ? [{ value: reference, label: reference }] : []),
       ...staticOptions.filter(
         (option) => selected.has(option.value) || option.label.toLowerCase().includes(needle)
       ),
@@ -102,9 +109,12 @@
         });
       }
     }
-    return candidates.filter(
-      (option, index) => candidates.findIndex((item) => item.value === option.value) === index
-    );
+    const included = new SvelteSet<string>();
+    return candidates.filter((option) => {
+      if (included.has(option.value)) return false;
+      included.add(option.value);
+      return true;
+    });
   });
   const availableOptions = $derived(options.filter((option) => !value.includes(option.value)));
   const selectedOptions = $derived(options.filter((option) => value.includes(option.value)));
@@ -139,7 +149,7 @@
   $effect(() => {
     const targetGuild = guildRef?.trim() ?? '';
     const search = query.trim();
-    const shouldLoad = active && Boolean(targetGuild);
+    const shouldLoad = active && Boolean(targetGuild) && !exactReference?.(search);
     if (loadedGuildRef !== targetGuild) {
       loadedGuildRef = targetGuild;
       results = [];
@@ -252,12 +262,12 @@
   }
 </script>
 
-<div class="guild-member-picker" bind:this={picker} onfocusout={focusout}>
+<div class="guild-member-picker" class:compact bind:this={picker} onfocusout={focusout}>
   <div class="member-search">
     <input
       bind:value={query}
       {disabled}
-      aria-label={`Search ${entityName}`}
+      aria-label={compact ? searchPlaceholder : `Search ${entityName}`}
       placeholder={searchPlaceholder}
       aria-busy={loading}
       role="combobox"
@@ -293,50 +303,63 @@
         >
       {/each}
     </div>
-  {:else if !active}
+  {:else if !active && !compact}
     <small>{placeholder ?? $t('ui_choose_a_member_c6aaa720')}</small>
   {/if}
-  {#if active}
-    <div id={memberResultsId} class="member-results" role="listbox" aria-multiselectable={multiple}>
-      {#if optional && !multiple && value.length}
-        <button type="button" role="option" aria-selected="false" onclick={() => onChange([], [])}
-          >{placeholder ?? $t('ui_clear_selection_cea4d2e0')}</button
-        >
+  <div class="picker-feedback" class:dropdown={compact && active}>
+    {#if active}
+      {#if exactReference && query.includes('@') && !exactReference(query)}
+        <small>{$t('ui_enter_a_complete_user_reference_such_as_123_i_0f3a57fd')}</small>
       {/if}
-      {#each availableOptions as option, index (option.value)}
-        <button
-          id={`${memberResultsId}-${index}`}
-          type="button"
-          role="option"
-          aria-selected="false"
-          class:highlighted={index === highlighted}
-          class:channel-option={Boolean(option.channel)}
-          disabled={disabled || (multiple && value.length >= maxValues)}
-          onmouseenter={() => (highlighted = index)}
-          onclick={() => choose(option)}
-          >{#if option.channel}<ConversationIcon channel={option.channel} compact />{/if}<span
-            class="option-label">{option.label}</span
-          ></button
-        >
-      {:else}
-        {#if !loading}<small
-            >{$t('ui_no_matching_value0_f4e214bf', { value0: String(entityName) })}</small
-          >{/if}
-      {/each}
-    </div>
-  {/if}
-  {#if guildRef && !active}<small
-      >{$t('ui_search_to_choose_any_member_of_this_guild_89420641')}</small
-    >{/if}
-  {#if loading}<small role="status">{$t('ui_searching_members_4fbc9742')}</small>{/if}
-  {#if hasMore}
-    <button type="button" disabled={disabled || loadingMore} onclick={() => void loadMoreMembers()}
-      >{loadingMore
-        ? $t('ui_loading_more_members_3ce0436c')
-        : $t('ui_load_more_matching_members_16d39b4a')}</button
-    >
-  {/if}
-  {#if error}<small class="error" role="alert">{error}</small>{/if}
+      <div
+        id={memberResultsId}
+        class="member-results"
+        role="listbox"
+        aria-multiselectable={multiple}
+      >
+        {#if optional && !multiple && value.length}
+          <button type="button" role="option" aria-selected="false" onclick={() => onChange([], [])}
+            >{placeholder ?? $t('ui_clear_selection_cea4d2e0')}</button
+          >
+        {/if}
+        {#each availableOptions as option, index (option.value)}
+          <button
+            id={`${memberResultsId}-${index}`}
+            type="button"
+            role="option"
+            aria-selected="false"
+            class:highlighted={index === highlighted}
+            class:channel-option={Boolean(option.channel)}
+            disabled={disabled || (multiple && value.length >= maxValues)}
+            onmouseenter={() => (highlighted = index)}
+            onclick={() => choose(option)}
+            >{#if option.channel}<ConversationIcon channel={option.channel} compact />{/if}<span
+              class="option-label">{option.label}</span
+            ></button
+          >
+        {:else}
+          {#if !loading}<small
+              >{$t('ui_no_matching_value0_f4e214bf', { value0: String(entityName) })}</small
+            >{/if}
+        {/each}
+      </div>
+    {/if}
+    {#if guildRef && !active && !compact}<small
+        >{$t('ui_search_to_choose_any_member_of_this_guild_89420641')}</small
+      >{/if}
+    {#if loading}<small role="status">{$t('ui_searching_members_4fbc9742')}</small>{/if}
+    {#if hasMore && (!compact || active)}
+      <button
+        type="button"
+        disabled={disabled || loadingMore}
+        onclick={() => void loadMoreMembers()}
+        >{loadingMore
+          ? $t('ui_loading_more_members_3ce0436c')
+          : $t('ui_load_more_matching_members_16d39b4a')}</button
+      >
+    {/if}
+    {#if error}<small class="error" role="alert">{error}</small>{/if}
+  </div>
   {#if multiple}<small
       >{$t('ui_value0_of_value1_selected_86733e5e', {
         value0: String(value.length),
@@ -349,6 +372,49 @@
   .guild-member-picker {
     display: grid;
     gap: 4px;
+  }
+  .picker-feedback {
+    display: contents;
+  }
+  .compact {
+    position: relative;
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .dropdown {
+    position: absolute;
+    inset: calc(100% + 0.35rem) 0 auto;
+    z-index: 3;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.25rem;
+    max-height: min(42dvh, 20rem);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    background: var(--surface-raised);
+    border: 1px solid var(--line);
+    border-radius: 0.65rem;
+    padding: 0.35rem;
+    box-shadow: 0 0.5rem 1.5rem rgb(0 0 0 / 18%);
+  }
+  .dropdown .member-results {
+    border: 0;
+    padding: 0;
+    max-height: none;
+    overflow: visible;
+  }
+  .dropdown button {
+    min-height: 2.35rem;
+    font-size: 0.85rem;
+    border-radius: 0.4rem;
+  }
+  .compact .selected-options button {
+    min-width: 1.65rem;
+    min-height: 1.65rem;
+    font-size: 1rem;
+    border-radius: 50%;
+  }
+  .compact .selected-options button:hover {
+    background: var(--surface-hover);
   }
   input {
     min-height: 36px;

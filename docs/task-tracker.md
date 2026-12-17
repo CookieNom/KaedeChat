@@ -54,6 +54,20 @@ after they leave. Creation accepts an optional 1–64 character `client_nonce`
 for safe retries. Repeating a nonce with the same request returns the original
 task; repeating it with different input returns a conflict.
 
+## Finding tasks
+
+Use **Filters** on the board or **Sort and filter** on mobile. Combine a
+search with priority, creator, assignee, due date, and completion filters.
+For example, choose **Urgent**, **Unassigned**, and **Open only** to find
+urgent work that still needs an owner.
+
+**Overdue** excludes completed tasks. **Next 7 days** includes today and
+the next six calendar days in your local time zone.
+
+Sorting applies within each status and affects only your view while the
+channel is open. To drag tasks into a new shared order on web or desktop,
+clear the filters and choose **Board order**.
+
 ## Custom task fields
 
 Open **Board settings → Add custom field** to add a field to every task in

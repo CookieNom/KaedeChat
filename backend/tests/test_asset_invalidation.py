@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 from datetime import UTC, datetime, timedelta
 from inspect import unwrap
 from types import SimpleNamespace
@@ -9,6 +10,7 @@ from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
+from PIL import Image
 from sqlalchemy.dialects import postgresql
 
 from app import tasks
@@ -1428,3 +1430,25 @@ async def test_profile_emoji_source_serves_bytes_without_redirect(monkeypatch):
     storage.get.assert_awaited_once_with("assets", "clean-key", max_bytes=1024)
     assert response.body == image
     assert "location" not in response.headers
+
+
+@pytest.mark.parametrize("fmt", ["TIFF", "HEIF"])
+async def test_federated_profile_emoji_preserves_source_digest_and_renders_webp(monkeypatch, fmt):
+    image = io.BytesIO()
+    exif = Image.Exif()
+    exif[271] = "private camera"
+    Image.new("RGBA", (200, 100), (125, 70, 10, 120)).save(image, format=fmt, exif=exif.tobytes())
+    data = image.getvalue()
+    config = SimpleNamespace(domain=LOCAL_DOMAIN, media_max_emoji_bytes=1_000_000)
+    emoji = Emoji(available=True, media_hash=hashlib.sha256(data).hexdigest())
+    session = SimpleNamespace(
+        get=AsyncMock(return_value=emoji), scalar=AsyncMock(return_value=None)
+    )
+    peer = AsyncMock(return_value=SimpleNamespace(status_code=200, content=data))
+    monkeypatch.setattr(media_api, "signed_request", peer)
+    response = await media_api.profile_emoji(EntityRef(f"40@{REMOTE_DOMAIN}"), session, config)
+    assert response.media_type == "image/webp"
+    with Image.open(io.BytesIO(response.body)) as thumbnail:
+        assert thumbnail.size == (128, 64)
+        assert not thumbnail.getexif()
+        assert thumbnail.convert("RGBA").getpixel((64, 32))[3] == pytest.approx(120, abs=1)

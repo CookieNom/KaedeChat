@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { disconnectDeviceCache } from '$lib/chat/device-cache';
+  import MediaCacheSettings from '$lib/components/MediaCacheSettings.svelte';
   import BioField from '$lib/components/BioField.svelte';
   import StatusField from '$lib/components/StatusField.svelte';
   import ProfileIntro from '$lib/components/ProfileIntro.svelte';
@@ -711,7 +713,7 @@
       }
     } finally {
       try {
-        await clearActiveE2EEState();
+        await Promise.all([clearActiveE2EEState(), disconnectDeviceCache().catch(() => undefined)]);
       } finally {
         expireBrowserSession();
       }
@@ -1681,7 +1683,10 @@
             mfaEnabled={profile.mfa_enabled}
             onDeleted={async () => {
               try {
-                await clearActiveE2EEState();
+                await Promise.all([
+                  clearActiveE2EEState(),
+                  disconnectDeviceCache().catch(() => undefined)
+                ]);
               } finally {
                 expireBrowserSession();
               }
@@ -1714,6 +1719,7 @@
             </span>
             <input type="checkbox" bind:checked={developerModeDraft} disabled={busy} />
           </label>
+          <MediaCacheSettings {busy} />
         </div>
       </section>
 

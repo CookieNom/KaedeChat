@@ -15,6 +15,7 @@ tauri-build = { version = "2", features = [] }
 [dependencies]
 base64.workspace = true
 bytes.workspace = true
+fs2 = "0.4.3"
 kaede-api = { path = "../../crates/kaede-api" }
 kaede-audio = { path = "../../crates/kaede-audio" }
 kaede-auth = { path = "../../crates/kaede-auth" }

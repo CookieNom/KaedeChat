@@ -5,6 +5,7 @@ import 'package:firebase_messaging/firebase_messaging.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
+import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/platform/push_service.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -28,6 +29,44 @@ void main() {
   });
 
   tearDown(() => service.dispose());
+
+  test('read cleanup respects account, channel and the last read message', () {
+    final channel = EntityRef.parse('7@chat.example');
+    final other = EntityRef.parse('7@remote.example');
+    String alert(EntityRef room, int id, {String account = 'me'}) =>
+        PushDestination(
+                channel: room, message: EntityRef.parse('$id@chat.example'))
+            .encode(account: account);
+    final read = NotificationResolution('me',
+        positions: {channel: EntityRef.parse('10@chat.example')});
+    expect(read.matches(alert(channel, 9)), isTrue);
+    expect(read.matches(alert(channel, 10)), isTrue);
+    expect(read.matches(alert(channel, 11)), isFalse);
+    expect(read.matches(alert(other, 9)), isFalse);
+    expect(read.matches(alert(channel, 9, account: 'other')), isFalse);
+    expect(read.matches('{bad payload'), isFalse);
+    final deleted = NotificationResolution('me',
+        deleted: {EntityRef.parse('11@chat.example')});
+    expect(deleted.matches(alert(channel, 11)), isTrue);
+    expect(deleted.matches(alert(channel, 10)), isFalse);
+  });
+
+  test('resolving one request preserves other requests and acceptance alerts',
+      () {
+    final alice = EntityRef.parse('4@remote.example');
+    String alert(String event) => const PushDestination.friends()
+        .encode(account: 'me', event: 'relationship:$event');
+    final request = alert('4@remote.example:pending_in');
+    final accepted = alert('4@remote.example:friend');
+    final resolution = NotificationResolution('me',
+        relationshipResolved: (user, type) =>
+            user == alice && type != 'friend');
+    expect(resolution.matches(request), isTrue);
+    expect(resolution.matches(accepted), isFalse);
+    expect(resolution.matches(alert('5@remote.example:pending_in')), isFalse);
+    expect(PushDestination.parse(request)?.toUri(),
+        const PushDestination.friends().toUri());
+  });
 
   testWidgets('waits for Apple registration before returning an FCM token',
       (tester) async {

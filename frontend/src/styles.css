@@ -2210,20 +2210,28 @@ progress {
   right: -6px;
   bottom: -6px;
   display: grid;
-  min-width: 26px;
-  min-height: 26px;
+  width: 26px;
+  height: 26px;
   place-items: center;
   border: 3px solid var(--rail);
-  border-radius: 999px;
-  padding: 2px 4px;
+  border-radius: 50%;
   color: #fff;
   background: #d51f36;
   font-family: 'Inter Variable', Inter, system-ui, sans-serif;
-  font-size: 0.875rem;
+  font-size: 13px;
   font-variant-numeric: tabular-nums;
   font-weight: 750;
   line-height: 1;
   pointer-events: none;
+}
+
+.rail-unread[data-length='2'] {
+  font-size: 12px;
+}
+
+.rail-unread[data-length='3'] {
+  font-size: 9px;
+  letter-spacing: -0.04em;
 }
 
 .settings-helper {
@@ -6541,8 +6549,10 @@ fieldset.native-device-grid > small {
   position: relative;
   display: grid;
   min-width: 0;
-  grid-template-columns: 42px minmax(0, 1fr);
-  gap: 0.7rem;
+  --message-avatar-width: 42px;
+  --message-gap: 0.7rem;
+  grid-template-columns: var(--message-avatar-width) minmax(0, 1fr);
+  gap: var(--message-gap);
   padding: 0.25rem 0.55rem;
   border-radius: 8px;
 }
@@ -6559,6 +6569,11 @@ fieldset.native-device-grid > small {
 
 .message-row.pinged-reply:is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--warning) 17%, transparent);
+}
+
+.message-row.menu-open.confirming-delete {
+  background: color-mix(in srgb, var(--danger) 18%, transparent);
+  box-shadow: inset 3px 0 var(--danger);
 }
 
 .message-hover-toolbar {
@@ -6618,6 +6633,25 @@ fieldset.native-device-grid > small {
 .message-hover-toolbar button:not(:disabled):focus-visible {
   color: var(--text);
   background: var(--surface-hover);
+}
+
+.message-hover-toolbar.expanded {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
+
+.message-hover-toolbar button[aria-pressed='true'] {
+  color: var(--accent-text);
+  background: var(--surface-hover);
+}
+
+.message-hover-toolbar button.quick-delete {
+  color: var(--danger);
+}
+
+.message-hover-toolbar button.quick-delete:not(:disabled):hover {
+  background: var(--danger);
+  color: var(--on-danger);
 }
 
 .message-hover-toolbar button:disabled {
@@ -8148,7 +8182,7 @@ fieldset.native-device-grid > small {
   max-width: 100%;
 }
 
-.attachment-video button {
+.attachment-video > button {
   position: absolute;
   z-index: 2;
   top: 0.55rem;
@@ -10044,6 +10078,17 @@ body.media-viewer-open {
   background: var(--surface-subtle);
 }
 
+.message-context-menu .message-delete-confirmation .danger-item {
+  color: var(--on-danger);
+  background: var(--danger);
+  border-color: transparent;
+  font-weight: 700;
+}
+
+.message-context-menu .message-delete-confirmation .danger-item:hover {
+  background: var(--danger-hover);
+}
+
 .channel-dialog-layer,
 .command-backdrop {
   position: fixed;
@@ -10761,14 +10806,19 @@ body.media-viewer-open {
   }
 
   .message-row {
-    grid-template-columns: 38px minmax(0, 1fr);
-    gap: 0.55rem;
+    --message-avatar-width: 38px;
+    --message-gap: 0.55rem;
     padding-inline: 0.35rem;
   }
 
   .message-hover-toolbar {
     right: 6px;
     max-width: calc(100% - 12px);
+  }
+
+  .message-hover-toolbar.expanded {
+    top: auto;
+    bottom: calc(100% - 5px);
   }
 
   .message-avatar {

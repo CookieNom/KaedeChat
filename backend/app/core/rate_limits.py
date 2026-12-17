@@ -34,6 +34,8 @@ CLIENT_RATE_LIMITS = {
     "invite_preview_global": ClientRateLimit("invite-preview-global", 120, 60),
     "guild_create": ClientRateLimit("guild-create", 2, 3600),
     "upload_ticket": ClientRateLimit("upload-ticket", 10, 60),
+    "cache_sync": ClientRateLimit("cache-sync", 60, 60),
+    "cache_media": ClientRateLimit("cache-media", 180, 60),
     "remote_media_fetch": ClientRateLimit("remote-media-fetch", 10, 60),
     "gif_search": ClientRateLimit("gif-search", 30, 60),
     "link_preview": ClientRateLimit("link-preview", 30, 60),

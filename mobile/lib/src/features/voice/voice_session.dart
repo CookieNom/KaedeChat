@@ -81,12 +81,24 @@ class _FrameKeyOptions extends rtc.KeyProviderOptions {
   Map<String, dynamic> toJson() => {...super.toJson(), 'keySize': 256};
 }
 
-enum VoiceAudioRoute { phone, speaker, bluetooth }
+typedef VoiceAudioRoute = CallAudioRoute;
 
 typedef VoiceAudioOutputOption = ({
   VoiceAudioRoute route,
   String? deviceLabel,
 });
+
+List<VoiceAudioOutputOption> voiceAudioOptions(
+  Map<String, String> devices, {
+  required bool bluetoothAllowed,
+}) =>
+    [
+      if (devices.isEmpty || devices.containsKey('phone'))
+        (route: VoiceAudioRoute.phone, deviceLabel: null),
+      (route: VoiceAudioRoute.speaker, deviceLabel: null),
+      if (bluetoothAllowed && devices.containsKey('bluetooth'))
+        (route: VoiceAudioRoute.bluetooth, deviceLabel: devices['bluetooth']),
+    ];
 
 enum VoiceConnectionPhase { idle, connecting, reconnecting, connected }
 
@@ -424,6 +436,75 @@ String voiceDisconnectMessage(DisconnectReason? reason) => switch (reason) {
       _ => 'Voice disconnected. Check your connection and rejoin.',
     };
 
+/// Only count advancing microphone samples with unchanged cumulative energy.
+final class SilentMicrophoneWarning {
+  num? _energy;
+  num _start = 0;
+  num _last = 0;
+  int _nextWarningAt = 0;
+  bool _visible = false;
+
+  bool get visible => _visible;
+
+  void dismiss() {
+    _energy = null;
+    _visible = false;
+  }
+
+  void observe(num? energy, num? seconds, int nowMs) {
+    if (energy == null ||
+        seconds == null ||
+        !energy.isFinite ||
+        !seconds.isFinite) {
+      dismiss();
+      return;
+    }
+    if (_energy != energy || seconds <= _last || seconds - _last > 8) {
+      _visible = false;
+      _energy = energy;
+      _start = seconds;
+    }
+    _last = seconds;
+    if (!_visible && seconds - _start >= 20 && nowMs >= _nextWarningAt) {
+      _visible = true;
+      _nextWarningAt = nowMs + const Duration(minutes: 10).inMilliseconds;
+    }
+  }
+}
+
+/// Uses existing speaker reports only. Never count gaps as loud audio.
+final class VoiceFeedbackWarning {
+  String? _peer;
+  int _start = 0;
+  int _last = 0;
+  int _nextWarningAt = 0;
+  bool _visible = false;
+
+  bool get visible => _visible;
+
+  void observe(String? peer, int nowMs) {
+    if (peer == null) {
+      dismiss();
+      return;
+    }
+    if (peer != _peer || nowMs - _last > 1000) {
+      _visible = false;
+      _peer = peer;
+      _start = nowMs;
+    }
+    _last = nowMs;
+    if (!_visible && nowMs >= _nextWarningAt && nowMs - _start >= 3000) {
+      _visible = true;
+      _nextWarningAt = nowMs + const Duration(minutes: 10).inMilliseconds;
+    }
+  }
+
+  void dismiss() {
+    _visible = false;
+    _peer = null;
+  }
+}
+
 /// Owns mobile voice independently of the currently visible route.
 ///
 /// The room must not belong to a channel widget: otherwise navigating to chat,
@@ -504,14 +585,78 @@ final class VoiceSession extends ChangeNotifier {
   var _backgroundServiceActive = false;
   var _backgroundServiceHasMicrophone = false;
   var _deafened = false;
+  final _speakerClock = Stopwatch()..start();
+  final _feedback = VoiceFeedbackWarning();
+  final _micSignal = SilentMicrophoneWarning();
+
+  bool get _monitorMic =>
+      connected &&
+      _appActive &&
+      _microphoneShouldPublish &&
+      !_deafened &&
+      !_pushToTalk;
+  bool get silentMicrophone => _monitorMic && _micSignal.visible;
+
+  void dismissSilentMicrophone() {
+    _micSignal.dismiss();
+    notifyListeners();
+  }
+
+  void _watchMicrophone(Room room, LocalAudioTrack track) {
+    _micSignal.dismiss();
+    // The track owns this listener and disposes it with its stats emitter.
+    track.events.on<AudioSenderStatsEvent>((event) {
+      if (_room != room || _disposed) return;
+      final mic = room.localParticipant
+          ?.getTrackPublicationBySource(TrackSource.microphone);
+      if (mic?.track != track) return;
+      final visible = _micSignal.visible;
+      final source = event.stats.audioSourceStats;
+      if (!_monitorMic || track.muted) {
+        _micSignal.dismiss();
+      } else {
+        _micSignal.observe(source?.totalAudioEnergy,
+            source?.totalSamplesDuration, _speakerClock.elapsedMilliseconds);
+      }
+      if (_micSignal.visible != visible) notifyListeners();
+    });
+  }
+
+  bool get possibleFeedback =>
+      connected && _microphoneShouldPublish && !_deafened && _feedback.visible;
+
+  void dismissFeedback() {
+    _feedback.dismiss();
+    notifyListeners();
+  }
+
+  void _observeSpeakers(Room room, List<Participant> speakers) {
+    if (_room != room) return;
+    final local = room.localParticipant;
+    String? peer;
+    if (_microphoneShouldPublish &&
+        !_deafened &&
+        local != null &&
+        local.audioLevel >= 0.45 &&
+        speakers.contains(local)) {
+      for (final speaker in speakers) {
+        if (speaker != local && speaker.audioLevel >= 0.45) {
+          peer = speaker.identity;
+          break;
+        }
+      }
+    }
+    _feedback.observe(peer, _speakerClock.elapsedMilliseconds);
+    _notify();
+  }
+
   var _camera = false;
   var _cameraPosition = CameraPosition.front;
   var _cameraSwitching = false;
   var _screen = false;
   var _mediaQuality = const MobileMediaQuality();
   var _voiceMediaPolicy = VoiceMediaPolicy.defaults;
-  var _speaker = true;
-  var _forceSpeaker = false;
+  VoiceAudioRoute? _preferredRoute;
   var _audioRoute = VoiceAudioRoute.speaker;
   var _pushToTalk = false;
   var _pushHeld = false;
@@ -555,7 +700,7 @@ final class VoiceSession extends ChangeNotifier {
   bool get screen => _screen;
   MobileMediaQuality get mediaQuality => _mediaQuality;
   VoiceMediaPolicy get voiceMediaPolicy => _voiceMediaPolicy;
-  bool get speaker => _speaker;
+  bool get speaker => _audioRoute == VoiceAudioRoute.speaker;
   VoiceAudioRoute get audioRoute => _audioRoute;
   bool get pushToTalk => _pushToTalk;
   bool get pushHeld => _pushHeld;
@@ -982,6 +1127,8 @@ final class VoiceSession extends ChangeNotifier {
         ..on<RoomReconnectingEvent>((_) {
           if (_room != room) return;
           _recoverableDisconnect = true;
+          _micSignal.dismiss();
+          _feedback.dismiss();
           _error = L10n
               .current.ui_voice_connection_interrupted_reconnecting_6458068c;
           notifyListeners();
@@ -1021,7 +1168,8 @@ final class VoiceSession extends ChangeNotifier {
           _roomChanged(room);
           unawaited(refreshOccupancy());
         })
-        ..on<ActiveSpeakersChangedEvent>((_) => _roomChanged(room))
+        ..on<ActiveSpeakersChangedEvent>(
+            (event) => _observeSpeakers(room, event.speakers))
         ..on<TrackSubscribedEvent>((event) {
           if (_room != room) return;
           if (_deafened) unawaited(event.publication.disable());
@@ -1036,6 +1184,13 @@ final class VoiceSession extends ChangeNotifier {
         })
         ..on<TrackUnsubscribedEvent>((_) => _roomChanged(room))
         ..on<LocalTrackPublishedEvent>((event) {
+          if (_room == room &&
+              event.publication.source == TrackSource.microphone) {
+            if (event.publication.track case final LocalAudioTrack track) {
+              _watchMicrophone(room, track);
+            }
+            return;
+          }
           if (_room != room ||
               event.publication.source != TrackSource.screenShareVideo) {
             return;
@@ -1044,6 +1199,11 @@ final class VoiceSession extends ChangeNotifier {
           notifyListeners();
         })
         ..on<LocalTrackUnpublishedEvent>((event) {
+          if (_room == room &&
+              event.publication.source == TrackSource.microphone) {
+            dismissSilentMicrophone();
+            return;
+          }
           if (_room != room ||
               event.publication.source != TrackSource.screenShareVideo) {
             return;
@@ -1100,6 +1260,8 @@ final class VoiceSession extends ChangeNotifier {
       // connected; local microphone capture and occupancy sync proceed on the
       // live room without holding up the UI or incoming audio.
       final micGeneration = _microphoneGeneration;
+      _feedback.dismiss();
+      _micSignal.dismiss();
       _room = room;
       _events = events;
       _voiceMediaPolicy = mediaPolicy;
@@ -1431,7 +1593,11 @@ final class VoiceSession extends ChangeNotifier {
         return;
       }
       _muted = next;
-      if (next) _pushHeld = false;
+      if (next) {
+        _feedback.dismiss();
+        _micSignal.dismiss();
+        _pushHeld = false;
+      }
       if (!next) _deafened = false;
       if (!publish && room != null && _appActive) {
         await _activateBackgroundService(room, microphone: false);
@@ -1466,7 +1632,11 @@ final class VoiceSession extends ChangeNotifier {
       }
       rethrow;
     }
-    if (next) _muted = true;
+    if (next) {
+      _muted = true;
+      _feedback.dismiss();
+      _micSignal.dismiss();
+    }
     _deafened = next;
     notifyListeners();
     if (next) {
@@ -1743,7 +1913,7 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   Future<void> toggleSpeaker() async {
-    final next = !_speaker;
+    final next = !speaker;
     await selectAudioRoute(
         next ? VoiceAudioRoute.speaker : VoiceAudioRoute.phone);
   }
@@ -1754,70 +1924,48 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   Future<List<VoiceAudioOutputOption>> availableAudioOutputOptions() async {
-    final options = <VoiceAudioOutputOption>[
-      (route: VoiceAudioRoute.phone, deviceLabel: null),
-      (route: VoiceAudioRoute.speaker, deviceLabel: null),
-    ];
-    if (!(await _ensureBluetoothPermission())) return options;
+    final bluetoothAllowed = await _ensureBluetoothPermission();
+    var devices = const <String, String>{};
     try {
-      final devices = await rtc.navigator.mediaDevices.enumerateDevices();
-      var hasBluetooth = false;
-      String? bluetoothLabel;
-      for (final device in devices) {
-        final rawLabel = device.label.trim();
-        final label = rawLabel.toLowerCase();
-        if ((device.kind == 'audiooutput' || device.kind == 'audioinput') &&
-            (label.contains('bluetooth') ||
-                label.contains('headset') ||
-                label.contains('airpod') ||
-                label.contains('buds') ||
-                label.contains('wh-') ||
-                label.contains('wf-'))) {
-          hasBluetooth = true;
-          if (rawLabel.isNotEmpty) bluetoothLabel = rawLabel;
-          break;
-        }
+      devices = await AudioManager.instance.callAudioDevices();
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.iOS &&
+          _preferredRoute == VoiceAudioRoute.bluetooth &&
+          !devices.containsKey('bluetooth')) {
+        await _resetCallRoute();
       }
-      if (hasBluetooth) {
-        options.add((
-          route: VoiceAudioRoute.bluetooth,
-          deviceLabel: bluetoothLabel,
-        ));
-      }
-    } on Object {
-      if (defaultTargetPlatform == TargetPlatform.android) {
-        _error = L10n
-            .current.ui_bluetooth_devices_could_not_be_checked_reconn_5f3cd65e;
+      final active = VoiceAudioRoute.values
+          .where((route) => route.name == devices['selected'])
+          .firstOrNull;
+      if (active != null && active != _audioRoute) {
+        _audioRoute = active;
         notifyListeners();
       }
+    } on PlatformException {
+      _error = L10n.current.voice_audio_route_failed;
+      notifyListeners();
+    } on MissingPluginException {
+      // The basic controls are also available without device discovery.
     }
-    return options;
+    return voiceAudioOptions(devices, bluetoothAllowed: bluetoothAllowed);
   }
 
   Future<void> selectAudioRoute(VoiceAudioRoute route,
       {bool explicit = true, bool notify = true}) async {
-    switch (route) {
-      case VoiceAudioRoute.phone:
-        await AudioManager.instance.setSpeakerOutputPreferred(false);
-        _forceSpeaker = false;
-        _speaker = false;
-        break;
-      case VoiceAudioRoute.speaker:
-        await AudioManager.instance
-            .setSpeakerOutputPreferred(true, force: explicit || _forceSpeaker);
-        _forceSpeaker = explicit || _forceSpeaker;
-        _speaker = true;
-        break;
-      case VoiceAudioRoute.bluetooth:
-        if (!(await _ensureBluetoothPermission())) {
-          return;
-        }
-        await AudioManager.instance.setSpeakerOutputPreferred(false);
-        _forceSpeaker = false;
-        _speaker = false;
-        break;
+    final preferred = explicit ? route : _preferredRoute;
+    if (preferred == VoiceAudioRoute.bluetooth &&
+        !(await _ensureBluetoothPermission())) {
+      return;
     }
-    _audioRoute = route;
+    try {
+      await AudioManager.instance.setCallAudioRoute(preferred);
+      _preferredRoute = preferred;
+      _audioRoute = preferred ?? route;
+      if (_error == L10n.current.voice_audio_route_failed) _error = null;
+    } on Object {
+      if (!explicit) rethrow;
+      _error = L10n.current.voice_audio_route_failed;
+    }
     if (notify) notifyListeners();
   }
 
@@ -2038,6 +2186,7 @@ final class VoiceSession extends ChangeNotifier {
         room != null && _pushToTalk && !_muted && _canSpeak && _appActive;
     if (held == _pushHeld || (held && !canPress)) return _pendingPushChange;
     _pushHeld = held;
+    if (!held) _feedback.dismiss();
     notifyListeners();
     if (room == null) return _pendingPushChange;
     Future<void> update() async {
@@ -2072,6 +2221,7 @@ final class VoiceSession extends ChangeNotifier {
   /// audio alive; transient reconnecting states continue to render as joined.
   void didEnterBackground() {
     _appActive = false;
+    _micSignal.dismiss();
     // A touch release may never reach the app after switching to a video.
     if (_pushHeld) unawaited(setPushHeld(false));
     _adaptiveVideo?.setVideoVisible(videoPip.active);
@@ -2271,7 +2421,7 @@ final class VoiceSession extends ChangeNotifier {
     if (_room != room || _pendingDisposal != null) return;
     ++_microphoneGeneration;
     _initialMicrophoneStarting = false;
-    _generation += 1;
+    final generation = ++_generation;
     final events = _events;
     final soundboardPlayer = _soundboardPlayer;
     final stopScreen =
@@ -2340,6 +2490,19 @@ final class VoiceSession extends ChangeNotifier {
       // detached owner directly instead.
       disposeRoom: room.dispose,
     );
+    if (_generation == generation) await _resetCallRoute();
+  }
+
+  Future<void> _resetCallRoute() async {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.iOS) return;
+    _audioRoute = VoiceAudioRoute.speaker;
+    if (_preferredRoute == null) return;
+    _preferredRoute = null;
+    try {
+      await AudioManager.instance.setCallAudioRoute(null);
+    } on Object {
+      // The next join also reapplies automatic routing before connecting.
+    }
   }
 
   Future<void> leave({String? reason}) async {
@@ -2347,6 +2510,8 @@ final class VoiceSession extends ChangeNotifier {
     _initialMicrophoneStarting = false;
     final generation = ++_generation;
     await _disposeRoom(notify: false);
+    if (_generation != generation) return;
+    await _resetCallRoute();
     if (_generation != generation) return;
     _channel = null;
     _callRef = null;

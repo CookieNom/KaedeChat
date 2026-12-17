@@ -129,8 +129,10 @@ class _ReadInboxScreenState extends ConsumerState<ReadInboxScreen> {
     final controller = ref.read(mobileControllerProvider.notifier);
     final names = {
       for (final channel in state.dms)
-        channel.ref:
-            channel.name ?? channel.recipients.map((u) => u.name).join(', ')
+        channel.ref: channel.conversationType == 'group'
+            ? channel.groupDmTitle(state.user,
+                emptyTitle: L10n.current.group_conversation_title)
+            : channel.name ?? channel.recipients.map((u) => u.name).join(', ')
     };
     final visible = _entries
         .where((r) =>

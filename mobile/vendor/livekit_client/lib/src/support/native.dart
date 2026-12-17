@@ -50,6 +50,7 @@ class Native {
     bool automatic = false,
     bool selectCategoryByEngineState = false,
     bool forceSpeakerOutput = false,
+    String? route,
   }) async {
     try {
       final result = await channel.invokeMethod<bool>(
@@ -59,6 +60,7 @@ class Native {
           'automatic': automatic,
           'selectCategoryByEngineState': selectCategoryByEngineState,
           'forceSpeakerOutput': forceSpeakerOutput,
+          if (route != null) 'route': route,
         },
       );
       return result == true;
@@ -206,14 +208,15 @@ class Native {
 
   /// Route Android audio output to/from the speakerphone.
   @internal
-  static Future<void> setAndroidSpeakerphoneOn(bool enable, {bool force = false}) async {
+  static Future<void> setAndroidSpeakerphoneOn(bool enable, {bool force = false, String? route}) async {
     try {
       await channel.invokeMethod<void>(
         'setAndroidSpeakerphoneOn',
-        <String, dynamic>{'enable': enable, 'force': force},
+        <String, dynamic>{'enable': enable, 'force': force, if (route != null) 'route': route},
       );
     } catch (error) {
       logger.warning('setAndroidSpeakerphoneOn did throw $error');
+      if (route != null) rethrow;
     }
   }
 

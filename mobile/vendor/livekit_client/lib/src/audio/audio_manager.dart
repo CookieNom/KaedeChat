@@ -68,6 +68,8 @@ class AudioEngineState {
   String toString() => 'AudioEngineState(isPlayoutEnabled: $isPlayoutEnabled, isRecordingEnabled: $isRecordingEnabled)';
 }
 
+enum CallAudioRoute { phone, speaker, bluetooth }
+
 /// Controls LiveKit's process-wide platform audio behavior.
 ///
 /// Platform audio sessions and the audio processing module are global to the
@@ -82,6 +84,7 @@ class AudioManager {
   AudioSessionManagementMode _managementMode = AudioSessionManagementMode.automatic;
   bool _preferSpeakerOutput = true;
   bool _forceSpeakerOutput = false;
+  String? _callRoute;
   bool _isPlayoutEnabled = false;
   bool _isRecordingEnabled = false;
   final StreamController<AudioEngineState> _audioEngineStateController = StreamController<AudioEngineState>.broadcast();
@@ -125,6 +128,7 @@ class AudioManager {
     _managementMode = AudioSessionManagementMode.automatic;
     _preferSpeakerOutput = true;
     _forceSpeakerOutput = false;
+    _callRoute = null;
     _isPlayoutEnabled = false;
     _isRecordingEnabled = false;
   }
@@ -291,6 +295,17 @@ class AudioManager {
     }
   }
 
+  /// Query the same native session that owns call routing.
+  Future<Map<String, String>> callAudioDevices() async =>
+      await Native.channel.invokeMapMethod<String, String>('callAudioDevices', const <String, dynamic>{}) ?? {};
+
+  /// A null route keeps the default headset-first speaker preference.
+  Future<void> setCallAudioRoute(CallAudioRoute? route) => _setOutput(
+    route == null || route == CallAudioRoute.speaker,
+    route == CallAudioRoute.speaker,
+    route?.name ?? 'automatic',
+  );
+
   /// Prefers routing audio output to/from the speaker.
   ///
   /// By default a connected wired/Bluetooth headset still takes priority even
@@ -300,34 +315,28 @@ class AudioManager {
   /// LiveKit owns this routing on both platforms (Android via its own
   /// audioswitch handler and iOS via its audio session), so it does not depend
   /// on flutter_webrtc.
-  Future<void> setSpeakerOutputPreferred(bool preferred, {bool force = false}) async {
+  Future<void> setSpeakerOutputPreferred(bool preferred, {bool force = false}) => _setOutput(preferred, force, null);
+
+  Future<void> _setOutput(bool preferred, bool force, String? route) async {
     if (!canSwitchSpeakerphone) {
       logger.warning('setSpeakerOutputPreferred is only supported on iOS/Android');
       return;
     }
+    final previous = (_preferSpeakerOutput, _forceSpeakerOutput, _callRoute);
     _preferSpeakerOutput = preferred;
     _forceSpeakerOutput = preferred && force;
-
-    if (lkPlatformIs(PlatformType.iOS)) {
-      if (_isAutomaticConfigurationEnabled) {
-        final policy = _resolvedAudioSessionPolicy(_options);
-        // Automatic mode: the native audio-engine delegate owns activation
-        // timing, so this caches the policy and applies now only if the engine
-        // is already running. Category is resolved natively from engine state.
-        await Native.configureAudio(
-          policy.appleConfiguration,
-          automatic: true,
-          selectCategoryByEngineState: true,
-          forceSpeakerOutput: policy.forceSpeakerOutput,
-        );
-      } else {
-        // Manual mode: re-apply the fixed Apple config. Non-forced receiver vs
-        // speaker behavior comes from that config. Force is carried separately
-        // to native for playAndRecord sessions.
+    _callRoute = route;
+    try {
+      if (lkPlatformIs(PlatformType.iOS)) {
         await _configureAppleAudioSession(_options);
+      } else if (lkPlatformIs(PlatformType.android)) {
+        await Native.setAndroidSpeakerphoneOn(preferred, force: _forceSpeakerOutput, route: route);
       }
-    } else if (lkPlatformIs(PlatformType.android)) {
-      await Native.setAndroidSpeakerphoneOn(preferred, force: _forceSpeakerOutput);
+    } catch (_) {
+      _preferSpeakerOutput = previous.$1;
+      _forceSpeakerOutput = previous.$2;
+      _callRoute = previous.$3;
+      rethrow;
     }
   }
 
@@ -382,12 +391,19 @@ class AudioManager {
     // so this caches the policy and applies now only if the engine is already
     // running. Automatic mode resolves the category from engine state. Manual
     // mode applies the resolved config immediately and verbatim.
-    await Native.configureAudio(
+    final applied = await Native.configureAudio(
       config,
       automatic: _isAutomaticConfigurationEnabled,
-      selectCategoryByEngineState: _isAutomaticConfigurationEnabled,
+      // Only explicit call ports need playAndRecord during playout. Keep the
+      // automatic route token to clear a previous preferred input on iOS.
+      selectCategoryByEngineState:
+          _isAutomaticConfigurationEnabled && (_callRoute == null || _callRoute == 'automatic'),
+      route: _callRoute,
       forceSpeakerOutput: policy.forceSpeakerOutput,
     );
+    if (!applied && _callRoute != null && _callRoute != 'automatic') {
+      throw StateError('Could not apply call audio route');
+    }
   }
 
   Future<void> _configureAndroidAudioSession(AudioSessionOptions options) async {
@@ -397,7 +413,11 @@ class AudioManager {
       'configuring Android audio session using ${androidAudioSessionConfigurationToMap(config)}...',
     );
     await setAndroidAudioSessionConfiguration(config);
-    await Native.setAndroidSpeakerphoneOn(policy.preferSpeakerOutput, force: policy.forceSpeakerOutput);
+    await Native.setAndroidSpeakerphoneOn(
+      policy.preferSpeakerOutput,
+      force: policy.forceSpeakerOutput,
+      route: _callRoute,
+    );
   }
 
   ResolvedAudioSessionPolicy _resolvedAudioSessionPolicy(AudioSessionOptions options) => ResolvedAudioSessionPolicy(

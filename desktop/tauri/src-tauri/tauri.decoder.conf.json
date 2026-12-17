@@ -1,0 +1,6 @@
+{
+  "bundle": {
+    "externalBin": ["kaede-hevc"],
+    "resources": ["FFmpeg-LICENSE.txt"]
+  }
+}

@@ -137,10 +137,6 @@
   let hoveredGuildRef = $state<string | null>(null);
   let hoveredFolderId = $state<string | null>(null);
 
-  function compactBadge(count: number): string {
-    return count > 99 ? '99+' : String(count);
-  }
-
   function guildDragStart(event: DragEvent, guild: string) {
     if (!guildNavigation.loaded || guildNavigation.saving) return;
     draggedGuild = guild;
@@ -377,6 +373,13 @@
   }
 </script>
 
+{#snippet unreadBadge(count: number)}
+  {#if count}
+    {@const label = count > 99 ? '99+' : String(count)}
+    <span class="rail-unread" data-length={label.length}>{label}</span>
+  {/if}
+{/snippet}
+
 <Toast message={saveNotice} onDismiss={() => (saveNotice = '')} />
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- guild and directory helpers resolve the configured base path. -->
@@ -423,9 +426,7 @@
     <svg viewBox="0 0 24 24" aria-hidden="true">
       <path d="M4 10.5 12 4l8 6.5v8a1.5 1.5 0 0 1-1.5 1.5h-4v-6h-5v6h-4A1.5 1.5 0 0 1 4 18.5z" />
     </svg>
-    {#if homeNotificationCount}
-      <span class="rail-unread">{compactBadge(homeNotificationCount)}</span>
-    {/if}
+    {@render unreadBadge(homeNotificationCount)}
   </a>
   <div class="spine-separator" aria-hidden="true"></div>
 
@@ -467,7 +468,7 @@
           {:else}
             {guild.name.slice(0, 2).toUpperCase()}
           {/if}
-          {#if mentions}<span class="rail-unread">{compactBadge(mentions)}</span>{/if}
+          {@render unreadBadge(mentions)}
         </a>
       {/if}
     {:else}
@@ -573,7 +574,7 @@
                 {:else}
                   {member.guild.name.slice(0, 2).toUpperCase()}
                 {/if}
-                {#if mentions}<span class="rail-unread">{compactBadge(mentions)}</span>{/if}
+                {@render unreadBadge(mentions)}
               </a>
             {/each}
           </div>

@@ -40,7 +40,8 @@ Future<File> downloadEncryptedFile({
   );
   contentSafety.trackFile(attachment, destination);
   final generation = contentSafety.attachmentGeneration(attachment);
-  final all = Uint8List.fromList(await repository.api.getBytes(
+  final all = Uint8List.fromList(await repository.mediaBytes(
+    attachment,
     attachmentMediaPath(
       attachment,
       historyMediaUrl: historyMediaUrl,

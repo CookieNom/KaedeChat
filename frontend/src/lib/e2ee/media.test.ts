@@ -1,7 +1,14 @@
 import { webcrypto } from 'node:crypto';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 
-import { decryptFile, downloadEncryptedFile, encryptFile, encryptedManifestDigest } from './media';
+import * as cache from '$lib/chat/device-cache';
+import {
+  decryptEncryptedAttachment,
+  decryptFile,
+  downloadEncryptedFile,
+  encryptFile,
+  encryptedManifestDigest
+} from './media';
 import { fromBase64url } from './encoding';
 import fileVector from '../../../static/protocol/kaede-file-v1.json';
 
@@ -30,6 +37,40 @@ describe('encrypted attachments', () => {
       );
       expect(call[1].slice(4 + length)).toEqual(fromBase64url(fileVector.plaintext_base64url));
     } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('saves only verified ciphertext and can retry a corrupt download', async () => {
+    const saved = vi.fn();
+    const file = fromBase64url(fileVector.ciphertext_base64url);
+    const corrupt = file.slice();
+    corrupt[corrupt.length - 1] ^= 1;
+    const manifest = {
+      ...(fileVector.manifest as Parameters<typeof decryptEncryptedAttachment>[0]),
+      attachment_id: '62',
+      attachment_domain: 'chat.example'
+    };
+    const fetcher = vi
+      .fn()
+      .mockResolvedValueOnce(new Response(corrupt))
+      .mockResolvedValueOnce(new Response(file));
+    const spy = vi.spyOn(cache, 'mediaCache').mockReturnValue({
+      read: async () => undefined,
+      key: () => 'fixture',
+      save: saved
+    } as unknown as NonNullable<ReturnType<typeof cache.mediaCache>>);
+    vi.stubGlobal('fetch', fetcher);
+    try {
+      await expect(decryptEncryptedAttachment(manifest)).rejects.toThrow('modified');
+      expect(saved).not.toHaveBeenCalled();
+      const plaintext = await decryptEncryptedAttachment(manifest);
+      expect(new Uint8Array(await plaintext.arrayBuffer())).toEqual(
+        fromBase64url(fileVector.plaintext_base64url)
+      );
+      expect(new Uint8Array(saved.mock.calls[0][0])).toEqual(file);
+    } finally {
+      spy.mockRestore();
       vi.unstubAllGlobals();
     }
   });

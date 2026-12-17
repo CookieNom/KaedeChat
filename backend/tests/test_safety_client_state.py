@@ -114,3 +114,19 @@ async def test_inaccessible_confirmed_message_returns_no_case_details(monkeypatc
             "reason": "This content is no longer available.",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_only_authorized_tombstones_destroy_sealed_device_history(monkeypatch):
+    auth, settings = inputs()
+    session = AsyncMock()
+    session.get.return_value = SimpleNamespace(deleted_at=object(), safety_state=None)
+    session.scalar.return_value = None
+    readable = AsyncMock(return_value=False)
+    monkeypatch.setattr(client_api, "readable_message", readable)
+    payload = client_api.CachedContent(message_refs=["20@peer.test"])
+    result = await client_api.content_status(payload, auth, session, settings)
+    assert "deleted" not in result["items"][0]
+    readable.return_value = True
+    result = await client_api.content_status(payload, auth, session, settings)
+    assert result["items"][0]["deleted"] is True

@@ -154,16 +154,16 @@ it('renders friend request avatars, preserves handles, and opens a live-hydrated
   // Non-friends do not render presence indicators.
   expect(incomingRow.querySelector('.presence-indicator')).toBeNull();
 
-  // Outgoing request row also renders its avatar and View profile button.
+  // Outgoing request row also renders its avatar and View Profile button.
   const allRows = Array.from(document.querySelectorAll<HTMLElement>('.relationship-row'));
   expect(allRows).toHaveLength(2);
   expect(allRows[1].querySelector<HTMLImageElement>('.avatar img')?.getAttribute('src')).toContain(
     `/media/assets/${outgoingTarget.avatar_hash}/thumbnail_128`
   );
 
-  // Clicking View profile on the incoming request opens UserProfileCard and hydrates via /users/lookup.
+  // Clicking View Profile on the incoming request opens UserProfileCard and hydrates via /users/lookup.
   const viewProfileBtn = Array.from(incomingRow.querySelectorAll<HTMLButtonElement>('button')).find(
-    (btn) => btn.textContent?.trim() === 'View profile'
+    (btn) => btn.textContent?.trim() === 'View Profile'
   );
   expect(viewProfileBtn).toBeDefined();
   viewProfileBtn!.click();

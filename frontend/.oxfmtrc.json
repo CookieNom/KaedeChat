@@ -12,6 +12,7 @@
     "coverage/",
     "node_modules/",
     "pnpm-lock.yaml",
+    "static/hevc/",
     "src/lib/generated/",
     "src/lib/e2ee/wasm/"
   ]

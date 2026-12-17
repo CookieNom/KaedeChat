@@ -115,12 +115,12 @@ describe('Discord parity interactions', () => {
       await tick();
       expect(
         [...document.querySelectorAll('button span')].some(
-          (span) => span.textContent === 'Edit message'
+          (span) => span.textContent === 'Edit Message'
         )
       ).toBe(edit);
-      expect(Boolean(button('Delete message'))).toBe(canDelete);
+      expect(Boolean(button('Delete Message'))).toBe(canDelete);
       if (canDelete) {
-        button('Delete message').click();
+        button('Delete Message').click();
         await tick();
         component.$set({ canDelete: false });
         await tick();
@@ -287,15 +287,15 @@ describe('Discord parity interactions', () => {
         .querySelector('.message-row')!
         .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
       await assertReactionsFirst();
-      expect(button('Mark as read')).toBeUndefined();
+      expect(button('Mark as Read')).toBeUndefined();
       component.$set({ onMarkRead: markRead, markingRead: true });
       await tick();
-      expect(button('Mark as read').disabled).toBe(true);
-      button('Mark as read').click();
+      expect(button('Mark as Read').disabled).toBe(true);
+      button('Mark as Read').click();
       expect(markRead).not.toHaveBeenCalled();
       component.$set({ markingRead: false });
       await tick();
-      button('Mark as read').click();
+      button('Mark as Read').click();
       await tick();
       expect(markRead).toHaveBeenCalledOnce();
       expect(document.querySelector('.message-context-menu')).toBeNull();
@@ -306,9 +306,9 @@ describe('Discord parity interactions', () => {
       await assertReactionsFirst();
       const menu = document.querySelector('[role="menu"]')!;
       expect(menu).not.toBeNull();
-      expect(menu.textContent).toContain('Report message');
-      expect(menu.textContent).toContain('Copy message link');
-      button('Copy image').click();
+      expect(menu.textContent).toContain('Report Message');
+      expect(menu.textContent).toContain('Copy Message Link');
+      button('Copy Image').click();
       await tick();
       expect(media.copy).toHaveBeenCalledExactlyOnceWith({
         path: '/media/chat.example/8/original',
@@ -351,6 +351,8 @@ describe('Discord parity interactions', () => {
     const onToggleReaction = vi.fn();
     const onReply = vi.fn();
     const onForward = vi.fn();
+    const onDelete = vi.fn();
+    const onTogglePin = vi.fn();
     component = createClassComponent({
       component: MessageRow,
       target: document.body,
@@ -360,6 +362,9 @@ describe('Discord parity interactions', () => {
         onToggleReaction,
         onReply,
         onForward,
+        onDelete,
+        canDelete: true,
+        onTogglePin,
         reactionUserKey: 'hover-test'
       }
     });
@@ -378,7 +383,7 @@ describe('Discord parity interactions', () => {
     quickButtons[0].click();
     await vi.waitFor(() => expect(onToggleReaction).toHaveBeenCalledWith(message, '🎉', false));
     const addReactionButton = toolbar.querySelector<HTMLButtonElement>(
-      'button[aria-label="Add reaction"]'
+      'button[aria-label="Add Reaction"]'
     )!;
     await vi.waitFor(() => expect(addReactionButton.disabled).toBe(false));
 
@@ -387,6 +392,39 @@ describe('Discord parity interactions', () => {
 
     toolbar.querySelector<HTMLButtonElement>('button[aria-label="Forward message"]')!.click();
     expect(onForward).toHaveBeenCalledExactlyOnceWith(message);
+
+    const row = document.querySelector('.message-row')!;
+    row.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse' }));
+    await tick();
+    expect(toolbar.querySelector('.quick-delete')).toBeNull();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Shift', shiftKey: true }));
+    await tick();
+    expect(toolbar.querySelector('.quick-reaction')).toBeNull();
+    expect(toolbar.querySelector('[aria-label="Edit Message"]')).toBeNull();
+    const shiftClick = () => new MouseEvent('click', { bubbles: true, shiftKey: true });
+    toolbar.querySelector('[aria-label="Pin Message"]')!.dispatchEvent(shiftClick());
+    expect(onTogglePin).toHaveBeenCalledWith(message, true, true);
+    const remove = toolbar.querySelector<HTMLButtonElement>('.quick-delete')!;
+    remove.click();
+    expect(onDelete).not.toHaveBeenCalled();
+    remove.dispatchEvent(shiftClick());
+    remove.dispatchEvent(shiftClick());
+    expect(onDelete).toHaveBeenCalledExactlyOnceWith(message);
+    window.dispatchEvent(new KeyboardEvent('keyup', { key: 'Shift' }));
+    await tick();
+    expect(toolbar.querySelector('.quick-delete')).toBeNull();
+    expect(toolbar.querySelector('.quick-reaction')).not.toBeNull();
+
+    row.dispatchEvent(new PointerEvent('pointerleave'));
+    component.$set({ canDelete: false });
+    await tick();
+    row.dispatchEvent(new PointerEvent('pointerenter', { pointerType: 'mouse', shiftKey: true }));
+    await tick();
+    expect(toolbar.querySelector('[aria-label="Copy Message Link"]')).not.toBeNull();
+    expect(toolbar.querySelector('.quick-delete')).toBeNull();
+    window.dispatchEvent(new Event('blur'));
+    await tick();
+    expect(toolbar.querySelector('[aria-label="Copy Message Link"]')).toBeNull();
 
     addReactionButton.click();
     await tick();

@@ -6,15 +6,18 @@
     label: string;
     icon: IconName;
     visible?: boolean;
+    separate?: boolean;
   }
 
   let {
     label,
     groups,
+    activePage,
     ready
   }: {
     label: string;
     groups: { title: string; links: Link[] }[];
+    activePage?: string;
     ready: boolean;
   } = $props();
 
@@ -31,6 +34,10 @@
 
   $effect(() => {
     if (!ready) return;
+    if (activePage) {
+      current = activePage;
+      return;
+    }
     const content = nav.closest('.settings-page')?.querySelector('.settings-content');
     if (!content) return;
     const dialog = nav.closest('dialog');
@@ -62,6 +69,22 @@
     };
   });
 
+  // Keep the selected link visible without moving the settings document.
+  $effect(() => {
+    if (!current) return;
+    const link = nav.querySelector<HTMLElement>('a[aria-current]');
+    if (!link) return;
+    const observer = new ResizeObserver(() => {
+      if (nav.scrollHeight <= nav.clientHeight) return;
+      const bounds = nav.getBoundingClientRect();
+      const item = link.getBoundingClientRect();
+      if (item.top < bounds.top) nav.scrollTop -= bounds.top - item.top + 12;
+      else if (item.bottom > bounds.bottom) nav.scrollTop += item.bottom - bounds.bottom + 12;
+    });
+    observer.observe(nav);
+    return () => observer.disconnect();
+  });
+
   function jump(menu: HTMLSelectElement) {
     const link = Array.from(nav.querySelectorAll('a')).find(
       (item) => item.getAttribute('href') === menu.value
@@ -78,7 +101,10 @@
       <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Section anchors or paths resolved by the settings page. -->
       <a href={link.href} aria-current={current === link.href ? 'location' : undefined}>
         <Icon name={link.icon} size={18} />{link.label}
-        {#if !link.href.startsWith('#')}<Icon name="chevron-right" size={15} />{/if}
+        {#if link.separate || !link.href.startsWith('#')}<Icon
+            name="chevron-right"
+            size={15}
+          />{/if}
       </a>
     {/each}
   {/each}

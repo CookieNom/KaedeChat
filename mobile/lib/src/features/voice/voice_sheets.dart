@@ -137,9 +137,10 @@ String voiceAudioRouteLabel(BuildContext context, VoiceAudioRoute route) =>
 
 String voiceAudioRouteSubtitle(VoiceAudioOutputOption option) =>
     switch (option.route) {
-      VoiceAudioRoute.phone => 'Earpiece',
-      VoiceAudioRoute.speaker => 'Loudspeaker',
-      VoiceAudioRoute.bluetooth => option.deviceLabel ?? 'Wireless device',
+      VoiceAudioRoute.phone => L10n.current.voice_earpiece,
+      VoiceAudioRoute.speaker => L10n.current.voice_loudspeaker,
+      VoiceAudioRoute.bluetooth =>
+        option.deviceLabel ?? L10n.current.voice_wireless,
     };
 
 /// Compact rounded-square audio output switcher button shown at the top of the
@@ -313,7 +314,7 @@ Future<void> showVoiceAudioOutputSheet(
               Padding(
                 padding: const EdgeInsets.only(left: 4, bottom: 8),
                 child: Text(
-                  'This Device',
+                  L10n.of(sheetContext).ui_this_device_8fc5c8b9,
                   style: TextStyle(
                     color: sheetPalette.textMuted,
                     fontSize: 13,

@@ -7,7 +7,7 @@ from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
-from sqlalchemy import exists, func, or_, select
+from sqlalchemy import ColumnElement, exists, false, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.events import user_topic
@@ -118,6 +118,7 @@ async def capture_report(
     *,
     subject: User | None = None,
     message: Message | None = None,
+    snowflake: SnowflakeGenerator | None = None,
 ) -> ChildSafetyCase:
     # A common target lock makes two simultaneous reports join the same case.
     target = report.message_ref or report.target_ref
@@ -146,11 +147,12 @@ async def capture_report(
     attachment_ref = report.evidence.get("attachment_ref")
     if attachment_ref is None and report.target_type == "attachment":
         attachment_ref = report.target_ref
-    condition = (
-        ChildSafetyCase.message_ref == report.message_ref
-        if report.message_ref
-        else ChildSafetyCase.attachment_ref == report.target_ref
-    )
+    # A free-form reference on a non-media report must never link an attachment case.
+    condition: ColumnElement[bool] = false()
+    if report.message_ref:
+        condition = ChildSafetyCase.message_ref == report.message_ref
+    elif report.target_type == "attachment":
+        condition = ChildSafetyCase.attachment_ref == report.target_ref
     case = await session.scalar(
         select(ChildSafetyCase)
         .where(
@@ -183,6 +185,10 @@ async def capture_report(
         )
         session.add(case)
         await session.flush()
+        if snowflake is not None:
+            from app.admin.system_notices import notify_reviewers
+
+            await notify_reviewers(session, settings, snowflake, "safety", case.id)
     if subject is None and case.subject_ref:
         try:
             subject = await session.get(User, EntityRef(case.subject_ref).resolve(settings.domain))
@@ -331,10 +337,13 @@ async def capture_finding(
     provenance: str = "local_upload",
     subject: User | None = None,
     message: Message | None = None,
+    snowflake: SnowflakeGenerator | None = None,
 ) -> ChildSafetyCase:
     from app.media.photodna import photodna_report_values
 
-    case = await capture_report(session, settings, report, subject=subject, message=message)
+    case = await capture_report(
+        session, settings, report, subject=subject, message=message, snowflake=snowflake
+    )
     if attachment.report_id is not None:
         provenance = "reporter_disclosed"
     attachment_ref = f"{attachment.id}@{attachment.origin_domain}"

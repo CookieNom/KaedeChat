@@ -6,7 +6,7 @@
     changeRelationship
   } from '$lib/chat/relationship-actions.svelte';
   import type { GuildModerationAction } from '$lib/chat/moderation';
-  import { sameEntity } from '$lib/chat/refs';
+  import { entityRef, sameEntity } from '$lib/chat/refs';
   import type { Channel, Relationship, UserSummary } from '$lib/chat/types';
   import {
     isApplicationUser,
@@ -36,6 +36,7 @@
     onOpenConversation,
     onViewProfile,
     onMarkRead,
+    onMarkUnread,
     onLeaveGroup,
     groupBusy = false,
     onRelationshipsChanged,
@@ -59,6 +60,7 @@
     onViewProfile: (user: UserSummary, position: { x: number; y: number }) => void;
     onLeaveGroup?: (channel: Channel) => Promise<void>;
     groupBusy?: boolean;
+    onMarkUnread?: (channel: Channel) => void | Promise<void>;
     onMarkRead?: (channel: Channel) => void | Promise<void>;
     onRelationshipsChanged?: (relationships: Relationship[]) => void;
     onNotice?: (message: string) => void;
@@ -89,13 +91,17 @@
     }
   }
 
-  async function handleFriendChange(target: UserSummary, action: 'add' | 'remove') {
+  async function handleFriendChange(target: UserSummary, action: 'add' | 'accept' | 'remove') {
     try {
       const updated = await changeRelationship(target, action);
       if (!updated) return;
       onRelationshipsChanged?.(updated);
       onNotice?.(
-        action === 'add' ? $t('ui_friend_request_sent_e05e1bac') : $t('dm_friend_removed')
+        action === 'add'
+          ? $t('ui_friend_request_sent_e05e1bac')
+          : action === 'accept'
+            ? $t('friend_request_accepted')
+            : $t('dm_friend_removed')
       );
     } catch (caught) {
       onError?.(
@@ -133,7 +139,13 @@
       });
     }
 
-    if (member && supportsRelationships && publicHandle && onMessage) {
+    if (
+      member &&
+      supportsRelationships &&
+      publicHandle &&
+      relationshipType !== 'blocked' &&
+      onMessage
+    ) {
       const message = onMessage;
       const user = member;
       entries.push({
@@ -156,14 +168,14 @@
       });
     }
 
-    if (targetChannel && isUnread && onMarkRead) {
-      const handleMarkRead = onMarkRead;
+    const changeReadState = isUnread ? onMarkRead : onMarkUnread;
+    if (targetChannel && changeReadState) {
       entries.push({
-        id: 'mark-read',
-        label: $t('chat_mark_read'),
-        icon: 'check',
+        id: isUnread ? 'mark-read' : 'mark-unread',
+        label: isUnread ? $t('chat_mark_read') : $t('chat_mark_unread'),
+        icon: isUnread ? 'check' : 'mail',
         disabled: markingRead,
-        onSelect: () => handleMarkRead(targetChannel)
+        onSelect: () => changeReadState(targetChannel)
       });
     }
 
@@ -174,6 +186,16 @@
         icon: 'copy',
         onSelect: () =>
           copyToClipboard(`@${publicHandle.replace(/^@/, '')}`, $t('dm_username_copied'))
+      });
+    }
+
+    if (member) {
+      const ref = entityRef(member);
+      entries.push({
+        id: 'copy-user-id',
+        label: $t('profile_copy_user_id'),
+        icon: 'copy',
+        onSelect: () => copyToClipboard(ref, $t('profile_user_id_copied'))
       });
     }
 
@@ -198,11 +220,7 @@
         danger: true,
         disabled: groupBusy,
         subtitle: groupBusy ? $t('ui_updating_dfe40efe') : undefined,
-        onSelect: async () => {
-          if (window.confirm($t('ui_confirm_leave_guild', { name: dmTitle(targetChannel) }))) {
-            await leave(targetChannel);
-          }
-        }
+        onSelect: () => leave(targetChannel)
       });
     }
 
@@ -229,7 +247,7 @@
             subtitle: relationshipBusy ? $t('ui_updating_dfe40efe') : undefined,
             onSelect: () => handleFriendChange(targetRecipient, 'remove')
           });
-        } else if (targetChannel && publicHandle && !isApplicationUser(targetRecipient)) {
+        } else if (publicHandle && !isApplicationUser(targetRecipient)) {
           if (relationshipType === 'none') {
             entries.push({
               id: 'add-friend',
@@ -238,6 +256,15 @@
               disabled: relationshipBusy,
               subtitle: relationshipBusy ? $t('ui_updating_dfe40efe') : undefined,
               onSelect: () => handleFriendChange(targetRecipient, 'add')
+            });
+          } else if (relationshipType === 'pending_in') {
+            entries.push({
+              id: 'accept-request',
+              label: $t('profile_accept_request'),
+              icon: 'check',
+              disabled: relationshipBusy,
+              subtitle: relationshipBusy ? $t('ui_updating_dfe40efe') : undefined,
+              onSelect: () => handleFriendChange(targetRecipient, 'accept')
             });
           } else if (relationshipType === 'pending_out') {
             entries.push({

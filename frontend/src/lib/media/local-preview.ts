@@ -1,5 +1,6 @@
-const IMAGE_EXTENSION = /\.(?:apng|avif|bmp|gif|ico|jpe?g|png|svg|webp)$/i;
-const VIDEO_EXTENSION = /\.(?:m4v|mov|mp4|ogv|webm)$/i;
+const IMAGE_EXTENSION =
+  /\.(?:apng|avif|bmp|heic|heif|dng|nef|arw|jxl|tiff?|gif|ico|jpe?g|png|svg|webp)$/i;
+const VIDEO_EXTENSION = /\.(?:m4v|mov|mp4|ogv|webm|mkv|avi|ts|3gp|flv|wmv|mpe?g)$/i;
 
 export function displayAttachmentFilename(filename: string): string {
   return filename.replace(/^(SPOILER_)+/, '') || filename;

@@ -68,6 +68,10 @@ vendor/photodna-sdk/
 
 # Generated patched desktop codec sources, headers, and custom WebRTC artifacts.
 desktop/native/
+desktop/tauri/src-tauri/kaede-hevc-*
+desktop/tauri/src-tauri/FFmpeg-LICENSE.txt
 
 # Operator-supplied Kaede extensions are distributed separately.
 /vendor/extensions/
+
+/frontend/static/hevc/

@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, mount, tick, unmount } from 'svelte';
-import type { Channel } from '$lib/chat/types';
+import { updateTrackerTask } from '$lib/task-tracker/client';
+import type { Channel, UserSummary } from '$lib/chat/types';
 import type { TrackerBoard, TrackerLane, TrackerTask } from '$lib/task-tracker/types';
 import { TrackerPermission } from '$lib/task-tracker/board';
 
@@ -145,16 +146,106 @@ afterEach(async () => {
   document.body.replaceChildren();
 });
 
-async function mountBoard() {
+async function mountBoard(currentUser?: UserSummary) {
   component = mount(TaskTrackerView, {
     target: document.body,
-    props: { channel }
+    props: { channel, currentUser }
   });
   await tick();
   await Promise.resolve();
   await tick();
   flushSync();
 }
+
+function select(selector: string, value: string) {
+  const control = document.querySelector<HTMLSelectElement>(selector)!;
+  // happy-dom does not match the selected option with :checked.
+  vi.spyOn(control, 'querySelector').mockImplementation(
+    () => control.options[control.selectedIndex]
+  );
+  control.value = value;
+  control.dispatchEvent(new Event('change', { bubbles: true }));
+  flushSync();
+}
+
+it('lets a member claim an unassigned task without editing or reassigning other members’ tasks', async () => {
+  const board = makeBoard();
+  const task = board.tasks[0];
+  board.permissions = '0';
+  board.tasks.push({
+    ...task,
+    id: 'task-2',
+    key: 'TASK-2',
+    assignee: { ...task.creator, id: 'u-2' }
+  });
+  fetchTrackerMock.mockResolvedValue(board);
+  await mountBoard(task.creator);
+
+  const [unassigned, taken] = document.querySelectorAll<HTMLButtonElement>('.task-assignee');
+  expect(taken.disabled).toBe(true);
+  unassigned.click();
+  flushSync();
+  const picker = document.querySelector('dialog')!;
+  expect(picker.querySelector('input')).toBeNull();
+  const claim = picker.querySelector<HTMLButtonElement>('button.primary')!;
+  expect(claim.textContent).toContain('Assign to me');
+  claim.click();
+  flushSync();
+  expect(updateTrackerTask).toHaveBeenCalledWith(channel, task, {
+    assignee_id: 'u-1@example.test'
+  });
+  expect(document.querySelector('dialog')).toBeNull();
+});
+
+it('moves a task to another status while the board is sorted', async () => {
+  const board = makeBoard();
+  fetchTrackerMock.mockResolvedValue(board);
+  await mountBoard();
+  select('.task-sort', 'urgent');
+
+  const move = document.querySelector<HTMLSelectElement>('.task-move-controls select')!;
+  expect(Array.from(move.options, (option) => option.text)).toEqual(['Move to…', 'Planned']);
+  expect(move.value).toBe('');
+  move.selectedIndex = 1;
+  move.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(moveTrackerTaskMock).toHaveBeenCalledWith(channel, board.tasks[0], board.lanes[1], 0);
+});
+
+it('sorts within a status and clears combined filters without changing board order', async () => {
+  const board = makeBoard();
+  const task = board.tasks[0];
+  board.tasks.push({
+    ...task,
+    id: 'task-2',
+    key: 'TASK-2',
+    position: 1,
+    priority: 'urgent',
+    creator: { ...task.creator, origin_domain: 'other.test', handle: 'alice@other.test' }
+  });
+  board.lanes[0].task_count = 2;
+  fetchTrackerMock.mockResolvedValue(board);
+  await mountBoard();
+  const keys = () =>
+    Array.from(
+      document.querySelectorAll('.tracker-task'),
+      (row) => row.textContent?.match(/TASK-\d/)?.[0]
+    );
+  select('.task-sort', 'urgent');
+  expect(keys()).toEqual(['TASK-2', 'TASK-1']);
+  expect(document.querySelector('[aria-label="Move TASK-2 down"]')).toBeNull();
+  document.querySelector<HTMLButtonElement>('.tracker-toolbar button')!.click();
+  flushSync();
+  select('.filter-fields select', 'urgent');
+  expect(keys()).toEqual(['TASK-2']);
+  select('.filter-fields label:nth-child(2) select', 'u-1@example.test');
+  expect(keys()).toEqual([]);
+  document.querySelector<HTMLButtonElement>('.compact-state button')!.click();
+  flushSync();
+  expect(keys()).toEqual(['TASK-2', 'TASK-1']);
+  select('.task-sort', 'manual');
+  expect(keys()).toEqual(['TASK-1', 'TASK-2']);
+  expect(moveTrackerTaskMock).not.toHaveBeenCalled();
+});
 
 describe('TaskTrackerView context menus', () => {
   it('opens a status context menu to edit and delete statuses while enforcing non-empty status guards', async () => {
@@ -178,13 +269,13 @@ describe('TaskTrackerView context menus', () => {
     expect(menu).not.toBeNull();
     const deleteItem = Array.from(
       menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-    ).find((item) => item.textContent?.includes('Delete status'))!;
+    ).find((item) => item.textContent?.includes('Delete Status'))!;
     expect(deleteItem.disabled).toBe(true);
     expect(deleteItem.textContent).toContain('Move or delete every task first');
 
-    // Click Edit status -> opens quick status edit modal and saves
+    // Click Edit Status -> opens quick status edit modal and saves
     const editItem = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).find(
-      (item) => item.textContent?.includes('Edit status')
+      (item) => item.textContent?.includes('Edit Status')
     )!;
     editItem.click();
     flushSync();
@@ -220,7 +311,7 @@ describe('TaskTrackerView context menus', () => {
     const plannedMenu = document.querySelector<HTMLElement>('[role="menu"]')!;
     const deletePlanned = Array.from(
       plannedMenu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')
-    ).find((item) => item.textContent?.includes('Delete status'))!;
+    ).find((item) => item.textContent?.includes('Delete Status'))!;
     expect(deletePlanned.disabled).toBe(false);
     deletePlanned.click();
     flushSync();
@@ -252,10 +343,10 @@ describe('TaskTrackerView context menus', () => {
       .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
     flushSync();
     const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
-    expect(menu.textContent).not.toMatch(/Edit task|Delete task|Planned/);
+    expect(menu.textContent).not.toMatch(/Edit Task|Delete Task|Planned/);
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    expect(items.find((item) => item.textContent?.includes('Move up'))?.disabled).toBe(true);
-    items.find((item) => item.textContent?.includes('Move down'))!.click();
+    expect(items.find((item) => item.textContent?.includes('Move Up'))?.disabled).toBe(true);
+    items.find((item) => item.textContent?.includes('Move Down'))!.click();
     await tick();
     expect(moveTrackerTaskMock).toHaveBeenCalledWith(channel, board.tasks[0], board.lanes[0], 1);
   });
@@ -279,10 +370,10 @@ describe('TaskTrackerView context menus', () => {
     const menu = document.querySelector<HTMLElement>('[role="menu"]')!;
     expect(menu.getAttribute('aria-label')).toBe('TASK-1 task menu');
     const items = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-    expect(items.some((item) => item.textContent?.includes('Edit task'))).toBe(true);
+    expect(items.some((item) => item.textContent?.includes('Edit Task'))).toBe(true);
     expect(items.some((item) => item.textContent?.includes('Planned'))).toBe(true);
 
-    const deleteItem = items.find((item) => item.textContent?.includes('Delete task'))!;
+    const deleteItem = items.find((item) => item.textContent?.includes('Delete Task'))!;
     deleteItem.click();
     flushSync();
 
@@ -316,8 +407,8 @@ describe('TaskTrackerView context menus', () => {
     const labels = Array.from(menu.querySelectorAll<HTMLButtonElement>('[role="menuitem"]')).map(
       (item) => item.textContent?.trim()
     );
-    expect(labels).toContain('Create task');
-    expect(labels).toContain('Add status');
-    expect(labels).toContain('Refresh board');
+    expect(labels).toContain('Create Task');
+    expect(labels).toContain('Add Status');
+    expect(labels).toContain('Refresh Board');
   });
 });

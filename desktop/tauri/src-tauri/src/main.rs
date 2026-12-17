@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod diagnostics;
+mod hevc;
 mod themes;
 #[cfg(any(windows, test))]
 mod webview_recovery;
@@ -1096,6 +1097,7 @@ async fn native_forget_account(
                 error,
             )
         })?;
+    kaede_platform::cache_vault::forget(account_key.clone()).await;
     forget_account(&state, &account_key).await
 }
 
@@ -2123,8 +2125,49 @@ fn validate_link_preview_media_path(path: &str) -> Option<&str> {
 }
 
 #[tauri::command]
+async fn native_cache_seed(
+    window: tauri::WebviewWindow,
+    generation: String,
+    state: State<'_, NativeState>,
+) -> Result<Response, &'static str> {
+    if window.label() != "main" {
+        return Err("Cache unavailable");
+    }
+    let id = uuid::Uuid::parse_str(&generation).map_err(|_| "Invalid cache generation")?;
+    let account = state
+        .account
+        .read()
+        .await
+        .clone()
+        .ok_or("Sign in to continue")?;
+    let seed = kaede_platform::cache_vault::seed(account.account_key.clone(), *id.as_bytes())
+        .await
+        .ok_or("Cache unavailable")?;
+    if !state
+        .account
+        .read()
+        .await
+        .as_ref()
+        .is_some_and(|current| Arc::ptr_eq(current, &account))
+    {
+        return Err("Session changed");
+    }
+    Ok(Response::new(seed))
+}
+
+#[tauri::command]
+#[allow(clippy::needless_pass_by_value)] // Tauri injects AppHandle by value.
+fn native_cache_free_bytes(app: AppHandle) -> Option<u64> {
+    let directory = app.path().app_local_data_dir().ok()?;
+    // The WebView can request a budget before the first local app file exists.
+    let existing = directory.ancestors().find(|path| path.is_dir())?;
+    fs2::available_space(existing).ok()
+}
+
+#[tauri::command]
 async fn native_media_request(
     path: String,
+    range: Option<[usize; 2]>,
     state: State<'_, NativeState>,
 ) -> Result<Response, NativeError> {
     let (path, attachment) = if let Some(preview_path) = validate_link_preview_media_path(&path) {
@@ -2154,7 +2197,7 @@ async fn native_media_request(
     } else {
         NATIVE_MEDIA_MAX_BYTES
     };
-    let bytes = match account.api.get_root_bytes(path, max_bytes).await {
+    let bytes = match account.api.get_root_range(path, max_bytes, range).await {
         Ok(bytes) => bytes,
         Err(ApiClientError::Server { status, .. }) if status.as_u16() == 401 => {
             require_current_account(&state, &account).await?;
@@ -2162,7 +2205,7 @@ async fn native_media_request(
             require_current_account(&state, &account).await?;
             account
                 .api
-                .get_root_bytes(path, max_bytes)
+                .get_root_range(path, max_bytes, range)
                 .await
                 .map_err(NativeError::from)?
         }
@@ -3171,6 +3214,9 @@ async fn native_test_input(
     device_id: Option<String>,
     state: State<'_, NativeState>,
 ) -> Result<(), NativeError> {
+    const FRAME: Duration = Duration::from_millis(10);
+    const DELAY_FRAMES: usize = 25;
+
     let mut current = state.input_test.lock().await;
     if current.is_some() {
         return Ok(());
@@ -3178,6 +3224,10 @@ async fn native_test_input(
     let preferences = state.preferences.read().await;
     let mut settings = capture_settings(&preferences);
     settings.device_id = device_id;
+    let output = preferences
+        .output_device
+        .as_ref()
+        .map(|device| device.id.clone());
     drop(preferences);
     let (stop, stopped) = std::sync::mpsc::channel();
     let (ready, opened) = tokio::sync::oneshot::channel();
@@ -3195,16 +3245,40 @@ async fn native_test_input(
                 return;
             }
         };
+        let playback = match NativePlayback::open(output.as_deref()) {
+            Ok(playback) => playback,
+            Err(error) => {
+                let _ = ready.send(Err(audio_device_error(
+                    "AUDIO_OUTPUT_FAILED",
+                    "speaker",
+                    error,
+                )));
+                return;
+            }
+        };
+        // The test has its own gate and never receives call hotkey events.
+        capture.gate.set_push_to_talk(true);
+        let render_reference = playback.render_reference();
         let mut processors = ProcessorChain::default();
         processors.push(Box::new(SpeechProcessor::from_settings(&settings)));
         if ready.send(Ok(())).is_err() {
             return;
         }
+        let mut pending = VecDeque::<Vec<f32>>::with_capacity(DELAY_FRAMES);
+        let mut next_frame = Instant::now() + FRAME;
         while matches!(
-            stopped.recv_timeout(Duration::from_millis(10)),
+            stopped.recv_timeout(next_frame.saturating_duration_since(Instant::now())),
             Err(std::sync::mpsc::RecvTimeoutError::Timeout)
         ) {
-            let _ = capture.drain_voice_frame(Duration::from_millis(10), &mut processors);
+            next_frame = (next_frame + FRAME).max(Instant::now());
+            if pending.len() == DELAY_FRAMES
+                && let Some(samples) = pending.pop_front()
+            {
+                playback.push_voice_frame(&samples, VOICE_SAMPLE_RATE, 1);
+            }
+            let render = render_reference.drain((VOICE_SAMPLE_RATE / 100) as usize);
+            processors.observe_render(&render, VOICE_SAMPLE_RATE);
+            pending.push_back(capture.drain_voice_frame(FRAME, &mut processors));
             meter.store(capture.gate.level().to_bits(), Ordering::Relaxed);
         }
     });
@@ -3722,6 +3796,7 @@ async fn native_voice_control(
 ) -> Result<(), NativeError> {
     let mut voice = state.voice.lock().await;
     let preferences = state.preferences.read().await.clone();
+    let mut camera_completion = None;
     let mut screen_completion = None;
     let command = match control {
         VoiceControl::Mute => VoiceCommand::SetMuted(true),
@@ -3732,14 +3807,15 @@ async fn native_voice_control(
         VoiceControl::PushToTalkUp => VoiceCommand::SetPushToTalk(false),
         VoiceControl::PriorityPushToTalkDown => VoiceCommand::SetPriorityPushToTalk(true),
         VoiceControl::PriorityPushToTalkUp => VoiceCommand::SetPriorityPushToTalk(false),
-        VoiceControl::CameraOn => VoiceCommand::SetCamera {
-            enabled: true,
-            device_id: preferences.camera_device.map(|device| device.id),
-        },
-        VoiceControl::CameraOff => VoiceCommand::SetCamera {
-            enabled: false,
-            device_id: None,
-        },
+        VoiceControl::CameraOn | VoiceControl::CameraOff => {
+            let (completed, receiver) = oneshot::channel();
+            camera_completion = Some(receiver);
+            VoiceCommand::SetCamera {
+                enabled: matches!(control, VoiceControl::CameraOn),
+                device_id: preferences.camera_device.map(|device| device.id),
+                completed,
+            }
+        }
         VoiceControl::ScreenOn | VoiceControl::ScreenOff => {
             let (completed, receiver) = oneshot::channel();
             screen_completion = Some(receiver);
@@ -3772,6 +3848,15 @@ async fn native_voice_control(
             "VOICE_NOT_CONNECTED",
             "Join a voice channel before using voice controls.",
         ));
+    }
+    if let Some(completed) = camera_completion {
+        drop(voice);
+        return completed
+            .await
+            .map_err(|_| {
+                NativeError::local("CAMERA_INTERRUPTED", "Camera access was interrupted.")
+            })?
+            .map_err(|message| NativeError::local("CAMERA_FAILED", message));
     }
     if let Some(completed) = screen_completion {
         let screen_started = Instant::now();
@@ -3984,6 +4069,13 @@ async fn native_voice_status(state: State<'_, NativeState>) -> Result<Value, Nat
         );
         map.insert("muted".to_owned(), Value::Bool(ui.muted));
         map.insert("deafened".to_owned(), Value::Bool(ui.deafened));
+        if voice
+            .input_level
+            .as_ref()
+            .is_some_and(|gate| gate.silent_microphone())
+        {
+            map.insert("silent_microphone".to_owned(), Value::Bool(true));
+        }
         map.insert(
             "speech_frames".to_owned(),
             json!(
@@ -5044,6 +5136,7 @@ fn main() {
             },
         ))
         .manage(state)
+        .manage(hevc::Decoders::default())
         .setup(move |app| {
             #[cfg(target_os = "windows")]
             windows_hotkeys::start(app.handle().clone());
@@ -5201,7 +5294,15 @@ fn main() {
             tray.build(app)?;
             Ok(())
         })
+        .on_page_load(|webview, payload| {
+            if matches!(payload.event(), tauri::webview::PageLoadEvent::Started) {
+                webview.state::<hevc::Decoders>().detach(webview.label());
+            }
+        })
         .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window.state::<hevc::Decoders>().detach(window.label());
+            }
             let diagnostics = &window.state::<NativeState>().diagnostics;
             match event {
                 tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
@@ -5265,7 +5366,11 @@ fn main() {
             native_switch_account,
             native_forget_account,
             native_api_request,
+            native_cache_free_bytes,
+            native_cache_seed,
             native_media_request,
+            hevc::native_hevc_available,
+            hevc::native_hevc_packet,
             native_revoke_media,
             native_tracker_image,
             native_soundboard_media,

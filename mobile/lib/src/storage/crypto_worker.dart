@@ -13,7 +13,7 @@ import 'package:cryptography/cryptography.dart';
 /// caller so the on-disk format and error behavior are unchanged.
 ///
 /// Wire protocol between the isolates:
-///   request: `[int id, String op, Object? arg]`
+///   request: `[int id, String op, Object? arg, List<int>? scopedKey]`
 ///   reply:   `[int id, bool ok, Object? payload]`
 /// where `payload` is the list of (nonce, cipher, mac) triples for `enc*`,
 /// a list of UTF-8 byte lists for `dec*`, or an error map on failure.
@@ -63,35 +63,36 @@ final class CacheCryptoWorker {
   var _closed = false;
 
   /// Encrypts UTF-8 bytes; returns (nonce, cipherText, mac).
-  Future<(List<int>, List<int>, List<int>)> encrypt(List<int> utf8) async {
-    final payload = await _call('enc', utf8);
+  Future<(List<int>, List<int>, List<int>)> encrypt(List<int> utf8,
+      {List<int>? key}) async {
+    final payload = await _call('enc', utf8, key);
     return _triple(payload);
   }
 
   /// One isolate round-trip for a batch of payloads.
   Future<List<(List<int>, List<int>, List<int>)>> encryptBatch(
-    List<List<int>> payloads,
-  ) async {
-    final result = await _call('encBatch', payloads);
+      List<List<int>> payloads,
+      {List<int>? key}) async {
+    final result = await _call('encBatch', payloads, key);
     return (result as List<Object?>).map(_triple).toList(growable: false);
   }
 
   /// Decrypts a (nonce, cipherText, mac) triple to UTF-8 bytes.
   Future<List<int>> decrypt(
-    List<int> nonce,
-    List<int> cipherText,
-    List<int> mac,
-  ) async {
-    return (await _call('dec', <Object?>[nonce, cipherText, mac])) as List<int>;
+      List<int> nonce, List<int> cipherText, List<int> mac,
+      {List<int>? key}) async {
+    return (await _call('dec', <Object?>[nonce, cipherText, mac], key))
+        as List<int>;
   }
 
   /// One isolate round-trip for a batch of triples.
   Future<List<List<int>>> decryptBatch(
-    List<(List<int>, List<int>, List<int>)> rows,
-  ) async {
+      List<(List<int>, List<int>, List<int>)> rows,
+      {List<int>? key}) async {
     final result = await _call(
       'decBatch',
       rows.map((row) => <Object?>[row.$1, row.$2, row.$3]).toList(),
+      key,
     );
     return (result as List<Object?>).cast<List<int>>().toList(growable: false);
   }
@@ -105,7 +106,7 @@ final class CacheCryptoWorker {
     );
   }
 
-  Future<Object?> _call(String op, Object? arg) {
+  Future<Object?> _call(String op, Object? arg, List<int>? key) {
     if (_closed) {
       return Future<Object?>.error(
         StateError('The cache crypto worker is closed.'),
@@ -114,7 +115,7 @@ final class CacheCryptoWorker {
     final id = _nextId++;
     final completer = Completer<Object?>();
     _pending[id] = completer;
-    _sendPort.send(<Object?>[id, op, arg]);
+    _sendPort.send(<Object?>[id, op, arg, key]);
     return completer.future;
   }
 
@@ -147,7 +148,7 @@ final class CacheCryptoWorker {
     final pending = _pending.values.toList();
     _pending.clear();
     try {
-      _sendPort.send(<Object?>[0, 'close', null]);
+      _sendPort.send(<Object?>[0, 'close', null, null]);
       _receivePort.close();
       _isolate.kill(priority: Isolate.beforeNextEvent);
     } on Object {
@@ -167,7 +168,7 @@ void _workerMain(Object? message) {
   final request = message as List<Object?>;
   final ready = request[0] as SendPort;
   final toMain = request[1] as SendPort;
-  final key = SecretKey(request[2] as List<int>);
+  final defaultKey = SecretKey(request[2] as List<int>);
   final algorithm = AesGcm.with256bits();
 
   void reply(int id, Object? payload) {
@@ -184,7 +185,7 @@ void _workerMain(Object? message) {
     ]);
   }
 
-  Future<void> encryptOne(int id, List<int> utf8) async {
+  Future<void> encryptOne(int id, SecretKey key, List<int> utf8) async {
     try {
       final box = await algorithm.encrypt(utf8, secretKey: key);
       reply(id, <Object?>[box.nonce, box.cipherText, box.mac.bytes]);
@@ -193,7 +194,8 @@ void _workerMain(Object? message) {
     }
   }
 
-  Future<void> encryptMany(int id, List<List<int>> payloads) async {
+  Future<void> encryptMany(
+      int id, SecretKey key, List<List<int>> payloads) async {
     try {
       final results = <Object?>[];
       for (final payload in payloads) {
@@ -206,7 +208,7 @@ void _workerMain(Object? message) {
     }
   }
 
-  Future<void> decryptOne(int id, List<Object?> triple) async {
+  Future<void> decryptOne(int id, SecretKey key, List<Object?> triple) async {
     try {
       final box = SecretBox(
         triple[1] as List<int>,
@@ -219,7 +221,8 @@ void _workerMain(Object? message) {
     }
   }
 
-  Future<void> decryptMany(int id, List<List<Object?>> rows) async {
+  Future<void> decryptMany(
+      int id, SecretKey key, List<List<Object?>> rows) async {
     try {
       final results = <Object?>[];
       for (final triple in rows) {
@@ -238,20 +241,22 @@ void _workerMain(Object? message) {
 
   late final RawReceivePort receive;
   receive = RawReceivePort((Object? message) {
-    if (message is! List || message.length != 3) return;
+    if (message is! List || message.length != 4) return;
     final id = message[0];
     if (id is! int) return;
+    final scoped = message[3] as List<int>?;
+    final key = scoped == null ? defaultKey : SecretKey(scoped);
     final op = message[1];
     final arg = message[2];
     switch (op) {
       case 'enc':
-        encryptOne(id, arg as List<int>);
+        encryptOne(id, key, arg as List<int>);
       case 'encBatch':
-        encryptMany(id, arg as List<List<int>>);
+        encryptMany(id, key, arg as List<List<int>>);
       case 'dec':
-        decryptOne(id, arg as List<Object?>);
+        decryptOne(id, key, arg as List<Object?>);
       case 'decBatch':
-        decryptMany(id, arg as List<List<Object?>>);
+        decryptMany(id, key, arg as List<List<Object?>>);
       case 'close':
         receive.close();
         Isolate.current.kill(priority: Isolate.beforeNextEvent);

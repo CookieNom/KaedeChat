@@ -105,11 +105,19 @@ void main() {
       });
       addTearDown(() => tester.binding.defaultBinaryMessenger
           .setMockMethodCallHandler(SystemChannels.platform, null));
+      var cleared = 0;
       await tester.pumpWidget(MaterialApp(
           theme: kaedeTheme().copyWith(platform: platform),
-          home: const Scaffold(
+          home: Scaffold(
               body: SingleChildScrollView(
-                  padding: EdgeInsets.all(16), child: DebugSettings()))));
+                  padding: const EdgeInsets.all(16),
+                  child: DebugSettings(clearCache: () async {
+                    cleared++;
+                  })))));
+      await tester.tap(find.text('Clear device cache'));
+      await tester.pumpAndSettle();
+      expect(cleared, 1);
+      expect(find.text('Device cache cleared.'), findsOneWidget);
       expect(find.text('Copy debug log'), findsNothing);
       await tester.tap(find.text('Debug logging'));
       await tester.pumpAndSettle();

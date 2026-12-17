@@ -23,6 +23,7 @@ dependencies = [
   "livekit-api>=1.0,<2",
   "numpy>=2.2,<3",
   "Pillow>=13,<14",
+  "pillow-heif>=1.9,<2",
   "pwdlib[argon2]>=0.2,<1",
   "pydantic>=2.10,<3",
   "pydantic-settings>=2.7,<3",

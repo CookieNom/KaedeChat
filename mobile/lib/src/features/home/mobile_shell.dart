@@ -55,7 +55,7 @@ import 'package:uuid/uuid.dart';
 export 'package:kaede_mobile/src/domain/guild_hierarchy.dart'
     show canViewGuildMemberRoster;
 
-String conversationHeaderTitle(KaedeChannel channel) {
+String conversationHeaderTitle(KaedeChannel channel, {KaedeUser? currentUser}) {
   if (channel.guildRef != null) {
     final name = channel.name?.trim();
     final display = name?.isNotEmpty == true ? name! : 'channel';
@@ -65,18 +65,12 @@ String conversationHeaderTitle(KaedeChannel channel) {
         ? display
         : '#$display';
   }
-  if (channel.conversationType == 'group' &&
-      channel.name?.trim().isNotEmpty == true) {
-    return channel.name!.trim();
+  if (channel.conversationType == 'group') {
+    return channel.groupDmTitle(currentUser,
+        emptyTitle: L10n.current.group_conversation_title);
   }
-  final names = channel.recipients.map((user) => user.name).toList();
-  if (names.isEmpty) {
-    return channel.conversationType == 'group'
-        ? 'Group conversation'
-        : 'Conversation';
-  }
-  return names.take(3).join(', ') +
-      (names.length > 3 ? ' +${names.length - 3}' : '');
+  return channel.recipients.firstOrNull?.name ??
+      L10n.current.conversation_title;
 }
 
 bool _isVoiceLikeChannel(KaedeChannel channel) => channel.type.isVoiceLike;
@@ -781,15 +775,12 @@ final class _ConversationScreenState
   Map<String, Object?>? _activeCall;
   var _activeCallJoined = false;
   var _callBusy = false;
+  var _readBusy = false;
   var _threadBusy = false;
   String? _disclosureInFlight;
   StreamSubscription<Map<String, Object?>>? _callEventsSubscription;
 
   bool get _isGroup => widget.channel.conversationType == 'group';
-
-  String get _title {
-    return conversationHeaderTitle(widget.channel);
-  }
 
   String? get _subtitle {
     return conversationHeaderSubtitle(widget.channel);
@@ -1048,11 +1039,13 @@ final class _ConversationScreenState
     }
   }
 
-  Future<void> _showGroupSettings() async {
+  Future<void> _showGroupSettings({bool renameOnly = false}) async {
     await showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
+      useSafeArea: true,
       builder: (_) => _GroupDmSettings(
+        renameOnly: renameOnly,
         channel: widget.channel,
         onPins: () {
           Navigator.of(context).pop();
@@ -1336,16 +1329,25 @@ final class _ConversationScreenState
     final supportsThreads = canReadHistory &&
         (widget.channel.type == ChannelType.text ||
             widget.channel.type == ChannelType.announcement);
+    final unread = (mobile.unreadCounts[widget.channel.ref] ?? 0) > 0;
+    final hasMessages = widget.channel.lastMessageRef != null ||
+        (mobile.messageStore[widget.channel.ref]?.isNotEmpty ?? false);
     final overflowItems = <PopupMenuEntry<String>>[
-      if (canReadHistory)
+      if (canReadHistory && (unread || hasMessages))
         PopupMenuItem(
-            value: 'mark-read',
+            enabled: !_readBusy,
+            value: unread ? 'mark-read' : 'mark-unread',
             child: ListTile(
                 dense: true,
                 contentPadding: EdgeInsets.zero,
-                leading: const Icon(Icons.done_all),
-                title: Text(L10n.of(context).chat_mark_read,
-                    maxLines: 1, overflow: TextOverflow.ellipsis))),
+                leading: Icon(
+                    unread ? Icons.done_all : Icons.mark_chat_unread_outlined),
+                title: Text(
+                    unread
+                        ? L10n.of(context).chat_mark_read
+                        : L10n.of(context).chat_mark_unread,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis))),
       if (activeGuild != null)
         PopupMenuItem(
             value: 'mark-server-read',
@@ -1454,7 +1456,10 @@ final class _ConversationScreenState
                     ringColor: context.kaede.canvas,
                   ),
                 ),
-          title: _title,
+          title:
+              conversationHeaderTitle(widget.channel, currentUser: mobile.user),
+          onRename:
+              _isGroup ? () => _showGroupSettings(renameOnly: true) : null,
           subtitle: _subtitle,
           actions: [
             if (activeGuild != null &&
@@ -1531,13 +1536,25 @@ final class _ConversationScreenState
               icon: Icon(Icons.more_vert_rounded),
               onSelected: (action) {
                 switch (action) {
+                  case 'mark-unread':
                   case 'mark-read':
+                    if (_readBusy) return;
+                    setState(() => _readBusy = true);
+                    final controller =
+                        ref.read(mobileControllerProvider.notifier);
+                    final channel = widget.channel.ref;
+                    final markUnread = action == 'mark-unread';
                     unawaited(_runVisibleAction(
-                        context,
-                        'Could not mark conversation read',
-                        () => ref
-                            .read(mobileControllerProvider.notifier)
-                            .markChannelsRead(channel: widget.channel.ref)));
+                            context,
+                            markUnread
+                                ? L10n.current.conversation_unread_failed
+                                : L10n.current.conversation_read_failed,
+                            () => markUnread
+                                ? controller.markChannelUnread(channel)
+                                : controller.markChannelsRead(channel: channel))
+                        .whenComplete(() {
+                      if (mounted) setState(() => _readBusy = false);
+                    }));
                     return;
                   case 'mark-server-read':
                     unawaited(_runVisibleAction(
@@ -3082,6 +3099,7 @@ final class _SettingsRow extends StatelessWidget {
     required this.onTap,
     this.subtitle,
     this.iconColor,
+    this.wrapText = false,
   });
 
   final IconData icon;
@@ -3089,6 +3107,7 @@ final class _SettingsRow extends StatelessWidget {
   final String? subtitle;
   final VoidCallback? onTap;
   final Color? iconColor;
+  final bool wrapText;
 
   @override
   Widget build(BuildContext context) => Padding(
@@ -3115,8 +3134,10 @@ final class _SettingsRow extends StatelessWidget {
                       children: [
                         Text(
                           title,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
+                          maxLines: wrapText ? null : 1,
+                          overflow: wrapText
+                              ? TextOverflow.visible
+                              : TextOverflow.ellipsis,
                           style: TextStyle(
                             fontWeight: FontWeight.w600,
                             fontSize: 14.5,
@@ -3125,7 +3146,7 @@ final class _SettingsRow extends StatelessWidget {
                         if (subtitle case final detail?)
                           Text(
                             detail,
-                            maxLines: 2,
+                            maxLines: wrapText ? null : 2,
                             style: TextStyle(
                               color: context.kaede.muted,
                               fontSize: 12,
@@ -3658,10 +3679,12 @@ final class _GroupDmSettings extends ConsumerStatefulWidget {
   const _GroupDmSettings({
     required this.channel,
     required this.onPins,
+    required this.renameOnly,
   });
 
   final KaedeChannel channel;
   final VoidCallback onPins;
+  final bool renameOnly;
 
   @override
   ConsumerState<_GroupDmSettings> createState() => _GroupDmSettingsState();
@@ -3677,6 +3700,10 @@ final class _GroupDmSettingsState extends ConsumerState<_GroupDmSettings> {
   void initState() {
     super.initState();
     _name = TextEditingController(text: widget.channel.name ?? '');
+    if (widget.renameOnly) {
+      _name.selection =
+          TextSelection(baseOffset: 0, extentOffset: _name.text.length);
+    }
   }
 
   @override
@@ -3693,13 +3720,144 @@ final class _GroupDmSettingsState extends ConsumerState<_GroupDmSettings> {
       _error = null;
     });
     try {
+      final controller = ref.read(mobileControllerProvider.notifier);
       await action();
-      await ref.read(mobileControllerProvider.notifier).refreshNavigation();
+      await controller.refreshNavigation();
     } on Object catch (error) {
       if (mounted) setState(() => _error = userFacingError(error));
     } finally {
       if (mounted) setState(() => _busy = false);
     }
+  }
+
+  Future<void> _saveName(KaedeChannel channel) async {
+    final name = _name.text.trim();
+    if (_busy || name == (channel.name ?? '')) return;
+    await _run(() async {
+      await ref
+          .read(mobileControllerProvider.notifier)
+          .repository
+          .renameGroupDm(channel.ref, name.isEmpty ? null : name);
+    });
+    if (!mounted || _error != null) return;
+    showActionFeedback(context, L10n.current.conversation_name_saved);
+    if (widget.renameOnly && ModalRoute.of(context)?.isCurrent == true) {
+      Navigator.of(context).pop();
+    }
+  }
+
+  Future<void> _addMember(KaedeChannel channel) async {
+    final handle = _invite.text.trim();
+    if (_busy || handle.isEmpty) return;
+    await _run(() async {
+      await ref
+          .read(mobileControllerProvider.notifier)
+          .repository
+          .addGroupDmMember(channel.ref, handle);
+      if (mounted) _invite.clear();
+    });
+  }
+
+  Widget _editor({
+    required TextEditingController controller,
+    required InputDecoration decoration,
+    required String action,
+    required bool Function() canSubmit,
+    required Future<void> Function() submit,
+    int? maxLength,
+  }) {
+    final field = TextField(
+      controller: controller,
+      autofocus: widget.renameOnly,
+      enabled: !_busy,
+      maxLength: maxLength,
+      textInputAction: TextInputAction.done,
+      onSubmitted: (_) => submit(),
+      decoration: decoration,
+    );
+    final button = ListenableBuilder(
+      listenable: controller,
+      builder: (context, _) => AsyncAction(
+        onAction: _busy || !canSubmit() ? null : submit,
+        builder: (context, run, busy) => FilledButton(
+          onPressed: run,
+          style: FilledButton.styleFrom(
+            minimumSize: const Size(88, 50),
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 10),
+            disabledBackgroundColor: context.kaede.raised,
+            disabledForegroundColor: context.kaede.muted,
+            side: run == null ? BorderSide(color: context.kaede.border) : null,
+          ),
+          child: busy ? const ActionProgress() : Text(action),
+        ),
+      ),
+    );
+    return LayoutBuilder(builder: (context, constraints) {
+      if (constraints.maxWidth < 270 ||
+          MediaQuery.textScalerOf(context).scale(14) > 18) {
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [field, const SizedBox(height: 8), button],
+        );
+      }
+      return Row(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [Expanded(child: field), const SizedBox(width: 10), button],
+      );
+    });
+  }
+
+  Widget _nameEditor(KaedeChannel channel) => _editor(
+        controller: _name,
+        maxLength: 100,
+        decoration: InputDecoration(
+          labelText: L10n.of(context).ui_group_name_1f8de81f,
+          counterText: '',
+          errorText: widget.renameOnly ? _error : null,
+          errorMaxLines: 3,
+        ),
+        action: L10n.of(context).ui_save_4d2d5d68,
+        canSubmit: () => _name.text.trim() != (channel.name ?? ''),
+        submit: () => _saveName(channel),
+      );
+
+  Future<void> _leaveGroup(KaedeChannel channel) async {
+    if (_busy) return;
+    final strings = L10n.of(context);
+    final confirmed = await showSettingsConfirmation(
+      context,
+      title: strings.ui_leave_group_f299bc23,
+      message: strings.confirmLeaveGroup(channel.groupDmTitle(
+          ref.read(mobileControllerProvider).user,
+          emptyTitle: L10n.current.group_conversation_title)),
+      actionLabel: strings.ui_leave_group_f299bc23,
+    );
+    if (!mounted || !confirmed) return;
+    await _run(() async {
+      await ref
+          .read(mobileControllerProvider.notifier)
+          .repository
+          .leaveGroupDm(channel.ref);
+      if (mounted && ModalRoute.of(context)?.isCurrent == true) {
+        Navigator.of(context).pop();
+      }
+    });
+  }
+
+  Future<void> _removeMember(KaedeChannel channel, KaedeUser member) async {
+    if (_busy) return;
+    final strings = L10n.of(context);
+    final confirmed = await showSettingsConfirmation(
+      context,
+      title: strings.ui_remove_member_89834045,
+      message: strings.confirmRemoveGroupMember(member.name),
+      actionLabel: strings.ui_remove_member_89834045,
+    );
+    if (!mounted || !confirmed) return;
+    await _run(() => ref
+        .read(mobileControllerProvider.notifier)
+        .repository
+        .removeGroupDmMember(channel.ref, member.ref));
   }
 
   @override
@@ -3717,6 +3875,19 @@ final class _GroupDmSettingsState extends ConsumerState<_GroupDmSettings> {
         break;
       }
     }
+    if (widget.renameOnly) {
+      return SafeArea(
+        child: SingleChildScrollView(
+          padding: EdgeInsets.fromLTRB(
+            20,
+            24,
+            20,
+            MediaQuery.viewInsetsOf(context).bottom + 20,
+          ),
+          child: _nameEditor(channel),
+        ),
+      );
+    }
     final current = mobile.user;
     final isOwner = current?.ref == channel.ownerRef;
     return SafeArea(
@@ -3727,284 +3898,194 @@ final class _GroupDmSettingsState extends ConsumerState<_GroupDmSettings> {
           20,
           MediaQuery.viewInsetsOf(context).bottom + 20,
         ),
-        child: SingleChildScrollView(
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Text(
-                L10n.of(context).ui_group_settings_f4ca53a9,
-                style: Theme.of(context).textTheme.headlineSmall,
-              ),
-              SizedBox(height: 4),
-              Text(
-                L10n.of(context)
-                    .ui_value0_members_anyone_can_add_a_friend_6278ff7a(
-                        (channel.recipients.length + 1).toString()),
-                style: TextStyle(
-                  color: context.kaede.muted,
-                  fontSize: 12.5,
-                ),
-              ),
-              SizedBox(height: 20),
-              _SettingsRow(
-                icon: Icons.push_pin_outlined,
-                title: L10n.of(context).ui_pins_73b7ddc5,
-                subtitle: L10n.of(context)
-                    .ui_messages_saved_in_this_conversation_b345454a,
-                onTap: widget.onPins,
-              ),
-              TextField(
-                controller: _name,
-                maxLength: 100,
-                decoration: InputDecoration(
-                  labelText: L10n.of(context).ui_group_name_1f8de81f,
-                  counterText: '',
-                ),
-              ),
-              SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: SaveButton(
-                  controllers: [_name],
-                  hasChanges: () => _name.text.trim() != (channel.name ?? ''),
-                  kind: ActionButtonKind.tonal,
-                  onPressed: _busy
-                      ? null
-                      : () => _run(() async {
-                            await ref
-                                .read(mobileControllerProvider.notifier)
-                                .repository
-                                .renameGroupDm(
-                                  channel.ref,
-                                  _name.text.trim().isEmpty
-                                      ? null
-                                      : _name.text.trim(),
-                                );
-                            if (context.mounted) {
-                              showActionFeedback(context, 'Group name saved.');
-                            }
-                          }),
-                  child: Text(L10n.of(context).ui_save_name_7692acbb),
-                ),
-              ),
-              SizedBox(height: 18),
-              TextField(
-                controller: _invite,
-                onChanged: (_) => setState(() {}),
-                decoration: InputDecoration(
-                  labelText: L10n.of(context).ui_add_a_friend_829f4dad,
-                  hintText: L10n.of(context).ui_friend_example_net_40f1e54c,
-                ),
-              ),
-              SizedBox(height: 8),
-              Align(
-                alignment: Alignment.centerRight,
-                child: ActionButton(
-                  kind: ActionButtonKind.tonal,
-                  onPressed: _busy || _invite.text.trim().isEmpty
-                      ? null
-                      : () => _run(() async {
-                            await ref
-                                .read(mobileControllerProvider.notifier)
-                                .repository
-                                .addGroupDmMember(
-                                    channel.ref, _invite.text.trim());
-                            _invite.clear();
-                          }),
-                  icon: Icon(Icons.person_add_alt_1_rounded, size: 18),
-                  label: Text(L10n.of(context).ui_add_member_fa100f0e),
-                ),
-              ),
-              if (channel.encryptionMode == 'e2ee' ||
-                  mobile.e2eeActivationEnabled) ...[
-                SizedBox(height: 18),
-                Material(
-                  color: context.kaede.raised,
-                  borderRadius: BorderRadius.circular(KaedeRadius.medium),
-                  child: InkWell(
-                    borderRadius: BorderRadius.circular(KaedeRadius.medium),
-                    onTap: _busy
-                        ? null
-                        : () => _showE2eeRoomSettings(
-                              context,
-                              ref,
-                              channel,
-                              canManage: isOwner,
-                            ),
-                    child: Container(
-                      padding: EdgeInsets.fromLTRB(14, 12, 10, 12),
-                      decoration: BoxDecoration(
-                        borderRadius: BorderRadius.circular(KaedeRadius.medium),
-                        border: Border.all(color: context.kaede.border),
-                      ),
-                      child: Row(
-                        children: [
-                          Icon(
-                            channel.encryptionMode == 'e2ee'
-                                ? Icons.lock_rounded
-                                : Icons.lock_open_rounded,
-                            size: 19,
-                            color: channel.encryptionMode == 'e2ee'
-                                ? context.kaede.mint
-                                : context.kaede.muted,
-                          ),
-                          SizedBox(width: 12),
-                          Expanded(
-                            child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                                Text(
-                                  L10n.of(context)
-                                      .ui_end_to_end_encryption_21f71771,
-                                  style: TextStyle(
-                                    fontWeight: FontWeight.w600,
-                                    fontSize: 14.5,
-                                  ),
-                                ),
-                                Text(
-                                  channel.encryptionMode == 'e2ee'
-                                      ? channel.encryptionState == 'active'
-                                          ? L10n.of(context).ui_active_1f89134f
-                                          : L10n.of(context)
-                                              .ui_paused_until_keys_rotate_a126d4c8
-                                      : L10n.of(context)
-                                          .ui_optional_review_the_tradeoffs_before_enabling_d453c0a6,
-                                  style: TextStyle(
-                                    color: context.kaede.muted,
-                                    fontSize: 12,
-                                  ),
-                                ),
-                              ],
-                            ),
-                          ),
-                          Icon(Icons.chevron_right_rounded,
-                              color: context.kaede.muted),
-                        ],
-                      ),
-                    ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    L10n.of(context).ui_group_settings_f4ca53a9,
+                    style: Theme.of(context).textTheme.headlineSmall,
                   ),
                 ),
-                if (channel.encryptionMode == 'e2ee')
-                  _SettingsRow(
-                    icon: Icons.apps_outlined,
-                    title:
-                        L10n.of(context).ui_apps_in_this_conversation_9f084fd7,
-                    subtitle: L10n.of(context)
-                        .ui_review_each_member_s_consent_and_app_devices_db108ab1,
-                    onTap: _busy
-                        ? null
-                        : () => _showDmBotE2eeParticipation(
-                              context,
-                              ref,
-                              channel,
-                            ),
-                  ),
+                const CloseButton(),
               ],
-              SizedBox(height: 20),
-              Text(
-                L10n.of(context).ui_members_4ffd31b0,
-                style: TextStyle(
-                  color: context.kaede.muted,
-                  fontSize: 11,
-                  fontWeight: FontWeight.w800,
-                  letterSpacing: .9,
-                ),
-              ),
-              SizedBox(height: 4),
-              if (current != null)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: UserAvatar(
-                    user: current,
-                    radius: 18,
-                    ringColor: context.kaede.panel,
-                  ),
-                  title: Text(current.name),
-                  subtitle: Text(L10n.of(context).ui_you_b5bdd13c),
-                  trailing: current.ref == channel.ownerRef
-                      ? Chip(label: Text(L10n.of(context).ui_owner_9b22be74))
-                      : null,
-                ),
-              for (final member in channel.recipients)
-                ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: UserAvatar(
-                    user: member,
-                    radius: 18,
-                    presence:
-                        mobile.presenceByUser[member.ref] ?? member.presence,
-                    ringColor: context.kaede.panel,
-                  ),
-                  title: Text(member.name),
-                  subtitle: Text(member.handle),
-                  onTap: () => showUserProfile(
-                    context,
-                    member,
-                    mobile.presenceByUser[member.ref] ?? member.presence,
-                    onOpenChat: () => Navigator.of(context).pop(),
-                  ),
-                  trailing: member.ref == channel.ownerRef
-                      ? Chip(label: Text(L10n.of(context).ui_owner_9b22be74))
-                      : isOwner
-                          ? ActionButton(
-                              kind: ActionButtonKind.icon,
-                              tooltip:
-                                  L10n.of(context).ui_remove_member_89834045,
-                              onPressed: _busy
-                                  ? null
-                                  : () => _run(() => ref
-                                      .read(mobileControllerProvider.notifier)
-                                      .repository
-                                      .removeGroupDmMember(
-                                        channel.ref,
-                                        member.ref,
-                                      )),
-                              icon: Icon(Icons.person_remove_outlined),
-                            )
-                          : null,
-                ),
-              if (_error case final error?)
-                Padding(
-                  padding: EdgeInsets.only(top: 10),
-                  child: Container(
-                    padding: EdgeInsets.all(12),
-                    decoration: BoxDecoration(
-                      color: context.kaede.dangerSoft,
-                      borderRadius: BorderRadius.circular(KaedeRadius.medium),
+            ),
+            Flexible(
+              child: ListView(
+                shrinkWrap: true,
+                padding: EdgeInsets.zero,
+                children: [
+                  SizedBox(height: 4),
+                  Text(
+                    L10n.of(context)
+                        .ui_value0_members_anyone_can_add_a_friend_6278ff7a(
+                            (channel.recipients.length + 1).toString()),
+                    style: TextStyle(
+                      color: context.kaede.muted,
+                      fontSize: 12.5,
                     ),
-                    child: Text(
-                      error,
-                      style: TextStyle(
-                        color: context.kaede.danger,
-                        fontSize: 13,
+                  ),
+                  SizedBox(height: 20),
+                  _nameEditor(channel),
+                  const SizedBox(height: 20),
+                  _SettingsRow(
+                    wrapText: true,
+                    icon: Icons.push_pin_outlined,
+                    title: L10n.of(context).ui_pins_73b7ddc5,
+                    subtitle: L10n.of(context)
+                        .ui_messages_saved_in_this_conversation_b345454a,
+                    onTap: _busy ? null : widget.onPins,
+                  ),
+                  if (channel.encryptionMode == 'e2ee' ||
+                      mobile.e2eeActivationEnabled) ...[
+                    _SettingsRow(
+                      wrapText: true,
+                      icon: channel.encryptionMode == 'e2ee'
+                          ? Icons.lock_rounded
+                          : Icons.lock_open_rounded,
+                      iconColor: channel.encryptionMode == 'e2ee'
+                          ? context.kaede.mint
+                          : null,
+                      title: L10n.of(context).ui_end_to_end_encryption_21f71771,
+                      subtitle: channel.encryptionMode == 'e2ee'
+                          ? channel.encryptionState == 'active'
+                              ? L10n.of(context).ui_active_1f89134f
+                              : L10n.of(context)
+                                  .ui_paused_until_keys_rotate_a126d4c8
+                          : L10n.of(context)
+                              .ui_optional_review_the_tradeoffs_before_enabling_d453c0a6,
+                      onTap: _busy
+                          ? null
+                          : () => _showE2eeRoomSettings(
+                                context,
+                                ref,
+                                channel,
+                                canManage: isOwner,
+                              ),
+                    ),
+                    if (channel.encryptionMode == 'e2ee')
+                      _SettingsRow(
+                        wrapText: true,
+                        icon: Icons.apps_outlined,
+                        title: L10n.of(context)
+                            .ui_apps_in_this_conversation_9f084fd7,
+                        subtitle: L10n.of(context)
+                            .ui_review_each_member_s_consent_and_app_devices_db108ab1,
+                        onTap: _busy
+                            ? null
+                            : () => _showDmBotE2eeParticipation(
+                                  context,
+                                  ref,
+                                  channel,
+                                ),
+                      ),
+                  ],
+                  SizedBox(height: 20),
+                  Text(
+                    L10n.of(context).ui_members_4ffd31b0,
+                    style: TextStyle(
+                      color: context.kaede.muted,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: .9,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  _editor(
+                    controller: _invite,
+                    decoration: InputDecoration(
+                      labelText: L10n.of(context).ui_add_a_friend_829f4dad,
+                      hintText: L10n.of(context).ui_friend_example_net_40f1e54c,
+                    ),
+                    action: L10n.of(context).ui_add_9dc3aa14,
+                    canSubmit: () => _invite.text.trim().isNotEmpty,
+                    submit: () => _addMember(channel),
+                  ),
+                  SizedBox(height: 4),
+                  if (current != null)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: UserAvatar(
+                        user: current,
+                        radius: 18,
+                        ringColor: context.kaede.panel,
+                      ),
+                      title: Text(current.name),
+                      subtitle: Text(L10n.of(context).ui_you_b5bdd13c),
+                      trailing: current.ref == channel.ownerRef
+                          ? Chip(
+                              label: Text(L10n.of(context).ui_owner_9b22be74))
+                          : null,
+                    ),
+                  for (final member in channel.recipients)
+                    ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: UserAvatar(
+                        user: member,
+                        radius: 18,
+                        presence: mobile.presenceByUser[member.ref] ??
+                            member.presence,
+                        ringColor: context.kaede.panel,
+                      ),
+                      title: Text(member.name),
+                      subtitle: Text(member.handle),
+                      onTap: () => showUserProfile(
+                        context,
+                        member,
+                        mobile.presenceByUser[member.ref] ?? member.presence,
+                        onOpenChat: () => Navigator.of(context).pop(),
+                      ),
+                      trailing: member.ref == channel.ownerRef
+                          ? Chip(
+                              label: Text(L10n.of(context).ui_owner_9b22be74))
+                          : isOwner
+                              ? ActionButton(
+                                  kind: ActionButtonKind.icon,
+                                  tooltip: L10n.of(context)
+                                      .ui_remove_member_89834045,
+                                  onPressed: _busy
+                                      ? null
+                                      : () => _removeMember(channel, member),
+                                  icon: Icon(Icons.person_remove_outlined),
+                                )
+                              : null,
+                    ),
+                  if (_error case final error?)
+                    Padding(
+                      padding: EdgeInsets.only(top: 10),
+                      child: Container(
+                        padding: EdgeInsets.all(12),
+                        decoration: BoxDecoration(
+                          color: context.kaede.dangerSoft,
+                          borderRadius:
+                              BorderRadius.circular(KaedeRadius.medium),
+                        ),
+                        child: Text(
+                          error,
+                          style: TextStyle(
+                            color: context.kaede.danger,
+                            fontSize: 13,
+                          ),
+                        ),
                       ),
                     ),
+                  SizedBox(height: 16),
+                  ActionButton(
+                    kind: ActionButtonKind.outlined,
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: context.kaede.danger,
+                      side: BorderSide(color: context.kaede.dangerSoft),
+                    ),
+                    onPressed: _busy ? null : () => _leaveGroup(channel),
+                    icon: Icon(Icons.logout_rounded),
+                    label: Text(L10n.of(context).ui_leave_group_f299bc23),
                   ),
-                ),
-              SizedBox(height: 16),
-              ActionButton(
-                kind: ActionButtonKind.outlined,
-                style: OutlinedButton.styleFrom(
-                  foregroundColor: context.kaede.danger,
-                  side: BorderSide(color: context.kaede.dangerSoft),
-                ),
-                onPressed: _busy
-                    ? null
-                    : () => _run(() async {
-                          await ref
-                              .read(mobileControllerProvider.notifier)
-                              .repository
-                              .leaveGroupDm(channel.ref);
-                          if (context.mounted) {
-                            Navigator.of(context).pop();
-                          }
-                        }),
-                icon: Icon(Icons.logout_rounded),
-                label: Text(L10n.of(context).ui_leave_group_f299bc23),
+                ],
               ),
-            ],
-          ),
+            ),
+          ],
         ),
       ),
     );
@@ -4095,7 +4176,18 @@ final class _GuildMemberPaneState extends ConsumerState<_GuildMemberPane> {
   List<GuildMember>? _members;
   String? _error;
   var _partial = false;
+  bool _openingDm = false;
   EntityRef? _rosterRequestedFor;
+
+  Future<void> _messageMember(KaedeUser user) async {
+    if (_openingDm) return;
+    setState(() => _openingDm = true);
+    try {
+      await _openDm(context, ref, user, widget.onBack);
+    } finally {
+      if (mounted) setState(() => _openingDm = false);
+    }
+  }
 
   @override
   void initState() {
@@ -4186,6 +4278,7 @@ final class _GuildMemberPaneState extends ConsumerState<_GuildMemberPane> {
           state.user,
           state.presenceByUser,
           state.presencePreference,
+          state.relationships,
         )));
     final mobile = ref.read(mobileControllerProvider);
     if (mobile.gatewayHealth.isConnected &&
@@ -4281,6 +4374,15 @@ final class _GuildMemberPaneState extends ConsumerState<_GuildMemberPane> {
                                         member,
                                       ),
                                       dimmed: section.offline,
+                                      onMessage: mobile.user != null &&
+                                              mobile.user?.ref != user.ref &&
+                                              !user.isSystem &&
+                                              user.profileResolved &&
+                                              user.handle.isNotEmpty &&
+                                              !mobile.isBlocked(user) &&
+                                              !_openingDm
+                                          ? () => _messageMember(user)
+                                          : null,
                                       onTap: () => showUserProfile(
                                         context,
                                         user,
@@ -4412,6 +4514,7 @@ final class _MemberRow extends StatelessWidget {
     required this.nickname,
     required this.dimmed,
     required this.onTap,
+    required this.onMessage,
     this.nameColor,
   });
 
@@ -4420,21 +4523,60 @@ final class _MemberRow extends StatelessWidget {
   final String? nickname;
   final bool dimmed;
   final VoidCallback onTap;
+  final VoidCallback? onMessage;
   final Color? nameColor;
 
   @override
-  Widget build(BuildContext context) => Padding(
+  Widget build(BuildContext context) {
+    final l10n = L10n.of(context);
+    return MenuAnchor(
+      key: ValueKey(user.ref),
+      menuChildren: [
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.person_outline),
+          onPressed: onTap,
+          child: Text(l10n.ui_profile_cd17328e),
+        ),
+        if (onMessage != null)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.chat_bubble_outline_rounded),
+            onPressed: onMessage,
+            child: Text(l10n.ui_message_ae0ed984),
+          ),
+        if (user.profileResolved && user.handle.isNotEmpty)
+          MenuItemButton(
+            leadingIcon: const Icon(Icons.copy_outlined),
+            onPressed: () => copyProfileUsername(context, user),
+            child: Text(l10n.profile_copy_username),
+          ),
+        MenuItemButton(
+          leadingIcon: const Icon(Icons.tag_rounded),
+          onPressed: () => copyDeveloperId(
+            context,
+            value: user.ref.wire,
+            label: l10n.ui_user_e0a63e12,
+          ),
+          child: Text(l10n.ui_copy_user_id_b36e9128),
+        ),
+      ],
+      builder: (context, controller, child) => _row(context, controller),
+    );
+  }
+
+  Widget _row(BuildContext context, MenuController controller) => Padding(
         padding: EdgeInsets.symmetric(horizontal: 8, vertical: 1),
         child: Material(
           color: Colors.transparent,
           borderRadius: BorderRadius.circular(KaedeRadius.medium),
           child: InkWell(
             onTap: onTap,
+            onLongPress: controller.open,
+            onSecondaryTap: controller.open,
             borderRadius: BorderRadius.circular(KaedeRadius.medium),
             child: Opacity(
               opacity: dimmed ? .55 : 1,
               child: Padding(
-                padding: EdgeInsets.fromLTRB(8, 7, 10, 7),
+                padding: EdgeInsets.only(left: 8),
                 child: Row(
                   children: [
                     UserAvatar(user: user, radius: 17, presence: presence),
@@ -4479,6 +4621,13 @@ final class _MemberRow extends StatelessWidget {
                                     )),
                         ],
                       ),
+                    ),
+                    IconButton(
+                      tooltip: L10n.of(context).ui_member_actions_8d33b0d8,
+                      icon: const Icon(Icons.more_horiz_rounded),
+                      onPressed: () => controller.isOpen
+                          ? controller.close()
+                          : controller.open(),
                     ),
                   ],
                 ),
@@ -5286,16 +5435,11 @@ final class _DirectMessageBrowser extends ConsumerWidget {
                           .where((user) => user.ref != state.user?.ref)
                           .toList();
                       final group = dm.conversationType == 'group';
-                      final title = users.isEmpty
-                          ? 'Conversation'
-                          : group
-                              ? (dm.name?.trim().isNotEmpty == true
-                                  ? dm.name!.trim()
-                                  : users
-                                      .map((user) => user.name)
-                                      .take(3)
-                                      .join(', '))
-                              : users.first.name;
+                      final title = group
+                          ? dm.groupDmTitle(state.user,
+                              emptyTitle: L10n.current.group_conversation_title)
+                          : users.firstOrNull?.name ??
+                              L10n.current.conversation_title;
                       final person = users.isEmpty ? null : users.first;
                       final presence = person == null
                           ? null
@@ -6409,38 +6553,38 @@ final class _AccountBar extends ConsumerWidget {
     final statusLine = statusSubtext.isEmpty
         ? presenceLabel(presence)
         : '${presenceLabel(presence)} · $statusSubtext';
-    return SafeArea(
-      top: false,
-      child: DecoratedBox(
-        decoration: BoxDecoration(
-          color: Theme.of(context).colorScheme.surfaceDim,
-          border: Border(
-            top: BorderSide(
-              color: Theme.of(context).colorScheme.outlineVariant,
-            ),
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        color: Theme.of(context).colorScheme.surfaceDim,
+        border: Border(
+          top: BorderSide(
+            color: Theme.of(context).colorScheme.outlineVariant,
           ),
         ),
+      ),
+      child: SafeArea(
+        top: false,
         child: Row(
           children: [
             Expanded(
               child: InkWell(
                 onTap: () => _showPresenceMenu(context, ref),
                 child: Padding(
-                  padding: EdgeInsets.fromLTRB(10, 8, 6, 8),
+                  padding: EdgeInsets.fromLTRB(10, 9, 6, 9),
                   child: Row(
                     children: [
                       if (user != null)
                         UserAvatar(
                           user: user!,
-                          radius: 17,
+                          radius: 19,
                           presence: presence,
                           ringColor: context.kaede.canvas,
                         )
                       else
                         CircleAvatar(
-                          radius: 17,
+                          radius: 19,
                           backgroundColor: context.kaede.raised,
-                          child: Icon(Icons.person_rounded, size: 18),
+                          child: Icon(Icons.person_rounded, size: 20),
                         ),
                       SizedBox(width: 9),
                       Expanded(
@@ -6453,7 +6597,7 @@ final class _AccountBar extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
-                                fontSize: 13.5,
+                                fontSize: 15,
                               ),
                             ),
                             Text(
@@ -6462,7 +6606,7 @@ final class _AccountBar extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: context.kaede.muted,
-                                fontSize: 11,
+                                fontSize: 13,
                               ),
                             ),
                           ],
@@ -6494,7 +6638,7 @@ final class _AccountBar extends ConsumerWidget {
                 ),
                 icon: Icon(
                   voice.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                  size: 19,
+                  size: 21,
                 ),
               ),
             ActionButton(
@@ -6507,7 +6651,7 @@ final class _AccountBar extends ConsumerWidget {
                     MaterialPageRoute(builder: (_) => const ReadInboxScreen()));
                 if (context.mounted && opened == true) onOpenChannel();
               },
-              icon: const Icon(Icons.inbox_outlined, size: 19),
+              icon: const Icon(Icons.inbox_outlined, size: 21),
             ),
             ActionButton(
               kind: ActionButtonKind.icon,
@@ -6515,7 +6659,7 @@ final class _AccountBar extends ConsumerWidget {
               visualDensity: VisualDensity.standard,
               constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               onPressed: onTap,
-              icon: Icon(Icons.settings_rounded, size: 19),
+              icon: Icon(Icons.settings_rounded, size: 21),
             ),
             SizedBox(width: 2),
           ],
@@ -7323,6 +7467,7 @@ final class ConversationCompactHeader extends StatelessWidget {
     this.avatar,
     required this.title,
     this.subtitle,
+    this.onRename,
     this.actions = const [],
   });
 
@@ -7330,7 +7475,54 @@ final class ConversationCompactHeader extends StatelessWidget {
   final Widget? avatar;
   final String title;
   final String? subtitle;
+  final VoidCallback? onRename;
   final List<Widget> actions;
+
+  Widget _title(BuildContext context) {
+    final label = Column(
+      mainAxisAlignment: MainAxisAlignment.center,
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(
+          title,
+          maxLines: 1,
+          overflow: TextOverflow.ellipsis,
+          style: TextStyle(
+            fontSize: 17,
+            fontWeight: FontWeight.w700,
+            letterSpacing: -.2,
+          ),
+        ),
+        if (subtitle?.isNotEmpty == true)
+          Text(
+            subtitle!,
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
+            style: TextStyle(
+              color: context.kaede.muted,
+              fontSize: 11.5,
+              height: 1.25,
+            ),
+          ),
+      ],
+    );
+    if (onRename == null) return label;
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        onTap: onRename,
+        onLongPress: onRename,
+        borderRadius: BorderRadius.circular(KaedeRadius.medium),
+        child: Row(
+          children: [
+            Flexible(child: label),
+            SizedBox(width: 6),
+            Icon(Icons.edit_outlined, size: 16, color: context.kaede.muted),
+          ],
+        ),
+      ),
+    );
+  }
 
   @override
   Widget build(BuildContext context) => DecoratedBox(
@@ -7354,33 +7546,7 @@ final class ConversationCompactHeader extends StatelessWidget {
               ] else if (leading == null)
                 SizedBox(width: 16),
               Expanded(
-                child: Column(
-                  mainAxisAlignment: MainAxisAlignment.center,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(
-                      title,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 17,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: -.2,
-                      ),
-                    ),
-                    if (subtitle?.isNotEmpty == true)
-                      Text(
-                        subtitle!,
-                        maxLines: 1,
-                        overflow: TextOverflow.ellipsis,
-                        style: TextStyle(
-                          color: context.kaede.muted,
-                          fontSize: 11.5,
-                          height: 1.25,
-                        ),
-                      ),
-                  ],
-                ),
+                child: _title(context),
               ),
               ...actions,
               SizedBox(width: 4),
@@ -7645,7 +7811,9 @@ final class _FriendsPageState extends ConsumerState<_FriendsPage> {
   @override
   void initState() {
     super.initState();
-    _load = ref.read(mobileControllerProvider.notifier).refreshRelationships();
+    final controller = ref.read(mobileControllerProvider.notifier);
+    controller.friendsViewed();
+    _load = controller.refreshRelationships();
   }
 
   Future<void> _retry() async {

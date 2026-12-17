@@ -16,7 +16,9 @@
 
 package io.livekit.plugin
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.media.AudioAttributes
 import android.media.AudioManager
 import android.os.Build
@@ -48,6 +50,8 @@ internal class LKAudioSwitchManager(private val context: Context) {
   private val handler = Handler(thread.looper)
 
   private var audioSwitch: AbstractAudioSwitch? = null
+  private var bluetoothAllowedAtStart = false
+  private var devices = emptyMap<String, String>()
   private var isActive = false
 
   // Configuration. Defaults mirror a communication/VoIP session and match the
@@ -62,6 +66,7 @@ internal class LKAudioSwitchManager(private val context: Context) {
 
   private var speakerOutputPreferred = true
   private var speakerOutputForced = false
+  private var preferEarpiece = false
 
   /**
    * Apply an audio session configuration. Unspecified keys keep their current
@@ -146,12 +151,35 @@ internal class LKAudioSwitchManager(private val context: Context) {
     }
   }
 
+  private fun bluetoothAllowed() =
+    Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+      context.checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+
+  @Synchronized
+  fun callAudioDevices(callback: (Map<String, String>) -> Unit) {
+    val config = sessionConfigSnapshot()
+    val routing = speakerRoutingSnapshot()
+    handler.post {
+      // Nearby Devices may have been granted after AudioSwitch registered
+      // its listeners. Refresh those listeners once when access changes.
+      if (isActive && !bluetoothAllowedAtStart && bluetoothAllowed()) {
+        audioSwitch?.stop()
+        val switch = createSwitch(config, routing)
+        audioSwitch = switch
+        switch.activate()
+        applySpeakerRouting(switch, routing)
+      }
+      callback(if (isActive) devices else emptyMap())
+    }
+  }
+
   /**
    * Prefer routing to/from the speaker, letting a connected headset keep priority
    * unless [force] is true.
    */
   @Synchronized
-  fun setSpeakerphoneOn(enable: Boolean, force: Boolean) {
+  fun setSpeakerphoneOn(enable: Boolean, force: Boolean, route: String?) {
+    preferEarpiece = route == "phone"
     speakerOutputPreferred = enable
     speakerOutputForced = enable && force
     val speakerRouting = speakerRoutingSnapshot()
@@ -165,6 +193,7 @@ internal class LKAudioSwitchManager(private val context: Context) {
     sessionConfig: SessionConfig,
     speakerRouting: SpeakerRouting,
   ): AbstractAudioSwitch {
+    bluetoothAllowedAtStart = bluetoothAllowed()
     val focusListener = AudioManager.OnAudioFocusChangeListener { }
     // API-aware switch selection, matching the LiveKit Android SDK's
     // AudioSwitchHandler: CommDeviceAudioSwitch uses the modern
@@ -180,7 +209,21 @@ internal class LKAudioSwitchManager(private val context: Context) {
         LegacyAudioSwitch(context, false, focusListener, speakerRouting.preferredDeviceList)
     }
     applyConfiguration(switch, sessionConfig)
-    switch.start { _, _ -> }
+    devices = emptyMap()
+    switch.start { available, selected ->
+      val snapshot = mutableMapOf<String, String>()
+      for (device in available) {
+        val route = when (device) {
+          is AudioDevice.Earpiece -> "phone"
+          is AudioDevice.Speakerphone -> "speaker"
+          is AudioDevice.BluetoothHeadset -> "bluetooth"
+          else -> continue
+        }
+        snapshot[route] = device.name
+        if (device == selected) snapshot["selected"] = route
+      }
+      devices = snapshot
+    }
     return switch
   }
 
@@ -214,6 +257,13 @@ internal class LKAudioSwitchManager(private val context: Context) {
     speakerOutputForced: Boolean,
   ): List<Class<out AudioDevice>> =
     when {
+      preferEarpiece -> listOf(
+        AudioDevice.Earpiece::class.java,
+        AudioDevice.BluetoothHeadset::class.java,
+        AudioDevice.WiredHeadset::class.java,
+        AudioDevice.Speakerphone::class.java,
+      )
+
       speakerOutputForced -> listOf(
         AudioDevice.Speakerphone::class.java,
         AudioDevice.BluetoothHeadset::class.java,

@@ -1,5 +1,7 @@
 package chat.kaede.kaede_mobile
 
+import android.content.ClipboardManager
+import android.content.ContentResolver
 import android.media.AudioAttributes
 import android.media.SoundPool
 import io.flutter.FlutterInjector
@@ -13,7 +15,9 @@ import androidx.lifecycle.Lifecycle
 import io.flutter.embedding.engine.FlutterEngine
 import io.flutter.embedding.android.FlutterFragmentActivity
 import io.flutter.plugin.common.MethodChannel
+import java.io.File
 import java.io.IOException
+import kotlin.concurrent.thread
 import javax.crypto.Cipher
 import javax.crypto.spec.GCMParameterSpec
 import javax.crypto.spec.SecretKeySpec
@@ -61,8 +65,73 @@ class MainActivity : FlutterFragmentActivity() {
         if (::pipChannel.isInitialized) pipChannel.invokeMethod("state", false)
     }
 
+    private val imageExtensions = mapOf(
+        "image/png" to "png", "image/jpeg" to "jpg", "image/jpg" to "jpg",
+        "image/gif" to "gif", "image/webp" to "webp",
+    )
+
+    private fun pasteImage(clipboard: ClipboardManager, result: MethodChannel.Result) {
+        // Read the clip while the activity has focus. Providers can be slow, so
+        // stream the selected content into the draft cache off the UI thread.
+        val clip = runCatching { clipboard.primaryClip }.getOrNull()
+        val uri = clip?.let { data ->
+            (0 until data.itemCount).firstNotNullOfOrNull { data.getItemAt(it).uri }
+        }
+        if (uri == null || uri.scheme != ContentResolver.SCHEME_CONTENT) {
+            result.success(null)
+            return
+        }
+        thread(name = "kaede-image-paste") {
+            var file: File? = null
+            try {
+                val type = contentResolver.getType(uri)
+                val extension = imageExtensions[type] ?: throw IOException("Unsupported image")
+                val target = File.createTempFile("kaede-upload-", ".$extension", cacheDir)
+                file = target
+                val stream = contentResolver.openInputStream(uri) ?: throw IOException("No image")
+                stream.use { input ->
+                    target.outputStream().use { output ->
+                        // Bound the cache file even when a provider reports no size.
+                        val buffer = ByteArray(64 * 1024)
+                        var total = 0
+                        while (true) {
+                            val count = input.read(buffer)
+                            if (count < 0) break
+                            total += count
+                            if (total > 128 * 1024 * 1024) throw IOException("Image too large")
+                            output.write(buffer, 0, count)
+                        }
+                        if (total == 0) throw IOException("Empty image")
+                    }
+                }
+                result.success(target.absolutePath)
+            } catch (_: Exception) {
+                file?.delete()
+                result.success(null)
+            }
+        }
+    }
+
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
+        val clipboard = getSystemService(CLIPBOARD_SERVICE) as ClipboardManager
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chat.kaede.mobile/clipboard")
+            .setMethodCallHandler { call, result ->
+                when (call.method) {
+                    "hasImage" -> result.success(runCatching {
+                        val description = clipboard.primaryClipDescription
+                        description != null && imageExtensions.keys.any { description.hasMimeType(it) }
+                    }.getOrDefault(false))
+                    "pasteImage" -> pasteImage(clipboard, result)
+                    else -> result.notImplemented()
+                }
+            }
+        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "chat.kaede.mobile/storage")
+            .setMethodCallHandler { call, result ->
+                if (call.method == "availableBytes") {
+                    result.success(runCatching { filesDir.usableSpace }.getOrNull())
+                } else result.notImplemented()
+            }
         // Follow the active call route without requesting audio focus or changing speaker mode.
         val pool = SoundPool.Builder().setMaxStreams(3).setAudioAttributes(
             AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)

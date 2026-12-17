@@ -10,7 +10,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('$lib/api/client', () => ({ api: mocks.api }));
 vi.mock('$lib/media/uploads', () => ({ uploadObject: mocks.uploadObject }));
-vi.mock('$lib/media/privacy-metadata', () => ({ scrubImageMetadata: mocks.scrubImageMetadata }));
+vi.mock('$lib/media/privacy-metadata', () => ({
+  prepareImageUpload: async (file: File) => file,
+  scrubImageMetadata: mocks.scrubImageMetadata
+}));
 
 import TaskTrackerAttachment from './TaskTrackerAttachment.svelte';
 import TaskTrackerTaskDialog from './TaskTrackerTaskDialog.svelte';
@@ -592,7 +595,10 @@ it('retries failed files and refreshes their signed links before expiry', async 
   });
   await vi.waitFor(() => expect(document.querySelector('.attachment [role="alert"]')).toBeTruthy());
   const actions = document.querySelectorAll<HTMLButtonElement>('.attachment button');
-  expect(Array.from(actions, (button) => button.textContent?.trim())).toEqual(['Retry']);
+  expect(Array.from(actions, (button) => button.textContent?.trim())).toEqual([
+    'Retry',
+    'Report attachment'
+  ]);
   vi.useFakeTimers();
   try {
     mocks.api.mockResolvedValueOnce({ url: 'https://cdn.example.test/renewed.pdf' });
@@ -647,6 +653,42 @@ it('refreshes stale links after sleep without interrupting the preview and retri
   }
 });
 
+it('lets a read-only viewer report a task once while submission is pending', async () => {
+  const onClose = vi.fn();
+  const pending = Promise.withResolvers<{ id: string }>();
+  mocks.api.mockReturnValueOnce(pending.promise);
+  component = mount(TaskTrackerTaskDialog, {
+    target: document.body,
+    props: {
+      task: existingTask,
+      initialLane: lane,
+      lanes: [lane],
+      members: [],
+      readOnly: true,
+      onSave: vi.fn(),
+      onClose
+    }
+  });
+  flushSync();
+  const report = Array.from(document.querySelectorAll('button')).find(
+    (button) => button.textContent?.trim() === 'Report Task'
+  )!;
+  flushSync(() => report.click());
+  const submit = document.querySelector<HTMLButtonElement>('dialog button[type="submit"]')!;
+  flushSync(() => submit.click());
+  expect(submit.disabled).toBe(true);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', cancelable: true }));
+  expect(onClose).not.toHaveBeenCalled();
+  submit.click();
+  expect(mocks.api).toHaveBeenCalledOnce();
+  expect(JSON.parse(mocks.api.mock.calls[0][1].body)).toMatchObject({
+    target_type: 'task',
+    target_ref: '10@example.test'
+  });
+  pending.resolve({ id: '21' });
+  await vi.waitFor(() => expect(document.body.textContent).toContain('Report submitted.'));
+});
+
 it('reports a saved image from read-only details without sharing its signed URL', async () => {
   const onSave = vi.fn();
   mocks.api
@@ -675,7 +717,7 @@ it('reports a saved image from read-only details without sharing its signed URL'
   flushSync();
   expect(event.defaultPrevented).toBe(true);
   const items = Array.from(document.querySelectorAll<HTMLButtonElement>('[role="menuitem"]'));
-  expect(items.map((item) => item.textContent?.trim())).toEqual(['Copy image', 'Report image']);
+  expect(items.map((item) => item.textContent?.trim())).toEqual(['Copy Image', 'Report Image']);
   items[1].click();
   flushSync();
   document.querySelector<HTMLButtonElement>('dialog button[type="submit"]')!.click();
@@ -683,8 +725,8 @@ it('reports a saved image from read-only details without sharing its signed URL'
   const [path, init] = mocks.api.mock.calls[1];
   expect(path).toBe('/reports');
   expect(JSON.parse(init.body)).toMatchObject({
-    target_type: 'guild',
-    target_ref: '9@example.test',
+    target_type: 'task',
+    target_ref: '10@example.test',
     description: expect.stringMatching(/10@example.test.*51@example.test/)
   });
   expect(init.body).not.toContain('secret');

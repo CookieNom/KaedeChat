@@ -9,6 +9,15 @@ vi.mock('$lib/platform/native', () => ({
   nativeInvoke: invoke
 }));
 vi.mock('$lib/api/client', () => ({
+  api: async (path: string) => ({
+    origin_domain: 'chat.example',
+    avatar_hash:
+      path === '/users/@me'
+        ? 'a'.repeat(64)
+        : path === '/users/lookup?handle=bob'
+          ? 'b'.repeat(64)
+          : null
+  }),
   userErrorMessage: (_: unknown, fallback: string) => fallback
 }));
 
@@ -26,6 +35,15 @@ it('selects exact saved accounts on the same server and retains them after a fai
   try {
     await vi.waitFor(() => expect(document.querySelectorAll('.account')).toHaveLength(2));
     const alice = document.querySelectorAll('.account')[0];
+    const bob = document.querySelectorAll('.account')[1];
+    expect(alice.querySelector('img')?.src).toContain(
+      `https://chat.example/media/assets/${'a'.repeat(64)}/thumbnail_128`
+    );
+    expect(bob.querySelector('img')?.src).toContain(
+      `https://chat.example/media/assets/${'b'.repeat(64)}/thumbnail_128`
+    );
+    flushSync(() => bob.querySelector('img')!.dispatchEvent(new Event('error')));
+    expect(bob.querySelector('[aria-hidden="true"]')?.textContent?.trim()).toBe('B');
     expect(alice.querySelectorAll('button')).toHaveLength(1);
     document.querySelectorAll<HTMLButtonElement>('.account > button:first-child')[1].click();
     await vi.waitFor(() =>
@@ -38,11 +56,19 @@ it('selects exact saved accounts on the same server and retains them after a fai
     });
     expect(document.querySelectorAll('.account')).toHaveLength(2);
     expect(document.querySelector('a[href="/login?add-account=1"]')).not.toBeNull();
-    flushSync(() =>
-      document
-        .querySelector<HTMLButtonElement>('[aria-label="Remove saved sign-in for Bob"]')!
-        .click()
-    );
+    const remove = document.querySelector<HTMLButtonElement>(
+      '[aria-label="Remove saved sign-in for Bob"]'
+    )!;
+    flushSync(() => remove.click());
+    const dialog = document.querySelector('dialog')!;
+    expect(dialog.textContent).toContain('Bob');
+    expect(dialog.textContent).toContain('chat.example');
+    dialog.querySelector('button')!.click();
+    await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+    expect(invoke).not.toHaveBeenCalledWith('native_forget_account', expect.anything());
+
+    flushSync(() => remove.click());
+    document.querySelector<HTMLButtonElement>('dialog .danger-button')!.click();
     await vi.waitFor(() =>
       expect(invoke).toHaveBeenCalledWith('native_forget_account', {
         accountKey: 'bob@chat.example'
@@ -50,6 +76,7 @@ it('selects exact saved accounts on the same server and retains them after a fai
     );
   } finally {
     await unmount(component);
+    localStorage.clear();
     vi.clearAllMocks();
   }
 });

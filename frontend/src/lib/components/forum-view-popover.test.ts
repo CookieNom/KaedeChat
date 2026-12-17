@@ -4,6 +4,12 @@ import { mount, unmount, flushSync } from 'svelte';
 import ForumView from './ForumView.svelte';
 import type { Channel, Guild } from '$lib/chat/types';
 
+const api = vi.hoisted(() => vi.fn());
+vi.mock('$lib/api/client', async (original) => ({
+  ...(await original<typeof import('$lib/api/client')>()),
+  api
+}));
+
 let component: ReturnType<typeof mount> | undefined;
 afterEach(async () => {
   if (component) await unmount(component);
@@ -27,12 +33,37 @@ describe('ForumView popovers', () => {
           type: 15,
           name: 'Forum'
         } as Channel,
-        posts: [],
+        posts: [{ id: '3', origin_domain: 'chat.example', type: 11, name: 'Test post' } as Channel],
         canCreate: true,
         onCreate: vi.fn()
       }
     });
     flushSync();
+  });
+
+  it('reports a forum title even when the opening message is unavailable', async () => {
+    api.mockResolvedValueOnce({ id: '4' });
+    const link = target.querySelector('a')!;
+    flushSync(() =>
+      link.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+    );
+    const report = Array.from(document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')).find(
+      (item) => item.textContent?.includes('Report Post')
+    )!;
+    flushSync(() => report.click());
+    document.querySelector<HTMLButtonElement>('dialog button[type=submit]')!.click();
+    await vi.waitFor(() => expect(document.querySelector('dialog')).toBeNull());
+    expect(api).toHaveBeenCalledWith(
+      '/reports',
+      expect.objectContaining({
+        method: 'POST',
+        body: expect.any(String)
+      })
+    );
+    expect(JSON.parse(api.mock.calls[0][1].body)).toMatchObject({
+      target_type: 'forum_post',
+      target_ref: '3@chat.example'
+    });
   });
 
   it('dismisses Sort & View on outside pointer presses and Escape', () => {

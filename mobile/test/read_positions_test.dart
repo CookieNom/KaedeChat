@@ -53,7 +53,16 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
     ..interceptors.add(InterceptorsWrapper(onRequest: (request, handler) {
       log.add(request);
       Object? data = <Object?>[];
-      if (request.path.endsWith('/messages')) {
+      if (request.path.endsWith('/messages') && request.method == 'POST') {
+        final payload = request.data as Map;
+        data = KaedeMessage(
+          ref: messageRef(201),
+          channelRef: channelRef,
+          authorRef: messageRef(901),
+          content: payload['content'] as String,
+          createdAt: DateTime.utc(2026).add(const Duration(seconds: 200)),
+        ).toJson();
+      } else if (request.path.endsWith('/messages')) {
         final status = historyStatus?.call() ?? 200;
         if (status != 200) {
           handler.reject(DioException(
@@ -173,7 +182,10 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
       unreadCounts: {channelRef: 180},
       mentionCounts: {channelRef: 1});
   addTearDown(() async {
-    if (controller.mounted) controller.dispose();
+    if (controller.mounted) {
+      controller.dispose();
+      await controller.pendingCacheWrites;
+    }
     await gateway.close();
     await database.close();
   });
@@ -325,8 +337,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byTooltip('Inbox'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester
-        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    // SQLite runs on another isolate. Drain callbacks on the widget clock
+    // before the fixture closes the database.
+    var drained = false;
+    unawaited(controller.pendingCacheWrites.then<void>((_) => drained = true));
+    for (var i = 0; !drained && i < 200; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
   });
 
   test(
@@ -340,6 +359,8 @@ void main() {
     expect(controller.state.readPositions[channelRef], isNull);
     expect(controller.state.visitReadPosition, first.ref);
     expect(controller.state.visitReadInclusive, isTrue);
+    await controller.markChannelUnread(channelRef);
+    expect(controller.state.readPositions[channelRef], isNull);
     final requests = log.where((r) => r.path.endsWith('/ack')).length;
     await controller.acknowledgeVisibleMessage(
         channelRef, controller.state.messages.last.ref);
@@ -354,6 +375,10 @@ void main() {
     await controller.markChannelsRead(channel: channelRef);
     expect(controller.state.readPositions[channelRef], messageRef(200));
     expect(controller.state.unreadCounts[channelRef] ?? 0, 0);
+
+    await controller.markChannelUnread(channelRef);
+    expect(controller.state.readPositions[channelRef], messageRef(199));
+    expect(controller.state.unreadCounts[channelRef], 1);
   });
 
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -429,6 +454,20 @@ void main() {
     expect(controller.state.messageJump?.message, messageRef(20));
     expect(controller.state.visitReadPosition, messageRef(20));
     expect(controller.state.drafts[channelRef], 'Unsent draft');
+  });
+
+  test('sending after catching up clears only the visit divider', () async {
+    final (controller, _, _) = await fixture();
+    controller.setConversationPaneVisible(true);
+    await controller.selectDm(controller.state.dms.single);
+    await controller.jumpToLatest();
+    await controller.acknowledgeVisibleMessage(channelRef, messageRef(200));
+    expect(controller.state.visitReadPosition, messageRef(20));
+
+    final reply = await controller.send(channelRef, 'Hi');
+    expect(reply?.deliveryStatus, 'sent');
+    expect(controller.state.visitReadPosition, isNull);
+    expect(controller.state.readPositions[channelRef], messageRef(200));
   });
 
   test(
@@ -554,7 +593,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('unread-history-bar')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester
-        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 50)));
+    // SQLite runs on another isolate. Drain callbacks on the widget clock
+    // before the fixture closes the database.
+    var drained = false;
+    unawaited(controller.pendingCacheWrites.then<void>((_) => drained = true));
+    for (var i = 0; !drained && i < 200; i++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)));
+      await tester.pump();
+    }
+    expect(drained, isTrue);
   });
 }

@@ -1,5 +1,20 @@
+import { scrubJxl } from './jxl';
+import { scrubIsoImage } from './iso-metadata';
+import { cameraPreview, safeTiff, scrubBmp } from './legacy-image';
+import { ascii, orientation, minimalExif } from './exif';
 const PNG_SIGNATURE = [137, 80, 78, 71, 13, 10, 26, 10];
-const IMAGE_TYPES = ['image/jpeg', 'image/png', 'image/webp', 'image/gif'];
+const IMAGE_TYPES = [
+  'image/jxl',
+  'image/heic',
+  'image/heif',
+  'image/avif',
+  'image/tiff',
+  'image/bmp',
+  'image/jpeg',
+  'image/png',
+  'image/webp',
+  'image/gif'
+];
 const MAX_ANIMATION_FRAMES = 900;
 const MAX_ANIMATION_DURATION_MS = 30_000;
 
@@ -33,11 +48,9 @@ function normalizeContentType(contentType: string): string {
   return contentType.split(';', 1)[0].trim().toLowerCase();
 }
 
-function ascii(bytes: Uint8Array, offset: number, length: number): string {
-  return String.fromCharCode(...bytes.subarray(offset, offset + length));
-}
-
 function detectedImageType(bytes: Uint8Array): string | null {
+  if ((bytes[0] === 255 && bytes[1] === 10) || ascii(bytes, 0, 8) === '\0\0\0\x0cJXL ')
+    return 'image/jxl';
   if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff)
     return 'image/jpeg';
   if (bytes.length >= 8 && PNG_SIGNATURE.every((value, index) => bytes[index] === value))
@@ -45,48 +58,17 @@ function detectedImageType(bytes: Uint8Array): string | null {
   if (bytes.length >= 12 && ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'WEBP')
     return 'image/webp';
   if (bytes.length >= 6 && ['GIF87a', 'GIF89a'].includes(ascii(bytes, 0, 6))) return 'image/gif';
-  return null;
-}
-
-function orientation(bytes: Uint8Array, offset: number, length: number): number | null {
-  let start = offset;
-  if (length >= 6 && ascii(bytes, offset, 6) === 'Exif\0\0') start += 6;
-  const end = offset + length;
-  if (start + 8 > end) return null;
-  const little = ascii(bytes, start, 2) === 'II';
-  if (!little && ascii(bytes, start, 2) !== 'MM') return null;
-  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-  const read16 = (at: number) => view.getUint16(at, little);
-  const read32 = (at: number) => view.getUint32(at, little);
-  if (read16(start + 2) !== 42) return null;
-  const ifdOffset = read32(start + 4);
-  if (ifdOffset < 8 || ifdOffset > end - start - 2) return null;
-  const ifd = start + ifdOffset;
-  const count = read16(ifd);
-  if (count * 12 > end - ifd - 2) return null;
-  for (let entry = ifd + 2; entry < ifd + 2 + count * 12; entry += 12) {
-    if (read16(entry) === 0x0112 && read16(entry + 2) === 3 && read32(entry + 4) === 1) {
-      const value = read16(entry + 8);
-      return value >= 1 && value <= 8 ? value : null;
-    }
+  if (bytes.length >= 14 && ascii(bytes, 0, 2) === 'BM') return 'image/bmp';
+  if (['II\x2a\0', 'MM\0\x2a'].includes(ascii(bytes, 0, 4))) return 'image/tiff';
+  if (bytes.length >= 16 && ascii(bytes, 4, 4) === 'ftyp') {
+    const end = Math.min(bytes.length, new DataView(bytes.buffer, bytes.byteOffset).getUint32(0));
+    const brands = [ascii(bytes, 8, 4)];
+    for (let i = 16; i + 4 <= end && i < 128; i += 4) brands.push(ascii(bytes, i, 4));
+    if (brands.some((b) => ['avif', 'avis'].includes(b))) return 'image/avif';
+    if (brands.some((b) => ['heic', 'heix', 'heim', 'heis'].includes(b))) return 'image/heic';
+    if (['mif1', 'msf1', 'hevc', 'hevx', 'hevm', 'hevs'].includes(brands[0])) return 'image/heif';
   }
   return null;
-}
-
-function minimalExif(value: number, prefix: boolean): Uint8Array {
-  const result = new Uint8Array((prefix ? 6 : 0) + 26);
-  let offset = 0;
-  if (prefix) {
-    result.set([69, 120, 105, 102, 0, 0]);
-    offset = 6;
-  }
-  result.set([73, 73, 42, 0, 8, 0, 0, 0, 1, 0], offset);
-  const view = new DataView(result.buffer);
-  view.setUint16(offset + 10, 0x0112, true);
-  view.setUint16(offset + 12, 3, true);
-  view.setUint32(offset + 14, 1, true);
-  view.setUint16(offset + 18, value, true);
-  return result;
 }
 
 function replaceExif(
@@ -452,37 +434,91 @@ export function scrubImageMetadataBytes(source: Uint8Array, contentType: string)
   if (!IMAGE_TYPES.includes(effectiveType)) return source;
   const result = source.slice();
   const recognized =
-    effectiveType === 'image/jpeg'
-      ? scrubJpeg(result)
-      : effectiveType === 'image/png'
-        ? scrubPng(result)
-        : effectiveType === 'image/webp'
-          ? scrubWebp(result)
-          : scrubGif(result);
+    effectiveType === 'image/jxl'
+      ? scrubJxl(result)
+      : effectiveType === 'image/bmp'
+        ? scrubBmp(result)
+        : effectiveType === 'image/tiff'
+          ? safeTiff(result)
+          : ['image/heic', 'image/heif', 'image/avif'].includes(effectiveType)
+            ? scrubIsoImage(result)
+            : effectiveType === 'image/jpeg'
+              ? scrubJpeg(result)
+              : effectiveType === 'image/png'
+                ? scrubPng(result)
+                : effectiveType === 'image/webp'
+                  ? scrubWebp(result)
+                  : scrubGif(result);
   if (!recognized) throw new Error('The selected image format could not be prepared safely.');
   return result;
 }
 
 export async function detectImageFileContentType(file: Blob & { type: string }): Promise<string> {
   const normalized = normalizeContentType(file.type);
-  const detected = detectedImageType(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
-  return detected ?? (normalized || 'application/octet-stream');
+  const bytes = new Uint8Array(await file.slice(0, 512).arrayBuffer());
+  const detected = detectedImageType(bytes);
+  if (detected) return detected;
+  if (!normalized.startsWith('audio/')) {
+    if (ascii(bytes, 4, 4) === 'ftyp') {
+      const brand = ascii(bytes, 8, 4);
+      if (brand === 'qt  ') return 'video/quicktime';
+      if (/^3(gp|ge|gg|g2)/.test(brand)) return 'video/3gpp';
+      if (/^(iso.|mp4.|M4..|avc1|av01|hvc1|hev1|dash|MSNV|F4V |XAVC)$/.test(brand))
+        return 'video/mp4';
+    }
+    if (ascii(bytes, 0, 4) === 'RIFF' && ascii(bytes, 8, 4) === 'AVI ') return 'video/x-msvideo';
+    if (ascii(bytes, 0, 4) === 'FLV\x01') return 'video/x-flv';
+    if (ascii(bytes, 0, 4) === '\x1aE\xdf\xa3')
+      return ascii(bytes, 0, 128).includes('webm') ? 'video/webm' : 'video/x-matroska';
+    if (bytes[0] === 71 && bytes[188] === 71 && bytes[376] === 71) return 'video/mp2t';
+    if (ascii(bytes, 0, 4) === '0\x26\xb2u') return 'video/x-ms-wmv';
+    if (ascii(bytes, 0, 4) === '\0\0\x01\xba') return 'video/mpeg';
+  }
+  return normalized || 'application/octet-stream';
+}
+
+// Transform before reserving an upload ticket or calculating encrypted sizes.
+export async function prepareImageUpload(file: File): Promise<File> {
+  const name = file.name.replace(/\.[^.]+$/, '');
+  if (/\.(dng|arw|nef)$/i.test(file.name)) {
+    const preview = cameraPreview(
+      new Uint8Array(await file.slice(0, 16 * 1024 * 1024).arrayBuffer())
+    );
+    const { translate } = await import('$lib/ui/locale');
+    if (!preview) throw new Error(translate('raw_no_preview'));
+    if (!window.confirm(translate('raw_preview_offer', { filename: file.name })))
+      throw new DOMException('Upload cancelled', 'AbortError');
+    return new File([preview], name + '.jpg', { type: 'image/jpeg' });
+  }
+  const type = await detectImageFileContentType(file);
+  if (type === 'image/svg+xml' || /\.svg$/i.test(file.name)) {
+    const { rasterSvg } = await import('./svg-preview');
+    return new File([await rasterSvg(file)], name + '.png', { type: 'image/png' });
+  }
+  if (type === 'image/jxl' && new Uint8Array(await file.slice(0, 1).arrayBuffer())[0] === 255) {
+    const { jxlUpload } = await import('./photo');
+    return new File([await jxlUpload(file)], name + '.png', { type: 'image/png' });
+  }
+  return file;
 }
 
 export async function scrubImageMetadata(
   file: Blob & { name?: string; type: string }
 ): Promise<File> {
-  const normalized = normalizeContentType(file.type);
-  const detected = detectedImageType(new Uint8Array(await file.slice(0, 12).arrayBuffer()));
-  const contentType = detected ?? (IMAGE_TYPES.includes(normalized) ? normalized : null);
-  if (contentType === null) {
-    return file instanceof File
-      ? file
-      : new File([file], file.name ?? 'upload', { type: file.type });
-  }
-  const bytes = scrubImageMetadataBytes(new Uint8Array(await file.arrayBuffer()), contentType);
-  return new File([bytes.buffer as ArrayBuffer], file.name ?? 'upload', {
-    type: contentType,
+  // Upload tickets and encrypted manifests must agree even when the picker
+  // keeps an old MIME type after exporting a video.
+  const contentType = await detectImageFileContentType(file);
+  if (contentType === 'image/svg+xml' || /\.svg$/i.test(file.name ?? ''))
+    throw new Error('Convert this SVG to PNG before uploading.');
+  const scrub = IMAGE_TYPES.includes(contentType);
+  const unchanged = contentType === normalizeContentType(file.type);
+  if (!scrub && unchanged && file instanceof File) return file;
+  const part = scrub
+    ? (scrubImageMetadataBytes(new Uint8Array(await file.arrayBuffer()), contentType)
+        .buffer as ArrayBuffer)
+    : file;
+  return new File([part], file.name ?? 'upload', {
+    type: !scrub && unchanged ? file.type : contentType,
     lastModified: file instanceof File ? file.lastModified : Date.now()
   });
 }

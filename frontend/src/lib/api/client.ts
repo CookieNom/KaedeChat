@@ -15,7 +15,12 @@ import {
   validTraceId
 } from './errors';
 import { stripNetworkClientState } from './network-boundary';
-import { contentSafety } from '$lib/chat/content-safety.svelte';
+import {
+  cachedHistory,
+  disconnectDeviceCache,
+  invalidateDeviceCache
+} from '$lib/chat/device-cache';
+import { contentSafety, protectMessage } from '$lib/chat/content-safety.svelte';
 
 export { ApiError, userErrorMessage } from './errors';
 
@@ -161,6 +166,7 @@ async function refreshWithBrowserLock(): Promise<RefreshResult> {
 }
 
 export function expireBrowserSession(): void {
+  void disconnectDeviceCache().catch(() => undefined);
   if (typeof sessionStorage !== 'undefined') {
     sessionStorage.removeItem('kaede.gateway.session');
     sessionStorage.removeItem('kaede.gateway.sequence');
@@ -240,6 +246,15 @@ async function send(path: string, init: RequestInit): Promise<Response> {
 
 export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   const safetyRevision = contentSafety.revision;
+  const history = /^\/channels\/([^/]+)\/messages(?:\?|$)/.exec(path);
+  const data =
+    history && !init.method && !init.signal && contentSafety.ready
+      ? await cachedHistory(path, sendJson, (message) => protectMessage(message) === message)
+      : await sendJson<T>(path, init);
+  return stripNetworkClientState(data, safetyRevision) as T;
+}
+
+async function sendJson<T>(path: string, init: RequestInit = {}): Promise<T> {
   let response = await send(path, init);
   if (response.status === 401 && !PUBLIC_AUTH_PATHS.has(path)) {
     const detail = normalizeErrorDetail(
@@ -270,6 +285,9 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
     }
   }
   if (!response.ok) {
+    const channel = /^\/channels\/([^/]+)\/messages(?:\?|$)/.exec(path);
+    if (channel && [403, 404].includes(response.status))
+      invalidateDeviceCache(new Set(), decodeURIComponent(channel[1]));
     const body = await response.json().catch(() => ({}));
     const detail = normalizeErrorDetail(body);
     if (!validTraceId(detail.trace_id)) {
@@ -296,7 +314,7 @@ export async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   }
   if (response.status === 204) return undefined as T;
   try {
-    return stripNetworkClientState((await response.json()) as T, safetyRevision);
+    return (await response.json()) as T;
   } catch {
     const traceId = validTraceId(response.headers.get('X-Kaede-Trace-Id'));
     const detail: Record<string, unknown> = traceId ? { trace_id: traceId } : {};

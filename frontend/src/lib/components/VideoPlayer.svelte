@@ -1,6 +1,19 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
   import { authenticatedMedia, type AuthenticatedMediaSource } from '$lib/media/authenticated';
+  import Icon from './Icon.svelte';
+  import { mediaPreferences } from '$lib/chat/media-budget';
+  import { onCacheReset, setMediaPreferences } from '$lib/chat/device-cache';
+  import HevcPlayer from './HevcPlayer.svelte';
+  import { isNativeDesktop } from '$lib/platform/native';
+  import { prepareVideo, preparedPlayback, queueVideoPreparation } from '$lib/media/prepare-video';
+  import {
+    mediaReference,
+    onMediaRevoked,
+    createMediaObjectURL,
+    revokeMediaObjectURL
+  } from '$lib/media/content-revocation';
+  import type { HevcClip } from '$lib/media/hevc';
   import { onDestroy } from 'svelte';
 
   let {
@@ -31,6 +44,50 @@
     onerror?: (event: Event) => void;
   } = $props();
 
+  let clip = $state.raw<HevcClip | null>(null);
+  let probe: ((failed: boolean) => boolean) | undefined;
+  let checking = false;
+  let retryVvc = $state<(() => void) | null>(null);
+  let enabling = $state(false);
+  let saveFailed = $state(false);
+
+  let vvcEnabled = $state(false);
+
+  $effect(() => {
+    if (!retryVvc) return;
+    const refresh = () => {
+      vvcEnabled = mediaPreferences().vvc;
+      if (vvcEnabled) saveFailed = false;
+    };
+    refresh();
+    const unsubscribe = onCacheReset(refresh);
+    return () => {
+      unsubscribe();
+    };
+  });
+
+  async function enableVvc() {
+    const retry = retryVvc;
+    if (!retry || enabling) return;
+    enabling = true;
+    saveFailed = false;
+    try {
+      const prefs = mediaPreferences();
+      if (!prefs.vvc) await setMediaPreferences({ ...prefs, vvc: true });
+    } catch {
+      // Saving the preference can succeed even if subsequent cache trimming fails.
+    } finally {
+      enabling = false;
+    }
+    if (retryVvc !== retry) return;
+    if (!mediaPreferences().vvc) {
+      saveFailed = true;
+      return;
+    }
+    retryVvc = null;
+    retry();
+  }
+  let video: HTMLVideoElement;
   let ready = $state(false);
   let fallbackError = $state('');
   let metadataTimer: ReturnType<typeof setTimeout> | null = null;
@@ -76,6 +133,9 @@
 
   function handleLoadedMetadata(event: Event): void {
     const target = event.currentTarget as HTMLVideoElement;
+    if (checking || clip) return;
+    // A WebView without HEVC support may accept the AAC track alone.
+    if (target.videoWidth === 0 && probe?.(true)) return;
     if (target.readyState >= 2) {
       markReady();
       return;
@@ -92,6 +152,8 @@
 
   function handleError(event: Event): void {
     clearMetadataTimer();
+    if (!(event.currentTarget as HTMLVideoElement).dataset.mediaError && probe?.(true)) return;
+    clip = null;
     if (onerror) {
       onerror(event);
       return;
@@ -114,42 +176,168 @@
 
   function videoSource(node: HTMLVideoElement, initial: SourceParams) {
     let authHandle: ReturnType<typeof authenticatedMedia> | null = null;
+    let cleanup: (() => void) | undefined;
     let activeKey = '';
 
     function apply(next: SourceParams) {
       const nextKey = sourceIdentity(next);
       // A message update can replace the source object during playback.
       if (nextKey === activeKey) return;
+      cleanup?.();
+      node.removeAttribute('data-media-error');
+      node.removeAttribute('data-media-error-message');
       activeKey = nextKey;
+      retryVvc = null;
+      saveFailed = false;
       clearMetadataTimer();
       ready = false;
       fallbackError = '';
 
-      if (next.authenticated) {
-        if (authHandle) {
-          authHandle.update(next.authenticated);
-        } else {
-          authHandle = authenticatedMedia(node, next.authenticated);
-        }
-      } else {
+      const controller = new AbortController();
+      const path = next.authenticated?.path ?? next.src;
+      const playable =
+        next.authenticated?.contentType.startsWith('video/') || next.src?.startsWith('blob:');
+      let preparedUrl = '';
+
+      checking = false;
+      let attempted = false;
+      const fail = () => {
+        if (controller.signal.aborted) return;
+        controller.abort();
+        retryVvc = null;
+        node.pause();
+        node.removeAttribute('src');
+        clip = null;
+        node.dataset.mediaError = 'true';
+        node.dispatchEvent(new Event('error'));
+      };
+      const unsubscribe = onMediaRevoked((refs) => {
+        if (path && refs.has(mediaReference(path) ?? '') && (clip || checking || preparedUrl))
+          fail();
+      });
+      cleanup = () => {
+        controller.abort();
+        unsubscribe();
+        if (preparedUrl) revokeMediaObjectURL(preparedUrl);
+        clip?.dispose();
         authHandle?.destroy();
         authHandle = null;
-        if (next.src) {
-          node.src = next.src;
-        } else {
+        node.pause();
+        node.removeAttribute('src');
+        clip = null;
+        probe = undefined;
+      };
+      probe = (failed) => {
+        if (!playable || !path || controller.signal.aborted) return false;
+        if (checking) return true;
+        if (preparedUrl) {
+          revokeMediaObjectURL(preparedUrl);
+          preparedUrl = '';
           node.removeAttribute('src');
+          startOriginal();
+          return true;
         }
-        node.load();
+        if (attempted || clip) return false;
+        checking = true;
+        attempted = failed;
+        clearMetadataTimer();
+        ready = false;
+        node.pause();
+        const original = node.src.startsWith('blob:') ? node.src : path;
+        const retry = () => {
+          if (controller.signal.aborted) return;
+          checking = false;
+          if (failed) fail();
+          else standard();
+        };
+        const fallback = async () => {
+          const { openHevc } = await import('$lib/media/hevc');
+          const result = failed
+            ? await openHevc(original, next.authenticated?.size, controller.signal)
+            : await openHevc(original, next.authenticated?.size, controller.signal, true);
+          if (controller.signal.aborted) return;
+          if (result === 'vvc-disabled') {
+            node.removeAttribute('src');
+            retryVvc = () => void fallback().catch(retry);
+            return;
+          }
+          if (!result) {
+            retry();
+            return;
+          }
+          // Only queue clips confirmed to need software playback.
+          if (next.authenticated) queueVideoPreparation(path);
+          checking = false;
+          node.removeAttribute('src');
+          node.load();
+          clip = result;
+        };
+        void fallback().catch(retry);
+        return true;
+      };
+      // Preparing a clip retires the original from the device cache. Look up
+      // an authorized playback copy before issuing any original media requests.
+      const cached =
+        next.authenticated && playable ? preparedPlayback(next.authenticated.path) : null;
+      if (cached) {
+        checking = true;
+        void cached
+          .then((blob) => {
+            if (controller.signal.aborted) return;
+            checking = false;
+            if (!blob) return startOriginal();
+            preparedUrl = createMediaObjectURL(blob);
+            node.src = preparedUrl;
+            node.load();
+            armManualPlayback();
+          })
+          .catch(() => {
+            if (controller.signal.aborted) return;
+            checking = false;
+            startOriginal();
+          });
+      } else startOriginal();
+
+      function startOriginal() {
+        // Avoid the full attachment download on desktops without an HEVC decoder.
+        if (
+          isNativeDesktop() &&
+          next.authenticated?.size &&
+          ['video/mp4', 'video/quicktime', 'video/x-m4v'].includes(
+            next.authenticated.contentType
+          ) &&
+          !node.canPlayType('video/mp4; codecs="hvc1.1.6.L93.B0"') &&
+          probe?.(false)
+        )
+          return;
+        standard();
       }
 
-      if (node.readyState >= 2) {
-        markReady();
-      } else if (!node.error) {
-        // Some mobile browsers defer even metadata until the user taps Play.
-        // Don't leave those users with an indefinite spinner and no controls.
-        metadataTimer = setTimeout(() => {
-          if (node.hasAttribute('src') && !node.error) markReady();
-        }, 4000);
+      function standard() {
+        if (next.authenticated) {
+          authHandle = authenticatedMedia(node, next.authenticated);
+        } else {
+          if (next.src) {
+            node.src = next.src;
+          } else {
+            node.removeAttribute('src');
+          }
+          node.load();
+        }
+
+        armManualPlayback();
+      }
+
+      function armManualPlayback() {
+        if (node.readyState >= 2) {
+          markReady();
+        } else if (!node.error) {
+          // Some mobile browsers defer even metadata until the user taps Play.
+          // Don't leave those users with an indefinite spinner and no controls.
+          metadataTimer = setTimeout(() => {
+            if (node.hasAttribute('src') && !node.error) markReady();
+          }, 4000);
+        }
       }
     }
 
@@ -160,8 +348,7 @@
         apply(next);
       },
       destroy() {
-        authHandle?.destroy();
-        authHandle = null;
+        cleanup?.();
       }
     };
   }
@@ -172,6 +359,7 @@
 </script>
 
 <div
+  use:prepareVideo={authenticated}
   class={`video-player ${variant} ${className}`.trim()}
   class:full-width={fullWidth}
   class:is-ready={ready}
@@ -179,7 +367,17 @@
   style:--video-max-height={`${maxHeight}px`}
   style:--video-radius={radius}
 >
-  {#if fallbackError}
+  {#if retryVvc}
+    <div class="vvc-notice">
+      <span class="vvc-icon" aria-hidden="true"><Icon name="video" size={21} /></span>
+      <strong>{$t('vvc_disabled_title')}</strong>
+      {#if !vvcEnabled}<span>{$t('vvc_disabled_help')}</span>{/if}
+      {#if saveFailed}<span role="alert">{$t('vvc_save_failed')}</span>{/if}
+      <button type="button" class="primary-button" disabled={enabling} onclick={enableVvc}>
+        {enabling ? $t('ui_enabling_e22c2423') : vvcEnabled ? $t('vvc_load') : $t('vvc_enable')}
+      </button>
+    </div>
+  {:else if fallbackError}
     <div
       class="video-fallback-error"
       role="alert"
@@ -206,12 +404,31 @@
       <span class="video-loading-label">{$t('ui_loading_ba3bbbe1')}</span>
     </div>
   {/if}
+  {#if clip}
+    <div class="decoded" class:pending={!ready}>
+      <HevcPlayer
+        {clip}
+        {label}
+        onready={markReady}
+        onfailure={() => {
+          video.dataset.mediaError = 'true';
+          video.dispatchEvent(new Event('error'));
+        }}
+      />
+    </div>
+  {/if}
   <video
-    class:is-loading={!ready || Boolean(fallbackError)}
+    bind:this={video}
+    hidden={!!clip}
+    class:is-loading={!ready || Boolean(fallbackError) || !!clip}
     use:videoSource={{ authenticated, src }}
     onloadedmetadata={handleLoadedMetadata}
-    onloadeddata={markReady}
-    oncanplay={markReady}
+    onloadeddata={() => {
+      if (!checking && !clip) markReady();
+    }}
+    oncanplay={() => {
+      if (!checking && !clip) markReady();
+    }}
     onerror={handleError}
     controls={ready && !fallbackError}
     playsinline
@@ -305,6 +522,18 @@
     font-size: 0.84rem;
   }
 
+  .decoded {
+    max-width: 100%;
+    max-height: 100%;
+    min-width: 0;
+  }
+  .decoded.pending {
+    position: absolute;
+    visibility: hidden;
+  }
+  video[hidden] {
+    display: none;
+  }
   video {
     display: block;
     background: #000;
@@ -344,6 +573,46 @@
     overflow: hidden;
     opacity: 0;
     pointer-events: none;
+  }
+
+  .vvc-notice {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 0.5rem;
+    box-sizing: border-box;
+    width: min(22rem, 100%);
+    max-height: 100%;
+    overflow: auto;
+    padding: 1rem;
+    border: 1px solid var(--line);
+    border-radius: var(--video-radius, var(--radius-md));
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.875rem;
+    line-height: 1.45;
+    text-align: left;
+    white-space: normal;
+  }
+  .vvc-notice strong {
+    color: var(--text);
+    font-size: 1rem;
+  }
+  .vvc-icon {
+    display: grid;
+    place-items: center;
+    width: 2.5rem;
+    min-height: 2.5rem;
+    border-radius: 50%;
+    color: var(--accent);
+    background: color-mix(in srgb, var(--accent) 14%, transparent);
+  }
+  .vvc-notice button {
+    min-height: 2.75rem;
+    margin-top: 0.25rem;
+  }
+  .vvc-notice [role='alert'] {
+    color: var(--danger);
   }
 
   .video-fallback-error {

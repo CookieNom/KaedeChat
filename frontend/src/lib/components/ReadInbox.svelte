@@ -11,7 +11,7 @@
   import Icon from './Icon.svelte';
   import InboxMessagePreview from './InboxMessagePreview.svelte';
   import { assetUrl } from '$lib/media/assets';
-  import { userDisplayName } from '$lib/chat/users';
+  import { dmTitle } from '$lib/chat/direct-messages';
   let { onClose }: { onClose: () => void } = $props();
   type Entry = ReadStateStatus & {
     channel_name?: string;
@@ -282,8 +282,7 @@
               ><strong
                 >{#if entry.guild_id}<span class="channel-hash">#</span>
                 {/if}{entry.channel_name ||
-                  channel?.recipients?.map(userDisplayName).join(', ') ||
-                  $t('chat_direct_message')}</strong
+                  (channel?.recipients ? dmTitle(channel) : $t('chat_direct_message'))}</strong
               >
               <small
                 >{server?.name ?? $t('chat_direct_message')}{#if category}

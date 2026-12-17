@@ -1,3 +1,5 @@
+pub mod cache_vault;
+
 use std::{env, path::PathBuf};
 
 use async_trait::async_trait;

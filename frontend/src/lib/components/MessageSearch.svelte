@@ -21,6 +21,7 @@
     MessageSearchResult,
     UserSummary
   } from '$lib/chat/types';
+  import { dmTitle, isGroupDm } from '$lib/chat/direct-messages';
   import { userDisplayName, userPublicHandle } from '$lib/chat/users';
   import { assetUrl } from '$lib/media/assets';
   import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
@@ -968,7 +969,9 @@
                       >{result.message.channel_id !== result.channel.id
                         ? $t('dm_privacy_local_results')
                         : (result.guild?.name ??
-                          result.channel.recipients?.map(userDisplayName).join(', ') ??
+                          (isGroupDm(result.channel) && !result.channel.name
+                            ? dmTitle(result.channel)
+                            : result.channel.recipients?.map(userDisplayName).join(', ')) ??
                           $t('ui_direct_message_cd3e1605'))} · {result.channel.name ??
                         'conversation'}</span
                     >

@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
   applyContentSafetyUpdate,
   cachedContentReferences,
+  cachedContentMustPurge,
   cachedContentRestricted,
   contentSafety,
   protectMessage
@@ -44,6 +45,33 @@ describe('content safety redaction', () => {
       attachments: [],
       embeds: [],
       referenced_message: null
+    });
+  });
+
+  it('purges sealed history on a confirmed delete and rejects a late federated copy', () => {
+    const entry = { messageRef: '9045@peer.example', plaintext: '{}' };
+    const update = {
+      state: 'unavailable',
+      reason: 'Unavailable',
+      message_refs: [entry.messageRef],
+      attachment_refs: []
+    };
+    applyContentSafetyUpdate(update);
+    expect(cachedContentMustPurge(entry)).toBe(false);
+    applyContentSafetyUpdate({ ...update, deleted: true });
+    expect(cachedContentMustPurge(entry)).toBe(true);
+    expect(cachedContentMustPurge({ ...entry, messageRef: '9045@home.example' })).toBe(false);
+    const late = {
+      id: '9045',
+      origin_domain: 'peer.example',
+      content: 'old',
+      referenced_message: { content: 'quote' }
+    } as Message;
+    expect(protectMessage(late)).toMatchObject({
+      content: null,
+      referenced_message: null,
+      attachments: [],
+      deleted_at: expect.any(String)
     });
   });
 

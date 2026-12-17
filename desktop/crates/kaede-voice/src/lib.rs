@@ -265,6 +265,7 @@ pub enum VideoFrameSource {
     RemoteCamera = 0,
     RemoteScreen = 1,
     LocalScreen = 2,
+    LocalCamera = 3,
 }
 
 impl VideoFrameSource {
@@ -290,6 +291,7 @@ pub struct VoiceVideoFrame {
 pub struct VoiceVideoFrames {
     remote: mpsc::UnboundedReceiver<PendingRemoteVideo>,
     preview: watch::Receiver<Option<VoiceVideoFrame>>,
+    camera_preview: watch::Receiver<Option<VoiceVideoFrame>>,
     next_remote: time::Instant,
 }
 
@@ -358,6 +360,7 @@ impl VoiceVideoFrames {
                     }
                     self.remote.recv().await
                 } => pending?,
+                Ok(()) = self.camera_preview.changed(), if include_preview => return self.camera_preview.borrow_and_update().clone(),
                 Ok(()) = self.preview.changed(), if include_preview => return self.preview.borrow_and_update().clone(),
             };
             let started = time::Instant::now();
@@ -380,6 +383,9 @@ impl VoiceVideoFrames {
         if self.preview.borrow().is_some() {
             self.preview.mark_changed();
         }
+        if self.camera_preview.borrow().is_some() {
+            self.camera_preview.mark_changed();
+        }
     }
 }
 
@@ -401,6 +407,7 @@ pub enum VoiceCommand {
     SetCamera {
         enabled: bool,
         device_id: Option<String>,
+        completed: oneshot::Sender<Result<(), String>>,
     },
     SetScreenShare {
         enabled: bool,
@@ -510,6 +517,8 @@ impl Default for ScreenShareSettings {
 pub struct RemoteVoiceParticipant {
     name: String,
     speaking: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    loud_overlap: bool,
     microphone: bool,
     camera: bool,
     screen: bool,
@@ -538,6 +547,9 @@ pub struct VoiceHandle {
 impl VoiceHandle {
     #[must_use]
     pub fn remote_participants(&self) -> BTreeMap<String, RemoteVoiceParticipant> {
+        // Use LiveKit's existing speaker levels, outside the capture pipeline.
+        let local = self.room.local_participant();
+        let loud = local.is_speaking() && local.audio_level() >= 0.45;
         self.room
             .remote_participants()
             .into_iter()
@@ -548,11 +560,13 @@ impl VoiceHandle {
                         .values()
                         .any(|track| track.source() == source && !track.is_muted())
                 };
+                let speaking = peer.is_speaking();
                 (
                     id.to_string(),
                     RemoteVoiceParticipant {
                         name: peer.name(),
-                        speaking: peer.is_speaking(),
+                        speaking,
+                        loud_overlap: loud && speaking && peer.audio_level() >= 0.45,
                         microphone: enabled(TrackSource::Microphone),
                         camera: enabled(TrackSource::Camera),
                         screen: enabled(TrackSource::Screenshare),
@@ -708,6 +722,7 @@ pub async fn join(
     let (command_tx, command_rx) = mpsc::unbounded_channel();
     let (video_tx, video_rx) = mpsc::unbounded_channel();
     let (preview_tx, preview_rx) = watch::channel(None);
+    let (camera_tx, camera_rx) = watch::channel(None);
     let mut processor_chain = ProcessorChain::default();
     processor_chain.push(Box::new(SpeechProcessor::from_settings(&media.capture)));
     tracing::info!(
@@ -824,6 +839,7 @@ pub async fn join(
         grant.video_quality_mode,
         video_tx,
         preview_tx,
+        camera_tx,
         priority_speakers_tx,
         grant_stale_tx,
         processor_chain,
@@ -840,6 +856,7 @@ pub async fn join(
         video_frames: Some(VoiceVideoFrames {
             remote: video_rx,
             preview: preview_rx,
+            camera_preview: camera_rx,
             next_remote: time::Instant::now(),
         }),
         input_level,
@@ -1221,6 +1238,7 @@ async fn run_room(
     video_quality_mode: u8,
     video_frames: mpsc::UnboundedSender<PendingRemoteVideo>,
     preview_frames: watch::Sender<Option<VoiceVideoFrame>>,
+    camera_frames: watch::Sender<Option<VoiceVideoFrame>>,
     priority_speakers: watch::Sender<BTreeSet<String>>,
     grant_stale: watch::Sender<bool>,
     mut processor_chain: ProcessorChain,
@@ -1732,17 +1750,26 @@ async fn run_room(
                             );
                         }
                     }
-                    Some(VoiceCommand::SetCamera { enabled, device_id }) => {
+                    Some(VoiceCommand::SetCamera { enabled, device_id, completed }) => {
                         if enabled && !can_stream {
-                            send_media_error(&status, &room, can_speak, can_stream, screen_share.as_ref(), camera.as_ref(),
-                                "You do not have permission to use your camera in this channel.".to_owned());
+                            let message = "You do not have permission to use your camera in this channel.";
+                            let _ = completed.send(Err(message.to_owned()));
+                            send_media_error(&status, &room, can_speak, can_stream, screen_share.as_ref(), camera.as_ref(), message.to_owned());
                             continue;
                         }
-                        let result = if enabled && camera.is_none() && camera_start.is_none() {
+                        if enabled && camera_start.is_some() {
+                            let _ = completed.send(Err("The camera is already starting.".to_owned()));
+                            continue;
+                        }
+                        let result = if enabled && camera.is_none() {
                             let room = &room;
                             let send_budget = send_budget.clone();
+                            let frames = camera_frames.clone();
+                            let visible = preview_visible.subscribe();
                             camera_start = Some(Box::pin(async move {
-                                publish_camera(room, device_id.as_deref(), video_quality_mode, send_budget).await
+                                let result = publish_camera(room, device_id.as_deref(), video_quality_mode, send_budget, frames, visible).await;
+                                let _ = completed.send(result.as_ref().map(|_| ()).map_err(VoiceError::user_message));
+                                result
                             }));
                             continue;
                         } else if !enabled {
@@ -1751,6 +1778,7 @@ async fn run_room(
                         } else {
                             Ok(())
                         };
+                        let _ = completed.send(result.as_ref().copied().map_err(VoiceError::user_message));
                         match result {
                             Ok(()) => {
                                 let _ = status.send(VoiceStatus::Connected {
@@ -3451,7 +3479,7 @@ fn frame_rgba(buffer: &dyn VideoBuffer) -> Option<Vec<u8>> {
     Some(bytes)
 }
 
-fn screen_preview_dimensions(width: u32, height: u32) -> (u32, u32) {
+fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
     let (max_width, max_height) = if width >= height {
         (960, 540)
     } else {
@@ -3460,15 +3488,17 @@ fn screen_preview_dimensions(width: u32, height: u32) -> (u32, u32) {
     bounded_dimensions(width, height, max_width, max_height)
 }
 
-struct ScreenPreview {
+struct LocalVideoPreview {
     reader: JoinHandle<()>,
+    source: VideoFrameSource,
     frames: watch::Sender<Option<VoiceVideoFrame>>,
     participant: String,
 }
 
-impl ScreenPreview {
+impl LocalVideoPreview {
     fn start(
         mut stream: NativeVideoStream,
+        source: VideoFrameSource,
         participant: String,
         frames: watch::Sender<Option<VoiceVideoFrame>>,
         mut visible: watch::Receiver<bool>,
@@ -3488,7 +3518,7 @@ impl ScreenPreview {
                     continue;
                 }
                 let (width, height) =
-                    screen_preview_dimensions(frame.buffer.width(), frame.buffer.height());
+                    preview_dimensions(frame.buffer.width(), frame.buffer.height());
                 let scaled = frame
                     .buffer
                     .to_i420()
@@ -3498,7 +3528,7 @@ impl ScreenPreview {
                 };
                 let _ = output.send_replace(Some(VoiceVideoFrame {
                     participant: identity.clone(),
-                    source: VideoFrameSource::LocalScreen,
+                    source,
                     width,
                     height,
                     rgba,
@@ -3509,6 +3539,7 @@ impl ScreenPreview {
         });
         Self {
             reader,
+            source,
             frames,
             participant,
         }
@@ -3519,7 +3550,7 @@ impl ScreenPreview {
         let _ = self.reader.await;
         let _ = self.frames.send_replace(Some(VoiceVideoFrame {
             participant: self.participant,
-            source: VideoFrameSource::LocalScreen,
+            source: self.source,
             width: 0,
             height: 0,
             rgba: Vec::new(),
@@ -3529,7 +3560,7 @@ impl ScreenPreview {
 }
 
 struct PublishedVideo {
-    preview: Option<ScreenPreview>,
+    preview: Option<LocalVideoPreview>,
     send_budget: Arc<tokio::sync::Mutex<VideoSendBudget>>,
     budget_source: String,
     audio: Option<screen_audio::PublishedAudio>,
@@ -3716,8 +3747,9 @@ async fn publish_screen_share(
         None
     };
     let video = PublishedVideo {
-        preview: Some(ScreenPreview::start(
+        preview: Some(LocalVideoPreview::start(
             preview_stream,
+            VideoFrameSource::LocalScreen,
             room.local_participant().identity().to_string(),
             preview_frames,
             preview_visible,
@@ -3978,11 +4010,14 @@ fn camera_sources() -> Result<Vec<camera_catalog::CameraSource>, VoiceError> {
     camera_catalog::combine(native, directshow).map_err(VoiceError::CameraWorker)
 }
 
+#[allow(clippy::too_many_lines)] // Keep capture startup and rollback in one transaction.
 async fn publish_camera(
     room: &Room,
     device_id: Option<&str>,
     video_quality_mode: u8,
     send_budget: Arc<tokio::sync::Mutex<VideoSendBudget>>,
+    preview_frames: watch::Sender<Option<VoiceVideoFrame>>,
+    preview_visible: watch::Receiver<bool>,
 ) -> Result<PublishedVideo, VoiceError> {
     let settings = camera_settings(video_quality_mode);
     let encoding = VideoEncoding {
@@ -4062,8 +4097,15 @@ async fn publish_camera(
         let _ = tokio::task::spawn_blocking(move || capture_thread.join()).await;
         return Err(error);
     }
+    let preview_track = LocalVideoTrack::create_video_track("camera preview", track.rtc_source());
     let video = PublishedVideo {
-        preview: None,
+        preview: Some(LocalVideoPreview::start(
+            NativeVideoStream::new(preview_track.rtc_track()),
+            VideoFrameSource::LocalCamera,
+            room.local_participant().identity().to_string(),
+            preview_frames,
+            preview_visible,
+        )),
         send_budget,
         budget_source,
         audio: None,
@@ -4729,8 +4771,10 @@ mod tests {
         };
         let (remote_tx, remote) = mpsc::unbounded_channel();
         let (preview_tx, preview) = watch::channel(None);
+        let (camera_tx, camera_preview) = watch::channel(None);
         let mut reader = VoiceVideoFrames {
             remote,
+            camera_preview,
             preview,
             next_remote: super::time::Instant::now(),
         };
@@ -4744,11 +4788,22 @@ mod tests {
         };
         preview_tx.send(Some(local.clone()))?;
         assert_eq!(next(&mut reader, true)?.rgba, local.rgba);
-        reader.replay_preview();
+        camera_tx.send(Some(VoiceVideoFrame {
+            source: VideoFrameSource::LocalCamera,
+            ..local.clone()
+        }))?;
         assert_eq!(
             next(&mut reader, true)?.source,
-            VideoFrameSource::LocalScreen
+            VideoFrameSource::LocalCamera
         );
+        reader.replay_preview();
+        // Both watch channels are ready, so Tokio can select either first.
+        let replayed = [
+            next(&mut reader, true)?.source,
+            next(&mut reader, true)?.source,
+        ];
+        assert!(replayed.contains(&VideoFrameSource::LocalScreen));
+        assert!(replayed.contains(&VideoFrameSource::LocalCamera));
 
         let slots = std::sync::Arc::new(super::Semaphore::new(1));
         remote_tx.send(super::PendingRemoteVideo {
@@ -5902,9 +5957,9 @@ mod tests {
         assert_eq!(bounded_dimensions(3440, 1440, 1920, 1080), (1920, 802));
         assert_eq!(bounded_dimensions(1279, 719, 1920, 1080), (1278, 718));
         assert_eq!(bounded_dimensions(1, 1, 1280, 720), (2, 2));
-        assert_eq!(super::screen_preview_dimensions(2560, 1440), (960, 540));
-        assert_eq!(super::screen_preview_dimensions(1440, 2560), (540, 960));
-        assert_eq!(super::screen_preview_dimensions(1600, 1200), (720, 540));
+        assert_eq!(super::preview_dimensions(2560, 1440), (960, 540));
+        assert_eq!(super::preview_dimensions(1440, 2560), (540, 960));
+        assert_eq!(super::preview_dimensions(1600, 1200), (720, 540));
     }
 
     #[cfg(target_os = "linux")]

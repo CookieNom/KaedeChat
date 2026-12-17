@@ -18,6 +18,7 @@
   import { protectMessage } from '$lib/chat/content-safety.svelte';
   import { t } from '$lib/ui/locale';
 
+  import GroupMembershipNotice from './GroupMembershipNotice.svelte';
   import AnimatedAssetImage from './AnimatedAssetImage.svelte';
   import AttachmentSpoiler from './AttachmentSpoiler.svelte';
   import { api, userErrorMessage } from '$lib/api/client';
@@ -97,6 +98,7 @@
   import ReportMessageDialog from './ReportMessageDialog.svelte';
   import Toast from './Toast.svelte';
   import VoiceMessagePlayer from './VoiceMessagePlayer.svelte';
+  import EncryptedMediaPreview from './EncryptedMediaPreview.svelte';
   import EncryptedVoiceMessagePlayer from './EncryptedVoiceMessagePlayer.svelte';
   import AppContextCommandMenu from './AppContextCommandMenu.svelte';
 
@@ -202,7 +204,7 @@
     onOpenThread?: (thread: Channel) => void;
     onOpenThreads?: () => void;
     onJumpToReference?: (message: Message) => void;
-    onTogglePin?: (message: Message, pinned: boolean) => void;
+    onTogglePin?: (message: Message, pinned: boolean, skipConfirmation: boolean) => void;
     canClosePoll?: boolean;
     onMessageUpdate?: (message: Message) => void;
     moderationActions?: Array<{ id: 'kick' | 'timeout' | 'ban'; label: string }>;
@@ -219,6 +221,8 @@
   let menuTrigger: HTMLElement | null = null;
   let menuAnchorX = 0;
   let menuAnchorY = 0;
+  let deleting = $state(false);
+  let pinBusy = $state(false);
   let confirmingDelete = $state(false);
   let deleteConfirmationButton = $state<HTMLButtonElement | null>(null);
   let feedback = $state('');
@@ -226,6 +230,7 @@
   let bookmarkBusy = $state(false);
   let bookmarkError = $state('');
   async function loadBookmark() {
+    if (bookmarkBusy) return;
     bookmarkBusy = true;
     bookmarkError = '';
     try {
@@ -420,6 +425,52 @@
       !message.pending &&
       !message.queued
   );
+  let shiftHeld = $state(false);
+  const quickActions = $derived(
+    rowHovered &&
+      shiftHeld &&
+      !menuOpen &&
+      menuAvailable &&
+      !groupSystemNotice &&
+      !message.deleted_at
+  );
+
+  $effect(() => {
+    if (!rowHovered) return;
+    const update = (event: KeyboardEvent) => {
+      if (event.key === 'Shift') shiftHeld = event.type === 'keydown';
+    };
+    const reset = () => (shiftHeld = false);
+    window.addEventListener('keydown', update, true);
+    window.addEventListener('keyup', update, true);
+    window.addEventListener('blur', reset);
+    return () => {
+      window.removeEventListener('keydown', update, true);
+      window.removeEventListener('keyup', update, true);
+      window.removeEventListener('blur', reset);
+    };
+  });
+
+  // Avoid fetching bookmarks for every row crossed while holding Shift.
+  let bookmarkWaiting = $state(false);
+  $effect(() => {
+    if (!quickActions) return;
+    bookmarkWaiting = true;
+    const timer = setTimeout(() => {
+      bookmarkWaiting = false;
+      void loadBookmark();
+    }, 180);
+    return () => clearTimeout(timer);
+  });
+
+  const bookmarkLabel = $derived(
+    bookmarkBusy || (quickActions && bookmarkWaiting)
+      ? $t('chat_loading')
+      : bookmarked
+        ? $t('chat_remove_bookmark')
+        : $t('chat_bookmark_message')
+  );
+
   // Automatic previews may only use plaintext. Encrypted invitations are recognized locally.
   const previewableContent = $derived(presentedMessage.e2ee ? null : renderedContent);
   const inviteContent = $derived(
@@ -677,10 +728,16 @@
     onJumpToReference?.(message);
   }
 
-  function togglePin(event: MouseEvent) {
+  async function togglePin(event: MouseEvent) {
+    if (pinBusy) return;
     event.stopPropagation();
     closeMenu(false);
-    onTogglePin?.(message, !pinned);
+    pinBusy = true;
+    try {
+      await onTogglePin?.(message, !pinned, event.shiftKey);
+    } finally {
+      pinBusy = false;
+    }
   }
 
   function favoriteGif(event: MouseEvent) {
@@ -787,6 +844,7 @@
   function requestDelete(event: MouseEvent) {
     if (!deleteAvailable) return;
     event.stopPropagation();
+    if (event.shiftKey) return deleteMessage(event);
     confirmingDelete = true;
     void tick().then(() => deleteConfirmationButton?.focus());
   }
@@ -801,11 +859,16 @@
     );
   }
 
-  function deleteMessage(event: MouseEvent) {
-    if (!deleteAvailable) return;
+  async function deleteMessage(event: MouseEvent) {
+    if (!deleteAvailable || deleting) return;
     event.stopPropagation();
     closeMenu(true);
-    onDelete?.(message);
+    deleting = true;
+    try {
+      await onDelete?.(message);
+    } finally {
+      deleting = false;
+    }
   }
 
   function messageAuthor(event: MouseEvent) {
@@ -962,11 +1025,13 @@
     class:pinged-reply={pingedReply}
     class:group-system-notice={groupSystemNotice}
     class:menu-open={menuOpen}
+    class:confirming-delete={confirmingDelete && deleteAvailable && !reactionPickerOpen}
     class="message-row"
     id={`${domIdPrefix}-${entityRef(message)}`}
     oncontextmenu={openContextMenu}
     onpointerenter={(event) => {
       if (event.pointerType !== 'touch') {
+        shiftHeld = event.shiftKey;
         rowHovered = true;
         if (hoverCanReact) refreshRecentReactions();
       }
@@ -993,24 +1058,98 @@
         {$t('ui_message_actions_f532ee1f')}
       </button>
     {/if}
-    {#if !groupSystemNotice && (hoverCanReact || hoverHasMessageActions) && !message.deleted_at && menuAvailable}
-      <div class="message-hover-toolbar" aria-label={$t('ui_message_quick_actions_a394f823')}>
-        {#if hoverCanReact}
-          {#each hoverQuickReactions as emoji (emoji)}
-            {@const active = messageHasOwnReaction(message, emoji)}
+    {#if !groupSystemNotice && (quickActions || hoverCanReact || hoverHasMessageActions) && !message.deleted_at && menuAvailable}
+      <div
+        class="message-hover-toolbar"
+        class:expanded={quickActions}
+        aria-label={$t('ui_message_quick_actions_a394f823')}
+      >
+        {#if quickActions}
+          {#if developerMode.enabled}
             <button
-              class="quick-reaction"
-              class:active
               type="button"
-              disabled={reactionBusy}
-              aria-pressed={active}
-              title={`React with ${emoji}`}
-              aria-label={`React with ${emoji}`}
-              onclick={(event) => void toggleReaction(emoji, event)}
+              title={$t('ui_copy_message_id_39aa2abb')}
+              aria-label={$t('ui_copy_message_id_39aa2abb')}
+              onclick={(event) => copy(entityRef(message), event)}
             >
-              <ReactionEmoji value={emoji} />
+              <svg viewBox="0 0 24 24" aria-hidden="true"
+                ><path d="M9 3 7 21m10-18-2 18M3 9h18M2 15h18" /></svg
+              >
             </button>
-          {/each}
+          {/if}
+          <button
+            type="button"
+            title={$t('ui_copy_message_link_abf4d193')}
+            aria-label={$t('ui_copy_message_link_abf4d193')}
+            onclick={(event) => copy(messageLink(), event)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"
+              ><path
+                d="M10 13a5 5 0 0 0 7.5.5l2-2a5 5 0 0 0-7-7l-1.2 1.2 M14 11a5 5 0 0 0-7.5-.5l-2 2a5 5 0 0 0 7 7l1.2-1.2"
+              /></svg
+            >
+          </button>
+          {#if onMarkUnread}
+            <button
+              type="button"
+              title={$t('chat_mark_unread')}
+              aria-label={$t('chat_mark_unread')}
+              disabled={markingRead}
+              onclick={() => onMarkUnread?.(message)}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"
+                ><path
+                  d="M20 12a8 8 0 0 1-8 8H3l2-4A8 8 0 0 1 13 4 M22 6a3 3 0 1 1-6 0 3 3 0 1 1 6 0"
+                /></svg
+              >
+            </button>
+          {/if}
+          <button
+            type="button"
+            title={bookmarkError || bookmarkLabel}
+            aria-label={bookmarkError || bookmarkLabel}
+            disabled={bookmarkWaiting || bookmarkBusy || !!bookmarkError}
+            aria-pressed={bookmarked}
+            onclick={() => void toggleBookmark()}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4V3Z" /></svg>
+          </button>
+          {#if onTogglePin && pinnableMessage}
+            {@const pinLabel = pinned
+              ? $t('ui_unpin_message_be8d20ff')
+              : $t('ui_pin_message_b936d778')}
+            <button
+              type="button"
+              title={pinLabel}
+              aria-label={pinLabel}
+              disabled={pinBusy}
+              aria-pressed={pinned}
+              onclick={togglePin}
+            >
+              <svg viewBox="0 0 24 24" aria-hidden="true"
+                ><path d="m14 3 7 7-3 1-4 4v4l-9-9h4l4-4Z M9 15l-6 6" /></svg
+              >
+            </button>
+          {/if}
+        {/if}
+        {#if hoverCanReact}
+          {#if !quickActions}
+            {#each hoverQuickReactions as emoji (emoji)}
+              {@const active = messageHasOwnReaction(message, emoji)}
+              <button
+                class="quick-reaction"
+                class:active
+                type="button"
+                disabled={reactionBusy}
+                aria-pressed={active}
+                title={`React with ${emoji}`}
+                aria-label={`React with ${emoji}`}
+                onclick={(event) => void toggleReaction(emoji, event)}
+              >
+                <ReactionEmoji value={emoji} />
+              </button>
+            {/each}
+          {/if}
           <button
             type="button"
             disabled={reactionBusy}
@@ -1042,6 +1181,18 @@
             </svg>
           </button>
         {/if}
+        {#if quickActions && editAvailable && onEdit}
+          <button
+            type="button"
+            title={$t('ui_edit_message_9757ccd5')}
+            aria-label={$t('ui_edit_message_9757ccd5')}
+            onclick={editMessage}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"
+              ><path d="m4 16-.8 4.8L8 20l11-11-4-4L4 16Z M13.5 6.5l4 4" /></svg
+            >
+          </button>
+        {/if}
         {#if onForward || forwardUnavailableReason}
           <button
             type="button"
@@ -1053,6 +1204,20 @@
             <svg viewBox="0 0 24 24" aria-hidden="true">
               <path d="m14 5 6 7-6 7v-4H8a5 5 0 0 0-4 2c.5-5.5 3.3-9 10-9V5Z" />
             </svg>
+          </button>
+        {/if}
+        {#if quickActions && deleteAvailable}
+          <button
+            type="button"
+            title={$t('chat_delete_immediately')}
+            aria-label={$t('chat_delete_immediately')}
+            class="quick-delete"
+            disabled={deleting}
+            onclick={(event) => event.shiftKey && deleteMessage(event)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true"
+              ><path d="M4 7h16M9 7V4h6v3m3 0-1 14H7L6 7m4 4v6m4-6v6" /></svg
+            >
           </button>
         {/if}
       </div>
@@ -1253,11 +1418,13 @@
           <time datetime={message.created_at} title={accessibleTime()}>{visibleTime()}</time>
         </div>
       {:else if groupSystemNotice}
-        <div class="group-system-message">
-          <span class="group-system-icon" aria-hidden="true">✦</span>
-          <span>{renderedContent}</span>
-          <time datetime={message.created_at} title={accessibleTime()}>{visibleTime()}</time>
-        </div>
+        <GroupMembershipNotice
+          type={message.message_type}
+          content={renderedContent}
+          createdAt={message.created_at}
+          time={visibleTime()}
+          title={accessibleTime()}
+        />
       {:else if safetyRestricted}
         <p class="message-removed" role="status">
           {presentedMessage.safety_unavailable
@@ -1514,6 +1681,7 @@
                                 'original',
                                 attachment.history_media_url
                               ),
+                              size: attachment.size,
                               contentType: attachment.content_type
                             }}
                             width={attachment.width ?? attachment.variants?.poster?.width ?? null}
@@ -1600,6 +1768,19 @@
                       value1: String(Math.max(1, Math.ceil(manifest.plaintext_size / 1024)))
                     })}
                   </button>
+                  {#if encryptedAttachment && /^(image|video)\//.test(manifest.content_type)}
+                    {#key manifest.ciphertext_sha256}
+                      <EncryptedMediaPreview
+                        {manifest}
+                        attachment={encryptedAttachment}
+                        onError={(caught) =>
+                          (attachmentActionError = userErrorMessage(
+                            caught,
+                            $t('ui_could_not_decrypt_this_file_on_this_device_386516e4')
+                          ))}
+                      />
+                    {/key}
+                  {/if}
                 {/if}
               </AttachmentSpoiler>
             </div>
@@ -1800,6 +1981,7 @@
                 type="button"
                 role="menuitem"
                 tabindex="-1"
+                disabled={markingRead}
                 onclick={() => {
                   closeMenu();
                   onMarkUnread?.(message);
@@ -1877,18 +2059,18 @@
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 3h12v18l-6-4-6 4V3Z" /></svg
                 >
-                <span
-                  >{bookmarkBusy
-                    ? 'Loading…'
-                    : bookmarked
-                      ? 'Remove Bookmark'
-                      : 'Bookmark Message'}</span
-                >
+                <span>{bookmarkLabel}</span>
               </button>
               {#if bookmarkError}<p role="alert" class="bookmark-error">{bookmarkError}</p>{/if}
             {/if}
             {#if onTogglePin && pinnableMessage && !message.deleted_at}
-              <button type="button" role="menuitem" tabindex="-1" onclick={togglePin}>
+              <button
+                type="button"
+                role="menuitem"
+                tabindex="-1"
+                disabled={pinBusy}
+                onclick={togglePin}
+              >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path d="m9 3 6 6-2 2 4 4-2 2-4-4-2 2-6-6 6-6Z" />
                   <path d="m9 15-5 5" />
@@ -1945,7 +2127,7 @@
                   <svg viewBox="0 0 24 24" aria-hidden="true">
                     <path d="M9 3 7 21m10-18-2 18M3 9h18M2 15h18" />
                   </svg>
-                  <span>{$t('ui_copy_technical_user_id_8b1326bb')}</span>
+                  <span>{$t('profile_copy_user_id')}</span>
                 </button>
               {/if}
             {/if}
@@ -2041,6 +2223,7 @@
                 type="button"
                 role="menuitem"
                 tabindex="-1"
+                disabled={deleting}
                 onclick={requestDelete}
               >
                 <svg viewBox="0 0 24 24" aria-hidden="true">

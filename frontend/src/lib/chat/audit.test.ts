@@ -6,6 +6,7 @@ import {
   auditActorName,
   canViewGuildAuditLog,
   auditChangeDescription,
+  auditChangeRows,
   auditFieldLabel,
   auditLogQueryString,
   auditRelativeTime,
@@ -32,6 +33,33 @@ const entry = {
 } satisfies AuditLogEntry;
 
 describe('guild audit helpers', () => {
+  it('shows only the changed channel settings and resolves visible names', () => {
+    const guild = {
+      origin_domain: 'chat.example',
+      channels: [
+        { id: '1', origin_domain: 'chat.example', name: 'general' },
+        { id: '2', origin_domain: 'chat.example', name: 'Lobby' }
+      ]
+    } as Guild;
+    const rows = auditChangeRows(
+      {
+        ...entry,
+        target_type: 'channel_order',
+        changes: [
+          {
+            key: '1@chat.example',
+            old_value: { position: 3, parent_id: null, flags: 0 },
+            new_value: { position: 2, parent_id: '2', flags: 0 }
+          }
+        ]
+      },
+      guild
+    );
+    expect(rows).toEqual([
+      { label: '#general', description: 'Position: 3 → 2 • Category: None → Lobby' }
+    ]);
+  });
+
   it('disambiguates action codes by target type', () => {
     expect(auditActionLabel(entry)).toMatch(/instance.*ban/i);
     expect(auditActionLabel({ ...entry, target_type: 'member' })).toMatch(/member.*role.*updat/i);

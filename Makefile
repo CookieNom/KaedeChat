@@ -178,7 +178,8 @@ desktop-test: desktop-codecs
 desktop-build: desktop-codecs
 	pnpm --dir frontend install --frozen-lockfile
 	pnpm --dir frontend build
-	cd desktop/tauri && cargo +$(DESKTOP_RUST_VERSION) tauri build --config src-tauri/tauri.conf.json
+	cd desktop/tauri && cargo +$(DESKTOP_RUST_VERSION) tauri build \
+		--config src-tauri/$(if $(wildcard desktop/tauri/src-tauri/kaede-hevc-*),tauri.decoder.conf.json,tauri.conf.json)
 
 desktop-dev: desktop-codecs
 	pnpm --dir frontend dev --host 127.0.0.1 & \

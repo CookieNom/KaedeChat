@@ -1,14 +1,15 @@
 export const categories = [
-  ['csam', 'Child sexual abuse material (CSAM)'],
-  ['spam', 'Spam'],
-  ['harassment', 'Harassment'],
-  ['hate', 'Hate'],
-  ['sexual_content', 'Sexual content'],
-  ['violence', 'Violence'],
-  ['self_harm', 'Self-harm'],
-  ['impersonation', 'Impersonation'],
-  ['privacy', 'Privacy'],
-  ['malware', 'Malware'],
-  ['illegal_content', 'Illegal content'],
-  ['other', 'Other']
+  'csam',
+  'spam',
+  'harassment',
+  'hate',
+  'revenge_porn',
+  'unsolicited_sexual_content',
+  'violence',
+  'self_harm',
+  'impersonation',
+  'privacy',
+  'malware',
+  'illegal_content',
+  'other'
 ] as const;

@@ -15,15 +15,57 @@ import blurhash  # type: ignore[import-untyped]
 import imagehash
 import numpy as np
 import pyvips  # type: ignore[import-untyped]
-from PIL import Image, ImageFile, UnidentifiedImageError
+from PIL import Image, ImageFile, ImageOps, UnidentifiedImageError
 
 from app.core.settings import Settings
+from app.media.image_formats import IMAGE_DATA_ERRORS, check_image_layout, frame_duration_ms
+from app.media.photodna_dimensions import MAX_ANIMATION_FRAMES, MAX_STATIC_SOURCE_PIXELS
 
-Image.MAX_IMAGE_PIXELS = 100_000_000
+Image.MAX_IMAGE_PIXELS = MAX_STATIC_SOURCE_PIXELS
 ImageFile.LOAD_TRUNCATED_IMAGES = False
 
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
+IMAGE_TYPES = {
+    "image/gif",
+    "image/jpeg",
+    "image/png",
+    "image/webp",
+    "image/heic",
+    "image/heif",
+    "image/avif",
+    "image/bmp",
+    "image/tiff",
+}
+VIDEO_DEMUXERS = {
+    "video/mp4": "mov",
+    "video/quicktime": "mov",
+    "video/3gpp": "mov",
+    "video/webm": "matroska",
+    "video/x-matroska": "matroska",
+    "video/x-msvideo": "avi",
+    "video/x-ms-wmv": "asf",
+    "video/mp2t": "mpegts",
+    "video/mpeg": "mpeg",
+    "video/x-flv": "flv",
+}
+VIDEO_TYPES = frozenset(VIDEO_DEMUXERS)
+CONTENT_TYPE_ALIASES = {
+    "image/apng": "image/png",
+    "image/jpg": "image/jpeg",
+    "image/x-ms-bmp": "image/bmp",
+    "image/tif": "image/tiff",
+    "video/x-m4v": "video/mp4",
+    "video/m4v": "video/mp4",
+    "video/mov": "video/quicktime",
+    "video/avi": "video/x-msvideo",
+    "video/msvideo": "video/x-msvideo",
+    "video/3gp": "video/3gpp",
+    "video/matroska": "video/x-matroska",
+    "video/x-ms-asf": "video/x-ms-wmv",
+}
 ALLOWED_CONTENT_TYPES = {
+    *IMAGE_TYPES,
+    *VIDEO_TYPES,
     "application/json",
     "application/octet-stream",
     "application/pdf",
@@ -33,17 +75,9 @@ ALLOWED_CONTENT_TYPES = {
     "audio/ogg",
     "audio/wav",
     "audio/webm",
-    "image/gif",
-    "image/jpeg",
-    "image/png",
-    "image/webp",
     "text/csv",
     "text/plain",
-    "video/mp4",
-    "video/webm",
 }
-IMAGE_TYPES = {"image/gif", "image/jpeg", "image/png", "image/webp"}
-VIDEO_TYPES = {"video/mp4", "video/webm"}
 IMAGE_PIPELINE_VERSION = 4
 
 
@@ -72,9 +106,40 @@ def sanitize_filename(value: str) -> str:
 
 def normalize_declared_type(value: str) -> str:
     rendered = value.split(";", 1)[0].strip().lower()
+    rendered = CONTENT_TYPE_ALIASES.get(rendered, rendered)
     if rendered not in ALLOWED_CONTENT_TYPES:
         raise MediaValidationError("unsupported attachment content type")
     return rendered
+
+
+def _iso_content_type(prefix: bytes) -> str:
+    # HEIF and MP4 share the same ftyp box. Never treat an unknown brand
+    # (e.g. a camera RAW file) as an MP4 solely because this box is present.
+    major = prefix[8:12]
+    end = min(len(prefix), int.from_bytes(prefix[:4], "big"))
+    brands = {major, *(prefix[i : i + 4] for i in range(16, end - 3, 4))}
+    if brands & {b"avif", b"avis"}:
+        return "image/avif"
+    if brands & {b"heic", b"heix", b"heim", b"heis"}:
+        return "image/heic"
+    if major in {b"mif1", b"msf1", b"hevc", b"hevx", b"hevm", b"hevs"}:
+        return "image/heif"
+    if major == b"qt  ":
+        return "video/quicktime"
+    if major.startswith((b"3gp", b"3ge", b"3gg", b"3g2")):
+        return "video/3gpp"
+    if major.startswith((b"iso", b"mp4", b"M4")) or major in {
+        b"avc1",
+        b"av01",
+        b"hvc1",
+        b"hev1",
+        b"dash",
+        b"MSNV",
+        b"F4V ",
+        b"XAVC",
+    }:
+        return "video/mp4"
+    return "application/octet-stream"
 
 
 def sniff_content_type(data: bytes) -> str:
@@ -90,6 +155,20 @@ def sniff_content_type(data: bytes) -> str:
         return "image/webp"
     if prefix.startswith(b"RIFF") and prefix[8:12] == b"WAVE":
         return "audio/wav"
+    if prefix.startswith(b"RIFF") and prefix[8:12] == b"AVI ":
+        return "video/x-msvideo"
+    if prefix.startswith((b"II*\0", b"MM\0*")):
+        return "image/tiff"
+    if prefix.startswith(b"BM") and int.from_bytes(prefix[14:18], "little") in {
+        12,
+        40,
+        52,
+        56,
+        64,
+        108,
+        124,
+    }:
+        return "image/bmp"
     if prefix.startswith(b"%PDF-"):
         return "application/pdf"
     if prefix.startswith(b"PK\x03\x04"):
@@ -100,14 +179,26 @@ def sniff_content_type(data: bytes) -> str:
         len(prefix) >= 2 and prefix[0] == 0xFF and prefix[1] & 0xE0 == 0xE0
     ):
         return "audio/mpeg"
-    if len(prefix) >= 12 and prefix[4:8] == b"ftyp":
-        return "video/mp4"
-    if prefix.startswith(b"\x1aE\xdf\xa3") and b"webm" in prefix.lower():
-        return "video/webm"
     if prefix.startswith((b"MZ", b"\x7fELF", b"\xca\xfe\xba\xbe")):
         return "application/x-executable"
     if stripped.startswith((b"<!doctype html", b"<html", b"<script", b"<?xml", b"<svg")):
         return "text/html"
+    if len(prefix) >= 12 and prefix[4:8] == b"ftyp":
+        return _iso_content_type(prefix)
+    if prefix.startswith(b"\x1aE\xdf\xa3"):
+        if b"matroska" in prefix.lower():
+            return "video/x-matroska"
+        if b"webm" in prefix.lower():
+            return "video/webm"
+    if prefix.startswith(b"FLV\x01"):
+        return "video/x-flv"
+    if prefix.startswith(bytes.fromhex("3026b2758e66cf11a6d900aa0062ce6c")):
+        return "video/x-ms-wmv"
+    if prefix.startswith((b"\0\0\x01\xba", b"\0\0\x01\xb3")):
+        return "video/mpeg"
+    # Three MPEG-TS sync bytes (0x47) in either 188-byte TS or 192-byte M2TS packets.
+    if prefix[:377:188] == b"GGG" or prefix[4:389:192] == b"GGG":
+        return "video/mp2t"
     if prefix and b"\x00" not in prefix:
         try:
             prefix.decode("utf-8")
@@ -122,6 +213,12 @@ def validate_detected_type(declared: str, detected: str) -> None:
     if detected not in ALLOWED_CONTENT_TYPES:
         raise MediaValidationError("attachment contains a prohibited file type")
     if declared == "application/octet-stream":
+        return
+    if declared in IMAGE_TYPES and detected in IMAGE_TYPES:
+        # Mobile pickers can supply a stale name or MIME after converting a photo.
+        # The detected type selects both the image scan and the served MIME.
+        return
+    if declared in VIDEO_TYPES and VIDEO_DEMUXERS[declared] == VIDEO_DEMUXERS.get(detected):
         return
     aliases = {
         ("text/csv", "text/plain"),
@@ -246,6 +343,106 @@ def _load_vips_image(data: bytes, *, fail_on: str) -> pyvips.Image:
         return pyvips.Image.new_from_buffer(data, "", access="random", fail_on=fail_on)
 
 
+def _is_apng(data: bytes) -> bool:
+    # acTL must precede the first image-data chunk. Skip ancillary chunks by
+    # length, so a string in a comment or compressed payload cannot match.
+    offset = 8
+    while offset + 12 <= len(data):
+        kind = data[offset + 4 : offset + 8]
+        if kind == b"acTL":
+            return True
+        if kind in {b"IDAT", b"IEND"}:
+            return False
+        offset += 12 + int.from_bytes(data[offset : offset + 4], "big")
+    return False
+
+
+def _load_pillow_image(
+    data: bytes,
+    image_format: str,
+    *,
+    max_pixels: int = MAX_STATIC_SOURCE_PIXELS,
+) -> pyvips.Image:
+    """Feed composited frames to the existing WebP renderer without an intermediate file."""
+    with Image.open(io.BytesIO(data), formats=[image_format]) as image:
+        check_image_layout(image)
+        count = int(getattr(image, "n_frames", 1))
+        if not 1 <= count <= MAX_ANIMATION_FRAMES or (
+            image.width * image.height * count > max_pixels
+        ):
+            raise MediaValidationError("image dimensions exceed the processing limit")
+        # APNG's optional separate default image is not part of the loop.
+        start = 1 if count > 1 and image.info.get("default_image") else 0
+        loop = image.info.get("loop", 0)
+        if isinstance(loop, bool) or not isinstance(loop, int) or loop < 0:
+            raise MediaValidationError("invalid image loop count")
+        # APNG allows a 32-bit play count, WebP only supports 16 bits.
+        loop = min(loop, 65_535)
+        profile = image.info.get("icc_profile")
+        frames = []
+        delays = []
+        for index in range(start, count):
+            image.seek(index)
+            image.load()
+            if image.width * image.height * count > max_pixels:
+                raise MediaValidationError("image dimensions exceed the processing limit")
+            delay = frame_duration_ms(image) if count > 1 else 100
+            if delay > MAX_ANIMATION_DURATION_MS:
+                raise MediaValidationError("animated images cannot exceed 30 seconds")
+            delays.append(delay)
+            mode = "RGBA" if "A" in image.getbands() or "transparency" in image.info else "RGB"
+            converted = image if image.mode == mode else image.convert(mode)
+            if image.getexif().get(274, 1) != 1:
+                converted = ImageOps.exif_transpose(converted)
+            frame = pyvips.Image.new_from_memory(
+                converted.tobytes(), converted.width, converted.height, len(mode), "uchar"
+            ).copy(interpretation="srgb")
+            frames.append(frame)
+        result = frames[0]
+        if len(frames) > 1:
+            result = pyvips.Image.arrayjoin(frames, across=1)
+            result.set_type(pyvips.GValue.gint_type, "page-height", frames[0].height)
+            result.set_type(pyvips.GValue.array_int_type, "delay", delays)
+            result.set_type(pyvips.GValue.gint_type, "loop", loop)
+        if isinstance(profile, bytes) and profile:
+            result.set_type(pyvips.GValue.blob_type, "icc-profile-data", profile)
+        return result
+
+
+def profile_emoji_thumbnail(data: bytes, mime: str) -> bytes:
+    """Render a digest-verified non-web emoji without keeping the peer's metadata."""
+    try:
+        image = _load_pillow_image(
+            data, "TIFF" if mime == "image/tiff" else "HEIF", max_pixels=4_000_000
+        )
+        derivatives, *_ = _render_image_derivatives(image, sizes=(128,), transform=None)
+        return derivatives[0].content
+    except (*IMAGE_DATA_ERRORS, Image.DecompressionBombError, RuntimeError, pyvips.Error) as exc:
+        raise MediaValidationError("invalid profile emoji") from exc
+
+
+def _load_preview_source(data: bytes) -> pyvips.Image:
+    # Production libvips builds vary in HEIF support and can flatten APNG.
+    mime = sniff_content_type(data)
+    image_format = {
+        "image/heic": "HEIF",
+        "image/heif": "HEIF",
+        "image/avif": "AVIF",
+        "image/bmp": "BMP",
+        "image/tiff": "TIFF",
+    }.get(mime)
+    if mime == "image/png" and _is_apng(data):
+        image_format = "PNG"
+    if image_format is None:
+        return _load_vips_image(data, fail_on="error")
+    try:
+        return _load_pillow_image(data, image_format)
+    except MediaValidationError:
+        raise
+    except (*IMAGE_DATA_ERRORS, Image.DecompressionBombError, RuntimeError) as exc:
+        raise MediaValidationError("image decoder rejected the upload") from exc
+
+
 def _pillow_validates_gif(data: bytes) -> bool:
     if not data.startswith((b"GIF87a", b"GIF89a")):
         return False
@@ -255,7 +452,7 @@ def _pillow_validates_gif(data: bytes) -> bool:
                 return False
             image.load()
             return True
-    except (UnidentifiedImageError, OSError, ValueError):
+    except (*IMAGE_DATA_ERRORS, Image.DecompressionBombError):
         return False
 
 
@@ -296,8 +493,13 @@ def _render_image_derivatives(
     frame_delays = [int(delay) for delay in raw_delays] if isinstance(raw_delays, list) else None
     loop = int(image.get("loop")) if image.get_typeof("loop") else None
     animation_duration_ms = sum(frame_delays) if pages > 1 and frame_delays else None
-    if width <= 0 or height <= 0 or width * height * pages > 100_000_000:
+    if width <= 0 or height <= 0 or width * height * pages > MAX_STATIC_SOURCE_PIXELS:
         raise MediaValidationError("image dimensions exceed the processing limit")
+    if image.get_typeof("icc-profile-data"):
+        # Convert wide-gamut data before stripping the embedded profile.
+        # Invalid profiles should not make otherwise valid images unusable.
+        with suppress(pyvips.Error):
+            image = image.icc_transform("srgb", embedded=True)
     if pages == 1:
         image = image.autorot()
         width = int(image.width)
@@ -459,7 +661,7 @@ def image_derivatives(
     transform: dict[str, Any] | None = None,
 ) -> tuple[list[Derivative], str, str, int, int]:
     try:
-        image = _load_vips_image(data, fail_on="error")
+        image = _load_preview_source(data)
         return _render_image_derivatives(image, sizes=sizes, transform=transform)
     except pyvips.Error as exc:
         if _pillow_validates_gif(data):
@@ -472,9 +674,11 @@ def image_derivatives(
 
 
 async def video_poster(data: bytes, content_type: str) -> Derivative:
-    suffix = ".mp4" if content_type == "video/mp4" else ".webm"
+    demuxer = VIDEO_DEMUXERS[content_type]
+    if content_type == "video/mpeg" and data.startswith(b"\0\0\x01\xb3"):
+        demuxer = "mpegvideo"
     with tempfile.TemporaryDirectory(prefix="kaede-media-") as directory:
-        input_path = Path(directory) / f"input{suffix}"
+        input_path = Path(directory) / "input"
         output_path = Path(directory) / "poster.webp"
         input_path.write_bytes(data)
         process = await asyncio.create_subprocess_exec(
@@ -483,9 +687,13 @@ async def video_poster(data: bytes, content_type: str) -> Derivative:
             "-v",
             "error",
             "-protocol_whitelist",
-            "file,pipe,crypto",
+            "file",
+            "-f",
+            demuxer,
             "-i",
             str(input_path),
+            "-map",
+            "0:V:0",
             "-frames:v",
             "1",
             "-vf",

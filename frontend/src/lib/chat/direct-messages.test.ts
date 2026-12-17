@@ -56,7 +56,7 @@ function channel(overrides: Partial<Channel> = {}): Channel {
 
 describe('direct-message presentation', () => {
   it('single-recipient direct-message title', () => {
-    expect(dmTitle(channel())).toBe('Turtle');
+    expect(dmTitle(channel(), self)).toBe('Turtle');
   });
 
   it('uses a custom group name and exposes owner state', () => {
@@ -68,7 +68,7 @@ describe('direct-message presentation', () => {
       recipients: [turtle, { ...turtle, id: '3', username: 'frog', display_name: 'Frog' }]
     });
     expect(isGroupDm(group)).toBe(true);
-    expect(dmTitle(group)).toBe('Weekend plans');
+    expect(dmTitle(group, self)).toBe('Weekend plans');
     expect(groupDmSubtitle(group)).toMatch(/\b3\b/);
     expect(ownsGroupDm(group, self)).toBe(true);
   });
@@ -80,7 +80,12 @@ describe('direct-message presentation', () => {
       owner_id: '1',
       owner_domain: 'gamma.example'
     });
-    expect(dmTitle(group)).toBe('Turtle, Turtle');
+    expect(dmTitle(group, self)).toBe('Cookie, Turtle, Turtle');
+    const expanded = {
+      ...group,
+      recipients: [...(group.recipients ?? []), self, { ...turtle, id: '4' }]
+    };
+    expect(dmTitle(expanded, self)).toBe('Cookie, Turtle, Turtle +1');
     expect(ownsGroupDm(group, self)).toBe(false);
   });
 

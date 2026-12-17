@@ -1,4 +1,9 @@
 <script lang="ts">
+  import Toast from './Toast.svelte';
+  let reportNotice = $state('');
+  import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
+  let reportTarget = $state<{ ref: string; name: string } | null>(null);
+  let reportedRef = $state('');
   import { t } from '$lib/ui/locale';
 
   import { entityKey } from '$lib/chat/refs';
@@ -243,13 +248,22 @@
       return [
         {
           id: 'open-post',
-          label: 'Open post',
+          label: $t('forum_open_post'),
           icon: 'forum',
           onSelect: () => void goto(href)
         },
         {
+          id: 'report-forum-post',
+          label: reportedRef === entityKey(post) ? $t('report_submitted') : $t('report_forum_post'),
+          icon: 'shield',
+          disabled: reportedRef === entityKey(post),
+          onSelect: () => {
+            reportTarget = { ref: entityKey(post), name: post.name ?? '' };
+          }
+        },
+        {
           id: 'copy-post-link',
-          label: 'Copy post link',
+          label: $t('ui_copy_post_link_5e22f684'),
           icon: 'copy',
           onSelect: () => {
             void navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
@@ -259,7 +273,7 @@
           ? [
               {
                 id: 'copy-post-title',
-                label: 'Copy post title',
+                label: $t('forum_copy_post_title'),
                 icon: 'copy' as const,
                 onSelect: () => {
                   void navigator.clipboard?.writeText(post.name ?? '');
@@ -273,7 +287,7 @@
     if (canCreate) {
       items.push({
         id: 'new-post',
-        label: $t('ui_new_post_99c383bc'),
+        label: $t('ui_new_post_22072462'),
         icon: 'plus',
         disabled: busy,
         onSelect: () => {
@@ -283,7 +297,7 @@
     }
     items.push({
       id: 'toggle-layout',
-      label: layout === 'gallery' ? 'Switch to list view' : 'Switch to gallery view',
+      label: layout === 'gallery' ? $t('forum_list_view') : $t('forum_gallery_view'),
       icon: 'grid',
       onSelect: () => {
         layout = layout === 'gallery' ? 'list' : 'gallery';
@@ -316,6 +330,22 @@
     forumContextMenu = { kind: 'post', post, x: event.clientX, y: event.clientY };
   }
 </script>
+
+<Toast message={reportNotice} onDismiss={() => (reportNotice = '')} />
+{#if reportTarget}
+  <ContentReportDialog
+    title={$t('report_forum_post')}
+    name={reportTarget.name}
+    target={{ type: 'forum_post', ref: reportTarget.ref }}
+    onClose={(submitted) => {
+      if (submitted && reportTarget) {
+        reportedRef = reportTarget.ref;
+        reportNotice = $t('report_submitted');
+      }
+      reportTarget = null;
+    }}
+  />
+{/if}
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- guildChannelPath resolves the typed route -->
 <svelte:window
@@ -672,8 +702,8 @@
     x={forumContextMenu.x}
     y={forumContextMenu.y}
     label={forumContextMenu.kind === 'post'
-      ? `${forumContextMenu.post.name ?? 'Post'} menu`
-      : 'Forum menu'}
+      ? $t('forum_post_menu', { name: forumContextMenu.post.name ?? $t('ui_post_a5554622') })
+      : $t('forum_menu')}
     items={forumContextMenuItems}
     onClose={() => (forumContextMenu = null)}
   />

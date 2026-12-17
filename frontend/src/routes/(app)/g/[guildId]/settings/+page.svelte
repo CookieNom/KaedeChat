@@ -913,6 +913,7 @@
 
   const canManageSelectedRole = $derived(Boolean(selectedRole && canManageRole(selectedRole)));
   const canViewAuditLog = $derived(hasPermission(Permission.VIEW_AUDIT_LOG));
+  const auditOpen = $derived(!channelOnly && canViewAuditLog && page.url.hash === '#audit-log');
   const canViewMembers = $derived(hasPermission(Permission.VIEW_CHANNEL));
   const canKickMembers = $derived(hasPermission(Permission.KICK_MEMBERS));
   const canBanMembers = $derived(hasPermission(Permission.BAN_MEMBERS));
@@ -4204,7 +4205,11 @@
   >
 </svelte:head>
 
-<main class="settings-page guild-settings-page" class:channel-settings-page={channelOnly}>
+<main
+  class="settings-page guild-settings-page"
+  class:channel-settings-page={channelOnly}
+  class:audit-open={auditOpen}
+>
   <aside class="settings-nav">
     {#if channelOnly}
       <a class="settings-back" href={donePath()}>
@@ -4276,6 +4281,7 @@
         </span>
       </div>
       <SettingsNavigation
+        activePage={auditOpen ? '#audit-log' : undefined}
         label={$t('ui_guild_settings_sections_7d9ac3a7')}
         ready={!loading && !!guild}
         groups={[
@@ -4356,6 +4362,7 @@
               },
               {
                 href: '#audit-log',
+                separate: true,
                 icon: 'clock',
                 label: $t('ui_audit_log_e4d36f9a'),
                 visible: canViewAuditLog
@@ -4396,12 +4403,16 @@
         <p class="eyebrow">
           {channelOnly
             ? (selectedChannel?.name ?? $t('ui_channel_ce4683e7'))
-            : $t('ui_guild_administration_8f490092')}
+            : auditOpen
+              ? guild?.name
+              : $t('ui_guild_administration_8f490092')}
         </p>
         <h1>
           {channelOnly
             ? channelPanelTitle(channelEditorPanel)
-            : (guild?.name ?? $t('ui_settings_74a883a0'))}
+            : auditOpen
+              ? $t('ui_audit_log_e4d36f9a')
+              : (guild?.name ?? $t('ui_settings_74a883a0'))}
         </h1>
         {#if channelOnly}<p>{channelPanelDescription(channelEditorPanel)}</p>{/if}
       </div>
@@ -6777,18 +6788,9 @@
         </section>
       {/if}
 
-      {#if !channelOnly && canViewAuditLog}
-        <section id="audit-log" class="settings-section">
-          <div class="settings-section-heading">
-            <span class="section-icon"><Icon name="clock" /></span>
-            <div>
-              <h2>{$t('ui_audit_log_e4d36f9a')}</h2>
-              <p>{$t('ui_review_administrative_actions_affected_resour_5b0684a3')}</p>
-            </div>
-          </div>
-          <div class="settings-card">
-            <GuildAuditLog {guild} members={currentMembers} />
-          </div>
+      {#if auditOpen}
+        <section id="audit-log" aria-label={$t('ui_audit_log_e4d36f9a')}>
+          <GuildAuditLog {guild} members={currentMembers} />
         </section>
       {/if}
 
@@ -7539,3 +7541,81 @@
     </div>
   </div>
 {/if}
+
+<style>
+  /* Preserve form drafts while the log owns the content pane. */
+  .audit-open .settings-content > :global(section:not(#audit-log)),
+  .audit-open .settings-footer {
+    display: none;
+  }
+  .audit-open {
+    height: 100dvh;
+    grid-template-rows: minmax(0, 1fr);
+  }
+  .audit-open .settings-content {
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+  .audit-open .settings-page-heading > div {
+    min-width: 0;
+  }
+  .audit-open .eyebrow {
+    overflow: hidden;
+    white-space: nowrap;
+    text-overflow: ellipsis;
+  }
+  .audit-open .settings-content > #audit-log {
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    flex: 1;
+  }
+  .guild-settings-page .settings-nav {
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+  }
+  @media (min-width: 861px) {
+    .guild-settings-page:not(.channel-settings-page) .settings-instance-label {
+      border-top: 1px solid var(--line-soft);
+      margin-top: 0.5rem;
+      padding-bottom: 0;
+    }
+    .guild-settings-page:not(.channel-settings-page) .settings-nav :global(nav) {
+      align-content: start;
+      flex: 1 1 auto;
+      overflow-y: auto;
+      scrollbar-width: thin;
+      padding: 0 0.2rem 0.5rem 0;
+    }
+    .guild-settings-page .settings-nav :global(nav p) {
+      margin-top: 0.7rem;
+    }
+    .guild-settings-page .settings-nav :global(nav a) {
+      border-radius: 0.5rem;
+      min-height: 36px;
+      padding-block: 0.45rem;
+    }
+    .guild-settings-page .settings-nav :global(nav a[aria-current]) {
+      box-shadow: inset 3px 0 var(--accent);
+    }
+    .guild-settings-page .settings-nav :global(nav a[aria-current] > svg) {
+      color: inherit;
+    }
+  }
+  @media (max-width: 860px) {
+    .audit-open {
+      display: flex;
+      flex-direction: column;
+    }
+    .audit-open .settings-nav {
+      flex: none;
+    }
+    .audit-open .settings-content {
+      flex: 1;
+    }
+    .audit-open .settings-page-heading {
+      margin-bottom: 0.75rem;
+    }
+  }
+</style>

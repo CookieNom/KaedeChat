@@ -62,7 +62,7 @@
     return [
       {
         id: 'open-thread',
-        label: 'Open thread',
+        label: $t('ui_open_thread_a901aa25'),
         icon: 'threads',
         onSelect: () => {
           open = false;
@@ -71,7 +71,7 @@
       },
       {
         id: 'copy-thread-link',
-        label: 'Copy thread link',
+        label: 'Copy Thread Link',
         icon: 'copy',
         onSelect: () => {
           void navigator.clipboard?.writeText(new URL(href, window.location.origin).href);
@@ -81,7 +81,7 @@
         ? [
             {
               id: 'copy-thread-name',
-              label: 'Copy thread name',
+              label: 'Copy Thread Name',
               icon: 'copy' as const,
               onSelect: () => {
                 void navigator.clipboard?.writeText(thread.name ?? '');

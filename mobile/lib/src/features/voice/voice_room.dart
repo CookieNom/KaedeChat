@@ -374,6 +374,10 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
       return _stageInstance?.topic ?? channel.name ?? 'Stage channel';
     }
     if (callRef != null) {
+      if (channel.conversationType == 'group') {
+        return channel.groupDmTitle(ref.read(mobileControllerProvider).user,
+            emptyTitle: L10n.current.group_conversation_title);
+      }
       if (channel.name?.trim().isNotEmpty == true) return channel.name!.trim();
       if (channel.recipients.isNotEmpty) {
         return channel.recipients.map((user) => user.name).take(2).join(', ');
@@ -534,6 +538,47 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                                   icon: Icons.error_outline_rounded,
                                   text: error,
                                 ),
+                            if (thisRoom &&
+                                (session.silentMicrophone ||
+                                    session.possibleFeedback))
+                              Padding(
+                                padding:
+                                    const EdgeInsets.symmetric(horizontal: 12),
+                                child: Row(
+                                  children: [
+                                    Expanded(
+                                      child: Semantics(
+                                        liveRegion: true,
+                                        child: Text(session.silentMicrophone
+                                            ? L10n.of(context)
+                                                .voiceSilentMicrophone
+                                            : L10n.of(context)
+                                                .voicePossibleFeedback),
+                                      ),
+                                    ),
+                                    const SizedBox(width: 8),
+                                    if (!session.silentMicrophone)
+                                      ActionButton(
+                                        onPressed: () =>
+                                            _runVoiceAction(context, () async {
+                                          if (session.possibleFeedback) {
+                                            await session.toggleMute();
+                                          }
+                                        }),
+                                        child: Text(
+                                            L10n.of(context).ui_mute_3f609f74),
+                                      ),
+                                    IconButton(
+                                      tooltip:
+                                          L10n.of(context).ui_close_cd86acc3,
+                                      onPressed: session.silentMicrophone
+                                          ? session.dismissSilentMicrophone
+                                          : session.dismissFeedback,
+                                      icon: const Icon(Icons.close),
+                                    ),
+                                  ],
+                                ),
+                              ),
                             if (thisRoom && session.videoNotice != null)
                               _VoiceNotice(
                                 icon: Icons.videocam_outlined,
@@ -3867,7 +3912,9 @@ final class _VoiceTakeoverNotice extends StatelessWidget {
               style: TextStyle(color: context.kaede.textSoft),
             ),
             const SizedBox(height: 10),
-            Row(
+            Wrap(
+              spacing: 8,
+              runSpacing: 4,
               children: [
                 ActionButton(
                   onPressed: moving ? null : onMove,
@@ -3875,7 +3922,6 @@ final class _VoiceTakeoverNotice extends StatelessWidget {
                       ? L10n.of(context).ui_moving_voice_c3ab6c0f
                       : L10n.of(context).ui_move_voice_here_0c2d2f54),
                 ),
-                const SizedBox(width: 8),
                 ActionButton(
                   kind: ActionButtonKind.text,
                   onPressed: moving ? null : onCancel,

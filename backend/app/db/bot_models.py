@@ -2207,11 +2207,11 @@ class AbuseReport(Base, TimestampMixin):
         ),
         CheckConstraint(
             "target_type IN "
-            "('message','user','bot','application','guild','instance','invite','attachment')",
+            "('message','user','bot','application','guild','instance','invite','attachment','task','forum_post')",
             name="abuse_report_target_type_value",
         ),
         CheckConstraint(
-            "category IN ('spam','harassment','hate','sexual_content','violence','self_harm','impersonation','privacy','malware','illegal_content','csam','other')",  # noqa: E501
+            "category IN ('spam','harassment','hate','sexual_content','revenge_porn','unsolicited_sexual_content','violence','self_harm','impersonation','privacy','malware','illegal_content','csam','other')",  # noqa: E501
             name="abuse_report_category_value",
         ),
         CheckConstraint(
@@ -2219,7 +2219,7 @@ class AbuseReport(Base, TimestampMixin):
             name="abuse_report_encryption_mode_value",
         ),
         CheckConstraint(
-            "status IN ('submitted','triaged','in_review','awaiting_remote','needs_information','action_taken','closed_no_action','duplicate','reopened')",  # noqa: E501
+            "status IN ('submitted','triaged','in_review','awaiting_remote','needs_information','action_taken','closed_no_action','duplicate','reopened','false_report')",  # noqa: E501
             name="abuse_report_status_value",
         ),
         Index("ix_abuse_reports_queue", "status", "created_at"),

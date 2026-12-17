@@ -4,6 +4,7 @@
   import { statusText, statusClock } from '$lib/chat/status';
   import Toast from '$lib/components/Toast.svelte';
   import VoiceQuickControls from '$lib/voice/VoiceQuickControls.svelte';
+  import { t } from '$lib/ui/locale';
   import { resolve } from '$app/paths';
   import { api, userErrorMessage } from '$lib/api/client';
   import type { UserSummary } from '$lib/chat/types';
@@ -87,7 +88,7 @@
         presenceControl.applyFallbackPreference(settings.presence_preference);
       }
     } catch (caught) {
-      if (current === generation) error = userErrorMessage(caught, 'Could not load your profile.');
+      if (current === generation) error = userErrorMessage(caught, $t('profile_load_error'));
     } finally {
       if (current === generation) loading = false;
     }
@@ -120,7 +121,7 @@
       if (user) chatEntities.setPresence(user, resolved === 'invisible' ? 'offline' : resolved);
       onPresenceChange?.(resolved);
     } catch (caught) {
-      error = userErrorMessage(caught, 'Could not change your presence.');
+      error = userErrorMessage(caught, $t('profile_presence_failed'));
     } finally {
       busy = false;
     }
@@ -153,7 +154,7 @@
       }
       onPresenceChange?.(updated.presence_preference);
     } catch (caught) {
-      error = userErrorMessage(caught, 'Could not reset your presence.');
+      error = userErrorMessage(caught, $t('profile_presence_reset_error'));
     } finally {
       busy = false;
     }
@@ -168,9 +169,9 @@
     if (!user) return;
     try {
       await navigator.clipboard.writeText(user.id);
-      notice = 'User ID copied.';
+      notice = $t('profile_user_id_copied');
     } catch {
-      error = 'Could not copy your user ID. Try again.';
+      error = $t('profile_copy_error');
     }
   }
 </script>
@@ -182,7 +183,7 @@
   class="account-trigger"
   popovertarget={id}
   aria-expanded={open}
-  aria-label="Open your profile and account menu"
+  aria-label={$t('account_open_menu')}
   disabled={!user}
 >
   <span class="avatar avatar-small">
@@ -209,7 +210,7 @@
   style:bottom={`${bottom}px`}
   style:max-height={`calc(100dvh - ${bottom + 8}px)`}
   role="dialog"
-  aria-label="Your profile and account"
+  aria-label={$t('account_menu')}
 >
   <div class="banner">
     {#if displayed?.banner_hash}<img
@@ -218,7 +219,7 @@
       />{/if}
     <button
       class="close"
-      aria-label="Close account menu"
+      aria-label={$t('account_close_menu')}
       popovertarget={id}
       popovertargetaction="hide"
     >
@@ -235,14 +236,16 @@
           disabled={busy || loading}
           onSaved={(updated) => {
             profile = updated;
-            notice = 'Profile saved.';
+            notice = $t('profile_saved');
           }}
         />
       {/key}
     {/if}
     <div class="actions">
       <a href={resolve('settings#profile')}
-        ><Icon name="edit" size={18} />Edit profile / change avatar</a
+        ><Icon name="edit" size={18} />{$t('ui_edit_profile_15c4aa13')} / {$t(
+          'ui_change_avatar_732392ee'
+        )}</a
       >
       <div class="presence">
         <PresencePicker
@@ -257,10 +260,10 @@
     </div>
     <div class="actions">
       {#if isNativeDesktop()}<a href={resolve('accounts')}
-          ><Icon name="users" size={18} />Switch accounts <span class="chevron">›</span></a
+          ><Icon name="users" size={18} />{$t('account_switch')} <span class="chevron">›</span></a
         >{/if}
-      <button onclick={copyId}><span class="id-icon">ID</span>Copy user ID</button>
-      <a href={resolve('settings')}><Icon name="settings" size={18} />Account settings</a>
+      <button onclick={copyId}><span class="id-icon">ID</span>{$t('profile_copy_user_id')}</button>
+      <a href={resolve('settings')}><Icon name="settings" size={18} />{$t('account_settings')}</a>
     </div>
     {#if error}<p class="form-error" role="alert">{error}</p>{/if}
     {#if notice}<p class="feedback" role="status">{notice}</p>{/if}
@@ -274,7 +277,7 @@
     {@attach dismissOnBackdrop}
     bind:this={schedulesDialog}
     class="schedules-modal"
-    aria-label="Presence schedules"
+    aria-label={$t('settings_presence_schedules')}
     onkeydown={(event) => {
       if (event.key === 'Escape' || event.key === 'Tab') event.stopPropagation();
     }}
@@ -285,13 +288,13 @@
   >
     <div class="schedules-modal-header">
       <div>
-        <h2>Presence schedules</h2>
-        <p>Automatically change your status during sleep, work, or focus hours.</p>
+        <h2>{$t('settings_presence_schedules')}</h2>
+        <p>{$t('account_schedules_help')}</p>
       </div>
       <button
         type="button"
         class="modal-close"
-        aria-label="Close presence schedules"
+        aria-label={$t('account_close_schedule')}
         onclick={() => schedulesDialog?.close()}
       >
         ×

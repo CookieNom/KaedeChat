@@ -3,6 +3,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 from fastapi import HTTPException
 from pydantic import ValidationError
 from sqlalchemy import func, select
@@ -12,11 +13,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.admin.update_notices import UpdateNotice, deliver_update_notice
 from app.chat.payloads import user_payload
 from app.core.snowflake import EPOCH_MS, SEQUENCE_BITS, WORKER_BITS
-from app.db.bot_models import InstanceAdminGrant
-from app.db.models import Channel, Instance, Message, SystemUpdateNotice, User
+from app.db.bot_models import AbuseReport, InstanceAdminGrant
+from app.db.models import Channel, DMParticipant, Instance, Message, SystemUpdateNotice, User
 from app.db.partitions import ensure_message_partitions
 from app.federation.replication import profile_from_user, upsert_remote_user
 from app.federation.schemas import RemoteUserProfile
+from app.safety.enforcement import intake_report
 
 from .test_settings import settings
 
@@ -101,9 +103,10 @@ def test_notice_rejects_untrusted_text_and_never_calls_unknown_safe():
     assert "Maintenance required" in notice().message()
 
 
-async def test_delivery_receipts_owner_selection_and_database_locality(postgres_schema, migrate_to):
+@pytest_asyncio.fixture
+async def notice_session(postgres_schema, migrate_to):
     await migrate_to("head")
-    cfg = settings()
+    cfg = settings(safety_evidence_key="ab" * 32)
     # Exercise delivery beyond the initial migration partitions, including a year rollover.
     now = datetime(2027, 1, 1, tzinfo=UTC)
     await ensure_message_partitions(postgres_schema, now=now)
@@ -136,7 +139,7 @@ async def test_delivery_receipts_owner_selection_and_database_locality(postgres_
                     password_auth_salt=b"a" * 16,
                     e2ee_vault_salt=b"b" * 16,
                 )
-                for i in range(1, 4)
+                for i in range(1, 6)
             ]
         )
         await session.flush()
@@ -163,34 +166,91 @@ async def test_delivery_receipts_owner_selection_and_database_locality(postgres_
             ]
         )
         await session.flush()
-        assert await deliver_update_notice(session, cfg, snowflake, notice()) == 1
-        await session.commit()
-        assert await deliver_update_notice(session, cfg, snowflake, notice()) == 0
-        system = await session.scalar(select(User).where(User.account_type == "system"))
-        assert system.is_local and system.password_hash is None and system.email is None
-        message = await session.scalar(select(Message).where(Message.author_id == system.id))
-        channel = await session.get(Channel, (message.channel_id, cfg.domain))
-        assert message.e2ee is None and channel.encryption_mode == "plaintext"
-        assert await session.scalar(select(func.count()).select_from(SystemUpdateNotice)) == 1
-        # Removing the visible message does not allow the timer to spam a duplicate.
-        message.deleted_at = now
-        message.content = None
-        await session.flush()
-        assert await deliver_update_notice(session, cfg, snowflake, notice()) == 0
-        assert await deliver_update_notice(session, cfg, snowflake, notice(revision="c" * 40)) == 1
-        with pytest.raises(IntegrityError), session.no_autoflush:
-            async with session.begin_nested():
-                session.add(
-                    User(
-                        id=999,
-                        origin_domain="evil.example",
-                        is_local=False,
-                        account_type="system",
-                        username="kaede_system",
-                        federation_introduced_by_domain="evil.example",
-                    )
+        yield session, cfg, snowflake, now
+
+
+async def test_review_notices_reach_each_actionable_admin_once(notice_session):
+    session, cfg, snowflake, _ = notice_session
+    for grant_id, user_id, role in [
+        (13, 1, "administrator"),
+        (14, 4, "trust_safety"),
+        (15, 5, "auditor"),
+    ]:
+        session.add(
+            InstanceAdminGrant(id=grant_id, user_id=user_id, user_domain=cfg.domain, role=role)
+        )
+
+    for report_id, category, status in [
+        (101, "spam", "submitted"),
+        (102, "spam", "awaiting_remote"),
+        (103, "csam", "submitted"),
+        (104, "csam", "submitted"),
+    ]:
+        report = AbuseReport(
+            id=report_id,
+            source="user",
+            reporter_id=5,
+            reporter_domain=cfg.domain,
+            reporter_is_local=True,
+            category=category,
+            status=status,
+            target_type="attachment",
+            target_ref=f"999@{cfg.domain}",
+            description="private text",
+            evidence={"content": "private evidence"},
+        )
+        session.add(report)
+        await intake_report(session, cfg, report, snowflake)
+    await session.commit()
+    rows = (
+        await session.execute(
+            select(DMParticipant.user_id, Message.content)
+            .join(Message, Message.channel_id == DMParticipant.conversation_id)
+            .where(DMParticipant.user_id != Message.author_id)
+        )
+    ).all()
+    assert len(rows) == 5
+    assert all("private" not in content for _, content in rows)
+    assert sorted(uid for uid, content in rows if "Reports" in content and "`101`" in content) == [
+        1,
+        3,
+        4,
+    ]
+    assert sorted(
+        uid for uid, content in rows if "Child safety" in content and "`103`" in content
+    ) == [1, 4]
+
+
+async def test_delivery_receipts_owner_selection_and_database_locality(notice_session):
+    session, cfg, snowflake, now = notice_session
+    assert await deliver_update_notice(session, cfg, snowflake, notice()) == 1
+    await session.commit()
+    assert await deliver_update_notice(session, cfg, snowflake, notice()) == 0
+    system = await session.scalar(select(User).where(User.account_type == "system"))
+    assert system.is_local and system.password_hash is None and system.email is None
+    message = await session.scalar(select(Message).where(Message.author_id == system.id))
+    channel = await session.get(Channel, (message.channel_id, cfg.domain))
+    assert message.e2ee is None and channel.encryption_mode == "plaintext"
+    assert await session.scalar(select(func.count()).select_from(SystemUpdateNotice)) == 1
+    # Removing the visible message does not allow the timer to spam a duplicate.
+    message.deleted_at = now
+    message.content = None
+    await session.flush()
+    assert await deliver_update_notice(session, cfg, snowflake, notice()) == 0
+    assert await deliver_update_notice(session, cfg, snowflake, notice(revision="c" * 40)) == 1
+    with pytest.raises(IntegrityError), session.no_autoflush:
+        async with session.begin_nested():
+            session.add(
+                User(
+                    id=999,
+                    origin_domain="evil.example",
+                    is_local=False,
+                    account_type="system",
+                    username="kaede_system",
+                    federation_introduced_by_domain="evil.example",
                 )
-                await session.flush()
+            )
+            await session.flush()
 
 
 async def test_even_a_session_token_cannot_authenticate_the_system_account(monkeypatch):

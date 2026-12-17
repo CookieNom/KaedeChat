@@ -44,6 +44,28 @@ String? imageUploadContentType(String filename, {String? reportedType}) {
   return null;
 }
 
+/// Chat attachments can use more formats than profile photos.
+String? attachmentMediaType(String filename) =>
+    switch (filename.toLowerCase().split('.').last) {
+      'heic' => 'image/heic',
+      'heif' => 'image/heif',
+      'avif' => 'image/avif',
+      'apng' => 'image/png',
+      'bmp' => 'image/bmp',
+      'tiff' || 'tif' => 'image/tiff',
+      'mov' || 'qt' => 'video/quicktime',
+      'mp4' || 'm4v' => 'video/mp4',
+      'webm' => 'video/webm',
+      'mkv' => 'video/x-matroska',
+      'avi' => 'video/x-msvideo',
+      'ts' || 'mts' || 'm2ts' => 'video/mp2t',
+      '3gp' || '3gpp' || '3g2' => 'video/3gpp',
+      'flv' => 'video/x-flv',
+      'wmv' => 'video/x-ms-wmv',
+      'mpg' || 'mpeg' => 'video/mpeg',
+      _ => imageUploadContentType(filename),
+    };
+
 /// Authenticated attachment bytes are served by the attachment's home
 /// instance through this path. The API client deliberately builds the origin
 /// from the signed-in instance and handles any object-storage redirect.

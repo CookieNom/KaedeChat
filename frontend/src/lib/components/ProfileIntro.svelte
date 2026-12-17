@@ -97,7 +97,7 @@
     } catch (caught) {
       error = userErrorMessage(
         caught,
-        field === 'custom_status' ? 'Could not save your status.' : 'Could not save your profile.'
+        field === 'custom_status' ? $t('profile_status_failed') : $t('profile_save_failed')
       );
     } finally {
       busy = false;
@@ -135,7 +135,7 @@
         </button>
       {:else if editable}<a
           href={resolve('settings#profile')}
-          aria-label="Change your profile picture"
+          aria-label={$t('profile_change_picture')}
         ></a>{/if}
       {#if presence}<i
           class={presence}
@@ -147,10 +147,10 @@
     {#if editable && !field}
       <button
         class="status-bubble"
-        aria-label={status ? 'Edit custom status, ' + status : 'Set a custom status'}
+        aria-label={status ? $t('profile_edit_custom', { name: status }) : $t('profile_set_custom')}
         {disabled}
         onclick={() => edit('custom_status')}
-        ><span>{status || 'Set a custom status'}</span><Icon name="edit" size={14} /></button
+        ><span>{status || $t('profile_set_custom')}</span><Icon name="edit" size={14} /></button
       >
     {:else if bubble}<div class="status-bubble">{bubble}</div>{/if}
   </div>
@@ -161,7 +161,7 @@
       >{/if}
     {#if editable && !field}<button
         class="pencil"
-        aria-label="Edit display name"
+        aria-label={$t('profile_edit_display_name')}
         {disabled}
         onclick={() => edit('display_name')}><Icon name="edit" size={16} /></button
       >{/if}
@@ -225,16 +225,16 @@
               draft = '';
               minutes = null;
               void save();
-            }}>Clear status</button
+            }}>{$t('profile_clear_status')}</button
           >{/if}
         <button
           class="secondary-button"
           type="button"
           disabled={busy}
-          onclick={() => (field = null)}>Cancel</button
+          onclick={() => (field = null)}>{$t('dm_privacy_cancel')}</button
         >
         <button class="primary-button" disabled={busy || disabled || invalid}
-          >{busy ? 'Saving…' : 'Save'}</button
+          >{busy ? $t('ui_saving_23e39291') : $t('ui_save_1509f561')}</button
         >
       </div>
     </form>
@@ -242,10 +242,10 @@
     <div class="bio">
       <BioText value={user.bio?.trim() ?? ''} />{#if editable}<button
           class="pencil"
-          aria-label="Edit bio"
+          aria-label={$t('profile_edit_bio')}
           {disabled}
           onclick={() => edit('bio')}
-          >{#if !user.bio}Add bio{/if}<Icon name="edit" size={15} /></button
+          >{#if !user.bio}{$t('profile_add_bio')}{/if}<Icon name="edit" size={15} /></button
         >{/if}
     </div>
   {/if}

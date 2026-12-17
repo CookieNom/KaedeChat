@@ -1379,8 +1379,12 @@ final class _MessageSearchScreenState extends State<MessageSearchScreen> {
   }
 
   Widget _resultTile(BuildContext context, MessageSearchResult result) {
-    final recipients =
-        result.channel.recipients.map((user) => user.name).join(', ');
+    final recipients = result.channel.conversationType == 'group'
+        ? result.channel.groupDmTitle(
+            _users.where((user) => user.ref == widget.accountRef).firstOrNull,
+            emptyTitle: L10n.current.group_conversation_title,
+          )
+        : result.channel.recipients.map((user) => user.name).join(', ');
     final contextLabel = result.guild == null
         ? (recipients.isEmpty ? 'Direct message' : recipients)
         : '${result.guild!.name} · #${result.channel.name ?? 'channel'}';

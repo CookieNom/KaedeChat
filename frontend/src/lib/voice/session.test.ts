@@ -51,7 +51,7 @@ function deferred<T>() {
 class FakeVoiceRoom {
   readonly connect;
   readonly disconnect = vi.fn(async () => undefined);
-  readonly on = vi.fn(() => this);
+  readonly on = vi.fn((_event: RoomEvent, _listener: (speakers: unknown[]) => void) => this);
   readonly off = vi.fn(() => this);
   readonly remoteParticipants = new Map();
   readonly localParticipant = {
@@ -135,6 +135,33 @@ it('updates the desktop DM roster and speech indicator as native room status cha
     expect(cue).toHaveBeenLastCalledWith('leave');
     cue.mockRestore();
   }
+});
+
+it('waits for native camera startup, prevents duplicate clicks and allows retry', async () => {
+  const startup = deferred<void>();
+  const invoke = vi.fn().mockReturnValueOnce(startup.promise).mockResolvedValue(undefined);
+  vi.stubGlobal('window', { __TAURI__: { core: { invoke } } });
+  const voice = new VoiceSession(() => new FakeVoiceRoom() as unknown as Room);
+  voice.connected = true;
+  voice.canStream = true;
+  voice.cameraAvailable = true;
+
+  const first = voice.toggleCamera();
+  await voice.toggleCamera();
+  expect(invoke).toHaveBeenCalledTimes(1);
+  expect(voice.cameraSwitching).toBe(true);
+  expect(voice.camera).toBe(false);
+  startup.reject(new Error('Camera busy'));
+  await expect(first).rejects.toThrow('Camera busy');
+  expect(voice.cameraSwitching).toBe(false);
+  expect(voice.camera).toBe(false);
+
+  await voice.toggleCamera();
+  expect(invoke).toHaveBeenLastCalledWith('native_voice_control', { control: 'camera_on' });
+  expect(voice.camera).toBe(true);
+  await voice.toggleCamera();
+  expect(invoke).toHaveBeenLastCalledWith('native_voice_control', { control: 'camera_off' });
+  expect(voice.camera).toBe(false);
 });
 
 it('reports native screen sharing after publication and preserves picker errors for retry', async () => {
@@ -357,6 +384,99 @@ it('flips between available web cameras and guards concurrent flips', async () =
   await secondFlip;
   expect(restartTrack).toHaveBeenLastCalledWith(expect.objectContaining({ deviceId: 'front-cam' }));
   expect(voice.cameraFacing).toBe('user');
+});
+
+it('warns on silent microphone samples, ignores missing stats and stops checking while muted', async () => {
+  vi.useFakeTimers();
+  const candidate = new FakeVoiceRoom();
+  const rooms = [new FakeVoiceRoom(), candidate];
+  const voice = new VoiceSession(() => rooms.shift() as unknown as Room);
+  let energy: number | undefined;
+  const getRTCStatsReport = vi.fn(
+    async () =>
+      new Map([
+        [
+          'mic',
+          {
+            type: 'media-source',
+            kind: 'audio',
+            id: 'mic',
+            totalAudioEnergy: energy,
+            totalSamplesDuration: performance.now() / 1000
+          }
+        ]
+      ])
+  );
+  candidate.localParticipant.getTrackPublication.mockReturnValue({
+    track: { getRTCStatsReport, isMuted: false }
+  });
+  await voice.connect(grant({ expires_at: '2099-07-19T12:15:00Z' }), plaintextChannel);
+  try {
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(voice.silentMicrophone).toBe(false);
+    energy = 0;
+    await vi.advanceTimersByTimeAsync(20000);
+    expect(voice.silentMicrophone).toBe(false);
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(voice.silentMicrophone).toBe(true);
+    expect(voice.microphone).toBe(true);
+    energy = 0.000001;
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(voice.silentMicrophone).toBe(false);
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(voice.silentMicrophone).toBe(false);
+    await voice.toggleMicrophone();
+    getRTCStatsReport.mockClear();
+    await vi.advanceTimersByTimeAsync(25000);
+    expect(getRTCStatsReport).not.toHaveBeenCalled();
+  } finally {
+    await voice.disconnect();
+  }
+});
+
+it('warns only for sustained loud overlap with the same peer and leaves muting to the user', async () => {
+  vi.useFakeTimers();
+  const candidate = new FakeVoiceRoom();
+  const rooms = [new FakeVoiceRoom(), candidate];
+  const voice = new VoiceSession(() => rooms.shift() as unknown as Room);
+  await voice.connect(grant({ expires_at: '2099-07-19T12:15:00Z' }), plaintextChannel);
+  const update = candidate.on.mock.calls.find(
+    ([event]) => event === RoomEvent.ActiveSpeakersChanged
+  )![1];
+  const local = Object.assign(candidate.localParticipant, { audioLevel: 0.6 });
+  let now = 0;
+  const clock = vi.spyOn(performance, 'now').mockImplementation(() => now);
+  const sample = (identity: string, audioLevel = 0.65) => {
+    now += 500;
+    update([local, { identity, audioLevel }]);
+  };
+  try {
+    for (let i = 0; i < 8; i++) sample('a', 0.1);
+    for (let i = 0; i < 5; i++) sample('a');
+    for (let i = 0; i < 5; i++) sample('b');
+    now += 2000;
+    for (let i = 0; i < 6; i++) sample('b');
+    expect(voice.possibleFeedback).toBe(false);
+    sample('b');
+    expect(voice.possibleFeedback).toBe(true);
+    expect(voice.microphone).toBe(true);
+    const firstWarning = now;
+    update([local]);
+    expect(voice.possibleFeedback).toBe(false);
+    // A different speaker cannot bypass the cooldown after an automatic clear.
+    now = firstWarning + 600_000 - 4000;
+    for (let i = 0; i < 7; i++) sample('c');
+    expect(voice.possibleFeedback).toBe(false);
+    sample('c');
+    expect(voice.possibleFeedback).toBe(true);
+    voice.dismissFeedback();
+    for (let i = 0; i < 8; i++) sample('c');
+    expect(voice.possibleFeedback).toBe(false);
+    expect(candidate.localParticipant.setMicrophoneEnabled.mock.calls).toEqual([[true]]);
+  } finally {
+    clock.mockRestore();
+    await voice.disconnect();
+  }
 });
 
 describe('self voice-state publication', () => {
@@ -1099,7 +1219,7 @@ describe('native camera and share frame identity', () => {
       source: Track.Source.ScreenShare,
       local: true
     });
-    expect(decodeNativeVideoFrame(packet('KVD2', 3))).toBeNull();
+    expect(decodeNativeVideoFrame(packet('KVD2', 4))).toBeNull();
     expect(decodeNativeVideoFrame(packet('KVD2').slice(0, 15))).toBeNull();
   });
 
@@ -1119,6 +1239,24 @@ describe('native camera and share frame identity', () => {
     expect(invoke).toHaveBeenCalledWith('native_voice_next_video', { view: [1440, 810] });
     expect(frame?.image.rgba.buffer).toBe(storage.buffer);
     expect(frame?.image.rgba).toEqual(new Uint8ClampedArray([10, 20, 30, 255]));
+  });
+
+  it('shows the desktop camera independently of screen sharing and drops stopped frames', () => {
+    const video = new NativeVideoPresentation();
+    const camera = decodeNativeVideoFrame(packet('KVD2', 3))!;
+    video.setStatus({ state: 'connected', camera: true, screen: false });
+    video.applyFrame(camera);
+    expect(video.tiles()).toEqual([
+      expect.objectContaining({ local: true, name: 'You', source: Track.Source.Camera })
+    ]);
+    video.setLocalScreen(true);
+    video.applyFrame(decodeNativeVideoFrame(packet('KVD2', 2))!);
+    expect(video.tiles()).toHaveLength(2);
+    video.setStatus({ state: 'connected', camera: false, screen: true });
+    video.applyFrame(camera);
+    expect(video.tiles()).toEqual([
+      expect.objectContaining({ local: true, source: Track.Source.ScreenShare })
+    ]);
   });
 
   it('keeps published shares visible between frames and clears ended shares in both views', () => {

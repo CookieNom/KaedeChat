@@ -2,7 +2,14 @@ import 'dart:io';
 import 'dart:isolate';
 import 'dart:typed_data';
 
+import 'package:kaede_mobile/src/api/heif_metadata.dart';
+
 const _imageTypes = <String>{
+  'image/heic',
+  'image/heif',
+  'image/avif',
+  'image/tiff',
+  'image/bmp',
   'image/jpeg',
   'image/png',
   'image/webp',
@@ -75,6 +82,72 @@ String? _detectedImageType(List<int> bytes) {
       <String>{'GIF87a', 'GIF89a'}
           .contains(String.fromCharCodes(bytes.sublist(0, 6)))) {
     return 'image/gif';
+  }
+  if (bytes.length >= 4) {
+    final magic = String.fromCharCodes(bytes, 0, 4);
+    if (magic == 'II*\x00' || magic == 'MM\x00*') return 'image/tiff';
+    if (magic.startsWith('BM') && bytes.length >= 26) {
+      return 'image/bmp';
+    }
+  }
+  if (bytes.length >= 16 && String.fromCharCodes(bytes, 4, 8) == 'ftyp') {
+    final length =
+        (bytes[0] << 24) | (bytes[1] << 16) | (bytes[2] << 8) | bytes[3];
+    final brands = {
+      for (var i = 8;
+          i + 4 <= length && i + 4 <= bytes.length && i < 512;
+          i += 4)
+        if (i != 12) String.fromCharCodes(bytes, i, i + 4)
+    };
+    if (brands.any({'avif', 'avis'}.contains)) return 'image/avif';
+    if (brands.any({'heic', 'heix', 'heim', 'heis'}.contains)) {
+      return 'image/heic';
+    }
+    if (const {'mif1', 'msf1', 'hevc', 'hevx', 'hevm', 'hevs'}
+        .contains(String.fromCharCodes(bytes, 8, 12))) {
+      return 'image/heif';
+    }
+  }
+  return null;
+}
+
+String? _videoType(List<int> bytes) {
+  if (bytes.length < 16) return null;
+  final prefix = String.fromCharCodes(bytes, 0, bytes.length.clamp(0, 512));
+  if (prefix.startsWith('ftyp', 4)) {
+    final brand = prefix.substring(8, 12);
+    if (brand == 'qt  ') return 'video/quicktime';
+    if (const {'3gp', '3ge', '3gg', '3g2'}.contains(brand.substring(0, 3))) {
+      return 'video/3gpp';
+    }
+    if (brand == 'M4A ' || brand == 'M4B ') return null;
+    if (brand.startsWith('iso') ||
+        brand.startsWith('mp4') ||
+        brand.startsWith('M4') ||
+        const {'avc1', 'av01', 'hvc1', 'hev1', 'dash', 'MSNV', 'F4V ', 'XAVC'}
+            .contains(brand)) {
+      return 'video/mp4';
+    }
+  }
+  if (prefix.startsWith('\x1a\x45\xdf\xa3')) {
+    if (prefix.contains('webm')) return 'video/webm';
+    if (prefix.contains('matroska')) return 'video/x-matroska';
+  }
+  if (prefix.startsWith('RIFF') && prefix.startsWith('AVI ', 8)) {
+    return 'video/x-msvideo';
+  }
+  if (prefix.startsWith('FLV\x01')) return 'video/x-flv';
+  if (prefix.startsWith('\x30\x26\xb2\x75\x8e\x66\xcf\x11')) {
+    return 'video/x-ms-wmv';
+  }
+  if (prefix.startsWith('\x00\x00\x01\xba') ||
+      prefix.startsWith('\x00\x00\x01\xb3')) {
+    return 'video/mpeg';
+  }
+  if (prefix.length > 388 &&
+      ((bytes[0] == 71 && bytes[188] == 71 && bytes[376] == 71) ||
+          (bytes[4] == 71 && bytes[196] == 71 && bytes[388] == 71))) {
+    return 'video/mp2t';
   }
   return null;
 }
@@ -550,7 +623,10 @@ Uint8List scrubImageMetadataBytes(List<int> source, String contentType) {
     'image/jpeg' => _jpeg(result),
     'image/png' => _png(result),
     'image/webp' => _webp(result),
-    _ => _gif(result),
+    'image/gif' => _gif(result),
+    'image/tiff' => _scrubTiff(result),
+    'image/bmp' => _scrubBmp(result),
+    _ => _scrubHeif(result),
   };
   if (!recognized) {
     throw const FormatException(
@@ -578,6 +654,7 @@ final class PreparedImageFile {
 String detectImageBytesContentType(List<int> source, String fallback) {
   final normalized = _normalizeContentType(fallback);
   return _detectedImageType(source) ??
+      (normalized.startsWith('audio/') ? null : _videoType(source)) ??
       (normalized.isEmpty ? 'application/octet-stream' : normalized);
 }
 
@@ -585,8 +662,7 @@ Future<String> detectImageFileContentType(File source, String fallback) async {
   final normalized = _normalizeContentType(fallback);
   final handle = await source.open();
   try {
-    return _detectedImageType(await handle.read(12)) ??
-        (normalized.isEmpty ? 'application/octet-stream' : normalized);
+    return detectImageBytesContentType(await handle.read(512), normalized);
   } finally {
     await handle.close();
   }
@@ -604,4 +680,199 @@ Future<PreparedImageFile> prepareImageFile(
   final output = File('${directory.path}/upload');
   await output.writeAsBytes(bytes, flush: true);
   return PreparedImageFile(output, true);
+}
+
+bool _scrubHeif(Uint8List bytes) {
+  stripHeifMetadata(bytes);
+  return true;
+}
+
+// Tickets and encrypted manifests commit to the original byte length. Erase
+// unused space instead of changing offsets or re-encoding compressed pixels.
+bool _scrubBmp(Uint8List bytes) {
+  if (bytes.length < 26 || _ascii(bytes, 0, 2) != 'BM') return false;
+  final data = ByteData.sublistView(bytes);
+  int short(int at) => data.getUint16(at, Endian.little);
+  int word(int at) => data.getUint32(at, Endian.little);
+  final header = word(14);
+  final pixels = word(10);
+  if (!const {12, 40, 52, 56, 108, 124}.contains(header) ||
+      pixels < 14 + header ||
+      pixels > bytes.length) {
+    return false;
+  }
+  final core = header == 12;
+  final width = core ? short(18) : data.getInt32(18, Endian.little);
+  final height = core ? short(20) : data.getInt32(22, Endian.little).abs();
+  final bits = short(core ? 24 : 28);
+  final compression = core ? 0 : word(30);
+  if (width <= 0 ||
+      height == 0 ||
+      short(core ? 22 : 26) != 1 ||
+      !const {1, 4, 8, 16, 24, 32}.contains(bits) ||
+      (compression != 0 &&
+          !((compression == 3 || compression == 6) &&
+              (bits == 16 || bits == 32)))) {
+    return false;
+  }
+  final masks =
+      header == 40 && compression != 0 ? (compression == 6 ? 16 : 12) : 0;
+  final used = core ? 0 : word(46);
+  final palette = used == 0 && bits <= 8 ? 1 << bits : used;
+  final start = 14 + header + masks;
+  final end = start + palette * (core ? 3 : 4);
+  final row = (width * bits + 7) ~/ 8;
+  final stride = (row + 3) & ~3;
+  if (end > pixels || height > (bytes.length - pixels) ~/ stride) return false;
+  final stop = pixels + stride * height;
+  bytes.fillRange(6, 10, 0);
+  bytes.fillRange(end, pixels, 0);
+  if (!core) {
+    data.setUint32(34, stop - pixels, Endian.little);
+    for (var i = start + 3; i < end; i += 4) {
+      bytes[i] = 0;
+    }
+  }
+  for (var i = pixels; i < stop; i += stride) {
+    if (row < stride) bytes.fillRange(i + row, i + stride, 0);
+  }
+  // V5 linked profiles can contain local file paths. Never follow them.
+  if (header == 124) {
+    if (word(70) == 0x4c494e4b || word(70) == 0x4d424544) {
+      data.setUint32(70, 0x73524742, Endian.little); // sRGB
+    }
+    bytes.fillRange(126, 138, 0);
+  }
+  bytes.fillRange(stop, bytes.length, 0);
+  data.setUint32(2, stop, Endian.little);
+  return true;
+}
+
+// Keep a single display image, as required by the server. Rebuild the IFD
+// from rendering tags and erase all other ranges, including nested Exif,
+// GPS, thumbnails and orphaned data without traversing untrusted pointers.
+bool _scrubTiff(Uint8List bytes) {
+  if (bytes.length < 8) return false;
+  final order = _ascii(bytes, 0, 2);
+  if (order != 'II' && order != 'MM') return false;
+  final endian = order == 'II' ? Endian.little : Endian.big;
+  final data = ByteData.sublistView(bytes);
+  int short(int at) => data.getUint16(at, endian);
+  int word(int at) => data.getUint32(at, endian);
+  final directory = word(4);
+  if (short(2) != 42 || directory < 8 || directory > bytes.length - 2) {
+    return false;
+  }
+  final count = short(directory);
+  final end = directory + 2 + count * 12;
+  if (count > 4096 || end > bytes.length - 4 || word(end) != 0) return false;
+  const safe = {
+    254,
+    255,
+    256,
+    257,
+    258,
+    259,
+    262,
+    263,
+    264,
+    265,
+    266,
+    273,
+    274,
+    277,
+    278,
+    279,
+    280,
+    281,
+    282,
+    283,
+    284,
+    290,
+    291,
+    292,
+    293,
+    296,
+    301,
+    317,
+    318,
+    319,
+    320,
+    322,
+    323,
+    324,
+    325,
+    338,
+    339,
+    347,
+    529,
+    530,
+    531,
+    532,
+    34675
+  };
+  const widths = [0, 1, 0, 2, 4, 8, 1, 1, 2, 4, 8, 4, 8];
+  final entries = <int, Uint8List>{};
+  final ranges = <(int, int)>[(0, 8), (directory, end + 4)];
+  final tables = <int, List<int>>{};
+  for (var at = directory + 2; at < end; at += 12) {
+    final tag = short(at);
+    if (tag == 50706 || tag == 33422 || tag == 513 || tag == 514) return false;
+    if (!safe.contains(tag)) continue;
+    final type = short(at + 2);
+    final elements = word(at + 4);
+    if (type >= widths.length ||
+        widths[type] == 0 ||
+        elements == 0 ||
+        entries.containsKey(tag)) {
+      return false;
+    }
+    final length = elements * widths[type];
+    final inline = length <= 4;
+    final start = inline ? at + 8 : word(at + 8);
+    if (start > bytes.length - length) return false;
+    if (!inline) ranges.add((start, start + length));
+    if (tag == 262 &&
+        (type != 3 ||
+            elements != 1 ||
+            const {32803, 34892}.contains(short(start)))) {
+      return false;
+    }
+    if (const {273, 279, 324, 325}.contains(tag)) {
+      if (elements > 65536 || (type != 3 && type != 4)) return false;
+      tables[tag] = List<int>.generate(elements,
+          (i) => type == 3 ? short(start + 2 * i) : word(start + 4 * i));
+    }
+    entries[tag] = bytes.sublist(at, at + 12);
+    if (inline) entries[tag]!.fillRange(8 + length, 12, 0);
+  }
+  final tiled = tables.containsKey(324);
+  final offsets = tables[tiled ? 324 : 273];
+  final sizes = tables[tiled ? 325 : 279];
+  if (tables.length != 2 ||
+      offsets == null ||
+      sizes == null ||
+      sizes.length != offsets.length) {
+    return false;
+  }
+  for (var i = 0; i < offsets.length; i++) {
+    if (sizes[i] == 0 || offsets[i] > bytes.length - sizes[i]) return false;
+    ranges.add((offsets[i], offsets[i] + sizes[i]));
+  }
+  ranges.sort((a, b) => a.$1.compareTo(b.$1));
+  var cursor = 0;
+  for (final (start, stop) in ranges) {
+    if (start < cursor) return false;
+    bytes.fillRange(cursor, start, 0);
+    cursor = stop;
+  }
+  bytes.fillRange(cursor, bytes.length, 0);
+  data.setUint16(directory, entries.length, endian);
+  cursor = directory + 2;
+  for (final tag in entries.keys.toList()..sort()) {
+    bytes.setRange(cursor, cursor + 12, entries[tag]!);
+    cursor += 12;
+  }
+  bytes.fillRange(cursor, end + 4, 0);
+  return true;
 }

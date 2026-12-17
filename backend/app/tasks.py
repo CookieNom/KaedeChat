@@ -2577,6 +2577,7 @@ async def _run_media_process(
                 attachment_id,
                 origin_domain,
                 before_terminal_commit=queue_tombstone_before_terminal_commit,
+                snowflake=_worker_snowflake,
                 redis=redis,
                 allow_slow_animation=allow_slow_animation,
             )

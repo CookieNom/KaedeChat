@@ -174,7 +174,15 @@ async function senderClient(recoverActivation: boolean) {
   let activationAttempts = 0;
   let leaseBusyUntil = 0;
   io.api.mockImplementation(async (path: string, options?: RequestInit) => {
-    if (path === '/safety/content-status') return { items: [] };
+    if (path === '/safety/cache-sync') {
+      const refs = JSON.parse(String(options?.body));
+      return {
+        checked: refs.message_refs.length + refs.attachment_refs.length,
+        changes: [],
+        edits: {},
+        bindings: {}
+      };
+    }
     if (path === '/e2ee/devices')
       return {
         devices: [

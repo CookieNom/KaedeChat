@@ -79,7 +79,12 @@ def suspension_blocks_request(request: Request) -> bool:
         return False
     return not (
         path == "/api/v1/reports"
-        or path == "/api/v1/safety/content-status"
+        or path
+        in {
+            "/api/v1/safety/content-status",
+            "/api/v1/safety/cache-sync",
+            "/api/v1/media/cache-access",
+        }
         or (path.startswith("/api/v1/reports/") and path.endswith("/attachment-evidence"))
     )
 

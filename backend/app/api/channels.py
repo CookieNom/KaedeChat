@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import secrets
 from collections.abc import Awaitable, Collection, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -20,6 +21,7 @@ from fastapi import (
     Response,
     status,
 )
+from fastapi.encoders import jsonable_encoder
 from redis.asyncio import Redis
 from sqlalchemy import and_, case, delete, exists, func, insert, literal, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -3738,7 +3740,33 @@ async def forward_message(
     return {"forwards": results, "failures": failures}
 
 
+def conditional_history(messages: list[dict[str, object]], cache_tag: str) -> dict[str, object]:
+    # Hash the final viewer-specific projection, including edits, reactions,
+    # tombstones and signed history URLs. A timestamp alone misses mutations.
+    encoded = json.dumps(jsonable_encoder(messages), sort_keys=True, separators=(",", ":")).encode()
+    tag = hashlib.sha256(encoded).hexdigest()
+    return {"tag": tag, "messages": None if tag == cache_tag else messages}
+
+
 @router.get("/{channel_id}/messages")
+async def history_page(
+    channel_id: EntityRef,
+    before: EntityRef | None = None,
+    after: EntityRef | None = None,
+    around: EntityRef | None = None,
+    limit: int = Query(default=50, ge=1, le=100),
+    cache_tag: Annotated[str | None, Query(pattern=r"^(new|[0-9a-f]{64})$")] = None,
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings),
+) -> list[dict[str, object]] | dict[str, object]:
+    messages = await list_messages(
+        channel_id, before, after, around, limit, auth, session, redis, settings
+    )
+    return messages if cache_tag is None else conditional_history(messages, cache_tag)
+
+
 async def list_messages(
     channel_id: EntityRef,
     before: EntityRef | None = None,

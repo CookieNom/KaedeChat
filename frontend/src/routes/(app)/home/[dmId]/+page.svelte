@@ -136,7 +136,7 @@
     type Dispatch,
     type GatewayClient
   } from '$lib/gateway/client';
-  import { authenticatedGateway } from '$lib/gateway/runtime.svelte';
+  import { authenticatedGateway, evictDeletedMessages } from '$lib/gateway/runtime.svelte';
   import ComposerAutocomplete, {
     type Completion
   } from '$lib/components/ComposerAutocomplete.svelte';
@@ -149,7 +149,11 @@
   import Icon from '$lib/components/Icon.svelte';
   import EmojiPicker from '$lib/components/EmojiPicker.svelte';
   import GifPicker from '$lib/components/GifPicker.svelte';
-  import { markConversationsRead } from '$lib/notifications/read-actions';
+  import {
+    canMarkUnread,
+    markConversationUnread,
+    markConversationsRead
+  } from '$lib/notifications/read-actions';
   import MessageRow from '$lib/components/MessageRow.svelte';
   import DMContinuationConsent from '$lib/components/DMContinuationConsent.svelte';
   import DMPreviousHistory from '$lib/components/DMPreviousHistory.svelte';
@@ -320,6 +324,8 @@
   const memberMenu = createMemberMenu();
   let memberNotice = $state('');
   let groupDialog = $state<HTMLDialogElement | null>(null);
+  let renameTimer: ReturnType<typeof setTimeout> | undefined;
+  let renameOnly = $state(false);
   let groupName = $state('');
   let groupInviteHandle = $state('');
   let groupError = $state('');
@@ -818,7 +824,7 @@
     if (!reactionUpdateFromDispatch(eventName, payload)) return;
     const patch = (message: Message) =>
       applyReactionDispatch(message, eventName, payload, currentUser);
-    setMessages(messages.map(patch));
+    // The gateway updates the shared message list. Only patch separate copies here.
     pinnedMessages = pinnedMessages.map(patch);
   }
 
@@ -1177,6 +1183,7 @@
     desktopViewport.addEventListener('change', viewportChanged);
     viewportChanged();
     return () => {
+      cancelRenamePress();
       featureController?.abort();
       featureController = null;
       readAcknowledgements.reset();
@@ -1659,46 +1666,49 @@
     );
   }
 
-  async function markMessageUnread(message: Message) {
+  function markMessageUnread(message: Message) {
+    return markUnread({ id: message.channel_id, origin_domain: message.channel_domain }, message);
+  }
+
+  async function markUnread(target: Pick<Channel, 'id' | 'origin_domain'>, message?: Message) {
+    if (markingRead) return;
     const generation = loadGeneration;
-    manualUnreadPaused = true;
-    readAcknowledgements.reset();
+    const active = channel && entityKey(channel) === entityKey(target);
+    const wasPaused = manualUnreadPaused;
+    markingRead = true;
+    readStateWarning = '';
+    if (active) {
+      manualUnreadPaused = true;
+      readAcknowledgements.reset();
+    }
     try {
-      const states = await api<ReadStateStatus[]>('/users/@me/read-states');
-      if (generation !== loadGeneration) return;
-      const current = states.find(
-        (s) => s.channel_id === message.channel_id && s.channel_domain === message.channel_domain
+      const saved = await markConversationUnread(
+        target,
+        () => generation === loadGeneration,
+        message
       );
-      await api(
-        `/channels/${encodeURIComponent(`${message.channel_id}@${message.channel_domain}`)}/ack`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            message_id: entityRef(message),
-            mark_unread: true,
-            read_version: current?.read_version ?? 0
-          })
-        }
-      );
-      if (generation !== loadGeneration) return;
-      const refreshed = await api<ReadStateStatus[]>('/users/@me/read-states');
-      if (generation !== loadGeneration) return;
-      setReadStates(refreshed);
-      const saved = refreshed.find(
-        (s) => s.channel_id === message.channel_id && s.channel_domain === message.channel_domain
-      );
-      visitUnreadCount = saved?.unread_count ?? null;
-      visitUnreadSince = saved?.first_unread_at ?? null;
-      visitReadVersion = saved?.read_version ?? 0;
+      if (!active || generation !== loadGeneration) return;
+      manualUnreadPaused = Boolean(saved?.unread);
+      if (!saved?.unread) return;
+      visitUnreadCount = saved.unread_count ?? null;
+      visitUnreadSince = saved.first_unread_at ?? null;
+      visitReadVersion = saved.read_version ?? 0;
       visitReadRef =
-        saved?.read_message_id && saved.read_message_domain
+        saved.read_message_id && saved.read_message_domain
           ? { id: saved.read_message_id, origin_domain: saved.read_message_domain }
           : null;
       visitReadInclusive = !visitReadRef;
-      if (!visitReadRef) visitReadRef = { id: message.id, origin_domain: message.origin_domain };
+      if (!visitReadRef && saved.first_unread_message_id && saved.first_unread_message_domain)
+        visitReadRef = {
+          id: saved.first_unread_message_id,
+          origin_domain: saved.first_unread_message_domain
+        };
     } catch (caught) {
-      manualUnreadPaused = false;
-      readStateWarning = userErrorMessage(caught, 'Could not mark the message unread. Try again.');
+      if (generation !== loadGeneration) return;
+      if (active) manualUnreadPaused = wasPaused;
+      error = userErrorMessage(caught, $t('chat_mark_unread_error'));
+    } finally {
+      markingRead = false;
     }
   }
 
@@ -2321,13 +2331,34 @@
     }
   }
 
-  function openGroupSettings() {
-    if (!channel || !groupConversation) return;
+  function cancelRenamePress() {
+    clearTimeout(renameTimer);
+    renameTimer = undefined;
+  }
+
+  function startRenamePress(event: PointerEvent) {
+    cancelRenamePress();
+    if (event.pointerType !== 'touch' || !event.isPrimary || groupBusy) return;
+    const conversation = dmId;
+    renameTimer = setTimeout(() => {
+      if (dmId === conversation && !groupBusy) openGroupSettings('rename');
+    }, 500);
+  }
+
+  function openGroupSettings(mode: 'settings' | 'rename' = 'settings') {
+    cancelRenamePress();
+    if (!channel || !groupConversation || groupDialog?.open) return;
+    renameOnly = mode === 'rename';
     groupName = channel.name ?? '';
     groupInviteHandle = '';
     groupError = '';
     groupDialog?.showModal();
-    if (channel?.encryption_mode === 'e2ee') void refreshSafetyNumber();
+    if (renameOnly) {
+      groupNameInput?.focus();
+      void tick().then(() => groupNameInput?.select());
+    } else if (channel.encryption_mode === 'e2ee') {
+      void refreshSafetyNumber();
+    }
   }
 
   async function updateGroupName() {
@@ -2345,6 +2376,7 @@
         }
       );
       entities.channels.upsert(updated);
+      if (renameOnly) groupDialog?.close();
       saveNotice = 'Group name saved.';
     } catch (caught) {
       groupError = userErrorMessage(
@@ -2387,6 +2419,8 @@
 
   async function removeGroupMember(user: UserSummary) {
     if (!channel || groupBusy) return;
+    const message = $t('ui_confirm_remove_group_member', { name: userDisplayName(user) });
+    if (!window.confirm(message)) return;
     groupBusy = true;
     groupError = '';
     try {
@@ -2415,7 +2449,7 @@
     groupBusy = true;
     groupError = '';
     try {
-      await leaveGroupDm(target);
+      if (!(await leaveGroupDm(target))) return;
       if (matchesEntityRef(dmId, target, localDomain)) {
         groupDialog?.close();
         window.location.assign(resolve('home'));
@@ -2699,9 +2733,14 @@
     if (pinsOpen) void loadPins();
   }
 
-  async function togglePinnedMessage(message: Message, shouldPin: boolean) {
+  async function togglePinnedMessage(
+    message: Message,
+    shouldPin: boolean,
+    skipConfirmation = false
+  ) {
     if (!channel || !canPinMessages) return;
     if (
+      !skipConfirmation &&
       !window.confirm(
         shouldPin ? $t('ui_pin_this_message_befe11f0') : $t('ui_unpin_this_message_27c1a290')
       )
@@ -2786,11 +2825,10 @@
         { method: 'DELETE' }
       );
       if (generation !== loadGeneration || routeChannel !== dmId) return;
+      evictDeletedMessages(new SvelteSet([entityKey(message)]));
       setMessages(
         messages.map((item) =>
-          entityKey(item) === entityKey(message)
-            ? { ...item, content: null, deleted_at: new Date().toISOString() }
-            : item
+          entityKey(item) === entityKey(message) ? tombstoneMessage(item) : item
         )
       );
       if (editingMessage && entityKey(editingMessage) === entityKey(message)) finishEditing();
@@ -3308,12 +3346,16 @@
               title={renameLabel}
               aria-label={renameLabel}
               aria-haspopup="dialog"
-              onclick={async () => {
-                openGroupSettings();
-                await tick();
-                groupNameInput?.focus();
-                groupNameInput?.select();
+              disabled={groupBusy}
+              onpointerdown={startRenamePress}
+              ontouchend={(event) => {
+                if (groupDialog?.open && event.cancelable) event.preventDefault();
               }}
+              onpointerup={cancelRenamePress}
+              onpointercancel={cancelRenamePress}
+              onpointerleave={cancelRenamePress}
+              oncontextmenu={(event) => event.preventDefault()}
+              onclick={() => openGroupSettings('rename')}
             >
               <strong>{conversationTitle}</strong>
               <span>{groupDmSubtitle(channel)}</span>
@@ -3984,7 +4026,7 @@
           onSettings={(invite) => {
             drawerOpen = false;
             openGroupSettings();
-            if (invite) inviteInput?.focus();
+            if (invite) void tick().then(() => inviteInput?.focus());
           }}
         />
       {/key}
@@ -4043,6 +4085,9 @@
       profile = { user: targetUser, x: position.x, y: position.y };
     }}
     onMarkRead={(targetChannel) => markSidebarDmRead(targetChannel)}
+    onMarkUnread={canMarkUnread(unreadFor(dmContextMenu.channel))
+      ? (target) => markUnread(target)
+      : undefined}
     onNotice={(message) => {
       saveNotice = message;
     }}
@@ -4189,139 +4234,143 @@
       </button>
     </section>
 
-    <section class="group-dm-setting">
-      <label class="form-field">
-        <span>{$t('ui_add_a_friend_33275c37')}</span>
-        <input
-          bind:this={inviteInput}
-          bind:value={groupInviteHandle}
-          placeholder="@friend@example.net"
-          autocomplete="off"
-        />
-        <small>{$t('ui_any_member_can_invite_one_of_their_existing_f_112079d9')}</small>
-      </label>
-      <button
-        class="secondary-button"
-        type="button"
-        disabled={groupBusy || !groupInviteHandle.trim()}
-        onclick={addGroupMember}>{$t('ui_add_9fd728c6')}</button
-      >
-    </section>
+    {#if !renameOnly}
+      <section class="group-dm-setting">
+        <label class="form-field">
+          <span>{$t('ui_add_a_friend_33275c37')}</span>
+          <input
+            bind:this={inviteInput}
+            bind:value={groupInviteHandle}
+            placeholder="@friend@example.net"
+            autocomplete="off"
+          />
+          <small>{$t('ui_any_member_can_invite_one_of_their_existing_f_112079d9')}</small>
+        </label>
+        <button
+          class="secondary-button"
+          type="button"
+          disabled={groupBusy || !groupInviteHandle.trim()}
+          onclick={addGroupMember}>{$t('ui_add_9fd728c6')}</button
+        >
+      </section>
 
-    <section class="group-dm-setting e2ee-setting">
-      <div>
-        <strong>{$t('ui_end_to_end_encryption_1b3f0f02')}</strong>
-        {#if channel?.encryption_mode === 'e2ee'}
-          <small>
-            {channel.encryption_state === 'rekeying'
-              ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
-              : $t('ui_on_encrypted_with_participant_identities_unve_ff54b617')}
-          </small>
-          {#if e2eeSafetyNumber}<code class="e2ee-safety-number">{e2eeSafetyNumber}</code>{/if}
-        {:else}
-          <small> {$t('ui_optional_and_permanent_disables_server_messag_7a6492df')} </small>
-        {/if}
-      </div>
-      {#if channel?.encryption_mode !== 'e2ee' && groupOwner && e2eeActivationEnabled}
-        <button
-          class="secondary-button"
-          type="button"
-          disabled={groupBusy}
-          onclick={enableEncryption}>{$t('ui_turn_on_5a1f096a')}</button
-        >
-      {:else if channel?.encryption_state === 'rekeying' && groupOwner}
-        <button
-          class="secondary-button"
-          type="button"
-          disabled={groupBusy}
-          onclick={rekeyEncryption}>{$t('ui_secure_changes_41e8dec7')}</button
-        >
-      {/if}
-      {#if channel?.encryption_mode === 'e2ee'}
-        <button
-          class="secondary-button"
-          type="button"
-          onclick={() => {
-            groupDialog?.close();
-            encryptedAppsOpen = true;
-          }}>{$t('ui_manage_apps_75f86663')}</button
-        >
-      {/if}
-    </section>
-
-    <section class="group-dm-members" aria-labelledby="group-members-heading">
-      <div class="dm-friend-picker-heading">
-        <strong id="group-members-heading">{$t('ui_members_1044a4c0')}</strong>
-        <small>{channel ? (channel.recipients?.length ?? 0) + 1 : 0}</small>
-      </div>
-      {#each [...(currentUser ? [currentUser] : []), ...(channel?.recipients ?? [])] as member (entityKey(member))}
-        {@const memberKey = entityKey(member)}
-        {@const self = currentUser && sameEntity(currentUser, member)}
-        {@const owner =
-          channel?.owner_id === member.id && channel.owner_domain === member.origin_domain}
-        <div class="group-dm-member">
-          <button
-            type="button"
-            class="group-member-profile"
-            aria-haspopup="menu"
-            onclick={(event) => {
-              groupDialog?.close();
-              openProfile(member, event);
-            }}
-            oncontextmenu={(event) => memberMenu.open(member, event)}
-            onkeydown={(event) => memberMenu.open(member, event)}
-            onpointerenter={(event) => {
-              if (event.pointerType !== 'touch') hoveredGroupMemberKey = memberKey;
-            }}
-            onpointerleave={() => {
-              if (hoveredGroupMemberKey === memberKey) hoveredGroupMemberKey = null;
-            }}
-          >
-            <span class="avatar avatar-small">
-              {#if member.avatar_hash}
-                <AnimatedAssetImage
-                  src={assetUrl(member.avatar_hash, 'thumbnail_128', member)}
-                  kind="avatar"
-                  hovered={hoveredGroupMemberKey === memberKey}
-                />
-              {:else}{member.username.slice(0, 1).toUpperCase()}{/if}
-            </span>
-            <span
-              ><strong>{userDisplayName(member)}</strong><small
-                >{self ? $t('ui_you_08b04193') : userPublicHandle(member)}</small
-              ></span
-            >
-            {#if owner}
-              <small class="owner-badge">{$t('ui_owner_4b1b8aa3')}</small>
-            {/if}
-          </button>
-          {#if !self && !owner && groupOwner}
-            <button
-              class="group-member-action"
-              type="button"
-              disabled={groupBusy}
-              aria-label={`Remove ${userDisplayName(member)} from the group`}
-              onclick={() => removeGroupMember(member)}
-              ><Icon name="trash" size={16} />{$t('ui_remove_c3812fc4')}</button
-            >
+      <section class="group-dm-setting e2ee-setting">
+        <div>
+          <strong>{$t('ui_end_to_end_encryption_1b3f0f02')}</strong>
+          {#if channel?.encryption_mode === 'e2ee'}
+            <small>
+              {channel.encryption_state === 'rekeying'
+                ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
+                : $t('ui_on_encrypted_with_participant_identities_unve_ff54b617')}
+            </small>
+            {#if e2eeSafetyNumber}<code class="e2ee-safety-number">{e2eeSafetyNumber}</code>{/if}
+          {:else}
+            <small> {$t('ui_optional_and_permanent_disables_server_messag_7a6492df')} </small>
           {/if}
         </div>
-      {/each}
-    </section>
+        {#if channel?.encryption_mode !== 'e2ee' && groupOwner && e2eeActivationEnabled}
+          <button
+            class="secondary-button"
+            type="button"
+            disabled={groupBusy}
+            onclick={enableEncryption}>{$t('ui_turn_on_5a1f096a')}</button
+          >
+        {:else if channel?.encryption_state === 'rekeying' && groupOwner}
+          <button
+            class="secondary-button"
+            type="button"
+            disabled={groupBusy}
+            onclick={rekeyEncryption}>{$t('ui_secure_changes_41e8dec7')}</button
+          >
+        {/if}
+        {#if channel?.encryption_mode === 'e2ee'}
+          <button
+            class="secondary-button"
+            type="button"
+            onclick={() => {
+              groupDialog?.close();
+              encryptedAppsOpen = true;
+            }}>{$t('ui_manage_apps_75f86663')}</button
+          >
+        {/if}
+      </section>
+
+      <section class="group-dm-members" aria-labelledby="group-members-heading">
+        <div class="dm-friend-picker-heading">
+          <strong id="group-members-heading">{$t('ui_members_1044a4c0')}</strong>
+          <small>{channel ? (channel.recipients?.length ?? 0) + 1 : 0}</small>
+        </div>
+        {#each [...(currentUser ? [currentUser] : []), ...(channel?.recipients ?? [])] as member (entityKey(member))}
+          {@const memberKey = entityKey(member)}
+          {@const self = currentUser && sameEntity(currentUser, member)}
+          {@const owner =
+            channel?.owner_id === member.id && channel.owner_domain === member.origin_domain}
+          <div class="group-dm-member">
+            <button
+              type="button"
+              class="group-member-profile"
+              aria-haspopup="menu"
+              onclick={(event) => {
+                groupDialog?.close();
+                openProfile(member, event);
+              }}
+              oncontextmenu={(event) => memberMenu.open(member, event)}
+              onkeydown={(event) => memberMenu.open(member, event)}
+              onpointerenter={(event) => {
+                if (event.pointerType !== 'touch') hoveredGroupMemberKey = memberKey;
+              }}
+              onpointerleave={() => {
+                if (hoveredGroupMemberKey === memberKey) hoveredGroupMemberKey = null;
+              }}
+            >
+              <span class="avatar avatar-small">
+                {#if member.avatar_hash}
+                  <AnimatedAssetImage
+                    src={assetUrl(member.avatar_hash, 'thumbnail_128', member)}
+                    kind="avatar"
+                    hovered={hoveredGroupMemberKey === memberKey}
+                  />
+                {:else}{member.username.slice(0, 1).toUpperCase()}{/if}
+              </span>
+              <span
+                ><strong>{userDisplayName(member)}</strong><small
+                  >{self ? $t('ui_you_08b04193') : userPublicHandle(member)}</small
+                ></span
+              >
+              {#if owner}
+                <small class="owner-badge">{$t('ui_owner_4b1b8aa3')}</small>
+              {/if}
+            </button>
+            {#if !self && !owner && groupOwner}
+              <button
+                class="group-member-action"
+                type="button"
+                disabled={groupBusy}
+                aria-label={`Remove ${userDisplayName(member)} from the group`}
+                onclick={() => removeGroupMember(member)}
+                ><Icon name="trash" size={16} />{$t('ui_remove_c3812fc4')}</button
+              >
+            {/if}
+          </div>
+        {/each}
+      </section>
+    {/if}
     {#if groupError}<p class="form-error" role="alert">{groupError}</p>{/if}
-    <footer>
-      <button
-        class="group-leave-button"
-        type="button"
-        disabled={groupBusy}
-        onclick={() => channel && leaveGroup(channel)}
-      >
-        <Icon name="logout" size={17} />{$t('ui_leave_group_3475393d')}
-      </button>
-      <button class="secondary-button" type="button" onclick={() => groupDialog?.close()}
-        >{$t('ui_done_11a6767d')}</button
-      >
-    </footer>
+    {#if !renameOnly}
+      <footer>
+        <button
+          class="group-leave-button"
+          type="button"
+          disabled={groupBusy}
+          onclick={() => channel && leaveGroup(channel)}
+        >
+          <Icon name="logout" size={17} />{$t('ui_leave_group_3475393d')}
+        </button>
+        <button class="secondary-button" type="button" onclick={() => groupDialog?.close()}
+          >{$t('ui_done_11a6767d')}</button
+        >
+      </footer>
+    {/if}
   </form>
 </dialog>
 
@@ -4342,12 +4391,19 @@
     grid-column: 1/-1;
   }
 
+  .group-dm-dialog h2 {
+    overflow-wrap: anywhere;
+  }
+
   .group-title-button {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     column-gap: 0.45rem;
     min-width: 0;
+    min-height: 44px;
+    user-select: none;
+    -webkit-touch-callout: none;
     padding: 0.25rem 0.4rem;
     border: 0;
     border-radius: 0.5rem;
@@ -4357,9 +4413,15 @@
     cursor: pointer;
   }
 
-  .group-title-button:hover,
+  .group-title-button:enabled:hover,
   .group-title-button:focus-visible {
     background: var(--accent-soft);
+  }
+
+  @media (hover: hover) and (pointer: fine) {
+    .group-title-button:not(:hover, :focus-visible) :global(svg) {
+      visibility: hidden;
+    }
   }
 
   .group-title-button span {
@@ -4383,6 +4445,9 @@
     .group-title-button {
       padding-inline: 0;
       column-gap: 0.25rem;
+    }
+    .group-title-button strong {
+      font-size: 0.85rem;
     }
     .channel-title .channel-mark {
       display: none;

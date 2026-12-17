@@ -3,10 +3,17 @@ import type { Message, UserSummary } from './types';
 import { tombstoneMessage } from './message-deletions';
 import { revokeMedia, releaseMedia, resetMediaRestrictions } from '$lib/media/content-revocation';
 import { isNativeDesktop, nativeInvoke } from '$lib/platform/native';
+import {
+  suspendDeviceCache,
+  prepareDeviceCache,
+  sharedCacheCheck,
+  invalidateDeviceCache
+} from './device-cache';
 import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
 export interface ContentSafetyUpdate {
   sequence?: string;
+  deleted?: boolean;
   message_refs: string[];
   attachment_refs: string[];
   state: 'pending_review' | 'removed' | 'hidden' | 'released' | 'unavailable';
@@ -22,6 +29,17 @@ let sync: Promise<void> | null = null;
 let generation = 0;
 let syncingGeneration = 0;
 let resyncRequested = false;
+const deletedMessages = new SvelteSet<string>();
+export function recordDeletedMessages(refs: ReadonlySet<string>) {
+  if (!refs.size) return;
+  for (const ref of refs) {
+    freshMessages.delete(ref);
+    releasedMessages.delete(ref);
+    deletedMessages.add(ref);
+  }
+  invalidateDeviceCache(refs);
+}
+
 const freshMessages = new SvelteMap<string, string>();
 const freshAttachments = new SvelteSet<string>();
 const unavailableMessages = new SvelteSet<string>();
@@ -109,6 +127,7 @@ export function permitsSafetyRestoration(message: Message): boolean {
 export function acceptAuthorizedMessage(message: Message, requestRevision: number): boolean {
   if (
     requestRevision !== contentSafety.revision ||
+    deletedMessages.has(entityRef(message)) ||
     message.deleted_at ||
     message.safety_state ||
     message.safety_locked ||
@@ -197,7 +216,7 @@ export function cachedContentRestricted(entry: {
 }): boolean {
   const refs = cachedContentReferences({ entry });
   return (
-    refs.messageRefs.some((ref) => messages[ref]) ||
+    refs.messageRefs.some((ref) => deletedMessages.has(ref) || messages[ref]) ||
     refs.attachmentRefs.some((ref) => attachments[ref])
   );
 }
@@ -211,13 +230,15 @@ export function cachedContentMustPurge(entry: {
   const terminal = (restriction?: Restriction) =>
     restriction?.state === 'removed' || restriction?.state === 'hidden';
   return (
-    refs.messageRefs.some((ref) => terminal(messages[ref])) ||
+    refs.messageRefs.some((ref) => deletedMessages.has(ref) || terminal(messages[ref])) ||
     refs.attachmentRefs.some((ref) => terminal(attachments[ref]))
   );
 }
 
 export function applyContentSafetyUpdate(value: unknown): void {
   if (!validUpdate(value)) throw new Error('The content safety update is invalid.');
+  if (value.deleted === true && value.state === 'unavailable')
+    recordDeletedMessages(new SvelteSet(value.message_refs));
   const update =
     value.state === 'unavailable'
       ? {
@@ -258,8 +279,10 @@ export function applyContentSafetyUpdate(value: unknown): void {
   };
   messages = apply(messages, update.message_refs);
   attachments = apply(attachments, update.attachment_refs);
-  if (update.state !== 'released') revokeMedia(update.attachment_refs);
-  else releaseMedia(update.attachment_refs.filter((ref) => !attachments[ref]));
+  if (update.state !== 'released') {
+    invalidateDeviceCache(new SvelteSet([...update.message_refs, ...update.attachment_refs]));
+    revokeMedia(update.attachment_refs);
+  } else releaseMedia(update.attachment_refs.filter((ref) => !attachments[ref]));
   if (isNativeDesktop()) {
     void nativeInvoke('native_revoke_media', {
       attachmentRefs: update.attachment_refs.filter((ref) => attachments[ref]),
@@ -280,6 +303,8 @@ function persist(): void {
 }
 
 export function protectMessage(message: Message): Message {
+  if (deletedMessages.has(entityRef(message)))
+    return tombstoneMessage(message, message.deleted_at ?? undefined);
   const attachmentRestriction = (message.attachments ?? [])
     .map((attachment) => attachments[entityRef(attachment)])
     .find(Boolean);
@@ -327,13 +352,54 @@ export function hideReportedMessage(message: Message): void {
   });
 }
 
+type Delta = {
+  changes: ContentSafetyUpdate[];
+  checked: number;
+  edits: Record<string, string>;
+  bindings: Record<string, string>;
+};
+function validateDelta(delta: Delta, count: number) {
+  if (
+    delta.checked !== count ||
+    !Array.isArray(delta.changes) ||
+    !delta.changes.every((change) => validUpdate(change) && change.state !== 'released') ||
+    !delta.edits ||
+    typeof delta.edits !== 'object' ||
+    Array.isArray(delta.edits) ||
+    !delta.bindings ||
+    typeof delta.bindings !== 'object' ||
+    Array.isArray(delta.bindings)
+  )
+    throw new Error('Invalid cache sync response');
+}
+
 export async function reconcileSafetyReferences(
   messageRefs: string[],
-  attachmentRefs: string[]
+  attachmentRefs: string[],
+  legacy = false
 ): Promise<void> {
   const { api, ApiError } = await import('$lib/api/client');
   const count = Math.max(messageRefs.length, attachmentRefs.length);
-  for (let offset = 0; offset < count; offset += 200) {
+  for (let offset = 0; offset < count;) {
+    if (!legacy) {
+      const ids = new SvelteSet(messageRefs.slice(offset, offset + 1024));
+      const files = new SvelteSet(attachmentRefs.slice(offset, offset + 1024));
+      const body = JSON.stringify({ message_refs: [...ids], attachment_refs: [...files] });
+      try {
+        const delta = await sharedCacheCheck(account, body, () =>
+          api<Delta>('/safety/cache-sync', { method: 'POST', body })
+        );
+        validateDelta(delta, ids.size + files.size);
+        // Vault restoration can race a newer gateway restriction. Only a
+        // cursor reconciliation or explicit release can clear an existing hold.
+        for (const change of delta.changes) applyContentSafetyUpdate(change);
+        offset += 1024;
+        continue;
+      } catch (error) {
+        if (!(error instanceof ApiError && [404, 405].includes(error.status))) throw error;
+        legacy = true;
+      }
+    }
     try {
       const result = await api<{ items: ContentSafetyUpdate[] }>('/safety/content-status', {
         method: 'POST',
@@ -344,6 +410,7 @@ export async function reconcileSafetyReferences(
       });
       if (!Array.isArray(result.items)) throw new Error('The content safety response is invalid.');
       for (const update of result.items) applyContentSafetyUpdate(update);
+      offset += 200;
     } catch (error) {
       if (error instanceof ApiError && [404, 405].includes(error.status)) return;
       throw error;
@@ -356,6 +423,7 @@ export function invalidateContentSafety(reason?: 'reconnecting'): void {
     reason === 'reconnecting' &&
     (contentSafety.ready || contentSafety.resuming) &&
     !contentSafety.error;
+  suspendDeviceCache();
   generation += 1;
   contentSafety.ready = false;
   contentSafety.error = '';
@@ -388,6 +456,7 @@ export function syncContentSafety(user: UserSummary): Promise<void> {
   contentSafety.error = '';
   sync = (async () => {
     if (account !== nextAccount) {
+      deletedMessages.clear();
       account = nextAccount;
       resetMediaRestrictions();
       messages = {};
@@ -415,24 +484,94 @@ export function syncContentSafety(user: UserSummary): Promise<void> {
         cursor = stored.cursor;
       }
     }
+    let stagger = contentSafety.resuming;
+    async function requestSync<T>(send: () => Promise<T>) {
+      if (stagger) {
+        stagger = false;
+        await new Promise((resolve) => setTimeout(resolve, Math.random() * 750));
+        if (requestedGeneration !== generation)
+          throw new DOMException('Session changed', 'AbortError');
+      }
+      return send();
+    }
     const { api, ApiError } = await import('$lib/api/client');
+    const { chatEntities } = await import('$lib/stores/entities.svelte');
+    const { purgeSafetyE2EEState, vaultCacheReferences } = await import('$lib/e2ee/client');
+    if (requestedGeneration !== generation) return;
+    const [cache, vault] = await Promise.all([
+      prepareDeviceCache(nextAccount),
+      vaultCacheReferences(user)
+    ]);
+    if (requestedGeneration !== generation) return;
+    const timeline = chatEntities.messages.values;
+    const checked = {
+      messages: new SvelteSet([
+        ...vault.messageRefs,
+        ...(cache?.messageRefs ?? []),
+        ...timeline
+          .filter((message) => message.origin_domain !== '' || !message.id.startsWith('pending-'))
+          .map(entityRef)
+      ]),
+      attachments: new SvelteSet([
+        ...vault.attachmentRefs,
+        ...(cache?.attachmentRefs ?? []),
+        ...timeline.flatMap((message) => (message.attachments ?? []).map(entityRef))
+      ])
+    };
+    const ids = [...checked.messages].sort(),
+      files = [...checked.attachments].sort();
+    const count = Math.max(ids.length, files.length);
+    type Page = { items: ContentSafetyUpdate[]; next_cursor: string; has_more: boolean };
     let next = cursor;
+    let first: Page | undefined;
+    const changes: ContentSafetyUpdate[] = [];
+    const beforeMessages = messages;
+    const beforeAttachments = attachments;
+    const inventory: Record<string, { edited: string | null; attachments: string[] }> = {};
+    const bindings: Record<string, string> = {};
+    let legacy = false;
+    for (let offset = 0; offset < count; offset += 1024) {
+      const message_refs = ids.slice(offset, offset + 1024);
+      const attachment_refs = files.slice(offset, offset + 1024);
+      const body = JSON.stringify({
+        after: offset === 0 ? next : undefined,
+        message_refs,
+        attachment_refs
+      });
+      try {
+        const delta = await sharedCacheCheck(nextAccount, body, () =>
+          requestSync(() => api<Page & Delta>('/safety/cache-sync', { method: 'POST', body }))
+        );
+        if (requestedGeneration !== generation) return;
+        validateDelta(delta, message_refs.length + attachment_refs.length);
+        if (!offset) first = delta;
+        changes.push(...delta.changes);
+        for (const ref of message_refs)
+          inventory[ref] = { edited: delta.edits[ref] ?? null, attachments: [] };
+        for (const ref of attachment_refs)
+          if (delta.bindings[ref]) bindings[ref] = delta.bindings[ref];
+      } catch (error) {
+        if (!(error instanceof ApiError && [404, 405].includes(error.status))) throw error;
+        legacy = true;
+        break;
+      }
+    }
     try {
       for (;;) {
-        const page = await api<{
-          items: ContentSafetyUpdate[];
-          next_cursor: string;
-          has_more: boolean;
-        }>(`/safety/client-state?after=${encodeURIComponent(next)}&limit=200`);
+        const path = '/safety/client-state?after=' + encodeURIComponent(next) + '&limit=200';
+        const page: Page =
+          first ??
+          (await sharedCacheCheck(nextAccount, path, () => requestSync(() => api<Page>(path))));
+        first = undefined;
         if (requestedGeneration !== generation) return;
         if (
           !Array.isArray(page.items) ||
+          typeof page.has_more !== 'boolean' ||
           !/^\d+$/.test(page.next_cursor) ||
           BigInt(page.next_cursor) < BigInt(next) ||
           (page.has_more && page.next_cursor === next)
-        ) {
+        )
           throw new Error('The content safety response is invalid.');
-        }
         for (const item of page.items) applyContentSafetyUpdate(item);
         next = page.next_cursor;
         if (!page.has_more) break;
@@ -440,20 +579,39 @@ export function syncContentSafety(user: UserSummary): Promise<void> {
     } catch (error) {
       if (!(error instanceof ApiError && [404, 405].includes(error.status))) throw error;
     }
-    const { chatEntities } = await import('$lib/stores/entities.svelte');
+    if (legacy) {
+      await reconcileSafetyReferences(ids, files, true);
+    } else {
+      const deniedFiles = new SvelteSet<string>();
+      for (const change of changes) {
+        applyContentSafetyUpdate(change);
+        for (const ref of change.message_refs) delete inventory[ref];
+        for (const ref of change.attachment_refs) {
+          delete bindings[ref];
+          deniedFiles.add(ref);
+        }
+      }
+      for (const [file, parent] of Object.entries(bindings))
+        if (Object.hasOwn(inventory, parent)) inventory[parent].attachments.push(file);
+      applyContentSafetyUpdate({
+        state: 'released',
+        reason: 'This content is available.',
+        message_refs: Object.keys(inventory).filter(
+          (ref) => !messages[ref] || messages[ref] === beforeMessages[ref]
+        ),
+        attachment_refs: files.filter(
+          (ref) =>
+            !deniedFiles.has(ref) &&
+            (!attachments[ref] || attachments[ref] === beforeAttachments[ref])
+        )
+      });
+    }
     if (requestedGeneration !== generation) return;
-    const timeline = chatEntities.messages.values;
-    await reconcileSafetyReferences(
-      timeline
-        .filter((message) => message.origin_domain !== '' || !message.id.startsWith('pending-'))
-        .map(entityRef),
-      timeline.flatMap((message) => (message.attachments ?? []).map(entityRef))
-    );
-    const { purgeSafetyE2EEState } = await import('$lib/e2ee/client');
+    await cache?.finish(legacy ? {} : inventory);
     do {
       if (requestedGeneration !== generation) return;
       resyncRequested = false;
-      await purgeSafetyE2EEState(user);
+      await purgeSafetyE2EEState(user, checked);
       if (isNativeDesktop()) {
         await nativeInvoke('native_revoke_media', {
           attachmentRefs: Object.keys(attachments),

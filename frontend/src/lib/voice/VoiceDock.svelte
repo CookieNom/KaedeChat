@@ -18,7 +18,8 @@
   import { entityKey, entityRef } from '$lib/chat/refs';
   import { guildMemberOutranks } from '$lib/chat/moderation';
   import { userDisplayName } from '$lib/chat/users';
-  import type { Channel } from '$lib/chat/types';
+  import type { Channel, UserSummary } from '$lib/chat/types';
+  import { assetUrl } from '$lib/media/assets';
   import { chatEntities as entities } from '$lib/stores/entities.svelte';
   import { authenticatedGateway } from '$lib/gateway/runtime.svelte';
   import ScreenShareDialog from './ScreenShareDialog.svelte';
@@ -109,6 +110,19 @@
     };
   });
   let revision = $state(0);
+  let mutingFeedback = $state(false);
+
+  async function muteFeedback() {
+    if (!voice.possibleFeedback || !voice.microphone || mutingFeedback) return;
+    mutingFeedback = true;
+    try {
+      await safely(() =>
+        voice.pushToTalkRequired ? voice.stopPushToTalk() : voice.toggleMicrophone()
+      );
+    } finally {
+      mutingFeedback = false;
+    }
+  }
   let elapsedClock = $state(Date.now());
   let error = $state('');
   let videoDegraded = $state(false);
@@ -276,6 +290,8 @@
       connecting: voice.connecting,
       encrypted: voice.encrypted,
       microphone: voice.microphone,
+      possibleFeedback: voice.possibleFeedback,
+      silentMicrophone: voice.silentMicrophone,
       deafened: voice.deafened,
       camera: voice.camera,
       cameraAvailable: voice.cameraAvailable,
@@ -397,8 +413,14 @@
   );
   const participantCards = $derived.by(() => {
     if (!isNativeDesktop() || !view.connected || occupants.length === 0) {
+      const roster = new Map(
+        occupants.map((occupant) => [occupant.identity, occupantKey(occupant)])
+      );
       return view.participants.map((participant) => ({
         ...participant,
+        user: participant.local
+          ? entities.currentUser
+          : entities.users.get(roster.get(participant.identity) ?? participant.identity),
         priority: view.prioritySpeakers.has(participant.identity)
       }));
     }
@@ -409,15 +431,15 @@
         .map((participant) => [participant.identity, participant])
     );
     return occupants.map((occupant) => {
-      const local =
-        entities.currentUser?.id === occupant.user_id &&
-        entities.currentUser?.origin_domain === occupant.user_domain;
+      const local = isCurrentStageOccupant(occupant);
+      const user = entities.users.get(occupantKey(occupant));
       const liveParticipant = local ? localParticipant : liveParticipants.get(occupant.identity);
       const priority = view.prioritySpeakers.has(occupant.identity);
       return {
         key: occupant.identity,
         identity: occupant.identity,
-        name: stageOccupantName(occupant),
+        user,
+        name: userDisplayName(user),
         local,
         speaking: priority || (liveParticipant?.speaking ?? false),
         microphone:
@@ -537,8 +559,8 @@
     }
   });
 
-  function stageOccupantName(occupant: VoiceOccupant): string {
-    return userDisplayName(entities.users.get(`${occupant.user_id}@${occupant.user_domain}`));
+  function occupantKey(occupant: VoiceOccupant) {
+    return `${occupant.user_id}@${occupant.user_domain}`;
   }
 
   function isCurrentStageOccupant(occupant: VoiceOccupant): boolean {
@@ -554,7 +576,7 @@
     if (!channel?.guild_id || !channel.guild_domain) return false;
     const guild = entities.guilds.get(`${channel.guild_id}@${channel.guild_domain}`);
     const currentUser = entities.currentUser;
-    const target = entities.users.get(`${occupant.user_id}@${occupant.user_domain}`);
+    const target = entities.users.get(occupantKey(occupant));
     if (!guild || !currentUser || !target) return false;
     const guildMembers = entities.members.values.filter(
       (member) =>
@@ -1198,6 +1220,21 @@
   }
 </script>
 
+{#snippet participantAvatar(user: UserSummary | null | undefined, name: string)}
+  {@const src = user?.avatar_hash ? assetUrl(user.avatar_hash, 'thumbnail_128', user) : ''}
+  {#if src}
+    {#key src}
+      <img
+        class="voice-avatar"
+        {src}
+        alt=""
+        onerror={(event) => event.currentTarget.setAttribute('hidden', '')}
+      />
+    {/key}
+  {/if}
+  <span>{name.slice(0, 1).toUpperCase()}</span>
+{/snippet}
+
 {#snippet stageGroup(title: string, people: VoiceOccupant[])}
   {#if people.length}
     <section class="stage-participant-group" aria-label={title}>
@@ -1205,12 +1242,14 @@
       <div class="stage-participant-list">
         {#each people as occupant (`${occupant.user_id}@${occupant.user_domain}`)}
           {@const self = isCurrentStageOccupant(occupant)}
+          {@const user = entities.users.get(occupantKey(occupant))}
+          {@const name = userDisplayName(user)}
           <article class="stage-participant">
             <span class="stage-participant-avatar" aria-hidden="true">
-              {stageOccupantName(occupant).slice(0, 1).toUpperCase()}
+              {@render participantAvatar(user, name)}
             </span>
             <div>
-              <strong>{stageOccupantName(occupant)}</strong>
+              <strong>{name}</strong>
               {#if self}<small>{$t('ui_you_08b04193')}</small>{/if}
             </div>
             {#if !self && view.connected}<ListeningVolume
@@ -1292,7 +1331,11 @@
         <Icon name="camera-flip" size={18} />
       </button>
     {/if}
-    <span class="video-tile-name">{tile.name}{tile.local ? $t('ui_you_9d84cd48') : ''}</span>
+    <span class="video-tile-name"
+      >{tile.local && tile.nativeFrame
+        ? $t('ui_you_08b04193')
+        : tile.name + (tile.local ? $t('ui_you_9d84cd48') : '')}</span
+    >
   </article>
 {/snippet}
 
@@ -1508,7 +1551,7 @@
                 </span>
               {/if}
               <div class="participant-avatar" aria-hidden="true">
-                {participant.name.slice(0, 1).toUpperCase()}
+                {@render participantAvatar(participant.user, participant.name)}
               </div>
               <div class="participant-name">
                 <strong>{participant.name}</strong>
@@ -1565,6 +1608,24 @@
   </main>
 
   {#if view.connected}
+    {#if view.silentMicrophone}
+      <div class="voice-permission-notice feedback-warning" role="status">
+        <span>{$t('voice_silent_microphone')}</span>
+        <button class="secondary" onclick={() => voice.dismissSilentMicrophone()}>
+          {$t('ui_dismiss_48845bff')}
+        </button>
+      </div>
+    {:else if view.possibleFeedback}
+      <div class="voice-permission-notice feedback-warning" role="status">
+        <span>{$t('voice_possible_feedback')}</span>
+        <button class="secondary" disabled={mutingFeedback} onclick={muteFeedback}>
+          {$t('ui_mute_microphone_2d1be690')}
+        </button>
+        <button class="secondary" onclick={() => voice.dismissFeedback()}>
+          {$t('ui_dismiss_48845bff')}
+        </button>
+      </div>
+    {/if}
     {#if isStageChannel && currentStageVoiceState}
       <div class="stage-self-actions" role="status">
         {#if currentStageVoiceState.suppressed}
@@ -1606,21 +1667,29 @@
       <button
         class:active={view.camera}
         class="control-button"
-        disabled={!view.canStream || (!view.camera && !view.cameraAvailable)}
+        disabled={view.cameraSwitching ||
+          !view.canStream ||
+          (!view.camera && !view.cameraAvailable)}
+        aria-busy={view.cameraSwitching}
         aria-pressed={view.camera}
         aria-label={view.camera
           ? $t('ui_turn_camera_off_2050f56d')
           : $t('ui_turn_camera_on_95e9fb56')}
-        title={!view.canStream
-          ? $t('ui_you_do_not_have_permission_to_use_video_in_th_b3e90649')
-          : !view.camera && !view.cameraAvailable
-            ? 'No cameras available'
-            : view.camera
-              ? $t('ui_camera_off_ce3ef745')
-              : $t('ui_camera_on_071a189a')}
+        title={view.cameraSwitching
+          ? $t('ui_loading_ba3bbbe1')
+          : !view.canStream
+            ? $t('ui_you_do_not_have_permission_to_use_video_in_th_b3e90649')
+            : !view.camera && !view.cameraAvailable
+              ? 'No cameras available'
+              : view.camera
+                ? $t('ui_camera_off_ce3ef745')
+                : $t('ui_camera_on_071a189a')}
         onclick={() => safely(() => voice.toggleCamera())}
       >
-        <Icon name={view.camera ? 'video' : 'video-off'} size={21} />
+        <Icon
+          name={view.cameraSwitching ? 'clock' : view.camera ? 'video' : 'video-off'}
+          size={21}
+        />
       </button>
       <button
         class:active={view.screen}
@@ -1844,6 +1913,18 @@
     text-align: center;
   }
 
+  .feedback-warning {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: center;
+    gap: 0.5rem;
+    color: var(--text);
+  }
+  .feedback-warning button {
+    min-height: 2.5rem;
+  }
+
   .permission-prompt span {
     color: var(--text-muted);
   }
@@ -2034,6 +2115,15 @@
       var(--paper);
   }
 
+  .voice-stage:has(.video-grid) {
+    container-type: size;
+  }
+
+  .video-grid .video-tile {
+    min-height: min(210px, 100cqh);
+    max-height: 100cqh;
+  }
+
   .video-grid {
     display: grid;
     width: min(100%, 76rem);
@@ -2184,6 +2274,17 @@
     background: color-mix(in srgb, var(--paper-raised) 72%, var(--paper));
   }
 
+  .voice-avatar {
+    width: 100%;
+    height: 100%;
+    border-radius: 50%;
+    object-fit: cover;
+  }
+
+  .voice-avatar:not([hidden]) + span {
+    display: none;
+  }
+
   .stage-participant-avatar {
     display: grid;
     width: 2.25rem;
@@ -2224,7 +2325,8 @@
   .participant-card {
     position: relative;
     display: grid;
-    aspect-ratio: 4 / 3;
+    min-height: 210px;
+    grid-template-columns: minmax(0, 1fr);
     place-items: center;
     align-content: center;
     gap: 0.85rem;
@@ -2245,8 +2347,11 @@
   }
 
   .dm-stage .participant-card {
-    aspect-ratio: auto;
     min-height: min(210px, 100cqh);
+  }
+
+  .participant-card:not(.local),
+  .dm-stage .participant-card {
     gap: 0.4rem;
     padding: 0.4rem 0.65rem;
   }
@@ -2255,10 +2360,6 @@
     width: clamp(2.5rem, 38cqh, 5.25rem);
     height: auto;
     aspect-ratio: 1;
-  }
-
-  .dm-stage .participant-mic {
-    inset: 0.5rem auto auto 0.5rem;
   }
 
   @container (max-height: 6rem) {
@@ -2335,8 +2436,7 @@
 
   .participant-mic {
     position: absolute;
-    right: 0.7rem;
-    bottom: 0.7rem;
+    inset: 0.5rem auto auto 0.5rem;
     display: grid;
     width: 1.85rem;
     height: 1.85rem;
@@ -2384,6 +2484,8 @@
 
   .takeover-actions {
     display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
     gap: 0.6rem;
     margin-top: 0.35rem;
   }
@@ -2488,7 +2590,7 @@
       transform 120ms ease;
   }
 
-  .control-button:hover:not(:disabled) {
+  .control-button:not(.active):hover:not(:disabled) {
     background: color-mix(in srgb, var(--ink) 14%, transparent);
     transform: translateY(-1px);
   }
@@ -2548,6 +2650,10 @@
 
     .participant-grid {
       grid-template-columns: repeat(auto-fit, minmax(min(150px, 100%), 1fr));
+    }
+
+    .participant-card {
+      min-height: 12rem;
     }
 
     .voice-dock {

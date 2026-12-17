@@ -76,14 +76,14 @@ def test_generated_animation_hash_collection_uses_the_full_safe_output_budget() 
     rendered = json.dumps(
         {
             "DataRepresentation": "PreHashV2",
-            "Values": [edge_hash().value for _ in range(256)],
+            "Values": [edge_hash().value for _ in range(900)],
         }
     ).encode()
 
     assert len(rendered) > 64 * 1024
-    assert len(parse_generated_hashes(rendered)) == 256
+    assert len(parse_generated_hashes(rendered)) == 900
     with pytest.raises(PhotoDNAError, match="oversized"):
-        parse_generated_hashes(b" " * (384 * 1024 + 1))
+        parse_generated_hashes(b" " * (photodna_module.MAX_GENERATOR_RESPONSE_BYTES + 1))
 
 
 def test_match_response_preserves_only_bounded_incident_metadata() -> None:
@@ -896,7 +896,7 @@ async def test_local_match_preserves_exact_bytes_before_deleting_scanned_source(
     async def clean_scan(*_args: object) -> str:
         return "clean"
 
-    async def match(*_args: object) -> PhotoDNAFinding:
+    async def match(*_args: object, **_kwargs: object) -> PhotoDNAFinding:
         return finding
 
     monkeypatch.setattr(media_jobs, "clamav_scan", clean_scan)
@@ -1004,7 +1004,7 @@ async def test_photodna_input_rejection_is_terminal_without_match_report_or_retr
     async def clean_scan(*_args: object) -> str:
         return "clean"
 
-    async def reject(*_args: object) -> None:
+    async def reject(*_args: object, **_kwargs: object) -> None:
         raise PhotoDNAInputRejected("image is too large to scan safely")
 
     monkeypatch.setattr(media_jobs, "S3Storage", Storage)
@@ -1167,7 +1167,7 @@ async def test_legacy_reprocessing_persists_photodna_policy_rejection_once(
         async def put(self, *_args: object, **_kwargs: object) -> None:
             raise AssertionError("policy-rejected legacy bytes must never be promoted")
 
-    async def reject(*_args: object) -> None:
+    async def reject(*_args: object, **_kwargs: object) -> None:
         raise PhotoDNAInputRejected("animated image has too many frames to scan safely")
 
     monkeypatch.setattr(media_jobs, "S3Storage", Storage)
@@ -1271,7 +1271,7 @@ def test_photodna_enforces_30_second_animation_ceiling_and_two_lane_classificati
         photodna_module.inspect_image_for_photodna(too_long_gif.getvalue())
 
 
-async def test_scan_image_slices_long_animations_and_short_circuits_on_match(
+async def test_scan_image_decodes_animation_once_and_stops_matching_after_first_positive_batch(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     rendered = io.BytesIO()
@@ -1283,33 +1283,9 @@ async def test_scan_image_slices_long_animations_and_short_circuits_on_match(
         append_images=frames[1:],
         duration=50,
     )
-    observed_slices: list[tuple[int, int | None, str]] = []
-    first_slice_hash = distinct_edge_hash(0)
-
-    async def generate(
-        _data: bytes,
-        _settings: object,
-        *,
-        start_frame: int = 0,
-        end_frame: int | None = None,
-        lane: str = "fast",
-        redis: object = None,
-    ) -> list[photodna_module.PhotoDNAHash]:
-        observed_slices.append((start_frame, end_frame, lane))
-        return [distinct_edge_hash(start_frame)]
-
-    async def match(
-        hashes: list[photodna_module.PhotoDNAHash],
-        _settings: object,
-        *,
-        client: object = None,
-    ) -> list[photodna_module.PhotoDNAFinding | None]:
-        return [
-            photodna_module.PhotoDNAFinding(tracking_id="trk-1", flags=())
-            if hashes[0] == first_slice_hash
-            else None
-        ]
-
+    hashes = [distinct_edge_hash(i) for i in range(70)]
+    generate = AsyncMock(return_value=hashes)
+    match = AsyncMock(return_value=[photodna_module.PhotoDNAFinding(tracking_id="trk-1", flags=())])
     monkeypatch.setattr(photodna_module, "generate_edge_hashes", generate)
     monkeypatch.setattr(photodna_module, "match_hashes", match)
     configured = settings(
@@ -1318,8 +1294,36 @@ async def test_scan_image_slices_long_animations_and_short_circuits_on_match(
         photodna_sdk_root="/opt/photodna",
     )
 
+    with pytest.raises(photodna_module.PhotoDNAAnimationDeferred):
+        await photodna_module.scan_image(
+            rendered.getvalue(), configured, allow_slow_animation=False
+        )
+    generate.assert_not_awaited()
     finding = await photodna_module.scan_image(rendered.getvalue(), configured)
     assert finding is not None
     assert finding.tracking_id == "trk-1"
-    # Match on the first 64-frame slice short-circuits before hashing slice 2.
-    assert observed_slices == [(0, 64, "animation")]
+    generate.assert_awaited_once_with(rendered.getvalue(), configured, lane="animation", redis=None)
+    assert [item for call in match.await_args_list for item in call.args[0]] == hashes[:64]
+
+
+async def test_photo_admission_skips_frame_decoding_and_rejects_bad_worker_input(monkeypatch):
+    image = io.BytesIO()
+    first = Image.new("RGB", (160, 160), "red")
+    first.save(
+        image, format="WEBP", save_all=True, append_images=[Image.new("RGB", first.size, "blue")]
+    )
+    monkeypatch.setattr(
+        photodna_module, "load_frame_timing", lambda _: pytest.fail("decoded during admission")
+    )
+    assert (await photodna_module.inspect_scan_header(image.getvalue())).frames == 2
+    process = SimpleNamespace(
+        returncode=photodna_sdk.INVALID_IMAGE_EXIT_CODE,
+        communicate=AsyncMock(return_value=(b"", b"")),
+    )
+    monkeypatch.setattr(
+        photodna_module.asyncio, "create_subprocess_exec", AsyncMock(return_value=process)
+    )
+    with pytest.raises(PhotoDNAInputRejected):
+        await photodna_module.generate_edge_hashes(
+            image.getvalue(), settings(photodna_sdk_root="/test")
+        )

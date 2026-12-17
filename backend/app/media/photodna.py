@@ -15,15 +15,24 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal, cast
 
+import anyio
 import httpx
 from PIL import Image
 from redis.asyncio import Redis
 
 from app.core.settings import Settings
 from app.db.bot_models import AbuseReport
+from app.media.image_formats import (
+    ANIMATED_DURATION_FORMATS,
+    IMAGE_DATA_ERRORS,
+    check_image_layout,
+    frame_duration_ms,
+    load_frame_timing,
+)
 from app.media.photodna_dimensions import (
     ANIMATION_FRAME_SLICE_SIZE,
     FAST_LANE_MAX_FRAMES,
+    INVALID_IMAGE_EXIT_CODE,
     MAX_ANIMATION_DURATION_MS,
     MAX_ANIMATION_FRAME_PIXELS,
     MAX_ANIMATION_FRAMES,
@@ -42,10 +51,12 @@ MAX_RESPONSE_BYTES = 256 * 1024
 MAX_MATCH_FLAGS = 32
 EDGE_V2_DECODED_BYTES = 924
 MAX_ANIMATION_TOTAL_PIXELS = MAX_PHOTODNA_HASH_PIXELS
-MAX_GENERATOR_RESPONSE_BYTES = 384 * 1024
+# One child handles the full animation. Allow a quoted base64 Edge V2 hash
+# and separator per frame, plus the fixed JSON envelope.
+MAX_GENERATOR_RESPONSE_BYTES = MAX_ANIMATION_FRAMES * (EDGE_V2_DECODED_BYTES // 3 * 4 + 4) + 128
+_INSPECTION_LIMITER = anyio.CapacityLimiter(2)
 HASH_GENERATION_LIMITER = asyncio.Semaphore(1)
 HASH_LOCK_POLL_SECONDS = 0.05
-ANIMATED_DURATION_FORMATS = frozenset({"GIF", "WEBP", "PNG"})
 
 ScanLane = Literal["fast", "animation"]
 _LOCAL_LANE_LIMITERS: dict[tuple[ScanLane, int], asyncio.Semaphore] = {}
@@ -119,6 +130,10 @@ class PhotoDNARateLimited(PhotoDNAUnavailable):
     def __init__(self, message: str, *, retry_after_seconds: int = 30) -> None:
         super().__init__(message)
         self.retry_after_seconds = max(1, retry_after_seconds)
+
+
+class PhotoDNAAnimationDeferred(Exception):
+    """Move a slow upload to the animation queue before decoding any frames."""
 
 
 class PhotoDNAInputRejected(MediaValidationError):
@@ -515,8 +530,6 @@ async def generate_edge_hashes(
     data: bytes,
     settings: Settings,
     *,
-    start_frame: int = 0,
-    end_frame: int | None = None,
     lane: ScanLane = "fast",
     redis: Redis | None = None,
 ) -> list[PhotoDNAHash]:
@@ -533,10 +546,6 @@ async def generate_edge_hashes(
         "MKL_NUM_THREADS": "1",
     }
     command = [sys.executable, "-m", "app.media.photodna_sdk"]
-    if start_frame > 0:
-        command.extend(["--start-frame", str(start_frame)])
-    if end_frame is not None:
-        command.extend(["--end-frame", str(end_frame)])
     try:
         async with (
             asyncio.timeout(settings.photodna_hash_timeout_seconds),
@@ -559,6 +568,8 @@ async def generate_edge_hashes(
                 raise
     except TimeoutError:
         raise PhotoDNAUnavailable("PhotoDNA hash generation timed out") from None
+    if process.returncode == INVALID_IMAGE_EXIT_CODE:
+        raise PhotoDNAInputRejected("PhotoDNA could not decode the submitted image")
     if process.returncode != 0 or len(stdout) > MAX_GENERATOR_RESPONSE_BYTES:
         raise PhotoDNAUnavailable("PhotoDNA hash generation failed")
     return parse_generated_hashes(stdout)
@@ -658,21 +669,22 @@ def _animation_duration_ms(image: Image.Image, frames: int) -> int:
     total_ms = 0
     for frame_index in range(frames):
         image.seek(frame_index)
-        raw = getattr(image, "info", {}).get("duration")
-        if isinstance(raw, (int, float)) and not isinstance(raw, bool) and raw > 0:
-            total_ms += int(round(raw))
-        else:
-            total_ms += 100
+        load_frame_timing(image)
+        total_ms += frame_duration_ms(image)
         if total_ms > MAX_ANIMATION_DURATION_MS:
             return total_ms
     return total_ms
 
 
-def inspect_image_for_photodna(data: bytes) -> ImageScanInspection:
+def inspect_image_for_photodna(data: bytes, *, check_duration: bool = True) -> ImageScanInspection:
     """Validate bounds and classify an image into the fast or animation scan lane."""
 
     try:
         with Image.open(io.BytesIO(data)) as image:
+            try:
+                check_image_layout(image)
+            except ValueError as exc:
+                raise PhotoDNAInputRejected("unsupported image layout") from exc
             width, height = image.size
             frames = int(getattr(image, "n_frames", 1))
             if frames < 1 or frames > MAX_ANIMATION_FRAMES:
@@ -684,13 +696,13 @@ def inspect_image_for_photodna(data: bytes) -> ImageScanInspection:
                 raise PhotoDNAInputRejected("image is too large to scan safely")
             if frames > 1 and source_pixels > MAX_ANIMATION_FRAME_PIXELS:
                 raise PhotoDNAInputRejected("animated image is too large to scan safely")
-            duration_ms = _animation_duration_ms(image, frames)
+            duration_ms = _animation_duration_ms(image, frames) if check_duration else 0
     except PhotoDNAInputRejected:
         raise
     except Image.DecompressionBombError as exc:
         raise PhotoDNAInputRejected("image is too large to scan safely") from exc
-    except (OSError, ValueError) as exc:
-        raise PhotoDNAError("PhotoDNA could not read the image dimensions") from exc
+    except IMAGE_DATA_ERRORS as exc:
+        raise PhotoDNAInputRejected("PhotoDNA could not read the image dimensions") from exc
     if frames > 1 and duration_ms > MAX_ANIMATION_DURATION_MS:
         raise PhotoDNAInputRejected("animated image exceeds the 30-second limit")
     if width < MIN_NATIVE_IMAGE_DIMENSION or height < MIN_NATIVE_IMAGE_DIMENSION:
@@ -713,6 +725,16 @@ def inspect_image_for_photodna(data: bytes) -> ImageScanInspection:
         height=height,
         frames=frames,
         duration_ms=duration_ms,
+    )
+
+
+async def inspect_scan_header(data: bytes) -> ImageScanInspection:
+    # Pillow may traverse a container to determine n_frames. Limit even this
+    # work, and leave pixel decoding and duration enforcement to the admitted
+    # SDK process so rejected or deferred uploads never decode every frame.
+    return await anyio.to_thread.run_sync(
+        lambda: inspect_image_for_photodna(data, check_duration=False),
+        limiter=_INSPECTION_LIMITER,
     )
 
 
@@ -772,10 +794,13 @@ async def scan_image(
     *,
     redis: Redis | None = None,
     user_key: str | None = None,
+    allow_slow_animation: bool = True,
 ) -> PhotoDNAFinding | None:
     if not settings.photodna_enabled:
         return None
-    inspection = inspect_image_for_photodna(data)
+    inspection = await inspect_scan_header(data)
+    if not allow_slow_animation and inspection.lane == "animation":
+        raise PhotoDNAAnimationDeferred
     if inspection.ineligibility_reason is not None:
         # The native SDK cannot safely inspect images below its own input
         # floor. Publishing one as clean would turn that boundary into a
@@ -808,29 +833,19 @@ async def scan_image(
             settings=settings,
         )
 
-    async def scan_sliced() -> PhotoDNAFinding | None:
-        seen_hashes: set[PhotoDNAHash] = set()
+    async def scan_animation() -> PhotoDNAFinding | None:
+        # The isolated decoder walks the animation once, retaining only bounded
+        # hashes. Release its slot before any network requests.
+        hashes = await generate_edge_hashes(data, settings, lane="animation", redis=redis)
+        distinct = list(dict.fromkeys(hashes))
         async with httpx.AsyncClient(
             timeout=timeout,
             follow_redirects=False,
             trust_env=False,
         ) as client:
-            for start_frame in range(0, inspection.frames, ANIMATION_FRAME_SLICE_SIZE):
-                end_frame = min(inspection.frames, start_frame + ANIMATION_FRAME_SLICE_SIZE)
-                slice_hashes = await generate_edge_hashes(
-                    data,
-                    settings,
-                    start_frame=start_frame,
-                    end_frame=end_frame,
-                    lane="animation",
-                    redis=redis,
-                )
-                novel: list[PhotoDNAHash] = []
-                for item in slice_hashes:
-                    if item not in seen_hashes:
-                        seen_hashes.add(item)
-                        novel.append(item)
-                finding = await _match_hash_list(novel, settings, client=client)
+            for offset in range(0, len(distinct), ANIMATION_FRAME_SLICE_SIZE):
+                batch = distinct[offset : offset + ANIMATION_FRAME_SLICE_SIZE]
+                finding = await _match_hash_list(batch, settings, client=client)
                 if finding is not None:
                     return finding
         return None
@@ -851,5 +866,5 @@ async def scan_image(
             user_key=user_key,
             ttl_seconds=lock_ttl,
         ):
-            return await scan_sliced()
-    return await scan_sliced()
+            return await scan_animation()
+    return await scan_animation()

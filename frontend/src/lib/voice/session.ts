@@ -133,10 +133,12 @@ export class NativeVideoPresentation {
   #frames = new Map<string, DecodedNativeVideo>();
   #peers: NativeVoiceStatus['remote_participants'];
   #localScreen = false;
+  #localCamera = false;
 
   setStatus(status: NativeVoiceStatus, localShareStarting = false): void {
     const connected = status.state === 'connected' || status.state === 'media_error';
     this.#peers = connected ? status.remote_participants : {};
+    this.setLocalCamera(connected && status.camera === true);
     // A static desktop may produce its only frame before the start command resolves.
     if (!connected || status.screen || !localShareStarting) {
       this.setLocalScreen(connected && status.screen === true);
@@ -152,6 +154,11 @@ export class NativeVideoPresentation {
     }
   }
 
+  setLocalCamera(active: boolean): void {
+    this.#localCamera = active;
+    if (!active) this.#frames.delete('local-camera');
+  }
+
   setLocalScreen(active: boolean): void {
     this.#localScreen = active;
     if (!active) this.#frames.delete('local-screen');
@@ -162,13 +169,29 @@ export class NativeVideoPresentation {
   }
 
   applyFrame(frame: DecodedNativeVideo): void {
-    const key = frame.local ? 'local-screen' : `${frame.participant}:${frame.source}`;
+    if (frame.local && frame.source === Track.Source.Camera && !this.#localCamera) return;
+    const key = frame.local
+      ? frame.source === Track.Source.Camera
+        ? 'local-camera'
+        : 'local-screen'
+      : `${frame.participant}:${frame.source}`;
     if (frame.removed) this.#frames.delete(key);
     else this.#frames.set(key, frame);
   }
 
   tiles(): VoiceTile[] {
     const tiles: VoiceTile[] = [];
+    const camera = this.#frames.get('local-camera');
+    if (this.#localCamera && camera) {
+      tiles.push({
+        key: 'local-camera',
+        name: 'You',
+        identity: camera.participant,
+        source: Track.Source.Camera,
+        nativeFrame: camera.image,
+        local: true
+      });
+    }
     if (this.#localScreen) {
       const frame = this.#frames.get('local-screen');
       tiles.push({
@@ -515,6 +538,19 @@ export class VoiceSession extends EventTarget {
   #nativeRemoteParticipants: VoiceParticipant[] = [];
   #nativePrioritySpeakers = new Set<string>();
   #activeSpeakers = new Set<string>();
+  // Switching channels can create a new VoiceSession in the same client.
+  static #nextFeedbackAt = 0;
+  #feedbackVisible = false;
+  static #nextSilentMicAt = 0;
+  #micTimer?: ReturnType<typeof setInterval>;
+  #micEnergy?: number;
+  #micStart = 0;
+  #micLast = 0;
+  #micSilent = false;
+  #overlapPeer?: string;
+  #overlapStart = 0;
+  #lastOverlap = 0;
+
   #remoteAudio = new Set<HTMLMediaElement>();
   #listeningVolumes = new Map<string, number>();
   #audioOwners = new Map<HTMLMediaElement, { identity: string; stream: boolean }>();
@@ -540,6 +576,115 @@ export class VoiceSession extends EventTarget {
     this.#publishVoiceState = publishVoiceState;
     this.#mediaQuality = loadMediaQuality();
     this.room = this.#createRoom();
+  }
+
+  get silentMicrophone(): boolean {
+    return this.#micSilent;
+  }
+
+  dismissSilentMicrophone(): void {
+    this.#resetMicSignal();
+    this.#changed();
+  }
+
+  #resetMicSignal(): void {
+    this.#micSilent = false;
+    this.#micEnergy = undefined;
+  }
+
+  // WebRTC energy is cumulative. Only advancing samples with no added
+  // energy count as silence. A stopped or missing counter is inconclusive.
+  #observeMicSignal(energy: number, seconds: number): void {
+    if (energy !== this.#micEnergy || seconds <= this.#micLast || seconds - this.#micLast > 8) {
+      this.#micSilent = false;
+      this.#micEnergy = energy;
+      this.#micStart = seconds;
+    }
+    this.#micLast = seconds;
+    if (!this.#micSilent && seconds - this.#micStart >= 20) {
+      const now = performance.now();
+      if (now >= VoiceSession.#nextSilentMicAt) {
+        this.#micSilent = true;
+        VoiceSession.#nextSilentMicAt = now + 10 * 60 * 1000;
+      }
+    }
+  }
+
+  #monitorBrowserMic(): void {
+    if (this.#micTimer !== undefined) return;
+    let pending = false;
+    let source: string | undefined;
+    const room = this.room;
+    const microphone = () =>
+      room.localParticipant.getTrackPublication(Track.Source.Microphone)?.track;
+    const sample = async () => {
+      if (pending) return;
+      pending = true;
+      const track = microphone();
+      const visible = this.#micSilent;
+      try {
+        const stats = track && !track.isMuted ? await track.getRTCStatsReport() : undefined;
+        if (timer !== this.#micTimer || track !== microphone()) return;
+        const input =
+          stats &&
+          Array.from(stats.values()).find(
+            (item) => item.type === 'media-source' && item.kind === 'audio'
+          );
+        if (
+          !input ||
+          !Number.isFinite(input.totalAudioEnergy) ||
+          !Number.isFinite(input.totalSamplesDuration)
+        ) {
+          this.#resetMicSignal();
+        } else {
+          if (source !== input.id) this.#resetMicSignal();
+          source = input.id;
+          this.#observeMicSignal(input.totalAudioEnergy, input.totalSamplesDuration);
+        }
+      } catch {
+        if (timer === this.#micTimer) this.#resetMicSignal();
+      } finally {
+        pending = false;
+        if (timer === this.#micTimer && visible !== this.#micSilent) this.#changed();
+      }
+    };
+    const timer = setInterval(() => void sample(), 5000);
+    this.#micTimer = timer;
+    void sample();
+  }
+
+  get possibleFeedback(): boolean {
+    return this.#feedbackVisible;
+  }
+
+  dismissFeedback(): void {
+    this.#observeOverlap();
+    this.#changed();
+  }
+
+  // Require repeated, uninterrupted loud overlap with the same participant.
+  // A gap in speaker updates must not count as evidence of feedback.
+  #observeOverlap(peer?: string): void {
+    if (!peer || !this.connected || !this.microphone || this.deafened) {
+      this.#feedbackVisible = false;
+      this.#overlapPeer = undefined;
+      return;
+    }
+    const now = performance.now();
+    if (peer !== this.#overlapPeer || now - this.#lastOverlap > 1000) {
+      this.#feedbackVisible = false;
+      this.#overlapPeer = peer;
+      this.#overlapStart = now;
+    }
+    this.#lastOverlap = now;
+    if (
+      !this.#feedbackVisible &&
+      now >= VoiceSession.#nextFeedbackAt &&
+      now - this.#overlapStart >= 3000
+    ) {
+      this.#feedbackVisible = true;
+      VoiceSession.#nextFeedbackAt = now + 10 * 60 * 1000;
+    }
   }
 
   get voiceMediaPolicy(): VoiceMediaPolicy {
@@ -600,10 +745,18 @@ export class VoiceSession extends EventTarget {
     room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
       if (this.room !== room) return;
       this.#activeSpeakers = new Set(speakers.map((speaker) => speaker.identity));
+      const local = room.localParticipant;
+      this.#observeOverlap(
+        local.audioLevel >= 0.45 && this.#activeSpeakers.has(local.identity)
+          ? speakers.find((peer) => peer !== local && peer.audioLevel >= 0.45)?.identity
+          : undefined
+      );
       changed();
     });
     room.on(RoomEvent.Reconnecting, () => {
       if (this.room !== room) return;
+      this.#observeOverlap();
+      changed();
       desktopDiagnostics.record('voice', 'state.reconnecting', {}, 'warn');
     });
     room.on(RoomEvent.Reconnected, () => {
@@ -858,6 +1011,7 @@ export class VoiceSession extends EventTarget {
     if (!isNativeDesktop()) throw new Error('Native voice is unavailable.');
     if (this.connected || this.connecting) return;
     const generation = ++this.#connectGeneration;
+    this.cameraSwitching = false;
     this.screenPending = null;
     this.connecting = true;
     this.pushToTalkRequired = false;
@@ -938,8 +1092,8 @@ export class VoiceSession extends EventTarget {
         this.#listeningVolumes.set(JSON.stringify([identity, false]), volumes[0]);
         this.#listeningVolumes.set(JSON.stringify([identity, true]), volumes[1]);
       }
+      const peers = status.remote_participants ?? {};
       if (this.connected) {
-        const peers = status.remote_participants ?? {};
         if (!this.#nativeRoomJoined) playCallSound('join');
         else if (!status.deafened && !wasReconnecting) {
           const previous = new Set(this.#nativeRemoteParticipants.map((peer) => peer.identity));
@@ -948,15 +1102,17 @@ export class VoiceSession extends EventTarget {
         }
         this.#nativeRoomJoined = true;
       }
-      this.#nativeRemoteParticipants = Object.entries(status.remote_participants ?? {}).map(
-        ([identity, peer]) => ({
+      let loudPeer: string | undefined;
+      this.#nativeRemoteParticipants = Object.entries(peers).map(([identity, peer]) => {
+        if (peer.loud_overlap) loudPeer ??= identity;
+        return {
           ...peer,
           key: identity,
           identity,
           name: peer.name || identity,
           local: false
-        })
-      );
+        };
+      });
       this.#nativeMuted = status.muted ?? this.#nativeMuted;
       this.#nativeDeafened = status.deafened ?? this.#nativeDeafened;
       if (status.move_session_id !== undefined) this.moveSessionId = status.move_session_id;
@@ -973,6 +1129,12 @@ export class VoiceSession extends EventTarget {
         this.#nativeSpeakingUntil = 0;
       }
       this.#nativeSpeechFrames = status.speech_frames ?? 0;
+      this.#observeOverlap(this.#nativeSpeakingUntil > Date.now() ? loudPeer : undefined);
+      if (this.microphone && !this.deafened && status.silent_microphone && !spoke) {
+        this.#observeMicSignal(0, performance.now() / 1000);
+      } else {
+        this.#resetMicSignal();
+      }
       const statusFallback =
         status.state === 'media_error'
           ? 'Voice connected, but a media device failed. Check your microphone and output device.'
@@ -1011,7 +1173,13 @@ export class VoiceSession extends EventTarget {
             await new Promise((resolve) => setTimeout(resolve, 50));
             continue;
           }
-          if (frame.local && !this.screen && this.screenPending !== 'starting' && !frame.removed)
+          if (
+            frame.local &&
+            frame.source === Track.Source.ScreenShare &&
+            !this.screen &&
+            this.screenPending !== 'starting' &&
+            !frame.removed
+          )
             continue;
           this.#nativeVideo.applyFrame(frame);
           this.#changed();
@@ -1263,22 +1431,33 @@ export class VoiceSession extends EventTarget {
   }
 
   async toggleCamera(): Promise<void> {
-    if (!this.connected || !this.canStream) return;
+    if (!this.connected || !this.canStream || this.cameraSwitching) return;
     const enabled = !this.camera;
+    if (isNativeDesktop()) {
+      const generation = this.#connectGeneration;
+      this.cameraSwitching = true;
+      this.#changed();
+      try {
+        await nativeInvoke('native_voice_control', {
+          control: enabled ? 'camera_on' : 'camera_off'
+        });
+        if (generation !== this.#connectGeneration || !this.connected) return;
+        this.camera = enabled;
+        this.#nativeVideo.setLocalCamera(enabled);
+      } finally {
+        if (generation === this.#connectGeneration) {
+          this.cameraSwitching = false;
+          this.#changed();
+        }
+      }
+      return;
+    }
     const cameras = enabled ? await this.#listCameras() : [];
     if (enabled) {
       this.cameraAvailable = cameras.length > 0;
-      this.canFlipCamera = !isNativeDesktop() && cameras.length > 1;
+      this.canFlipCamera = cameras.length > 1;
       this.#changed();
       if (!this.cameraAvailable || !this.connected || !this.canStream) return;
-    }
-    if (isNativeDesktop()) {
-      await nativeInvoke('native_voice_control', {
-        control: enabled ? 'camera_on' : 'camera_off'
-      });
-      this.camera = enabled;
-      this.#changed();
-      return;
     }
     const camera = webCameraDefaults(this.#voiceMediaPolicy.video_quality_mode);
     if (!enabled) await this.#adaptiveVideo?.stopSource(Track.Source.Camera);
@@ -1575,6 +1754,7 @@ export class VoiceSession extends EventTarget {
   async disconnect(): Promise<void> {
     ++this.#microphoneGeneration;
     const generation = ++this.#connectGeneration;
+    this.cameraSwitching = false;
     this.screenPending = null;
     const adaptiveVideo = this.#adaptiveVideo;
     this.#adaptiveVideo = null;
@@ -1797,6 +1977,15 @@ export class VoiceSession extends EventTarget {
   }
 
   #changed(): void {
+    const active = this.connected && this.microphone && !this.deafened;
+    if (!active) this.#observeOverlap();
+    if (!active || this.pushToTalkRequired) {
+      if (this.#micTimer !== undefined) clearInterval(this.#micTimer);
+      this.#micTimer = undefined;
+      this.#resetMicSignal();
+    } else if (!isNativeDesktop()) {
+      this.#monitorBrowserMic();
+    }
     this.dispatchEvent(new Event('change'));
   }
 }
@@ -1879,8 +2068,9 @@ export function decodeNativeVideoFrame(bytes: Uint8Array): DecodedNativeVideo | 
   const identityLength = view.getUint16(12, true);
   const removed = view.getUint8(14) === 1;
   const sourceByte = format === 'KVD2' ? view.getUint8(15) : 0;
-  if (sourceByte > 2) return null;
-  const source = sourceByte === 0 ? Track.Source.Camera : Track.Source.ScreenShare;
+  if (sourceByte > 3) return null;
+  const source =
+    sourceByte === 0 || sourceByte === 3 ? Track.Source.Camera : Track.Source.ScreenShare;
   const imageOffset = headerSize + identityLength;
   if (imageOffset > bytes.byteLength) return null;
   const participant = new TextDecoder().decode(bytes.subarray(headerSize, imageOffset));
@@ -1889,7 +2079,7 @@ export function decodeNativeVideoFrame(bytes: Uint8Array): DecodedNativeVideo | 
   return {
     participant,
     source,
-    local: sourceByte === 2,
+    local: sourceByte === 2 || sourceByte === 3,
     removed,
     image: {
       width,

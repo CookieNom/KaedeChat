@@ -32,6 +32,19 @@ describe('attachment spoiler metadata', () => {
     expect(isAttachmentSpoiler(long)).toBe(true);
   });
 
+  it('removes a cancelled preview conversion without leaving a failed upload', async () => {
+    const { queue, read } = setup();
+    queue.add(
+      new File([], 'camera.dng'),
+      async () => {
+        throw new DOMException('Upload cancelled', 'AbortError');
+      },
+      () => true
+    );
+    await vi.waitFor(() => expect(read()).toHaveLength(0));
+    expect(api).not.toHaveBeenCalled();
+  });
+
   it('applies changes made during upload before exposing a sendable attachment', async () => {
     const { queue, read } = setup();
     let finish!: (ticket: UploadTicket) => void;

@@ -83,11 +83,28 @@ export interface UpdateTrackerLaneRequest {
   completed?: boolean;
 }
 
+export const trackerSorts = [
+  'manual',
+  'urgent',
+  'low',
+  'soonest',
+  'latest',
+  'newest',
+  'oldest',
+  'title',
+  'creator',
+  'assignee'
+] as const;
+export type TrackerSort = (typeof trackerSorts)[number];
+export const trackerDates = ['any', 'overdue', 'today', 'week', 'dated', 'undated'] as const;
+
 export interface TrackerFilters {
   query: string;
   priority: TrackerPriority | 'all';
   assignee: string;
-  hideCompleted: boolean;
+  creator: string;
+  due: (typeof trackerDates)[number];
+  status: 'all' | 'open' | 'completed';
 }
 
 export interface TrackerGatewayDispatch {

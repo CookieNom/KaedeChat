@@ -5,8 +5,8 @@
   "type": "module",
   "packageManager": "pnpm@10.34.0",
   "scripts": {
-    "dev": "vite --host 0.0.0.0",
-    "build": "vite build",
+    "dev": "node scripts/prepare-hevc.mjs && vite --host 0.0.0.0",
+    "build": "node scripts/prepare-hevc.mjs && vite build",
     "check:csp": "node scripts/verify-csp.mjs",
     "check:e2ee-wasm": "node scripts/verify-e2ee-wasm.mjs",
     "check": "svelte-kit sync && svelte-check --tsconfig ./tsconfig.json",
@@ -39,12 +39,17 @@
     }
   },
   "dependencies": {
+    "@hevcjs/core": "1.9.3",
+    "@hevcjs/mediabunny-plugin": "0.2.0",
+    "@jsquash/jxl": "1.3.0",
     "dompurify": "3.5.0",
     "emojibase-data": "17.0.0",
     "gifuct-js": "2.1.2",
+    "heic-to": "1.6.7",
     "intl-messageformat": "^11.2.15",
     "livekit-client": "2.24.1",
     "marked": "18.0.6",
+    "mediabunny": "1.66.8",
     "omggif": "1.0.10"
   },
   "devDependencies": {
@@ -69,7 +74,7 @@
     "svelte-check": "^4.7.7",
     "typescript": "^6.0.3",
     "typescript-eslint": "^8.22.0",
-    "vite": "^8.3.5",
+    "vite": "^8.3.7",
     "vitest": "^4.1.12"
   }
 }

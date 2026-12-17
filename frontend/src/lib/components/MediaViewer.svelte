@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { photoPreview, needsPhotoPreview } from '$lib/media/photo';
   import { t } from '$lib/ui/locale';
 
   import { userErrorMessage } from '$lib/api/client';
@@ -60,6 +61,7 @@
       ? attachment.content_type.startsWith('video/')
       : !!file && previewableMediaKind(file) === 'video'
   );
+  let reduced = $state(false);
   let localUrl = $state('');
   let previousFile: File | undefined;
   let loadError = $state('');
@@ -77,11 +79,35 @@
     if (localUrl) URL.revokeObjectURL(localUrl);
     previousFile = file;
     loadError = '';
-    localUrl = file ? URL.createObjectURL(file) : '';
+    if (!file || !needsPhotoPreview(file)) {
+      localUrl = file ? URL.createObjectURL(file) : '';
+      return;
+    }
+    localUrl = '';
+    let disposed = false;
+    void photoPreview(file)
+      .then((blob) => {
+        if (!disposed) localUrl = URL.createObjectURL(blob);
+      })
+      .catch(() => {
+        if (!disposed) loadError = $t('image_preview_error');
+      });
+    return () => {
+      disposed = true;
+    };
   });
 
   function mediaFailed(event: Event) {
     const target = event.currentTarget as HTMLImageElement | HTMLVideoElement;
+    if (
+      attachment &&
+      !reduced &&
+      /^image\/(heic|heif|tiff|avif|bmp|jxl)$/.test(attachment.content_type) &&
+      !target.dataset.mediaError
+    ) {
+      reduced = true;
+      return;
+    }
     loadError =
       target.dataset.mediaErrorMessage ??
       (file
@@ -91,6 +117,7 @@
 
   function retryMedia() {
     loadError = '';
+    reduced = false;
     mediaAttempt += 1;
   }
 
@@ -255,7 +282,11 @@
             {#if attachment}
               <VideoPlayer
                 variant="viewer"
-                authenticated={{ path: originalUrl, contentType: attachment.content_type }}
+                authenticated={{
+                  path: originalUrl,
+                  size: attachment.size,
+                  contentType: attachment.content_type
+                }}
                 label={filename}
                 onerror={mediaFailed}
               />
@@ -272,8 +303,18 @@
                 <img
                   oncontextmenu={(event) => menu?.open(event, event.currentTarget)}
                   use:authenticatedMedia={{
-                    path: originalUrl,
-                    contentType: attachment.content_type
+                    path: reduced
+                      ? attachmentMediaPath(
+                          attachment.origin_domain,
+                          attachment.id,
+                          'thumbnail_1024',
+                          attachment.history_media_url,
+                          attachment.private_media_url
+                        )
+                      : originalUrl,
+                    fullPreview: !reduced,
+                    size: attachment.size,
+                    contentType: reduced ? 'image/webp' : attachment.content_type
                   }}
                   onerror={mediaFailed}
                   alt={filename}

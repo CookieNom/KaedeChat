@@ -1,4 +1,7 @@
 <script lang="ts">
+  import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
+  let reportTarget = $state<{ ref: string; name: string } | null>(null);
+  let reportedRef = $state('');
   let saveNotice = $state('');
   import { guildLandingPath, rememberGuildChannel } from '$lib/navigation/guild-landing';
   import { presenceControl } from '$lib/stores/presence.svelte';
@@ -197,7 +200,7 @@
     type Dispatch,
     type GatewayClient
   } from '$lib/gateway/client';
-  import { authenticatedGateway } from '$lib/gateway/runtime.svelte';
+  import { authenticatedGateway, evictDeletedMessages } from '$lib/gateway/runtime.svelte';
   import { Permission } from '$lib/generated/permissions';
   import ComposerAutocomplete, {
     type Completion
@@ -217,7 +220,11 @@
   import EmojiPicker from '$lib/components/EmojiPicker.svelte';
   import GifPicker from '$lib/components/GifPicker.svelte';
   import Icon from '$lib/components/Icon.svelte';
-  import { markConversationsRead } from '$lib/notifications/read-actions';
+  import {
+    canMarkUnread,
+    markConversationUnread,
+    markConversationsRead
+  } from '$lib/notifications/read-actions';
   import MessageRow from '$lib/components/MessageRow.svelte';
   import MessageSearch from '$lib/components/MessageSearch.svelte';
   import PinnedMessagesPanel from '$lib/components/PinnedMessagesPanel.svelte';
@@ -1746,13 +1753,16 @@
     }
   }
 
-  async function markChannelRead(target: Channel) {
+  async function setChannelUnread(target: Channel, unread: boolean) {
     closeChannelMenu(true);
     if (
       !channelHasPermission(target, Permission.VIEW_CHANNEL) ||
       !channelHasPermission(target, Permission.READ_MESSAGE_HISTORY)
     )
       return;
+    if (markingRead) return;
+    if (unread) return markUnread(target);
+    markingRead = true;
     try {
       await markConversationsRead({ channel: entityRef(target) });
       if (channel && entityKey(channel) === entityKey(target)) manualUnreadPaused = false;
@@ -1761,6 +1771,8 @@
         caught,
         $t('ui_could_not_mark_the_channel_as_read_try_again_a173f51d')
       );
+    } finally {
+      markingRead = false;
     }
   }
 
@@ -2609,7 +2621,7 @@
     if (!update) return;
     const patch = (message: Message) =>
       applyReactionDispatch(message, eventName, payload, currentUser);
-    setMessages(messages.map(patch));
+    // The gateway updates the shared message list. Only patch separate copies here.
     pinnedMessages = pinnedMessages.map(patch);
     if (channel?.starter_message && entityKey(channel.starter_message) === entityKey(update)) {
       rememberThread({ ...channel, starter_message: patch(channel.starter_message) });
@@ -4202,46 +4214,49 @@
     );
   }
 
-  async function markMessageUnread(message: Message) {
+  function markMessageUnread(message: Message) {
+    return markUnread({ id: message.channel_id, origin_domain: message.channel_domain }, message);
+  }
+
+  async function markUnread(target: Pick<Channel, 'id' | 'origin_domain'>, message?: Message) {
+    if (markingRead) return;
     const generation = loadGeneration;
-    manualUnreadPaused = true;
-    readAcknowledgements.reset();
+    const active = channel && entityKey(channel) === entityKey(target);
+    const wasPaused = manualUnreadPaused;
+    markingRead = true;
+    readStateWarning = '';
+    if (active) {
+      manualUnreadPaused = true;
+      readAcknowledgements.reset();
+    }
     try {
-      const states = await api<ReadStateStatus[]>('/users/@me/read-states');
-      if (generation !== loadGeneration) return;
-      const current = states.find(
-        (s) => s.channel_id === message.channel_id && s.channel_domain === message.channel_domain
+      const saved = await markConversationUnread(
+        target,
+        () => generation === loadGeneration,
+        message
       );
-      await api(
-        `/channels/${encodeURIComponent(`${message.channel_id}@${message.channel_domain}`)}/ack`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            message_id: entityRef(message),
-            mark_unread: true,
-            read_version: current?.read_version ?? 0
-          })
-        }
-      );
-      if (generation !== loadGeneration) return;
-      const refreshed = await api<ReadStateStatus[]>('/users/@me/read-states');
-      if (generation !== loadGeneration) return;
-      setReadStates(refreshed);
-      const saved = refreshed.find(
-        (s) => s.channel_id === message.channel_id && s.channel_domain === message.channel_domain
-      );
-      visitUnreadCount = saved?.unread_count ?? null;
-      visitUnreadSince = saved?.first_unread_at ?? null;
-      visitReadVersion = saved?.read_version ?? 0;
+      if (!active || generation !== loadGeneration) return;
+      manualUnreadPaused = Boolean(saved?.unread);
+      if (!saved?.unread) return;
+      visitUnreadCount = saved.unread_count ?? null;
+      visitUnreadSince = saved.first_unread_at ?? null;
+      visitReadVersion = saved.read_version ?? 0;
       visitReadRef =
-        saved?.read_message_id && saved.read_message_domain
+        saved.read_message_id && saved.read_message_domain
           ? { id: saved.read_message_id, origin_domain: saved.read_message_domain }
           : null;
       visitReadInclusive = !visitReadRef;
-      if (!visitReadRef) visitReadRef = { id: message.id, origin_domain: message.origin_domain };
+      if (!visitReadRef && saved.first_unread_message_id && saved.first_unread_message_domain)
+        visitReadRef = {
+          id: saved.first_unread_message_id,
+          origin_domain: saved.first_unread_message_domain
+        };
     } catch (caught) {
-      manualUnreadPaused = false;
-      readStateWarning = userErrorMessage(caught, 'Could not mark the message unread. Try again.');
+      if (generation !== loadGeneration) return;
+      if (active) manualUnreadPaused = wasPaused;
+      error = userErrorMessage(caught, $t('chat_mark_unread_error'));
+    } finally {
+      markingRead = false;
     }
   }
 
@@ -5843,9 +5858,14 @@
     if (pinsOpen) void loadPins();
   }
 
-  async function togglePinnedMessage(message: Message, shouldPin: boolean) {
+  async function togglePinnedMessage(
+    message: Message,
+    shouldPin: boolean,
+    skipConfirmation = false
+  ) {
     if (!channel || !canPinMessages) return;
     if (
+      !skipConfirmation &&
       !window.confirm(
         shouldPin ? $t('ui_pin_this_message_befe11f0') : $t('ui_unpin_this_message_27c1a290')
       )
@@ -5991,11 +6011,10 @@
         { method: 'DELETE' }
       );
       if (generation !== loadGeneration || routeChannel !== channelId) return;
+      evictDeletedMessages(new SvelteSet([entityKey(message)]));
       setMessages(
         messages.map((item) =>
-          entityKey(item) === entityKey(message)
-            ? { ...item, content: null, deleted_at: new Date().toISOString() }
-            : item
+          entityKey(item) === entityKey(message) ? tombstoneMessage(item) : item
         )
       );
       if (editingMessage && entityKey(editingMessage) === entityKey(message)) finishEditing();
@@ -6418,6 +6437,18 @@
     if (value) acknowledgeLatestIfVisible();
   }
 </script>
+
+{#if reportTarget}
+  <ContentReportDialog
+    title={$t('report_forum_post')}
+    name={reportTarget.name}
+    target={{ type: 'forum_post', ref: reportTarget.ref }}
+    onClose={(submitted) => {
+      if (submitted && reportTarget) reportedRef = reportTarget.ref;
+      reportTarget = null;
+    }}
+  />
+{/if}
 
 <Toast message={saveNotice} onDismiss={() => (saveNotice = '')} />
 
@@ -7360,6 +7391,18 @@
                     <Icon name="message" size={30} />
                   </span>
                   <h1 id="forum-post-title">{channel.name}</h1>
+                  {#if reportedRef === entityKey(channel)}
+                    <span role="status">{$t('report_submitted')}</span>
+                  {:else}
+                    <button
+                      class="secondary-button"
+                      type="button"
+                      style="justify-self:start"
+                      onclick={() =>
+                        (reportTarget = { ref: entityKey(channel), name: channel.name ?? '' })}
+                      >{$t('report_forum_post')}</button
+                    >
+                  {/if}
                   {#if forumAppliedTags.length}
                     <div class="forum-post-tag-list" aria-label={$t('ui_post_tags_cfa09b7e')}>
                       {#each forumAppliedTags as tag (tag.id)}
@@ -8151,6 +8194,8 @@
   >
     {#if channelMenu.channel}
       {@const target = channelMenu.channel}
+      {@const targetKind =
+        target.type === 4 ? $t('ui_category_292c06f0') : $t('ui_channel_ce4683e7')}
       {@const canEditChannel = channelHasPermission(target, Permission.MANAGE_CHANNELS)}
       {@const canEditPermissions = channelHasPermission(target, Permission.MANAGE_ROLES)}
       {@const canManageChannelWebhooks =
@@ -8176,9 +8221,16 @@
           <span>{$t('ui_open_channel_c1d7ae27')}</span>
         </a>
       {/if}
-      {#if target.type !== 4 && target.last_message_id && channelHasPermission(target, Permission.VIEW_CHANNEL) && channelHasPermission(target, Permission.READ_MESSAGE_HISTORY)}
-        <button type="button" role="menuitem" tabindex="-1" onclick={() => markChannelRead(target)}>
-          <span>{$t('ui_mark_as_read_50c8b81f')}</span>
+      {@const readState = unreadFor(target)}
+      {#if target.type !== 4 && (readState?.unread || canMarkUnread(readState)) && channelHasPermission(target, Permission.VIEW_CHANNEL) && channelHasPermission(target, Permission.READ_MESSAGE_HISTORY)}
+        <button
+          type="button"
+          role="menuitem"
+          tabindex="-1"
+          disabled={markingRead}
+          onclick={() => setChannelUnread(target, !readState?.unread)}
+        >
+          <span>{readState?.unread ? $t('chat_mark_read') : $t('chat_mark_unread')}</span>
         </button>
       {/if}
       {#if canManageChannels && target.type === 4}
@@ -8203,7 +8255,7 @@
             >{canEditChannel || canEditPermissions
               ? $t('ui_edit_464c4ffd')
               : $t('ui_manage_5a234448')}
-            {target.type === 4 ? 'category' : 'channel'}</span
+            {targetKind}</span
           >
         </a>
       {/if}
@@ -8237,7 +8289,7 @@
         >
           <span
             >{$t('ui_delete_value0_8782b778', {
-              value0: String(target.type === 4 ? 'category' : 'channel')
+              value0: targetKind
             })}</span
           >
         </button>
@@ -8263,7 +8315,7 @@
         >
           <span
             >{$t('ui_copy_value0_id_e3110f2d', {
-              value0: String(target.type === 4 ? 'category' : 'channel')
+              value0: targetKind
             })}</span
           >
         </button>

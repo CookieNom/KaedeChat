@@ -4,7 +4,7 @@
   import type { TrackerAttachment } from '$lib/task-tracker/types';
   import ImageContextMenu from './ImageContextMenu.svelte';
   import MediaViewer from './MediaViewer.svelte';
-  import TaskImageReport from './TaskImageReport.svelte';
+  import ContentReportDialog from './ContentReportDialog.svelte';
   import { t } from '$lib/ui/locale';
   import Icon from './Icon.svelte';
 
@@ -21,7 +21,7 @@
   }: {
     attachment: TrackerAttachment;
     channelRef: string;
-    reportTarget?: { guildRef: string; context: string };
+    reportTarget?: { type: 'task'; ref: string; context: string };
     disabled: boolean;
     draggable?: boolean;
     dragging?: boolean;
@@ -186,7 +186,6 @@
         {loadImage}
         onReport={reportTarget && !reported ? () => (reporting = true) : undefined}
       />
-      {#if reported}<span role="status">{$t('report_submitted')}</span>{/if}
     {:else if busy}
       <div class="media-placeholder" role="status">Loading image…</div>
     {/if}
@@ -238,6 +237,11 @@
           ><Icon name="more" size={18} /></button
         >
       {/if}
+      {#if reported}
+        <span role="status">{$t('report_submitted')}</span>
+      {:else if reportTarget && (!url || attachment.type !== 'image')}
+        <button type="button" onclick={() => (reporting = true)}>{$t('report_attachment')}</button>
+      {/if}
       {#if openUrl}
         <a href={openUrl} target="_blank" rel="noopener noreferrer" draggable="false">Open</a>
       {:else if busy && !isMedia}
@@ -264,7 +268,8 @@
 {/if}
 
 {#if reporting && reportTarget}
-  <TaskImageReport
+  <ContentReportDialog
+    title={attachment.type === 'image' ? $t('report_image') : $t('report_attachment')}
     target={reportTarget}
     name={attachment.name}
     onClose={(submitted) => {

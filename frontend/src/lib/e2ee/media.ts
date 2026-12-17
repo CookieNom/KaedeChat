@@ -5,12 +5,7 @@ import {
   authenticatedMediaBlob,
   saveMediaBlob
 } from '$lib/media/authenticated';
-import { scrubImageMetadata } from '$lib/media/privacy-metadata';
-import {
-  assertMediaAvailable,
-  assertMediaBlobAvailable,
-  trackMediaBlob
-} from '$lib/media/content-revocation';
+import { prepareImageUpload, scrubImageMetadata } from '$lib/media/privacy-metadata';
 import {
   base64url,
   clearBytes,
@@ -91,7 +86,7 @@ export async function encryptFile(
   file: Blob & { name?: string; type: string },
   chunkSize = DEFAULT_CHUNK_SIZE
 ): Promise<{ ciphertext: Blob; manifest: EncryptedFileManifest }> {
-  file = await scrubImageMetadata(file);
+  file = await scrubImageMetadata(file instanceof File ? await prepareImageUpload(file) : file);
   if (!Number.isInteger(chunkSize) || chunkSize < 64 * 1024 || chunkSize > 1024 * 1024) {
     throw new TypeError('Invalid encrypted file chunk size.');
   }
@@ -288,14 +283,12 @@ export async function decryptEncryptedAttachment(
     historyMediaUrl,
     privateMediaUrl
   );
-  const ciphertext = await authenticatedMediaBlob(
+  return authenticatedMediaBlob(
     { path, contentType: 'application/octet-stream' },
-    manifest.ciphertext_size
+    manifest.ciphertext_size,
+    undefined,
+    (ciphertext) => decryptFile(ciphertext, manifest)
   );
-  assertMediaAvailable(path);
-  const plaintext = await decryptFile(ciphertext, manifest);
-  assertMediaBlobAvailable(ciphertext);
-  return trackMediaBlob(plaintext, path);
 }
 
 export async function downloadEncryptedFile(

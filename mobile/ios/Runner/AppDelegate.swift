@@ -4,6 +4,8 @@ import FirebaseMessaging
 import firebase_messaging
 import livekit_client
 import UIKit
+import ImageIO
+import UserNotifications
 import CallKit
 import AVFAudio
 import PushKit
@@ -86,10 +88,93 @@ import CryptoKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  private static func pasteImage(_ result: @escaping FlutterResult) {
+    // Read only on explicit paste. Keep encoded images off the platform channel.
+    let formats = ["com.compuserve.gif", "public.heic", "public.heif", "public.avif",
+                   "org.webmproject.webp", "public.jpeg", "public.png", "public.image"]
+    guard let provider = UIPasteboard.general.itemProviders.first(where: {
+      $0.hasItemConformingToTypeIdentifier("public.image")
+    }), let type = formats.first(where: { provider.hasItemConformingToTypeIdentifier($0) }) else {
+      result(nil)
+      return
+    }
+    // The temporary representation exists only for the duration of this
+    // background callback. Copy encoded files without decoding camera pixels.
+    provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+      let path = url.flatMap { Self.copyPastedImage($0) }
+      DispatchQueue.main.async { result(path) }
+    }
+  }
+
+  private static func copyPastedImage(_ sourceURL: URL) -> String? {
+    let options = [kCGImageSourceShouldCache: false] as CFDictionary
+    guard let size = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+          size > 0, size <= 100 * 1024 * 1024,
+          let source = CGImageSourceCreateWithURL(sourceURL as CFURL, options),
+          let sourceType = CGImageSourceGetType(source),
+          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options)
+            as? [CFString: Any],
+          let width = properties[kCGImagePropertyPixelWidth] as? Int,
+          let height = properties[kCGImagePropertyPixelHeight] as? Int,
+          width > 0, height > 0, width <= 100_000_000 / height else { return nil }
+    let type = sourceType as String
+    let formats = ["com.compuserve.gif": "gif", "public.png": "png", "public.jpeg": "jpg",
+                   "org.webmproject.webp": "webp", "public.heic": "heic",
+                   "public.heif": "heif", "public.avif": "avif"]
+    let file = FileManager.default.temporaryDirectory
+      .appendingPathComponent("kaede-upload-" + UUID().uuidString)
+      .appendingPathExtension(formats[type] ?? "png")
+    do {
+      if formats[type] != nil {
+        try FileManager.default.copyItem(at: sourceURL, to: file)
+      } else {
+        // Bound decoded memory when the pasteboard only offers another format.
+        let thumbnailOptions: [CFString: Any] = [
+          kCGImageSourceCreateThumbnailFromImageAlways: true,
+          kCGImageSourceCreateThumbnailWithTransform: true,
+          kCGImageSourceThumbnailMaxPixelSize: 4096,
+        ]
+        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary),
+              let png = UIImage(cgImage: image).pngData() else { return nil }
+        try png.write(to: file, options: .atomic)
+      }
+      return file.path
+    } catch {
+      try? FileManager.default.removeItem(at: file)
+      return nil
+    }
+  }
+
   func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
     recordDebugEvent("implicit_engine_initializing")
     GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
     recordDebugEvent("plugins_registered")
+    let storage = FlutterMethodChannel(
+      name: "chat.kaede.mobile/storage",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    storage.setMethodCallHandler { call, result in
+      guard call.method == "availableBytes" else { result(FlutterMethodNotImplemented); return }
+      DispatchQueue.global(qos: .utility).async {
+        let values = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())
+        let bytes = values?[.systemFreeSize] as? NSNumber
+        DispatchQueue.main.async { result(bytes) }
+      }
+    }
+    let clipboard = FlutterMethodChannel(
+      name: "chat.kaede.mobile/clipboard",
+      binaryMessenger: engineBridge.applicationRegistrar.messenger()
+    )
+    clipboard.setMethodCallHandler { call, result in
+      switch call.method {
+      case "hasImage":
+        result(UIPasteboard.general.hasImages)
+      case "pasteImage":
+        Self.pasteImage(result)
+      default:
+        result(FlutterMethodNotImplemented)
+      }
+    }
     let cues = FlutterMethodChannel(
       name: "chat.kaede.mobile/voice_cues",
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
@@ -249,6 +334,23 @@ import CryptoKit
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     pushState.setMethodCallHandler { call, result in
+      if call.method == "deliveredNotifications" {
+        UNUserNotificationCenter.current().getDeliveredNotifications { notifications in
+          var payloads = [String: String]()
+          for notification in notifications {
+            let request = notification.request
+            let info = request.content.userInfo
+            payloads[request.identifier] = (info["kaede_cleanup"] ?? info["payload"]) as? String
+          }
+          DispatchQueue.main.async { [payloads] in result(payloads) }
+        }
+        return
+      }
+      if call.method == "removeNotifications", let ids = call.arguments as? [String] {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ids)
+        result(nil)
+        return
+      }
       // Debug controls must remain available even if app-group setup failed.
       if call.method == "debugLog" {
         guard self.debugLoggingEnabled else { result(""); return }

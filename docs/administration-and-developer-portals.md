@@ -169,28 +169,39 @@ metadata.
 
 ### Reports and Trust & Safety
 
-Users can report a plaintext message they can access from its context menu,
-and follow the status of their own reports at `/reports`. The categories are
-fixed:
+Use the message, task or forum post menu to report content. In **My Reports**
+(`/reports`), follow the status of a report or select **Report other content**
+to report a user, bot, application, server, instance or invite by link, address or ID.
+
+Task reports include the saved title and description. Identify any relevant
+custom field or file in the details. Files and download links are excluded. Forum reports include
+the title and available plaintext opening text. Report the individual message
+to include an encrypted body, reply or message attachment. For child-safety
+reports, the server also links the opening message and preserves available
+attachments for restricted review.
+
+Available report categories include
 
 - child sexual abuse material (CSAM)
 - spam
 - harassment
 - hate
-- sexual content
-- violence
-- self-harm
+- revenge porn
+- unsolicited sexual content
+- Extreme Violence/Gore
+- glorifying or encouraging self-harm
 - impersonation
 - privacy
 - malware
 - illegal content
 - other
 
-When a report is submitted, the server rechecks the reporter's channel access.
+When a message is reported, the server rechecks the reporter's channel access.
 It then copies the message content, author reference, channel reference and
 message timestamp into the case, so later edits or deletion can't erase the
-review record. The reporter can't read the evidence snapshot, the assignee or
-the internal resolution.
+review record. The reporter can request the saved message text from My Reports
+when the source is available and unrestricted. The surrounding context,
+other evidence, assignee and internal resolution remain private.
 
 An E2EE message can be reported only after the reporter's client decrypts that
 specific message and the reporter confirms the selective disclosure. The case
@@ -202,13 +213,19 @@ included automatically.
 A report about a message in a channel hosted on another instance is forwarded
 to that instance, and the local copy is marked `awaiting_remote`. If the
 remote instance is unavailable or rejects it, the report isn't saved and the
-reporter sees an error. CSAM reports are never forwarded. They always stay
-with the reporter's home instance for child-safety review.
+reporter sees an error.
+
+For tasks and forum posts on a remote server, the guild's host checks the
+reporter's access and retrieves its own copy of the content. The home
+instance retries once after a temporary delivery failure. If the host
+doesn't support these reports or delivery remains unconfirmed, the home
+instance keeps the report for local review (`delivery=local_only`). CSAM reports are never forwarded.
+They always stay with the reporter's home instance for child-safety review.
 
 The Trust & Safety queue belongs to the instance; guild moderators don't
 receive it. Authorized staff can triage, review, request more information,
-record action or no action, mark duplicates and reopen cases. Each local user
-can submit at most 10 reports per hour.
+record action or no action, mark duplicates or false reports (`false_report`)
+and reopen cases. Each local user can submit at most 10 reports per hour.
 
 ### Child-safety review and external reporting
 
@@ -260,6 +277,7 @@ retention task also disposes of closed cases once these conditions hold.
 | `PATCH` | `/api/v1/administration/applications/{app}` | Activate or suspend an app |
 | `PATCH` | `/api/v1/administration/applications/{app}/directory` | Approve, remove, or place an App Directory listing |
 | `GET` | `/api/v1/administration/reports` | List reports |
+| `GET` | `/api/v1/administration/reports/queue` | Search and filter the paginated report queue |
 | `PATCH` | `/api/v1/administration/reports/{report}` | Update a report's status and resolution |
 | `POST` | `/api/v1/administration/reports/{report}/actions` | Record an enforcement action |
 | `GET` | `/api/v1/administration/reports/{report}/attachment/{variant}` | Download preserved attachment evidence |
@@ -279,6 +297,7 @@ retention task also disposes of closed cases once these conditions hold.
 | `POST` | `/api/v1/reports` | Submit a report |
 | `POST/PUT` | `/api/v1/reports/{report}/attachment-evidence` | Reserve or commit reporter-supplied attachment evidence |
 | `GET` | `/api/v1/reports/@me` | Read the reporter-safe case view |
+| `GET` | `/api/v1/reports/@me/{id}/message` | Retrieve available saved text from your own report |
 
 ## Developer Portal
 

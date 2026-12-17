@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { needsPhotoPreview, photoPreview } from '$lib/media/photo';
   import { t } from '$lib/ui/locale';
 
   import { onDestroy } from 'svelte';
@@ -7,6 +8,7 @@
 
   let { file }: { file: File } = $props();
   let objectUrl = $state('');
+  let unavailable = $state(false);
   let previous: File | null = null;
 
   const cleanName = $derived(displayAttachmentFilename(file.name));
@@ -23,6 +25,21 @@
     if (file === previous) return;
     if (objectUrl) URL.revokeObjectURL(objectUrl);
     previous = file;
+    unavailable = false;
+    if (needsPhotoPreview(file)) {
+      objectUrl = '';
+      let disposed = false;
+      void photoPreview(file)
+        .then((blob) => {
+          if (!disposed) objectUrl = URL.createObjectURL(blob);
+        })
+        .catch(() => {
+          if (!disposed) unavailable = true;
+        });
+      return () => {
+        disposed = true;
+      };
+    }
     if (previewableMediaKind(file) !== null) {
       objectUrl = URL.createObjectURL(file);
     } else {
@@ -35,7 +52,7 @@
   });
 </script>
 
-{#if mediaKind === 'image'}
+{#if mediaKind === 'image' && !unavailable}
   {#if objectUrl}
     <img src={objectUrl} alt={`Preview of ${cleanName}`} />
   {/if}

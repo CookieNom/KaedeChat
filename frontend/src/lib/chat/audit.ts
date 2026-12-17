@@ -627,7 +627,11 @@ function displayAuditValue(value: unknown): string {
     if (item.name != null) return String(item.name);
     if (item.id != null && item.origin_domain != null) return `${item.id}@${item.origin_domain}`;
     if (item.id != null) return String(item.id);
-    return JSON.stringify(value);
+    return (
+      Object.entries(item)
+        .map(([key, field]) => `${auditFieldLabel(key)}: ${displayAuditValue(field)}`)
+        .join(', ') || 'None'
+    );
   }
   return String(value);
 }
@@ -643,6 +647,44 @@ export function auditChangeDescription(change: AuditLogChange): string {
   }
   if (change.old_value == null) return displayAuditValue(change.new_value);
   return `${displayAuditValue(change.old_value)} → ${displayAuditValue(change.new_value)}`;
+}
+
+export function auditChangeRows(entry: AuditLogEntry, guild: Guild) {
+  return entry.changes.map((change) => {
+    const { key, old_value: before, new_value: after } = change;
+    if (
+      entry.target_type !== 'channel_order' ||
+      !before ||
+      !after ||
+      typeof before !== 'object' ||
+      typeof after !== 'object'
+    ) {
+      return { label: auditFieldLabel(key), description: auditChangeDescription(change) };
+    }
+
+    const channel = guild.channels?.find((item) => entityRef(item) === key);
+    function fieldValue(field: string, value: unknown) {
+      if (field === 'parent_id' && value != null) {
+        const category = guild.channels?.find(
+          (item) => item.id === String(value) && item.origin_domain === guild.origin_domain
+        );
+        if (category) return category.name;
+      }
+      return displayAuditValue(value);
+    }
+    const descriptions = [];
+    for (const field of new Set([...Object.keys(before), ...Object.keys(after)])) {
+      const from = (before as Record<string, unknown>)[field];
+      const to = (after as Record<string, unknown>)[field];
+      if (from === to) continue;
+      const label = field === 'parent_id' ? 'Category' : auditFieldLabel(field);
+      descriptions.push(`${label}: ${fieldValue(field, from)} → ${fieldValue(field, to)}`);
+    }
+    return {
+      label: channel ? `#${channel.name}` : key,
+      description: descriptions.join(' • ') || auditChangeDescription(change)
+    };
+  });
 }
 
 export function auditRelativeTime(value: string | Date, now = new Date()): string {

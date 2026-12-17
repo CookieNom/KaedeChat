@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { categories as reportReasons } from '$lib/reports/categories';
+  import ReportText, { type EmojiSnapshot } from '$lib/admin/ReportText.svelte';
   import RTCSettings from '$lib/admin/RTCSettings.svelte';
   import ChildSafetyQueue from '$lib/admin/ChildSafetyQueue.svelte';
   import Toast from '$lib/components/Toast.svelte';
@@ -14,7 +16,7 @@
   import VideoPlayer from '$lib/components/VideoPlayer.svelte';
   import Icon, { type IconName } from '$lib/components/Icon.svelte';
   import { authenticatedMedia, downloadAuthenticatedMedia } from '$lib/media/authenticated';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
 
   import VendorPane from '$lib/vendor/VendorPane.svelte';
   import type { Pane } from '$lib/vendor/panes';
@@ -74,12 +76,14 @@
     reporter_ref?: string | null;
     reporter_user?: ReportIdentity | null;
     subject_user?: ReportIdentity | null;
+    prior_reports?: Record<string, number> | null;
     target_type: string;
     target_ref: string;
     category: string;
     description: string | null;
     message_ref?: string | null;
     evidence: {
+      custom_emojis?: Record<string, EmojiSnapshot>;
       content?: string | null;
       author_ref?: string;
       channel_ref?: string;
@@ -92,6 +96,7 @@
     assigned_admin_ref?: string | null;
     created_at: string;
     updated_at?: string;
+    resolved_at?: string | null;
     resolution: string | null;
   }
 
@@ -234,7 +239,7 @@
       id: 'reports',
       label: $t('ui_reports_dacca3cb'),
       icon: 'shield',
-      description: $t('ui_triage_user_and_automated_safety_reports_dcb7ca15'),
+      description: $t('reports_intro'),
       capability: 'reports.read'
     },
     {
@@ -284,10 +289,16 @@
     'needs_information',
     'action_taken',
     'closed_no_action',
+    'false_report',
     'duplicate',
     'reopened'
   ];
-  const closedReportStatuses = new Set(['action_taken', 'closed_no_action', 'duplicate']);
+  const closedReportStatuses = new Set([
+    'action_taken',
+    'closed_no_action',
+    'false_report',
+    'duplicate'
+  ]);
   const roleOptions = ['administrator', 'trust_safety', 'bot_reviewer', 'operations', 'auditor'];
   let accountActionOptions: { value: AccountAction; label: string }[] = $derived([
     { value: 'none', label: $t('ui_no_account_restriction_5510f78d') },
@@ -360,15 +371,131 @@
   const visibleSections = $derived(
     sections.filter((section) => hasAdminCapability(me?.capabilities, section.capability))
   );
-  const visibleReports = $derived(
-    reports.filter((report) => {
-      const closed = closedReportStatuses.has(report.status);
-      return reportFilter === 'all' || (reportFilter === 'closed' ? closed : !closed);
-    })
+  // CSAM has a separate queue. Older reports retain their original category.
+  const categories = [...reportReasons.filter((reason) => reason !== 'csam'), 'sexual_content'];
+  const targets = [
+    'message',
+    'user',
+    'bot',
+    'application',
+    'guild',
+    'instance',
+    'invite',
+    'attachment',
+    'task',
+    'forum_post'
+  ];
+  const scopes = ['open', 'closed', 'all'] as const;
+  interface ReportPage {
+    items: Report[];
+    counts: Record<string, number>;
+    page: number;
+    size: number;
+    total: number;
+  }
+  let queue = $state<ReportPage>({ items: [], counts: {}, page: 1, size: 25, total: 0 });
+  let reportQuery = $state('');
+  let reportCategory = $state('');
+  let reportTarget = $state('');
+  let reportStatus = $state('');
+  let reportSort = $state('newest');
+  let expanded = $state('');
+  let requestedPage = 1;
+  let reportRequest = 0;
+  let searchTimer: ReturnType<typeof setTimeout> | undefined;
+  const filtered = $derived(
+    Boolean(reportQuery.trim() || reportCategory || reportTarget || reportStatus)
   );
-  const openReportCount = $derived(
-    reports.filter((report) => !closedReportStatuses.has(report.status)).length
+  const scopeCounts = $derived.by(() => {
+    const totals = { open: 0, closed: 0, all: 0 };
+    for (const [status, count] of Object.entries(queue.counts)) {
+      totals[closedReportStatuses.has(status) ? 'closed' : 'open'] += count;
+      totals.all += count;
+    }
+    return totals;
+  });
+  let openReportCount = $state(0);
+  const availableStatuses = $derived(
+    reportStatuses.filter(
+      (status) =>
+        reportFilter === 'all' || closedReportStatuses.has(status) === (reportFilter === 'closed')
+    )
   );
+  const pageCount = $derived(Math.ceil(queue.total / queue.size));
+  function reportDate(report: Report) {
+    return (
+      (reportSort === 'resolved'
+        ? report.resolved_at
+        : reportSort === 'updated'
+          ? report.updated_at
+          : null) || report.created_at
+    );
+  }
+
+  function reportMonth(report: Report) {
+    return new Date(reportDate(report)).toLocaleDateString(undefined, {
+      month: 'long',
+      year: 'numeric'
+    });
+  }
+
+  let queueControls = $state<HTMLElement>();
+
+  function changeQueue(page = 1, debounce = false) {
+    clearTimeout(searchTimer);
+    if (page !== queue.page && !debounce) queueControls?.scrollIntoView({ block: 'start' });
+    requestedPage = page;
+    expanded = '';
+    reportRequest++;
+    loading.reports = true;
+    if (debounce) searchTimer = setTimeout(() => void loadSection('reports'), 300);
+    else void loadSection('reports');
+  }
+
+  function resetFilters() {
+    reportQuery = reportStatus = reportCategory = reportTarget = '';
+    changeQueue();
+  }
+
+  function changeScope(scope: typeof reportFilter) {
+    reportFilter = scope;
+    reportStatus = '';
+    reportSort = scope === 'closed' ? 'resolved' : 'newest';
+    changeQueue();
+  }
+
+  async function loadReports() {
+    clearTimeout(searchTimer);
+    const request = ++reportRequest;
+    loading.reports = true;
+    sectionErrors.reports = undefined;
+    const params = new URLSearchParams({
+      scope: reportFilter,
+      page: String(requestedPage),
+      sort: reportSort,
+      query: reportQuery.trim(),
+      category: reportCategory,
+      target: reportTarget,
+      status: reportStatus
+    });
+    try {
+      const result = await api<ReportPage>(`/administration/reports/queue?${params}`);
+      if (request !== reportRequest) return;
+      syncReportDrafts(result.items);
+      queue = result;
+      requestedPage = result.page;
+      reports = result.items;
+      if (!reportQuery.trim() && !reportCategory && !reportTarget)
+        openReportCount = scopeCounts.open;
+      if (!reports.some((report) => report.id === expanded)) expanded = '';
+      loaded.reports = true;
+    } catch (error) {
+      if (request === reportRequest)
+        sectionErrors.reports = userErrorMessage(error, 'Could not load reports.');
+    } finally {
+      if (request === reportRequest) loading.reports = false;
+    }
+  }
 
   function can(capability: string): boolean {
     return hasAdminCapability(me?.capabilities, capability);
@@ -401,7 +528,9 @@
     reportDrafts = Object.fromEntries(
       nextReports.map((report) => [
         report.id,
-        { status: report.status, resolution: report.resolution ?? '' }
+        reports.some((old) => old.id === report.id && reportChanged(old))
+          ? reportDrafts[report.id]
+          : { status: report.status, resolution: report.resolution ?? '' }
       ])
     );
     enforcementDrafts = Object.fromEntries(
@@ -416,12 +545,26 @@
     );
   }
 
-  function retainReportIdentities(current: Report, updated: Report): Report {
-    return {
+  function applyReportUpdate(current: Report, updated: Report) {
+    const merged = {
       ...updated,
+      prior_reports: current.prior_reports,
       reporter_user: updated.reporter_user ?? current.reporter_user,
       subject_user: updated.subject_user ?? current.subject_user
     };
+    reports = reports.map((entry) => (entry.id === current.id ? merged : entry));
+    reportDrafts[current.id] = { status: updated.status, resolution: updated.resolution ?? '' };
+    const wasClosed = closedReportStatuses.has(current.status);
+    const isClosed = closedReportStatuses.has(updated.status);
+    if (isClosed)
+      enforcementDrafts[current.id] = {
+        account_action: 'none',
+        message_action: 'none',
+        reason: ''
+      };
+    if (wasClosed !== isClosed) {
+      openReportCount = Math.max(0, openReportCount + (isClosed ? -1 : 1));
+    }
   }
 
   function reportSubjectRef(report: Report): string | null {
@@ -641,6 +784,7 @@
 
   async function loadSection(section: View): Promise<void> {
     if (!me) return;
+    if (section === 'reports') return loadReports();
     loading[section] = true;
     sectionErrors[section] = undefined;
     try {
@@ -649,11 +793,7 @@
       } else if (section === 'overview') overview = await api('/administration/overview');
       else if (section === 'users') users = await api('/administration/users');
       else if (section === 'applications') apps = await api('/administration/applications');
-      else if (section === 'reports') {
-        const nextReports = await api<Report[]>('/administration/reports');
-        reports = nextReports;
-        syncReportDrafts(nextReports);
-      } else if (section === 'instances') {
+      else if (section === 'instances') {
         [blocks, instanceStats] = await Promise.all([
           api<Block[]>('/administration/instances/blocks'),
           api<InstanceStats[]>('/administration/instances/statistics')
@@ -861,6 +1001,7 @@
   }
 
   async function patchReport(report: Report): Promise<void> {
+    if (busyAction || loading.reports || !reportChanged(report)) return;
     clearFeedback();
     busyAction = `report:${report.id}`;
     try {
@@ -875,23 +1016,18 @@
           resolution: draft.resolution.trim() || null
         })
       });
-      const merged = retainReportIdentities(report, updated);
-      reports = reports.map((entry) => (entry.id === report.id ? merged : entry));
-      reportDrafts[report.id] = {
-        status: merged.status,
-        resolution: merged.resolution ?? ''
-      };
-      notice = `Report #${report.id} was updated.`;
-      await loadSection('overview');
+      applyReportUpdate(report, updated);
+      notice = $t('reports_saved', { id: report.id, status: $t('reports_' + updated.status) });
+      await Promise.all([loadReports(), can('admin.read') && loadSection('overview')]);
     } catch (caught) {
       showError(caught, 'Could not update the report.');
-      await loadSection('reports');
     } finally {
       busyAction = '';
     }
   }
 
   async function enforceReport(report: Report): Promise<void> {
+    if (busyAction || loading.reports || closedReportStatuses.has(report.status)) return;
     const draft = enforcementDrafts[report.id];
     const subject = reportSubjectRef(report);
     if (!draft || !subject || !hasEnforcementAction(report)) return;
@@ -921,17 +1057,7 @@
           })
         }
       );
-      const merged = retainReportIdentities(report, result.report);
-      reports = reports.map((entry) => (entry.id === report.id ? merged : entry));
-      reportDrafts[report.id] = {
-        status: merged.status,
-        resolution: merged.resolution ?? ''
-      };
-      enforcementDrafts[report.id] = {
-        account_action: 'none',
-        message_action: 'none',
-        reason: ''
-      };
+      applyReportUpdate(report, result.report);
       const deleted = result.enforcement.messages_deleted;
       const accountResult = result.enforcement.banned
         ? `Account banned.${result.enforcement.guild_memberships_removed ? ` Removed from ${result.enforcement.guild_memberships_removed} local guild(s).` : ''}`
@@ -943,7 +1069,8 @@
         : '';
       notice =
         `${accountResult}${deleted ? ` ${deleted} message(s) deleted.` : ''}${remoteResult}`.trim();
-      const refreshes = [loadSection('overview'), loadSection('users')];
+      const refreshes = [loadReports()];
+      if (can('admin.read')) refreshes.push(loadSection('overview'), loadSection('users'));
       if (can('audit.read')) refreshes.push(loadSection('audit'));
       await Promise.all(refreshes);
     } catch (caught) {
@@ -1038,11 +1165,21 @@
   onMount(() => {
     void loadAdministration();
     const reportRefresh = window.setInterval(() => {
-      if (view === 'reports' && me && !loading.reports && !document.hidden) {
+      if (
+        view === 'reports' &&
+        me &&
+        !loading.reports &&
+        !expanded &&
+        !busyAction &&
+        !document.hidden
+      ) {
         void loadSection('reports');
       }
     }, 15_000);
-    return () => window.clearInterval(reportRefresh);
+    return () => {
+      clearTimeout(searchTimer);
+      window.clearInterval(reportRefresh);
+    };
   });
 </script>
 
@@ -1111,7 +1248,7 @@
             class="icon-button"
             aria-label={`Refresh ${activeSection.label}`}
             title={`Refresh ${activeSection.label}`}
-            disabled={loading[view] || identityLoading}
+            disabled={loading[view] || identityLoading || !!busyAction}
             onclick={() => void refreshCurrent()}>↻</button
           >
           <a
@@ -1123,7 +1260,9 @@
       </header>
 
       {#if globalError}<div class="feedback error" role="alert">{globalError}</div>{/if}
-      {#if notice}<div class="feedback success" role="status">{notice}</div>{/if}
+      {#if notice && view !== 'reports'}<div class="feedback success" role="status">
+          {notice}
+        </div>{/if}
 
       {#if identityLoading}
         <section class="state-card" aria-live="polite">
@@ -1382,232 +1521,324 @@
       {:else if view === 'child-safety'}
         <ChildSafetyQueue capabilities={me?.capabilities ?? []} />
       {:else if view === 'reports'}
-        <div class="report-controls">
-          <div class="segmented" aria-label={$t('ui_report_filter_8908b6f8')}>
-            <button
-              type="button"
-              class:active={reportFilter === 'open'}
-              onclick={() => (reportFilter = 'open')}
-              >{$t('ui_open_ed077f3d')} <span>{openReportCount}</span></button
-            >
-            <button
-              type="button"
-              class:active={reportFilter === 'closed'}
-              onclick={() => (reportFilter = 'closed')}>{$t('ui_closed_c21ead06')}</button
-            >
-            <button
-              type="button"
-              class:active={reportFilter === 'all'}
-              onclick={() => (reportFilter = 'all')}>{$t('ui_all_a52ace42')}</button
-            >
+        <section class="report-controls" bind:this={queueControls}>
+          <div class="queue-line">
+            <div class="segmented" aria-label={$t('ui_report_filter_8908b6f8')}>
+              {#each scopes as scope (scope)}
+                <button
+                  type="button"
+                  class:active={reportFilter === scope}
+                  aria-pressed={reportFilter === scope}
+                  disabled={!!busyAction}
+                  onclick={() => reportFilter !== scope && changeScope(scope)}
+                >
+                  {$t('reports_' + scope)} <span>{scopeCounts[scope]}</span>
+                </button>
+              {/each}
+            </div>
+            {#if filtered}<button
+                type="button"
+                class="secondary-button"
+                disabled={!!busyAction}
+                onclick={resetFilters}>{$t('reports_reset')}</button
+              >{/if}
           </div>
-          <p>{$t('ui_encrypted_message_evidence_is_shown_only_when_15c2dfa5')}</p>
-        </div>
-        {#if visibleReports.length === 0}
+          <label class="search-field">
+            <Icon name="search" size={19} />
+            <input
+              type="search"
+              maxlength="150"
+              disabled={!!busyAction}
+              aria-label={$t('reports_search')}
+              placeholder={$t('reports_search')}
+              value={reportQuery}
+              oninput={(event) => {
+                reportQuery = event.currentTarget.value;
+                changeQueue(1, true);
+              }}
+            />
+          </label>
+          <div class="queue-options">
+            <label
+              >{reportFilter === 'closed' ? $t('reports_outcome') : $t('ui_status_920e413c')}
+              <select
+                disabled={!!busyAction}
+                bind:value={reportStatus}
+                onchange={async () => {
+                  await tick();
+                  changeQueue();
+                }}
+              >
+                <option value="">{$t('reports_any')}</option>
+                {#each availableStatuses as status (status)}
+                  <option value={status}
+                    >{$t('reports_' + status)} ({queue.counts[status] ?? 0})</option
+                  >
+                {/each}
+              </select>
+            </label>
+            <label
+              >{$t('reports_category')}
+              <select
+                disabled={!!busyAction}
+                bind:value={reportCategory}
+                onchange={async () => {
+                  await tick();
+                  changeQueue();
+                }}
+              >
+                <option value="">{$t('reports_any')}</option>
+                {#each categories as category (category)}<option value={category}
+                    >{$t('reports_' + category)}</option
+                  >{/each}
+              </select>
+            </label>
+            <label
+              >{$t('ui_target_978354db')}
+              <select
+                disabled={!!busyAction}
+                bind:value={reportTarget}
+                onchange={async () => {
+                  await tick();
+                  changeQueue();
+                }}
+              >
+                <option value="">{$t('reports_any')}</option>
+                {#each targets as target (target)}<option value={target}
+                    >{$t('reports_' + target)}</option
+                  >{/each}
+              </select>
+            </label>
+            <label
+              >{$t('ui_sort_bec69036')}
+              <select
+                disabled={!!busyAction}
+                bind:value={reportSort}
+                onchange={async () => {
+                  await tick();
+                  changeQueue();
+                }}
+              >
+                {#if reportFilter === 'closed'}<option value="resolved"
+                    >{$t('reports_recent')}</option
+                  >{/if}
+                <option value="newest">{$t('tracker_newest')}</option>
+                <option value="oldest">{$t('tracker_oldest')}</option>
+                <option value="updated">{$t('reports_updated')}</option>
+              </select>
+            </label>
+          </div>
+        </section>
+        {#snippet pagination()}
+          <div class="queue-line results">
+            <span role="status"
+              >{loading.reports
+                ? $t('reports_loading')
+                : $t('reports_range', {
+                    start: queue.total ? (queue.page - 1) * queue.size + 1 : 0,
+                    end: Math.min(queue.page * queue.size, queue.total),
+                    total: queue.total
+                  })}</span
+            >
+            {#if pageCount > 1}
+              <div class="page-buttons">
+                <button
+                  class="secondary-button"
+                  disabled={!!busyAction || loading.reports || queue.page <= 1}
+                  onclick={() => changeQueue(queue.page - 1)}>{$t('reports_previous')}</button
+                >
+                <span>{queue.page} / {pageCount}</span>
+                <button
+                  class="secondary-button"
+                  disabled={!!busyAction || loading.reports || queue.page >= pageCount}
+                  onclick={() => changeQueue(queue.page + 1)}>{$t('reports_next')}</button
+                >
+              </div>
+            {/if}
+          </div>
+        {/snippet}
+        {@render pagination()}
+        {#if reports.length === 0 && !loading.reports}
           <section class="empty-state panel">
-            <Icon name="shield" size={30} />
-            <h3>{$t('ui_no_value0_reports_cb513443', { value0: String(reportFilter) })}</h3>
-            <p>
-              {reportFilter === 'open'
-                ? $t('ui_there_are_no_safety_cases_waiting_for_review_4e885628')
-                : $t('ui_reports_matching_this_filter_will_appear_here_7f395142')}
-            </p>
+            <Icon name="shield" size={28} />
+            <h3>
+              {filtered ? $t('reports_none') : $t('reports_empty_' + reportFilter)}
+            </h3>
+            {#if filtered}<button
+                class="secondary-button"
+                disabled={!!busyAction}
+                onclick={resetFilters}>{$t('reports_reset')}</button
+              >{/if}
           </section>
         {:else}
-          <div class="report-list">
-            {#each visibleReports as report (report.id)}
-              <article class="report-card" class:automated={report.source === 'photodna'}>
-                <header>
-                  <div class="report-title">
-                    <span class:danger-badge={report.source === 'photodna'} class="badge"
-                      >{report.source === 'photodna'
-                        ? $t('ui_high_priority_child_safety_match_39ead0cd')
-                        : report.category.replaceAll('_', ' ')}</span
+          <div class="report-list" aria-busy={loading.reports}>
+            {#each reports as report, index (report.id)}
+              {@const closed = closedReportStatuses.has(report.status)}
+              {@const date = new Date(reportDate(report))}
+              {@const month = reportMonth(report)}
+              {#if reportFilter === 'closed' && (!index || month !== reportMonth(reports[index - 1]))}
+                <h3 class="month">{month}</h3>
+              {/if}
+              <article class="report-card" class:expanded={expanded === report.id}>
+                <button
+                  class="case-summary"
+                  type="button"
+                  aria-expanded={expanded === report.id}
+                  disabled={!!busyAction || loading.reports}
+                  onclick={() => (expanded = expanded === report.id ? '' : report.id)}
+                >
+                  <span class="summary-main">
+                    <span class="case-tags">
+                      <span
+                        class="case-status"
+                        class:closed
+                        class:false-report={report.status === 'false_report'}
+                        >{$t('reports_' + report.status)}</span
+                      >
+                      <strong>{$t('reports_' + report.category)}</strong>
+                      <small>{$t('reports_' + report.target_type)} · #{report.id}</small>
+                    </span>
+                    <span class="people"
+                      >{identityName(
+                        report.subject_user,
+                        reportSubjectRef(report) ?? report.target_ref
+                      )}
+                      <small>
+                        · {$t('ui_reporter_ed738fe8')}
+                        {identityName(report.reporter_user, report.reporter_ref ?? '—')}</small
+                      ></span
                     >
-                    {#if report.severity}<span class="badge danger-badge">{report.severity}</span
+                    {#if report.resolution || report.description}
+                      <span class="preview">{report.resolution || report.description}</span>
+                    {/if}
+                  </span>
+                  <span class="case-side">
+                    <time datetime={reportDate(report)}
+                      >{reportSort === 'resolved' && report.resolved_at
+                        ? $t('reports_closed_date')
+                        : reportSort === 'updated'
+                          ? $t('reports_modified')
+                          : $t('reports_filed')}
+                      {date.toLocaleDateString()}</time
+                    >
+                    <span class="case-link"
+                      >{expanded === report.id
+                        ? $t('reports_hide')
+                        : closed
+                          ? $t('reports_details')
+                          : $t('reports_review')}
+                      <Icon
+                        name={expanded === report.id ? 'chevron-down' : 'chevron-right'}
+                        size={16}
+                      /></span
+                    >
+                  </span>
+                </button>
+                {#if expanded === report.id}
+                  <div class="case-history">
+                    <span>{$t('reports_filed')} {new Date(report.created_at).toLocaleString()}</span
+                    >
+                    {#if report.resolved_at}<span
+                        >{$t('reports_closed_date')}
+                        {new Date(report.resolved_at).toLocaleString()}</span
                       >{/if}
-                    <h3>{$t('ui_report_value0_064ff921', { value0: String(report.id) })}</h3>
+                    {#if report.resolution}<p>
+                        <strong>{$t('ui_internal_resolution_note_188c05e1')}</strong>
+                        {report.resolution}
+                      </p>{/if}
+                    {#if report.encryption_mode?.startsWith('e2ee')}<small
+                        >{$t('ui_encrypted_message_evidence_is_shown_only_when_15c2dfa5')}</small
+                      >{/if}
                   </div>
-                  <time datetime={report.created_at}
-                    >{new Date(report.created_at).toLocaleString()}</time
-                  >
-                </header>
-                <div class="report-grid">
-                  <dl>
-                    <div>
-                      <dt>{$t('ui_target_978354db')}</dt>
-                      <dd>{report.target_type} · {report.target_ref}</dd>
-                    </div>
-                    <div>
-                      <dt>{$t('ui_reporter_ed738fe8')}</dt>
-                      <dd class="report-identity">
-                        <strong>
-                          {identityName(
-                            report.reporter_user,
-                            report.source === 'photodna' ? 'PhotoDNA scanner' : 'Unknown reporter'
-                          )}
-                        </strong>
-                        {#if report.source !== 'photodna'}<small>
-                            {identityContext(
-                              report.reporter_user,
-                              report.reporter_ref ?? 'Identity unavailable'
-                            )}
-                          </small>{/if}
-                      </dd>
-                    </div>
-                    {#if report.subject_user || reportSubjectRef(report)}<div>
-                        <dt>{$t('ui_reported_user_b4f2b206')}</dt>
+                  <div class="report-grid">
+                    <dl>
+                      <div>
+                        <dt>{$t('ui_target_978354db')}</dt>
+                        <dd>{report.target_type} · {report.target_ref}</dd>
+                      </div>
+                      <div>
+                        <dt>{$t('ui_reporter_ed738fe8')}</dt>
                         <dd class="report-identity">
                           <strong>
                             {identityName(
-                              report.subject_user,
-                              reportSubjectRef(report) ?? 'Unknown user'
+                              report.reporter_user,
+                              report.source === 'photodna' ? 'PhotoDNA scanner' : 'Unknown reporter'
                             )}
                           </strong>
-                          <small>
-                            {identityContext(
-                              report.subject_user,
-                              reportSubjectRef(report) ?? 'Identity unavailable'
-                            )}
-                          </small>
+                          {#if report.source !== 'photodna'}<small>
+                              {identityContext(
+                                report.reporter_user,
+                                report.reporter_ref ?? 'Identity unavailable'
+                              )}
+                            </small>{/if}
                         </dd>
-                      </div>{/if}
-                    <div>
-                      <dt>{$t('ui_evidence_mode_51a56731')}</dt>
-                      <dd>
-                        {report.encryption_mode?.replaceAll('_', ' ') ??
-                          $t('ui_metadata_only_1878533c')}
-                      </dd>
-                    </div>
-                    {#if report.assigned_admin_ref}<div>
-                        <dt>{$t('ui_assigned_8191888d')}</dt>
-                        <dd>{report.assigned_admin_ref}</dd>
-                      </div>{/if}
-                  </dl>
-                  <div class="report-body">
-                    <p>{report.description ?? $t('ui_no_reporter_note_was_provided_88bbb541')}</p>
-                    {#if (report.target_type === 'attachment' || reportAttachments(report).length) && report.source !== 'photodna'}
-                      <div class="safety-note attachment-evidence-note">
-                        <Icon name="image" size={19} />
-                        <span>
-                          {$t('ui_this_report_covers_the_complete_message_and_i_276e23e7')}
-                        </span>
                       </div>
-                      {#if reportAttachments(report).length}
-                        {#each reportAttachments(report) as attachment (attachment.attachment_ref)}
-                          {@const contentType = reportAttachmentContentType(report, attachment)}
-                          {@const accessible = canAccessReportAttachment(report, attachment)}
-                          {@const attachmentError =
-                            reportedAttachmentErrors[`${report.id}:${attachment.attachment_ref}`]}
-                          <section class="reported-attachment">
-                            <dl class="match-metadata">
-                              {#each [[$t('ui_attachment_040d2b36'), attachment.attachment_ref], [$t('ui_uploader_29ca9741'), attachment.uploader_ref], [$t('ui_filename_971b9742'), attachment.filename], [$t('ui_content_type_6f51cb04'), attachment.content_type], [$t('ui_size_1af85190'), attachment.size], [$t('ui_encryption_82f4e719'), attachment.encryption_mode]] as [label, value] (label)}
-                                {#if typeof value === 'string' || typeof value === 'number'}
-                                  <div>
-                                    <dt>{label}</dt>
-                                    <dd>
-                                      {typeof value === 'number' ? value.toLocaleString() : value}
-                                    </dd>
-                                  </div>
-                                {/if}
-                              {/each}
-                            </dl>
-                            {#if canPreviewReportAttachment(report, attachment) && contentType}
-                              <div class="report-attachment-preview">
-                                {#if contentType.startsWith('image/')}
-                                  <img
-                                    use:authenticatedMedia={{
-                                      path: reportAttachmentPath(
-                                        report,
-                                        attachment,
-                                        'thumbnail_512'
-                                      ),
-                                      contentType
-                                    }}
-                                    alt={attachment.filename
-                                      ? `Reported attachment: ${attachment.filename}`
-                                      : $t('ui_reported_attachment_preview_c0d5978c')}
-                                  />
-                                {:else if contentType.startsWith('video/')}
-                                  <VideoPlayer
-                                    authenticated={{
-                                      path: reportAttachmentPath(report, attachment, 'original'),
-                                      contentType
-                                    }}
-                                    maxWidth={680}
-                                    maxHeight={420}
-                                    radius="10px"
-                                    label={attachment.filename ?? ''}
-                                  />
+                      {#if report.subject_user || reportSubjectRef(report)}<div>
+                          <dt>{$t('ui_reported_user_b4f2b206')}</dt>
+                          <dd class="report-identity">
+                            <strong>
+                              {identityName(
+                                report.subject_user,
+                                reportSubjectRef(report) ?? 'Unknown user'
+                              )}
+                            </strong>
+                            <small>
+                              {identityContext(
+                                report.subject_user,
+                                reportSubjectRef(report) ?? 'Identity unavailable'
+                              )}
+                            </small>
+                            {#if report.prior_reports}
+                              {@const total = Object.values(report.prior_reports).reduce(
+                                (sum, count) => sum + count,
+                                0
+                              )}
+                              <div class="prior-reports">
+                                {#if total}
+                                  <strong>{$t('reports_prior')} <span>{total}</span></strong>
+                                  {#each ['action_taken', 'open', 'closed_no_action', 'duplicate', 'false_report'] as outcome (outcome)}
+                                    {@const count = report.prior_reports[outcome]}
+                                    {#if count || outcome === 'action_taken'}
+                                      <span>{$t('reports_' + outcome)} <b>{count}</b></span>
+                                    {/if}
+                                  {/each}
                                 {:else}
-                                  <audio
-                                    use:authenticatedMedia={{
-                                      path: reportAttachmentPath(report, attachment, 'original'),
-                                      contentType
-                                    }}
-                                    controls
-                                    preload="metadata"
-                                  ></audio>
+                                  {$t('reports_no_prior')}
                                 {/if}
-                                <small>
-                                  {$t('ui_restricted_value0_successful_access_is_record_c982762b', {
-                                    value0: String(
-                                      isDisclosedReportAttachment(report, attachment)
-                                        ? 'reporter-disclosed plaintext evidence'
-                                        : 'preview'
-                                    )
-                                  })}
-                                </small>
-                              </div>
-                            {:else if isDisclosedReportAttachment(report, attachment)}
-                              <small class="disclosure-note">
-                                {report.evidence.disclosed_attachment_scan_status === 'quarantined'
-                                  ? $t('ui_the_disclosed_copy_was_quarantined_after_a_sa_1719e4b1')
-                                  : report.evidence.disclosed_attachment_scan_status ===
-                                        'infected' ||
-                                      report.evidence.disclosed_attachment_scan_status ===
-                                        'rejected'
-                                    ? $t(
-                                        'ui_the_disclosed_copy_failed_safety_validation_a_368cd349'
-                                      )
-                                    : report.evidence.disclosed_attachment_scan_status === 'failed'
-                                      ? $t(
-                                          'ui_the_disclosed_copy_could_not_be_processed_fol_f8b94c4f'
-                                        )
-                                      : report.evidence.disclosed_attachment_scan_status === 'clean'
-                                        ? $t(
-                                            'ui_this_evidence_type_cannot_be_shown_inline_dow_2242a0ef'
-                                          )
-                                        : $t(
-                                            'ui_the_disclosed_evidence_is_being_scanned_reloa_239e583a'
-                                          )}
-                              </small>
-                            {:else if report.encryption_mode === 'e2ee_metadata' || attachment.encryption_mode === 'e2ee'}
-                              <small class="disclosure-note">
-                                {$t('ui_encrypted_attachment_metadata_only_no_decrypt_541c1fb9')}
-                              </small>
-                            {:else if !accessible}
-                              <small class="disclosure-note">
-                                {$t('ui_preview_unavailable_here_remote_attachments_m_50af80a0')}
-                              </small>
-                            {/if}
-                            {#if accessible}
-                              <div class="reported-attachment-actions">
-                                <button
-                                  type="button"
-                                  class="secondary-button"
-                                  onclick={() =>
-                                    void downloadReportedAttachment(report, attachment)}
-                                  >{$t('ui_download_original_9f82c2f9')}</button
-                                >
                               </div>
                             {/if}
-                            {#if attachmentError}<p class="form-error" role="alert">
-                                {attachmentError}
-                              </p>{/if}
-                            {#if isDisclosedReportAttachment(report, attachment)}
-                              <dl class="match-metadata disclosed-attachment-metadata">
-                                {#each [[$t('ui_disclosed_evidence_91092f42'), report.evidence.disclosed_attachment_ref], [$t('ui_disclosed_filename_50ae8674'), report.evidence.disclosed_filename], [$t('ui_disclosed_content_type_6de0f59d'), report.evidence.disclosed_content_type], [$t('ui_disclosed_size_69410324'), report.evidence.disclosed_size], [$t('ui_disclosed_scan_4cf68eb9'), report.evidence.disclosed_attachment_scan_status]] as [label, value] (label)}
+                          </dd>
+                        </div>{/if}
+                      <div>
+                        <dt>{$t('ui_evidence_mode_51a56731')}</dt>
+                        <dd>
+                          {report.encryption_mode?.replaceAll('_', ' ') ??
+                            $t('ui_metadata_only_1878533c')}
+                        </dd>
+                      </div>
+                      {#if report.assigned_admin_ref}<div>
+                          <dt>{$t('ui_assigned_8191888d')}</dt>
+                          <dd>{report.assigned_admin_ref}</dd>
+                        </div>{/if}
+                    </dl>
+                    <div class="report-body">
+                      <p>{report.description ?? $t('ui_no_reporter_note_was_provided_88bbb541')}</p>
+                      {#if (report.target_type === 'attachment' || reportAttachments(report).length) && report.source !== 'photodna'}
+                        <div class="safety-note attachment-evidence-note">
+                          <Icon name="image" size={19} />
+                          <span>
+                            {$t('ui_this_report_covers_the_complete_message_and_i_276e23e7')}
+                          </span>
+                        </div>
+                        {#if reportAttachments(report).length}
+                          {#each reportAttachments(report) as attachment (attachment.attachment_ref)}
+                            {@const contentType = reportAttachmentContentType(report, attachment)}
+                            {@const accessible = canAccessReportAttachment(report, attachment)}
+                            {@const attachmentError =
+                              reportedAttachmentErrors[`${report.id}:${attachment.attachment_ref}`]}
+                            <section class="reported-attachment">
+                              <dl class="match-metadata">
+                                {#each [[$t('ui_attachment_040d2b36'), attachment.attachment_ref], [$t('ui_uploader_29ca9741'), attachment.uploader_ref], [$t('ui_filename_971b9742'), attachment.filename], [$t('ui_content_type_6f51cb04'), attachment.content_type], [$t('ui_size_1af85190'), attachment.size], [$t('ui_encryption_82f4e719'), attachment.encryption_mode]] as [label, value] (label)}
                                   {#if typeof value === 'string' || typeof value === 'number'}
                                     <div>
                                       <dt>{label}</dt>
@@ -1618,222 +1849,374 @@
                                   {/if}
                                 {/each}
                               </dl>
-                              <small class="disclosure-note">
-                                {$t('ui_the_reporter_explicitly_decrypted_and_uploade_bd1bb025')}
-                              </small>
-                            {/if}
-                          </section>
-                        {/each}
-                      {/if}
-                      {#if typeof report.evidence.photodna === 'object' && report.evidence.photodna !== null}
-                        <div class="safety-note">
-                          <Icon name="shield" size={19} />
-                          <span>
-                            {$t('ui_the_disclosed_evidence_produced_a_critical_ph_dc3d18f6')}
-                          </span>
-                        </div>
-                      {/if}
-                    {/if}
-                    {#if typeof report.evidence.content === 'string'}
-                      <section class="evidence-timeline" aria-label="Reported message and context">
-                        {#each [{ ...report.evidence, message_ref: report.message_ref, reported: true }, ...(Array.isArray(report.evidence.context_messages) ? report.evidence.context_messages : [])].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.message_ref ?? '')
-                              .split('@')[0]
-                              .padStart(20, '0')
-                              .localeCompare(String(b.message_ref ?? '')
-                                  .split('@')[0]
-                                  .padStart(20, '0'))) as entry (entry.message_ref ?? 'reported')}
-                          <blockquote class:reported-message={entry.reported === true}>
-                            <strong
-                              >{entry.reported ? 'Reported message' : 'Context message'}</strong
-                            >
-                            <small
-                              >{entry.reported
-                                ? identityName(
-                                    report.subject_user,
-                                    entry.author_ref ?? 'Unknown author'
-                                  )
-                                : String(entry.author_ref ?? 'Unknown author')} · {entry.created_at
-                                ? new Date(String(entry.created_at)).toLocaleString()
-                                : ''}</small
-                            >
-                            <p>{String(entry.content || 'No text / attachment message')}</p>
-                            {#if !entry.reported && Array.isArray(entry.attachments)}
-                              {#each entry.attachments as attachment (attachment.attachment_ref)}<small
-                                  >Attachment: {String(
-                                    attachment.filename ?? 'Encrypted attachment'
-                                  )}</small
-                                >{/each}
-                            {/if}
-                            {#if entry.disclosure}<small class="disclosure-note"
-                                >Reporter-disclosed encrypted text · not verified by the server</small
-                              >{/if}
-                          </blockquote>
-                        {/each}
-                      </section>
-                    {:else if report.source === 'photodna'}
-                      <div class="safety-note">
-                        <Icon name="image" size={19} /><span
-                          >{$t('ui_matched_image_content_is_not_rendered_in_the__80c64088')}</span
-                        >
-                      </div>
-                      <dl class="match-metadata">
-                        {#if photoDnaEvidence(report, 'attachment_ref')}<div>
-                            <dt>{$t('ui_attachment_040d2b36')}</dt>
-                            <dd>{photoDnaEvidence(report, 'attachment_ref')}</dd>
-                          </div>{/if}
-                        {#if photoDnaEvidence(report, 'uploader_ref')}<div>
-                            <dt>{$t('ui_uploader_29ca9741')}</dt>
-                            <dd>{photoDnaEvidence(report, 'uploader_ref')}</dd>
-                          </div>{/if}
-                        {#if photoDnaEvidence(report, 'detected_content_type')}<div>
-                            <dt>{$t('ui_detected_type_c9edcac7')}</dt>
-                            <dd>{photoDnaEvidence(report, 'detected_content_type')}</dd>
-                          </div>{/if}
-                        {#if photoDnaEvidence(report, 'provider_tracking_id')}<div>
-                            <dt>{$t('ui_provider_tracking_id_6eee2cc0')}</dt>
-                            <dd>{photoDnaEvidence(report, 'provider_tracking_id')}</dd>
-                          </div>{/if}
-                        {#each photoDnaFlags(report) as flag, index (`${flag.source}:${flag.match_id ?? index}`)}
-                          <div>
-                            <dt>{$t('ui_match_source_aff375b1')}</dt>
-                            <dd>
-                              {flag.source}{flag.violations.length
-                                ? ` · ${flag.violations.join(', ')}`
-                                : ''}{flag.match_distance !== null
-                                ? ` · distance ${flag.match_distance}`
-                                : ''}{flag.match_id ? ` · match ${flag.match_id}` : ''}
-                            </dd>
+                              {#if canPreviewReportAttachment(report, attachment) && contentType}
+                                <div class="report-attachment-preview">
+                                  {#if contentType.startsWith('image/')}
+                                    <img
+                                      use:authenticatedMedia={{
+                                        path: reportAttachmentPath(
+                                          report,
+                                          attachment,
+                                          'thumbnail_512'
+                                        ),
+                                        contentType
+                                      }}
+                                      alt={attachment.filename
+                                        ? `Reported attachment: ${attachment.filename}`
+                                        : $t('ui_reported_attachment_preview_c0d5978c')}
+                                    />
+                                  {:else if contentType.startsWith('video/')}
+                                    <VideoPlayer
+                                      authenticated={{
+                                        path: reportAttachmentPath(report, attachment, 'original'),
+                                        contentType
+                                      }}
+                                      maxWidth={680}
+                                      maxHeight={420}
+                                      radius="10px"
+                                      label={attachment.filename ?? ''}
+                                    />
+                                  {:else}
+                                    <audio
+                                      use:authenticatedMedia={{
+                                        path: reportAttachmentPath(report, attachment, 'original'),
+                                        contentType
+                                      }}
+                                      controls
+                                      preload="metadata"
+                                    ></audio>
+                                  {/if}
+                                  <small>
+                                    {$t(
+                                      'ui_restricted_value0_successful_access_is_record_c982762b',
+                                      {
+                                        value0: String(
+                                          isDisclosedReportAttachment(report, attachment)
+                                            ? 'reporter-disclosed plaintext evidence'
+                                            : 'preview'
+                                        )
+                                      }
+                                    )}
+                                  </small>
+                                </div>
+                              {:else if isDisclosedReportAttachment(report, attachment)}
+                                <small class="disclosure-note">
+                                  {report.evidence.disclosed_attachment_scan_status ===
+                                  'quarantined'
+                                    ? $t(
+                                        'ui_the_disclosed_copy_was_quarantined_after_a_sa_1719e4b1'
+                                      )
+                                    : report.evidence.disclosed_attachment_scan_status ===
+                                          'infected' ||
+                                        report.evidence.disclosed_attachment_scan_status ===
+                                          'rejected'
+                                      ? $t(
+                                          'ui_the_disclosed_copy_failed_safety_validation_a_368cd349'
+                                        )
+                                      : report.evidence.disclosed_attachment_scan_status ===
+                                          'failed'
+                                        ? $t(
+                                            'ui_the_disclosed_copy_could_not_be_processed_fol_f8b94c4f'
+                                          )
+                                        : report.evidence.disclosed_attachment_scan_status ===
+                                            'clean'
+                                          ? $t(
+                                              'ui_this_evidence_type_cannot_be_shown_inline_dow_2242a0ef'
+                                            )
+                                          : $t(
+                                              'ui_the_disclosed_evidence_is_being_scanned_reloa_239e583a'
+                                            )}
+                                </small>
+                              {:else if report.encryption_mode === 'e2ee_metadata' || attachment.encryption_mode === 'e2ee'}
+                                <small class="disclosure-note">
+                                  {$t('ui_encrypted_attachment_metadata_only_no_decrypt_541c1fb9')}
+                                </small>
+                              {:else if !accessible}
+                                <small class="disclosure-note">
+                                  {$t('ui_preview_unavailable_here_remote_attachments_m_50af80a0')}
+                                </small>
+                              {/if}
+                              {#if accessible}
+                                <div class="reported-attachment-actions">
+                                  <button
+                                    type="button"
+                                    class="secondary-button"
+                                    onclick={() =>
+                                      void downloadReportedAttachment(report, attachment)}
+                                    >{$t('ui_download_original_9f82c2f9')}</button
+                                  >
+                                </div>
+                              {/if}
+                              {#if attachmentError}<p class="form-error" role="alert">
+                                  {attachmentError}
+                                </p>{/if}
+                              {#if isDisclosedReportAttachment(report, attachment)}
+                                <dl class="match-metadata disclosed-attachment-metadata">
+                                  {#each [[$t('ui_disclosed_evidence_91092f42'), report.evidence.disclosed_attachment_ref], [$t('ui_disclosed_filename_50ae8674'), report.evidence.disclosed_filename], [$t('ui_disclosed_content_type_6de0f59d'), report.evidence.disclosed_content_type], [$t('ui_disclosed_size_69410324'), report.evidence.disclosed_size], [$t('ui_disclosed_scan_4cf68eb9'), report.evidence.disclosed_attachment_scan_status]] as [label, value] (label)}
+                                    {#if typeof value === 'string' || typeof value === 'number'}
+                                      <div>
+                                        <dt>{label}</dt>
+                                        <dd>
+                                          {typeof value === 'number'
+                                            ? value.toLocaleString()
+                                            : value}
+                                        </dd>
+                                      </div>
+                                    {/if}
+                                  {/each}
+                                </dl>
+                                <small class="disclosure-note">
+                                  {$t('ui_the_reporter_explicitly_decrypted_and_uploade_bd1bb025')}
+                                </small>
+                              {/if}
+                            </section>
+                          {/each}
+                        {/if}
+                        {#if typeof report.evidence.photodna === 'object' && report.evidence.photodna !== null}
+                          <div class="safety-note">
+                            <Icon name="shield" size={19} />
+                            <span>
+                              {$t('ui_the_disclosed_evidence_produced_a_critical_ph_dc3d18f6')}
+                            </span>
                           </div>
-                        {/each}
-                      </dl>
-                    {/if}
-                  </div>
-                </div>
-                {#if can('reports.manage')}
-                  {@const subjectRef = reportSubjectRef(report)}
-                  {@const localSubjectRef = localReportSubject(report)}
-                  {#if subjectRef}
-                    <section
-                      class="enforcement-panel"
-                      aria-label={$t('ui_report_enforcement_9287e6de')}
-                    >
-                      <div class="enforcement-heading">
-                        <div class="panel-icon danger-icon"><Icon name="shield" size={20} /></div>
-                        <div>
-                          <h4>
-                            {$t('ui_enforce_against_value0_52979137', {
-                              value0: String(identityName(report.subject_user, subjectRef))
-                            })}
-                          </h4>
-                          <small>{identityContext(report.subject_user, subjectRef)}</small>
-                          <p>
-                            {$t('ui_value0_every_action_is_written_to_the_audit_l_cfe25c20', {
-                              value0: String(
-                                localSubjectRef
-                                  ? 'Suspend creation access or ban login, and remove messages in rooms this instance controls.'
-                                  : 'Suspend this remote user across locally hosted guilds, or ban and remove them from those guilds.'
-                              )
-                            })}
-                          </p>
-                        </div>
-                      </div>
-                      <div class="enforcement-fields">
-                        <label>
-                          <span>{$t('ui_account_action_ff17cf80')}</span>
-                          <select
-                            bind:value={enforcementDrafts[report.id].account_action}
-                            disabled={!can('users.manage')}
-                          >
-                            {#each accountActionOptions as option (option.value)}
-                              <option value={option.value}>{option.label}</option>
-                            {/each}
-                          </select>
-                        </label>
-                        <label>
-                          <span>{$t('ui_message_action_aed12200')}</span>
-                          <select bind:value={enforcementDrafts[report.id].message_action}>
-                            {#each messageActionOptions as option (option.value)}
-                              <option
-                                value={option.value}
-                                disabled={option.value === 'delete_reported' && !report.message_ref}
-                                >{option.label}</option
-                              >
-                            {/each}
-                          </select>
-                        </label>
-                        <label class="enforcement-reason">
-                          <span>{$t('ui_enforcement_reason_5a273008')}</span>
-                          <textarea
-                            bind:value={enforcementDrafts[report.id].reason}
-                            rows="2"
-                            maxlength="500"
-                            placeholder={$t(
-                              'ui_required_visible_in_the_administrative_audit__d7cafec2'
-                            )}></textarea>
-                        </label>
-                        <button
-                          type="button"
-                          class="danger-button"
-                          disabled={busyAction === `enforce:${report.id}` ||
-                            !hasEnforcementAction(report)}
-                          onclick={() => void enforceReport(report)}
-                          >{busyAction === `enforce:${report.id}`
-                            ? $t('ui_applying_3329a9bb')
-                            : $t('ui_apply_punishment_40100d0d')}</button
+                        {/if}
+                      {/if}
+                      {#if report.target_type === 'task' || report.target_type === 'forum_post'}
+                        <strong>{$t('reports_' + report.target_type)}</strong>
+                        <blockquote>
+                          <ReportText
+                            content={String(report.evidence.content ?? '')}
+                            emojis={report.evidence.custom_emojis}
+                          />
+                        </blockquote>
+                      {:else if typeof report.evidence.content === 'string'}
+                        <section
+                          class="evidence-timeline"
+                          aria-label="Reported message and context"
                         >
-                      </div>
-                      <small>
-                        {$t('ui_all_messages_means_all_active_messages_stored_26524da2')}
-                      </small>
-                    </section>
-                  {:else}
-                    <div class="enforcement-unavailable">
-                      <Icon name="globe" size={18} />
-                      <span>
-                        {$t('ui_this_report_does_not_identify_a_user_account__7848305c')}
-                      </span>
+                          {#each [{ ...report.evidence, message_ref: report.message_ref, reported: true }, ...(Array.isArray(report.evidence.context_messages) ? report.evidence.context_messages : [])].sort((a, b) => String(a.created_at).localeCompare(String(b.created_at)) || String(a.message_ref ?? '')
+                                .split('@')[0]
+                                .padStart(20, '0')
+                                .localeCompare(String(b.message_ref ?? '')
+                                    .split('@')[0]
+                                    .padStart(20, '0'))) as entry (entry.message_ref ?? 'reported')}
+                            <blockquote class:reported-message={entry.reported === true}>
+                              <strong
+                                >{entry.reported ? 'Reported message' : 'Context message'}</strong
+                              >
+                              <small
+                                >{entry.reported
+                                  ? identityName(
+                                      report.subject_user,
+                                      entry.author_ref ?? 'Unknown author'
+                                    )
+                                  : String(entry.author_ref ?? 'Unknown author')} · {entry.created_at
+                                  ? new Date(String(entry.created_at)).toLocaleString()
+                                  : ''}</small
+                              >
+                              <ReportText
+                                content={String(entry.content || 'No text / attachment message')}
+                                emojis={report.evidence.custom_emojis}
+                              />
+                              {#if !entry.reported && Array.isArray(entry.attachments)}
+                                {#each entry.attachments as attachment (attachment.attachment_ref)}<small
+                                    >Attachment: {String(
+                                      attachment.filename ?? 'Encrypted attachment'
+                                    )}</small
+                                  >{/each}
+                              {/if}
+                              {#if entry.disclosure}<small class="disclosure-note"
+                                  >Reporter-disclosed encrypted text · not verified by the server</small
+                                >{/if}
+                            </blockquote>
+                          {/each}
+                        </section>
+                      {:else if report.source === 'photodna'}
+                        <div class="safety-note">
+                          <Icon name="image" size={19} /><span
+                            >{$t('ui_matched_image_content_is_not_rendered_in_the__80c64088')}</span
+                          >
+                        </div>
+                        <dl class="match-metadata">
+                          {#if photoDnaEvidence(report, 'attachment_ref')}<div>
+                              <dt>{$t('ui_attachment_040d2b36')}</dt>
+                              <dd>{photoDnaEvidence(report, 'attachment_ref')}</dd>
+                            </div>{/if}
+                          {#if photoDnaEvidence(report, 'uploader_ref')}<div>
+                              <dt>{$t('ui_uploader_29ca9741')}</dt>
+                              <dd>{photoDnaEvidence(report, 'uploader_ref')}</dd>
+                            </div>{/if}
+                          {#if photoDnaEvidence(report, 'detected_content_type')}<div>
+                              <dt>{$t('ui_detected_type_c9edcac7')}</dt>
+                              <dd>{photoDnaEvidence(report, 'detected_content_type')}</dd>
+                            </div>{/if}
+                          {#if photoDnaEvidence(report, 'provider_tracking_id')}<div>
+                              <dt>{$t('ui_provider_tracking_id_6eee2cc0')}</dt>
+                              <dd>{photoDnaEvidence(report, 'provider_tracking_id')}</dd>
+                            </div>{/if}
+                          {#each photoDnaFlags(report) as flag, index (`${flag.source}:${flag.match_id ?? index}`)}
+                            <div>
+                              <dt>{$t('ui_match_source_aff375b1')}</dt>
+                              <dd>
+                                {flag.source}{flag.violations.length
+                                  ? ` · ${flag.violations.join(', ')}`
+                                  : ''}{flag.match_distance !== null
+                                  ? ` · distance ${flag.match_distance}`
+                                  : ''}{flag.match_id ? ` · match ${flag.match_id}` : ''}
+                              </dd>
+                            </div>
+                          {/each}
+                        </dl>
+                      {/if}
                     </div>
-                  {/if}
-                {/if}
-                {#if report.source === 'photodna' || typeof report.evidence.photodna === 'object'}
-                  <ReportExternal {report} canManage={can('reports.manage')} />
-                {/if}
-                <footer class="case-actions">
+                  </div>
                   {#if can('reports.manage')}
-                    <label
-                      ><span>{$t('ui_status_920e413c')}</span><select
-                        bind:value={reportDrafts[report.id].status}
-                        >{#each reportStatuses as status (status)}<option value={status}
-                            >{status.replaceAll('_', ' ')}</option
-                          >{/each}</select
-                      ></label
-                    >
-                    <label class="resolution-field"
-                      ><span>{$t('ui_internal_resolution_note_188c05e1')}</span><textarea
-                        bind:value={reportDrafts[report.id].resolution}
-                        rows="2"
-                        maxlength="2000"
-                        placeholder={$t(
-                          'ui_record_what_was_reviewed_and_any_action_taken_8c5f30ce'
-                        )}></textarea></label
-                    >
-                    <button
-                      type="button"
-                      class="primary-button"
-                      disabled={busyAction === `report:${report.id}` || !reportChanged(report)}
-                      onclick={() => void patchReport(report)}
-                      >{busyAction === `report:${report.id}`
-                        ? $t('ui_saving_23e39291')
-                        : $t('ui_save_case_4309a079')}</button
-                    >
-                  {:else}
-                    <span class="badge">{report.status.replaceAll('_', ' ')}</span>
+                    <footer class="case-actions">
+                      <div class="decision-options">
+                        {#each closed ? ['reopened'] : ['closed_no_action', 'false_report', 'duplicate'] as choice (choice)}
+                          <button
+                            type="button"
+                            class="secondary-button"
+                            aria-pressed={reportDrafts[report.id].status === choice}
+                            disabled={!!busyAction || reportDrafts[report.id].status === choice}
+                            onclick={() => (reportDrafts[report.id].status = choice)}
+                          >
+                            {choice === 'reopened' ? $t('reports_reopen') : $t('reports_' + choice)}
+                          </button>
+                        {/each}
+                      </div>
+                      {#if reportDrafts[report.id].status === 'false_report' && report.status !== 'false_report'}
+                        <p class="decision-help">{$t('reports_false_help')}</p>
+                      {/if}
+                      <label
+                        ><span>{$t('ui_status_920e413c')}</span><select
+                          disabled={!!busyAction}
+                          bind:value={reportDrafts[report.id].status}
+                          >{#each reportStatuses as status (status)}<option value={status}
+                              >{$t('reports_' + status)}</option
+                            >{/each}</select
+                        ></label
+                      >
+                      <label class="resolution-field"
+                        ><span>{$t('ui_internal_resolution_note_188c05e1')}</span><textarea
+                          disabled={!!busyAction}
+                          bind:value={reportDrafts[report.id].resolution}
+                          rows="2"
+                          maxlength="2000"
+                          placeholder={$t(
+                            'ui_record_what_was_reviewed_and_any_action_taken_8c5f30ce'
+                          )}></textarea></label
+                      >
+                      <button
+                        type="button"
+                        class="primary-button"
+                        disabled={!!busyAction || loading.reports || !reportChanged(report)}
+                        onclick={() => void patchReport(report)}
+                        >{busyAction === `report:${report.id}`
+                          ? $t('ui_saving_23e39291')
+                          : reportDrafts[report.id].status !== report.status &&
+                              closedReportStatuses.has(reportDrafts[report.id].status)
+                            ? $t('reports_close_case')
+                            : $t('ui_save_case_4309a079')}</button
+                      >
+                    </footer>
                   {/if}
-                </footer>
+                  {#if can('reports.manage') && !closed && !closedReportStatuses.has(reportDrafts[report.id].status)}
+                    {@const subjectRef = reportSubjectRef(report)}
+                    {@const localSubjectRef = localReportSubject(report)}
+                    {#if subjectRef}
+                      <section
+                        class="enforcement-panel"
+                        aria-label={$t('ui_report_enforcement_9287e6de')}
+                      >
+                        <div class="enforcement-heading">
+                          <div class="panel-icon danger-icon"><Icon name="shield" size={20} /></div>
+                          <div>
+                            <h4>
+                              {$t('ui_enforce_against_value0_52979137', {
+                                value0: String(identityName(report.subject_user, subjectRef))
+                              })}
+                            </h4>
+                            <small>{identityContext(report.subject_user, subjectRef)}</small>
+                            <p>
+                              {$t('ui_value0_every_action_is_written_to_the_audit_l_cfe25c20', {
+                                value0: String(
+                                  localSubjectRef
+                                    ? 'Suspend creation access or ban login, and remove messages in rooms this instance controls.'
+                                    : 'Suspend this remote user across locally hosted guilds, or ban and remove them from those guilds.'
+                                )
+                              })}
+                            </p>
+                          </div>
+                        </div>
+                        <div class="enforcement-fields">
+                          <label>
+                            <span>{$t('ui_account_action_ff17cf80')}</span>
+                            <select
+                              bind:value={enforcementDrafts[report.id].account_action}
+                              disabled={!can('users.manage')}
+                            >
+                              {#each accountActionOptions as option (option.value)}
+                                <option value={option.value}>{option.label}</option>
+                              {/each}
+                            </select>
+                          </label>
+                          <label>
+                            <span>{$t('ui_message_action_aed12200')}</span>
+                            <select bind:value={enforcementDrafts[report.id].message_action}>
+                              {#each messageActionOptions as option (option.value)}
+                                <option
+                                  value={option.value}
+                                  disabled={option.value === 'delete_reported' &&
+                                    !report.message_ref}>{option.label}</option
+                                >
+                              {/each}
+                            </select>
+                          </label>
+                          <label class="enforcement-reason">
+                            <span>{$t('ui_enforcement_reason_5a273008')}</span>
+                            <textarea
+                              bind:value={enforcementDrafts[report.id].reason}
+                              rows="2"
+                              maxlength="500"
+                              placeholder={$t(
+                                'ui_required_visible_in_the_administrative_audit__d7cafec2'
+                              )}></textarea>
+                          </label>
+                          <button
+                            type="button"
+                            class="danger-button"
+                            disabled={!!busyAction ||
+                              loading.reports ||
+                              !hasEnforcementAction(report)}
+                            onclick={() => void enforceReport(report)}
+                            >{busyAction === `enforce:${report.id}`
+                              ? $t('ui_applying_3329a9bb')
+                              : $t('ui_apply_punishment_40100d0d')}</button
+                          >
+                        </div>
+                        <small>
+                          {$t('ui_all_messages_means_all_active_messages_stored_26524da2')}
+                        </small>
+                      </section>
+                    {:else}
+                      <div class="enforcement-unavailable">
+                        <Icon name="globe" size={18} />
+                        <span>
+                          {$t('ui_this_report_does_not_identify_a_user_account__7848305c')}
+                        </span>
+                      </div>
+                    {/if}
+                  {/if}
+                  {#if report.source === 'photodna' || typeof report.evidence.photodna === 'object'}
+                    <ReportExternal {report} canManage={can('reports.manage')} />
+                  {/if}
+                {/if}
               </article>
             {/each}
           </div>
         {/if}
+        {#if pageCount > 1}{@render pagination()}{/if}
       {:else if view === 'instances'}
         <InstanceStatistics instances={instanceStats} />
         <section class="panel">
@@ -2044,10 +2427,6 @@
   .evidence-timeline small {
     display: block;
     margin-bottom: 0.35rem;
-  }
-  .evidence-timeline p {
-    white-space: pre-wrap;
-    margin: 0.75rem 0 0;
   }
 
   :global(body) {
@@ -2276,7 +2655,6 @@
   .page-header p,
   .panel p,
   .metric-heading + strong + p,
-  .report-controls p,
   .empty-state p,
   .state-card p {
     color: var(--text-muted);
@@ -2609,19 +2987,181 @@
     color: var(--text);
   }
 
-  .report-controls {
+  .report-controls,
+  .summary-main,
+  .case-side {
+    display: grid;
+    gap: 0.8rem;
+    min-width: 0;
+  }
+  .queue-line,
+  .page-buttons,
+  .case-tags,
+  .case-link,
+  .case-history {
     display: flex;
     align-items: center;
+    gap: 0.65rem;
+    flex-wrap: wrap;
+  }
+  .queue-line {
     justify-content: space-between;
+  }
+  .queue-options {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(18.5rem, 2fr) repeat(2, minmax(0, 1fr));
+    gap: 0.8rem;
+  }
+  .queue-options label {
+    display: grid;
+    gap: 0.35rem;
+    min-width: 0;
+    color: var(--text-muted);
+    font-size: 0.8rem;
+    font-weight: 600;
+  }
+  .queue-options select {
+    font-size: 0.9rem;
+    font-weight: 500;
+  }
+  .results {
+    margin-top: 1rem;
+    color: var(--text-muted);
+    font-size: 0.85rem;
+  }
+  .month {
+    font-size: 1rem;
+    margin: 0.5rem 0 0;
+  }
+  .case-summary {
+    width: 100%;
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
     gap: 1rem;
+    align-items: center;
+    text-align: left;
+    color: var(--text);
+    background: transparent;
+    border: 0;
+    padding: 1rem 1.2rem;
+    cursor: pointer;
   }
-
-  .report-controls > p {
-    max-width: 660px;
-    font-size: 0.82rem;
-    text-align: right;
+  .case-summary:hover,
+  .expanded .case-summary {
+    background: var(--surface-subtle);
   }
-
+  .case-summary:focus-visible {
+    outline-offset: -3px;
+  }
+  .report-card.expanded {
+    border-color: var(--accent);
+  }
+  .case-status,
+  .case-link {
+    color: var(--accent-text);
+    background: var(--accent-soft);
+    padding: 0.35rem 0.6rem;
+    border-radius: 7px;
+    font-size: 0.8rem;
+    font-weight: 700;
+  }
+  .case-status.closed {
+    background: var(--surface-subtle);
+    color: var(--text-soft);
+    border: 1px solid var(--line);
+  }
+  .case-status.false-report {
+    color: var(--danger);
+  }
+  .case-link {
+    padding: 0.6rem 0.8rem;
+    gap: 0.35rem;
+  }
+  .summary-main {
+    gap: 0.45rem;
+  }
+  .case-side {
+    justify-items: end;
+  }
+  .people,
+  .preview {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.9rem;
+  }
+  .preview,
+  .case-history {
+    color: var(--text-muted);
+    font-size: 0.85rem;
+  }
+  .case-history {
+    padding: 1rem 1.2rem;
+    border-block: 1px solid var(--line);
+    overflow-wrap: anywhere;
+  }
+  .case-history p,
+  .case-history small {
+    margin: 0;
+    width: 100%;
+    white-space: pre-wrap;
+  }
+  .report-controls {
+    scroll-margin-top: 8rem;
+  }
+  .decision-options {
+    display: flex;
+    grid-column: 1/-1;
+    gap: 0.5rem;
+    flex-wrap: wrap;
+  }
+  .decision-options button {
+    font-size: 0.85rem;
+    flex: 1 1 auto;
+  }
+  .decision-options button[aria-pressed='true'] {
+    background: var(--accent-soft);
+    border-color: var(--accent);
+    color: var(--accent-text);
+    opacity: 1;
+  }
+  .decision-help {
+    grid-column: 1/-1;
+    color: var(--text-soft);
+    margin: 0;
+    font-size: 0.88rem;
+  }
+  .case-tags {
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 1050px) {
+    .queue-options {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+  @media (max-width: 640px) {
+    .case-summary {
+      grid-template-columns: minmax(0, 1fr);
+      padding: 0.9rem;
+    }
+    .case-side {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      flex-wrap: wrap;
+    }
+    .queue-options {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .queue-options select {
+      padding-inline: 0.4rem;
+      font-size: 0.82rem;
+    }
+    .report-controls .segmented button {
+      padding: 0.55rem 0.3rem;
+      font-size: 0.82rem;
+    }
+  }
   .segmented {
     display: inline-flex;
     border: 1px solid var(--line);
@@ -2648,11 +3188,12 @@
 
   .segmented button span {
     margin-left: 0.25rem;
-    color: var(--danger);
+    color: var(--accent-text);
   }
 
   .report-list {
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     gap: 1rem;
     margin-top: 1rem;
   }
@@ -2661,36 +3202,10 @@
     overflow: hidden;
   }
 
-  .report-card.automated {
-    border-color: color-mix(in srgb, var(--danger) 55%, var(--line));
-  }
-
-  .report-card > header,
   .case-actions {
     padding: 1rem 1.15rem;
     background: var(--surface-subtle);
   }
-
-  .report-card > header {
-    display: flex;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 1rem;
-    border-bottom: 1px solid var(--line-soft);
-  }
-
-  .report-title {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 0.5rem;
-  }
-
-  .report-title h3 {
-    width: 100%;
-    margin-top: 0.2rem;
-  }
-
   .report-card time,
   .report-card dt,
   .report-card small {
@@ -2737,6 +3252,23 @@
     font-size: 0.94rem;
   }
 
+  .prior-reports {
+    display: grid;
+    gap: 0.25rem;
+    margin-top: 0.4rem;
+    padding: 0.65rem 0.8rem;
+    border-radius: 8px;
+    background: var(--surface-subtle);
+    color: var(--text-soft);
+    font-size: 0.82rem;
+    font-variant-numeric: tabular-nums;
+  }
+  .prior-reports > * {
+    display: flex;
+    justify-content: space-between;
+    gap: 0.4rem;
+  }
+
   .reported-attachment {
     display: grid;
     gap: 0.65rem;
@@ -2771,11 +3303,6 @@
     background: var(--surface-subtle);
   }
 
-  blockquote p {
-    margin-top: 0.45rem;
-    white-space: pre-wrap;
-  }
-
   .disclosure-note {
     display: block;
     margin-top: 0.65rem;
@@ -2785,7 +3312,7 @@
   .enforcement-panel {
     display: grid;
     gap: 0.9rem;
-    margin: 0 1.15rem 1.15rem;
+    margin: 1.15rem;
     border: 1px solid color-mix(in srgb, var(--danger) 42%, var(--line));
     border-radius: 12px;
     padding: 1rem;
@@ -2841,7 +3368,7 @@
     display: flex;
     align-items: center;
     gap: 0.6rem;
-    margin: 0 1.15rem 1.15rem;
+    margin: 1.15rem;
     border: 1px solid var(--line-soft);
     border-radius: 10px;
     padding: 0.75rem 0.85rem;
@@ -3076,19 +3603,6 @@
 
     .data-row .row-main {
       flex-basis: calc(100% - 3.2rem);
-    }
-
-    .report-controls {
-      align-items: flex-start;
-      flex-direction: column;
-    }
-
-    .report-controls > p {
-      text-align: left;
-    }
-
-    .report-card > header {
-      flex-direction: column;
     }
 
     .case-actions,

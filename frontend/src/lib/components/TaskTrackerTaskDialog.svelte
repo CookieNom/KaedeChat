@@ -1,4 +1,7 @@
 <script lang="ts">
+  import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
+  let reportTarget = $state<{ ref: string; name: string } | null>(null);
+  let reportedRef = $state('');
   import TaskTrackerFields from './TaskTrackerFields.svelte';
   import type { TrackerField, TrackerValues } from '$lib/task-tracker/types';
   import { t } from '$lib/ui/locale';
@@ -15,7 +18,7 @@
   } from '$lib/task-tracker/types';
   import { trackerCanChangeAssignee } from '$lib/task-tracker/board';
   import { portal } from '$lib/ui/portal';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import Icon from './Icon.svelte';
   import GuildMemberPicker from './GuildMemberPicker.svelte';
   import UnsavedChangesBar from './UnsavedChangesBar.svelte';
@@ -227,7 +230,12 @@
   }
 
   function keydown(event: KeyboardEvent) {
-    if (document.body.classList.contains('media-viewer-open')) return;
+    if (
+      document.querySelector('dialog[open][data-content-report]') ||
+      event.defaultPrevented ||
+      document.body.classList.contains('media-viewer-open')
+    )
+      return;
     if (event.key === 'Escape' && !busy && !uploading) {
       event.preventDefault();
       requestClose();
@@ -252,10 +260,31 @@
   }
 </script>
 
+{#if reportTarget}
+  <ContentReportDialog
+    title={$t('report_task')}
+    name={reportTarget.name}
+    target={{ type: 'task', ref: reportTarget.ref }}
+    onClose={(submitted) => {
+      if (submitted && reportTarget) reportedRef = reportTarget.ref;
+      reportTarget = null;
+      if (submitted) void tick().then(() => dialog?.focus());
+    }}
+  />
+{/if}
+
 <svelte:window
   onkeydown={keydown}
   onpaste={(event) => {
-    if (event.defaultPrevented || busy || readOnly || assignmentOnly || !dialog) return;
+    if (
+      document.querySelector('dialog[open][data-content-report]') ||
+      event.defaultPrevented ||
+      busy ||
+      readOnly ||
+      assignmentOnly ||
+      !dialog
+    )
+      return;
     const target = event.target;
     if (target instanceof Element && target !== document.body && !dialog.contains(target)) return;
     fieldsComponent?.handlePaste(event);
@@ -376,7 +405,7 @@
 
       {#if reporter}
         <div class="wide-field readonly-field" aria-labelledby="task-reporter-label">
-          <span class="field-heading" id="task-reporter-label">Reporter</span>
+          <span class="field-heading" id="task-reporter-label">{$t('ui_reporter_ed738fe8')}</span>
           <div class="reporter-value" data-testid="task-reporter-field">
             <span class="reporter-avatar" aria-hidden="true">
               {#if reporter.avatar_hash}
@@ -391,8 +420,8 @@
                 <span>@{reporter.username}</span>
               {/if}
             </div>
-            <span class="immutable-badge" title="The task creator cannot be changed">
-              <Icon name="lock" size={12} />Task creator
+            <span class="immutable-badge" title={$t('tracker_creator_locked')}>
+              <Icon name="lock" size={12} />{$t('tracker_task_creator')}
             </span>
           </div>
         </div>
@@ -417,6 +446,20 @@
 
       <footer class="wide-field">
         <div>
+          {#if task && !confirmDelete}
+            {#if reportedRef === entityKey(task)}
+              <span role="status">{$t('report_submitted')}</span>
+            {:else}
+              <button
+                class="secondary-button"
+                type="button"
+                disabled={busy || uploading}
+                style="justify-self:start"
+                onclick={() => (reportTarget = { ref: entityKey(task), name: task.title })}
+                >{$t('report_task')}</button
+              >
+            {/if}
+          {/if}
           {#if task && canDelete && !readOnly && !assignmentOnly && onDelete}
             {#if confirmDelete}
               <span class="delete-confirm">{$t('ui_delete_this_task_permanently_d1773140')}</span>
@@ -464,7 +507,7 @@
         {attentionNonce}
         saving={busy || uploading}
         canSave={dirty && (assignmentOnly || Boolean(title.trim()))}
-        invalidReason={!assignmentOnly && !title.trim() ? 'Enter a task title before saving.' : ''}
+        invalidReason={!assignmentOnly && !title.trim() ? $t('tracker_title_required') : ''}
         {error}
         placement="sticky"
         saveLabel={assignmentOnly

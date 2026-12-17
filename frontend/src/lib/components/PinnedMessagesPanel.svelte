@@ -42,7 +42,7 @@
     const items: ContextMenuItem[] = [
       {
         id: 'jump-pinned-message',
-        label: 'Jump to message',
+        label: 'Jump to Message',
         icon: 'message',
         onSelect: () => onJump(message)
       }
@@ -50,7 +50,7 @@
     if (text) {
       items.push({
         id: 'copy-pinned-message',
-        label: 'Copy message text',
+        label: 'Copy Message Text',
         icon: 'copy',
         onSelect: () => {
           void navigator.clipboard?.writeText(text);

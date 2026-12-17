@@ -2,23 +2,59 @@
   import { onMount } from 'svelte';
   import { resolve } from '$app/paths';
   import { initializeNativeInstance, isNativeDesktop, nativeInvoke } from '$lib/platform/native';
-  import { userErrorMessage } from '$lib/api/client';
+  import { assetUrl } from '$lib/media/assets';
+  import type { UserSummary } from '$lib/chat/types';
+  import { api, userErrorMessage } from '$lib/api/client';
 
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import Icon from '$lib/components/Icon.svelte';
 
   type SavedAccount = { account_key: string; instance: string; label: string };
-  let accounts = $state<SavedAccount[]>([]);
+  type AccountRow = SavedAccount & { avatar: string };
+  let accounts = $state<AccountRow[]>([]);
   let active = $state<string | null>(null);
   const current = $derived(accounts.find((account) => account.account_key === active));
+  let pendingRemoval = $state<SavedAccount | null>(null);
   let busy = $state(true);
   let error = $state('');
+
+  function avatarKey(account: SavedAccount) {
+    return `kaede.native.avatar.${account.account_key}`;
+  }
+
+  async function refreshAvatar(account: AccountRow) {
+    // Never send another instance's sign-ins or email addresses to a profile lookup.
+    if (account.instance !== current?.instance) return;
+    const username = account.account_key.slice(0, -(account.instance.length + 1));
+    if (account !== current && !/^[a-z0-9_.]{2,32}$/.test(username)) return;
+    try {
+      const profile = await api<UserSummary>(
+        account === current ? '/users/@me' : `/users/lookup?handle=${username}`
+      );
+      if (!accounts.includes(account) || profile.origin_domain !== account.instance) return;
+      const hash = profile.avatar_hash;
+      account.avatar = hash ? assetUrl(hash, 'thumbnail_128', account.instance) : '';
+      if (hash && account.avatar) localStorage.setItem(avatarKey(account), hash);
+      else localStorage.removeItem(avatarKey(account));
+    } catch {
+      // Keep the last known picture when the profile is unavailable.
+    }
+  }
 
   async function load() {
     const result = await nativeInvoke<{ accounts: SavedAccount[]; active: string | null }>(
       'native_saved_accounts'
     );
-    accounts = result.accounts;
     active = result.active;
+    accounts = result.accounts.map((account) => ({
+      ...account,
+      avatar: assetUrl(
+        localStorage.getItem(avatarKey(account)) ?? '',
+        'thumbnail_128',
+        account.instance
+      )
+    }));
+    for (const account of accounts) void refreshAvatar(account);
   }
 
   onMount(() => {
@@ -55,11 +91,15 @@
     }
   }
 
-  async function forget(account: SavedAccount) {
+  async function forget() {
+    const account = pendingRemoval;
+    if (!account || busy || account === current) return;
+    pendingRemoval = null;
     busy = true;
     error = '';
     try {
       await nativeInvoke('native_forget_account', { accountKey: account.account_key });
+      localStorage.removeItem(avatarKey(account));
       await load();
     } catch (caught) {
       error = userErrorMessage(caught, 'Could not remove this saved account.');
@@ -83,7 +123,13 @@
         {@const selected = account === current}
         <div class="account" class:current={selected}>
           <button class="identity" disabled={busy || selected} onclick={() => choose(account)}>
-            <span class="initial" aria-hidden="true">{Array.from(account.label)[0]}</span>
+            <span class="initial" aria-hidden="true">
+              {#if account.avatar}
+                <img src={account.avatar} alt="" onerror={() => (account.avatar = '')} />
+              {:else}
+                {Array.from(account.label)[0]}
+              {/if}
+            </span>
             <span class="details">
               <strong>{account.label}</strong>
               <small>{account.instance}</small>
@@ -100,7 +146,8 @@
               disabled={busy}
               title="Remove saved sign-in from this device"
               aria-label={`Remove saved sign-in for ${account.label}`}
-              onclick={() => forget(account)}><Icon name="trash" size={18} /></button
+              aria-haspopup="dialog"
+              onclick={() => (pendingRemoval = account)}><Icon name="trash" size={18} /></button
             >
           {/if}
         </div>
@@ -134,7 +181,46 @@
   </div>
 </div>
 
+{#if pendingRemoval}
+  <dialog
+    class="action-dialog"
+    aria-labelledby="remove-title"
+    aria-describedby="remove-description"
+    {@attach dismissOnBackdrop}
+    {@attach (dialog) => dialog.showModal()}
+    onclose={() => (pendingRemoval = null)}
+  >
+    <form method="dialog">
+      <h2 id="remove-title">Remove saved sign-in?</h2>
+      <p id="remove-description">
+        You’ll need to sign in again to use <strong>{pendingRemoval.label}</strong> on
+        <strong>{pendingRemoval.instance}</strong> from this device. Your account won’t be deleted.
+      </p>
+      <footer>
+        <button class="secondary-button">Cancel</button>
+        <button type="button" class="danger-button" disabled={busy} onclick={forget}>
+          Remove sign-in
+        </button>
+      </footer>
+    </form>
+  </dialog>
+{/if}
+
 <style>
+  .action-dialog {
+    overflow: auto;
+  }
+  .action-dialog form,
+  .action-dialog h2,
+  .action-dialog p {
+    margin: 0;
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 380px) {
+    .action-dialog footer button {
+      width: 100%;
+    }
+  }
   .account-switcher,
   .accounts,
   .actions {
@@ -199,12 +285,18 @@
     place-items: center;
     flex: none;
     width: 2.5rem;
-    aspect-ratio: 1;
+    height: 2.5rem;
     border-radius: 50%;
     background: var(--accent-soft);
     color: var(--accent-text);
     font-weight: 700;
     text-transform: uppercase;
+  }
+  .initial img {
+    width: 100%;
+    height: 100%;
+    border-radius: inherit;
+    object-fit: cover;
   }
   .current .initial,
   .status {

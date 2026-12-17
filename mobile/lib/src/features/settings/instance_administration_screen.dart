@@ -13,10 +13,13 @@ import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/instance_administration.dart';
 import 'package:kaede_mobile/src/features/settings/administration_attachment_viewer.dart';
 import 'package:kaede_mobile/src/features/settings/child_safety_queue.dart';
+import 'package:kaede_mobile/src/features/settings/report_text.dart';
 import 'package:kaede_mobile/src/features/settings/rtc_settings.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:kaede_mobile/src/features/shared/content_report.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
+import 'package:kaede_mobile/src/l10n/report_categories.dart';
 
 enum _AdminSection {
   overview('Overview', 'admin.read'),
@@ -59,6 +62,12 @@ final class _InstanceAdministrationScreenState
   var _section = _AdminSection.overview;
   var _loading = true;
   String? _error;
+  final _reportSearch = TextEditingController();
+  var _scope = 'open';
+  var _status = '';
+  var _sort = 'newest';
+  var _page = 1;
+  var _pages = 0;
   final _userSearch = TextEditingController();
 
   KaedeRepository get repository =>
@@ -77,6 +86,7 @@ final class _InstanceAdministrationScreenState
 
   @override
   void dispose() {
+    _reportSearch.dispose();
     _userSearch.dispose();
     super.dispose();
   }
@@ -126,7 +136,18 @@ final class _InstanceAdministrationScreenState
         case _AdminSection.applications:
           _applications = await repository.administrationApplications();
         case _AdminSection.reports:
-          _reports = await repository.administrationReports();
+          _reports = const [];
+          _pages = 0;
+          final result = await repository.administrationReports(
+            scope: _scope,
+            status: _status,
+            sort: _sort,
+            query: _reportSearch.text,
+            page: _page,
+          );
+          _reports = result.items;
+          _page = result.page;
+          _pages = result.pages;
         case _AdminSection.instances:
           _blocks = await repository.administrationBlocks();
         case _AdminSection.operators:
@@ -254,6 +275,20 @@ final class _InstanceAdministrationScreenState
   }
 
   Future<void> _reportActions(AdministrationReport report) async {
+    final strings = L10n.of(context);
+    final actionLabels = {
+      'none': strings.reports_closed_no_action,
+      'suspend_24h': strings.reports_suspend_24h,
+      'suspend_7d': strings.reports_suspend_7d,
+      'suspend_30d': strings.reports_suspend_30d,
+      'ban_permanent': strings.reports_ban_permanent,
+      'delete_reported': strings.reports_delete_reported,
+      'delete_1h': strings.reports_delete_1h,
+      'delete_24h': strings.reports_delete_24h,
+      'delete_7d': strings.reports_delete_7d,
+      'delete_30d': strings.reports_delete_30d,
+      'delete_all': strings.reports_delete_all,
+    };
     final resolution = TextEditingController(text: report.resolution ?? '');
     final reason = TextEditingController();
     var status = report.status;
@@ -283,8 +318,15 @@ final class _InstanceAdministrationScreenState
                         style: Theme.of(context).textTheme.titleLarge),
                     const SizedBox(height: 6),
                     Text(L10n.of(context).ui_value0_value1_947523d9(
-                        (report.category).toString(),
-                        (report.targetType).toString())),
+                        reportCategoryLabel(L10n.of(context), report.category),
+                        reportTypeLabel(L10n.of(context), report.targetType))),
+                    if (report.priorReports case final counts?)
+                      _priorReports(counts),
+                    if (report.resolvedAt case final date?)
+                      Text(
+                          '${L10n.of(context).reports_closed_date} ${_date(date)}'),
+                    if (!can('reports.manage') && report.resolution != null)
+                      Text(report.resolution!),
                     if (report.description case final description?) ...[
                       const SizedBox(height: 8),
                       Text(description),
@@ -354,17 +396,30 @@ final class _InstanceAdministrationScreenState
                             children: [
                               Text(
                                   entry['reported'] == true
-                                      ? 'Reported message'
-                                      : 'Context message',
+                                      ? switch (report.targetType) {
+                                          'task' =>
+                                            L10n.of(context).reports_task,
+                                          'forum_post' =>
+                                            L10n.of(context).reports_forum_post,
+                                          _ => strings.reports_reported_message,
+                                        }
+                                      : strings.reports_context_message,
                                   style:
                                       Theme.of(context).textTheme.titleSmall),
                               const SizedBox(height: 4),
-                              Text(
-                                  '${entry['author_ref']} · ${entry['created_at']}',
-                                  style: Theme.of(context).textTheme.bodySmall),
+                              if (entry['author_ref'] != null &&
+                                  entry['created_at'] != null)
+                                Text(
+                                    '${entry['author_ref']} · ${entry['created_at']}',
+                                    style:
+                                        Theme.of(context).textTheme.bodySmall),
                               const SizedBox(height: 12),
-                              SelectableText(
-                                  '${entry['content'] ?? "No text / attachment message"}'),
+                              ReportText(
+                                localDomain: _identity!.userRef.domain,
+                                content:
+                                    '${entry['content'] ?? strings.reports_no_text}',
+                                emojis: report.evidence['custom_emojis'],
+                              ),
                               if (entry['reported'] != true &&
                                   entry['attachments'] is List)
                                 for (final attachment
@@ -397,13 +452,17 @@ final class _InstanceAdministrationScreenState
                             labelText: L10n.of(context).ui_status_005ef20f),
                         items: [
                           for (final value in _reportStatuses)
-                            DropdownMenuItem(value: value, child: Text(value)),
+                            DropdownMenuItem(
+                                value: value, child: Text(_statusName(value))),
                         ],
                         onChanged: (value) =>
                             setSheetState(() => status = value ?? status),
                       ),
+                      if (status == 'false_report' && report.status != status)
+                        Text(L10n.of(context).reports_false_help),
                       TextField(
                         controller: resolution,
+                        onChanged: (_) => setSheetState(() {}),
                         maxLength: 2000,
                         minLines: 2,
                         maxLines: 4,
@@ -411,14 +470,21 @@ final class _InstanceAdministrationScreenState
                             labelText: L10n.of(context).ui_resolution_aee818af),
                       ),
                       ActionButton(
-                        onPressed: () => Navigator.pop(sheetContext, 'update'),
+                        onPressed: status == report.status &&
+                                resolution.text.trim() ==
+                                    (report.resolution ?? '').trim()
+                            ? null
+                            : () => Navigator.pop(sheetContext, 'update'),
                         child: Text(L10n.of(context).ui_update_report_8cfeddee),
                       ),
-                      if (report.subjectRef != null) ...[
+                      if (report.subjectRef != null &&
+                          !_closedStatuses.contains(report.status) &&
+                          !_closedStatuses.contains(status)) ...[
                         const Divider(height: 32),
                         Text(L10n.of(context).ui_enforcement_d891dff9,
                             style: Theme.of(context).textTheme.titleMedium),
                         DropdownButtonFormField<String>(
+                          isExpanded: true,
                           initialValue: accountAction,
                           decoration: InputDecoration(
                               labelText:
@@ -426,37 +492,45 @@ final class _InstanceAdministrationScreenState
                           items: [
                             for (final value in _accountActions)
                               DropdownMenuItem(
-                                  value: value, child: Text(value)),
+                                  value: value,
+                                  child: Text(actionLabels[value]!)),
                           ],
                           onChanged: (value) => setSheetState(
                               () => accountAction = value ?? accountAction),
                         ),
                         DropdownButtonFormField<String>(
+                          isExpanded: true,
                           initialValue: messageAction,
                           decoration: InputDecoration(
                               labelText:
                                   L10n.of(context).ui_message_action_8395e6fe),
                           items: [
                             for (final value in _messageActions)
-                              DropdownMenuItem(
-                                  value: value, child: Text(value)),
+                              if (value != 'delete_reported' ||
+                                  report.targetType == 'message' ||
+                                  report.targetType == 'attachment')
+                                DropdownMenuItem(
+                                    value: value,
+                                    child: Text(actionLabels[value]!)),
                           ],
                           onChanged: (value) => setSheetState(
                               () => messageAction = value ?? messageAction),
                         ),
                         TextField(
                           controller: reason,
+                          onChanged: (_) => setSheetState(() {}),
                           minLines: 2,
                           maxLines: 4,
                           maxLength: 500,
                           decoration: InputDecoration(
-                              labelText:
-                                  L10n.of(context).ui_audit_reason_e1feab54),
+                              helperText: strings.reports_reason_hint,
+                              labelText: strings.ui_audit_reason_e1feab54),
                         ),
                         ActionButton(
                           kind: ActionButtonKind.tonal,
-                          onPressed: accountAction == 'none' &&
-                                  messageAction == 'none'
+                          onPressed: reason.text.trim().length < 3 ||
+                                  (accountAction == 'none' &&
+                                      messageAction == 'none')
                               ? null
                               : () => Navigator.pop(sheetContext, 'enforce'),
                           icon: const Icon(Icons.gavel_outlined),
@@ -487,11 +561,10 @@ final class _InstanceAdministrationScreenState
                 .ui_report_value0_was_updated_06afce71((report.id).toString()));
       } else {
         if (reason.text.trim().length < 3) {
-          throw const UserInputException(
-              'Enforcement requires an audit reason of at least 3 characters.');
+          throw UserInputException(strings.reports_reason_hint);
         }
         if (!await _confirm(
-            'Apply the selected enforcement to ${report.subjectRef}? Message deletion cannot be undone.')) {
+            strings.reports_confirm_action(report.subjectRef.toString()))) {
           return;
         }
         await repository.enforceAdministrationReport(
@@ -508,7 +581,7 @@ final class _InstanceAdministrationScreenState
       }
       await _loadSection();
     } on Object catch (error) {
-      _setError(error, 'Could not update the report');
+      _setError(error, strings.reports_update_failed);
     } finally {
       resolution.dispose();
       reason.dispose();
@@ -897,34 +970,163 @@ final class _InstanceAdministrationScreenState
           ),
       ];
 
-  List<Widget> _reportWidgets() => [
-        SettingsSectionHeader(
-          L10n.of(context).ui_trust_safety_reports_522da1b4,
-          subheading: L10n.of(context)
-              .ui_review_server_verified_evidence_and_apply_aud_122b0cad,
-        ),
-        for (final report in _reports)
-          Card(
-            child: ActionTile(
-              leading: const Icon(Icons.flag_outlined),
-              title: Text(L10n.of(context).ui_value0_value1_947523d9(
-                  (report.category).toString(),
-                  (report.targetType).toString())),
-              subtitle: Text(
-                L10n.of(context).ui_value0_value1_value2_value3_f9e0d55d(
-                    (report.status).toString(),
-                    (report.severity).toString(),
-                    (_date(report.createdAt)).toString(),
-                    (report.description ?? report.targetRef).toString()),
-                maxLines: 3,
-                overflow: TextOverflow.ellipsis,
-              ),
-              isThreeLine: true,
-              trailing: const Icon(Icons.chevron_right_rounded),
-              onTap: () => _reportActions(report),
+  Widget _priorReports(Map<String, int> counts) {
+    final total = counts.values.fold<int>(0, (sum, value) => sum + value);
+    final l = L10n.of(context);
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text(total == 0 ? l.reports_no_prior : '${l.reports_prior} · $total',
+            style: Theme.of(context).textTheme.titleSmall),
+        if (total > 0)
+          Wrap(spacing: 12, runSpacing: 4, children: [
+            for (final key in [
+              'action_taken',
+              'open',
+              'closed_no_action',
+              'duplicate',
+              'false_report'
+            ])
+              if (key == 'action_taken' || (counts[key] ?? 0) > 0)
+                Text('${_statusName(key)} ${counts[key] ?? 0}',
+                    style: Theme.of(context).textTheme.bodySmall),
+          ]),
+      ]),
+    );
+  }
+
+  String _statusName(String value) =>
+      reportStatusLabel(L10n.of(context), value);
+
+  void _loadReports([int page = 1]) {
+    if (_loading) return;
+    _page = page;
+    unawaited(_loadSection());
+  }
+
+  List<Widget> _reportWidgets() {
+    final l = L10n.of(context);
+    final scopes = {
+      'open': l.reports_open,
+      'closed': l.reports_closed,
+      'all': l.reports_all
+    };
+    final sorts = {
+      if (_scope == 'closed') 'resolved': l.reports_recent,
+      'newest': l.tracker_newest,
+      'oldest': l.tracker_oldest,
+      'updated': l.reports_updated,
+    };
+    return [
+      SettingsSectionHeader(l.ui_trust_safety_reports_522da1b4),
+      Wrap(spacing: 8, children: [
+        for (final entry in scopes.entries)
+          ChoiceChip(
+              label: Text(entry.value),
+              selected: _scope == entry.key,
+              onSelected: (selected) {
+                if (!selected) return;
+                _scope = entry.key;
+                _status = '';
+                _sort = _scope == 'closed' ? 'resolved' : 'newest';
+                _loadReports();
+              }),
+      ]),
+      const SizedBox(height: 8),
+      TextField(
+          controller: _reportSearch,
+          maxLength: 150,
+          textInputAction: TextInputAction.search,
+          onSubmitted: (_) => _loadReports(),
+          decoration: InputDecoration(
+              labelText: l.reports_search,
+              counterText: '',
+              suffixIcon: ActionButton(
+                  kind: ActionButtonKind.icon,
+                  icon: const Icon(Icons.search_rounded),
+                  tooltip: l.ui_search_c646a2c9,
+                  onPressed: () => _loadReports()))),
+      const SizedBox(height: 12),
+      DropdownButtonFormField<String>(
+        isExpanded: true,
+        initialValue: _status,
+        decoration: InputDecoration(labelText: l.ui_status_005ef20f),
+        items: [
+          DropdownMenuItem(value: '', child: Text(l.reports_any)),
+          for (final status in _reportStatuses)
+            if (_scope == 'all' ||
+                _closedStatuses.contains(status) == (_scope == 'closed'))
+              DropdownMenuItem(value: status, child: Text(_statusName(status))),
+        ],
+        onChanged: (value) {
+          if (value != null) {
+            _status = value;
+            _loadReports();
+          }
+        },
+      ),
+      const SizedBox(height: 12),
+      DropdownButtonFormField<String>(
+        isExpanded: true,
+        initialValue: _sort,
+        decoration: InputDecoration(labelText: l.ui_sort_8459a7f1),
+        items: [
+          for (final entry in sorts.entries)
+            DropdownMenuItem(value: entry.key, child: Text(entry.value))
+        ],
+        onChanged: (value) {
+          if (value != null) {
+            _sort = value;
+            _loadReports();
+          }
+        },
+      ),
+      if (_pages > 1)
+        Row(mainAxisAlignment: MainAxisAlignment.center, children: [
+          ActionButton(
+              kind: ActionButtonKind.icon,
+              tooltip: l.reports_previous,
+              icon: const Icon(Icons.chevron_left),
+              onPressed: _page > 1 ? () => _loadReports(_page - 1) : null),
+          Text('$_page / $_pages'),
+          ActionButton(
+              kind: ActionButtonKind.icon,
+              tooltip: l.reports_next,
+              icon: const Icon(Icons.chevron_right),
+              onPressed: _page < _pages ? () => _loadReports(_page + 1) : null),
+        ]),
+      if (_reports.isEmpty && _error == null)
+        Padding(
+            padding: const EdgeInsets.symmetric(vertical: 20),
+            child: Center(child: Text(l.reports_none))),
+      for (final report in _reports)
+        Card(
+          child: ActionTile(
+            leading: const Icon(Icons.flag_outlined),
+            title: Text(L10n.of(context).ui_value0_value1_947523d9(
+                reportCategoryLabel(L10n.of(context), report.category),
+                reportTypeLabel(L10n.of(context), report.targetType))),
+            subtitle: Text(
+              L10n.of(context).ui_value0_value1_value2_value3_f9e0d55d(
+                  _statusName(report.status),
+                  '#${report.id}',
+                  _date(switch (_sort) {
+                    'resolved' => report.resolvedAt ?? report.createdAt,
+                    'updated' => report.updatedAt ?? report.createdAt,
+                    _ => report.createdAt,
+                  }),
+                  (report.resolution ?? report.description ?? report.targetRef)
+                      .toString()),
+              maxLines: 3,
+              overflow: TextOverflow.ellipsis,
             ),
+            isThreeLine: true,
+            trailing: const Icon(Icons.chevron_right_rounded),
+            onTap: () => _reportActions(report),
           ),
-      ];
+        ),
+    ];
+  }
 
   List<Widget> _blockWidgets() => [
         SettingsSectionHeader(
@@ -1123,6 +1325,13 @@ String _bytes(int value) {
   return '${(value / (1024 * 1024)).toStringAsFixed(1)} MiB';
 }
 
+const _closedStatuses = {
+  'action_taken',
+  'closed_no_action',
+  'false_report',
+  'duplicate'
+};
+
 const _reportStatuses = <String>[
   'submitted',
   'triaged',
@@ -1131,6 +1340,7 @@ const _reportStatuses = <String>[
   'needs_information',
   'action_taken',
   'closed_no_action',
+  'false_report',
   'duplicate',
   'reopened',
 ];

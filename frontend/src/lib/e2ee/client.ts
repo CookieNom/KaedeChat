@@ -4022,6 +4022,15 @@ export class KaedeE2EEClient {
     if (removed) this.#processed.clear();
   }
 
+  async purgeDeletedMessages(refs: ReadonlySet<string>): Promise<void> {
+    for (const entry of this.#messageCache.values()) {
+      if (entry.messageRef && refs.has(entry.messageRef)) {
+        await this.purgeSafetyCache();
+        return;
+      }
+    }
+  }
+
   async purgeSafetyCache(): Promise<void> {
     this.#processed.clear();
     this.#purgeSafetyCache();
@@ -6053,16 +6062,30 @@ export async function resetE2EEClient(): Promise<void> {
   }
 }
 
+export async function purgeActiveDeletedMessages(refs: ReadonlySet<string>) {
+  if (activeClient) await (await activeClient).purgeDeletedMessages(refs);
+}
+
 export async function clearActiveE2EEState(): Promise<void> {
   await resetE2EEClient();
   await clearAllLocalE2EEState();
 }
 
-export async function purgeSafetyE2EEState(user: UserSummary): Promise<void> {
+export async function vaultCacheReferences(user: UserSummary) {
+  const local = await loadDeviceState(accountRef(user));
+  return cachedContentReferences(local?.messageCache ?? {});
+}
+export async function purgeSafetyE2EEState(
+  user: UserSummary,
+  checked?: { messages: Set<string>; attachments: Set<string> }
+): Promise<void> {
   const ref = accountRef(user);
   const local = await loadDeviceState(ref);
   const refs = cachedContentReferences(local?.messageCache ?? {});
-  await reconcileSafetyReferences(refs.messageRefs, refs.attachmentRefs);
+  await reconcileSafetyReferences(
+    refs.messageRefs.filter((ref) => !checked?.messages.has(ref)),
+    refs.attachmentRefs.filter((ref) => !checked?.attachments.has(ref))
+  );
   const hasRestricted = Object.values(local?.messageCache ?? {}).some(cachedContentMustPurge);
   if (!hasRestricted && !activeClient) return;
   if (!(await loadAccountVaultKey(ref))) {

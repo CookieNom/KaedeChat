@@ -4,14 +4,23 @@ import { mount, unmount, flushSync, tick } from 'svelte';
 import MediaViewer from './MediaViewer.svelte';
 import VideoPlayer from './VideoPlayer.svelte';
 import type { Attachment } from '$lib/chat/types';
-import { downloadAuthenticatedMedia } from '$lib/media/authenticated';
+import { preparedPlayback } from '$lib/media/prepare-video';
+import { mediaPreferences, preferenceKey } from '$lib/chat/media-budget';
+import { openHevc } from '$lib/media/hevc';
+import { authenticatedMedia, downloadAuthenticatedMedia } from '$lib/media/authenticated';
 
+vi.mock('$lib/media/prepare-video', () => ({
+  prepareVideo: () => undefined,
+  preparedPlayback: vi.fn(() => null),
+  queueVideoPreparation: vi.fn()
+}));
+vi.mock('$lib/media/hevc', () => ({ openHevc: vi.fn() }));
 vi.mock('$lib/media/authenticated', () => ({
   attachmentMediaPath: () => '/media/1/original',
-  authenticatedMedia: (node: HTMLElement, source: { path: string }) => {
+  authenticatedMedia: vi.fn((node: HTMLElement, source: { path: string }) => {
     node.setAttribute('src', source.path);
     return { destroy() {} };
-  },
+  }),
   downloadAuthenticatedMedia: vi.fn()
 }));
 let component: ReturnType<typeof mount> | undefined;
@@ -154,6 +163,93 @@ describe('media viewer zoom', () => {
     expect(target.querySelector('[role="status"]')).toBeNull();
     expect(video.controls).toBe(true);
     expect(video.classList.contains('is-loading')).toBe(false);
+  });
+
+  it.each(['error', 'loadedmetadata'])(
+    'checks HEVC on %s before reporting a failed video',
+    async (event) => {
+      const onerror = vi.fn();
+      const path = '/media/chat.example/3/original';
+      vi.mocked(openHevc).mockResolvedValueOnce(null);
+      component = mount(VideoPlayer, {
+        target: document.body,
+        props: { authenticated: { path, size: 4096, contentType: 'video/mp4' }, onerror }
+      });
+      flushSync();
+      const video = document.querySelector('video')!;
+      Object.defineProperty(video, 'videoWidth', { value: 0 });
+      video.dispatchEvent(new Event(event));
+      expect(onerror).not.toHaveBeenCalled();
+      await vi.waitFor(() => expect(onerror).toHaveBeenCalledOnce());
+      expect(openHevc).toHaveBeenCalledWith(path, 4096, expect.any(AbortSignal));
+    }
+  );
+
+  it('offers H.266 only on a disabled decoder and retries the clip after opt-in', async () => {
+    const onerror = vi.fn();
+    const path = '/media/chat.example/3/original';
+    localStorage.setItem(preferenceKey, JSON.stringify({ limit: 0, mode: 'demand' }));
+    vi.mocked(openHevc)
+      .mockClear()
+      .mockResolvedValueOnce('vvc-disabled')
+      .mockResolvedValueOnce(null);
+    try {
+      component = mount(VideoPlayer, {
+        target: document.body,
+        props: { authenticated: { path, size: 4096, contentType: 'video/mp4' }, onerror }
+      });
+      flushSync();
+      document.querySelector('video')!.dispatchEvent(new Event('error'));
+      await vi.waitFor(() =>
+        expect(document.querySelector('button')?.textContent).toContain('Enable H.266')
+      );
+      expect(onerror).not.toHaveBeenCalled();
+      const button = document.querySelector('button')!;
+      button.click();
+      button.click();
+      await vi.waitFor(() => expect(onerror).toHaveBeenCalledOnce());
+      expect(openHevc).toHaveBeenCalledTimes(2);
+      expect(mediaPreferences()).toMatchObject({ vvc: true, limit: 0, mode: 'demand' });
+      expect(document.querySelector('button')).toBeNull();
+    } finally {
+      localStorage.removeItem(preferenceKey);
+    }
+  });
+
+  it('plays a prepared clip first and recovers from a broken copy using the original MOV only once', async () => {
+    const path = '/media/chat.example/4/original';
+    vi.mocked(authenticatedMedia).mockClear();
+    const onerror = vi.fn();
+    vi.mocked(openHevc).mockClear().mockResolvedValueOnce(null);
+    vi.mocked(preparedPlayback)
+      .mockClear()
+      .mockResolvedValueOnce(new Blob(['content'], { type: 'video/mp4' }));
+    const create = vi.spyOn(URL, 'createObjectURL').mockReturnValue('blob:prepared');
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {});
+    try {
+      component = mount(VideoPlayer, {
+        target: document.body,
+        props: { authenticated: { path, size: 4096, contentType: 'video/quicktime' }, onerror }
+      });
+      flushSync();
+      const video = document.querySelector('video')!;
+      await vi.waitFor(() => expect(video.getAttribute('src')).toBe('blob:prepared'));
+      expect(authenticatedMedia).not.toHaveBeenCalled();
+      expect(openHevc).not.toHaveBeenCalled();
+      video.dispatchEvent(new Event('error'));
+      expect(authenticatedMedia).toHaveBeenCalledOnce();
+      expect(video.getAttribute('src')).toBe(path);
+      video.dispatchEvent(new Event('error'));
+      await vi.waitFor(() => expect(onerror).toHaveBeenCalledOnce());
+      expect(preparedPlayback).toHaveBeenCalledOnce();
+      expect(openHevc).toHaveBeenCalledExactlyOnceWith(path, 4096, expect.any(AbortSignal));
+      await unmount(component);
+      component = undefined;
+      expect(revoke).toHaveBeenCalledWith('blob:prepared');
+    } finally {
+      create.mockRestore();
+      revoke.mockRestore();
+    }
   });
 
   it('allows manual playback when a browser defers preloading the video', () => {

@@ -464,10 +464,15 @@ class LiveKitPlugin : FlutterPlugin, MethodCallHandler {
         result.success(null)
       }
 
+      "callAudioDevices" -> {
+        audioSwitchManager?.callAudioDevices { result.success(it) }
+          ?: result.success(emptyMap<String, String>())
+      }
+
       "setAndroidSpeakerphoneOn" -> {
         val enable = call.argument<Boolean>("enable") ?: false
         val force = call.argument<Boolean>("force") ?: false
-        audioSwitchManager?.setSpeakerphoneOn(enable, force)
+        audioSwitchManager?.setSpeakerphoneOn(enable, force, call.argument<String>("route"))
         result.success(null)
       }
 

@@ -1,4 +1,121 @@
 {
+  "voice_earpiece": "Earpiece",
+  "voice_loudspeaker": "Loudspeaker",
+  "voice_wireless": "Wireless device",
+  "reports_local_only": "Sent to your home server only",
+  "reports_reported_message": "Reported message",
+  "reports_context_message": "Context message",
+  "reports_no_text": "No message text",
+  "reports_update_failed": "Could not update the report",
+  "reports_confirm_action": "Apply these actions to {account}? Deleted messages cannot be recovered.",
+  "reports_reason_hint": "Enter at least 3 characters.",
+  "reports_suspend_24h": "Suspend for 24 hours",
+  "reports_suspend_7d": "Suspend for 7 days",
+  "reports_suspend_30d": "Suspend for 30 days",
+  "reports_ban_permanent": "Ban permanently",
+  "reports_delete_reported": "Delete reported message",
+  "reports_delete_1h": "Delete last hour of messages",
+  "reports_delete_24h": "Delete last 24 hours of messages",
+  "reports_delete_7d": "Delete last 7 days of messages",
+  "reports_delete_30d": "Delete last 30 days of messages",
+  "reports_delete_all": "Delete all messages",
+  "forum_untitled": "Untitled post",
+  "forum_unknown_author": "Unknown author",
+  "conversation_title": "Conversation",
+  "group_conversation_title": "Group conversation",
+  "conversation_unread_failed": "Could not mark conversation unread",
+  "conversation_read_failed": "Could not mark conversation read",
+  "conversation_name_saved": "Group name saved.",
+  "@reports_confirm_action": {
+    "placeholders": {
+      "account": {
+        "type": "String"
+      }
+    }
+  },
+  "reports_csam": "Child sexual abuse material (CSAM)",
+  "reports_spam": "Spam",
+  "reports_harassment": "Harassment",
+  "reports_hate": "Hate",
+  "reports_revenge_porn": "Revenge porn",
+  "reports_unsolicited_sexual_content": "Unsolicited sexual content",
+  "reports_violence": "Extreme Violence/Gore",
+  "reports_self_harm": "Glorifying or encouraging self-harm",
+  "reports_impersonation": "Impersonation",
+  "reports_privacy": "Privacy",
+  "reports_malware": "Malware",
+  "reports_illegal_content": "Illegal content",
+  "reports_other": "Other",
+  "reports_sexual_content": "Sexual content",
+  "reports_prior": "Prior reports",
+  "reports_no_prior": "No prior reports",
+  "reports_emoji_original": "Original text",
+  "reports_emoji_still": "Custom emoji",
+  "reports_emoji_animated": "Animated emoji",
+  "reports_emoji_preview": "Preview unavailable",
+  "reports_emoji_unknown": "Source unavailable",
+  "reports_emoji_app": "Application",
+  "reports_emoji_server": "Server",
+  "pasteImage": "Paste Image",
+  "reports_open": "Open",
+  "reports_closed": "History",
+  "reports_all": "All",
+  "reports_search": "Search IDs, people or notes",
+  "reports_recent": "Recently closed",
+  "reports_updated": "Recently updated",
+  "reports_previous": "Previous",
+  "reports_next": "Next",
+  "reports_none": "No matching reports",
+  "reports_any": "Any",
+  "reports_false_help": "Saving closes this case as false. No action will be taken against either person.",
+  "reports_submitted": "Submitted",
+  "reports_triaged": "Triaged",
+  "reports_in_review": "In review",
+  "reports_awaiting_remote": "Awaiting remote",
+  "reports_needs_information": "Needs information",
+  "reports_action_taken": "Action taken",
+  "reports_closed_no_action": "No action",
+  "reports_false_report": "False report",
+  "reports_duplicate": "Duplicate",
+  "reports_reopened": "Reopened",
+  "reports_closed_date": "Closed",
+  "tracker_sort": "Sort tasks within each status",
+  "tracker_manual": "Board order",
+  "tracker_urgent": "Highest priority first",
+  "tracker_low": "Lowest priority first",
+  "tracker_soonest": "Due soonest",
+  "tracker_latest": "Due latest",
+  "tracker_newest": "Newest first",
+  "tracker_oldest": "Oldest first",
+  "tracker_title": "Title (A–Z)",
+  "tracker_creator": "Creator (A–Z)",
+  "tracker_assignee": "Assignee (A–Z)",
+  "tracker_author": "Creator",
+  "tracker_authors": "All creators",
+  "tracker_date": "Due date",
+  "tracker_any": "Any due date",
+  "tracker_overdue": "Overdue",
+  "tracker_today": "Due today",
+  "tracker_week": "Next 7 days",
+  "tracker_dated": "Has a due date",
+  "tracker_undated": "No due date",
+  "tracker_status": "Completion",
+  "tracker_all": "All tasks",
+  "tracker_open": "Open only",
+  "tracker_completed": "Completed only",
+  "tracker_missing": "No matching user",
+  "tracker_options": "Sort and filter",
+  "tracker_search": "Search tasks",
+  "tracker_priorities": "All priorities",
+  "tracker_assignees": "All assignees",
+  "tracker_empty": "No matching tasks",
+  "tracker_clear": "Clear filters",
+  "tracker_reset": "Reset view",
+  "tracker_priority_none": "No priority",
+  "tracker_priority_low": "Low",
+  "tracker_priority_medium": "Medium",
+  "tracker_priority_high": "High",
+  "tracker_priority_urgent": "Urgent",
   "welcome_messages": "Welcome messages",
   "welcome_description": "Give members a chance to wave hello when someone joins.",
   "welcome_toggle": "Announce new members",
@@ -1153,7 +1270,11 @@
   "@ui_my_reports_78d941fc": {
     "description": "Interface text in lib/src/features/settings/settings_screen.dart"
   },
-  "ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": "Reports go to your home instance’s Trust & Safety team, not guild moderators.",
+  "ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": "Track your reports here. Reported messages stay hidden until you choose to show them.",
+  "reports_show_message": "Show reported message",
+  "reports_hide_message": "Hide reported message",
+  "reports_message_error": "Could not load the reported message.",
+  "reports_your_note": "Your note",
   "@ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"
   },
@@ -1178,7 +1299,22 @@
   "@ui_no_reports_c2c3799d": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"
   },
-  "ui_reports_submitted_from_a_message_menu_will_ap_57101117": "Reports submitted from a message menu will appear here.",
+  "reports_task": "Task",
+  "reports_forum_post": "Forum post",
+  "report_task": "Report task",
+  "report_forum_post": "Report post",
+  "report_notice_task": "Trust & Safety will receive the saved task title and description. Describe any custom field or attachment you want reviewed. Files and download links are excluded.",
+  "report_notice_forum_post": "Trust & Safety will receive the title and any unencrypted opening text. To include encrypted text, replies or attachments, report the message directly.",
+  "report_other": "Report other content",
+  "report_type": "What are you reporting?",
+  "report_reference": "Link, address or ID",
+  "reports_user": "User",
+  "reports_guild": "Server",
+  "reports_bot": "Bot",
+  "reports_application": "Application",
+  "reports_invite": "Invite",
+  "reports_instance": "Instance",
+  "ui_reports_submitted_from_a_message_menu_will_ap_57101117": "Report messages, tasks and forum posts directly from their menus.",
   "@ui_reports_submitted_from_a_message_menu_will_ap_57101117": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"
   },
@@ -1939,19 +2075,19 @@
   "@ui_could_not_sign_out_that_device_47a81c51": {
     "description": "Interface text in lib/src/features/settings/settings_screen.dart"
   },
-  "ui_remove_banner_74d33021": "Remove banner",
+  "ui_remove_banner_74d33021": "Remove Banner",
   "@ui_remove_banner_74d33021": {
     "description": "Interface text in lib/src/features/guild/guild_management_screen.dart"
   },
-  "ui_change_banner_ae718a61": "Change banner",
+  "ui_change_banner_ae718a61": "Change Banner",
   "@ui_change_banner_ae718a61": {
     "description": "Interface text in lib/src/features/guild/guild_management_screen.dart"
   },
-  "ui_remove_avatar_d6403a8e": "Remove avatar",
+  "ui_remove_avatar_d6403a8e": "Remove Avatar",
   "@ui_remove_avatar_d6403a8e": {
     "description": "Interface text in lib/src/features/guild/guild_management_screen.dart"
   },
-  "ui_change_avatar_7b892dce": "Change avatar",
+  "ui_change_avatar_7b892dce": "Change Avatar",
   "@ui_change_avatar_7b892dce": {
     "description": "Interface text in lib/src/features/guild/guild_management_screen.dart"
   },
@@ -4859,6 +4995,7 @@
   "@ui_choose_what_to_share_66a4c034": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
+  "voice_audio_route_failed": "Could not switch audio output. Check your device and try again.",
   "ui_select_audio_output_a5576730": "Select audio output",
   "@ui_select_audio_output_a5576730": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
@@ -4977,6 +5114,8 @@
   "@ui_a_guild_role_or_channel_permission_is_prevent_3514b22a": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
+  "voiceSilentMicrophone": "No sound from your microphone. Check that it’s connected and its mute switch is off.",
+  "voicePossibleFeedback": "Possible audio feedback. Try headphones or mute one device.",
   "ui_voice_is_active_on_value0_0e7eda95": "Voice is active on {value0}",
   "@ui_voice_is_active_on_value0_0e7eda95": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart",
@@ -4986,15 +5125,15 @@
       }
     }
   },
-  "ui_moving_voice_here_will_disconnect_that_device_f30aa710": "Moving voice here will disconnect that device. It will not reconnect automatically.",
+  "ui_moving_voice_here_will_disconnect_that_device_f30aa710": "Transferring the call will disconnect that device. It won’t reconnect automatically.",
   "@ui_moving_voice_here_will_disconnect_that_device_f30aa710": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
-  "ui_moving_voice_c3ab6c0f": "Moving voice…",
+  "ui_moving_voice_c3ab6c0f": "Transferring…",
   "@ui_moving_voice_c3ab6c0f": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
-  "ui_move_voice_here_0c2d2f54": "Move voice here",
+  "ui_move_voice_here_0c2d2f54": "Transfer call here",
   "@ui_move_voice_here_0c2d2f54": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
@@ -6988,7 +7127,7 @@
       }
     }
   },
-  "ui_upload_avatar_5c00299d": "Upload avatar",
+  "ui_upload_avatar_5c00299d": "Upload Avatar",
   "@ui_upload_avatar_5c00299d": {
     "description": "Interface text in lib/src/features/guild/guild_management_screen.dart"
   },
@@ -8896,6 +9035,18 @@
   "@ui_owner_9b22be74": {
     "description": "Interface text in lib/src/features/home/mobile_shell.dart"
   },
+  "confirmLeaveGroup": "Are you sure you want to leave {name}?",
+  "@confirmLeaveGroup": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
+  "confirmRemoveGroupMember": "Are you sure you want to remove {name} from this group?",
+  "@confirmRemoveGroupMember": {
+    "placeholders": {
+      "name": { "type": "String" }
+    }
+  },
   "ui_leave_group_f299bc23": "Leave group",
   "@ui_leave_group_f299bc23": {
     "description": "Interface text in lib/src/features/home/mobile_shell.dart"
@@ -9278,6 +9429,21 @@
   "debug_logging_description": "Record extra diagnostic events on this device. Off by default. No messages, passwords, or tokens are recorded.",
   "debug_logging_instructions": "Reproduce the problem, then copy the log to share it. Nothing is uploaded automatically. This setting stays on after restarting; logs reset when the app restarts or logging is turned off.",
   "debug_copy": "Copy debug log",
+  "media_try_player": "Try another video player",
+  "device_media_custom": "Custom…",
+  "device_media_auto": "Automatic uses up to 2% of available space, capped at 2560 MB. No space is reserved.",
+  "device_media_paused": "New files won’t be cached until more space is available.",
+  "device_media_reduced": "Only small files are cached while space is low.",
+  "device_media_limit": "Attachment cache limit",
+  "device_media_age": "Remove unused files after",
+  "device_cache_messages": "Messages",
+  "device_cache_files": "Attachments",
+  "device_cache_title": "Device cache",
+  "device_cache_help": "Remove saved copies of messages and attachments on this device. You’ll stay signed in. Drafts and encryption keys are kept.",
+  "device_cache_clear": "Clear device cache",
+  "device_cache_clearing": "Clearing…",
+  "device_cache_done": "Device cache cleared.",
+  "device_cache_failed": "Could not clear the device cache. Try again.",
   "debug_clear": "Clear log",
   "debug_cleared": "Debug log cleared.",
   "debug_action_failed": "Could not complete this action. Try again.",

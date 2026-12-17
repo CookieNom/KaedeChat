@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { photoPreview } from '$lib/media/photo';
   import { t } from '$lib/ui/locale';
 
   import AttachmentSpoiler from './AttachmentSpoiler.svelte';
@@ -25,7 +26,8 @@
 
   let failures = $state<Record<string, string>>({});
   let attempts = $state<Record<string, number>>({});
-  let downloadError = $state('');
+  const downloading = new SvelteSet<string>();
+  let downloadErrors = $state<Record<string, string>>({});
   let viewer = $state<Attachment | null>(null);
   let encryptedUrls = $state<Record<string, string>>({});
   let encryptedLoading = $state<Record<string, boolean>>({});
@@ -51,8 +53,7 @@
     failures = {
       ...failures,
       [key(attachment)]:
-        target.dataset.mediaErrorMessage ??
-        `Could not load ${attachment.filename}. Check your connection and try again.`
+        target.dataset.mediaErrorMessage ?? $t('file_load_error', { name: attachment.filename })
     };
   }
 
@@ -65,7 +66,10 @@
   }
 
   async function download(attachment: Attachment): Promise<void> {
-    downloadError = '';
+    const id = key(attachment);
+    if (downloading.has(id)) return;
+    downloading.add(id);
+    delete downloadErrors[id];
     try {
       const encrypted = encryptedManifests[key(attachment)];
       if (encrypted) {
@@ -77,10 +81,12 @@
         attachment.filename
       );
     } catch (caught) {
-      downloadError = userErrorMessage(
+      downloadErrors[id] = userErrorMessage(
         caught,
-        `Could not download ${attachment.filename}. Try again.`
+        $t('file_download_error', { name: attachment.filename })
       );
+    } finally {
+      downloading.delete(id);
     }
   }
 
@@ -98,7 +104,9 @@
         attachment.private_media_url
       );
       if (generation !== encryptedGeneration) return;
-      const url = createMediaObjectURL(plaintext);
+      const preview = await photoPreview(plaintext, key(attachment));
+      if (generation !== encryptedGeneration) return;
+      const url = createMediaObjectURL(preview);
       allocatedEncryptedUrls.add(url);
       encryptedUrls = { ...encryptedUrls, [attachmentKey]: url };
       const nextFailures = { ...failures };
@@ -110,7 +118,7 @@
         ...failures,
         [attachmentKey]: userErrorMessage(
           caught,
-          `Could not decrypt ${attachment.filename} on this device.`
+          $t('file_decrypt_error', { name: attachment.filename })
         )
       };
     } finally {
@@ -153,6 +161,36 @@
     return `${(size / (1024 * 1024)).toFixed(size < 10 * 1024 * 1024 ? 1 : 0)} MB`;
   }
 </script>
+
+{#snippet fileButton(attachment: Attachment)}
+  {@const busy = downloading.has(key(attachment))}
+  <button
+    class="file-download"
+    type="button"
+    disabled={busy}
+    aria-busy={busy}
+    onclick={() => void download(attachment)}
+  >
+    <span aria-hidden="true">📎</span>
+    <span
+      ><strong>{attachment.filename}</strong><small
+        >{$t(busy ? 'file_downloading' : 'ui_download_d6eafe82')} · {sizeLabel(
+          attachment.size
+        )}</small
+      ></span
+    >
+  </button>
+{/snippet}
+
+{#snippet mediaFooter(attachment: Attachment)}
+  {@const busy = downloading.has(key(attachment))}
+  <footer>
+    <span>{attachment.filename} · {sizeLabel(attachment.size)}</span>
+    <button type="button" disabled={busy} aria-busy={busy} onclick={() => void download(attachment)}
+      >{$t(busy ? 'file_downloading' : 'ui_download_d6eafe82')}</button
+    >
+  </footer>
+{/snippet}
 
 <div class="private-attachments" aria-label={$t('ui_private_response_attachments_88d3aad4')}>
   {#each attachments as attachment (key(attachment))}
@@ -210,20 +248,11 @@
               <track kind="captions" />
             </audio>
           {:else}
-            <button class="file-download" type="button" onclick={() => void download(attachment)}>
-              <span aria-hidden="true">📎</span>
-              <span
-                ><strong>{attachment.filename}</strong><small>{sizeLabel(attachment.size)}</small
-                ></span
-              >
-            </button>
+            {@render fileButton(attachment)}
           {/if}
-          <footer>
-            <span>{attachment.filename} · {sizeLabel(attachment.size)}</span>
-            <button type="button" onclick={() => void download(attachment)}
-              >{$t('ui_download_d6eafe82')}</button
-            >
-          </footer>
+          {#if /^(image|video|audio)\//.test(attachment.content_type)}
+            {@render mediaFooter(attachment)}
+          {/if}
         {:else if attachment.scan_status === 'pending'}
           <p class="attachment-state" role="status">
             <span class="spinner" aria-hidden="true"></span>
@@ -256,7 +285,7 @@
               <button
                 type="button"
                 class="image-preview"
-                aria-label={`Open ${attachment.filename}`}
+                aria-label={$t('file_open', { name: attachment.filename })}
                 onclick={() => (viewer = attachment)}
               >
                 <img
@@ -275,6 +304,7 @@
               <VideoPlayer
                 authenticated={{
                   path: path(attachment, 'original'),
+                  size: attachment.size,
                   contentType: attachment.content_type
                 }}
                 width={attachment.width ?? attachment.variants?.poster?.width ?? null}
@@ -298,28 +328,19 @@
                 <track kind="captions" />
               </audio>
             {:else}
-              <button class="file-download" type="button" onclick={() => void download(attachment)}>
-                <span aria-hidden="true">📎</span>
-                <span
-                  ><strong>{attachment.filename}</strong><small>{sizeLabel(attachment.size)}</small
-                  ></span
-                >
-              </button>
+              {@render fileButton(attachment)}
             {/if}
           {/key}
-          {#if attachment.content_type.startsWith('image/') || attachment.content_type.startsWith('video/') || attachment.content_type.startsWith('audio/')}
-            <footer>
-              <span>{attachment.filename} · {sizeLabel(attachment.size)}</span>
-              <button type="button" onclick={() => void download(attachment)}
-                >{$t('ui_download_d6eafe82')}</button
-              >
-            </footer>
+          {#if /^(image|video|audio)\//.test(attachment.content_type)}
+            {@render mediaFooter(attachment)}
           {/if}
         {/if}
+        {#if downloadErrors[key(attachment)]}<p class="download-error" role="alert">
+            {downloadErrors[key(attachment)]}
+          </p>{/if}
       </AttachmentSpoiler>
     </section>
   {/each}
-  {#if downloadError}<p class="download-error" role="alert">{downloadError}</p>{/if}
 </div>
 
 {#if viewer}
@@ -407,6 +428,15 @@
     color: var(--text);
     text-align: left;
     cursor: pointer;
+  }
+  footer button {
+    min-height: 40px;
+    padding-inline: 0.6rem;
+  }
+  footer button:disabled,
+  .file-download:disabled {
+    cursor: wait;
+    opacity: 0.7;
   }
   .file-download > span:last-child {
     display: grid;

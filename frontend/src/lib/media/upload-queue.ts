@@ -149,6 +149,11 @@ export function createUploadQueue(
         .catch((caught: unknown) => {
           controllers.delete(key);
           if (controller.signal.aborted || !isCurrent()) return;
+          if (caught instanceof DOMException && caught.name === 'AbortError') {
+            readyCallbacks.delete(key);
+            write(read().filter((item) => item.key !== key));
+            return;
+          }
           write(
             read().map((item) =>
               item.key === key

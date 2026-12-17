@@ -1,7 +1,10 @@
+import { invalidateDeviceCache, rememberAttachments } from '$lib/chat/device-cache';
+import { revokeMedia } from '$lib/media/content-revocation';
 import { entityKey } from '$lib/chat/refs';
 import { mergeMessageUpdate } from '$lib/chat/reconcile';
 import {
   applyContentSafetyUpdate,
+  recordDeletedMessages,
   contentSafety,
   invalidateContentSafety,
   protectMessage,
@@ -10,6 +13,7 @@ import {
 import { api } from '$lib/api/client';
 import {
   applyBulkMessageDelete,
+  bulkDeletedMessageKeys,
   tombstoneMessage,
   type MessageBulkDeleteUpdate
 } from '$lib/chat/message-deletions';
@@ -144,6 +148,17 @@ function applyOwnPresencePreference(
   }
 }
 
+export function evictDeletedMessages(refs: ReadonlySet<string>) {
+  recordDeletedMessages(refs);
+  const attachments = chatEntities.messages.values
+    .filter((message) => refs.has(entityKey(message)))
+    .flatMap((message) => (message.attachments ?? []).map(entityKey));
+  if (attachments.length) revokeMedia(attachments);
+  void import('$lib/e2ee/client')
+    .then(({ purgeActiveDeletedMessages }) => purgeActiveDeletedMessages(refs))
+    .catch(() => undefined);
+}
+
 function storeMessageDispatch(message: Message): void {
   const current = chatEntities.messages.get(entityKey(message));
   chatEntities.messages.upsert(mergeMessageUpdate(current ?? message, message));
@@ -225,6 +240,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
     }
     case 'MESSAGE_CREATE': {
       const message = dispatch.d as Message;
+      rememberAttachments(message);
       // The channel publishes encrypted messages after decryption. Inserting the
       // raw echo here briefly displays a failure beside the readable local draft.
       if (!message.e2ee) storeMessageDispatch(message);
@@ -270,6 +286,8 @@ function applyEntityDispatch(dispatch: Dispatch): void {
           );
         }
       } else {
+        invalidateDeviceCache(new Set([entityKey(message)]));
+        rememberAttachments(message);
         storeMessageDispatch(message);
       }
       return;
@@ -298,6 +316,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
     }
     case 'MESSAGE_DELETE': {
       const message = dispatch.d as Partial<Message> & { id: string; origin_domain: string };
+      evictDeletedMessages(new Set([entityKey(message)]));
       chatEntities.messages.update(entityKey(message), (current) =>
         tombstoneMessage({ ...current, ...message }, message.deleted_at ?? new Date().toISOString())
       );
@@ -305,6 +324,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
     }
     case 'MESSAGE_DELETE_BULK': {
       const update = dispatch.d as MessageBulkDeleteUpdate;
+      evictDeletedMessages(bulkDeletedMessageKeys(update));
       chatEntities.messages.replace(applyBulkMessageDelete(chatEntities.messages.values, update));
       return;
     }
@@ -329,6 +349,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
         channel_domain: string;
         permissions: string;
       };
+      invalidateDeviceCache(new Set(), `${update.channel_id}@${update.channel_domain}`);
       chatEntities.updateChannelPermissions(
         { id: update.channel_id, origin_domain: update.channel_domain },
         update.permissions
@@ -342,6 +363,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
         guild_id?: string;
         guild_domain?: string;
       };
+      invalidateDeviceCache(new Set(), `${revoked.channel_id}@${revoked.channel_domain}`);
       const current = chatEntities.channels.get(`${revoked.channel_id}@${revoked.channel_domain}`);
       cancelGuildProjectionRefresh(
         revoked.guild_id ?? current?.guild_id ?? undefined,
@@ -360,6 +382,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
         guild_id?: string;
         guild_domain?: string;
       };
+      invalidateDeviceCache(new Set(), entityKey(channel));
       if ('dm_successor_id' in channel && typeof channel.dm_successor_id === 'string') {
         // Retirement keeps authorized history in the timeline. A membership
         // revocation still takes the normal deletion path below.
@@ -401,6 +424,10 @@ function applyEntityDispatch(dispatch: Dispatch): void {
       };
       const thread = data.channel ?? data.thread ?? data;
       if (thread.id && (thread.origin_domain || data.thread_domain)) {
+        invalidateDeviceCache(
+          new Set(),
+          `${thread.id}@${thread.origin_domain ?? data.thread_domain}`
+        );
         chatEntities.removeChannel({
           id: thread.id,
           origin_domain: thread.origin_domain ?? data.thread_domain!
@@ -569,6 +596,10 @@ function applyEntityDispatch(dispatch: Dispatch): void {
     case 'GUILD_DELETE': {
       const target = dispatch.d as { id: string; origin_domain: string };
       cancelGuildProjectionRefresh(target.id, target.origin_domain);
+      for (const channel of chatEntities.channels.values) {
+        if (channel.guild_id === target.id && channel.guild_domain === target.origin_domain)
+          invalidateDeviceCache(new Set(), entityKey(channel));
+      }
       chatEntities.removeGuild(target);
       return;
     }

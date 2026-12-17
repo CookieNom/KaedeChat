@@ -13,6 +13,52 @@ import 'package:permission_handler/permission_handler.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+      'feedback requires continuous overlap with one peer and respects dismissal',
+      () {
+    final warning = VoiceFeedbackWarning();
+    warning.observe('a', 0);
+    warning.observe('a', 5000);
+    warning.observe('b', 5500);
+    warning.observe('b', 6500);
+    warning.observe('b', 7500);
+    expect(warning.visible, isFalse);
+    warning.observe('b', 8500);
+    expect(warning.visible, isTrue);
+    warning.dismiss();
+    for (var time = 604500; time < 608500; time += 1000) {
+      warning.observe('c', time);
+    }
+    expect(warning.visible, isFalse);
+    warning.observe('c', 608500);
+    expect(warning.visible, isTrue);
+    warning.observe(null, 609000);
+    for (var time = 610000; time <= 613000; time += 1000) {
+      warning.observe('c', time);
+    }
+    expect(warning.visible, isFalse);
+  });
+
+  test('silent microphone requires advancing samples and clears on any input',
+      () {
+    final warning = SilentMicrophoneWarning();
+    for (var seconds = 0; seconds <= 25; seconds += 5) {
+      warning.observe(null, seconds, seconds * 1000);
+      warning.observe(0, 0, seconds * 1000);
+    }
+    expect(warning.visible, isFalse);
+    for (var seconds = 5; seconds <= 20; seconds += 5) {
+      warning.observe(0, seconds, 25000 + seconds * 1000);
+    }
+    expect(warning.visible, isTrue);
+    warning.observe(0.00001, 25, 50000);
+    expect(warning.visible, isFalse);
+    for (var seconds = 30; seconds <= 55; seconds += 5) {
+      warning.observe(0.00001, seconds, 25000 + seconds * 1000);
+    }
+    expect(warning.visible, isFalse);
+  });
+
   test('keeps transient background voice states joined', () {
     expect(
       resolveVoiceConnectionPhase(
@@ -342,6 +388,17 @@ void main() {
       'room',
     ]);
     expect(errors, [micError, disconnectError]);
+  });
+
+  test('call outputs use native route types even for renamed headphones', () {
+    const devices = {'speaker': 'Speaker', 'bluetooth': 'Kitchen'};
+    final options = voiceAudioOptions(devices, bluetoothAllowed: true);
+    expect(options, [
+      (route: VoiceAudioRoute.speaker, deviceLabel: null),
+      (route: VoiceAudioRoute.bluetooth, deviceLabel: 'Kitchen'),
+    ]);
+    expect(voiceAudioOptions(devices, bluetoothAllowed: false).single.route,
+        VoiceAudioRoute.speaker);
   });
 
   test('Bluetooth routing requires the Android Nearby Devices grant', () {

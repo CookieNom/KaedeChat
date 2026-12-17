@@ -1,4 +1,8 @@
 <script lang="ts">
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
+  import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
+  let reportTarget = $state<{ ref: string; name: string } | null>(null);
+  let reportedRef = $state('');
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
 
@@ -8,6 +12,8 @@
   import { assetUrl } from '$lib/media/assets';
   import {
     filterTrackerTasks,
+    defaultTrackerFilters,
+    sortTrackerTasks,
     moveLaneInBoard,
     moveTaskInBoard,
     orderedTrackerLanes,
@@ -34,6 +40,7 @@
     updateTrackerLane,
     updateTrackerTask
   } from '$lib/task-tracker/client';
+  import { trackerDates, trackerSorts, type TrackerSort } from '$lib/task-tracker/types';
   import type {
     CreateTrackerTaskRequest,
     TrackerBoard,
@@ -50,6 +57,7 @@
   import { SvelteSet } from 'svelte/reactivity';
   import { shouldAllowNativeContextMenu } from '$lib/ui/context-menu';
   import { portal } from '$lib/ui/portal';
+  import GuildMemberPicker from './GuildMemberPicker.svelte';
   import ColorPicker from './ColorPicker.svelte';
   import ContextMenu, { type ContextMenuItem } from './ContextMenu.svelte';
   import Icon from './Icon.svelte';
@@ -129,36 +137,61 @@
   >(null);
   let confirmDeleteTrigger = $state<HTMLElement | null>(null);
   const collapsedLanes = new SvelteSet<string>();
-  let filters = $state<TrackerFilters>({
-    query: '',
-    priority: 'all',
-    assignee: '',
-    hideCompleted: false
-  });
+  let filters = $state<TrackerFilters>({ ...defaultTrackerFilters });
+  let sort = $state<TrackerSort>('manual');
+  let expanded = $state(false);
+  let now = $state(Date.now());
 
   const lanes = $derived(orderedTrackerLanes(board));
-  const visibleLanes = $derived(lanes.filter((lane) => !filters.hideCompleted || !lane.completed));
-  const uniqueAssignees = $derived.by(() => {
+  function people(role: 'creator' | 'assignee') {
     const users: Record<string, UserSummary> = {};
     for (const task of board?.tasks ?? []) {
-      if (task.assignee) users[entityKey(task.assignee)] = task.assignee;
+      const user = task[role];
+      if (user) users[entityKey(user)] = user;
     }
-    return Object.values(users).sort((left, right) =>
-      userName(left).localeCompare(userName(right))
-    );
-  });
+    return Object.values(users).sort((a, b) => userName(a).localeCompare(userName(b)));
+  }
+  const creators = $derived(people('creator'));
+  const assignees = $derived(people('assignee'));
   const activeFilterCount = $derived(
     Number(Boolean(filters.query.trim())) +
       Number(filters.priority !== 'all') +
       Number(Boolean(filters.assignee)) +
-      Number(filters.hideCompleted)
+      Number(Boolean(filters.creator)) +
+      Number(filters.due !== 'any') +
+      Number(filters.status !== 'all')
   );
-  const visibleTaskCount = $derived(
-    visibleLanes.reduce((count, lane) => count + filteredTasks(lane).length, 0)
+  const manualOrder = $derived(!activeFilterCount && sort === 'manual');
+  const matches = $derived(
+    filterTrackerTasks(
+      board?.tasks ?? [],
+      filters,
+      filters.due === 'overdue' || filters.due === 'today' || filters.due === 'week'
+        ? now
+        : Date.now()
+    )
   );
+  const byLane = $derived.by(() => {
+    const groups: Record<string, TrackerTask[]> = {};
+    for (const task of matches) {
+      const key = entityKey({ id: task.lane_id, origin_domain: task.lane_domain });
+      (groups[key] ??= []).push(task);
+    }
+    for (const [key, tasks] of Object.entries(groups)) groups[key] = sortTrackerTasks(tasks, sort);
+    return groups;
+  });
+  const visibleLanes = $derived(
+    lanes.filter((lane) => !activeFilterCount || byLane[entityKey(lane)])
+  );
+  const allLanesVisible = $derived(visibleLanes.length === lanes.length);
   const canCreate = $derived(trackerHasPermission(board, TrackerPermission.CREATE_TASKS));
   const canEditOwn = $derived(trackerHasPermission(board, TrackerPermission.EDIT_OWN_TASKS));
   const canManageTasks = $derived(trackerHasPermission(board, TrackerPermission.MANAGE_TASKS));
+  const guildRef = $derived(
+    channel.guild_id && channel.guild_domain
+      ? entityRef({ id: channel.guild_id, origin_domain: channel.guild_domain })
+      : null
+  );
   const canAssign = $derived(trackerHasPermission(board, TrackerPermission.ASSIGN_TASKS));
   const canManageTracker = $derived(trackerHasPermission(board, TrackerPermission.MANAGE_TRACKER));
 
@@ -182,6 +215,7 @@
 
   onMount(() => {
     void reload(true);
+    const clock = window.setInterval(() => (now = Date.now()), 30000);
     const client = authenticatedGateway.client;
     const receive = (event: Event) => {
       const dispatch = (event as CustomEvent<Dispatch>).detail;
@@ -198,6 +232,7 @@
     window.addEventListener('focus', refreshWhenVisible);
     document.addEventListener('visibilitychange', refreshWhenVisible);
     return () => {
+      window.clearInterval(clock);
       clearDrag();
       loadController?.abort();
       if (refreshTimer !== null) window.clearTimeout(refreshTimer);
@@ -260,7 +295,7 @@
   }
 
   function filteredTasks(lane: TrackerLane): TrackerTask[] {
-    return filterTrackerTasks(trackerTasksForLane(board, lane), filters);
+    return byLane[entityKey(lane)] ?? [];
   }
 
   function laneForTask(task: TrackerTask): TrackerLane | null {
@@ -311,7 +346,7 @@
   }
 
   function resetFilters() {
-    filters = { query: '', priority: 'all', assignee: '', hideCompleted: false };
+    filters = { ...defaultTrackerFilters };
   }
 
   function toggleLane(lane: TrackerLane) {
@@ -375,6 +410,35 @@
     actionError = '';
   }
 
+  let assignmentTarget = $state.raw<{ task: TrackerTask; trigger: HTMLButtonElement } | null>(null);
+
+  function showAssignment(dialog: HTMLDialogElement) {
+    dialog.showModal();
+    dialog.querySelector('input')?.focus();
+  }
+
+  function closeAssignment() {
+    pendingDialogFocus = assignmentTarget?.trigger ?? trackerRoot;
+    assignmentTarget = null;
+  }
+
+  async function assignTask(task: TrackerTask, assignee: string | null) {
+    if (actionBusy || !assignmentTarget || !canChangeTaskAssignee(task)) return;
+    closeAssignment();
+    actionBusy = true;
+    actionError = '';
+    actionNotice = '';
+    try {
+      await updateTrackerTask(channel, task, { assignee_id: assignee });
+      await reload(false);
+      actionNotice = $t('tracker_save_done');
+    } catch (caught) {
+      actionError = await actionFailure(caught, $t('tracker_assignee_error'));
+    } finally {
+      actionBusy = false;
+    }
+  }
+
   async function saveTask(
     request: CreateTrackerTaskRequest | UpdateTrackerTaskRequest,
     targetLane: TrackerLane
@@ -405,7 +469,7 @@
       }
       await reload(false);
       hideTaskDialog();
-      actionNotice = 'Task saved.';
+      actionNotice = $t('tracker_save_done');
     } catch (caught) {
       if (detailsSavedBeforeMove && target) {
         hideTaskDialog();
@@ -457,7 +521,7 @@
   function startPointer(event: PointerEvent, task: TrackerTask) {
     if (!event.isPrimary || event.button !== 0 || pointer) return;
     suppressClick = false;
-    if ((!canCreate && !canEditTask(task)) || activeFilterCount || actionBusy) return;
+    if ((!canCreate && !canEditTask(task)) || !manualOrder || actionBusy) return;
     if (event.pointerType === 'touch' && !(event.target as Element).closest('.drag-grip')) return;
     pointer = { id: event.pointerId, x: event.clientX, y: event.clientY, task };
     (event.currentTarget as HTMLElement).setPointerCapture(event.pointerId);
@@ -523,7 +587,7 @@
   function startLanePointer(event: PointerEvent, lane: TrackerLane) {
     if (!event.isPrimary || event.button !== 0 || pointer || lanePointer) return;
     suppressLaneClick = false;
-    if (!canManageTracker || filters.hideCompleted || actionBusy || lanes.length < 2) return;
+    if (!canManageTracker || !allLanesVisible || actionBusy || lanes.length < 2) return;
     if (event.pointerType === 'touch' && !(event.target as Element).closest('.lane-drag-grip'))
       return;
     lanePointer = { id: event.pointerId, x: event.clientX, y: event.clientY, lane };
@@ -573,7 +637,7 @@
     const lane = draggedLaneKey ? lanePointer.lane : null;
     const boundary = dropLaneBoundary;
     clearDrag();
-    if (!lane || !canManageTracker || filters.hideCompleted || actionBusy) return;
+    if (!lane || !canManageTracker || !allLanesVisible || actionBusy) return;
     const position = trackerLaneDropPosition(lane, lanes, boundary);
     if (position === null) return;
     void moveLane(lane, position);
@@ -599,7 +663,7 @@
     const lane = visibleLanes.find((candidate) => entityKey(candidate) === dropLaneKey);
     const index = dropIndex;
     clearDrag();
-    if (!task || !lane || activeFilterCount || actionBusy || !canMoveTask(task, lane)) return;
+    if (!task || !lane || !manualOrder || actionBusy || !canMoveTask(task, lane)) return;
     const position = trackerDropPosition(task, lane, trackerTasksForLane(board, lane), index);
     if (position === null) return;
     void moveTask(task, lane, position);
@@ -620,6 +684,7 @@
 
   async function moveTask(task: TrackerTask, lane: TrackerLane, position: number) {
     if (!board || !canMoveTask(task, lane) || actionBusy) return;
+    if (!manualOrder && task.lane_id === lane.id && task.lane_domain === lane.origin_domain) return;
     const previous = board;
     board = moveTaskInBoard(board, entityKey(task), lane, position);
     actionBusy = true;
@@ -699,7 +764,7 @@
   }
 
   async function moveLane(lane: TrackerLane, position: number) {
-    if (actionBusy) return;
+    if (actionBusy || !allLanesVisible) return;
     const previous = board;
     if (board) board = moveLaneInBoard(board, entityKey(lane), position);
     actionBusy = true;
@@ -948,14 +1013,23 @@
             onSelect: () => openTask(task, trigger)
           },
           {
+            id: 'report-task',
+            label: reportedRef === entityKey(task) ? $t('report_submitted') : $t('report_task'),
+            icon: 'shield',
+            disabled: reportedRef === entityKey(task),
+            onSelect: () => {
+              reportTarget = { ref: entityKey(task), name: task.title };
+            }
+          },
+          {
             id: 'copy-task-key',
-            label: `Copy ${task.key}`,
+            label: $t('tracker_copy_task', { name: task.key }),
             icon: 'copy',
             onSelect: () => copyTaskKey(task)
           }
         ];
 
-        if (canMoveTask(task, lane) && activeFilterCount === 0) {
+        if (canMoveTask(task, lane) && manualOrder) {
           items.push(
             { kind: 'separator', id: 'sep-task-order' },
             {
@@ -977,7 +1051,7 @@
           if (otherLanes.length > 0) {
             items.push(
               { kind: 'separator', id: 'sep-task-move' },
-              { kind: 'header', id: 'header-task-move', label: 'Move to status' }
+              { kind: 'header', id: 'header-task-move', label: $t('tracker_move_target') }
             );
             for (const targetLane of otherLanes) {
               items.push({
@@ -994,7 +1068,7 @@
             { kind: 'separator', id: 'sep-task-delete' },
             {
               id: 'delete-task',
-              label: 'Delete task',
+              label: $t('tracker_delete_task'),
               icon: 'trash',
               danger: true,
               disabled: actionBusy,
@@ -1003,7 +1077,7 @@
           );
         }
 
-        return { label: `${task.key} task menu`, items };
+        return { label: $t('tracker_task_menu', { name: task.key }), items };
       }
 
       if (activeMenu.kind === 'lane') {
@@ -1018,7 +1092,7 @@
         if (canCreate) {
           items.push({
             id: 'create-task-in-lane',
-            label: `Create task in ${lane.name}`,
+            label: $t('tracker_create_here', { name: lane.name }),
             icon: 'plus',
             disabled: actionBusy,
             onSelect: () => openCreateTask(lane, trigger)
@@ -1027,7 +1101,7 @@
 
         items.push({
           id: 'toggle-lane',
-          label: collapsed ? 'Expand status' : 'Collapse status',
+          label: collapsed ? $t('tracker_expand_lane') : $t('tracker_collapse_lane'),
           icon: collapsed ? 'chevron-down' : 'chevron-right',
           onSelect: () => toggleLane(lane)
         });
@@ -1037,26 +1111,27 @@
             { kind: 'separator', id: 'sep-lane-manage' },
             {
               id: 'edit-lane',
-              label: 'Edit status',
+              label: $t('tracker_edit_lane'),
               icon: 'edit',
               disabled: actionBusy,
               onSelect: () => openLaneModal(lane, trigger)
             },
             {
               id: 'move-lane-up',
-              label: 'Move status up',
-              disabled: actionBusy || laneIndex <= 0,
+              label: $t('tracker_lane_up'),
+              disabled: actionBusy || !allLanesVisible || laneIndex <= 0,
               onSelect: () => void moveLane(lane, laneIndex - 1)
             },
             {
               id: 'move-lane-down',
-              label: 'Move status down',
-              disabled: actionBusy || laneIndex < 0 || laneIndex >= lanes.length - 1,
+              label: $t('tracker_lane_down'),
+              disabled:
+                actionBusy || !allLanesVisible || laneIndex < 0 || laneIndex >= lanes.length - 1,
               onSelect: () => void moveLane(lane, laneIndex + 1)
             },
             {
               id: 'toggle-lane-completed',
-              label: lane.completed ? 'Unmark as completed' : 'Mark as completed',
+              label: lane.completed ? $t('tracker_unmark_done') : $t('tracker_mark_done'),
               icon: 'check',
               disabled: actionBusy,
               onSelect: () => void saveLane(lane, { completed: !lane.completed })
@@ -1085,7 +1160,7 @@
             { kind: 'separator', id: 'sep-lane-refresh' },
             {
               id: 'refresh-board',
-              label: 'Refresh board',
+              label: $t('tracker_refresh_board'),
               icon: 'kanban',
               disabled: refreshing || loading,
               onSelect: () => void reload(false)
@@ -1093,7 +1168,7 @@
           );
         }
 
-        return { label: `${lane.name} status menu`, items };
+        return { label: $t('tracker_status_menu', { name: lane.name }), items };
       }
 
       const trigger = activeMenu.trigger;
@@ -1132,7 +1207,7 @@
         if (anyCollapsed) {
           items.push({
             id: 'expand-all-lanes',
-            label: 'Expand all statuses',
+            label: $t('tracker_expand_all'),
             icon: 'chevron-down',
             onSelect: expandAllLanes
           });
@@ -1140,7 +1215,7 @@
         if (anyExpanded) {
           items.push({
             id: 'collapse-all-lanes',
-            label: 'Collapse all statuses',
+            label: $t('tracker_collapse_all'),
             icon: 'chevron-right',
             onSelect: collapseAllLanes
           });
@@ -1157,13 +1232,13 @@
       if (items.length > 0) items.push({ kind: 'separator', id: 'sep-board-refresh' });
       items.push({
         id: 'board-refresh',
-        label: 'Refresh board',
+        label: $t('tracker_refresh_board'),
         icon: 'kanban',
         disabled: refreshing || loading,
         onSelect: () => void reload(false)
       });
 
-      return { label: 'Task board menu', items };
+      return { label: $t('tracker_board_menu'), items };
     }
   );
 
@@ -1202,10 +1277,25 @@
         dateStyle: 'medium',
         timeStyle: 'short'
       }).format(due),
-      overdue: !task.completed_at && due.valueOf() < Date.now()
+      overdue: !task.completed_at && due.valueOf() < now
     };
   }
 </script>
+
+{#if reportTarget}
+  <ContentReportDialog
+    title={$t('report_task')}
+    name={reportTarget.name}
+    target={{ type: 'task', ref: reportTarget.ref }}
+    onClose={(submitted) => {
+      if (submitted && reportTarget) {
+        reportedRef = reportTarget.ref;
+        actionNotice = $t('report_submitted');
+      }
+      reportTarget = null;
+    }}
+  />
+{/if}
 
 <Toast message={actionNotice} onDismiss={() => (actionNotice = '')} />
 
@@ -1304,43 +1394,97 @@
     </div>
   </header>
 
-  <div class="tracker-toolbar" role="search">
+  <div class="tracker-toolbar" class:expanded role="search">
     <label class="tracker-search">
       <Icon name="search" size={18} />
       <input
+        type="search"
         bind:value={filters.query}
         aria-label={$t('ui_search_tasks_46c6f1de')}
         placeholder={$t('ui_search_tasks_46c6f1de')}
       />
     </label>
-    <label>
-      <span class="visually-hidden">{$t('ui_priority_d60dbba0')}</span>
-      <select bind:value={filters.priority} aria-label={$t('ui_filter_by_priority_48b74b8f')}>
-        <option value="all">{$t('ui_all_priorities_423775b6')}</option>
-        <option value="urgent">{$t('ui_urgent_1b015904')}</option>
-        <option value="high">{$t('ui_high_c4ebc6d4')}</option>
-        <option value="medium">{$t('ui_medium_8e588cd1')}</option>
-        <option value="low">{$t('ui_low_f793de20')}</option>
-        <option value="none">{$t('ui_no_priority_40588e19')}</option>
-      </select>
-    </label>
-    <label class="assignee-filter">
-      <span class="visually-hidden">{$t('ui_assignee_5e20d20e')}</span>
-      <select bind:value={filters.assignee} aria-label={$t('ui_filter_by_assignee_0bcf89a3')}>
-        <option value="">{$t('ui_all_assignees_c095ce22')}</option>
-        {#each uniqueAssignees as assignee (entityKey(assignee))}
-          <option value={entityRef(assignee)}>{userName(assignee)}</option>
+    <label class="sort-label"
+      ><span>{$t('tracker_sort_by')}</span>
+      <select
+        class="task-sort"
+        bind:value={sort}
+        aria-label={$t('tracker_sort')}
+        title={$t('tracker_sort')}
+      >
+        {#each trackerSorts as order (order)}
+          <option value={order}>{$t('tracker_' + order)}</option>
         {/each}
       </select>
     </label>
-    <label class="completed-filter">
-      <input bind:checked={filters.hideCompleted} type="checkbox" />
-      {$t('ui_hide_completed_2b5ec46e')}
-    </label>
+    <button
+      type="button"
+      aria-expanded={expanded}
+      class:active={expanded || activeFilterCount > 0}
+      onclick={() => (expanded = !expanded)}
+    >
+      {$t('tracker_filters')}{activeFilterCount ? ' (' + activeFilterCount + ')' : ''}
+      <Icon name={expanded ? 'chevron-down' : 'chevron-right'} size={16} />
+    </button>
     {#if activeFilterCount}
-      <button type="button" onclick={resetFilters}
-        >{$t('ui_clear_value0_9016417b', { value0: String(activeFilterCount) })}</button
+      <span role="status"
+        >{$t('tracker_results', { count: matches.length, total: board?.tasks.length ?? 0 })}</span
       >
+      <button type="button" onclick={resetFilters}>{$t('ui_clear_filters_7179ea00')}</button>
+    {/if}
+    {#if expanded}
+      <div class="filter-fields">
+        <label>
+          <span>{$t('ui_priority_d60dbba0')}</span>
+          <select bind:value={filters.priority} aria-label={$t('ui_filter_by_priority_48b74b8f')}>
+            <option value="all">{$t('ui_all_priorities_423775b6')}</option>
+            <option value="urgent">{$t('ui_urgent_1b015904')}</option>
+            <option value="high">{$t('ui_high_c4ebc6d4')}</option>
+            <option value="medium">{$t('ui_medium_8e588cd1')}</option>
+            <option value="low">{$t('ui_low_f793de20')}</option>
+            <option value="none">{$t('ui_no_priority_40588e19')}</option>
+          </select>
+        </label>
+
+        {#each ['creator', 'assignee'] as role (role)}
+          {@const author = role === 'creator'}
+          {@const users = author ? creators : assignees}
+          {@const field = author ? 'creator' : 'assignee'}
+          <label>
+            {author ? $t('tracker_author') : $t('ui_assignee_5e20d20e')}
+            <select bind:value={filters[field]}>
+              <option value=""
+                >{author ? $t('tracker_authors') : $t('ui_all_assignees_c095ce22')}</option
+              >
+              {#if !author}<option value="unassigned">{$t('ui_unassigned_14d33bd0')}</option>{/if}
+              {#if filters[field] && filters[field] !== 'unassigned' && !users.some((user) => entityKey(user) === filters[field])}
+                <option value={filters[field]} disabled>{$t('tracker_missing')}</option>
+              {/if}
+              {#each users as user (entityKey(user))}
+                <option value={entityKey(user)}>{userName(user)} · {user.handle}</option>
+              {/each}
+            </select>
+          </label>
+        {/each}
+        <label
+          >{$t('tracker_date')}
+          <select bind:value={filters.due}>
+            {#each trackerDates as date (date)}<option value={date}>{$t('tracker_' + date)}</option
+              >{/each}
+          </select>
+        </label>
+        <label
+          >{$t('tracker_status')}
+          <select bind:value={filters.status}>
+            <option value="all">{$t('tracker_all')}</option>
+            <option value="open">{$t('tracker_open')}</option>
+            <option value="completed">{$t('tracker_completed')}</option>
+          </select>
+        </label>
+      </div>
+    {/if}
+    {#if !manualOrder && (canCreate || canManageTasks || canEditOwn)}
+      <small>{$t('tracker_reorder')}</small>
     {/if}
   </div>
 
@@ -1399,7 +1543,7 @@
       {#each visibleLanes as lane, laneIndex (entityKey(lane))}
         {@const tasks = filteredTasks(lane)}
         {@const collapsed = collapsedLanes.has(entityKey(lane))}
-        {@const laneMovable = canManageTracker && !filters.hideCompleted && lanes.length > 1}
+        {@const laneMovable = canManageTracker && allLanesVisible && lanes.length > 1}
         <section
           class:dragging={draggedLaneKey === entityKey(lane)}
           class:drop-target={dropLaneKey === entityKey(lane)}
@@ -1440,8 +1584,10 @@
               <strong id={`tracker-lane-${lane.id}`}>{lane.name}</strong>
             </button>
             <div>
-              <span class="lane-count" aria-label={`${lane.task_count} tasks`}
-                >{lane.task_count}</span
+              <span
+                class="lane-count"
+                aria-label={$t('tracker_results', { count: tasks.length, total: lane.task_count })}
+                >{activeFilterCount ? `${tasks.length} / ${lane.task_count}` : tasks.length}</span
               >
               {#if canCreate}
                 <button
@@ -1461,7 +1607,11 @@
             <div class="lane-tasks" id={`tracker-lane-tasks-${lane.id}`}>
               {#each tasks as task, index (entityKey(task))}
                 {@const due = duePresentation(task)}
-                {@const movable = canMoveTask(task, lane) && activeFilterCount === 0}
+                {@const movable = canMoveTask(task, lane) && manualOrder}
+                {@const canChangeStatus = canEditTask(task) && lanes.length > 1}
+                {@const assigneeLabel = task.assignee
+                  ? userName(task.assignee)
+                  : $t('ui_unassigned_14d33bd0')}
                 {@const taskId = taskDomId(task)}
                 <article
                   class:dragging={draggedTaskKey === entityKey(task)}
@@ -1510,25 +1660,6 @@
                         <Icon name="clock" size={13} />{due.label}
                       </time>
                     {/if}
-                    <span
-                      class:unassigned={!task.assignee}
-                      class="task-assignee"
-                      aria-hidden="true"
-                      title={task.assignee
-                        ? `Assigned to ${userName(task.assignee)}`
-                        : $t('ui_unassigned_14d33bd0')}
-                    >
-                      {#if task.assignee?.avatar_hash}
-                        <img
-                          src={assetUrl(task.assignee.avatar_hash, 'thumbnail_128', task.assignee)}
-                          alt=""
-                        />
-                      {:else if task.assignee}
-                        {userInitial(task.assignee)}
-                      {:else}
-                        <Icon name="user" size={15} />
-                      {/if}
-                    </span>
                     <span class="visually-hidden" id={`${taskId}-details`}>
                       {$t('ui_open_task_value0_status_value1_56801c2e', {
                         value0: String(priorityDescription(task.priority)),
@@ -1543,54 +1674,77 @@
                         : $t('ui_unassigned_d6ed3556')}
                     </span>
                   </button>
-                  {#if movable}
+                  {#if movable || canChangeStatus}
                     <div class="task-move-controls">
-                      <button
-                        type="button"
-                        aria-label={`Move ${task.key} up`}
-                        title={$t('ui_move_up_c66feb5e')}
-                        disabled={actionBusy || index === 0}
-                        onclick={() => void moveTask(task, lane, index - 1)}>↑</button
-                      >
-                      <button
-                        type="button"
-                        aria-label={`Move ${task.key} down`}
-                        title={$t('ui_move_down_40bb50da')}
-                        disabled={actionBusy || index === tasks.length - 1}
-                        onclick={() => void moveTask(task, lane, index + 1)}>↓</button
-                      >
-                      {#if canEditTask(task)}
-                        <label>
-                          <span class="visually-hidden"
-                            >{$t('ui_move_value0_to_another_status_82a591ec', {
-                              value0: String(task.key)
-                            })}</span
-                          >
-                          <select
-                            aria-label={`Move ${task.key} to status`}
-                            value={entityKey(lane)}
-                            disabled={actionBusy}
-                            onchange={(event) => {
-                              const target = lanes.find(
-                                (candidate) => entityKey(candidate) === event.currentTarget.value
+                      {#if movable}
+                        <button
+                          type="button"
+                          aria-label={`Move ${task.key} up`}
+                          title={$t('ui_move_up_c66feb5e')}
+                          disabled={actionBusy || index === 0}
+                          onclick={() => void moveTask(task, lane, index - 1)}>↑</button
+                        >
+                        <button
+                          type="button"
+                          aria-label={`Move ${task.key} down`}
+                          title={$t('ui_move_down_40bb50da')}
+                          disabled={actionBusy || index === tasks.length - 1}
+                          onclick={() => void moveTask(task, lane, index + 1)}>↓</button
+                        >
+                      {/if}
+                      {#if canChangeStatus}
+                        <select
+                          aria-label={$t('ui_move_value0_to_another_status_82a591ec', {
+                            value0: task.key
+                          })}
+                          disabled={actionBusy}
+                          onchange={(event) => {
+                            const target = lanes.find(
+                              (candidate) => entityKey(candidate) === event.currentTarget.value
+                            );
+                            event.currentTarget.value = '';
+                            if (target && entityKey(target) !== entityKey(lane)) {
+                              void moveTask(
+                                task,
+                                target,
+                                trackerTasksForLane(board, target).length
                               );
-                              if (target && entityKey(target) !== entityKey(lane)) {
-                                void moveTask(
-                                  task,
-                                  target,
-                                  trackerTasksForLane(board, target).length
-                                );
-                              }
-                            }}
-                          >
-                            {#each lanes as targetLane (entityKey(targetLane))}
+                            }
+                          }}
+                        >
+                          <option value="" selected disabled hidden>{$t('tracker_move_to')}</option>
+                          {#each lanes as targetLane (entityKey(targetLane))}
+                            {#if entityKey(targetLane) !== entityKey(lane)}
                               <option value={entityKey(targetLane)}>{targetLane.name}</option>
-                            {/each}
-                          </select>
-                        </label>
+                            {/if}
+                          {/each}
+                        </select>
                       {/if}
                     </div>
                   {/if}
+                  <button
+                    type="button"
+                    class="task-assignee"
+                    class:unassigned={!task.assignee}
+                    disabled={actionBusy || !canChangeTaskAssignee(task)}
+                    aria-haspopup="dialog"
+                    aria-label={`${$t('ui_assign_task_46af52bb')} ${task.key} · ${assigneeLabel}`}
+                    title={canChangeTaskAssignee(task)
+                      ? `${$t('ui_assign_task_46af52bb')} · ${assigneeLabel}`
+                      : assigneeLabel}
+                    onclick={(event) => (assignmentTarget = { task, trigger: event.currentTarget })}
+                  >
+                    {#if task.assignee?.avatar_hash}
+                      <img
+                        src={assetUrl(task.assignee.avatar_hash, 'thumbnail_128', task.assignee)}
+                        alt=""
+                      />
+                    {:else if task.assignee}
+                      {userInitial(task.assignee)}
+                    {:else}
+                      <Icon name="user" size={15} />
+                    {/if}
+                  </button>
                 </article>
               {:else}
                 <div class="lane-empty">
@@ -1605,7 +1759,7 @@
       {/each}
     </div>
 
-    {#if activeFilterCount && visibleTaskCount === 0}
+    {#if activeFilterCount && matches.length === 0}
       <div class="tracker-state compact-state">
         <Icon name="search" size={27} />
         <strong>{$t('ui_no_tasks_match_these_filters_2153a33f')}</strong>
@@ -1623,9 +1777,7 @@
       initialLane={taskDialogLane}
       {lanes}
       {members}
-      guildRef={channel.guild_id && channel.guild_domain
-        ? entityRef({ id: channel.guild_id, origin_domain: channel.guild_domain })
-        : null}
+      {guildRef}
       {canAssign}
       {currentUser}
       canDelete={Boolean(editingTask && canEditTask(editingTask))}
@@ -1675,6 +1827,55 @@
   />
 {/if}
 
+{#if assignmentTarget}
+  {@const task = assignmentTarget.task}
+  <dialog
+    class="tracker-quick-dialog assignment-dialog"
+    use:showAssignment
+    aria-labelledby="assignment-title"
+    {@attach dismissOnBackdrop}
+    onclose={closeAssignment}
+  >
+    <header>
+      <div>
+        <span>{task.key}</span>
+        <h2 id="assignment-title">{$t('ui_assign_task_46af52bb')}</h2>
+      </div>
+      <button type="button" aria-label={$t('ui_close_7d9eb7ac')} onclick={closeAssignment}>
+        <Icon name="x" size={20} />
+      </button>
+    </header>
+    <div class="tracker-quick-dialog-body">
+      {#if canAssign}
+        <GuildMemberPicker
+          {guildRef}
+          fallbackUsers={[
+            ...(task.assignee ? [task.assignee] : []),
+            ...(currentUser ? [currentUser] : []),
+            ...members.map((member) => member.user)
+          ]}
+          value={task.assignee ? [entityKey(task.assignee)] : []}
+          optional
+          searchPlaceholder={$t('ui_search_members_6497fc6f')}
+          placeholder={$t('tracker_unassign')}
+          onChange={(values) => void assignTask(task, values[0] ?? null)}
+        />
+      {:else if currentUser}
+        {@const self = entityKey(currentUser)}
+        <div class="tracker-quick-actions">
+          <button
+            class="primary"
+            type="button"
+            onclick={() => void assignTask(task, task.assignee ? null : self)}
+          >
+            {task.assignee ? $t('tracker_unassign') : $t('tracker_assign_me')}
+          </button>
+        </div>
+      {/if}
+    </div>
+  </dialog>
+{/if}
+
 {#if laneModalOpen}
   <div class="tracker-quick-dialog-layer" use:portal>
     <button
@@ -1702,7 +1903,7 @@
         <div>
           <span>{$t('ui_task_tracker_b7794464')}</span>
           <h2 id="tracker-lane-modal-title">
-            {editingLane ? 'Edit status' : $t('ui_add_status_6d04ba00')}
+            {editingLane ? $t('tracker_edit_lane') : $t('ui_add_status_6d04ba00')}
           </h2>
         </div>
         <button
@@ -1799,7 +2000,9 @@
         <div>
           <span>{$t('ui_task_tracker_b7794464')}</span>
           <h2 id="tracker-delete-modal-title">
-            {confirmDeleteTarget.kind === 'lane' ? $t('ui_delete_status_bb9cdd89') : 'Delete task'}
+            {confirmDeleteTarget.kind === 'lane'
+              ? $t('ui_delete_status_bb9cdd89')
+              : $t('tracker_delete_task')}
           </h2>
         </div>
         <button
@@ -1838,7 +2041,9 @@
             disabled={actionBusy}
             onclick={() => void submitDeleteConfirm()}
           >
-            {confirmDeleteTarget.kind === 'lane' ? $t('ui_delete_status_bb9cdd89') : 'Delete task'}
+            {confirmDeleteTarget.kind === 'lane'
+              ? $t('ui_delete_status_bb9cdd89')
+              : $t('tracker_delete_task')}
           </button>
         </div>
       </div>
@@ -2028,22 +2233,63 @@
     width: 100%;
   }
 
-  .assignee-filter select {
-    width: 210px;
-  }
-
-  .completed-filter {
+  .sort-label {
     display: flex;
-    min-height: 38px;
     align-items: center;
-    gap: 0.45rem;
-    padding: 0 0.35rem;
+    gap: 0.5rem;
+    min-width: 0;
     color: var(--text-muted);
-    font-size: 0.7rem;
-    font-weight: 680;
+    font-size: 0.78rem;
     white-space: nowrap;
   }
-
+  .tracker-toolbar .task-sort {
+    width: auto;
+    flex: 0 1 13rem;
+  }
+  .tracker-toolbar.expanded {
+    position: relative;
+    top: 0;
+  }
+  .tracker-toolbar button {
+    border: 1px solid var(--line);
+    gap: 0.35rem;
+  }
+  .tracker-toolbar button.active {
+    color: var(--on-accent);
+    background: var(--accent);
+  }
+  .tracker-toolbar small,
+  .tracker-toolbar [role='status'],
+  .filter-fields label {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+  }
+  .tracker-toolbar small {
+    flex-basis: 100%;
+  }
+  .filter-fields {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 165px), 1fr));
+    gap: 0.75rem;
+    flex-basis: 100%;
+    border-top: 1px solid var(--line-soft);
+    padding-top: 0.65rem;
+  }
+  .filter-fields label {
+    display: grid;
+    gap: 0.35rem;
+    min-width: 0;
+    font-weight: 600;
+  }
+  .tracker-toolbar select {
+    max-width: 100%;
+    min-width: 0;
+    text-overflow: ellipsis;
+    cursor: pointer;
+  }
+  .filter-fields select {
+    width: 100%;
+  }
   .tracker-toolbar button,
   .tracker-state button,
   .tracker-action-error button,
@@ -2216,7 +2462,11 @@
   }
 
   .lane-count {
-    display: grid;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 0.4rem;
+    white-space: nowrap;
     min-width: 28px;
     height: 26px;
     place-items: center;
@@ -2249,6 +2499,7 @@
   }
 
   .lane-tasks {
+    container-type: inline-size;
     display: grid;
     gap: 2px;
     border-top: 1px solid var(--line-soft);
@@ -2259,7 +2510,7 @@
     position: relative;
     display: grid;
     min-width: 0;
-    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr) auto auto;
     align-items: center;
     gap: 0.35rem;
     border: 1px solid transparent;
@@ -2283,7 +2534,7 @@
   .task-summary {
     display: grid;
     min-height: 45px;
-    grid-template-columns: 58px 76px 20px minmax(150px, 1fr) auto 32px;
+    grid-template-columns: 58px 76px 20px minmax(0, 1fr) auto;
     gap: 0.45rem;
     border: 0;
     padding: 0.35rem 0.4rem;
@@ -2366,10 +2617,35 @@
     color: var(--danger);
   }
 
+  .assignment-dialog {
+    position: fixed;
+    margin: auto;
+    padding: 0;
+    color: var(--text);
+    width: min(380px, calc(100vw - 2rem));
+  }
+
+  .assignment-dialog .tracker-quick-dialog-body {
+    grid-template-columns: minmax(0, 1fr);
+    overflow-wrap: anywhere;
+  }
+
+  .assignment-dialog :global(.member-results button) {
+    min-height: 38px;
+    font-size: 0.85rem;
+  }
+
+  .assignment-dialog::backdrop {
+    background: rgb(4 8 15 / 55%);
+  }
+
   .task-assignee {
+    grid-column: 3;
     display: grid;
-    width: 28px;
-    height: 28px;
+    width: 36px;
+    height: 36px;
+    padding: 0;
+    cursor: pointer;
     place-items: center;
     overflow: hidden;
     border: 1px solid var(--line);
@@ -2391,20 +2667,37 @@
     opacity: 0.68;
   }
 
-  .task-move-controls {
-    max-width: 0;
-    gap: 0.2rem;
-    overflow: hidden;
-    opacity: 0;
-    transition:
-      max-width 140ms ease,
-      opacity 100ms ease;
+  .task-assignee:enabled:hover,
+  .task-assignee:focus-visible {
+    opacity: 1;
+    border-color: var(--text-soft);
   }
 
-  .tracker-task:hover .task-move-controls,
-  .tracker-task:focus-within .task-move-controls {
-    max-width: 230px;
-    opacity: 1;
+  @media (hover: hover) and (pointer: fine) {
+    .task-move-controls {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .tracker-task:hover .task-move-controls,
+    .tracker-task:focus-within .task-move-controls {
+      opacity: 1;
+      pointer-events: auto;
+      transform: none;
+    }
+  }
+
+  @media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+    .task-move-controls {
+      transform: translateX(4px);
+      transition:
+        opacity 140ms ease,
+        transform 140ms ease-out;
+    }
+  }
+
+  .task-move-controls {
+    gap: 0.2rem;
   }
 
   .task-move-controls button {
@@ -2416,10 +2709,10 @@
   }
 
   .task-move-controls select {
-    width: 112px;
-    min-height: 30px;
+    width: 6rem;
+    min-height: 34px;
     padding-inline: 0.4rem;
-    font-size: 0.64rem;
+    cursor: pointer;
   }
 
   .task-summary.has-grip {
@@ -2584,24 +2877,9 @@
     opacity: 0.52;
   }
 
-  @media (max-width: 900px) {
-    .task-summary {
-      grid-template-columns: 54px 68px 18px minmax(120px, 1fr) auto 30px;
-    }
-
-    .task-move-controls {
-      max-width: 34px;
-      opacity: 1;
-    }
-
+  @container (max-width: 740px) {
     .task-move-controls > button {
       display: none;
-    }
-
-    .task-move-controls select {
-      width: 34px;
-      color: transparent;
-      background-image: none;
     }
   }
 
@@ -2630,9 +2908,10 @@
     }
 
     .tracker-toolbar {
-      top: -0.85rem;
       display: grid;
-      grid-template-columns: repeat(2, minmax(0, 1fr));
+      grid-template-columns: minmax(0, 1fr) auto;
+      position: relative;
+      top: 0;
       padding: 0.55rem;
     }
 
@@ -2641,17 +2920,54 @@
       grid-column: 1 / -1;
     }
 
-    .tracker-toolbar label:not(.tracker-search):not(.completed-filter) select {
+    .sort-label span {
+      display: none;
+    }
+    .tracker-toolbar .task-sort {
+      flex-grow: 1;
+    }
+    .filter-fields {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .filter-fields label:first-child {
+      grid-column: 1/-1;
+    }
+    .filter-fields,
+    .tracker-toolbar small {
+      grid-column: 1/-1;
+    }
+
+    .tracker-toolbar select,
+    .tracker-toolbar button,
+    .tracker-toolbar input[type='search'] {
+      min-height: 44px;
+      font-size: 0.82rem;
+    }
+    .tracker-toolbar select {
+      padding-inline: 0.35rem;
+    }
+    .lane-heading {
+      padding-left: 0.7rem;
+    }
+  }
+
+  @media (max-width: 360px) {
+    .filter-fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .sort-label {
+      grid-column: 1/-1;
       width: 100%;
     }
-
-    .completed-filter {
-      justify-content: center;
+    .tracker-toolbar [role='status'] {
+      grid-column: 1/-1;
+      grid-row: 4;
     }
-
+  }
+  @container (max-width: 600px) {
     .task-summary {
       min-height: 58px;
-      grid-template-columns: 44px minmax(32px, 62px) minmax(0, 1fr) 28px;
+      grid-template-columns: max-content minmax(32px, 62px) minmax(0, 1fr);
       grid-template-rows: auto auto;
       gap: 0.2rem 0.4rem;
     }
@@ -2681,37 +2997,29 @@
       justify-self: end;
     }
 
-    .task-assignee {
-      grid-column: 4;
-      grid-row: 1 / 3;
-    }
-
-    .task-move-controls {
-      max-width: 32px;
-    }
-
-    .lane-heading {
-      padding-left: 0.7rem;
+    .task-move-controls select {
+      width: 5.5rem;
+      min-height: 40px;
+      padding-inline: 0.25rem;
     }
   }
 
-  @media (hover: none), (pointer: coarse) {
-    .tracker-task {
-      grid-template-columns: minmax(0, 1fr) 34px;
+  @container (max-width: 380px) {
+    .task-summary time {
+      grid-column: 1 / 4;
+      grid-row: 3;
+      justify-self: start;
     }
+  }
 
-    .task-move-controls {
-      max-width: 34px;
-      opacity: 1;
-    }
-
-    .task-move-controls > button {
-      display: none;
+  @media (pointer: coarse) {
+    .task-assignee {
+      width: 44px;
+      height: 44px;
     }
 
     .task-move-controls select {
-      width: 34px;
-      color: transparent;
+      min-height: 44px;
     }
   }
 

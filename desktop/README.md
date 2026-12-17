@@ -47,6 +47,16 @@ runs a full `tauri build`, which produces bundles and updater artifacts as well
 as the binary. Published installers come from the desktop release workflow and
 must pass the signing and notarization steps in [releasing](docs/releasing.md).
 
+Published installers bundle a standalone software decoder for video attachments.
+To include it in a local installer, run `bash desktop/tool/hevc/build.sh` from
+the repository root before `make desktop-build`. This downloads pinned FFmpeg and
+dav1d sources and tests the helper. The Make target detects the helper and uses
+`src-tauri/tauri.decoder.conf.json` for packaging.
+It needs a C compiler, Make, curl, pkg-config and Python with venv. Install NASM
+for x86 acceleration. On Windows use MSYS2 MinGW64 with Meson and Ninja.
+Without the helper, the desktop client uses the same WebAssembly fallback as
+the browser.
+
 ## Platform support
 
 ### Windows

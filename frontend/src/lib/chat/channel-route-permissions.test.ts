@@ -246,6 +246,7 @@ describe('live channel route permissions', () => {
         await tick();
         expect(event.defaultPrevented).toBe(true);
         expect(document.querySelector('.user-popover')).toBeNull();
+        expect(document.querySelector('.app-context-menu')?.textContent).toContain('Add Friend');
         expect(document.querySelector('.app-context-menu')?.textContent).toContain('Timeout');
         expect(document.querySelector('.app-context-menu')?.textContent).toContain('Kick');
       } else {
@@ -270,6 +271,24 @@ describe('live channel route permissions', () => {
       await vi.waitFor(() => expect(document.querySelector('.roster-member')).toBeNull());
     }
   );
+
+  it('keeps the wave count already applied by the gateway', async () => {
+    await render();
+    const key = '10@chat.example';
+    chatEntities.messages.update(key, (item) => ({
+      ...item,
+      reaction_counts: { '👋': 1 },
+      reacted_emoji: ['👋']
+    }));
+    dispatch('MESSAGE_REACTION_ADD', {
+      id: message.id,
+      origin_domain: message.origin_domain,
+      reaction: '👋',
+      user_id: actor.id,
+      user_domain: actor.origin_domain
+    });
+    expect(chatEntities.messages.get(key)?.reaction_counts).toEqual({ '👋': 1 });
+  });
 
   it('reads verified history while a rekey keeps sending disabled', async () => {
     Object.assign(guild.channels![0], { encryption_mode: 'e2ee', encryption_state: 'rekeying' });
@@ -538,6 +557,67 @@ describe('channel menus and voice actions', () => {
     expect(session.disconnect).toHaveBeenCalledOnce();
   });
 
+  it.each([false, true])(
+    'marks the latest channel message unread and preserves intervening unread messages (arrival: %s)',
+    async (arrival) => {
+      const base = network.api.getMockImplementation()!;
+      let unread = false;
+      const writes: unknown[] = [];
+      network.api.mockImplementation(async (path: string, options?: RequestInit) => {
+        if (path === '/users/@me/read-states')
+          return [
+            {
+              channel_id: '2',
+              channel_domain: 'chat.example',
+              last_message_id: message.id,
+              last_message_domain: 'remote.example',
+              read_message_id: unread ? null : message.id,
+              read_message_domain: unread ? null : 'remote.example',
+              first_unread_message_id: unread ? message.id : null,
+              first_unread_message_domain: unread ? 'remote.example' : null,
+              read_version: 4,
+              unread,
+              unread_count: unread ? 1 : 0,
+              mention_count: 0
+            }
+          ];
+        if (path === `${room}/ack`) {
+          const body = JSON.parse(String(options?.body));
+          writes.push(body);
+          if (body.mark_unread) unread = true;
+          return;
+        }
+        return base(path, options);
+      });
+      await render();
+      const openMenu = async () => {
+        document
+          .querySelector<HTMLElement>('.channel-row a')!
+          .dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
+        await tick();
+      };
+      const action = (label: string) =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>('button[role="menuitem"]')).find(
+          (item) => item.textContent?.trim() === label
+        );
+      await openMenu();
+      writes.length = 0; // Ignore automatic acknowledgements on initial load.
+      unread = arrival;
+      action('Mark Unread')!.click();
+      await vi.waitFor(() =>
+        expect(document.querySelector('.read-position-banner')).not.toBeNull()
+      );
+      expect(writes).toEqual(
+        arrival
+          ? []
+          : [{ message_id: `${message.id}@remote.example`, mark_unread: true, read_version: 4 }]
+      );
+      await openMenu();
+      expect(action('Mark Unread')).toBeUndefined();
+      expect(action('Mark as Read')).toBeDefined();
+    }
+  );
+
   it('discovers invite and webhook-only channel settings with the correct initial panel', async () => {
     guild.channels![0].permissions = (
       Permission.VIEW_CHANNEL |
@@ -553,7 +633,7 @@ describe('channel menus and voice actions', () => {
     };
     const manage = () =>
       Array.from(document.querySelectorAll<HTMLAnchorElement>('a[role="menuitem"]')).find(
-        (item) => item.textContent?.replace(/\s+/g, ' ').trim() === 'Manage channel'
+        (item) => item.textContent?.replace(/\s+/g, ' ').trim() === 'Manage Channel'
       )!;
     await openMenu();
     expect(new URL(manage().href).searchParams.get('panel')).toBe('invites');

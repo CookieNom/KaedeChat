@@ -1,6 +1,7 @@
 import 'dart:typed_data';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/api/privacy_metadata.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 
@@ -237,6 +238,181 @@ void main() {
     expect(result.sublist(result.length - trailing.length), everyElement(0));
   });
 
+  test('a phone recording or AVIF overrides an incorrect filename', () {
+    final file = _isoBox('ftyp', [...'qt  '.codeUnits, 0, 0, 0, 0]);
+    expect(detectImageBytesContentType(file, 'image/jpeg'), 'video/quicktime');
+    final avif =
+        _isoBox('ftyp', [...'mif1'.codeUnits, 0, 0, 0, 0, ...'avif'.codeUnits]);
+    expect(detectImageBytesContentType(avif, 'video/mp4'), 'image/avif');
+    expect(attachmentMediaType('IMG.MOV'), 'video/quicktime');
+    expect(attachmentMediaType('IMG.HEIC'), 'image/heic');
+    expect(attachmentMediaType('recording.mkv'), 'video/x-matroska');
+    expect(attachmentMediaType('unknown.svg'), isNull);
+  });
+
+  test(
+      'HEIF cleans Exif payloads, preserves image extents and rejects bad offsets',
+      () {
+    final secret = 'GPS:51.5007,-0.1246'.codeUnits;
+    Uint8List sample(int offset) => _concat([
+          _isoBox(
+              'ftyp', [...'heic'.codeUnits, 0, 0, 0, 0, ...'mif1'.codeUnits]),
+          _isoBox('meta', [
+            0,
+            0,
+            0,
+            0,
+            ..._isoBox(
+                'iprp',
+                _isoBox('ipco', [
+                  ..._isoBox('udes', [0, 0, 0, 0, ...secret, 0]),
+                  ..._isoBox('irot', [1]),
+                ])),
+            ..._isoBox('iinf', [
+              0,
+              0,
+              0,
+              0,
+              0,
+              1,
+              ..._isoBox(
+                  'infe', [2, 0, 0, 0, 0, 7, 0, 0, ...'Exif'.codeUnits, 0]),
+            ]),
+            ..._isoBox('iloc', [
+              1,
+              0,
+              0,
+              0,
+              0x44,
+              0,
+              0,
+              1,
+              0,
+              7,
+              0,
+              1,
+              0,
+              0,
+              0,
+              1,
+              0,
+              0,
+              0,
+              offset,
+              0,
+              0,
+              0,
+              secret.length,
+            ]),
+            ..._isoBox('idat', [1, 2, 3, ...secret, 4]),
+          ])
+        ]);
+    final source = sample(3);
+    final result = scrubImageMetadataBytes(source, 'image/jpeg');
+    expect(result.length, source.length);
+    expect(String.fromCharCodes(result),
+        isNot(contains(String.fromCharCodes(secret))));
+    final movie = _isoBox(
+        'moov',
+        _isoBox(
+            'trak',
+            _isoBox(
+                'mdia',
+                _isoBox('hdlr', [
+                  ...List.filled(8, 0),
+                  ...'vide'.codeUnits,
+                  ...List.filled(12, 0),
+                  ...secret,
+                  0
+                ]))));
+    final cleaned =
+        scrubImageMetadataBytes([...source, ...movie], 'image/heic');
+    expect(String.fromCharCodes(cleaned), contains('vide'));
+    expect(String.fromCharCodes(cleaned),
+        isNot(contains(String.fromCharCodes(secret))));
+    expect(result.sublist(result.length - secret.length - 4),
+        [1, 2, 3, ...List<int>.filled(secret.length, 0), 4]);
+    expect(() => scrubImageMetadataBytes(sample(5), 'image/heic'),
+        throwsFormatException);
+  });
+
+  test(
+      'TIFF keeps ordered display tags and pixels but drops EXIF, GPS and camera identifiers',
+      () {
+    final tiff = Uint8List(201)..setRange(0, 4, [73, 73, 42, 0]);
+    final data = ByteData.sublistView(tiff);
+    data.setUint32(4, 8, Endian.little);
+    void directory(int index, Map<int, int> fields) {
+      data.setUint16(index, fields.length, Endian.little);
+      var position = index + 2;
+      for (final field in fields.entries) {
+        data
+          ..setUint16(position, field.key, Endian.little)
+          ..setUint16(position + 2, 4, Endian.little)
+          ..setUint32(position + 4, 1, Endian.little)
+          ..setUint32(position + 8, field.value, Endian.little);
+        position += 12;
+      }
+    }
+
+    directory(8, {
+      256: 1,
+      257: 1,
+      271: 101,
+      273: 200,
+      274: 6,
+      279: 1,
+      0x8769: 120,
+      0x8825: 140
+    });
+    directory(120, {0xa431: 160});
+    directory(140, {2: 180});
+    tiff.fillRange(160, 200, 99);
+    tiff[200] = 8;
+    final result = scrubImageMetadataBytes(tiff, 'image/tiff');
+    final view = ByteData.sublistView(result);
+    expect(view.getUint16(8, Endian.little), 5);
+    expect([
+      for (var i = 0; i < 5; i++) view.getUint16(10 + i * 12, Endian.little)
+    ], [
+      256,
+      257,
+      273,
+      274,
+      279
+    ]);
+    expect(view.getUint32(54, Endian.little), 6);
+    expect(result.sublist(70, 200), everyElement(0));
+    expect(result[200], 8);
+    data.setUint32(54, 202, Endian.little);
+    expect(() => scrubImageMetadataBytes(tiff, 'image/tiff'),
+        throwsFormatException);
+  });
+
+  test('BMP clears padding and trailing bytes without changing ticket length',
+      () {
+    final bmp = Uint8List(64)..setRange(0, 2, 'BM'.codeUnits);
+    final data = ByteData.sublistView(bmp);
+    data
+      ..setUint32(2, 64, Endian.little)
+      ..setUint32(10, 54, Endian.little)
+      ..setUint32(14, 40, Endian.little)
+      ..setUint32(18, 1, Endian.little)
+      ..setUint32(22, 1, Endian.little)
+      ..setUint16(26, 1, Endian.little)
+      ..setUint16(28, 24, Endian.little);
+    bmp[6] = 42;
+    bmp.fillRange(54, 64, 123);
+    final result = scrubImageMetadataBytes(bmp, 'application/octet-stream');
+    expect(result.length, bmp.length);
+    expect(result[6], 0);
+    expect(result.sublist(54, 57), everyElement(123));
+    expect(result.sublist(57), everyElement(0));
+    data.setUint32(18, 4, Endian.little);
+    expect(
+        () => scrubImageMetadataBytes(bmp, 'image/bmp'), throwsFormatException);
+  });
+
   test('non-image bytes are unchanged', () {
     final source = Uint8List.fromList(<int>[1, 2, 3]);
     expect(scrubImageMetadataBytes(source, 'application/octet-stream'), source);
@@ -447,4 +623,12 @@ void main() {
       'Animated images can be at most 30 seconds long.',
     );
   });
+}
+
+Uint8List _isoBox(String type, List<int> contents) {
+  final bytes = Uint8List(contents.length + 8);
+  ByteData.sublistView(bytes).setUint32(0, bytes.length);
+  bytes.setRange(4, 8, type.codeUnits);
+  bytes.setRange(8, bytes.length, contents);
+  return bytes;
 }

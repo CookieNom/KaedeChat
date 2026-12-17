@@ -1,4 +1,6 @@
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -21,6 +23,68 @@ import 'discord_settings_visual_test.dart'
 class _Recorder extends Mock implements RecordPlatform {}
 
 void main() {
+  testWidgets('offers image paste in an empty composer only when available',
+      (tester) async {
+    var hasImage = true;
+    var pasted = false;
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('chat.kaede.mobile/clipboard'),
+      (call) async {
+        expect(call.method, 'hasImage');
+        return hasImage;
+      },
+    );
+    await tester.pumpWidget(MaterialApp(
+      builder: (context, child) => MediaQuery(
+        data: MediaQuery.of(context)
+            .copyWith(supportsShowingSystemContextMenu: true),
+        child: child!,
+      ),
+      home: Scaffold(
+        body: TextField(
+          contextMenuBuilder: (context, field) => composerContextMenu(
+            context,
+            field,
+            onPasteImage: () => pasted = true,
+          ),
+        ),
+      ),
+    ));
+    await tester.tap(find.byType(TextField));
+    final field = tester.state<EditableTextState>(find.byType(EditableText));
+    Future<void> showMenu() async {
+      field.showToolbar();
+      await tester.pumpAndSettle();
+    }
+
+    final android = defaultTargetPlatform == TargetPlatform.android;
+    Iterable<IOSSystemContextMenuItemCustom> iosActions() => tester
+        .widget<SystemContextMenu>(find.byType(SystemContextMenu))
+        .items
+        .whereType<IOSSystemContextMenuItemCustom>();
+
+    await showMenu();
+    expect(pasted, isFalse);
+    if (android) {
+      await tester.tap(find.text('Paste Image'));
+    } else {
+      final paste = iosActions().single;
+      expect(paste.title, 'Paste Image');
+      paste.onPressed();
+    }
+    await tester.pumpAndSettle();
+    expect(pasted, isTrue);
+    hasImage = false;
+    await showMenu();
+    if (android) {
+      expect(find.text('Paste Image'), findsNothing);
+    } else {
+      expect(iosActions(), isEmpty);
+    }
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.iOS, TargetPlatform.android}));
+
   testWidgets('destination artwork distinguishes guild channels and group DMs',
       (tester) async {
     final user = fixtureUser();

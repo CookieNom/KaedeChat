@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:cryptography/cryptography.dart';
 import 'package:kaede_mobile/src/api/api_client.dart';
@@ -22,6 +23,7 @@ import 'package:kaede_mobile/src/domain/reaction_emoji.dart';
 import 'package:kaede_mobile/src/domain/reaction_management.dart';
 import 'package:kaede_mobile/src/domain/rich_content.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
+import 'package:kaede_mobile/src/storage/local_database.dart';
 import 'package:uuid/uuid.dart';
 
 List<String> messageAttachmentIds(Iterable<EntityRef> attachments) =>
@@ -273,6 +275,8 @@ void _throwForTerminalMediaStatus(String status) {
     status: 422,
   );
 }
+
+typedef _MediaGrant = ({bool available, String? identity});
 
 final class KaedeRepository {
   KaedeRepository(
@@ -1345,6 +1349,19 @@ final class KaedeRepository {
   Future<void> deleteMessage(EntityRef channel, EntityRef message) =>
       api.sendJson('DELETE',
           '/api/v1/channels/${channel.wire}/messages/${message.wire}');
+  Future<Map<String, Object?>> reportContent({
+    required String type,
+    required String reference,
+    required String category,
+    required String details,
+  }) =>
+      api.sendJson('POST', '/api/v1/reports', data: {
+        'target_type': type,
+        'target_ref': reference,
+        'category': category,
+        if (details.trim().isNotEmpty) 'description': details.trim(),
+      });
+
   Future<Map<String, Object?>> reportMessage(
     EntityRef message, {
     required String category,
@@ -1413,6 +1430,12 @@ final class KaedeRepository {
 
   Future<List<Map<String, Object?>>> myReports() =>
       api.getList('/api/v1/reports/@me');
+
+  Future<String> reportedMessage(String reportId) async {
+    final result = await api.getJson('/api/v1/reports/@me/$reportId/message');
+    return result['content'] as String;
+  }
+
   Future<void> react(EntityRef channel, EntityRef message, String emoji) =>
       api.sendJson(
         'POST',
@@ -2378,7 +2401,7 @@ final class KaedeRepository {
     await api.putPresigned(
       ticket['upload_url']! as String,
       bytes,
-      contentType: effectiveContentType,
+      contentType: ticket['content_type'] as String? ?? effectiveContentType,
     );
     return EntityRef(
       Snowflake('${ticket['id']}'),
@@ -2409,7 +2432,7 @@ final class KaedeRepository {
     await api.putPresignedFile(
       ticket['upload_url']! as String,
       file,
-      contentType: effectiveContentType,
+      contentType: ticket['content_type'] as String? ?? effectiveContentType,
       onProgress: onProgress,
     );
     return EntityRef(
@@ -2418,8 +2441,159 @@ final class KaedeRepository {
     );
   }
 
-  Future<List<int>> attachmentBytes(KaedeAttachment attachment) =>
-      api.getBytes(attachmentMediaPath(
+  LocalDatabase? deviceCache;
+  KaedeMessage? Function(EntityRef)? attachmentOwner;
+
+  final _fileDownloads = <(String, int, String), Completer<void>>{};
+  final _mediaDownloads = <(String, int, String), Future<List<int>>>{};
+  final _mediaChecks = <String, Map<String, Completer<_MediaGrant>>>{};
+
+  Future<_MediaGrant> _checkMedia(String account, String path) {
+    final pending = _mediaChecks.putIfAbsent(account, () => {});
+    if (pending.isEmpty) {
+      Timer(const Duration(milliseconds: 16), () async {
+        if (identical(_mediaChecks[account], pending)) {
+          _mediaChecks.remove(account);
+        }
+        try {
+          final result = api.tokens?.accountKey == account
+              ? await api.sendJson('POST', '/api/v1/media/cache-access',
+                  data: pending.keys.toList())
+              : <String, Object?>{'available': <String>[]};
+          final allowed = (result['available'] as List).cast<String>().toSet();
+          final identities = result['identities'];
+          for (final entry in pending.entries) {
+            final key = identities is Map<Object?, Object?>
+                ? identities[entry.key]
+                : null;
+            entry.value.complete((
+              available: allowed.contains(entry.key),
+              identity: entry.key.endsWith('/original') &&
+                      key is String &&
+                      RegExp(r'^[0-9a-f]{64}$').hasMatch(key)
+                  ? key
+                  : null
+            ));
+          }
+        } on Object catch (error, stack) {
+          for (final check in pending.values) {
+            check.completeError(error, stack);
+          }
+        }
+      });
+    }
+    final check = pending.putIfAbsent(path, () => Completer<_MediaGrant>());
+    if (pending.length >= 32) _mediaChecks.remove(account);
+    return check.future;
+  }
+
+  Future<({List<int>? bytes, bool restored, String? identity})?> _readMedia(
+      EntityRef attachment, String path, String account, int generation,
+      {File? destination}) async {
+    final cache = deviceCache;
+    if (cache == null || cache.mediaLimit == 0 || !path.startsWith('/media/')) {
+      return null;
+    }
+    try {
+      // An identity is useful only with fresh authorization for this exact path.
+      final grant = await _checkMedia(account, path);
+      if (api.tokens?.accountKey != account ||
+          generation != cache.mediaGeneration) {
+        return null;
+      }
+      if (!grant.available) {
+        await cache.discardMedia(account, path);
+        return null;
+      }
+      final owner = attachmentOwner?.call(attachment);
+      if (owner == null || owner.deletedAt != null || owner.safetyLocked) {
+        return null;
+      }
+      final bytes = destination == null
+          ? await cache.cachedMedia(account, path,
+              identity: grant.identity,
+              channel: owner.channelRef.wire,
+              message: owner.ref.wire)
+          : null;
+      final restored = destination != null &&
+          await cache.restoreMediaFile(account, path, destination,
+              identity: grant.identity,
+              channel: owner.channelRef.wire,
+              message: owner.ref.wire);
+      if (api.tokens?.accountKey != account ||
+          generation != cache.mediaGeneration) {
+        if (restored && await destination.exists()) await destination.delete();
+        return null;
+      }
+      return (bytes: bytes, restored: restored, identity: grant.identity);
+    } on Object {
+      // Older instances and transient cache failures use the authorized original.
+      return null;
+    }
+  }
+
+  Future<void> _saveMedia(EntityRef attachment, String path, String account,
+      int generation, String? identity,
+      {List<int>? bytes, File? file}) async {
+    if (!path.startsWith('/media/') || api.tokens?.accountKey != account) {
+      return;
+    }
+    final owner = attachmentOwner?.call(attachment);
+    if (owner == null || owner.deletedAt != null || owner.safetyLocked) return;
+    try {
+      if (file != null) {
+        await deviceCache?.saveMediaFile(account, owner.channelRef.wire,
+            owner.ref.wire, path, file, generation,
+            identity: identity);
+      } else if (bytes != null) {
+        await deviceCache?.saveMedia(account, owner.channelRef.wire,
+            owner.ref.wire, path, bytes, generation,
+            identity: identity);
+      }
+    } on Object {
+      // A missing parent snapshot or disk quota must not break delivery.
+    }
+  }
+
+  Future<List<int>> mediaBytes(EntityRef attachment, String path) async {
+    final account = api.tokens?.accountKey;
+    final generation = deviceCache?.mediaGeneration;
+    if (account == null || generation == null || !path.startsWith('/media/')) {
+      return api.getBytes(path);
+    }
+    final safety = contentSafety.attachmentGeneration(attachment);
+    final cached = await _readMedia(attachment, path, account, generation);
+    contentSafety.requireAttachment(attachment, generation: safety);
+    if (cached?.bytes case final bytes?) return bytes;
+    if (api.tokens?.accountKey != account) {
+      throw const FileSystemException('Session changed.');
+    }
+    // Only coalesce requests that independently passed access checks.
+    final key = (account, generation, cached?.identity ?? path);
+    final current = cached == null ? null : _mediaDownloads[key];
+    final transfer = current ?? api.getBytes(path);
+    if (cached != null && current == null) _mediaDownloads[key] = transfer;
+    final List<int> bytes;
+    try {
+      bytes =
+          current == null ? await transfer : Uint8List.fromList(await transfer);
+    } finally {
+      if (current == null && cached != null) _mediaDownloads.remove(key);
+    }
+    if (api.tokens?.accountKey != account ||
+        (current != null && deviceCache?.mediaGeneration != generation)) {
+      throw const FileSystemException('Session changed.');
+    }
+    contentSafety.requireAttachment(attachment, generation: safety);
+    unawaited(_saveMedia(
+        attachment, path, account, generation, cached?.identity,
+        bytes: bytes));
+    return bytes;
+  }
+
+  Future<List<int>> attachmentBytes(KaedeAttachment attachment) => mediaBytes(
+      attachment.ref,
+      attachmentMediaPath(
         attachment.ref,
         historyMediaUrl: attachment.historyMediaUrl,
         privateMediaUrl: attachment.privateMediaUrl,
@@ -2439,15 +2613,67 @@ final class KaedeRepository {
     bool revoked() =>
         contentSafety.blocksAttachment(attachment.ref) ||
         generation != contentSafety.attachmentGeneration(attachment.ref);
-    final file = await api.downloadToFile(
-      attachmentMediaPath(
-        attachment.ref,
+    final path = attachmentMediaPath(attachment.ref,
         historyMediaUrl: attachment.historyMediaUrl,
-        privateMediaUrl: attachment.privateMediaUrl,
-      ),
-      destination,
-      isCancelled: revoked,
-    );
+        privateMediaUrl: attachment.privateMediaUrl);
+    final account = api.tokens?.accountKey;
+    final epoch = deviceCache?.mediaGeneration;
+    var hit = account == null ||
+            epoch == null ||
+            attachment.size > LocalDatabase.maxMediaBytes
+        ? null
+        : await _readMedia(attachment.ref, path, account, epoch,
+            destination: destination);
+    // Never share a temporary file. Wait for the encrypted object, then
+    // reauthorize and restore into this caller's own destination. Failed or
+    // cancelled writes fall through to an independent download.
+    final key = hit != null &&
+            !hit.restored &&
+            account != null &&
+            epoch != null &&
+            deviceCache!.canCacheMedia(attachment.size)
+        ? (account, epoch, hit.identity ?? path)
+        : null;
+    final pending = _fileDownloads[key];
+    if (pending != null) {
+      await pending.future;
+      if (api.tokens?.accountKey != account || revoked()) {
+        throw const FileSystemException('Attachment is unavailable.');
+      }
+      hit = await _readMedia(attachment.ref, path, account!, epoch!,
+          destination: destination);
+    }
+    if (api.tokens?.accountKey != account || revoked()) {
+      if (hit?.restored == true && await destination.exists()) {
+        await destination.delete();
+      }
+      throw const FileSystemException('Attachment is unavailable.');
+    }
+    if (hit?.restored == true) return destination;
+    final leader = key != null && pending == null;
+    if (leader) _fileDownloads[key] = Completer<void>();
+    void finish() {
+      if (leader) _fileDownloads.remove(key)!.complete();
+    }
+
+    final File file;
+    var saving = false;
+    try {
+      file = await api.downloadToFile(path, destination, isCancelled: revoked);
+      if (epoch != null &&
+          account != null &&
+          path.startsWith('/media/') &&
+          !revoked() &&
+          deviceCache!.canCacheMedia(await file.length())) {
+        saving = true;
+        unawaited(_saveMedia(
+                attachment.ref, path, account, epoch, hit?.identity,
+                file: file)
+            .whenComplete(finish));
+      }
+    } finally {
+      if (!saving) finish();
+    }
     if (revoked()) {
       if (await file.exists()) await file.delete();
       contentSafety.requireAttachment(attachment.ref, generation: generation);

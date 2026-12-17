@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest';
 
-import { detectImageFileContentType, scrubImageMetadataBytes } from './privacy-metadata';
+import {
+  detectImageFileContentType,
+  scrubImageMetadata,
+  scrubImageMetadataBytes
+} from './privacy-metadata';
 
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
@@ -407,4 +411,60 @@ describe('image privacy metadata', () => {
       'Animated images can be at most 30 seconds long.'
     );
   });
+});
+
+it('separates ISO images from phone videos despite incorrect extensions', async () => {
+  for (const [brands, expected] of [
+    ['mif1    heic', 'image/heic'],
+    ['mif1    avif', 'image/avif'],
+    ['hevx    msf1', 'image/heif'],
+    ['qt      qt  ', 'video/quicktime'],
+    ['isom    hevc', 'video/mp4'],
+    ['3gp6    isom', 'video/3gpp']
+  ]) {
+    const file = new File([new Uint8Array([0, 0, 0, 20]), 'ftyp', brands], 'wrong.png', {
+      type: 'image/png'
+    });
+    expect(await detectImageFileContentType(file)).toBe(expected);
+    if (expected.startsWith('video/')) {
+      const prepared = await scrubImageMetadata(file);
+      expect(prepared.type).toBe(expected);
+      expect(prepared.name).toBe(file.name);
+      expect(await prepared.arrayBuffer()).toEqual(await file.arrayBuffer());
+    } else {
+      // Only the brand is present. Incomplete image containers must fail closed.
+      await expect(scrubImageMetadata(file)).rejects.toThrow(/safely/);
+    }
+  }
+});
+it('rejects GPS pointers in TIFF before encryption', () => {
+  const tiff = Uint8Array.from([
+    73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 37, 136, 4, 0, 1, 0, 0, 0, 26, 0, 0, 0, 0, 0, 0, 0
+  ]);
+  expect(() => scrubImageMetadataBytes(tiff, 'image/tiff')).toThrow(/safely/);
+});
+
+it('scrubs JPEG XL box metadata while retaining the codestream and upload size', () => {
+  const box = (type: string, data: Uint8Array) => [
+    0,
+    0,
+    0,
+    data.length + 8,
+    ...encoder.encode(type),
+    ...data
+  ];
+  const stream = Uint8Array.from([255, 10, 65, 0, 0]);
+  const bytes = Uint8Array.from([
+    ...box('JXL ', Uint8Array.from([13, 10, 135, 10])),
+    ...box('Exif', encoder.encode('private location')),
+    ...box('jxlc', stream)
+  ]);
+  expect(() =>
+    scrubImageMetadataBytes(Uint8Array.from([...stream, ...encoder.encode('gps')]), 'image/jxl')
+  ).toThrow();
+  const result = scrubImageMetadataBytes(bytes, 'application/octet-stream');
+  expect(result.length).toBe(bytes.length);
+  expect(result.slice(-stream.length)).toEqual(stream);
+  expect(decoder.decode(result)).not.toContain('private location');
+  expect(() => scrubImageMetadataBytes(bytes.slice(0, -1), 'image/jxl')).toThrow();
 });

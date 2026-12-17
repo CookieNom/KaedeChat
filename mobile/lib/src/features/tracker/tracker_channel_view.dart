@@ -9,6 +9,7 @@ import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:kaede_mobile/src/features/shared/content_report.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/gateway/gateway_client.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
@@ -17,6 +18,7 @@ import 'package:uuid/uuid.dart';
 
 import 'tracker_custom_fields.dart';
 import 'tracker_field_settings.dart';
+import 'tracker_filters.dart';
 
 const _trackerEvents = <String>{
   'CHANNEL_ACCESS_REVOKED',
@@ -100,6 +102,9 @@ final class TrackerChannelView extends ConsumerStatefulWidget {
 
 final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
   TrackerBoard? _board;
+  TrackerFilters _filters = const TrackerFilters();
+  Timer? _dateRefresh;
+
   StreamSubscription<GatewayEvent>? _gatewaySubscription;
   Timer? _gatewayRefresh;
   String? _error;
@@ -114,6 +119,34 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
 
   KaedeRepository get _repository =>
       ref.read(mobileControllerProvider.notifier).repository;
+
+  void _setFilters(TrackerFilters value) {
+    _dateRefresh?.cancel();
+    if (const {TrackerDue.today, TrackerDue.week, TrackerDue.overdue}
+        .contains(value.due)) {
+      _dateRefresh =
+          Timer.periodic(const Duration(seconds: 30), (_) => setState(() {}));
+    }
+    setState(() => _filters = value);
+  }
+
+  Future<void> _chooseFilters() async {
+    final board = _board;
+    if (board == null || _trackerOverlayOpen) return;
+    final channel = widget.channel.ref;
+    final selected = await _showTrackerOverlay<TrackerFilters>(
+      show: (builder) => showModalBottomSheet<TrackerFilters>(
+          context: context,
+          isScrollControlled: true,
+          useSafeArea: true,
+          showDragHandle: true,
+          builder: builder),
+      builder: (_) => TrackerFilterSheet(initial: _filters, tasks: board.tasks),
+    );
+    if (mounted && channel == widget.channel.ref && selected != null) {
+      _setFilters(selected);
+    }
+  }
 
   @override
   void initState() {
@@ -131,6 +164,8 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
       _board = null;
       _error = null;
       _collapsed.clear();
+      _dateRefresh?.cancel();
+      _filters = const TrackerFilters();
       _loading = true;
       unawaited(_load());
     }
@@ -138,6 +173,7 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
 
   @override
   void dispose() {
+    _dateRefresh?.cancel();
     _dismissTrackerOverlay(defer: true);
     _requestGeneration += 1;
     _gatewayRefresh?.cancel();
@@ -696,6 +732,15 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
         ref.watch(mobileControllerProvider.select((state) => state.user?.ref));
     final canCreate = board.allows(TrackerPermission.createTasks);
     final canManage = board.allows(TrackerPermission.manageTracker);
+    final matches = _filters.apply(board.tasks, DateTime.now());
+    final groups = <EntityRef, List<TrackerTask>>{};
+    for (final task in matches) {
+      (groups[task.laneRef] ??= <TrackerTask>[]).add(task);
+    }
+    final lanes = board.lanes
+        .where((lane) => !_filters.filtered || groups.containsKey(lane.ref))
+        .toList();
+    final t = L10n.of(context);
     return ColoredBox(
       color: context.kaede.canvas,
       child: Column(
@@ -713,6 +758,23 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
             settings: _editBoard,
             refresh: () => _load(),
           ),
+          Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12),
+              child: Row(children: [
+                Expanded(
+                    child: OutlinedButton.icon(
+                        onPressed: _mutating ? null : _chooseFilters,
+                        icon: Icon(
+                            _filters.active ? Icons.filter_alt : Icons.tune),
+                        label: Text(_filters.active
+                            ? '${t.tracker_options} · ${matches.length}/${board.tasks.length}'
+                            : t.tracker_options))),
+                if (_filters.active)
+                  IconButton(
+                      tooltip: t.tracker_reset,
+                      onPressed: () => _setFilters(const TrackerFilters()),
+                      icon: const Icon(Icons.clear)),
+              ])),
           if (_error != null)
             MaterialBanner(
               content: Text(_error!),
@@ -743,53 +805,69 @@ final class _TrackerChannelViewState extends ConsumerState<TrackerChannelView> {
                         ),
                       ],
                     )
-                  : ListView.builder(
-                      key: PageStorageKey<String>(
-                        'tracker-${widget.channel.ref.wire}',
-                      ),
-                      physics: AlwaysScrollableScrollPhysics(),
-                      padding: EdgeInsets.fromLTRB(12, 10, 12, 100),
-                      itemCount: board.lanes.length,
-                      itemBuilder: (context, index) {
-                        final lane = board.lanes[index];
-                        final tasks = board.tasksFor(lane);
-                        final collapsed = _collapsed.contains(lane.ref);
-                        return _TrackerLaneSection(
-                          lane: lane,
-                          tasks: tasks,
-                          collapsed: collapsed,
-                          canManage: canManage,
-                          canDeleteLane: trackerLaneCanDelete(board, lane),
-                          canCreate: canCreate,
-                          busy: _mutating,
-                          actor: actor,
-                          board: board,
-                          toggle: () => setState(() {
-                            if (!_collapsed.add(lane.ref)) {
-                              _collapsed.remove(lane.ref);
-                            }
-                          }),
-                          createTask: () => _createTask(lane),
-                          editLane: () => _editLane(lane),
-                          moveLaneUp: index > 0
-                              ? () => _moveLane(lane, index - 1)
-                              : null,
-                          moveLaneDown: index + 1 < board.lanes.length
-                              ? () => _moveLane(lane, index + 1)
-                              : null,
-                          deleteLane: () => _deleteLane(lane),
-                          viewTask: _viewTask,
-                          editTask: _editTask,
-                          moveTask: _moveTask,
-                          dropTask: (task) => _applyTaskMove(
-                              task,
-                              TrackerTaskMoveDraft(
-                                  lane: lane.ref, position: tasks.length)),
-                          toggleTask: _toggleCompleted,
-                          deleteTask: _deleteTask,
-                        );
-                      },
-                    ),
+                  : lanes.isEmpty
+                      ? ListView(
+                          physics: const AlwaysScrollableScrollPhysics(),
+                          children: [
+                              ListTile(
+                                  title: Text(t.tracker_empty),
+                                  subtitle: TextButton(
+                                      onPressed: () => _setFilters(
+                                          TrackerFilters(sort: _filters.sort)),
+                                      child: Text(t.tracker_clear)))
+                            ])
+                      : ListView.builder(
+                          key: PageStorageKey<String>(
+                            'tracker-${widget.channel.ref.wire}',
+                          ),
+                          physics: AlwaysScrollableScrollPhysics(),
+                          padding: EdgeInsets.fromLTRB(12, 10, 12, 100),
+                          itemCount: lanes.length,
+                          itemBuilder: (context, index) {
+                            final lane = lanes[index];
+                            final tasks =
+                                groups[lane.ref] ?? const <TrackerTask>[];
+                            final collapsed = _collapsed.contains(lane.ref);
+                            return _TrackerLaneSection(
+                              lane: lane,
+                              tasks: tasks,
+                              collapsed: collapsed,
+                              canManage: canManage,
+                              canDeleteLane: trackerLaneCanDelete(board, lane),
+                              canCreate: canCreate,
+                              busy: _mutating,
+                              actor: actor,
+                              board: board,
+                              toggle: () => setState(() {
+                                if (!_collapsed.add(lane.ref)) {
+                                  _collapsed.remove(lane.ref);
+                                }
+                              }),
+                              createTask: () => _createTask(lane),
+                              editLane: () => _editLane(lane),
+                              moveLaneUp: lanes.length == board.lanes.length &&
+                                      index > 0
+                                  ? () => _moveLane(lane, index - 1)
+                                  : null,
+                              moveLaneDown:
+                                  lanes.length == board.lanes.length &&
+                                          index + 1 < board.lanes.length
+                                      ? () => _moveLane(lane, index + 1)
+                                      : null,
+                              deleteLane: () => _deleteLane(lane),
+                              viewTask: _viewTask,
+                              editTask: _editTask,
+                              moveTask: _moveTask,
+                              dropTask: (task) => _applyTaskMove(
+                                  task,
+                                  TrackerTaskMoveDraft(
+                                      lane: lane.ref,
+                                      position: board.tasksFor(lane).length)),
+                              toggleTask: _toggleCompleted,
+                              deleteTask: _deleteTask,
+                            );
+                          },
+                        ),
             ),
           ),
         ],
@@ -1284,49 +1362,59 @@ final class _TrackerTaskRow extends StatelessWidget {
                 ),
                 SizedBox(width: 6),
                 _AssigneeAvatar(user: task.assignee),
-                if (canEdit || canAssign || canReorder)
-                  PopupMenuButton<String>(
-                    tooltip: L10n.of(context)
-                        .ui_actions_for_value0_8ee73038((task.key).toString()),
-                    enabled: !busy,
-                    onSelected: (action) => switch (action) {
-                      'edit' => edit(),
-                      'move' => move(),
-                      'toggle' => toggle(),
-                      'delete' => delete(),
-                      _ => null,
-                    },
-                    itemBuilder: (_) => [
-                      if (canEdit || canAssign)
-                        PopupMenuItem(
-                          value: 'edit',
-                          child: Text(canEdit
-                              ? L10n.of(context).ui_edit_task_26f254e2
-                              : L10n.of(context).ui_assign_task_aec97f21),
-                        ),
-                      if (canEdit || canReorder)
-                        PopupMenuItem(
-                            value: 'move',
-                            child: Text(
-                                L10n.of(context).ui_move_or_reorder_3c03397a)),
-                      if (canEdit) ...[
-                        PopupMenuItem(
-                          value: 'toggle',
-                          child: Text(task.completed
-                              ? L10n.of(context).ui_reopen_task_a4749ecd
-                              : L10n.of(context).ui_mark_complete_c5006637),
-                        ),
-                        PopupMenuDivider(),
-                        PopupMenuItem(
-                          value: 'delete',
-                          child: Text(L10n.of(context).ui_delete_task_52c04d23,
-                              style: TextStyle(color: context.kaede.danger)),
-                        ),
-                      ],
+                PopupMenuButton<String>(
+                  tooltip: L10n.of(context)
+                      .ui_actions_for_value0_8ee73038((task.key).toString()),
+                  enabled: !busy,
+                  onSelected: (action) async {
+                    switch (action) {
+                      case 'report':
+                        await showContentReport(context,
+                            type: 'task',
+                            reference: task.ref.wire,
+                            name: task.title);
+                      case 'edit':
+                        edit();
+                      case 'move':
+                        move();
+                      case 'toggle':
+                        toggle();
+                      case 'delete':
+                        delete();
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                        value: 'report',
+                        child: Text(L10n.of(context).report_task)),
+                    if (canEdit || canAssign)
+                      PopupMenuItem(
+                        value: 'edit',
+                        child: Text(canEdit
+                            ? L10n.of(context).ui_edit_task_26f254e2
+                            : L10n.of(context).ui_assign_task_aec97f21),
+                      ),
+                    if (canEdit || canReorder)
+                      PopupMenuItem(
+                          value: 'move',
+                          child: Text(
+                              L10n.of(context).ui_move_or_reorder_3c03397a)),
+                    if (canEdit) ...[
+                      PopupMenuItem(
+                        value: 'toggle',
+                        child: Text(task.completed
+                            ? L10n.of(context).ui_reopen_task_a4749ecd
+                            : L10n.of(context).ui_mark_complete_c5006637),
+                      ),
+                      PopupMenuDivider(),
+                      PopupMenuItem(
+                        value: 'delete',
+                        child: Text(L10n.of(context).ui_delete_task_52c04d23,
+                            style: TextStyle(color: context.kaede.danger)),
+                      ),
                     ],
-                  )
-                else
-                  SizedBox(width: 12),
+                  ],
+                ),
               ],
             ),
           ),

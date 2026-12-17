@@ -376,6 +376,33 @@ it('keeps the priority cue visible in participant and video layouts', async () =
   expect(document.querySelector('[aria-label="Priority speaker"]')).toBeNull();
 });
 
+it.each([true, false])(
+  'renders voice profile pictures with native desktop set to %s',
+  async (native) => {
+    mocks.nativeDesktop = native;
+    const hash = 'a'.repeat(64);
+    chatEntities.ingestCurrentUser({ ...user('7'), avatar_hash: hash });
+    chatEntities.users.upsert({ ...user('8'), origin_domain: 'remote.example', avatar_hash: hash });
+    const occupants = [
+      { identity: '7@guild.example', user_id: '7', user_domain: 'guild.example' },
+      { identity: 'peer', user_id: '8', user_domain: 'remote.example' }
+    ] as VoiceOccupant[];
+    await render(basicPermissions, occupants);
+    const local = current().participantList[0]!;
+    current().participantList = [
+      local,
+      { ...local, key: 'peer', identity: 'peer', name: 'Guest', local: false }
+    ];
+    current().dispatchEvent(new Event('change'));
+    await tick();
+    const avatars = document.querySelectorAll<HTMLImageElement>('.participant-avatar img');
+    expect(avatars[0]?.src).toContain(`https://guild.example/media/assets/${hash}/thumbnail_128`);
+    expect(avatars[1]?.src).toContain(`https://remote.example/media/assets/${hash}/thumbnail_128`);
+    avatars[1]!.dispatchEvent(new Event('error'));
+    expect(avatars[1]!.hidden).toBe(true);
+  }
+);
+
 it('shows remote speaking indicators for guild voice occupants on native desktop', async () => {
   mocks.nativeDesktop = true;
   chatEntities.users.upsert(user('8'));

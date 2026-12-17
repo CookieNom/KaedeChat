@@ -1161,6 +1161,39 @@ async def test_relationship_notifications_queue_mobile_push_only_for_incoming_ac
 
 
 @pytest.mark.asyncio
+async def test_accept_friendship_pushes_only_to_original_sender(monkeypatch):
+    from app.api import relationships
+
+    receiver = User(id=7, origin_domain="local.example", username="receiver")
+    sender = User(id=42, origin_domain="local.example", username="sender")
+    session = AsyncMock()
+    session.get.return_value = sender
+    session.scalar.side_effect = [
+        relationships.relationship_row(receiver, sender, "pending_in"),
+        relationships.relationship_row(sender, receiver, "pending_out"),
+    ]
+    publish = AsyncMock()
+    enqueue = AsyncMock()
+    monkeypatch.setattr(relationships, "publish_dispatch", publish)
+    monkeypatch.setattr(relationships, "publish_cached_presence", AsyncMock())
+    monkeypatch.setattr(relationships, "enqueue_best_effort", enqueue)
+    monkeypatch.setattr(relationships, "user_payload", lambda user: {"id": str(user.id)})
+    monkeypatch.setattr(relationships, "relationship_payload", lambda row, user: {"type": row.type})
+
+    await relationships.accept_friendship(
+        relationships.EntityRef("42"),
+        Mock(user=receiver),
+        session,
+        Mock(),
+        Mock(domain="local.example"),
+    )
+
+    assert publish.await_count == 2
+    enqueue.assert_awaited_once()
+    assert enqueue.await_args.args[:3] == (relationships.mobile_push_activity, 42, "local.example")
+
+
+@pytest.mark.asyncio
 async def test_refresh_remote_user_publishes_user_update_to_relationship_viewers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

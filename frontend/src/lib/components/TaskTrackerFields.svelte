@@ -2,7 +2,7 @@
   import UploadProgress from './UploadProgress.svelte';
   import { api } from '$lib/api/client';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
-  import { scrubImageMetadata } from '$lib/media/privacy-metadata';
+  import { prepareImageUpload, scrubImageMetadata } from '$lib/media/privacy-metadata';
   import { completeScannedMediaResource } from '$lib/media/scanned';
   import { onDestroy } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
@@ -53,7 +53,7 @@
     return (values[field.id] as TrackerAttachment[]) ?? [];
   }
   function reportTarget(attachment: TrackerAttachment) {
-    if (!savedTask || !guildRef || attachment.type !== 'image') return;
+    if (!savedTask) return;
     for (const field of fields) {
       if (field.type !== 'attachments') continue;
       const saved = savedTask.custom_values?.[field.id];
@@ -65,8 +65,9 @@
       );
       if (index >= 0)
         return {
-          guildRef,
-          context: `Task image · Channel ${channelRef} · Task ${savedTask.key} (${entityRef(savedTask)}) · Field ${field.id} · Attachment #${index + 1} (${attachment.id ?? 'external link'})`
+          ref: entityRef(savedTask),
+          type: 'task' as const,
+          context: `Task ${attachment.type} · Channel ${channelRef} · Task ${savedTask.key} (${entityRef(savedTask)}) · Field ${field.id} · Attachment #${index + 1} (${attachment.id ?? 'external link'})`
         };
     }
   }
@@ -285,7 +286,15 @@
             skippedDuplicate = true;
             continue;
           }
-          const file = await scrubImageMetadata(original);
+          let prepared: File;
+          try {
+            prepared = await prepareImageUpload(original);
+          } catch (caught) {
+            if (caught instanceof DOMException && caught.name === 'AbortError') continue;
+            throw caught;
+          }
+          const file = await scrubImageMetadata(prepared);
+          transfer.filename = file.name;
           const ticket = await api<UploadTicket>(`${path}/ticket`, {
             method: 'POST',
             signal: controller.signal,

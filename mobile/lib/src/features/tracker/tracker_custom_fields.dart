@@ -4,6 +4,7 @@ import 'dart:io';
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
+import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/api/tracker_media_repository.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -671,16 +672,9 @@ class _TrackerAttachmentsState extends State<TrackerAttachments> {
       ]);
 }
 
-String _mime(String? extension) => switch (extension?.toLowerCase()) {
-      'png' => 'image/png',
-      'jpg' || 'jpeg' => 'image/jpeg',
-      'gif' => 'image/gif',
-      'webp' => 'image/webp',
-      'heic' => 'image/heic',
-      'avif' => 'image/avif',
-      'mp4' || 'm4v' => 'video/mp4',
-      'mov' => 'video/quicktime',
-      'webm' => 'video/webm',
+String _mime(String? extension) =>
+    attachmentMediaType('.${extension ?? ''}') ??
+    switch (extension?.toLowerCase()) {
       'pdf' => 'application/pdf',
       'txt' => 'text/plain',
       'csv' => 'text/csv',
@@ -697,20 +691,11 @@ String _inferAttachmentTypeFromUrl(String rawUrl) {
   final name = uri.pathSegments.last;
   final dot = name.lastIndexOf('.');
   if (dot <= 0 || dot >= name.length - 1) return 'file';
+  final type = attachmentMediaType(name);
+  if (type != null) return type.split('/').first;
   return switch (name.substring(dot + 1).toLowerCase()) {
-    'png' ||
-    'jpg' ||
-    'jpeg' ||
-    'gif' ||
-    'webp' ||
-    'avif' ||
-    'heic' ||
-    'heif' ||
-    'bmp' ||
-    'svg' ||
-    'ico' =>
-      'image',
-    'mp4' || 'm4v' || 'mov' || 'webm' || 'ogv' || 'mkv' || 'avi' => 'video',
+    'svg' || 'ico' => 'image',
+    'ogv' => 'video',
     'mp3' ||
     'ogg' ||
     'oga' ||

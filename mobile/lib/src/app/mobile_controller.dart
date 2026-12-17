@@ -194,12 +194,6 @@ KaedeChannel? resolveInitialConversation({
   return accessible.firstOrNull;
 }
 
-int compareReadPositions(EntityRef left, EntityRef right) {
-  final id =
-      BigInt.parse(left.id.value).compareTo(BigInt.parse(right.id.value));
-  return id != 0 ? id : left.domain.value.compareTo(right.domain.value);
-}
-
 EntityRef? readPositionFromPayload(Map<String, Object?> data,
     {bool dispatch = false}) {
   final id = data[dispatch ? 'last_message_id' : 'read_message_id'];
@@ -921,7 +915,20 @@ final class MobileController extends StateNotifier<MobileState> {
     this.gateway,
     this.database,
     this.push,
-  ) : super(const MobileState());
+  ) : super(const MobileState()) {
+    repository.deviceCache = database;
+    repository.attachmentOwner = (attachment) {
+      if (!mounted) return null;
+      for (final rows in state.messageStore.values) {
+        for (final message in rows) {
+          if (message.attachments.any((item) => item.ref == attachment)) {
+            return message;
+          }
+        }
+      }
+      return null;
+    };
+  }
 
   final KaedeRepository repository;
   MobileState get currentState => state;
@@ -969,7 +976,7 @@ final class MobileController extends StateNotifier<MobileState> {
   void localCallEnded(EntityRef call) {
     if (_acceptedLocalCall == call) _acceptedLocalCall = null;
     unawaited(systemCalls.end(call.wire));
-    unawaited(push.dismissCall(call.wire));
+    unawaited(push.dismissCall(call.wire, account: api.tokens?.accountKey));
   }
 
   StreamSubscription<void>? _sessionExpiredSubscription;
@@ -1691,8 +1698,21 @@ final class MobileController extends StateNotifier<MobileState> {
   bool isManuallyUnread(EntityRef channel) =>
       _manualUnreadPaused.contains(channel);
 
-  ReadBadgeSnapshot _decodeReadSnapshot(
-      Iterable<Map<String, Object?>> records) {
+  void _dismissResolved({
+    Map<EntityRef, EntityRef> positions = const {},
+    Set<EntityRef> deleted = const {},
+    bool Function(EntityRef, String)? relationshipResolved,
+  }) {
+    final account = api.tokens?.accountKey;
+    if (account == null) return;
+    push.dismissResolved(NotificationResolution(account,
+        positions: positions,
+        deleted: deleted,
+        relationshipResolved: relationshipResolved));
+  }
+
+  ReadBadgeSnapshot _decodeReadSnapshot(Iterable<Map<String, Object?>> records,
+      {bool dismiss = true}) {
     final entries = records.map((r) => Map<String, Object?>.of(r)).toList();
     for (final data in entries) {
       final channel = _channelRef(data);
@@ -1734,32 +1754,57 @@ final class MobileController extends StateNotifier<MobileState> {
         state = state.copyWith(readPositions: Map.unmodifiable(positions));
       }
     }
-    return decodeReadBadgeSnapshot(entries);
+    final badges = decodeReadBadgeSnapshot(entries);
+    if (dismiss && badges.positions.isNotEmpty) {
+      _dismissResolved(positions: badges.positions);
+    }
+    return badges;
   }
 
-  Future<void> markMessageUnread(KaedeMessage message) async {
+  Future<void> markMessageUnread(KaedeMessage message) =>
+      markChannelUnread(message.channelRef, message: message.ref);
+
+  Future<void> markChannelUnread(EntityRef channel,
+      {EntityRef? message}) async {
     final account = api.tokens?.accountKey;
     final generation = _sessionLoadGeneration;
     if (account == null) return;
-    final channel = message.channelRef;
-    _manualUnreadPaused.add(channel);
+    final wasPaused = !_manualUnreadPaused.add(channel);
     _pendingAcknowledgements.remove(channel);
     try {
-      final snapshot = await repository.readStates();
+      var snapshot = await repository.readStates();
       if (!_sessionIsCurrent(account, generation)) return;
-      _decodeReadSnapshot(snapshot);
-      await repository.acknowledge(channel, message.ref,
-          readVersion: _readVersions[channel] ?? 0, markUnread: true);
-      if (!_sessionIsCurrent(account, generation)) return;
-      final snapshotAfter = await repository.readStates();
-      if (!_sessionIsCurrent(account, generation)) return;
-      final badges = _decodeReadSnapshot(snapshotAfter);
+      var badges = _decodeReadSnapshot(snapshot);
+      final current =
+          snapshot.where((row) => _channelRef(row) == channel).firstOrNull;
+      final target = message ??
+          (current == null
+              ? null
+              : readPositionFromPayload(current, dispatch: true));
+      if (target == null || current?['can_read_history'] == false) {
+        if (!wasPaused) _manualUnreadPaused.remove(channel);
+        return;
+      }
+      // Preserve the earlier unread position if messages arrived while the menu was open.
+      if (message != null || !badges.unread.containsKey(channel)) {
+        await repository.acknowledge(channel, target,
+            readVersion: _readVersions[channel] ?? 0, markUnread: true);
+        if (!_sessionIsCurrent(account, generation)) return;
+        snapshot = await repository.readStates();
+        if (!_sessionIsCurrent(account, generation)) return;
+        badges = _decodeReadSnapshot(snapshot);
+      }
+      if (!badges.unread.containsKey(channel)) {
+        _manualUnreadPaused.remove(channel);
+      }
       state = state.copyWith(
         readPositions: badges.positions,
         unreadCounts: badges.unread,
         mentionCounts: badges.mentions,
         visitReadPosition: state.selectedChannel == channel
-            ? (badges.positions[channel] ?? message.ref)
+            ? (badges.positions[channel] ??
+                _firstUnreadPositions[channel] ??
+                target)
             : state.visitReadPosition,
         visitReadInclusive: state.selectedChannel == channel
             ? !badges.positions.containsKey(channel)
@@ -1767,7 +1812,9 @@ final class MobileController extends StateNotifier<MobileState> {
       );
       _scheduleMetadataCache(const {'preferences'});
     } on Object {
-      _manualUnreadPaused.remove(channel);
+      if (!wasPaused && _sessionIsCurrent(account, generation)) {
+        _manualUnreadPaused.remove(channel);
+      }
       rethrow;
     }
   }
@@ -1778,7 +1825,7 @@ final class MobileController extends StateNotifier<MobileState> {
     if (account == null) return;
     final records = await repository.readStates();
     if (!_sessionIsCurrent(account, generation)) return;
-    _decodeReadSnapshot(records);
+    _decodeReadSnapshot(records, dismiss: false);
     for (final data in records) {
       if (!_sessionIsCurrent(account, generation)) return;
       if (data['can_read_history'] == false) continue;
@@ -2064,10 +2111,11 @@ final class MobileController extends StateNotifier<MobileState> {
       repository.dms(),
     ]);
     if (generation != _sessionLoadGeneration) return;
-    final relationships = await _optional<List<Map<String, Object?>>?>(
-          repository.relationships,
-          null,
-        ) ??
+    final liveRelationships = await _optional<List<Map<String, Object?>>?>(
+      repository.relationships,
+      null,
+    );
+    final relationships = liveRelationships ??
         await database.snapshots(resolved.accountKey, 'relationships');
     final authConfiguration = await _optional(
       () => repository.authConfig(resolved.instance),
@@ -2118,6 +2166,9 @@ final class MobileController extends StateNotifier<MobileState> {
               value.name == '${settings['presence_preference'] ?? 'online'}',
           orElse: () => PresenceStatus.online,
         );
+    if (liveRelationships != null) {
+      _clearResolvedRelationships(liveRelationships);
+    }
     final badges = _decodeReadSnapshot(readStates);
     final outbox = await database.outboxForAccount(resolved.accountKey);
     final drafts = _decodeDrafts(
@@ -2905,6 +2956,9 @@ final class MobileController extends StateNotifier<MobileState> {
   }
 
   void _applyRelationship(EntityRef target, Map<String, Object?> detail) {
+    _dismissResolved(
+        relationshipResolved: (user, type) =>
+            user == target && detail['type'] != type);
     _relationshipRevision++;
     state = state.copyWith(relationships: [
       for (final item in state.relationships)
@@ -2912,6 +2966,19 @@ final class MobileController extends StateNotifier<MobileState> {
       if (detail['type'] != 'none') detail,
     ]);
     _scheduleMetadataCache(const {'relationships'});
+  }
+
+  // Only a complete server response can establish that a request disappeared.
+  void _clearResolvedRelationships(List<Map<String, Object?>> relationships) {
+    final types = {
+      for (final item in relationships)
+        if (_relationshipTarget(item) case final user?) user: item['type'],
+    };
+    _dismissResolved(relationshipResolved: (user, type) => types[user] != type);
+  }
+
+  void friendsViewed() {
+    _dismissResolved(relationshipResolved: (_, type) => type == 'friend');
   }
 
   void _catchUpRelationships() {
@@ -2943,6 +3010,7 @@ final class MobileController extends StateNotifier<MobileState> {
       // A list fetched before a live event or a local write can already be stale.
       if (revision != _relationshipRevision) continue;
       _relationshipRevision++;
+      _clearResolvedRelationships(relationships);
       state = state.copyWith(relationships: relationships);
       _scheduleMetadataCache(const {'relationships'});
       return;
@@ -3668,6 +3736,10 @@ final class MobileController extends StateNotifier<MobileState> {
               error: error,
               status: error is KaedeException ? error.status : null);
         }
+        if (accessDenied) {
+          await _queueCacheWrite(() => database.clearSnapshots(
+              accountKey, 'messages:${channelRef.wire}'));
+        }
         if (!accessDenied &&
             (state.messageStore[channelRef]?.isEmpty ?? true)) {
           try {
@@ -3981,7 +4053,26 @@ final class MobileController extends StateNotifier<MobileState> {
     return message;
   }
 
+  void _dismissReadDividerAfterSend(KaedeMessage message) {
+    final channel = message.channelRef;
+    final anchor = state.visitReadPosition;
+    if (anchor == null ||
+        message.authorRef != state.user?.ref ||
+        !_isChannelVisible(channel) ||
+        isManuallyUnread(channel) ||
+        (state.unreadCounts[channel] ?? 0) > 0 ||
+        compareReadPositions(message.ref, anchor) <= 0 ||
+        message.deliveryStatus == 'failed' ||
+        message.deliveryStatus == 'retrying' ||
+        message.deliveryStatus == 'pending') {
+      return;
+    }
+    state =
+        state.copyWith(clearVisitReadPosition: true, visitReadInclusive: false);
+  }
+
   Future<void> _acceptRichMessage(KaedeMessage message) async {
+    _dismissReadDividerAfterSend(message);
     final latest = _latestReceivedMessages[message.channelRef];
     if (latest == null || compareReadPositions(message.ref, latest) > 0) {
       _latestReceivedMessages[message.channelRef] = message.ref;
@@ -4143,6 +4234,10 @@ final class MobileController extends StateNotifier<MobileState> {
     }
     await repository.deleteMessage(message.channelRef, message.ref);
     if (!_sessionIsCurrent(accountKey, generation)) return;
+    _dismissResolved(deleted: {message.ref});
+    _evictMessages({message.ref});
+    contentSafety.deletedMessages.add(message.ref.wire);
+    _purgeDeletedPlaintext();
     final messages = state.messageStore[message.channelRef];
     if (messages != null) {
       _setChannelMessages(
@@ -4374,16 +4469,37 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
+  Future<void> clearDeviceCache() async {
+    final account = api.tokens?.accountKey;
+    if (account == null) return;
+    await _queueCacheWrite(() => database.clearDeviceCache(account));
+    await _clearTemporaryMedia();
+  }
+
+  Future<void> _clearTemporaryMedia() async {
+    await for (final entry in LocalDatabase.temporaryMedia()) {
+      try {
+        await entry.delete();
+      } on FileSystemException {
+        if (await entry.exists()) rethrow;
+      }
+    }
+  }
+
   Future<void> _finishSignOut(String? accountKey, String? accountRef,
       {String? error}) async {
     try {
       await Future.wait([
         _discardAccountEncryption(accountRef),
+        _clearTemporaryMedia().catchError((Object _) {
+          // Leftover viewer files are removed on the next account load.
+        }),
         if (accountKey != null)
           _queueCacheWrite(() => database.purgeAccount(accountKey)),
       ]);
     } finally {
       _activeAccountKey = null;
+      contentSafety.deletedMessages.clear();
       _pushRegistrationWarning = null;
       _pushRemoteDeliveryWarning = null;
       _pushLocalDisplayWarning = null;
@@ -4641,6 +4757,11 @@ final class MobileController extends StateNotifier<MobileState> {
     return counts;
   }
 
+  bool _cacheableMessage(KaedeMessage message) =>
+      !contentSafety.deletedMessages.contains(message.ref.wire) &&
+      !message.attachments.any((file) =>
+          file.historyMediaUrl != null || file.privateMediaUrl != null);
+
   Future<void> _cacheMessages(EntityRef channel) async {
     final target = _channel(channel);
     if (target == null || !canReadRetainedChannelHistory(target)) return;
@@ -4650,9 +4771,10 @@ final class MobileController extends StateNotifier<MobileState> {
     final accountKey = tokens.accountKey;
     final kind = 'messages:${channel.wire}';
     final messages = state.messageStore[channel] ?? const <KaedeMessage>[];
-    final retained = messages.length <= 250
-        ? messages
-        : messages.sublist(messages.length - 250);
+    final retained = (messages.length <= 250
+            ? messages
+            : messages.sublist(messages.length - 250))
+        .where(_cacheableMessage);
     // Rows the caller marked dirty get rewritten; callers that marked
     // nothing (a plain refresh of unchanged rows) fall back to rewriting
     // the whole retained window, matching the previous behavior.
@@ -4683,6 +4805,7 @@ final class MobileController extends StateNotifier<MobileState> {
   }
 
   Future<void> _cacheMessage(KaedeMessage message) async {
+    if (!_cacheableMessage(message)) return;
     final channel = _channel(message.channelRef);
     if (channel == null || !canReadRetainedChannelHistory(channel)) return;
     final tokens = api.tokens;
@@ -4880,7 +5003,16 @@ final class MobileController extends StateNotifier<MobileState> {
       // Catch requests received before the personal gateway subscription was active.
       _catchUpRelationships();
       contentSafety.resetFreshAuthorizations();
-      unawaited(reconcileContentSafety());
+      final account = api.tokens?.accountKey;
+      _gatewaySafetyDelay?.cancel();
+      _gatewaySafetyDelay =
+          Timer(Duration(milliseconds: _syncRandom.nextInt(1501)), () {
+        if (mounted &&
+            account == api.tokens?.accountKey &&
+            _safetyRetry == null) {
+          unawaited(reconcileContentSafety());
+        }
+      });
       final parsedPresenceState =
           PresenceControlState.tryParse(event.data['presence_state']);
       final preference = event.data['presence_preference'];
@@ -4904,6 +5036,7 @@ final class MobileController extends StateNotifier<MobileState> {
         final unread = Map<EntityRef, int>.of(state.unreadCounts);
         final rawStates = event.data['read_states'];
         if (rawStates is List) {
+          final confirmed = <EntityRef, EntityRef>{};
           for (final raw in rawStates.whereType<Map<Object?, Object?>>()) {
             final data = Map<String, Object?>.from(raw);
             final channel = _channelRef(data);
@@ -4917,9 +5050,10 @@ final class MobileController extends StateNotifier<MobileState> {
                 'read_message_id': data['last_message_id'],
                 'read_message_domain': data['last_message_domain']
               }
-            ]);
+            ], dismiss: false);
             final cursor = readPositionFromPayload(data, dispatch: true);
             if (channel != null && cursor != null) {
+              confirmed[channel] = cursor;
               state = state.copyWith(
                   readPositions: mergeReadPositions(
                       state.readPositions, {channel: cursor}));
@@ -4950,6 +5084,7 @@ final class MobileController extends StateNotifier<MobileState> {
             }
           }
 
+          if (confirmed.isNotEmpty) _dismissResolved(positions: confirmed);
           state = state.copyWith(
             mentionCounts: Map.unmodifiable(counts),
             unreadCounts: Map.unmodifiable(unread),
@@ -4967,6 +5102,7 @@ final class MobileController extends StateNotifier<MobileState> {
             KaedeMessage.fromJson(Map<String, Object?>.from(raw as Map));
         if (_removedGuildChannels.containsKey(message.channelRef)) break;
         _acceptFreshSafetyMessage(message);
+        _dismissReadDividerAfterSend(message);
         if (message.thread case final thread?) _upsertThreadBroadcast(thread);
         final latestReceived = _latestReceivedMessages[message.channelRef];
         if (latestReceived == null ||
@@ -5018,7 +5154,12 @@ final class MobileController extends StateNotifier<MobileState> {
       case 'MESSAGE_UPDATE':
         final raw =
             event.data['message'] is Map ? event.data['message'] : event.data;
-        _applyMessageUpdate(Map<String, Object?>.from(raw as Map));
+        final update = Map<String, Object?>.from(raw as Map);
+        final target = _messageRef(update);
+        if (target != null && !update.containsKey('reaction')) {
+          _evictMessages({target});
+        }
+        _applyMessageUpdate(update);
         break;
       case 'MESSAGE_REACTION_ADD' || 'MESSAGE_REACTION_REMOVE':
         final raw =
@@ -5070,13 +5211,19 @@ final class MobileController extends StateNotifier<MobileState> {
         break;
       case 'MESSAGE_DELETE':
         final target = _messageRef(event.data);
-        if (target != null) _tombstoneMessage(target);
+        if (target != null) {
+          _dismissResolved(deleted: {target});
+          _evictMessages({target});
+          _tombstoneMessage(target);
+          _purgeDeletedPlaintext();
+        }
         break;
       case 'MESSAGE_DELETE_BULK':
         final rawIds = event.data['ids'];
         if (rawIds is! List) {
           throw const FormatException('Bulk message deletion is invalid.');
         }
+        final deleted = <EntityRef>{};
         for (final raw in rawIds) {
           if (raw is! Map) {
             throw const FormatException('Bulk message deletion is invalid.');
@@ -5086,8 +5233,12 @@ final class MobileController extends StateNotifier<MobileState> {
           if (target == null) {
             throw const FormatException('Bulk message deletion is invalid.');
           }
-          _tombstoneMessage(target);
+          deleted.add(target);
         }
+        _dismissResolved(deleted: deleted);
+        _evictMessages(deleted);
+        deleted.forEach(_tombstoneMessage);
+        _purgeDeletedPlaintext();
         break;
       case 'MESSAGE_REACTION_REMOVE_ALL' || 'MESSAGE_REACTION_REMOVE_EMOJI':
         final target = _messageRef(event.data);
@@ -5231,6 +5382,7 @@ final class MobileController extends StateNotifier<MobileState> {
             unread.remove(channel);
           }
 
+          if (cursor != null) _dismissResolved(positions: {channel: cursor});
           if (!unread.containsKey(channel)) _manualUnreadPaused.remove(channel);
           state = state.copyWith(
             readPositions: cursor == null
@@ -5274,7 +5426,10 @@ final class MobileController extends StateNotifier<MobileState> {
               data['channel_domain'] ??
               data['thread_domain'],
         );
-        if (thread != null) _removeThread(thread);
+        if (thread != null) {
+          _purgeRetainedChannelHistory(thread);
+          _removeThread(thread);
+        }
         break;
       case 'THREAD_LIST_SYNC':
         final rawThreads = event.data['threads'];
@@ -5361,10 +5516,13 @@ final class MobileController extends StateNotifier<MobileState> {
       case 'GUILD_DELETE':
         _applyGuildDelete(event.data);
         break;
-      case 'DM_CONSENT_UPDATE' ||
-            'GUILD_UPDATE' ||
-            'CHANNEL_CREATE' ||
-            'CHANNEL_DELETE':
+      case 'CHANNEL_DELETE':
+        final deleted =
+            _entityRef(event.data['id'], event.data['origin_domain']);
+        if (deleted != null) _purgeRetainedChannelHistory(deleted);
+        _scheduleNavigationRefresh();
+        break;
+      case 'DM_CONSENT_UPDATE' || 'GUILD_UPDATE' || 'CHANNEL_CREATE':
         _scheduleNavigationRefresh();
         break;
       case 'CHANNEL_UPDATE':
@@ -5605,8 +5763,8 @@ final class MobileController extends StateNotifier<MobileState> {
         if (relationship is Map) {
           final detail = Map<String, Object?>.from(relationship);
           final target = _relationshipTarget(detail);
-          final changed = target != null &&
-              state.relationshipType(target) != detail['type'];
+          final previous = state.relationshipType(target);
+          final changed = target != null && previous != detail['type'];
           if (target != null) _applyRelationship(target, detail);
           final errorCode = detail['error_code'];
           if (errorCode is String && errorCode.isNotEmpty) {
@@ -5617,7 +5775,11 @@ final class MobileController extends StateNotifier<MobileState> {
               ),
             );
           }
-          if (changed && (!_appActive || detail['type'] == 'pending_in')) {
+          final acceptedIncomingRequest =
+              previous == 'pending_in' && detail['type'] == 'friend';
+          if (changed &&
+              !acceptedIncomingRequest &&
+              (!_appActive || detail['type'] == 'pending_in')) {
             unawaited(_notifyRelationshipEvent(target, detail));
           }
         } else if (event.data['id'] != null &&
@@ -5898,6 +6060,9 @@ final class MobileController extends StateNotifier<MobileState> {
   Future<void>? _safetyReconciliation;
   String? _safetyReconciliationAccount;
   Timer? _safetyRetry;
+  Timer? _gatewaySafetyDelay;
+  final _syncRandom = Random();
+  int _safetyFailures = 0;
 
   void _acceptFreshSafetyMessage(KaedeMessage message) {
     if (contentSafety.acceptFreshMessage(message)) {
@@ -5944,7 +6109,9 @@ final class MobileController extends StateNotifier<MobileState> {
     // bytes again; reconnect retries disk and vault cleanup before its cursor.
     await contentSafety.save();
     await contentSafety.purgeFiles();
-    if (contentSafety.messages.isEmpty && contentSafety.attachments.isEmpty) {
+    if (contentSafety.messages.isEmpty &&
+        contentSafety.attachments.isEmpty &&
+        contentSafety.deletedMessages.isEmpty) {
       return;
     }
     await _queueCacheWrite(() =>
@@ -5973,6 +6140,11 @@ final class MobileController extends StateNotifier<MobileState> {
           ? active
           : active.then((_) => reconcileContentSafety());
     }
+    if (_safetyReconciliationAccount != api.tokens?.accountKey) {
+      _safetyRetry?.cancel();
+      _safetyRetry = null;
+      _safetyFailures = 0;
+    }
     _safetyReconciliationAccount = api.tokens?.accountKey;
     final task = _reconcileContentSafety();
     _safetyReconciliation = task;
@@ -5987,29 +6159,6 @@ final class MobileController extends StateNotifier<MobileState> {
     try {
       await contentSafety.load(database, account);
       var released = false;
-      var more = true;
-      while (more && api.tokens?.accountKey == account) {
-        final page = await api.getJson('/api/v1/safety/client-state', query: {
-          'after': contentSafety.cursor,
-          'limit': 200,
-        });
-        if (api.tokens?.accountKey != account) return;
-        if (page['items'] is! List ||
-            page['next_cursor'] is! String ||
-            page['has_more'] is! bool) {
-          throw const FormatException('Invalid content safety page.');
-        }
-        for (final item in page['items']! as List) {
-          final update = Map<String, Object?>.from(item as Map);
-          released = released || update['state'] == 'released';
-          contentSafety.apply(update);
-        }
-        _applyContentSafety();
-        await _persistContentSafety();
-        contentSafety.cursor = page['next_cursor']! as String;
-        await contentSafety.save();
-        more = page['has_more'] == true;
-      }
       final messageRefs = <String>{...contentSafety.messages.keys};
       final attachmentRefs = <String>{...contentSafety.attachments.keys};
       void collect(Object? value) {
@@ -6042,8 +6191,15 @@ final class MobileController extends StateNotifier<MobileState> {
         }
       }
 
+      final edits = <String, DateTime?>{};
       for (final row in await database.safetySnapshots(account)) {
         collect(row);
+        if (row.containsKey('channel_id') &&
+            row.containsKey('author_id') &&
+            row['deleted_at'] == null) {
+          edits["${row['id']}@${row['origin_domain']}"] =
+              DateTime.tryParse('${row['edited_at']}')?.toUtc();
+        }
       }
       for (final rows in state.messageStore.values) {
         for (final message in rows) {
@@ -6077,30 +6233,162 @@ final class MobileController extends StateNotifier<MobileState> {
           }
         }
       }
+      if (api.tokens?.accountKey != account) return;
       final messages = messageRefs.toList();
       final attachments = attachmentRefs.toList();
-      for (var offset = 0;
-          offset < max(messages.length, attachments.length);
-          offset += 200) {
-        final result =
-            await api.sendJson('POST', '/api/v1/safety/content-status', data: {
-          'message_refs': messages.skip(offset).take(200).toList(),
-          'attachment_refs': attachments.skip(offset).take(200).toList(),
-        });
+      final stale = <String>{};
+      var next = contentSafety.cursor;
+      var legacy = false;
+      final count = max(messages.length, attachments.length);
+      for (var offset = 0; offset < max(1, count);) {
         if (api.tokens?.accountKey != account) return;
-        for (final item in result['items']! as List) {
+        final size = legacy ? 200 : 1024;
+        final ids = messages.skip(offset).take(size).toList();
+        final files = attachments.skip(offset).take(size).toList();
+        // A missing change may release an old hold, never one that arrived
+        // while this request was in flight.
+        final priorMessages = {
+          for (final id in ids)
+            if (contentSafety.messages.containsKey(id))
+              id: contentSafety.messages[id]
+        };
+        final priorFiles = {
+          for (final id in files)
+            if (contentSafety.attachments.containsKey(id))
+              id: contentSafety.attachments[id]
+        };
+        Map<String, Object?>? delta;
+        if (!legacy && count > 0) {
+          try {
+            delta =
+                await api.sendJson('POST', '/api/v1/safety/cache-sync', data: {
+              if (offset == 0) 'after': next,
+              'message_refs': ids,
+              'attachment_refs': files,
+            });
+          } on KaedeException catch (error) {
+            if (error.status != 404 && error.status != 405) rethrow;
+            legacy = true;
+            continue;
+          }
+          if (api.tokens?.accountKey != account) return;
+          if (delta['checked'] != ids.length + files.length ||
+              delta['changes'] is! List ||
+              delta['edits'] is! Map) {
+            throw const FormatException('Invalid cache check.');
+          }
+        }
+        if (offset == 0) {
+          var first = delta;
+          while (true) {
+            final page = first ??
+                await api.getJson('/api/v1/safety/client-state',
+                    query: {'after': next, 'limit': 200});
+            first = null;
+            if (api.tokens?.accountKey != account) return;
+            final cursor = page['next_cursor'];
+            if (cursor is! String ||
+                page['items'] is! List ||
+                page['has_more'] is! bool ||
+                BigInt.parse(cursor) < BigInt.parse(next) ||
+                (page['has_more'] == true && cursor == next)) {
+              throw const FormatException('Invalid content safety page.');
+            }
+            for (final item in page['items']! as List) {
+              final update = Map<String, Object?>.from(item as Map);
+              released = released || update['state'] == 'released';
+              contentSafety.apply(update);
+            }
+            if ((page['items']! as List).isNotEmpty &&
+                (page['has_more'] == true || count > 0)) {
+              _applyContentSafety();
+              await _persistContentSafety();
+              if (api.tokens?.accountKey != account) return;
+            }
+            next = cursor;
+            if (page['has_more'] != true) break;
+          }
+        }
+        if (count == 0) break;
+        final List<Object?> updates;
+        if (delta == null) {
+          final result = await api.sendJson(
+              'POST', '/api/v1/safety/content-status',
+              data: {'message_refs': ids, 'attachment_refs': files});
+          updates = result['items']! as List;
+        } else {
+          updates = List<Object?>.of(delta['changes']! as List);
+          final allowed = ids.toSet();
+          final availableFiles = files.toSet();
+          for (final item in updates) {
+            final row = item as Map;
+            allowed.removeAll(row['message_refs'] as List);
+            availableFiles.removeAll(row['attachment_refs'] as List);
+          }
+          final timestamps = delta['edits']! as Map;
+          for (final ref in allowed) {
+            if (edits.containsKey(ref) &&
+                edits[ref] !=
+                    DateTime.tryParse('${timestamps[ref]}')?.toUtc()) {
+              stale.add(ref);
+            }
+          }
+          allowed.retainWhere((id) =>
+              priorMessages.containsKey(id) &&
+              priorMessages[id] == contentSafety.messages[id]);
+          availableFiles.retainWhere((id) =>
+              priorFiles.containsKey(id) &&
+              priorFiles[id] == contentSafety.attachments[id]);
+          if (allowed.isNotEmpty || availableFiles.isNotEmpty) {
+            updates.add({
+              'state': 'released',
+              'message_refs': allowed.toList(),
+              'attachment_refs': availableFiles.toList()
+            });
+          }
+        }
+        if (api.tokens?.accountKey != account) return;
+        for (final item in updates) {
           final update = Map<String, Object?>.from(item as Map);
-          released = released ||
-              (update['state'] == 'released' &&
-                  ((update['message_refs'] as List).any((ref) =>
-                          contentSafety.messages[ref] == 'pending_review') ||
-                      (update['attachment_refs'] as List).any((ref) =>
-                          contentSafety.attachments[ref] == 'pending_review')));
+          if (update['state'] == 'released') {
+            for (final ref in (update['message_refs'] as List).cast<String>()) {
+              if (contentSafety.messages[ref] == 'pending_review') {
+                released = true;
+              }
+              if (update.containsKey('edited_at') &&
+                  edits.containsKey(ref) &&
+                  edits[ref] !=
+                      DateTime.tryParse('${update['edited_at']}')?.toUtc()) {
+                stale.add(ref);
+              }
+            }
+            if ((update['attachment_refs'] as List).any(
+                (ref) => contentSafety.attachments[ref] == 'pending_review')) {
+              released = true;
+            }
+          }
           contentSafety.apply(update);
         }
+        offset += size;
+        if (offset < count && updates.isNotEmpty) {
+          _applyContentSafety();
+          await _persistContentSafety();
+        }
       }
+      if (api.tokens?.accountKey != account) return;
       _applyContentSafety();
       await _persistContentSafety();
+      if (stale.isNotEmpty) {
+        await _queueCacheWrite(
+            () => database.removeCachedMessages(account, stale));
+        released = true;
+      }
+      if (api.tokens?.accountKey != account) return;
+      if (next != contentSafety.cursor) {
+        contentSafety.cursor = next;
+        await contentSafety.save();
+      }
+      _safetyFailures = 0;
       _safetyRetry?.cancel();
       _safetyRetry = null;
       if (released &&
@@ -6112,7 +6400,7 @@ final class MobileController extends StateNotifier<MobileState> {
       if (error.status == 404 || error.status == 405) return; // Older servers.
       DebugLog.instance.record(DebugEvent.gatewayReconnecting,
           step: 'safety_sync', error: error);
-      _scheduleSafetyRetry(account);
+      _scheduleSafetyRetry(account, error.retryAfter);
     } on Object {
       // Durable local revocations remain enforced during transient sync/purge failures.
       DebugLog.instance
@@ -6121,10 +6409,14 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
-  void _scheduleSafetyRetry(String account) {
+  void _scheduleSafetyRetry(String account, [Duration? retryAfter]) {
     if (!mounted || api.tokens?.accountKey != account) return;
+    if (_safetyRetry?.isActive == true && retryAfter == null) return;
     _safetyRetry?.cancel();
-    _safetyRetry = Timer(const Duration(seconds: 15), () {
+    final window = min(300000, 15000 << min(_safetyFailures++, 5));
+    final delay = max(retryAfter?.inMilliseconds ?? 0, window ~/ 2) +
+        _syncRandom.nextInt(window ~/ 2);
+    _safetyRetry = Timer(Duration(milliseconds: delay), () {
       _safetyRetry = null;
       if (mounted && api.tokens?.accountKey == account) {
         unawaited(reconcileContentSafety());
@@ -6132,9 +6424,38 @@ final class MobileController extends StateNotifier<MobileState> {
     });
   }
 
+  void _evictMessages(Set<EntityRef> targets) {
+    final account = api.tokens?.accountKey;
+    if (account == null || targets.isEmpty) return;
+    final attachments = <EntityRef>{
+      for (final rows in state.messageStore.values)
+        for (final row in rows)
+          if (targets.contains(row.ref))
+            for (final attachment in row.attachments) attachment.ref,
+    };
+    if (attachments.isNotEmpty) {
+      unawaited(_purgeDownloadedAttachments(attachments));
+    }
+    unawaited(_queueCacheWrite(() => database.removeCachedMessages(
+            account, targets.map((ref) => ref.wire).toSet()))
+        .catchError((Object _) => _scheduleSafetyRetry(account)));
+  }
+
+  void _purgeDeletedPlaintext() {
+    final client = _e2eeFuture;
+    final account = api.tokens?.accountKey;
+    if (client != null && account != null) {
+      unawaited(client
+          .then((value) => value.purgeDeletedMessages())
+          .catchError((Object _) => _scheduleSafetyRetry(account)));
+    }
+  }
+
   void _tombstoneMessage(EntityRef target) {
+    contentSafety.deletedMessages.add(target.wire);
     KaedeMessage tombstone(KaedeMessage message) => message.copyWith(
           clearContent: true,
+          clearReferencedMessage: true,
           stickerItems: const <KaedeStickerItem>[],
           embeds: const <RichEmbed>[],
           components: const <RichMessageLayout>[],
@@ -6527,6 +6848,7 @@ final class MobileController extends StateNotifier<MobileState> {
             state = state.copyWith(
                 readPositions: mergeReadPositions(
                     state.readPositions, {channel: pending.message}));
+            _dismissResolved(positions: {channel: pending.message});
             await _reconcileAcknowledgedChannel(channel, pending);
             if (identical(_pendingAcknowledgements[channel], pending)) {
               _pendingAcknowledgements.remove(channel);
@@ -6609,7 +6931,7 @@ final class MobileController extends StateNotifier<MobileState> {
           !identical(_pendingAcknowledgements[channel], pending)) {
         return;
       }
-      final badges = _decodeReadSnapshot(snapshot);
+      final badges = _decodeReadSnapshot(snapshot, dismiss: false);
       if (!identical(_pendingAcknowledgements[channel], pending)) return;
       final reconciled = reconcileAuthoritativeChannelBadge(
         currentUnread: state.unreadCounts,
@@ -6851,7 +7173,9 @@ final class MobileController extends StateNotifier<MobileState> {
       await push.show(
         id: stableNotificationId('relationship:${target.wire}:$type'),
         kind: NotificationKind.relationship,
-        payload: const PushDestination.friends().encode(),
+        payload: const PushDestination.friends().encode(
+            account: api.tokens?.accountKey,
+            event: 'relationship:${target.wire}:$type'),
         title: type == 'pending_in'
             ? 'New friend request'
             : 'Friend request accepted',
@@ -6912,7 +7236,7 @@ final class MobileController extends StateNotifier<MobileState> {
     }
     // Answering clears incomingCall; terminal events must still release the
     // native connection and any notification created by the background isolate.
-    unawaited(push.dismissCall(callId));
+    unawaited(push.dismissCall(callId, account: api.tokens?.accountKey));
     unawaited(active ? systemCalls.setActive(callId) : systemCalls.end(callId));
   }
 
@@ -6931,7 +7255,9 @@ final class MobileController extends StateNotifier<MobileState> {
     }
     _acceptedLocalCall = incoming.call;
     // Dismissing a local alert must not prevent the server from accepting the call.
-    push.dismissCall(incoming.call.wire).ignore();
+    push
+        .dismissCall(incoming.call.wire, account: api.tokens?.accountKey)
+        .ignore();
     try {
       await repository.callAction(incoming.call, 'accept');
       if (!_sessionIsCurrent(account, generation) ||
@@ -6961,7 +7287,7 @@ final class MobileController extends StateNotifier<MobileState> {
   Future<void> declineIncomingCall() async {
     final incoming = state.incomingCall;
     if (incoming == null) return;
-    await push.dismissCall(incoming.call.wire);
+    await push.dismissCall(incoming.call.wire, account: api.tokens?.accountKey);
     state = state.copyWith(clearIncomingCall: true);
     await systemCalls.end(incoming.call.wire);
     try {
@@ -7016,7 +7342,7 @@ final class MobileController extends StateNotifier<MobileState> {
           state = state.copyWith(
               clearIncomingCall: state.incomingCall?.call == call,
               clearPendingCallJoin: state.pendingCallJoin?.call == call);
-          await push.dismissCall(event.callId);
+          await push.dismissCall(event.callId, account: api.tokens?.accountKey);
           await systemCalls.end(event.callId);
           if (connected) await leaveNativeCall?.call(call);
           if (_sessionIsCurrent(account, generation)) {
@@ -7035,7 +7361,9 @@ final class MobileController extends StateNotifier<MobileState> {
     final active = _acceptedLocalCall;
     _acceptedLocalCall = null;
     await systemCalls.reset();
-    if (ringing != null) await push.dismissCall(ringing.wire);
+    if (ringing != null) {
+      await push.dismissCall(ringing.wire, account: api.tokens?.accountKey);
+    }
     if (active != null) await leaveNativeCall?.call(active);
   }
 
@@ -7169,7 +7497,7 @@ final class MobileController extends StateNotifier<MobileState> {
         payload: PushDestination(
           channel: message.channelRef,
           message: message.ref,
-        ).encode(),
+        ).encode(account: api.tokens?.accountKey),
         senderName:
             showPreview ? message.author?.name ?? message.authorRef.wire : null,
         senderRef: showPreview ? message.authorRef : null,
@@ -7818,8 +8146,11 @@ final class MobileController extends StateNotifier<MobileState> {
 
   void _setChannelMessages(EntityRef channel, List<KaedeMessage> messages) {
     final store = Map<EntityRef, List<KaedeMessage>>.of(state.messageStore);
-    store[channel] =
-        List<KaedeMessage>.unmodifiable(messages.map(contentSafety.protect));
+    store[channel] = List<KaedeMessage>.unmodifiable(messages
+        .where((message) =>
+            message.deletedAt != null ||
+            !contentSafety.deletedMessages.contains(message.ref.wire))
+        .map(contentSafety.protect));
     state = state.copyWith(messageStore: Map.unmodifiable(store));
   }
 
@@ -7967,6 +8298,7 @@ final class MobileController extends StateNotifier<MobileState> {
       if (result['id'] != null) {
         final message = KaedeMessage.fromJson(result);
         if (message.e2ee != null) {
+          _dismissReadDividerAfterSend(message);
           await _decryptIncoming(message);
         } else {
           await _acceptRichMessage(message);
@@ -8059,6 +8391,9 @@ final class MobileController extends StateNotifier<MobileState> {
         null => false,
       };
 
+  @visibleForTesting
+  Future<void> get pendingCacheWrites => _cacheWriteTail;
+
   Future<void> _queueCacheWrite(Future<void> Function() operation) {
     final run = _cacheWriteTail.then((_) => operation());
     _cacheWriteTail = run.then<void>(
@@ -8070,6 +8405,7 @@ final class MobileController extends StateNotifier<MobileState> {
 
   @override
   void dispose() {
+    _gatewaySafetyDelay?.cancel();
     _safetyRetry?.cancel();
     _authenticationGeneration += 1;
     _sessionLoadGeneration += 1;

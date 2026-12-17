@@ -5016,6 +5016,13 @@ final class MobileE2EEClient {
     return count != _messageCache.length;
   }
 
+  Future<void> purgeDeletedMessages() async {
+    if (_messageCache.values.any(
+        (entry) => contentSafety.deletedMessages.contains(entry.messageRef))) {
+      await purgeSafetyCache();
+    }
+  }
+
   Future<void> purgeSafetyCache() => _synchronized(() async {
         _purgeSafetyCache();
       }, rollbackOnOperationError: false);

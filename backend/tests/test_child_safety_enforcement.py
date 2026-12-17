@@ -352,7 +352,10 @@ async def test_report_intake_seals_content_before_scrubbing_ordinary_report(monk
         add=captured.append,
         flush=AsyncMock(),
     )
-    await enforcement.intake_report(session, config(), report)
+    notify = AsyncMock()
+    monkeypatch.setattr("app.admin.system_notices.notify_reviewers", notify)
+    await enforcement.intake_report(session, config(), report, AsyncMock())
+    notify.assert_awaited_once()
     case = next(row for row in captured if isinstance(row, ChildSafetyCase))
     link = next(row for row in captured if isinstance(row, ChildSafetyReport))
     assert report.evidence == {} and report.description is None

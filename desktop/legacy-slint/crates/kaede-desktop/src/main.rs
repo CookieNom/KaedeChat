@@ -785,7 +785,11 @@ fn install_voice(
                 .and_then(|preferences| preferences.camera_device.clone());
             let _ = handle
                 .commands
-                .try_send(kaede_voice::VoiceCommand::SetCamera { enabled, device_id });
+                .try_send(kaede_voice::VoiceCommand::SetCamera {
+                    enabled,
+                    device_id,
+                    completed: tokio::sync::oneshot::channel().0,
+                });
         }
     });
 

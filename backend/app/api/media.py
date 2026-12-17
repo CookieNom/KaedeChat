@@ -1,20 +1,22 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import secrets
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Mapping
 from contextlib import asynccontextmanager, suppress
 from datetime import UTC, datetime, timedelta
 from pathlib import Path as FilePath
-from typing import cast
+from typing import Annotated, cast
 
 import anyio
 from anyio import CapacityLimiter, WouldBlock
-from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query, Response, status
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Response, status
 from fastapi.responses import RedirectResponse
+from pydantic import Field
 from redis.asyncio import Redis
-from sqlalchemy import delete, exists, func, select, text
+from sqlalchemy import and_, delete, exists, func, select, text, tuple_
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -107,6 +109,7 @@ from app.media.processing import (
     MediaValidationError,
     clamav_scan_file,
     normalize_declared_type,
+    profile_emoji_thumbnail,
     sniff_content_type,
     validate_detected_type,
 )
@@ -144,6 +147,7 @@ PRIVATE_MEDIA_CAPABILITY_SECONDS = 60
 PUBLIC_MEDIA_CAPABILITY_SECONDS = 5 * 60
 PUBLIC_MEDIA_REDIRECT_CACHE_SECONDS = 60
 remote_media_fetch_limiter = CapacityLimiter(REMOTE_MEDIA_FETCH_CONCURRENCY)
+_profile_emoji_limiter = CapacityLimiter(2)
 
 
 def _federated_authority_auth(auth: object, settings: Settings) -> bool:
@@ -1911,6 +1915,16 @@ async def profile_emoji(
     mime = sniff_content_type(data)
     if mime not in IMAGE_TYPES or hashlib.sha256(data).hexdigest() != digest:
         raise missing
+    # Bare IDs are also the federation source. Keep those bytes identical to
+    # the published digest. Only render the viewer-facing qualified reference.
+    if emoji_ref.domain is not None and mime in {"image/heic", "image/heif", "image/tiff"}:
+        try:
+            data = await anyio.to_thread.run_sync(
+                profile_emoji_thumbnail, data, mime, limiter=_profile_emoji_limiter
+            )
+        except MediaValidationError as exc:
+            raise missing from exc
+        mime = "image/webp"
     return Response(
         data,
         media_type=mime,
@@ -2524,6 +2538,7 @@ async def cache_remote_media(
                         finding,
                         provenance="federated_origin",
                         message=message,
+                        snowflake=snowflake,
                     )
                     if message is not None:
                         await protect_message(
@@ -3035,6 +3050,169 @@ async def authorized_attachment(
     response.headers["Vary"] = "Authorization, Cookie"
     copy_rate_limit_headers(response_status, response)
     return response
+
+
+@router.post("/api/v1/media/cache-access")
+async def cached_attachment_access(
+    paths: Annotated[
+        list[
+            Annotated[
+                str,
+                Field(
+                    pattern=r"^/media/[a-z0-9.-]{1,253}/[1-9][0-9]{0,18}/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$"
+                ),
+            ]
+        ],
+        Body(min_length=1, max_length=32),
+    ],
+    response: Response,
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, list[str] | dict[str, str]]:
+    """Authorize immutable message attachments without presigning or filling a cache."""
+    from app.chat.cache_access import history_floors
+    from app.safety.models import ChildSafetyCase, ChildSafetyReport
+
+    await enforce_client_rate_limit(
+        redis,
+        response,
+        CLIENT_RATE_LIMITS["cache_media"],
+        user_id=auth.user.id,
+        user_domain=auth.user.origin_domain,
+    )
+    response.headers["Cache-Control"] = "private, no-store"
+    requested = {}
+    for path in paths:
+        _, _, domain, identifier, variant = path.split("/")
+        if int(identifier) < 2**63:
+            requested[int(identifier), domain, variant] = path
+    a, m = Attachment, Message
+    keys = {(i, d) for i, d, v in requested}
+    carriers = (
+        select(a, m.id, m.channel_id, m.channel_domain)
+        .join(m, and_(a.message_id == m.id, a.message_domain == m.origin_domain))
+        .where(
+            tuple_(a.id, a.origin_domain).in_(keys),
+            a.deleted_at.is_(None),
+            a.interaction_id.is_(None),
+            a.interaction_response_id.is_(None),
+            m.safety_state.is_(None),
+            m.deleted_at.is_(None),
+        )
+    )
+    # Preflight only identifiers. Re-read live bindings and room permissions
+    # after the media fence, including terminal room deletions.
+    allowed = set(
+        (await session.execute(carriers.with_only_columns(a.id, a.origin_domain))).tuples()
+    )
+    if not allowed:
+        return {"available": [], "identities": {}}
+    remote = sorted((i, d) for i, d in allowed if d != settings.domain)
+    # Shared locks allow concurrent probes while ordering them against the
+    # exclusive deletion and verdict fences used by downloads.
+    if remote:
+        await session.scalar(
+            select(
+                func.pg_advisory_xact_lock_shared(
+                    func.hashtextextended("kaede-remote-media-cache-budget", 0)
+                )
+            )
+        )
+        await session.execute(
+            text(
+                "SELECT pg_advisory_xact_lock_shared(hashtextextended(k, 0)) "
+                "FROM unnest(CAST(:keys AS text[])) AS locks(k) ORDER BY k"
+            ),
+            {"keys": [f"kaede-remote-media-photodna:{d}:{i}" for i, d in remote]},
+        )
+    locked = (
+        carriers.where(
+            tuple_(a.id, a.origin_domain).in_(allowed),
+            ~exists().where(
+                MediaTombstoneSource.attachment_id == a.id,
+                MediaTombstoneSource.attachment_domain == a.origin_domain,
+            ),
+            ~exists().where(
+                RemoteMediaTombstone.attachment_id == a.id,
+                RemoteMediaTombstone.origin_domain == a.origin_domain,
+            ),
+        )
+        .order_by(a.origin_domain, a.id)
+        .with_for_update(read=True, of=(a, m))
+        .execution_options(populate_existing=True)
+    )
+    rows = list(await session.execute(locked))
+    floors = await history_floors(
+        session, auth.user, {(cid, cd) for _, _, cid, cd in rows}, settings.domain
+    )
+    live = {
+        (asset.id, asset.origin_domain): asset
+        for asset, mid, cid, cd in rows
+        if mid >= floors.get((cid, cd), 2**64)
+    }
+    cached = set()
+    if remote:
+        dismissed = (
+            select(ChildSafetyReport.report_id)
+            .join(ChildSafetyCase)
+            .where(ChildSafetyCase.status == "dismissed")
+        )
+        blocked = set(
+            await session.scalars(
+                select(AbuseReport.target_ref).where(
+                    AbuseReport.source == "photodna",
+                    ~AbuseReport.id.in_(dismissed),
+                    AbuseReport.target_type == "attachment",
+                    AbuseReport.target_ref.in_([f"{i}@{d}" for i, d in remote]),
+                )
+            )
+        )
+        r = RemoteMediaCache
+        cached = {
+            (i, d, v)
+            for i, d, v in await session.execute(
+                select(r.attachment_id, r.origin_domain, r.variant)
+                .where(
+                    tuple_(r.attachment_id, r.origin_domain).in_(remote),
+                    r.expires_at > datetime.now(UTC),
+                    r.scan_status == "clean",
+                )
+                .with_for_update(read=True)
+            )
+            if f"{i}@{d}" not in blocked
+        }
+    available = []
+    identities = {}
+    for (i, d, v), path in requested.items():
+        asset = live.get((i, d))
+        if asset is None:
+            continue
+        if d == settings.domain:
+            try:
+                select_variant(settings, asset, v)
+            except HTTPException:
+                continue
+            if (
+                v == "original"
+                and asset.scan_status == "clean"
+                and asset.encryption_mode == "plaintext"
+                and valid_content_digest(asset.content_sha256)
+            ):
+                # This is only an account-local deduplication hint. Reauthorize
+                # every path independently, even for identical underlying bytes.
+                scope = (
+                    f"kaede.media-cache.v1\0{settings.domain}\0"
+                    f"{auth.user.id}@{auth.user.origin_domain}\0{asset.content_sha256}"
+                )
+                identities[path] = hmac.digest(
+                    settings.secret_key_bytes, scope.encode(), "sha256"
+                ).hex()
+        elif (i, d, v) not in cached:
+            continue
+        available.append(path)
+    return {"available": available, "identities": identities}
 
 
 def remote_history_uploader(

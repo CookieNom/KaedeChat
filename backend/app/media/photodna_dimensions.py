@@ -12,6 +12,7 @@ MAX_ANIMATION_DURATION_MS = 30_000
 MAX_ANIMATION_FRAMES = 900
 FAST_LANE_MAX_FRAMES = 64
 ANIMATION_FRAME_SLICE_SIZE = 64
+INVALID_IMAGE_EXIT_CODE = 65
 
 
 def normalized_photodna_dimensions(width: int, height: int) -> tuple[int, int]:

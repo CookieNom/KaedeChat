@@ -581,6 +581,19 @@ final class KaedeChannel {
 
   bool allows(int bit) => permissions & BigInt.from(bit) != BigInt.zero;
 
+  String groupDmTitle(KaedeUser? currentUser, {required String emptyTitle}) {
+    final customName = name?.trim();
+    if (customName != null && customName.isNotEmpty) return customName;
+    final names = [
+      if (currentUser != null) currentUser.name,
+      for (final user in recipients)
+        if (user.ref != currentUser?.ref) user.name,
+    ];
+    if (names.isEmpty) return emptyTitle;
+    return names.take(3).join(', ') +
+        (names.length > 3 ? ' +${names.length - 3}' : '');
+  }
+
   bool get isThread => switch (type) {
         ChannelType.announcementThread ||
         ChannelType.publicThread ||

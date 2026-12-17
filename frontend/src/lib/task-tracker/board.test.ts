@@ -2,6 +2,8 @@ import { describe, expect, it } from 'vitest';
 import type { TrackerBoard, TrackerLane, TrackerTask } from './types';
 import {
   filterTrackerTasks,
+  defaultTrackerFilters,
+  sortTrackerTasks,
   moveLaneInBoard,
   moveTaskInBoard,
   orderedTrackerLanes,
@@ -102,10 +104,8 @@ describe('task tracker board helpers', () => {
     const value = board();
     expect(
       filterTrackerTasks(value.tasks, {
-        query: 'calendar',
-        priority: 'all',
-        assignee: '',
-        hideCompleted: false
+        ...defaultTrackerFilters,
+        query: 'calendar'
       }).map((item) => item.id)
     ).toEqual(['2']);
     for (const filter of [
@@ -115,14 +115,60 @@ describe('task tracker board helpers', () => {
     ]) {
       expect(
         filterTrackerTasks(value.tasks, {
-          query: '',
-          priority: 'all',
-          assignee: '',
-          hideCompleted: false,
+          ...defaultTrackerFilters,
           ...filter
         }).map((item) => item.id)
       ).toEqual(['2']);
     }
+  });
+
+  it('combines federated creator, priority, unassigned and overdue without completed tasks', () => {
+    const now = new Date(2026, 3, 2, 12).getTime();
+    const urgent: TrackerTask = {
+      ...board().tasks[1],
+      priority: 'urgent',
+      due_at: new Date(now - 1).toISOString()
+    };
+    const tasks = [
+      urgent,
+      { ...urgent, completed_at: urgent.due_at },
+      { ...urgent, creator: { ...urgent.creator, origin_domain: 'other.example' } },
+      { ...urgent, due_at: new Date(now).toISOString() },
+      ...board().tasks
+    ];
+    expect(
+      filterTrackerTasks(
+        tasks,
+        {
+          ...defaultTrackerFilters,
+          creator: '50@chat.example',
+          assignee: 'unassigned',
+          priority: 'urgent',
+          due: 'overdue'
+        },
+        now
+      )
+    ).toEqual([urgent]);
+    expect(
+      filterTrackerTasks(
+        tasks,
+        { ...defaultTrackerFilters, due: 'today', status: 'completed' },
+        now
+      )
+    ).toEqual([tasks[1]]);
+  });
+
+  it('keeps manual order for ties, undated tasks last and precise task numbers', () => {
+    const [a, b] = board().tasks;
+    const tasks: TrackerTask[] = [
+      { ...a, position: 1, number: '9007199254740993' },
+      { ...a, position: 0, number: '9007199254740992', due_at: '2026-04-02T00:00:00Z' },
+      { ...b, priority: 'urgent', due_at: '2026-04-01T12:00:00Z' }
+    ];
+    expect(sortTrackerTasks(tasks, 'urgent')).toEqual([tasks[2], tasks[1], tasks[0]]);
+    expect(sortTrackerTasks(tasks, 'latest')).toEqual([tasks[1], tasks[2], tasks[0]]);
+    expect(sortTrackerTasks(tasks, 'newest')).toEqual(tasks);
+    expect(tasks[0].position).toBe(1);
   });
 
   it('optimistically moves a task and normalizes destination positions and counts', () => {
