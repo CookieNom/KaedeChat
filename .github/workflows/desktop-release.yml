@@ -298,9 +298,14 @@ jobs:
         shell: pwsh
         run: |
           $env:CHERE_INVOKING = "1"
-          # The first upgrade can replace the MSYS runtime. Resume in a new shell.
-          C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --noconfirm"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          # A core upgrade closes the MSYS2 shell. Only accept that specific exit
+          # before resuming the full upgrade and installing tools in a fresh shell.
+          C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --noconfirm" |
+            Tee-Object -Variable upgradeLog
+          if ($LASTEXITCODE) {
+            $restart = $upgradeLog -match 'To complete this update all MSYS2 processes including this terminal will be closed'
+            if ($LASTEXITCODE -ne 1 -or !$restart) { exit $LASTEXITCODE }
+          }
           C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --needed --noconfirm make diffutils mingw-w64-x86_64-gcc nasm mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $env:MSYSTEM = "MINGW64"
