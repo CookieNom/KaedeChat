@@ -58,7 +58,9 @@ bool _validTemplate(String template) {
   final uri = Uri.parse(template);
   if (!_publicHost(uri.host) ||
       uri.path.contains('//') ||
-      template.contains('..')) return false;
+      template.contains('..')) {
+    return false;
+  }
   if (uri.path.contains(':')) {
     return RegExp(
             r'^https://[a-z0-9.-]+/click/camref:[\w.~-]+/destination:\{url\}$')
@@ -77,11 +79,15 @@ bool _validTemplate(String template) {
     final name = _keyName(key);
     if (!RegExp(r'^[\w-]{1,64}$').hasMatch(key) ||
         !names.add(name) ||
-        entry.value.length != 1) return false;
+        entry.value.length != 1) {
+      return false;
+    }
     final value = entry.value.single;
     if (value == '{url}') {
       if (!RegExp(r'^(?:url|murl|u|ued|ul|dest|destination|a8redirect)$')
-          .hasMatch(name)) return false;
+          .hasMatch(name)) {
+        return false;
+      }
     } else if (!RegExp(r'^[\w.~*-]{1,256}$').hasMatch(value) ||
         (_privateKey(name) &&
             !(key == 'key' && uri.host == 'redirect.viglink.com'))) {
@@ -111,7 +117,9 @@ String shoppingDestination(
           .hasMatch(raw) ||
       RegExp(r'/(?:\.|%2e){1,2}(?:[/?#]|$)|%2f', caseSensitive: false)
           .hasMatch(raw.split(RegExp(r'[?#]')).first) ||
-      RegExp(r'[\s\\;]|%(?![a-fA-F0-9]{2})').hasMatch(raw)) return raw;
+      RegExp(r'[\s\\;]|%(?![a-fA-F0-9]{2})').hasMatch(raw)) {
+    return raw;
+  }
   try {
     final uri = Uri.parse(raw);
     if (!_publicHost(uri.host) || _tracker.hasMatch(uri.host)) return raw;
@@ -127,7 +135,9 @@ String shoppingDestination(
               (kind != 'redirect' || mode != ShoppingMode.extended)) ||
           !_matchesPath(uri.path.isEmpty ? '/' : uri.path,
               (item['paths'] as List<Object?>).cast<String>()) ||
-          item['priority'] is! int) continue;
+          item['priority'] is! int) {
+        continue;
+      }
       if (rule == null ||
           (kind == rule['kind']
               ? (item['priority'] as int) < (rule['priority'] as int)
@@ -143,7 +153,9 @@ String shoppingDestination(
       if (rule['kind'] != 'redirect' ||
           host != null ||
           params.isNotEmpty ||
-          !_validTemplate(template)) return raw;
+          !_validTemplate(template)) {
+        return raw;
+      }
       return template.replaceFirst('{url}', Uri.encodeComponent(raw));
     }
     if (host != null && (rule['kind'] != 'redirect' || !_publicHost(host))) {
@@ -155,7 +167,9 @@ String shoppingDestination(
       if (!RegExp(r'^[\w-]{1,64}$').hasMatch(key) ||
           value is! String ||
           !RegExp(r'^[\w.~-]{1,128}$').hasMatch(value) ||
-          _privateKey(_keyName(key))) return raw;
+          _privateKey(_keyName(key))) {
+        return raw;
+      }
       fields.add('$key=$value');
     }
     final hash = raw.indexOf('#');
