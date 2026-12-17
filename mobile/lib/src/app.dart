@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'package:connectivity_plus/connectivity_plus.dart';
+import 'package:flutter/foundation.dart' show defaultTargetPlatform;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
@@ -126,7 +127,7 @@ final class _KaedeAppState extends ConsumerState<KaedeApp>
     final preferences = ref.watch(mobileControllerProvider);
     ref.listen<MobileState>(mobileControllerProvider, (previous, next) {
       final voice = ref.read(voiceSessionProvider);
-      if (previous?.phase != next.phase) {
+      if (previous?.phase != next.phase || previous?.user != next.user) {
         voice.allowPip(next.phase == SessionPhase.ready);
       }
       if (next.phase == SessionPhase.signedOut &&
@@ -172,7 +173,11 @@ final class _KaedeAppState extends ConsumerState<KaedeApp>
         builder: (context, child) {
           L10n.current = AppLocalizations.of(context);
           final voice = ref.watch(voiceSessionProvider);
-          final pipTrack = voice.pipTrack;
+          // Android resizes the activity. iOS renders its own native call view.
+          final showPip = preferences.phase == SessionPhase.ready &&
+              defaultTargetPlatform == TargetPlatform.android &&
+              voice.videoPip.active;
+          final pipTrack = showPip ? voice.pipTrack : null;
           return KeyboardDismissal(
               child: Stack(children: [
             AnnotatedRegion<SystemUiOverlayStyle>(
@@ -185,8 +190,7 @@ final class _KaedeAppState extends ConsumerState<KaedeApp>
                     LanguageSuggestion(child: child ?? const SizedBox.shrink()),
               ),
             ),
-            if (preferences.phase == SessionPhase.ready &&
-                voice.videoPip.active)
+            if (showPip)
               Positioned.fill(
                   child: ColoredBox(
                       color: Colors.black,

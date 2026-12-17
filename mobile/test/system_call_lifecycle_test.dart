@@ -204,6 +204,16 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(controller.currentState.incomingCall, same(incoming));
     expect(native.last.arguments, {'callId': '70@other.example'});
+
+    // An outgoing call never passed through answerIncomingCall. Acceptance
+    // elsewhere can clear a notification, but only its end tears down media.
+    final left = <EntityRef>[];
+    controller.leaveNativeCall = (call) async => left.add(call);
+    const outgoing = {'id': '71', 'authority_domain': 'chat.example'};
+    controller.applyCallUpdate(outgoing);
+    expect(left, isEmpty);
+    controller.applyCallUpdate(outgoing, ended: true);
+    expect(left, [EntityRef.parse('71@chat.example')]);
   });
 
   test(

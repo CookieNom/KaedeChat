@@ -136,10 +136,14 @@ the normal LiveKit microphone track.
 
 ## Call video visibility
 
-On mobile, leaving a video call enters native picture in picture if
-**Automatic picture in picture** is on (the default, saved per device) and the
-OS allows it: Android 8 and later, or iOS 15 and later. Desktop has an
-always-on-top **Picture in picture** window and a normal **Pop out video**
+Switching apps during a call opens picture in picture when the OS allows it
+and **Automatic picture in picture** is on (the default, saved per device).
+On Android 8 or later, this requires video. On iOS 15 or later, a shared screen
+you're watching takes priority. Switch to **People** to follow the speaker's
+camera or avatar. When you're alone, you see your own avatar. A green ring
+around an avatar indicates who's speaking. Ending the call closes the window.
+
+Desktop has an always-on-top **Picture in picture** window and a **Pop out video**
 window. Closing either returns the video inline in the same call and encryption
 context, without duplicate audio.
 

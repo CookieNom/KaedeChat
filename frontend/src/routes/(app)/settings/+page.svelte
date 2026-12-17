@@ -5,6 +5,7 @@
   import StatusField from '$lib/components/StatusField.svelte';
   import ProfileIntro from '$lib/components/ProfileIntro.svelte';
   import { statusText, statusClock } from '$lib/chat/status';
+  import ShoppingOptions from '$lib/vendor/ShoppingOptions.svelte';
   import { shopping } from '$lib/vendor/shopping.svelte';
   import { ringtoneFromSetting, playCallSound } from '$lib/voice/call-sounds';
   import { cancelableDelay } from '$lib/ui/delay';
@@ -158,7 +159,7 @@
   let ttsEnabledDraft = $state(false);
   let ttsPlaybackDraft = $state<TtsPlaybackMode>('never');
   let ttsRateDraft = $state(1);
-  let shoppingEnabledDraft = $state(shopping.state.enabled);
+  let shoppingModeDraft = $state(shopping.state.mode);
   let shoppingDraftTouched = $state(false);
   let voiceSettings = $state<ReturnType<typeof NativeVoiceSettings>>();
   let schedules = $state<ReturnType<typeof PresenceSchedulesPanel>>();
@@ -185,7 +186,7 @@
     );
   });
   const opusDtxDirty = $derived(opusDtxDraft !== savedOpusDtx);
-  const shoppingDirty = $derived(shoppingEnabledDraft !== shopping.state.enabled);
+  const shoppingDirty = $derived(shoppingModeDraft !== shopping.state.mode);
   const hasUnsavedChanges = $derived(
     loaded &&
       (profileDirty ||
@@ -208,9 +209,9 @@
   );
 
   $effect(() => {
-    const enabled = shopping.state.enabled;
+    const mode = shopping.state.mode;
     if (!shoppingDraftTouched) {
-      shoppingEnabledDraft = enabled;
+      shoppingModeDraft = mode;
     }
   });
 
@@ -489,13 +490,13 @@
       }
 
       if (shoppingDirty) {
-        await shopping.choose(shoppingEnabledDraft);
+        await shopping.choose(shoppingModeDraft);
         if (controller.signal.aborted || generation !== lifecycle) return;
         if (shopping.error) {
           error = shopping.error;
           return;
         }
-        shoppingEnabledDraft = shopping.state.enabled;
+        shoppingModeDraft = shopping.state.mode;
         shoppingDraftTouched = false;
       }
 
@@ -543,7 +544,7 @@
     voiceSettings?.discard();
     if (schedules?.hasChanges()) schedules.discard();
     opusDtxDraft = savedOpusDtx;
-    shoppingEnabledDraft = shopping.state.enabled;
+    shoppingModeDraft = shopping.state.mode;
     shoppingDraftTouched = false;
     error = '';
     leaveAttempted = false;
@@ -1388,23 +1389,15 @@
             </span>
             <input type="checkbox" bind:checked={settings.share_locale_with_bots} disabled={busy} />
           </label>
-          {#if shopping.state.available || shopping.state.enabled}
-            <label class="toggle-row"
-              ><span
-                ><strong>Shopping affiliate links</strong><small
-                  >Use this instance’s shared code when opening eligible shopping links.</small
-                ></span
-              >
-              <input
-                type="checkbox"
-                checked={shoppingEnabledDraft}
-                disabled={busy || shopping.busy}
-                onchange={(event) => {
-                  shoppingDraftTouched = true;
-                  shoppingEnabledDraft = event.currentTarget.checked;
-                }}
-              />
-            </label>
+          {#if shopping.state.available || shopping.state.mode !== 'disabled'}
+            <ShoppingOptions
+              mode={shoppingModeDraft}
+              disabled={busy || shopping.busy}
+              onchange={(mode) => {
+                shoppingDraftTouched = mode !== shopping.state.mode;
+                shoppingModeDraft = mode;
+              }}
+            />
           {/if}
         </div>
       </section>

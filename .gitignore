@@ -71,7 +71,7 @@ desktop/native/
 desktop/tauri/src-tauri/kaede-hevc-*
 desktop/tauri/src-tauri/FFmpeg-LICENSE.txt
 
-# Operator-supplied Kaede extensions are distributed separately.
-/vendor/extensions/
+# Root vendor packages are private and deployed separately.
+/vendor/
 
 /frontend/static/hevc/

@@ -5749,9 +5749,10 @@ final class MobileController extends StateNotifier<MobileState> {
         break;
       case 'CALL_DECLINE' || 'CALL_END':
         _scheduleNavigationRefresh();
-        if (event.data['state'] == 'ended' ||
-            event.data['acted_by_me'] != false) {
-          applyCallUpdate(event.data);
+        final ended =
+            event.name == 'CALL_END' || event.data['state'] == 'ended';
+        if (ended || event.data['acted_by_me'] != false) {
+          applyCallUpdate(event.data, ended: ended);
         }
         if (!_callEvents.isClosed) {
           _callEvents.add(Map.unmodifiable(
@@ -7214,22 +7215,25 @@ final class MobileController extends StateNotifier<MobileState> {
   void applyCallUpdate(
     Map<String, Object?> data, {
     bool active = false,
+    bool ended = false,
   }) {
-    final String callId;
+    final EntityRef call;
     try {
-      callId = EntityRef(
+      call = EntityRef(
         Snowflake('${data['id']}'),
         Domain('${data['authority_domain']}'),
-      ).wire;
+      );
     } on Object {
       return;
     }
-    if (!active && _acceptedLocalCall?.wire == callId) {
-      final local = _acceptedLocalCall!;
-      _acceptedLocalCall = null;
-      if (state.pendingCallJoin?.call == local) clearPendingCallJoin();
-      unawaited(leaveNativeCall?.call(local));
+    // Calls started or joined in the app can end without a system answer.
+    // VoiceSession checks the full call reference before leaving its room.
+    if (ended || (!active && _acceptedLocalCall == call)) {
+      if (_acceptedLocalCall == call) _acceptedLocalCall = null;
+      if (state.pendingCallJoin?.call == call) clearPendingCallJoin();
+      unawaited(leaveNativeCall?.call(call));
     }
+    final callId = call.wire;
     final incoming = state.incomingCall;
     if (incoming?.call.wire == callId) {
       state = state.copyWith(clearIncomingCall: true);

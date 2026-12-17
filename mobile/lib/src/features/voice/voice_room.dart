@@ -95,33 +95,6 @@ String? _knownVoiceParticipantName(MobileState state, String identity) {
   return null;
 }
 
-KaedeUser? _knownVoiceParticipantUser(
-  MobileState state,
-  KaedeChannel channel,
-  GuildMember? targetMember,
-  String identity,
-) {
-  EntityRef reference;
-  try {
-    reference = EntityRef.parse(identity);
-  } on Object {
-    return null;
-  }
-  if (state.user?.ref == reference) return state.user;
-  final profile = state.userProfiles[reference];
-  if (profile != null) return profile;
-  if (targetMember != null) return targetMember.user;
-  for (final user in channel.recipients) {
-    if (user.ref == reference) return user;
-  }
-  for (final dm in state.dms) {
-    for (final user in dm.recipients) {
-      if (user.ref == reference) return user;
-    }
-  }
-  return null;
-}
-
 typedef _SoundboardGroup = ({
   String key,
   String label,
@@ -643,6 +616,8 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                                               key: PageStorageKey(channel.ref),
                                               participants:
                                                   filteredParticipants,
+                                              onWatchedScreensChanged:
+                                                  session.setWatchedScreens,
                                               singleHero: true,
                                               stageSession: channel.type ==
                                                       ChannelType.stage
@@ -668,11 +643,11 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                                                     participant.identity,
                                                   ),
                                                   knownUser:
-                                                      _knownVoiceParticipantUser(
+                                                      knownVoiceParticipantUser(
                                                     mobile,
                                                     channel,
-                                                    targetMember,
                                                     participant.identity,
+                                                    targetMember: targetMember,
                                                   ),
                                                   showLocalCamera:
                                                       _showMyOwnCamera,
@@ -3132,6 +3107,7 @@ final class VoiceRoomMedia extends StatelessWidget {
   const VoiceRoomMedia({
     required this.participants,
     required this.tileBuilder,
+    this.onWatchedScreensChanged,
     this.stageSession,
     this.singleHero = false,
     super.key,
@@ -3139,6 +3115,7 @@ final class VoiceRoomMedia extends StatelessWidget {
 
   final List<Participant> participants;
   final Widget Function(Participant, TrackSource) tileBuilder;
+  final ValueChanged<List<Participant>>? onWatchedScreensChanged;
   final VoiceSession? stageSession;
   final bool singleHero;
 
@@ -3177,7 +3154,15 @@ final class VoiceRoomMedia extends StatelessWidget {
         Expanded(
           child: TabBarView(
             physics: const NeverScrollableScrollPhysics(),
-            children: [_grid(sharing, TrackSource.screenShareVideo), people],
+            children: [
+              _SharedScreenGrid(
+                participants: sharing,
+                tileBuilder: (participant) =>
+                    tileBuilder(participant, TrackSource.screenShareVideo),
+                onWatchedScreensChanged: onWatchedScreensChanged,
+              ),
+              people,
+            ],
           ),
         ),
       ]),
@@ -3217,30 +3202,92 @@ final class VoiceRoomMedia extends StatelessWidget {
         },
       );
     }
-    return _grid(items, TrackSource.camera);
-  }
-
-  Widget _grid(List<Participant> items, TrackSource source) {
-    final isScreen = source == TrackSource.screenShareVideo;
     return GridView.builder(
-      key: PageStorageKey(source),
+      key: const PageStorageKey(TrackSource.camera),
       padding: const EdgeInsets.all(14),
       gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: isScreen
-            ? 440
-            : items.length <= 2
-                ? 440
-                : 260,
-        childAspectRatio: isScreen
-            ? 16 / 10
-            : items.length <= 2
-                ? 1.18
-                : 0.88,
+        maxCrossAxisExtent: items.length <= 2 ? 440 : 260,
+        childAspectRatio: items.length <= 2 ? 1.18 : 0.88,
         crossAxisSpacing: 12,
         mainAxisSpacing: 12,
       ),
       itemCount: items.length,
-      itemBuilder: (context, index) => tileBuilder(items[index], source),
+      itemBuilder: (context, index) =>
+          tileBuilder(items[index], TrackSource.camera),
+    );
+  }
+}
+
+final class _SharedScreenGrid extends StatefulWidget {
+  const _SharedScreenGrid({
+    required this.participants,
+    required this.tileBuilder,
+    required this.onWatchedScreensChanged,
+  });
+
+  final List<Participant> participants;
+  final Widget Function(Participant) tileBuilder;
+  final ValueChanged<List<Participant>>? onWatchedScreensChanged;
+
+  @override
+  State<_SharedScreenGrid> createState() => _SharedScreenGridState();
+}
+
+final class _SharedScreenGridState extends State<_SharedScreenGrid> {
+  static const _delegate = SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 440,
+    childAspectRatio: 16 / 10,
+    crossAxisSpacing: 12,
+    mainAxisSpacing: 12,
+  );
+  List<Participant> _visible = const [];
+
+  @override
+  void dispose() {
+    // The tab view removes this page when the user switches to People.
+    widget.onWatchedScreensChanged?.call(const []);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final grid = SliverGrid.builder(
+      gridDelegate: _delegate,
+      itemCount: widget.participants.length,
+      itemBuilder: (context, index) =>
+          widget.tileBuilder(widget.participants[index]),
+    );
+    return CustomScrollView(
+      key: const PageStorageKey(TrackSource.screenShareVideo),
+      slivers: [
+        SliverPadding(
+          padding: const EdgeInsets.all(14),
+          sliver: SliverLayoutBuilder(builder: (context, constraints) {
+            // Only the painted rows count. Flutter also builds offscreen tiles.
+            final layout = _delegate.getLayout(constraints);
+            final start = constraints.scrollOffset;
+            final end = start + constraints.remainingPaintExtent;
+            // Exclude the previous row if only its trailing gap is visible.
+            final first = layout.getMinChildIndexForScrollOffset(
+                start + _delegate.mainAxisSpacing);
+            final last =
+                end > start ? layout.getMaxChildIndexForScrollOffset(end) : -1;
+            final visible = widget.participants
+                .skip(first)
+                .take(math.max(0, last - first + 1))
+                .toList();
+            if (!listEquals(_visible, visible)) {
+              _visible = visible;
+              WidgetsBinding.instance.addPostFrameCallback((_) {
+                if (mounted && identical(_visible, visible)) {
+                  widget.onWatchedScreensChanged?.call(visible);
+                }
+              });
+            }
+            return grid;
+          }),
+        ),
+      ],
     );
   }
 }

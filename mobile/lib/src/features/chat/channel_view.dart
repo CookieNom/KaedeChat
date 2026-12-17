@@ -999,13 +999,7 @@ final class KaedeMessageMarkdown extends StatelessWidget {
       selectable: false,
       softLineBreak: true,
       styleSheet: _styleSheet(context, emojiOnly),
-      onTapLink: (_, href, __) async {
-        final uri = Uri.tryParse(href ?? '');
-        if (uri != null && (uri.scheme == 'https' || uri.scheme == 'http')) {
-          await launchUrl(shoppingLinks.destination(uri, state.user?.ref),
-              mode: LaunchMode.externalApplication);
-        }
-      },
+      onTapLink: (_, href, __) => shoppingLinks.openLink(href, state.user?.ref),
     );
   }
 }
@@ -8790,14 +8784,6 @@ final class _RichEmbedCard extends StatelessWidget {
 
   List<KaedeAttachment> get _attachments => message?.attachments ?? attachments;
 
-  Future<void> _open(String? value) async {
-    final uri = Uri.tryParse(value ?? '');
-    if (uri != null && const {'http', 'https'}.contains(uri.scheme)) {
-      await launchUrl(shoppingLinks.destination(uri, state.user?.ref),
-          mode: LaunchMode.externalApplication);
-    }
-  }
-
   KaedeAttachment? _attachment(String? url) {
     if (url == null || !url.startsWith('attachment://')) return null;
     final filename = url.substring('attachment://'.length);
@@ -8824,7 +8810,8 @@ final class _RichEmbedCard extends StatelessWidget {
     return ActionButton(
       kind: ActionButtonKind.icon,
       tooltip: L10n.current.ui_open_external_image_6334ed35,
-      onPressed: () => _open(external.toString()),
+      onPressed: () =>
+          launchUrl(external, mode: LaunchMode.externalApplication),
       icon: Icon(Icons.open_in_new_rounded, size: 16),
     );
   }
@@ -8875,7 +8862,8 @@ final class _RichEmbedCard extends StatelessWidget {
                         child: GestureDetector(
                           onTap: embed.authorUrl == null
                               ? null
-                              : () => _open(embed.authorUrl),
+                              : () => shoppingLinks.openLink(
+                                  embed.authorUrl, state.user?.ref),
                           child: Text(
                             author,
                             overflow: TextOverflow.ellipsis,
@@ -8892,7 +8880,10 @@ final class _RichEmbedCard extends StatelessWidget {
                 ],
                 if (embed.title case final title?) ...[
                   GestureDetector(
-                    onTap: embed.url == null ? null : () => _open(embed.url),
+                    onTap: embed.url == null
+                        ? null
+                        : () =>
+                            shoppingLinks.openLink(embed.url, state.user?.ref),
                     child: Text(
                       title,
                       style: TextStyle(
@@ -8968,7 +8959,8 @@ final class _RichEmbedCard extends StatelessWidget {
                     padding: EdgeInsets.only(top: 8),
                     child: ActionButton(
                       kind: ActionButtonKind.outlined,
-                      onPressed: () => _open(externalImage.toString()),
+                      onPressed: () => launchUrl(externalImage,
+                          mode: LaunchMode.externalApplication),
                       icon: Icon(Icons.open_in_new_rounded, size: 16),
                       label: Text(L10n.of(context)
                           .ui_open_external_embed_image_dfe08af4),
@@ -9764,19 +9756,9 @@ final class _RichMessageComponentsState extends State<_RichMessageComponents> {
                                     ? null
                                     : component.style == 5 &&
                                             component.url != null
-                                        ? () async {
-                                            final uri =
-                                                Uri.tryParse(component.url!);
-                                            if (uri != null &&
-                                                const {'http', 'https'}
-                                                    .contains(uri.scheme)) {
-                                              await launchUrl(
-                                                  shoppingLinks.destination(uri,
-                                                      widget.state.user?.ref),
-                                                  mode: LaunchMode
-                                                      .externalApplication);
-                                            }
-                                          }
+                                        ? () => shoppingLinks.openLink(
+                                            component.url,
+                                            widget.state.user?.ref)
                                         : widget.onInvoke == null
                                             ? null
                                             : () =>
@@ -10507,16 +10489,15 @@ final class _LinkPreviewCardState extends ConsumerState<_LinkPreviewCard> {
     _preview = _cachedLinkPreview(ref, widget.url, retry: retry);
   }
 
-  Future<void> _open(Object? raw) async {
-    final uri = Uri.tryParse('${raw ?? widget.url}');
-    if (uri != null && const {'https', 'http'}.contains(uri.scheme)) {
-      await launchUrl(
-          uri.toString() != widget.url
-              ? uri
-              : shoppingLinks.destination(
-                  uri, ref.read(mobileControllerProvider).user?.ref),
-          mode: LaunchMode.externalApplication);
-    }
+  Future<void> _open(Object? raw) {
+    final target = '${raw ?? widget.url}';
+    // A preview may return a different resolved URL. Only the shared URL
+    // itself is eligible for conversion.
+    return shoppingLinks.openLink(
+        target,
+        target == widget.url
+            ? ref.read(mobileControllerProvider).user?.ref
+            : null);
   }
 
   @override

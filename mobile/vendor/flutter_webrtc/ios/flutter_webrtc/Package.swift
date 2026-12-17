@@ -32,7 +32,8 @@ let package = Package(
             ],
             linkerSettings: [
                 .linkedLibrary("c++"),
-                .linkedFramework("AVKit")
+                .linkedFramework("AVKit"),
+                .linkedFramework("ImageIO")
             ]
         )
     ],

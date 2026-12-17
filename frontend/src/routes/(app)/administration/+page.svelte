@@ -19,6 +19,7 @@
   import { onMount, tick } from 'svelte';
 
   import VendorPane from '$lib/vendor/VendorPane.svelte';
+  import ShoppingAdmin from '$lib/vendor/ShoppingAdmin.svelte';
   import type { Pane } from '$lib/vendor/panes';
   let panes = $state<Pane[]>([]);
   const activePane = $derived(panes.find((p) => view === 'extension-' + p.id));
@@ -1304,7 +1305,13 @@
           </div>
         </section>
       {:else if activePane}
-        {#key activePane}<VendorPane pane={activePane} />{/key}
+        {#key activePane}
+          {#if activePane.presets}
+            <ShoppingAdmin pane={activePane} />
+          {:else}
+            <VendorPane pane={activePane} />
+          {/if}
+        {/key}
       {:else if view === 'rtc'}
         <RTCSettings />
       {:else if view === 'overview'}

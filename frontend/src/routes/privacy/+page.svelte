@@ -121,16 +121,19 @@
     <section id="shopping-links">
       <h2>Optional shopping affiliate links</h2>
       <p>
-        If you enable affiliate links, your device can add the instance’s shared code when you open
-        a participating retailer’s link. Depending on the program, it may replace an existing
-        affiliate code. Your original message stays unchanged. Purchases may earn the instance a
-        commission at no extra cost to you.
+        Shopping links are disabled by default. If you opt in, your device adds a shared code only
+        when you open an eligible link. Your home instance may receive a commission at no extra cost
+        to you. Messages, copied links and existing affiliate codes stay unchanged.
+      </p>
+      <p>
+        Privacy-first opens participating retailers directly. Extended support may send the
+        destination URL through an affiliate network. Retailers and networks may use cookies or
+        device tracking after you click. Their own privacy policies apply.
       </p>
       <p>
         Kaede saves your choice with your account. This feature sends no click report to Kaede and
-        adds no user, device, or message identifier. The retailer receives the link and may use its
-        own cookies or other attribution methods under its privacy policy. You can change your
-        choice in Settings.
+        adds no personal, device or conversation information to the link. You can change your choice
+        in Settings at any time.
       </p>
     </section>
 

@@ -1,0 +1,193 @@
+{
+  "rules": [
+    {
+      "host": "shop.test",
+      "paths": [],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://www.awin1.com/cread.php?awinmid=1&awinaffid=2&ued={url}",
+      "kind": "redirect",
+      "priority": 1,
+      "attribution": ["existing_code"]
+    },
+    {
+      "host": "shop.test",
+      "paths": ["/en", "/fr"],
+      "parameters": {
+        "tag": "store-20"
+      },
+      "replacement_host": null,
+      "redirect_template": null,
+      "kind": "direct",
+      "priority": 40,
+      "attribution": []
+    },
+    {
+      "host": "shop.test",
+      "paths": ["/en"],
+      "parameters": {
+        "ref": "kaede",
+        "partner_key": "store"
+      },
+      "replacement_host": null,
+      "redirect_template": null,
+      "kind": "direct",
+      "priority": 10,
+      "attribution": []
+    },
+    {
+      "host": "www.gog.com",
+      "paths": [],
+      "parameters": {
+        "as": "123"
+      },
+      "replacement_host": "af.gog.com",
+      "redirect_template": null,
+      "kind": "redirect",
+      "priority": 20,
+      "attribution": []
+    },
+    {
+      "host": "www.other.test",
+      "paths": [],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://redirect.viglink.com/?key=abc&u={url}",
+      "kind": "redirect",
+      "priority": 1,
+      "attribution": []
+    },
+    {
+      "host": "books.test",
+      "paths": [],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://prf.hn/click/camref:abc123/destination:{url}",
+      "kind": "redirect",
+      "priority": 1,
+      "attribution": []
+    },
+    {
+      "host": "sports.test",
+      "paths": [],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://click.linksynergy.com/deeplink?id=abc*123&mid=123&murl={url}",
+      "kind": "redirect",
+      "priority": 1,
+      "attribution": []
+    },
+    {
+      "host": "clothing.test",
+      "paths": [],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://retailer.pxf.io/c/111/222/333?u={url}",
+      "kind": "redirect",
+      "priority": 1,
+      "attribution": []
+    },
+    {
+      "host": "games.test",
+      "paths": [],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://network.test/program/987/{url}",
+      "kind": "redirect",
+      "priority": 1,
+      "attribution": []
+    }
+  ],
+  "changes": [
+    {
+      "mode": "privacy",
+      "original": "https://shop.test/en/item?a=%20&color=red&color=blue#details",
+      "expected": "https://shop.test/en/item?a=%20&color=red&color=blue&ref=kaede&partner_key=store#details"
+    },
+    {
+      "mode": "extended",
+      "original": "https://SHOP.test/en",
+      "expected": "https://SHOP.test/en?ref=kaede&partner_key=store"
+    },
+    {
+      "mode": "extended",
+      "original": "https://shop.test/fr/item#details",
+      "expected": "https://shop.test/fr/item?tag=store-20#details"
+    },
+    {
+      "mode": "extended",
+      "original": "https://shop.test/en-gb/item?color=red%20blue&x=1#details",
+      "expected": "https://www.awin1.com/cread.php?awinmid=1&awinaffid=2&ued=https%3A%2F%2Fshop.test%2Fen-gb%2Fitem%3Fcolor%3Dred%2520blue%26x%3D1%23details"
+    },
+    {
+      "mode": "extended",
+      "original": "https://www.other.test/p",
+      "expected": "https://redirect.viglink.com/?key=abc&u=https%3A%2F%2Fwww.other.test%2Fp"
+    },
+    {
+      "mode": "extended",
+      "original": "https://www.gog.com/game/item?lang=en#buy",
+      "expected": "https://af.gog.com/game/item?lang=en&as=123#buy"
+    },
+    {
+      "mode": "extended",
+      "original": "https://books.test/item?format=paper#reviews",
+      "expected": "https://prf.hn/click/camref:abc123/destination:https%3A%2F%2Fbooks.test%2Fitem%3Fformat%3Dpaper%23reviews"
+    },
+    {
+      "mode": "extended",
+      "original": "https://sports.test/item",
+      "expected": "https://click.linksynergy.com/deeplink?id=abc*123&mid=123&murl=https%3A%2F%2Fsports.test%2Fitem"
+    },
+    {
+      "mode": "extended",
+      "original": "https://clothing.test/item",
+      "expected": "https://retailer.pxf.io/c/111/222/333?u=https%3A%2F%2Fclothing.test%2Fitem"
+    },
+    {
+      "mode": "extended",
+      "original": "https://games.test/item",
+      "expected": "https://network.test/program/987/https%3A%2F%2Fgames.test%2Fitem"
+    }
+  ],
+  "unchanged": [
+    "http://shop.test/en/item",
+    "https://shop.test.other.test/en/item",
+    "https://user:pass@shop.test/en/item",
+    "https://shop.test@other.test/en/item",
+    "https://shop.test:8080/en/item",
+    "https://shop.test/en/item?t%61G=other&Tag=duplicate",
+    "https://shop.test/en/item?existing_code=1",
+    "https://shop.test/fr/item?partner_key=1",
+    "https://shop.test/de/item?irclickid=other",
+    "https://shop.test/en/item?campid=other",
+    "https://shop.test/en/item?utm_source=someone",
+    "https://www.gog.com/game/item?AS=other",
+    "https://shop.test/en/item#access_token=private",
+    "https://shop.test/en/item?user_id=2",
+    "https://shop.test/en/item?X-Amz-Signature=private",
+    "https://shop.test/en/item?s%69g=private",
+    "https://shop.test/en/item?code=private",
+    "https://shop.test/account/orders",
+    "https://shop.test/checkout",
+    "https://shop.test/reset-password/private",
+    "https://shop.test/ref=old-20",
+    "https://shop.test/en/item?goto=%2F%2Fother.test",
+    "https://shop.test/en/%6cogin",
+    "https://shop.test/en/%2e%2e/private",
+    "https://shop.test/en/item?url=https%3A%2F%2Fother.test",
+    "https://shop.test/en/item?redirect_uri=//other.test",
+    "https://shop.test/en/item?%2574ag=private",
+    "https://shop.test/en/item?x=%ff",
+    "https://shop.test/en/item?x=%",
+    "https://shop.test//other.test",
+    "https://shop.test/en/item?email=sample%40example.test",
+    "https://shop.test/en/item?message_id=2",
+    "https://shop.test/en/item?conversation_id=3",
+    "https://shop.test/en/item?device_uuid=123",
+    "https://shop.test/en/item?cuid=private",
+    "https://www.awin1.com/cread.php?awinmid=1",
+    "https://af.gog.com/game/item",
+    "/item"
+  ]
+}

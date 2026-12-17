@@ -1,30 +1,65 @@
 import { describe, expect, it } from 'vitest';
-import { shoppingDestination } from './links';
+import cases from './links.cases.json';
+import { shoppingDestination, type LinkRule, type ShoppingMode } from './links';
 
 describe('shopping link destinations', () => {
-  const rule = { host: 'www.shop.test', parameter: 'tag', value: 'store-20', replace: false };
-  const original = 'https://www.shop.test/item?a=%20&color=red&color=blue#details';
-  it('adds only the shared parameter, preserving query spelling and the fragment', () => {
-    expect(shoppingDestination(original, [rule])).toBe(original.replace('#', '&tag=store-20#'));
+  // Flutter consumes these exact cases too.
+  const rules = cases.rules as unknown as LinkRule[];
+
+  it.each(cases.changes)(
+    'applies just one eligible rule to $original',
+    ({ original, mode, expected }) => {
+      expect(shoppingDestination(original, rules, mode as ShoppingMode)).toBe(expected);
+      expect(shoppingDestination(original, rules, 'disabled')).toBe(original);
+      expect(shoppingDestination(original, [], 'extended')).toBe(original);
+      expect(shoppingDestination(expected, rules, 'extended')).toBe(expected);
+      if (new URL(original).hostname !== new URL(expected).hostname)
+        expect(shoppingDestination(original, rules, 'privacy')).toBe(original);
+    }
+  );
+
+  it.each(cases.unchanged)('preserves ineligible links including %s', (original) => {
+    expect(shoppingDestination(original, rules, 'extended')).toBe(original);
   });
-  it('preserves existing attribution by default, including encoded and duplicate keys', () => {
-    const tagged = original.replace('a=%20', 't%61g=alice&tag=bob&a=%20');
-    expect(shoppingDestination(tagged, [rule])).toBe(tagged);
-    expect(shoppingDestination(tagged, [{ ...rule, replace: true }])).toBe(
-      original.replace('#', '&tag=store-20#')
-    );
+
+  it('rejects unsafe overrides, mixed actions and tracking parameters', () => {
+    const original = 'https://shop.test/en/product';
+    const [redirect, direct] = rules;
+    for (const rule of [
+      { ...direct, replacement_host: 'track.test' },
+      { ...direct, redirect_template: redirect.redirect_template },
+      { ...direct, kind: 'redirect', replacement_host: 'shop.test@other.test' },
+      { ...direct, parameters: { customid: 'alice' } },
+      { ...redirect, redirect_template: 'http://track.test/?u={url}' },
+      { ...redirect, redirect_template: 'https://127.0.0.1/?u={url}' },
+      { ...redirect, redirect_template: 'https://host.local/?u={url}' },
+      { ...redirect, redirect_template: 'https://shop.test@track.test/?u={url}' },
+      { ...redirect, redirect_template: 'https://track.test/?u={url}&dest={url}' },
+      { ...redirect, redirect_template: 'https://track.test/?u={url}&clickref=alice' },
+      {
+        ...redirect,
+        redirect_template: 'https://prf.hn/click/camref:abc/pubref:alice/destination:{url}'
+      },
+      { ...redirect, redirect_template: 'https://track.test/clickref/alice/{url}' },
+      { ...redirect, redirect_template: 'https://track.test/customid=alice/{url}' },
+      { ...redirect, redirect_template: 'https://track.test/?u={url}&clickref={user}' }
+    ] satisfies LinkRule[]) {
+      expect(shoppingDestination(original, [rule], 'extended')).toBe(original);
+    }
   });
-  it('requires an enabled rule for the exact HTTPS host', () => {
-    expect(shoppingDestination(original, [])).toBe(original);
-    for (const url of [
-      'http://www.shop.test/x',
-      'https://www.shop.test.evil.test/x',
-      'https://www.shop.test@evil.test',
-      'https://user@www.shop.test/x',
-      'https://www.shop.test:8888/x',
-      '/product'
+
+  it('never treats private or tracking hosts as retailers even with matching rules', () => {
+    for (const host of [
+      'shop.local',
+      '192.168.0.10',
+      'www.awin1.com',
+      'af.gog.com',
+      'a.co',
+      'rover.ebay.com',
+      'track.adtraction.com'
     ]) {
-      expect(shoppingDestination(url, [rule])).toBe(url);
+      const original = 'https://' + host + '/en/product';
+      expect(shoppingDestination(original, [{ ...rules[1], host }], 'extended')).toBe(original);
     }
   });
 });

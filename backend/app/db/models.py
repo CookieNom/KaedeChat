@@ -409,6 +409,7 @@ class LocalUserMixin:
 class UserSettings(Base, LocalUserMixin, TimestampMixin):
     __tablename__ = "user_settings"
     shopping_links: Mapped[bool | None] = mapped_column(Boolean)
+    shopping_links_extended: Mapped[bool] = mapped_column(Boolean, server_default=false())
     locale: Mapped[str] = mapped_column(String(16), server_default="en-US")
     theme: Mapped[str] = mapped_column(String(16), server_default="system")
     dm_privacy: Mapped[str] = mapped_column(String(16), server_default="shared_guild")

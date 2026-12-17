@@ -6553,6 +6553,9 @@ final class _AccountBar extends ConsumerWidget {
     final statusLine = statusSubtext.isEmpty
         ? presenceLabel(presence)
         : '${presenceLabel(presence)} · $statusSubtext';
+    // The row already has 9 points of padding below the avatar on iOS.
+    final compactInset = Theme.of(context).platform == TargetPlatform.iOS &&
+        MediaQuery.paddingOf(context).bottom > 0;
     return DecoratedBox(
       decoration: BoxDecoration(
         color: Theme.of(context).colorScheme.surfaceDim,
@@ -6564,6 +6567,8 @@ final class _AccountBar extends ConsumerWidget {
       ),
       child: SafeArea(
         top: false,
+        bottom: !compactInset,
+        minimum: EdgeInsets.only(bottom: compactInset ? 8 : 0),
         child: Row(
           children: [
             Expanded(
@@ -6576,15 +6581,15 @@ final class _AccountBar extends ConsumerWidget {
                       if (user != null)
                         UserAvatar(
                           user: user!,
-                          radius: 19,
+                          radius: 21,
                           presence: presence,
                           ringColor: context.kaede.canvas,
                         )
                       else
                         CircleAvatar(
-                          radius: 19,
+                          radius: 21,
                           backgroundColor: context.kaede.raised,
-                          child: Icon(Icons.person_rounded, size: 20),
+                          child: Icon(Icons.person_rounded, size: 22),
                         ),
                       SizedBox(width: 9),
                       Expanded(
@@ -6597,7 +6602,7 @@ final class _AccountBar extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 fontWeight: FontWeight.w700,
-                                fontSize: 15,
+                                fontSize: 16,
                               ),
                             ),
                             Text(
@@ -6606,7 +6611,7 @@ final class _AccountBar extends ConsumerWidget {
                               overflow: TextOverflow.ellipsis,
                               style: TextStyle(
                                 color: context.kaede.muted,
-                                fontSize: 13,
+                                fontSize: 14,
                               ),
                             ),
                           ],
@@ -6638,7 +6643,7 @@ final class _AccountBar extends ConsumerWidget {
                 ),
                 icon: Icon(
                   voice.muted ? Icons.mic_off_rounded : Icons.mic_rounded,
-                  size: 21,
+                  size: 23,
                 ),
               ),
             ActionButton(
@@ -6651,7 +6656,7 @@ final class _AccountBar extends ConsumerWidget {
                     MaterialPageRoute(builder: (_) => const ReadInboxScreen()));
                 if (context.mounted && opened == true) onOpenChannel();
               },
-              icon: const Icon(Icons.inbox_outlined, size: 21),
+              icon: const Icon(Icons.inbox_outlined, size: 23),
             ),
             ActionButton(
               kind: ActionButtonKind.icon,
@@ -6659,7 +6664,7 @@ final class _AccountBar extends ConsumerWidget {
               visualDensity: VisualDensity.standard,
               constraints: const BoxConstraints(minWidth: 44, minHeight: 44),
               onPressed: onTap,
-              icon: Icon(Icons.settings_rounded, size: 21),
+              icon: Icon(Icons.settings_rounded, size: 23),
             ),
             SizedBox(width: 2),
           ],

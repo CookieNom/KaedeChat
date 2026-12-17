@@ -105,6 +105,7 @@ from app.federation.security import bounded_request_body
 from app.safety.api import router as safety_router
 from app.safety.client_api import router as safety_client_router
 from app.safety.media_access import router as safety_media_router
+from app.vendor import extensions
 from app.voice.background import voice_coordinator
 from app.voice.rtc import configure_rtc_sessions
 from app.voice.rtc_webhooks import webhook_worker
@@ -128,6 +129,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     lease: WorkerLease | None = None
     voice_task: asyncio.Task[None] | None = None
     webhook_task: asyncio.Task[None] | None = None
+    vendor_tasks: list[asyncio.Task[None]] = []
     try:
         await assert_schema_compatible(engine)
         lease = await WorkerLease.acquire(redis)
@@ -146,9 +148,19 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
                 voice_coordinator(redis, sessionmaker, settings),
                 name="voice-coordinator",
             )
+        for key, extension in extensions.items():
+            if extension.worker is not None:
+                vendor_tasks.append(
+                    asyncio.create_task(
+                        extension.worker(sessionmaker, settings.domain), name=f"vendor-{key}"
+                    )
+                )
         log.info("service_started", service="api", domain=settings.domain)
         yield
     finally:
+        for task in vendor_tasks:
+            task.cancel()
+        await asyncio.gather(*vendor_tasks, return_exceptions=True)
         if webhook_task is not None:
             webhook_task.cancel()
             await asyncio.gather(webhook_task, return_exceptions=True)

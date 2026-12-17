@@ -32,7 +32,8 @@ async def test_installed_pane_and_reader_consent(postgres_schema, tmp_path, monk
     await postgres_schema.execute(
         text(
             "CREATE TABLE user_settings (user_id bigint, user_domain text, "
-            "shopping_links boolean, updated_at timestamptz)"
+            "shopping_links boolean, updated_at timestamptz, "
+            "shopping_links_extended boolean DEFAULT false)"
         )
     )
     await postgres_schema.execute(
@@ -44,14 +45,46 @@ async def test_installed_pane_and_reader_consent(postgres_schema, tmp_path, monk
     await postgres_schema.execute(
         text("INSERT INTO user_settings VALUES (1,'local.test',NULL,NULL)")
     )
+
+    class FakeRedis:
+        def __init__(self) -> None:
+            self.store: dict[str, str] = {}
+
+        async def set(
+            self, key: str, value: str, *, ex: int | None = None, nx: bool = False
+        ) -> bool:
+            if nx and key in self.store:
+                return False
+            self.store[key] = value
+            return True
+
+        async def delete(self, key: str) -> int:
+            return int(self.store.pop(key, None) is not None)
+
+    redis = FakeRedis()
+    young_auth = SimpleNamespace(
+        user=SimpleNamespace(
+            id=1,
+            origin_domain="local.test",
+            account_type="human",
+            is_local=True,
+            created_at=datetime.now(UTC) - timedelta(days=13, hours=23),
+        ),
+        grant=SimpleNamespace(session_id=101),
+    )
     auth = SimpleNamespace(
         user=SimpleNamespace(
             id=1,
             origin_domain="local.test",
             account_type="human",
             is_local=True,
-            created_at=datetime.now(UTC) - timedelta(days=14, minutes=1),
-        )
+            created_at=datetime.now(UTC) - timedelta(days=30),
+        ),
+        grant=SimpleNamespace(session_id=101),
+    )
+    other_device_auth = SimpleNamespace(
+        user=auth.user,
+        grant=SimpleNamespace(session_id=202),
     )
     await postgres_schema.run_sync(InstanceAuditEvent.__table__.create)
     snowflake = SimpleNamespace(mint=AsyncMock(return_value=1))
@@ -70,11 +103,65 @@ async def test_installed_pane_and_reader_consent(postgres_schema, tmp_path, monk
             await session.scalar(text("SELECT action FROM instance_audit_events"))
             == "vendor.configuration.update"
         )
-        assert not (await vendor.open_shopping("mobile", auth, session))["prompt"]
-        state = await vendor.open_shopping("web", auth, session)
+        # Under 14 days old: not prompted and does not claim the lease.
+        assert not (await vendor.open_shopping("web", young_auth, session, redis, format=2))[
+            "prompt"
+        ]
+        # Platform with no active rules: not prompted and does not claim the lease.
+        assert not (await vendor.open_shopping("mobile", auth, session, redis, format=2))["prompt"]
+        # Day 14 or after: first device claims the prompt lease.
+        state = await vendor.open_shopping("web", auth, session, redis, format=2)
         assert state["prompt"] and not state["rules"]
-        assert not (await vendor.open_shopping("web", auth, session))["prompt"]
-        state = await vendor.choose_shopping("web", vendor.Choice(enabled=True), auth, session)
-        assert state["rules"][0].model_dump() == row
-        state = await vendor.choose_shopping("web", vendor.Choice(enabled=False), auth, session)
+        # Second open device does not show the prompt while the lease is held.
+        assert not (await vendor.open_shopping("web", other_device_auth, session, redis, format=2))[
+            "prompt"
+        ]
+        # If dismissed without clicking Yes/No and the lease expires, user is prompted again.
+        redis.store.clear()
+        state = await vendor.open_shopping("web", other_device_auth, session, redis, format=2)
+        assert state["prompt"] and not state["rules"]
+        # Clicking No acknowledges and persists the choice, preventing future prompts.
+        state = await vendor.choose_shopping(
+            "web", vendor.Choice(enabled=False), other_device_auth, session, redis, format=2
+        )
         assert not state["rules"]
+        assert not (await vendor.open_shopping("web", auth, session, redis, format=2))["prompt"]
+        # Opting in via Settings enables rules and keeps prompt suppressed.
+        state = await vendor.choose_shopping(
+            "web", vendor.Choice(enabled=True), auth, session, redis, format=2
+        )
+        assert state["mode"] == "privacy"
+        assert state["rules"][0].parameters == {"ref": "shared"}
+        assert "replace" not in state["rules"][0].model_dump()
+        assert not (await vendor.get_shopping("web", auth, session))["rules"]
+        state = await vendor.choose_shopping(
+            "web", vendor.Choice(mode="extended"), auth, session, redis, format=2
+        )
+        assert state["mode"] == "extended"
+        assert (await vendor.get_shopping("web", other_device_auth, session, format=2))[
+            "mode"
+        ] == "extended"
+        # Removing the package also hides old opt-ins, even with cached rules.
+        with monkeypatch.context() as absent:
+            absent.setattr(vendor, "extensions", load_extensions(tmp_path / "missing"))
+            assert await vendor.panes(auth, session) == []
+            state = await vendor.open_shopping("web", auth, session, redis, format=2)
+            assert state["mode"] == "disabled" and not state["available"]
+            assert not state["rules"] and not state["prompt"]
+            with pytest.raises(HTTPException) as unavailable:
+                await vendor.choose_shopping(
+                    "web", vendor.Choice(mode="extended"), auth, session, redis, format=2
+                )
+            assert unavailable.value.status_code == 404
+        auth.user.is_local = False
+        assert not (await vendor.get_shopping("web", auth, session, format=2))["rules"]
+        with pytest.raises(HTTPException):
+            await vendor.choose_shopping(
+                "web", vendor.Choice(mode="disabled"), auth, session, redis
+            )
+        auth.user.is_local = True
+        await vendor.choose_shopping("web", vendor.Choice(mode="disabled"), auth, session, redis)
+        assert not (await vendor.get_shopping("web", auth, session, format=2))["rules"]
+        assert not (await vendor.open_shopping("web", other_device_auth, session, redis, format=2))[
+            "prompt"
+        ]

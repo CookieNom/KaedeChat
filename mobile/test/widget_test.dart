@@ -2552,11 +2552,13 @@ void main() {
         when(() => publication.source).thenReturn(TrackSource.screenShareVideo);
         when(() => publication.muted).thenReturn(false);
       }
+      var watched = <Participant>[];
       Future<void> showRoom() async {
         await tester.pumpWidget(MaterialApp(
           home: Scaffold(
             body: VoiceRoomMedia(
               participants: participants,
+              onWatchedScreensChanged: (visible) => watched = visible,
               tileBuilder: (participant, source) => Center(
                 child: Text(source == TrackSource.camera
                     ? participant.name
@@ -2579,8 +2581,10 @@ void main() {
       await showRoom();
       expect(find.text('1 shared screen').hitTestable(), findsOneWidget);
       expect(find.text('Person 23 is sharing').hitTestable(), findsOneWidget);
+      expect(watched, [participants.last]);
       await tester.tap(find.text('People'));
       await tester.pumpAndSettle();
+      expect(watched, isEmpty);
       await tester.drag(
           find.byType(GridView).hitTestable(), const Offset(0, -480));
       await tester.pumpAndSettle();
@@ -2588,15 +2592,31 @@ void main() {
       when(() => participants.first.videoTrackPublications)
           .thenReturn([publications.first]);
       await showRoom();
+      expect(watched, isEmpty);
       await tester.tap(find.text('2 shared screens'));
       await tester.pumpAndSettle();
       expect(find.text('Person 0 is sharing').hitTestable(), findsOneWidget);
       expect(find.text('Person 23 is sharing').hitTestable(), findsOneWidget);
+      expect(watched, [participants.first, participants.last]);
+
+      for (final participant in participants) {
+        when(() => participant.videoTrackPublications).thenReturn(publications);
+      }
+      await showRoom();
+      expect(watched.first, participants.first);
+      expect(watched, isNot(contains(participants.last)));
+      await tester.drag(
+          find.byKey(const PageStorageKey(TrackSource.screenShareVideo)),
+          const Offset(0, -480));
+      await tester.pumpAndSettle();
+      expect(watched, isNotEmpty);
+      expect(watched, isNot(contains(participants.first)));
 
       for (final publication in publications) {
         when(() => publication.muted).thenReturn(true);
       }
       await showRoom();
+      expect(watched, isEmpty);
       expect(find.byType(TabBar), findsNothing);
       expect(find.byType(GridView), findsOneWidget);
       expect(tester.takeException(), isNull);

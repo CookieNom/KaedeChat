@@ -1,52 +1,60 @@
 <script lang="ts">
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
+  import type { ShoppingMode } from './links';
+  import ShoppingOptions from './ShoppingOptions.svelte';
   import { shopping } from './shopping.svelte';
+
   let { domain }: { domain: string } = $props();
   let dialog: HTMLDialogElement;
+  let mode = $state<ShoppingMode>('disabled');
   $effect(() => {
-    if (shopping.state.prompt) dialog?.showModal();
-    else dialog?.close();
+    if (shopping.state.prompt) {
+      mode = 'disabled';
+      dialog?.showModal();
+    } else dialog?.close();
   });
 </script>
 
 <dialog
   {@attach dismissOnBackdrop}
   bind:this={dialog}
-  aria-labelledby="shopping-title"
-  oncancel={() => {
-    shopping.state.prompt = false;
+  aria-label="Support Kaede through shopping links"
+  oncancel={(event) => {
+    if (shopping.busy) event.preventDefault();
+    else shopping.state.prompt = false;
   }}
 >
-  <h2 id="shopping-title">Use affiliate links?</h2>
-  <p>
-    When you open an eligible shopping link, Kaede can add a shared affiliate code. The retailer may
-    pay a commission at no extra cost to you. The code identifies this instance and contains no
-    personal identifier.
-  </p>
+  <ShoppingOptions {mode} disabled={shopping.busy} onchange={(value) => (mode = value)} />
   <a
     href={'https://' + domain + '/privacy#shopping-links'}
     target="_blank"
     rel="noopener noreferrer">Read the privacy policy</a
   >
+  {#if shopping.error}<p role="alert">{shopping.error}</p>{/if}
   <div class="choices">
-    <button class="yes" disabled={shopping.busy} onclick={() => shopping.choose(true)}
-      >Yes, use affiliate links</button
+    <button
+      type="button"
+      class="secondary-button"
+      disabled={shopping.busy}
+      onclick={() => (shopping.state.prompt = false)}>Not now</button
     >
-    <button class="no" disabled={shopping.busy} onclick={() => shopping.choose(false)}
-      >No, keep original links</button
+    <button
+      type="button"
+      class="primary-button"
+      disabled={shopping.busy}
+      onclick={() => shopping.choose(mode)}>{shopping.busy ? 'Saving…' : 'Save choice'}</button
     >
   </div>
-  {#if shopping.error}<p role="alert">{shopping.error}</p>{/if}
 </dialog>
 
 <style>
   dialog {
     margin: auto;
     box-sizing: border-box;
-    width: min(26rem, calc(100vw - 2rem));
-    padding: clamp(1.25rem, 4vw, 2rem);
+    width: min(32rem, calc(100vw - 1.5rem));
+    padding: clamp(1rem, 4vw, 1.5rem);
     border: 1px solid var(--line);
-    border-radius: 16px;
+    border-radius: var(--radius-lg);
     background: var(--surface);
     color: var(--text);
     box-shadow: var(--shadow-lg);
@@ -54,37 +62,23 @@
   dialog::backdrop {
     background: rgb(0 0 0 / 55%);
   }
-  h2 {
-    margin: 0;
+  a {
+    display: inline-block;
+    margin-top: var(--space-sm);
+    text-decoration: underline;
+    font-size: var(--text-sm);
   }
   p {
-    line-height: 1.55;
-    margin: 0.85rem 0;
-  }
-  a {
-    text-decoration: underline;
+    color: var(--danger);
   }
   .choices {
-    display: grid;
-    gap: 0.55rem;
-    margin-top: 1.25rem;
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: var(--space-xs);
+    margin-top: var(--space-md);
   }
   button {
     min-height: 44px;
-    border: 0;
-    border-radius: 8px;
-    font-weight: var(--weight-semibold);
-    color: white;
-    cursor: pointer;
-  }
-  button:disabled {
-    opacity: 0.6;
-    cursor: wait;
-  }
-  .yes {
-    background: #247447;
-  }
-  .no {
-    background: #525b65;
   }
 </style>

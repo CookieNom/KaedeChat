@@ -21,6 +21,7 @@ import 'package:kaede_mobile/src/features/settings/debug_settings.dart';
 import 'package:kaede_mobile/src/features/settings/developer_portal_screen.dart';
 import 'package:kaede_mobile/src/features/settings/instance_administration_screen.dart';
 import 'package:kaede_mobile/src/features/settings/reports_screen.dart';
+import 'package:kaede_mobile/src/features/settings/shopping_options.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/profile_editor.dart';
 import 'package:kaede_mobile/src/features/shared/push_diagnostics_button.dart';
@@ -1220,23 +1221,25 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
           SettingsSectionHeader(L10n.of(context).ui_privacy_ebfa87e7),
           ListenableBuilder(
               listenable: shoppingLinks,
-              builder: (context, _) => shoppingLinks.available ||
-                      shoppingLinks.enabled
-                  ? SwitchListTile(
-                      title: const Text('Shopping affiliate links'),
-                      subtitle: const Text(
-                          'Use this instance’s shared code when opening eligible shopping links.'),
-                      value: shoppingLinks.enabled,
-                      onChanged: shoppingLinks.busy
-                          ? null
-                          : (value) => shoppingLinks.choose(
-                              context,
-                              ref
-                                  .read(mobileControllerProvider.notifier)
-                                  .repository
-                                  .api,
-                              value))
-                  : const SizedBox.shrink()),
+              builder: (context, _) =>
+                  shoppingLinks.available || shoppingLinks.enabled
+                      ? Card(
+                          child: Padding(
+                            padding: const EdgeInsets.all(KaedeSpacing.sm),
+                            child: ShoppingOptions(
+                              mode: shoppingLinks.mode,
+                              busy: shoppingLinks.busy,
+                              onChanged: (value) => shoppingLinks.choose(
+                                  context,
+                                  ref
+                                      .read(mobileControllerProvider.notifier)
+                                      .repository
+                                      .api,
+                                  value),
+                            ),
+                          ),
+                        )
+                      : const SizedBox.shrink()),
           SettingsRow(
             title: L10n.of(context).share_locale_with_bots,
             subtitle: L10n.of(context).share_locale_with_bots_description,

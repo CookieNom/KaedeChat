@@ -254,6 +254,7 @@ class KubernetesTests(unittest.TestCase):
                 "KAEDE_PHOTODNA_ENABLED": "true",
                 "PHOTODNA_EDGEHASHGENERATOR": "/opt/vendor-sdk",
                 "KAEDE_VENDOR_DIR": "/srv/extensions",
+                "KAEDE_AFFILIATE_CREDENTIALS": "private-profiles",
             },
             "kaede-test",
         )["items"]
@@ -270,6 +271,9 @@ class KubernetesTests(unittest.TestCase):
             }
 
         api_pod = index[("Deployment", "api")]["spec"]["template"]["spec"]
+        self.assertEqual(env("api")["KAEDE_AFFILIATE_CREDENTIALS"], "private-profiles")
+        for role in ("gateway", "worker", "scheduler"):
+            self.assertNotIn("KAEDE_AFFILIATE_CREDENTIALS", env(role))
         self.assertEqual(env("api")["KAEDE_VENDOR_DIR"], "/opt/kaede/extensions")
         self.assertIn({"name": "extensions", "hostPath": {"path": "/srv/extensions", "type": "Directory"}}, api_pod["volumes"])
         self.assertIn({"name": "extensions", "mountPath": "/opt/kaede/extensions", "readOnly": True}, api_pod["containers"][0]["volumeMounts"])

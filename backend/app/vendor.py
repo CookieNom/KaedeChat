@@ -4,22 +4,37 @@ import importlib.util
 import os
 import re
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-Platform = Literal["web", "desktop", "mobile"]
+Platform = Literal["web", "desktop", "android", "ios", "mobile"]
+Rows = list[dict[str, Any]]
+Parameter = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")]
+Value = Annotated[str, Field(pattern=r"^[A-Za-z0-9._~-]{1,128}$")]
 
 
 class LinkRule(BaseModel):
     host: str = Field(max_length=253, pattern=r"^[a-z0-9.-]+$")
-    parameter: str = Field(pattern=r"^[A-Za-z0-9_-]{1,64}$")
-    value: str = Field(pattern=r"^[A-Za-z0-9._~-]{1,128}$")
-    replace: bool = False
+    paths: list[str] = Field(default_factory=list)
+    parameters: dict[Parameter, Value] = Field(default_factory=dict)
+    replacement_host: str | None = None
+    redirect_template: str | None = None
+    kind: Literal["direct", "redirect"] = "direct"
+    priority: int = Field(default=100, ge=0, le=999)
+    attribution: list[Parameter] = Field(default_factory=list)
+
+    @model_validator(mode="before")
+    @classmethod
+    def legacy_parameter(cls, data: Any) -> Any:
+        if isinstance(data, dict) and "parameter" in data and "parameters" not in data:
+            return {**data, "parameters": {data["parameter"]: data.get("value")}}
+        return data
 
 
 @dataclass(frozen=True)
@@ -28,10 +43,16 @@ class Extension:
     description: str
     # A pane edits a collection of records. Supported controls: text and checkbox.
     fields: list[dict[str, str]]
-    validate: Callable[[list[dict[str, Any]]], list[dict[str, Any]]]
-    link_rules: Callable[[list[dict[str, Any]], Platform], list[LinkRule]] | None = None
+    validate: Callable[[Rows], Rows]
+    link_rules: Callable[[Rows, Platform], list[LinkRule]] | None = None
     admin_router: APIRouter | None = None
     actions: tuple[tuple[str, str], ...] = ()
+    # Catalogs can expose editor options, merge partial updates and refresh in the API.
+    editor: Callable[[Rows], dict[str, Any]] | None = None
+    merge: Callable[[Rows, Rows], Rows] | None = None
+    worker: Callable[[async_sessionmaker[AsyncSession], str], Coroutine[Any, Any, None]] | None = (
+        None
+    )
 
 
 def load_extensions(directory: Path) -> dict[str, Extension]:

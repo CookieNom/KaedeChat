@@ -22,6 +22,6 @@ A new flutter plugin project.
     'CLANG_CXX_LANGUAGE_STANDARD' => 'c++14',
     'USER_HEADER_SEARCH_PATHS' => '"${PODS_TARGET_SRCROOT}/flutter_webrtc/Sources/flutter_webrtc/include/flutter_webrtc"'
   }
-  s.frameworks = 'AVKit'
+  s.frameworks = 'AVKit', 'ImageIO'
   s.libraries = 'c++'
 end

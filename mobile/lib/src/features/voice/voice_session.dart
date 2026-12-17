@@ -8,9 +8,11 @@ import 'package:cryptography/cryptography.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart'
     show MethodChannel, PlatformException, MissingPluginException;
+import 'package:flutter/widgets.dart' show StringCharacters;
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
+import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/api/rtc_routing.dart';
 import 'package:kaede_mobile/src/api/stage_instances_repository.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
@@ -18,6 +20,7 @@ import 'package:kaede_mobile/src/app/providers.dart';
 import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
+import 'package:kaede_mobile/src/domain/guild_hierarchy.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/e2ee/client.dart';
 import 'package:kaede_mobile/src/features/voice/adaptive_video.dart';
@@ -35,6 +38,11 @@ final voiceSessionProvider = ChangeNotifierProvider<VoiceSession>((ref) {
   final session = VoiceSession(
     ref.watch(repositoryProvider),
     controller.e2eeClient,
+    participantUser: (channel, participant) =>
+        participant == null || participant is LocalParticipant
+            ? controller.currentState.user
+            : knownVoiceParticipantUser(
+                controller.currentState, channel, participant.identity),
     voiceStatePublisher: ({required selfMute, required selfDeaf}) =>
         controller.gateway.setSelfVoiceState(
       selfMute: selfMute,
@@ -66,6 +74,87 @@ final voiceSessionProvider = ChangeNotifierProvider<VoiceSession>((ref) {
   });
   return session;
 });
+
+KaedeUser? knownVoiceParticipantUser(
+  MobileState state,
+  KaedeChannel channel,
+  String identity, {
+  GuildMember? targetMember,
+}) {
+  EntityRef reference;
+  try {
+    reference = EntityRef.parse(identity);
+  } on FormatException {
+    return null;
+  }
+  if (state.user?.ref == reference) return state.user;
+  final profile = state.userProfiles[reference];
+  if (profile != null) return profile;
+  final member = targetMember ??
+      guildMemberByRef(
+        state.guildMembers[channel.guildRef] ?? const <GuildMember>[],
+        reference,
+      );
+  if (member != null) return member.user;
+  for (final user in channel.recipients) {
+    if (user.ref == reference) return user;
+  }
+  for (final dm in state.dms) {
+    for (final user in dm.recipients) {
+      if (user.ref == reference) return user;
+    }
+  }
+  return null;
+}
+
+/// iOS shows a single remote video, or a participant's avatar while waiting
+/// for video. A local share would show the phone recording its own PiP.
+({Participant participant, VideoTrack? track})? selectPipTarget({
+  required LocalParticipant? local,
+  required Map<String, RemoteParticipant> remotes,
+  required Iterable<String> watchedScreens,
+  required bool localSpeaking,
+}) {
+  RemoteVideoTrack? video(RemoteParticipant person, TrackSource source) {
+    for (final publication in person.videoTrackPublications) {
+      if (publication.source != source ||
+          publication.muted ||
+          !publication.enabled ||
+          !publication.subscribed) {
+        continue;
+      }
+      final track = publication.track;
+      if (track != null && !track.isDisposed) return track;
+    }
+    return null;
+  }
+
+  for (final identity in watchedScreens) {
+    final person = remotes[identity];
+    if (person == null) continue;
+    final share = video(person, TrackSource.screenShareVideo);
+    if (share != null) return (participant: person, track: share);
+  }
+
+  RemoteParticipant? speaker;
+  ({Participant participant, VideoTrack track})? camera;
+  for (final person in remotes.values) {
+    final track = video(person, TrackSource.camera);
+    if (person.isSpeaking) {
+      if (track != null) return (participant: person, track: track);
+      speaker ??= person;
+    } else if (track != null) {
+      camera ??= (participant: person, track: track);
+    }
+  }
+  if (speaker != null) return (participant: speaker, track: null);
+  if (localSpeaking && local != null) return (participant: local, track: null);
+  if (camera != null) return camera;
+  if (remotes.isNotEmpty) {
+    return (participant: remotes.values.first, track: null);
+  }
+  return local == null ? null : (participant: local, track: null);
+}
 
 class _FrameKeyOptions extends rtc.KeyProviderOptions {
   _FrameKeyOptions()
@@ -515,18 +604,22 @@ final class VoiceSession extends ChangeNotifier {
   VoiceSession(
     this._repository,
     this._e2eeClient, {
+    required KaedeUser? Function(KaedeChannel, Participant?) participantUser,
     required MobileVoiceStatePublisher voiceStatePublisher,
     VoiceBackgroundService backgroundService = const VoiceBackgroundService(),
-  })  : _voiceStatePublisher = voiceStatePublisher,
+  })  : _participantUser = participantUser,
+        _voiceStatePublisher = voiceStatePublisher,
         _backgroundService = backgroundService {
     videoPip = VideoPip(onChanged: () {
       _adaptiveVideo?.setVideoVisible(_appActive || videoPip.active);
       _notify();
     });
+    addListener(_syncPip);
     unawaited(_loadMediaQuality());
   }
 
   late final VideoPip videoPip;
+  final KaedeUser? Function(KaedeChannel, Participant?) _participantUser;
   final KaedeRepository _repository;
   final Future<MobileE2EEClient> Function() _e2eeClient;
   final MobileVoiceStatePublisher _voiceStatePublisher;
@@ -906,6 +999,8 @@ final class VoiceSession extends ChangeNotifier {
     final isAndroid =
         !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
     final retainService = recovering && _backgroundServiceActive;
+    // During teardown an end event must cancel only the intended call.
+    _callRef = callRef;
     await _disposeRoom(
       notify: false,
       silent: force,
@@ -914,7 +1009,6 @@ final class VoiceSession extends ChangeNotifier {
     if (generation != _generation) return;
     _screen = false;
     _channel = target;
-    _callRef = callRef;
     _connecting = true;
     _error = null;
     _activeElsewhereClient = null;
@@ -1172,8 +1266,8 @@ final class VoiceSession extends ChangeNotifier {
             (event) => _observeSpeakers(room, event.speakers))
         ..on<TrackSubscribedEvent>((event) {
           if (_room != room) return;
-          if (_deafened) unawaited(event.publication.disable());
           if (event.track is RemoteAudioTrack) {
+            if (_deafened) unawaited(event.publication.disable());
             unawaited(_applyVolume(
               event.participant.identity,
               event.track as RemoteAudioTrack,
@@ -2432,6 +2526,7 @@ final class VoiceSession extends ChangeNotifier {
     _soundboardPlayer = null;
     _adaptiveVideo?.close();
     _adaptiveVideo = null;
+    _watchedScreens = const [];
     videoPip.configure(null);
     _videoNotice = null;
     _room = null;
@@ -2552,16 +2647,57 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   bool _pipAllowed = false;
+  List<String> _watchedScreens = const [];
+
+  void setWatchedScreens(Iterable<Participant> participants) {
+    if (_disposed || defaultTargetPlatform != TargetPlatform.iOS) return;
+    _watchedScreens = participants
+        .whereType<RemoteParticipant>()
+        .map((participant) => participant.identity)
+        .toList(growable: false);
+    _syncPip();
+  }
+
   void allowPip(bool allowed) {
     _pipAllowed = allowed;
-    videoPip.configure(joined && allowed ? pipTrack : null);
+    _syncPip();
+    _adaptiveVideo?.setVideoVisible(_appActive || videoPip.active);
+  }
+
+  void _syncPip() {
+    final room = _room;
+    final channel = _channel;
+    if (!_pipAllowed || !joined || room == null || channel == null) {
+      videoPip.configure(null);
+      return;
+    }
+    if (defaultTargetPlatform != TargetPlatform.iOS) {
+      videoPip.configure(pipTrack);
+      return;
+    }
+    final local = room.localParticipant;
+    final localSpeaking = _microphoneShouldPublish && local?.isSpeaking == true;
+    final target = selectPipTarget(
+      local: local,
+      remotes: room.remoteParticipants,
+      watchedScreens: _watchedScreens,
+      localSpeaking: localSpeaking,
+    );
+    final person = target?.participant;
+    final user = _participantUser(channel, person);
+    final name = user?.name ?? person?.name ?? '';
+    videoPip.configure(target?.track, avatar: (
+      initial: name.trim().characters.firstOrNull?.toUpperCase() ?? '?',
+      image: user == null
+          ? null
+          : publicAssetUri(user.ref.domain, user.avatarHash,
+              variant: 'thumbnail_128'),
+      speaking: person == local ? localSpeaking : person?.isSpeaking == true,
+    ));
   }
 
   void _notify() {
-    if (!_disposed) {
-      videoPip.configure(joined && _pipAllowed ? pipTrack : null);
-      notifyListeners();
-    }
+    if (!_disposed) notifyListeners();
   }
 
   Future<void>? _pendingDisposal;
@@ -2620,6 +2756,7 @@ final class VoiceSession extends ChangeNotifier {
     _soundboardPlayer = null;
     _adaptiveVideo?.close();
     _adaptiveVideo = null;
+    _watchedScreens = const [];
     videoPip.configure(null);
     _videoNotice = null;
     // A touch belongs to this room. Its release may arrive during recovery.

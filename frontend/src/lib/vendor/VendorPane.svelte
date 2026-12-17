@@ -1,8 +1,8 @@
 <script lang="ts">
   import { untrack } from 'svelte';
-  import { api, ApiError, userErrorMessage } from '$lib/api/client';
-  import type { Pane, Entry } from './panes';
-  let { pane }: { pane: Pane } = $props();
+  import { api } from '$lib/api/client';
+  import { paneError, type GenericPane, type Entry } from './panes';
+  let { pane }: { pane: GenericPane } = $props();
   let rows = $state<Entry[]>(untrack(() => pane.records.map((row) => ({ ...row }))));
   let busy = $state(false);
   let message = $state('');
@@ -35,15 +35,7 @@
       }
     } catch (error) {
       failed = true;
-      if (
-        error instanceof ApiError &&
-        error.code === 'VENDOR_CONFIGURATION_INVALID' &&
-        typeof error.detail.reason === 'string'
-      )
-        message = error.detail.reason;
-      else if (error instanceof ApiError && error.code === 'VENDOR_CONFIGURATION_STALE')
-        message = 'Another administrator saved changes. Refresh the page before editing.';
-      else message = userErrorMessage(error, 'Could not complete this request.');
+      message = paneError(error);
     } finally {
       busy = false;
     }

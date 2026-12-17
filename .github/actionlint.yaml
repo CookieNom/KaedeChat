@@ -1,4 +1,5 @@
-# GitHub-hosted runner missing from actionlint 1.7.12's built-in labels.
+# Runner labels missing from actionlint 1.7.12's built-in list.
 self-hosted-runner:
   labels:
     - xcode-27
+    - nomac
