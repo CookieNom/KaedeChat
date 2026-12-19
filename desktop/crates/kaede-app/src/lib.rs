@@ -373,10 +373,18 @@ impl AccountRuntime {
             initial.emojis.insert(emoji.key(), emoji);
         }
         for preference in guild_notifications {
-            initial.guild_notification_levels.insert(
-                EntityRef::new(preference.guild_id, preference.guild_domain),
-                preference.level,
-            );
+            let guild_ref = EntityRef::new(preference.guild_id, preference.guild_domain);
+            initial
+                .guild_notification_levels
+                .insert(guild_ref.clone(), preference.level);
+            let expires_at = preference
+                .mute_expires_at
+                .as_deref()
+                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                .map(|dt| dt.with_timezone(&chrono::Utc));
+            if preference.muted && expires_at.is_none_or(|expires| expires > chrono::Utc::now()) {
+                initial.guild_muted.insert(guild_ref, expires_at);
+            }
         }
         let state = Arc::new(RwLock::new(initial));
 
@@ -1075,10 +1083,18 @@ impl AccountRuntime {
             refreshed.emojis.insert(emoji.key(), emoji);
         }
         for preference in guild_notifications {
-            refreshed.guild_notification_levels.insert(
-                EntityRef::new(preference.guild_id, preference.guild_domain),
-                preference.level,
-            );
+            let guild_ref = EntityRef::new(preference.guild_id, preference.guild_domain);
+            refreshed
+                .guild_notification_levels
+                .insert(guild_ref.clone(), preference.level);
+            let expires_at = preference
+                .mute_expires_at
+                .as_deref()
+                .and_then(|raw| chrono::DateTime::parse_from_rfc3339(raw).ok())
+                .map(|dt| dt.with_timezone(&chrono::Utc));
+            if preference.muted && expires_at.is_none_or(|expires| expires > chrono::Utc::now()) {
+                refreshed.guild_muted.insert(guild_ref, expires_at);
+            }
         }
 
         let visible = refreshed.channels.keys().cloned().collect::<HashSet<_>>();
@@ -1796,6 +1812,13 @@ fn notification_for_event(
     }
     let channel = state.channels.get(&message.channel_key())?;
     if let Some(guild) = channel.guild_key() {
+        if state
+            .guild_muted
+            .get(&guild)
+            .is_some_and(|expires| expires.is_none_or(|ts| ts > chrono::Utc::now()))
+        {
+            return None;
+        }
         let level = state
             .guild_notification_levels
             .get(&guild)
@@ -2133,9 +2156,9 @@ mod tests {
         tokio::fs::write(&future, b"future").await?;
         tokio::fs::create_dir(&non_file).await?;
         std::fs::File::open(&stale)?
-            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(60 * 60))?;
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_hours(1))?;
         std::fs::File::open(&future)?
-            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60 * 60))?;
+            .set_modified(std::time::SystemTime::now() + std::time::Duration::from_hours(1))?;
 
         let unusable = unusable_public_asset_entries(vec![
             ("fresh".to_owned(), fresh.to_string_lossy().into_owned()),
@@ -2335,11 +2358,13 @@ mod tests {
 
         for field in ["grant", "channel_domain"] {
             let mut invalid = event.clone();
-            invalid
-                .d
-                .as_object_mut()
-                .expect("event object")
-                .remove(field);
+            assert!(
+                invalid
+                    .d
+                    .as_object_mut()
+                    .and_then(|data| data.remove(field))
+                    .is_some()
+            );
             assert!(voice_reauthorization(&invalid).is_none(), "{field}");
         }
         for (correlation, allowed) in [

@@ -1,6 +1,6 @@
 # Infrastructure modernization plan
 
-**Proposed design, revised 2026-12-17.** This plan describes future work.
+**Proposed design, revised 2026-12-19.** This plan describes future work.
 The [operator guide](operator.md) covers the running system. The original
 research dates from 2026-10-27. Treat version numbers as candidates until
 the release tests pass.
@@ -28,6 +28,7 @@ is a future extension of Production.
 
 [Profiles](#2-profiles-and-ownership) · [Providers](#3-infrastructure-providers) ·
 [Platform](#4-provisioning-and-kubernetes-platform) · [Rollouts](#5-shared-deployment-engine) ·
+[Existing instances](#migrating-existing-instances) ·
 [Compose](#6-community-with-docker-compose) · [Tilt](#7-development-and-tilt) ·
 [Images](#8-release-images-and-distribution) · [Networking](#9-single-region-networking) ·
 [Recovery](#10-data-availability-and-recovery) · [Installer](#11-installer-and-updates)
@@ -337,20 +338,86 @@ them before any restore cutover. `rollback` applies the same compatibility
 checks as automatic recovery. It must refuse an unsafe rollback even with
 `--yes`.
 
-### Bringing existing installations under management
+### Migrating existing instances
 
-Import `.env`, `.kaede-kubernetes.json` and the live `kaede-release` before
-making changes. Verify the domain, keys, cluster identity, volume bindings
-and migration history. Preserve the existing `kaede` field manager and use
-[kubectl server-side apply](../deploy/kubernetes/manage.py#L95-L106).
-Report ownership conflicts instead of silently taking over another operator's
-resources. Keep the existing database, edge and CNI through adoption.
+**Keep the existing instance identity and data.** Reserve `kaedectl init`
+for new installations. The commands below describe the proposed migration
+workflow. Until it ships, follow the [current operator guide](operator.md).
 
-Rehearse on an isolated restored copy. Require no unintended creates,
-updates, replacements or deletions, unchanged volume identities and an
-empty second plan. Test an interrupted adoption and a return to `manage.py`
-before changing the database or platform. Replace the update timer only
-after the new owner has been verified.
+| Starting point | Migration path | Expected interruption |
+|---|---|---|
+| K3s or Kubernetes managed by `setup.sh` and `manage.py` | Adopt the running namespace with `kaedectl migrate from-setup`. Keep the current hosts, images, PostgreSQL StatefulSet, storage, networking and nginx. | No workload restart during adoption. Plan the first signed upgrade separately. |
+| Older Docker Compose project | Inspect the named project and [import its legacy export](#move-a-legacy-compose-installation). | Maintenance during final export, restore and verification. |
+| Changing clusters or moving between Community and Production | Use `kaedectl backup create` and `kaedectl restore` with an [encrypted recovery set](#portable-encrypted-recovery-set) and an empty target. For Community to Production, `kaedectl migrate compose-to-kubernetes` coordinates the move. | Measure the copy and restore time in rehearsal. Include outstanding uploads and service startup. |
+| Existing Tilt environment | Use [the development database migration](#7-development-and-tilt) for each namespace that needs its data preserved. | Stop the affected development workloads during import. |
+
+#### Adopt an existing Kubernetes instance
+
+1. **Inspect before changing anything.** Read `.env`, `.kaede-kubernetes.json`
+   and the [live release record](../deploy/kubernetes/manage.py#L432-L449).
+   Verify the cluster UID, context, namespace, bound volumes, running images
+   and database revision. Compare the migration hashes with the deployed
+   source. A [failed source update](../deploy/auto-update.sh#L192-L211) can
+   leave Git ahead of the running instance. If the baseline is missing or
+   inconsistent, stop for reconciliation and establish it under maintenance.
+2. **Preview the import.** Show a redacted mapping to Production's
+   `kaede.yaml` and per-role Secrets. Preserve the domain, federation
+   identity, application, gateway and safety evidence keys, storage
+   credentials, optional features and unknown settings. Flag unresolved
+   values and ownership conflicts. Never generate replacements for missing
+   durable keys. Keep the original files, checkout and images available.
+3. **Rehearse and pause automation.** Restore a verified backup in isolation
+   and rehearse the handover there before touching the live instance.
+   Record the update mode, schedule, jitter and backup hook before stopping
+   the old timer or cron job. `make auto-update-disable` keeps notifications
+   running. [`deploy/install-auto-update.sh stop`](../deploy/install-auto-update.sh#L149-L159)
+   stops the timer and changes `.env`. Wait for active jobs to finish,
+   acquire the deployment lock and recheck the preview against live state.
+4. **Transfer management only.** After confirmation, record the imported
+   configuration and release history. Retain the [`kaede` field manager](../deploy/kubernetes/manage.py#L95-L106)
+   and existing Secret references. Require unchanged workloads and volume
+   bindings, healthy services and an empty `kaedectl plan` against the
+   imported release. Skip Pulumi, schema migrations and cluster changes.
+5. **Move to signed releases.** Match the deployed revision and migration
+   history to a supported upgrade path. Identify any intermediate releases
+   and [release-specific prerequisites](operator.md#release-specific-migrations)
+   before scheduling downtime. Run the first `kaedectl upgrade` manually
+   using the [rollout procedure](#rollout-and-failure-handling). Schedule
+   [CNPG import](#postgresql-and-object-storage) and any edge or network
+   changes as separate operations with their own recovery points.
+
+#### Move a legacy Compose installation
+
+Use the [existing inspection and export procedure](operator.md#migrate-an-existing-compose-instance)
+with the exact project name. The export stops the source. Its `backup.json`,
+`operator.env`, database dump and volume archives are unencrypted. Protect
+the staging directory, back up external S3 separately and verify checksums
+and component versions. The current [legacy restore](../deploy/kubernetes/legacy.py#L175-L214)
+requires a fresh Kubernetes namespace and matching images. Complete the
+documented `make deploy` and verify `kaede-release` before adopting that
+namespace. For a Community destination, the new importer must convert the
+export in isolation to the portable format before restoring into empty
+Compose volumes. Preserve the original `.env` with mode `0600`. Keep the
+source stopped during cutover.
+
+#### Verify the handover and recover from failure
+
+For a move, keep the target private and block external delivery. Run
+`kaedectl status` and `kaedectl doctor`. Verify the original domain and
+signing key, owner login, message history, attachments, queued work, gateway
+reconnection and enabled voice features. Open traffic only after these
+checks pass and the source cannot resume writes or contact peers. Verify
+backup scheduling. Restore the previous update policy on the target alone,
+including notification-only or fully disabled operation.
+
+If adoption fails before the first upgrade, verify that the live state is
+unchanged, release the lock and return management to `manage.py`. Restore
+the original update policy only after disabling any new updater.
+For a failed move, restart the unchanged source only after isolating the
+target and confirming it accepted no new writes. After new writes or an
+incompatible schema change, keep writers stopped and follow the
+[recovery procedure](#portable-encrypted-recovery-set). Reconcile changes
+before switching back. Retain the old volumes until recovery is proven.
 
 ## 6. Community with Docker Compose
 
@@ -803,7 +870,7 @@ Integrate and test them together before publication.
 | Infrastructure | Exercise all section 3 targets. Test fresh provisioning, readiness, a second unchanged plan, upgrade and teardown of disposable resources. Test on real infrastructure before declaring support. Keep paid runs opt-in. |
 | Data reliability | Restore encrypted archives after host loss, test point-in-time recovery, inject node and Dragonfly failures, verify objects, identity and pending work. Record RPO and RTO by topology. |
 | Operations | Run edge and certificate tests, verify redaction, alerts, optional Infisical outage and rotation, monitoring, trace export and Kyverno audit and enforcement. Include a minimal install with all optional services off. |
-| Migration | Rehearse existing Kubernetes adoption, legacy Compose import, Community-to-Production migration and every supported upgrade source. Verify the old tooling can take over at the documented recovery point. |
+| Migration | Rehearse the [existing instance paths](#migrating-existing-instances) and every supported upgrade source. Interrupt adoption and restore, retry safely and verify fallback before new writes. Check that the update policy survives without duplicate timers and a second adoption makes no changes. |
 
 ### Release decisions and evidence
 

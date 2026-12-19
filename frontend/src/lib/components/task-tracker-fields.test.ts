@@ -46,6 +46,7 @@ const fields: TrackerField[] = [
   { id: 'estimate', name: 'Estimate', type: 'number', options: [] },
   { id: 'notes', name: 'Notes', type: 'textarea', options: [] },
   { id: 'labels', name: 'Labels', type: 'multiselect', options: ['Design', 'Engineering'] },
+  { id: 'discussion', name: 'Discussion', type: 'comments', options: [] },
   { id: 'files', name: 'Files', type: 'attachments', options: [] }
 ];
 it('saves typed custom values with a new task and keeps multiline text', () => {
@@ -62,6 +63,7 @@ it('saves typed custom values with a new task and keeps multiline text', () => {
     flushSync();
   }
   enter('input[maxlength="200"]', 'Ship it');
+  enter('#field-discussion', 'Ready for review');
   enter('#field-size', 'Large', 'change');
   enter('#field-estimate', '2.5');
   enter('#field-notes', 'First line\nSecond line');
@@ -74,6 +76,7 @@ it('saves typed custom values with a new task and keeps multiline text', () => {
     expect.objectContaining({
       title: 'Ship it',
       custom_values: {
+        discussion: ['Ready for review'],
         size: 'Large',
         estimate: 2.5,
         notes: 'First line\nSecond line',

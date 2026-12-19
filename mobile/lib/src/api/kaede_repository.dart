@@ -601,6 +601,8 @@ final class KaedeRepository {
 
   Future<Map<String, Object?>> settings() =>
       api.getJson('/api/v1/users/@me/settings');
+  Future<UserSettings> userSettings() async =>
+      UserSettings.fromJson(await settings());
   Future<GuildNavigation> guildNavigation() async => GuildNavigation.fromJson(
         await api.getJson('/api/v1/users/@me/guild-navigation'),
       );
@@ -1984,17 +1986,82 @@ final class KaedeRepository {
         '/api/v1/guilds/${guild.wire}/channels/${channel.wire}/webhooks',
         data: <String, Object?>{'name': name},
       );
-  Future<Map<String, Object?>> guildNotificationSettings(EntityRef guild) =>
-      api.getJson('/api/v1/guilds/${guild.wire}/notification-settings');
   Future<List<Map<String, Object?>>> guildNotificationSettingsList() =>
       api.getList('/api/v1/users/@me/guild-notification-settings');
-  Future<Map<String, Object?>> updateGuildNotificationSettings(
-          EntityRef guild, String level) =>
-      api.sendJson(
-        'PUT',
-        '/api/v1/guilds/${guild.wire}/notification-settings',
-        data: <String, Object?>{'level': level},
+  Future<List<GuildNotificationSettings>>
+      allGuildNotificationSettings() async =>
+          (await guildNotificationSettingsList())
+              .map(GuildNotificationSettings.fromJson)
+              .toList();
+  Future<GuildNotificationSettings> guildNotificationSettings(
+    EntityRef guild,
+  ) async =>
+      GuildNotificationSettings.fromJson(
+        await api.getJson('/api/v1/guilds/${guild.wire}/notification-settings'),
+        fallbackGuild: guild,
       );
+  Future<GuildNotificationSettings> updateGuildNotificationSettings(
+    EntityRef guild, {
+    String? level,
+    bool? muted,
+    DateTime? muteExpiresAt,
+    bool includeMuteExpiresAt = false,
+    bool? suppressEveryone,
+    bool? suppressRoles,
+    bool? mobilePush,
+  }) async {
+    final data = <String, Object?>{
+      if (level != null) 'level': level,
+      if (muted != null) 'muted': muted,
+      if (includeMuteExpiresAt || muteExpiresAt != null)
+        'mute_expires_at': muteExpiresAt?.toUtc().toIso8601String(),
+      if (suppressEveryone != null) 'suppress_everyone': suppressEveryone,
+      if (suppressRoles != null) 'suppress_roles': suppressRoles,
+      if (mobilePush != null) 'mobile_push': mobilePush,
+    };
+    final response = await api.sendJson(
+      'PUT',
+      '/api/v1/guilds/${guild.wire}/notification-settings',
+      data: data,
+    );
+    final merged = response.containsKey('guild_id')
+        ? response
+        : <String, Object?>{...response, ...data};
+    return GuildNotificationSettings.fromJson(merged, fallbackGuild: guild);
+  }
+
+  Future<List<Map<String, Object?>>> guildPrivacySettingsList() =>
+      api.getList('/api/v1/users/@me/guild-privacy-settings');
+  Future<List<GuildPrivacySettings>> allGuildPrivacySettings() async =>
+      (await guildPrivacySettingsList())
+          .map(GuildPrivacySettings.fromJson)
+          .toList();
+  Future<GuildPrivacySettings> guildPrivacySettings(
+    EntityRef guild, {
+    bool defaultAllowDirectMessages = true,
+  }) async =>
+      GuildPrivacySettings.fromJson(
+        await api.getJson('/api/v1/guilds/${guild.wire}/privacy-settings'),
+        fallbackGuild: guild,
+        defaultAllowDirectMessages: defaultAllowDirectMessages,
+      );
+  Future<GuildPrivacySettings> updateGuildPrivacySettings(
+    EntityRef guild, {
+    required bool allowDirectMessages,
+  }) async {
+    final data = <String, Object?>{
+      'allow_direct_messages': allowDirectMessages,
+    };
+    final response = await api.sendJson(
+      'PUT',
+      '/api/v1/guilds/${guild.wire}/privacy-settings',
+      data: data,
+    );
+    final merged = response.containsKey('guild_id')
+        ? response
+        : <String, Object?>{...response, ...data};
+    return GuildPrivacySettings.fromJson(merged, fallbackGuild: guild);
+  }
 
   Future<Map<String, Object?>> voiceToken(
     EntityRef channel, {

@@ -5,6 +5,7 @@ from typing import Annotated, cast
 
 import structlog
 from fastapi import APIRouter, Depends, Header, HTTPException, Response, status
+from fastapi.params import Depends as DependsParam
 from redis.asyncio import Redis
 from sqlalchemy import delete, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -27,6 +28,7 @@ from app.chat.guild_revision import (
     wake_queued_guild_federation,
 )
 from app.chat.hierarchy import highest_role, require_can_manage_member, require_can_manage_role
+from app.chat.notification_policy import active_guild_mute, is_guild_muted, normalize_utc
 from app.chat.payloads import (
     channel_payload,
     guild_payload,
@@ -39,10 +41,12 @@ from app.chat.permissions import (
     require_bot_channel_grant,
     require_permissions,
 )
+from app.chat.privacy import lock_dm_privacy
 from app.chat.schemas import (
     ChannelCreate,
     GuildCreate,
     GuildNotificationSettingsUpdate,
+    GuildPrivacySettingsUpdate,
     OverwritePut,
     RoleCreate,
 )
@@ -65,9 +69,11 @@ from app.db.models import (
     Guild,
     GuildMember,
     GuildNotificationSetting,
+    GuildPrivacySetting,
     Role,
     Sticker,
     User,
+    UserSettings,
 )
 from app.federation.guild_management import (
     guild_management_dict_body,
@@ -604,13 +610,51 @@ async def get_guild(
     }
 
 
+def default_guild_notification_settings_payload(
+    guild_id: int,
+    guild_domain: str,
+) -> dict[str, object]:
+    return {
+        "guild_id": str(guild_id),
+        "guild_domain": guild_domain,
+        "level": "mentions",
+        "muted": False,
+        "mute_expires_at": None,
+        "suppress_everyone": False,
+        "suppress_roles": False,
+        "mobile_push": True,
+    }
+
+
 def guild_notification_settings_payload(
     setting: GuildNotificationSetting,
-) -> dict[str, str]:
+    *,
+    now: datetime | None = None,
+) -> dict[str, object]:
+    is_muted, expires_at = active_guild_mute(
+        bool(getattr(setting, "muted", False)),
+        getattr(setting, "mute_expires_at", None),
+        now=now,
+    )
     return {
         "guild_id": str(setting.guild_id),
         "guild_domain": setting.guild_domain,
         "level": setting.level,
+        "muted": is_muted,
+        "mute_expires_at": expires_at.isoformat() if expires_at is not None else None,
+        "suppress_everyone": bool(getattr(setting, "suppress_everyone", False)),
+        "suppress_roles": bool(getattr(setting, "suppress_roles", False)),
+        "mobile_push": bool(getattr(setting, "mobile_push", True)),
+    }
+
+
+def guild_privacy_settings_payload(
+    setting: GuildPrivacySetting,
+) -> dict[str, object]:
+    return {
+        "guild_id": str(setting.guild_id),
+        "guild_domain": setting.guild_domain,
+        "allow_direct_messages": bool(setting.allow_direct_messages),
     }
 
 
@@ -618,7 +662,8 @@ def guild_notification_settings_payload(
 async def list_guild_notification_settings(
     auth: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
-) -> list[dict[str, str]]:
+) -> list[dict[str, object]]:
+    now = datetime.now(UTC)
     settings = await session.scalars(
         select(GuildNotificationSetting)
         .where(
@@ -630,7 +675,7 @@ async def list_guild_notification_settings(
             GuildNotificationSetting.guild_id,
         )
     )
-    return [guild_notification_settings_payload(setting) for setting in settings]
+    return [guild_notification_settings_payload(setting, now=now) for setting in settings]
 
 
 @router.get("/guilds/{guild_id}/notification-settings")
@@ -639,7 +684,7 @@ async def get_guild_notification_settings(
     auth: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
-) -> dict[str, str]:
+) -> dict[str, object]:
     guild_number, guild_domain = guild_id.resolve(settings.domain)
     membership = await session.get(
         GuildMember,
@@ -652,11 +697,7 @@ async def get_guild_notification_settings(
         (auth.user.id, auth.user.origin_domain, guild_number, guild_domain),
     )
     if preference is None:
-        return {
-            "guild_id": str(guild_number),
-            "guild_domain": guild_domain,
-            "level": "mentions",
-        }
+        return default_guild_notification_settings_payload(guild_number, guild_domain)
     return guild_notification_settings_payload(preference)
 
 
@@ -667,7 +708,8 @@ async def put_guild_notification_settings(
     auth: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
-) -> dict[str, str]:
+    redis: Redis = Depends(get_redis),
+) -> dict[str, object]:
     guild_number, guild_domain = guild_id.resolve(settings.domain)
     membership = await session.scalar(
         select(GuildMember)
@@ -681,6 +723,7 @@ async def put_guild_notification_settings(
     )
     if membership is None:
         raise HTTPException(status_code=404, detail={"code": "GUILD_NOT_FOUND"})
+    now = datetime.now(UTC)
     preference = await session.get(
         GuildNotificationSetting,
         (auth.user.id, auth.user.origin_domain, guild_number, guild_domain),
@@ -692,13 +735,164 @@ async def put_guild_notification_settings(
             user_is_local=True,
             guild_id=guild_number,
             guild_domain=guild_domain,
-            level=payload.level,
+            level="mentions",
+            muted=False,
+            mute_expires_at=None,
+            suppress_everyone=False,
+            suppress_roles=False,
+            mobile_push=True,
+        )
+        session.add(preference)
+    elif preference.muted and not is_guild_muted(
+        preference.muted, preference.mute_expires_at, now=now
+    ):
+        preference.muted = False
+        preference.mute_expires_at = None
+
+    fields_set = payload.model_fields_set
+    if "level" in fields_set and payload.level is not None:
+        preference.level = payload.level
+    if "suppress_everyone" in fields_set and payload.suppress_everyone is not None:
+        preference.suppress_everyone = payload.suppress_everyone
+    if "suppress_roles" in fields_set and payload.suppress_roles is not None:
+        preference.suppress_roles = payload.suppress_roles
+    if "mobile_push" in fields_set and payload.mobile_push is not None:
+        preference.mobile_push = payload.mobile_push
+
+    if "muted" in fields_set and payload.muted is False:
+        preference.muted = False
+        preference.mute_expires_at = None
+    elif "mute_expires_at" in fields_set:
+        if payload.mute_expires_at is None:
+            if "muted" in fields_set and payload.muted is True:
+                preference.muted = True
+            preference.mute_expires_at = None
+        else:
+            normalized_expiry = normalize_utc(payload.mute_expires_at)
+            if normalized_expiry <= now:
+                preference.muted = False
+                preference.mute_expires_at = None
+            else:
+                preference.muted = True
+                preference.mute_expires_at = normalized_expiry
+    elif "muted" in fields_set and payload.muted is True:
+        preference.muted = True
+        preference.mute_expires_at = None
+
+    await session.commit()
+    rendered = guild_notification_settings_payload(preference, now=now)
+    if not isinstance(redis, DependsParam):
+        await publish_dispatch(
+            redis,
+            user_topic(auth.user.origin_domain, auth.user.id),
+            "GUILD_NOTIFICATION_SETTINGS_UPDATE",
+            rendered,
+        )
+    return rendered
+
+
+@router.get("/users/@me/guild-privacy-settings")
+async def list_guild_privacy_settings(
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+) -> list[dict[str, object]]:
+    privacy_rows = await session.scalars(
+        select(GuildPrivacySetting)
+        .where(
+            GuildPrivacySetting.user_id == auth.user.id,
+            GuildPrivacySetting.user_domain == auth.user.origin_domain,
+        )
+        .order_by(
+            GuildPrivacySetting.guild_domain,
+            GuildPrivacySetting.guild_id,
+        )
+    )
+    return [guild_privacy_settings_payload(row) for row in privacy_rows]
+
+
+@router.get("/guilds/{guild_id}/privacy-settings")
+async def get_guild_privacy_settings(
+    guild_id: EntityRef,
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    guild_number, guild_domain = guild_id.resolve(settings.domain)
+    membership = await session.get(
+        GuildMember,
+        (guild_number, guild_domain, auth.user.id, auth.user.origin_domain),
+    )
+    if membership is None:
+        raise HTTPException(status_code=404, detail={"code": "GUILD_NOT_FOUND"})
+    preference = await session.get(
+        GuildPrivacySetting,
+        (auth.user.id, auth.user.origin_domain, guild_number, guild_domain),
+    )
+    if preference is not None:
+        return guild_privacy_settings_payload(preference)
+    user_settings = await session.get(
+        UserSettings,
+        (auth.user.id, auth.user.origin_domain),
+    )
+    default_allow = (
+        True if user_settings is None else bool(getattr(user_settings, "default_guild_dms", True))
+    )
+    return {
+        "guild_id": str(guild_number),
+        "guild_domain": guild_domain,
+        "allow_direct_messages": default_allow,
+    }
+
+
+@router.put("/guilds/{guild_id}/privacy-settings")
+async def put_guild_privacy_settings(
+    guild_id: EntityRef,
+    payload: GuildPrivacySettingsUpdate,
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+    redis: Redis = Depends(get_redis),
+) -> dict[str, object]:
+    guild_number, guild_domain = guild_id.resolve(settings.domain)
+    await lock_dm_privacy(session, auth.user)
+    membership = await session.scalar(
+        select(GuildMember)
+        .where(
+            GuildMember.guild_id == guild_number,
+            GuildMember.guild_domain == guild_domain,
+            GuildMember.user_id == auth.user.id,
+            GuildMember.user_domain == auth.user.origin_domain,
+        )
+        .with_for_update()
+    )
+    if membership is None:
+        raise HTTPException(status_code=404, detail={"code": "GUILD_NOT_FOUND"})
+    preference = await session.get(
+        GuildPrivacySetting,
+        (auth.user.id, auth.user.origin_domain, guild_number, guild_domain),
+    )
+    if preference is None:
+        preference = GuildPrivacySetting(
+            user_id=auth.user.id,
+            user_domain=auth.user.origin_domain,
+            user_is_local=True,
+            guild_id=guild_number,
+            guild_domain=guild_domain,
+            allow_direct_messages=payload.allow_direct_messages,
         )
         session.add(preference)
     else:
-        preference.level = payload.level
+        preference.allow_direct_messages = payload.allow_direct_messages
     await session.commit()
-    return guild_notification_settings_payload(preference)
+    rendered = guild_privacy_settings_payload(preference)
+    if not isinstance(redis, DependsParam):
+        await publish_dispatch(
+            redis,
+            user_topic(auth.user.origin_domain, auth.user.id),
+            "GUILD_PRIVACY_SETTINGS_UPDATE",
+            rendered,
+        )
+    return rendered
 
 
 @router.post("/guilds/{guild_id}/channels", status_code=status.HTTP_201_CREATED)

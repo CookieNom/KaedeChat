@@ -427,6 +427,12 @@ Dio _cannedClient(
       } else if (path ==
           '/api/v1/guilds/1@chat.example/notification-settings') {
         data = <String, Object?>{'level': 'mentions'};
+      } else if (path == '/api/v1/guilds/1@chat.example/privacy-settings') {
+        data = <String, Object?>{
+          'guild_id': '1',
+          'guild_domain': 'chat.example',
+          'allow_direct_messages': true,
+        };
       } else if (method == 'PATCH' &&
           path == '/api/v1/guilds/1@chat.example/channels') {
         // Batch reorder: an empty success body is a valid response.

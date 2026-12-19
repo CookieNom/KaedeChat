@@ -187,6 +187,48 @@ describe('realtime read-state reduction', () => {
   it('absent channel metadata', () => {
     expect(applyIncomingMessage([], message(), currentUser, null)).toEqual([]);
   });
+
+  it('increments mention_count only for effective mentions and respects @everyone/@role suppressions', () => {
+    const massMention = message({
+      mention_user_refs: [{ id: '1', origin_domain: 'home.test' }],
+      direct_mention_user_refs: [],
+      mention_everyone: true
+    });
+    expect(
+      applyIncomingMessage([initial], massMention, currentUser, guildChannel, {
+        suppressEveryone: true
+      })[0]
+    ).toMatchObject({ unread: true, mention_count: 0 });
+    expect(
+      applyIncomingMessage([initial], massMention, currentUser, guildChannel, {
+        suppressEveryone: false
+      })[0]
+    ).toMatchObject({ unread: true, mention_count: 1 });
+
+    const roleMention = message({
+      mention_user_refs: [{ id: '1', origin_domain: 'home.test' }],
+      direct_mention_user_refs: [],
+      mention_role_refs: [{ id: '9', origin_domain: 'home.test' }]
+    });
+    expect(
+      applyIncomingMessage([initial], roleMention, currentUser, guildChannel, {
+        suppressRoles: true,
+        memberRoleIds: ['9']
+      })[0]
+    ).toMatchObject({ unread: true, mention_count: 0 });
+
+    const directWithSuppressedEveryone = message({
+      mention_user_refs: [{ id: '1', origin_domain: 'home.test' }],
+      direct_mention_user_refs: [{ id: '1', origin_domain: 'home.test' }],
+      mention_everyone: true
+    });
+    expect(
+      applyIncomingMessage([initial], directWithSuppressedEveryone, currentUser, guildChannel, {
+        suppressEveryone: true,
+        suppressRoles: true
+      })[0]
+    ).toMatchObject({ unread: true, mention_count: 1 });
+  });
 });
 
 it('ignores an older cross-device read update without losing newer mentions', () => {

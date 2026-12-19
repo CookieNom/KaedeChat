@@ -9489,5 +9489,78 @@
   "ui_agree_to_the_terms_of_service_and_privacy_pol_b2e2a2e4": "Agree to the Terms of Service and Privacy Policy to create an account.",
   "@ui_agree_to_the_terms_of_service_and_privacy_pol_b2e2a2e4": {
     "description": "Interface text in lib/src/features/auth/auth_screen.dart"
-  }
+  },
+  "guild_mark_server_read": "Mark Server Read",
+  "guild_mark_server_read_empty": "No unread messages or mentions",
+  "guild_mute_server": "Mute Server",
+  "guild_unmute_server": "Unmute Server",
+  "guild_mute_named": "Mute {guild}",
+  "@guild_mute_named": {
+    "placeholders": {
+      "guild": {
+        "type": "String"
+      }
+    }
+  },
+  "guild_mute_helper": "Silence notifications from this server and hide unread dots. Direct mentions still show a badge.",
+  "guild_mute_duration_title": "Mute Duration",
+  "guild_mute_15m": "For 15 Minutes",
+  "guild_mute_1h": "For 1 Hour",
+  "guild_mute_3h": "For 3 Hours",
+  "guild_mute_8h": "For 8 Hours",
+  "guild_mute_24h": "For 24 Hours",
+  "guild_mute_indefinite": "Until I turn it back on",
+  "guild_muted_until": "Muted until {time}",
+  "@guild_muted_until": {
+    "placeholders": {
+      "time": {
+        "type": "String"
+      }
+    }
+  },
+  "guild_muted_indefinitely": "Muted until you turn it back on",
+  "guild_notification_settings": "Notification Settings",
+  "guild_notification_settings_title": "Notification Settings — {guild}",
+  "@guild_notification_settings_title": {
+    "placeholders": {
+      "guild": {
+        "type": "String"
+      }
+    }
+  },
+  "guild_notifications_paused_notice": "Notifications are paused while this server is muted.",
+  "guild_notify_all_helper": "Notify me for every new message in this server.",
+  "guild_notify_mentions_helper": "Only notify me when I’m mentioned.",
+  "guild_notify_nothing_helper": "Never send notifications for this server. Unread indicators and mention badges still appear.",
+  "guild_suppress_everyone": "Suppress @everyone and @here",
+  "guild_suppress_everyone_helper": "Stop @everyone and @here from showing mention badges or sending mention notifications.",
+  "guild_suppress_roles": "Suppress All Role @mentions",
+  "guild_suppress_roles_helper": "Stop @role mentions from showing mention badges or sending mention notifications.",
+  "guild_mobile_push": "Mobile Push Notifications",
+  "guild_mobile_push_helper": "Send push notifications to your mobile devices for allowed alerts in this server.",
+  "guild_mobile_push_disabled_reason": "Unavailable while server notifications are turned off or muted.",
+  "guild_privacy_settings": "Privacy Settings",
+  "guild_privacy_settings_title": "Privacy Settings — {guild}",
+  "@guild_privacy_settings_title": {
+    "placeholders": {
+      "guild": {
+        "type": "String"
+      }
+    }
+  },
+  "guild_direct_messages": "Direct Messages",
+  "guild_direct_messages_helper": "Allow direct messages from other members in this server.",
+  "guild_privacy_global_friends_notice": "Your account privacy is currently set to Friends only, so non-friends in this server still cannot message you.",
+  "guild_privacy_global_everyone_notice": "Your account privacy currently allows everyone to message you regardless of server settings.",
+  "guild_privacy_use_shared_servers": "Use server-based DM privacy",
+  "guild_privacy_save_failed": "Could not update server privacy settings.",
+  "guild_notifications_save_failed": "Could not update server notification settings.",
+  "privacy_default_guild_dms": "Default server direct messages",
+  "privacy_default_guild_dms_helper": "Allow members in servers you join to send you direct messages by default.",
+  "privacy_apply_default_dms_title": "Apply to existing servers?",
+  "privacy_apply_default_dms_description": "Choose whether this change should update all of your current servers or only servers you join from now on.",
+  "privacy_apply_existing_servers": "Apply to Existing Servers",
+  "privacy_apply_existing_servers_hint": "Update every server you are currently in to match this setting.",
+  "privacy_only_new_servers": "Only New Servers",
+  "privacy_only_new_servers_hint": "Keep your current per-server settings unchanged."
 }

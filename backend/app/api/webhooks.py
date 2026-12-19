@@ -3387,6 +3387,14 @@ async def edit_webhook_message(
             {"id": str(user_id), "origin_domain": domain}
             for user_id, domain in resolved_mentions.recipients
         ]
+        direct_user_set = {
+            (user_id, domain.lower()) for user_id, domain in resolved_mentions.user_recipients
+        }
+        direct_mention_refs = [
+            {"id": str(user_id), "origin_domain": domain}
+            for user_id, domain in resolved_mentions.recipients
+            if (user_id, domain.lower()) in direct_user_set
+        ]
         message.mention_user_refs = mention_refs
         message.mention_role_refs = [
             {"id": str(role_id), "origin_domain": domain}
@@ -3405,10 +3413,12 @@ async def edit_webhook_message(
                 channel_id=message.channel_id,
                 channel_domain=message.channel_domain,
                 mention_user_refs=mention_refs,
+                direct_mention_user_refs=direct_mention_refs,
             )
             session.add(projection)
         else:
             projection.mention_user_refs = mention_refs
+            projection.direct_mention_user_refs = direct_mention_refs
     added_attachments: list[Attachment] = []
     removed_attachments: list[Attachment] = []
     if "attachment_ids" in payload.model_fields_set:

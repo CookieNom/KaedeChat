@@ -41,7 +41,11 @@ import type {
   ThreadMember,
   UserSummary
 } from '$lib/chat/types';
-import { browserNotifications } from '$lib/notifications/browser.svelte';
+import {
+  browserNotifications,
+  type GuildNotificationPreference
+} from '$lib/notifications/browser.svelte';
+import { guildPrivacy, type GuildPrivacySettings } from '$lib/stores/guild-privacy.svelte';
 import {
   applyIncomingMessage,
   applyReadStateDispatch,
@@ -166,6 +170,22 @@ function storeMessageDispatch(message: Message): void {
 
 function applyEntityDispatch(dispatch: Dispatch): void {
   const eventName = dispatch.t as string;
+  if (eventName === 'GUILD_NOTIFICATION_SETTINGS_UPDATE') {
+    const update = dispatch.d as GuildNotificationPreference;
+    if (
+      update &&
+      typeof update.guild_id === 'string' &&
+      typeof update.guild_domain === 'string' &&
+      typeof update.level === 'string'
+    ) {
+      browserNotifications.upsertGuildSettings?.(update);
+    }
+    return;
+  }
+  if (eventName === 'GUILD_PRIVACY_SETTINGS_UPDATE') {
+    guildPrivacy.upsertOverride(dispatch.d as GuildPrivacySettings);
+    return;
+  }
   if (eventName === 'DM_CONSENT_UPDATE') {
     const update = dispatch.d as Channel;
     chatEntities.channels.update(entityKey(update), (room) => ({
@@ -251,7 +271,8 @@ function applyEntityDispatch(dispatch: Dispatch): void {
           chatEntities.readStates.values,
           message,
           chatEntities.currentUser,
-          channel ?? null
+          channel ?? null,
+          browserNotifications.mentionOptionsForChannel?.(channel ?? null, chatEntities.currentUser)
         )
       );
       return;

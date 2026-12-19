@@ -144,7 +144,31 @@ class GuildUpdate(RequestModel):
 
 
 class GuildNotificationSettingsUpdate(RequestModel):
-    level: Literal["all", "mentions", "none"]
+    level: Literal["all", "mentions", "none"] | None = None
+    muted: bool | None = None
+    mute_expires_at: datetime | None = None
+    suppress_everyone: bool | None = None
+    suppress_roles: bool | None = None
+    mobile_push: bool | None = None
+
+    @model_validator(mode="after")
+    def validate_notification_patch(self) -> GuildNotificationSettingsUpdate:
+        if not self.model_fields_set:
+            raise ValueError("at least one guild notification setting field is required")
+        for field_name in (
+            "level",
+            "muted",
+            "suppress_everyone",
+            "suppress_roles",
+            "mobile_push",
+        ):
+            if field_name in self.model_fields_set and getattr(self, field_name) is None:
+                raise ValueError(f"{field_name} cannot be null")
+        return self
+
+
+class GuildPrivacySettingsUpdate(RequestModel):
+    allow_direct_messages: bool
 
 
 class GuildOwnershipTransfer(RequestModel):

@@ -1762,3 +1762,38 @@ async def test_bot_tracker_media_requires_task_and_attachment_scopes(monkeypatch
         )
     assert denied.value.status_code == 403
     action.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_task_comments_are_optional_and_server_attributed():
+    field = {"id": "notes", "type": "comments", "name": "Notes"}
+    context = SimpleNamespace(board=SimpleNamespace(custom_fields=[field]))
+    validate = tracker_service.validated_custom_values
+    args = (None, None, settings(), context, user())
+    assert await validate(*args, {}) == {}
+    saved = await validate(*args, {"notes": [" Hello "]})
+    entry = saved["notes"][0]
+    assert entry["actor"] == "8@home.example"
+    assert entry["text"] == "Hello"
+    assert await validate(*args, {}, saved) == saved
+    for invalid in ([], [" "], [entry], [{**entry, "actor": "1@home.example"}]):
+        with pytest.raises(HTTPException):
+            await validate(*args, {"notes": invalid}, saved if invalid != [entry] else {})
+
+
+def test_task_report_keeps_original_attachment_actor_after_move():
+    from app.tracker.activity import record_activity, task_evidence
+
+    files = [{"name": "File", "url": "https://example.com/private", "type": "file"}]
+    task = TrackerTask(custom_values={"files": files})
+    record_activity(task, user(), ["Created task"], {})
+    previous = task.custom_values
+    task.custom_values = {"proof": files}
+    record_activity(task, user(user_id=9), [], previous)
+    record_activity(task, user(user_id=10), [], parts=("title",))
+    evidence = task_evidence(task, [])
+    assert evidence["task_editors"][-1]["actor"] == "10@home.example"
+    assert evidence["task_attachments"][0]["actor"] == "8@home.example"
+    assert evidence["task_attachments"][0]["field"] == "proof"
+    assert evidence["task_activity"][-2]["actor"] == "9@home.example"
+    assert "private" not in str(evidence)

@@ -1,4 +1,4 @@
-import { isMentionRecipient } from '$lib/chat/mentions';
+import { isEffectiveMention, type EffectiveMentionOptions } from '$lib/chat/mentions';
 import { compareEntityRefs } from '$lib/chat/refs';
 import type { Channel, Message, ReadStateStatus, UserSummary } from '$lib/chat/types';
 
@@ -42,7 +42,8 @@ export function applyIncomingMessage(
   readStates: ReadStateStatus[],
   message: Message,
   currentUser: UserSummary | null,
-  channel: ReadStateChannel | null
+  channel: ReadStateChannel | null,
+  mentionOptions?: EffectiveMentionOptions
 ): ReadStateStatus[] {
   if (
     !currentUser ||
@@ -50,7 +51,11 @@ export function applyIncomingMessage(
   ) {
     return readStates;
   }
-  const mentioned = isMentionRecipient(message, currentUser);
+  const mentioned = isEffectiveMention(
+    message,
+    currentUser,
+    channel?.guild_id === null ? { localDomain: currentUser.origin_domain } : mentionOptions
+  );
   const existing = readStates.some(
     (state) =>
       state.channel_id === message.channel_id && state.channel_domain === message.channel_domain

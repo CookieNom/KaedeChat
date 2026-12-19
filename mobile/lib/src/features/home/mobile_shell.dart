@@ -33,6 +33,7 @@ import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
 import 'package:kaede_mobile/src/features/guild/announcement_management_tab.dart';
 import 'package:kaede_mobile/src/features/guild/guild_invite_dialog.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart';
+import 'package:kaede_mobile/src/features/guild/guild_member_settings_sheets.dart';
 import 'package:kaede_mobile/src/features/guild/onboarding_screen.dart';
 import 'package:kaede_mobile/src/features/guild/scheduled_events_tab.dart';
 import 'package:kaede_mobile/src/features/home/conversation_pane.dart';
@@ -4773,7 +4774,9 @@ final class _ServerRail extends ConsumerWidget {
                       ),
                 ),
                 unread: state.dms.any(
-                  (dm) => (state.unreadCounts[dm.ref] ?? 0) > 0,
+                  (dm) =>
+                      (state.unreadCounts[dm.ref] ?? 0) > 0 ||
+                      (state.mentionCounts[dm.ref] ?? 0) > 0,
                 ),
                 activeColor: context.kaede.coral,
                 child: Icon(
@@ -4817,23 +4820,27 @@ final class _ServerRail extends ConsumerWidget {
                           child: Builder(
                             builder: (context) {
                               final guild = guildByRef[item.guild];
-                              return guild == null
-                                  ? SizedBox.shrink()
-                                  : _RailButton(
-                                      label: guild.name,
-                                      active: guild.ref == state.selectedGuild,
-                                      onTap: () => onOpenGuild(guild),
-                                      badge: _guildMentions(state, guild),
-                                      unread: _guildUnread(state, guild),
-                                      child: GuildIcon(
-                                        guild: guild,
-                                        size: 48,
-                                        borderRadius:
-                                            guild.ref == state.selectedGuild
-                                                ? 15
-                                                : 24,
-                                      ),
-                                    );
+                              if (guild == null) return SizedBox.shrink();
+                              final selected = guild.ref == state.selectedGuild;
+                              void openQuickActions() => _openGuildQuickActions(
+                                    context,
+                                    guild,
+                                    state.user?.ref,
+                                  );
+                              return _RailButton(
+                                label: guild.name,
+                                active: selected,
+                                onTap: () => onOpenGuild(guild),
+                                onLongPress: openQuickActions,
+                                onSecondaryTap: openQuickActions,
+                                badge: _guildMentions(state, guild),
+                                unread: _guildUnread(state, guild),
+                                child: GuildIcon(
+                                  guild: guild,
+                                  size: 48,
+                                  borderRadius: selected ? 15 : 24,
+                                ),
+                              );
                             },
                           ),
                         ),
@@ -4963,6 +4970,10 @@ final class _GuildRailFolder extends StatelessWidget {
                 label: guild.name,
                 active: guild.ref == state.selectedGuild,
                 onTap: () => onOpenGuild(guild),
+                onLongPress: () =>
+                    _openGuildQuickActions(context, guild, state.user?.ref),
+                onSecondaryTap: () =>
+                    _openGuildQuickActions(context, guild, state.user?.ref),
                 badge: _guildMentions(state, guild),
                 unread: _guildUnread(state, guild),
                 size: 42,
@@ -5594,34 +5605,7 @@ final class _GuildBrowser extends ConsumerWidget {
         isOwner || guild.allows(Permission.createEvents);
     final canManageExternalEvents =
         isOwner || guild.allows(Permission.manageEvents);
-    final canOpenSettings = isOwner ||
-        guild.allows(Permission.manageGuild) ||
-        guild.allows(Permission.manageChannels) ||
-        guild.allows(Permission.manageRoles) ||
-        guild.allows(Permission.kickMembers) ||
-        guild.allows(Permission.banMembers) ||
-        guild.allows(Permission.moderateMembers) ||
-        guild.allows(Permission.banInstances) ||
-        guild.allows(Permission.manageAutoModeration) ||
-        guild.allows(Permission.createGuildExpressions) ||
-        guild.allows(Permission.manageGuildExpressions) ||
-        guild.allows(Permission.manageWebhooks) ||
-        guild.allows(Permission.viewAuditLog) ||
-        guildHasEffectiveChannelPermission(
-          guild,
-          Permission.manageChannels,
-          isOwner: false,
-        ) ||
-        guildHasEffectiveChannelPermission(
-          guild,
-          Permission.manageRoles,
-          isOwner: false,
-        ) ||
-        guildHasEffectiveChannelPermission(
-          guild,
-          Permission.manageWebhooks,
-          isOwner: false,
-        );
+    final canOpenSettings = _canOpenGuildManagement(guild, state.user?.ref);
     final banner = publicAssetUri(guild.ref.domain, guild.bannerHash,
         variant: 'thumbnail_1024');
     final canCreateScheduledEvents = canCreateExternalEvents ||
@@ -5674,6 +5658,8 @@ final class _GuildBrowser extends ConsumerWidget {
       child: Column(
         children: [
           _GuildHeader(
+            state: state,
+            controller: controller,
             guild: guild,
             banner: banner,
             onCreateEvent: canCreateScheduledEvents
@@ -5885,132 +5871,333 @@ final class _GuildBrowser extends ConsumerWidget {
   }
 }
 
+void _openGuildQuickActions(
+  BuildContext context,
+  KaedeGuild guild,
+  EntityRef? userRef,
+) {
+  final canManage = _canOpenGuildManagement(guild, userRef);
+  unawaited(
+    showGuildQuickActionsSheet(
+      context,
+      guild: guild,
+      onOpenServerSettings: canManage
+          ? () => Navigator.of(context).push(
+                MaterialPageRoute<void>(
+                  builder: (_) => GuildManagementScreen(guild: guild),
+                ),
+              )
+          : null,
+    ),
+  );
+}
+
+bool _canOpenGuildManagement(KaedeGuild guild, EntityRef? userRef) {
+  final isOwner = userRef != null && userRef == guild.ownerRef;
+  return isOwner ||
+      guild.allows(Permission.manageGuild) ||
+      guild.allows(Permission.manageChannels) ||
+      guild.allows(Permission.manageRoles) ||
+      guild.allows(Permission.kickMembers) ||
+      guild.allows(Permission.banMembers) ||
+      guild.allows(Permission.moderateMembers) ||
+      guild.allows(Permission.banInstances) ||
+      guild.allows(Permission.manageAutoModeration) ||
+      guild.allows(Permission.createGuildExpressions) ||
+      guild.allows(Permission.manageGuildExpressions) ||
+      guild.allows(Permission.manageWebhooks) ||
+      guild.allows(Permission.viewAuditLog) ||
+      guildHasEffectiveChannelPermission(
+        guild,
+        Permission.manageChannels,
+        isOwner: false,
+      ) ||
+      guildHasEffectiveChannelPermission(
+        guild,
+        Permission.manageRoles,
+        isOwner: false,
+      ) ||
+      guildHasEffectiveChannelPermission(
+        guild,
+        Permission.manageWebhooks,
+        isOwner: false,
+      );
+}
+
 /// Guild banner with the name overlaid, collapsing to a flat header when the
 /// guild has no banner set.
 final class _GuildHeader extends StatelessWidget {
   const _GuildHeader({
+    required this.state,
+    required this.controller,
     required this.guild,
     required this.banner,
     required this.onCreateEvent,
     required this.onSettings,
   });
 
+  final MobileState state;
+  final MobileController controller;
   final KaedeGuild guild;
   final Uri? banner;
   final VoidCallback? onCreateEvent;
   final VoidCallback? onSettings;
 
+  Future<void> _handleMenuSelection(
+    BuildContext context,
+    String value, {
+    required bool hasUnread,
+  }) async {
+    final labels = L10n.of(context);
+    switch (value) {
+      case 'mark-read':
+        if (!hasUnread) return;
+        try {
+          await controller.markGuildRead(guild.ref);
+        } on Object catch (error) {
+          if (!context.mounted) return;
+          showActionFeedback(
+            context,
+            userFacingError(error, summary: labels.chat_mark_read_failed),
+            error: true,
+          );
+        }
+      case 'mute':
+        final choice = await showGuildMuteDurationSheet(context);
+        if (choice == null || !context.mounted) return;
+        try {
+          await controller.updateGuildNotificationSettings(
+            guild.ref,
+            muted: true,
+            muteExpiresAt: muteExpiryForChoice(choice),
+            includeMuteExpiresAt: true,
+          );
+        } on Object catch (error) {
+          if (!context.mounted) return;
+          showActionFeedback(
+            context,
+            userFacingError(
+              error,
+              summary: labels.guild_notifications_save_failed,
+            ),
+            error: true,
+          );
+        }
+      case 'unmute':
+        try {
+          await controller.updateGuildNotificationSettings(
+            guild.ref,
+            muted: false,
+            muteExpiresAt: null,
+            includeMuteExpiresAt: true,
+          );
+        } on Object catch (error) {
+          if (!context.mounted) return;
+          showActionFeedback(
+            context,
+            userFacingError(
+              error,
+              summary: labels.guild_notifications_save_failed,
+            ),
+            error: true,
+          );
+        }
+      case 'notifications':
+        await showGuildNotificationSettingsSheet(context, guild: guild);
+      case 'privacy':
+        await showGuildPrivacySettingsSheet(context, guild: guild);
+      case 'create-event':
+        onCreateEvent?.call();
+      case 'settings':
+        onSettings?.call();
+      case 'leave':
+        await confirmAndLeaveGuild(context, controller, guild);
+    }
+  }
+
   @override
-  Widget build(BuildContext context) => SizedBox(
-        height: banner == null ? 66 : 128,
-        child: Stack(
-          fit: StackFit.expand,
-          children: [
-            if (banner != null)
-              CachedNetworkImage(
-                imageUrl: '$banner',
-                fit: BoxFit.cover,
-                errorWidget: (_, __, ___) => SizedBox.shrink(),
-              ),
-            if (banner != null)
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  gradient: LinearGradient(
-                    begin: Alignment.topCenter,
-                    end: Alignment.bottomCenter,
-                    colors: [Color(0x33000000), Color(0xF01D1B19)],
-                  ),
+  Widget build(BuildContext context) {
+    final labels = L10n.of(context);
+    final hasUnread = guildHasUnreadOrMentions(state, guild);
+    final settings = state.guildNotificationSettingsFor(guild.ref);
+    final isMuted = settings.isMuted();
+    final muteSubtitle = formatGuildMuteSubtitle(context, settings);
+    final isOwner = state.user?.ref == guild.ownerRef;
+    final hasExtraActions =
+        onCreateEvent != null || onSettings != null || !isOwner;
+    return SizedBox(
+      height: banner == null ? 66 : 128,
+      child: Stack(
+        fit: StackFit.expand,
+        children: [
+          if (banner != null)
+            CachedNetworkImage(
+              imageUrl: '$banner',
+              fit: BoxFit.cover,
+              errorWidget: (_, __, ___) => SizedBox.shrink(),
+            ),
+          if (banner != null)
+            DecoratedBox(
+              decoration: BoxDecoration(
+                gradient: LinearGradient(
+                  begin: Alignment.topCenter,
+                  end: Alignment.bottomCenter,
+                  colors: [Color(0x33000000), Color(0xF01D1B19)],
                 ),
               ),
-            Positioned(
-              left: 16,
-              right: 8,
-              bottom: 0,
-              top: banner == null ? 0 : null,
-              child: Row(
-                children: [
-                  if (banner == null) ...[
-                    GuildIcon(guild: guild, size: 34, borderRadius: 11),
-                    SizedBox(width: 10),
-                  ],
-                  Expanded(
-                    child: Column(
-                      mainAxisAlignment: MainAxisAlignment.center,
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        Text(
-                          guild.name,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            fontSize: banner == null ? 17 : 21,
-                            fontWeight: FontWeight.w800,
-                            letterSpacing: -.3,
-                          ),
+            ),
+          Positioned(
+            left: 16,
+            right: 8,
+            bottom: 0,
+            top: banner == null ? 0 : null,
+            child: Row(
+              children: [
+                if (banner == null) ...[
+                  GuildIcon(guild: guild, size: 34, borderRadius: 11),
+                  SizedBox(width: 10),
+                ],
+                Expanded(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        guild.name,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          fontSize: banner == null ? 17 : 21,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: -.3,
                         ),
-                        Text(
-                          guild.description?.trim().isNotEmpty == true
-                              ? guild.description!.trim()
-                              : guild.ref.domain.value,
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis,
-                          style: TextStyle(
-                            color: context.kaede.muted,
-                            fontSize: 11.5,
-                          ),
+                      ),
+                      Text(
+                        guild.description?.trim().isNotEmpty == true
+                            ? guild.description!.trim()
+                            : guild.ref.domain.value,
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: context.kaede.muted,
+                          fontSize: 11.5,
                         ),
-                      ],
+                      ),
+                    ],
+                  ),
+                ),
+                PopupMenuButton<String>(
+                  tooltip: labels.ui_server_menu_7435ca49,
+                  onSelected: (value) => unawaited(
+                    _handleMenuSelection(
+                      context,
+                      value,
+                      hasUnread: hasUnread,
                     ),
                   ),
-                  if (onSettings != null || onCreateEvent != null)
-                    PopupMenuButton<String>(
-                      tooltip: L10n.of(context).ui_server_menu_7435ca49,
-                      onSelected: (value) {
-                        if (value == 'create-event') onCreateEvent?.call();
-                        if (value == 'settings') onSettings?.call();
-                      },
-                      itemBuilder: (_) => [
-                        if (onCreateEvent != null)
-                          PopupMenuItem(
-                            value: 'create-event',
-                            child: ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.event_available_outlined),
-                              title: Text(
-                                  L10n.of(context).ui_create_event_2890a125),
-                            ),
-                          ),
-                        if (onSettings != null)
-                          PopupMenuItem(
-                            value: 'settings',
-                            child: ListTile(
-                              contentPadding: EdgeInsets.zero,
-                              leading: Icon(Icons.settings_outlined),
-                              title: Text(
-                                  L10n.of(context).ui_server_settings_29034fa3),
-                            ),
-                          ),
-                      ],
-                      style: IconButton.styleFrom(
-                        backgroundColor: banner == null
-                            ? Colors.transparent
-                            : Colors.black26,
+                  itemBuilder: (_) => [
+                    PopupMenuItem(
+                      value: 'mark-read',
+                      enabled: hasUnread,
+                      child: ListTile(
+                        enabled: hasUnread,
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.done_all_rounded),
+                        title: Text(labels.guild_mark_server_read),
+                        subtitle: hasUnread
+                            ? null
+                            : Text(labels.guild_mark_server_read_empty),
                       ),
-                      icon: Icon(Icons.keyboard_arrow_down_rounded, size: 21),
                     ),
-                ],
-              ),
+                    PopupMenuItem(
+                      value: isMuted ? 'unmute' : 'mute',
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: Icon(
+                          isMuted
+                              ? Icons.notifications_active_outlined
+                              : Icons.notifications_off_outlined,
+                        ),
+                        title: Text(
+                          isMuted
+                              ? labels.guild_unmute_server
+                              : labels.guild_mute_server,
+                        ),
+                        subtitle:
+                            muteSubtitle == null ? null : Text(muteSubtitle),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'notifications',
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.notifications_outlined),
+                        title: Text(labels.guild_notification_settings),
+                      ),
+                    ),
+                    PopupMenuItem(
+                      value: 'privacy',
+                      child: ListTile(
+                        contentPadding: EdgeInsets.zero,
+                        leading: const Icon(Icons.shield_outlined),
+                        title: Text(labels.guild_privacy_settings),
+                      ),
+                    ),
+                    if (hasExtraActions) const PopupMenuDivider(),
+                    if (onCreateEvent != null)
+                      PopupMenuItem(
+                        value: 'create-event',
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.event_available_outlined),
+                          title: Text(labels.ui_create_event_2890a125),
+                        ),
+                      ),
+                    if (onSettings != null)
+                      PopupMenuItem(
+                        value: 'settings',
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: const Icon(Icons.settings_outlined),
+                          title: Text(labels.ui_server_settings_29034fa3),
+                        ),
+                      ),
+                    if (!isOwner)
+                      PopupMenuItem(
+                        value: 'leave',
+                        child: ListTile(
+                          contentPadding: EdgeInsets.zero,
+                          leading: Icon(
+                            Icons.logout_rounded,
+                            color: context.kaede.danger,
+                          ),
+                          title: Text(
+                            labels.ui_leave_guild_a37329a3,
+                            style: TextStyle(color: context.kaede.danger),
+                          ),
+                        ),
+                      ),
+                  ],
+                  style: IconButton.styleFrom(
+                    backgroundColor:
+                        banner == null ? Colors.transparent : Colors.black26,
+                  ),
+                  icon: Icon(Icons.keyboard_arrow_down_rounded, size: 21),
+                ),
+              ],
             ),
-            if (banner != null)
-              Positioned(
-                left: 0,
-                right: 0,
-                bottom: 0,
-                child: Divider(height: 1, color: context.kaede.border),
-              ),
-          ],
-        ),
-      );
+          ),
+          if (banner != null)
+            Positioned(
+              left: 0,
+              right: 0,
+              bottom: 0,
+              child: Divider(height: 1, color: context.kaede.border),
+            ),
+        ],
+      ),
+    );
+  }
 }
 
 final class GuildChannelsHeader extends StatelessWidget {
@@ -7559,6 +7746,8 @@ final class _RailButton extends StatelessWidget {
     required this.label,
     required this.active,
     required this.onTap,
+    this.onLongPress,
+    this.onSecondaryTap,
     this.badge = 0,
     this.unread = false,
     this.child,
@@ -7572,6 +7761,8 @@ final class _RailButton extends StatelessWidget {
   final String label;
   final bool active;
   final VoidCallback onTap;
+  final VoidCallback? onLongPress;
+  final VoidCallback? onSecondaryTap;
   final int badge;
   final bool unread;
   final Widget? child;
@@ -7598,7 +7789,7 @@ final class _RailButton extends StatelessWidget {
               duration: Duration(milliseconds: 180),
               curve: Curves.easeOutCubic,
               width: 4,
-              height: active ? size * .6 : (unread || badge > 0 ? 8.0 : 0.0),
+              height: active ? size * .6 : (unread ? 8.0 : 0.0),
               decoration: BoxDecoration(
                 color: context.kaede.text,
                 borderRadius: BorderRadius.horizontal(
@@ -7625,6 +7816,8 @@ final class _RailButton extends StatelessWidget {
                   ),
                   child: InkWell(
                     onTap: onTap,
+                    onLongPress: onLongPress,
+                    onSecondaryTap: onSecondaryTap,
                     child: SizedBox.square(
                       dimension: size,
                       child: child ??
@@ -7782,14 +7975,23 @@ final class _UnreadMarker extends StatelessWidget {
       );
 }
 
-int _guildMentions(MobileState state, KaedeGuild guild) => guild.channels.fold(
-      0,
-      (count, channel) => count + (state.mentionCounts[channel.ref] ?? 0),
-    );
+int _guildMentions(MobileState state, KaedeGuild guild) {
+  var total = guild.channels.fold(
+    0,
+    (count, channel) => count + (state.mentionCounts[channel.ref] ?? 0),
+  );
+  for (final thread in state.threads) {
+    if (thread.guildRef == guild.ref) {
+      total += state.mentionCounts[thread.ref] ?? 0;
+    }
+  }
+  return total;
+}
 
-bool _guildUnread(MobileState state, KaedeGuild guild) => guild.channels.any(
-      (channel) => (state.unreadCounts[channel.ref] ?? 0) > 0,
-    );
+bool _guildUnread(MobileState state, KaedeGuild guild) {
+  if (state.isGuildMuted(guild.ref)) return false;
+  return guildHasUnreadOrMentions(state, guild);
+}
 
 final class _FriendsPage extends ConsumerStatefulWidget {
   const _FriendsPage({required this.onOpenChat});

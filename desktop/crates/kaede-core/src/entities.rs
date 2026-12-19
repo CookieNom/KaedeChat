@@ -528,11 +528,17 @@ pub struct ReadState {
     pub mention_count: u32,
 }
 
+const fn default_guild_dms_by_default() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct UserSettings {
     pub locale: String,
     pub theme: String,
     pub dm_privacy: String,
+    #[serde(default = "default_guild_dms_by_default")]
+    pub default_guild_dms: bool,
     #[serde(default)]
     pub notification_settings: Value,
 }

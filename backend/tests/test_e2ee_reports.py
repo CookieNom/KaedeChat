@@ -1760,7 +1760,7 @@ async def test_task_report_requires_board_access_and_omits_file_urls(
 ) -> None:
     domain = "alpha.localhost"
     session = AsyncMock()
-    session.get.return_value = SimpleNamespace(
+    task = SimpleNamespace(
         channel_id=2,
         channel_domain=domain,
         guild_id=1,
@@ -1768,9 +1768,28 @@ async def test_task_report_requires_board_access_and_omits_file_urls(
         creator_id=7,
         creator_domain=domain,
         title="Saved task",
+        number=42,
+        position=1,
+        priority="high",
+        assignee_id=None,
+        completed_at=None,
+        due_at=None,
+        activity={"events": [{"actor": "8@alpha.localhost", "changes": ["Changed title"]}]},
         description="Details",
-        custom_values={"files": [{"url": "https://example.com/private"}]},
+        custom_values={
+            "files": [{"name": "Proof", "type": "file", "url": "https://example.com/private"}],
+            "status": ["Ready"],
+            "approved": False,
+        },
     )
+    fields = [
+        {"id": "files", "name": "Evidence", "type": "attachments"},
+        {"id": "status", "name": "Review", "type": "multiselect"},
+        {"id": "approved", "name": "Approved", "type": "checkbox"},
+    ]
+    result = Mock()
+    result.one_or_none.return_value = (task, fields, "OPS", "Planned")
+    session.execute.return_value = result
     access = AsyncMock()
     permissions = AsyncMock(side_effect=HTTPException(status_code=403))
     monkeypatch.setattr(admin_portal, "load_channel_access", access)
@@ -1788,6 +1807,18 @@ async def test_task_report_requires_board_access_and_omits_file_urls(
     assert access.await_args.args[-1] == f"2@{domain}"
     permissions.side_effect = None
     evidence, _ = await admin_portal.content_report_evidence(*args)
+    task.title = "Edited"
+    task.custom_values["status"].clear()
+    task.custom_values["files"][0]["name"] = "Changed"
+    task.activity["events"][0]["changes"].clear()
+    fields[1]["name"] = "Renamed"
+    snapshot = cast(dict[str, Any], evidence["task_snapshot"])
+    assert snapshot["fields"][0]["value"] == [{"name": "Proof", "type": "file"}]
+    assert snapshot["fields"][1]["name"] == "Review"
+    assert snapshot["fields"][1]["value"] == ["Ready"]
+    assert snapshot["fields"][2]["value"] is False
     assert evidence["content"] == "Saved task\nDetails"
+    assert evidence["task_activity"][0]["changes"] == ["Changed title"]
+    assert evidence["task_activity"][0]["actor"] == "8@alpha.localhost"
     assert "author_ref" not in evidence
     assert "private" not in json.dumps(evidence)

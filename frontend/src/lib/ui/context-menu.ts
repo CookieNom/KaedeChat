@@ -46,6 +46,67 @@ export function placeContextMenu(element: HTMLElement, pointerX: number, pointer
   element.style.setProperty('bottom', 'auto');
 }
 
+export interface MenuRect {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+export function submenuPosition(
+  parentRect: Pick<MenuRect, 'left' | 'right'>,
+  anchorRect: Pick<MenuRect, 'top'>,
+  submenuWidth: number,
+  submenuHeight: number,
+  viewportWidth: number,
+  viewportHeight: number,
+  margin = 8,
+  gap = 6
+): ContextMenuPosition {
+  const availableRight = viewportWidth - margin;
+  const availableBottom = viewportHeight - margin;
+  const maximumLeft = Math.max(margin, availableRight - submenuWidth);
+  const maximumTop = Math.max(margin, availableBottom - submenuHeight);
+
+  const rightCandidate = parentRect.right + gap;
+  const leftCandidate = parentRect.left - gap - submenuWidth;
+  const preferredLeft =
+    rightCandidate + submenuWidth <= availableRight
+      ? rightCandidate
+      : leftCandidate >= margin
+        ? leftCandidate
+        : maximumLeft;
+
+  return {
+    left: Math.round(Math.min(Math.max(margin, preferredLeft), maximumLeft)),
+    top: Math.round(Math.min(Math.max(margin, anchorRect.top), maximumTop))
+  };
+}
+
+export function placeSubmenu(
+  submenu: HTMLElement,
+  parentMenu: HTMLElement,
+  anchorItem: HTMLElement
+): void {
+  const parentBounds = parentMenu.getBoundingClientRect();
+  const anchorBounds = anchorItem.getBoundingClientRect();
+  const submenuBounds = submenu.getBoundingClientRect();
+  const position = submenuPosition(
+    parentBounds,
+    anchorBounds,
+    submenuBounds.width,
+    submenuBounds.height,
+    window.innerWidth,
+    window.innerHeight
+  );
+  submenu.style.setProperty('left', `${position.left}px`);
+  submenu.style.setProperty('top', `${position.top}px`);
+  submenu.style.setProperty('right', 'auto');
+  submenu.style.setProperty('bottom', 'auto');
+}
+
 const NON_TEXT_INPUT_TYPES = new Set([
   'button',
   'checkbox',

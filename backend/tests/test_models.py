@@ -61,6 +61,19 @@ def test_guild_notification_settings_are_membership_scoped() -> None:
         "guild_id",
         "guild_domain",
     )
+    assert {
+        "level",
+        "muted",
+        "mute_expires_at",
+        "suppress_everyone",
+        "suppress_roles",
+        "mobile_push",
+    } <= set(table.c.keys())
+    assert table.c.muted.nullable is False
+    assert table.c.mute_expires_at.nullable is True
+    assert table.c.suppress_everyone.nullable is False
+    assert table.c.suppress_roles.nullable is False
+    assert table.c.mobile_push.nullable is False
     membership = foreign_key_for_columns(
         "guild_notification_settings",
         ("guild_id", "guild_domain", "user_id", "user_domain"),
@@ -75,6 +88,40 @@ def test_guild_notification_settings_are_membership_scoped() -> None:
     assert "ck_guild_notification_settings_notification_level_value" in constraint_names(
         "guild_notification_settings"
     )
+
+    privacy_table = Base.metadata.tables["guild_privacy_settings"]
+    assert tuple(privacy_table.primary_key.columns.keys()) == (
+        "user_id",
+        "user_domain",
+        "guild_id",
+        "guild_domain",
+    )
+    assert privacy_table.c.allow_direct_messages.nullable is False
+    privacy_membership = foreign_key_for_columns(
+        "guild_privacy_settings",
+        ("guild_id", "guild_domain", "user_id", "user_domain"),
+    )
+    assert tuple(element.target_fullname for element in privacy_membership.elements) == (
+        "guild_members.guild_id",
+        "guild_members.guild_domain",
+        "guild_members.user_id",
+        "guild_members.user_domain",
+    )
+    assert privacy_membership.ondelete == "CASCADE"
+    privacy_local_user = foreign_key_for_columns(
+        "guild_privacy_settings",
+        ("user_id", "user_domain", "user_is_local"),
+    )
+    assert privacy_local_user.ondelete == "CASCADE"
+    assert "ck_guild_privacy_settings_guild_privacy_settings_user_is_local" in constraint_names(
+        "guild_privacy_settings"
+    )
+
+    user_settings = Base.metadata.tables["user_settings"]
+    assert user_settings.c.default_guild_dms.nullable is False
+
+    projections = Base.metadata.tables["message_projections"]
+    assert projections.c.direct_mention_user_refs.nullable is True
 
 
 def test_remote_guild_membership_intents_survive_replica_purge() -> None:

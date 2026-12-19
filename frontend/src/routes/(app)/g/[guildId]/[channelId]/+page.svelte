@@ -195,6 +195,8 @@
   } from '$lib/chat/types';
   import { userDisplayName } from '$lib/chat/users';
   import GuildRail from '$lib/components/GuildRail.svelte';
+  import GuildNotificationModal from '$lib/components/GuildNotificationModal.svelte';
+  import GuildPrivacyModal from '$lib/components/GuildPrivacyModal.svelte';
   import {
     GATEWAY_SESSION_RESET_EVENT,
     type Dispatch,
@@ -250,8 +252,14 @@
     channelUnreadPresentation,
     compactBadgeCount,
     directMessageUnreadCount,
+    guildHasAnyUnreadOrMention,
+    guildHasUnread,
     guildMentionCount
   } from '$lib/notifications/counts';
+  import {
+    browserNotifications,
+    guildMentionOptionsForChannel
+  } from '$lib/notifications/browser.svelte';
   import {
     applyIncomingMessage,
     applyReadStateDispatch,
@@ -2700,7 +2708,21 @@
         } else if (!message.e2ee) {
           speak?.(message, channel ? entityRef(channel) : null);
         }
-        setReadStates(applyIncomingMessage(readStates, message, currentUser, target ?? null));
+        setReadStates(
+          applyIncomingMessage(
+            readStates,
+            message,
+            currentUser,
+            target ?? null,
+            guildMentionOptionsForChannel(
+              target ?? null,
+              currentUser,
+              currentUser
+                ? memberFor(currentUser.id, currentUser.origin_domain)?.role_ids
+                : undefined
+            )
+          )
+        );
       }
     } else if (dispatch.t === 'MESSAGE_REACTION_ADD' || dispatch.t === 'MESSAGE_REACTION_REMOVE') {
       reconcileReactionMutation(dispatch.t, dispatch.d);
@@ -6038,7 +6060,23 @@
     }
   }
 
-  async function messageUser(user: UserSummary) {
+  let headerNotificationModalOpen = $state(false);
+  let headerPrivacyModalOpen = $state(false);
+  let markingGuildHeaderRead = $state(false);
+
+  async function markCurrentGuildRead() {
+    if (!guild || markingGuildHeaderRead || !guildHasAnyUnreadOrMention(readStates, guild)) return;
+    markingGuildHeaderRead = true;
+    try {
+      await markConversationsRead({ guild: entityKey(guild) });
+    } catch (caught) {
+      error = userErrorMessage(caught, $t('guild_mark_read_failed'));
+    } finally {
+      markingGuildHeaderRead = false;
+    }
+  }
+
+  async function messageUser(user: UserSummary): Promise<string | void> {
     if (currentUser && entityKey(user) === entityKey(currentUser)) return;
     if (user.profile_resolved === false) return;
     const generation = loadGeneration;
@@ -6046,6 +6084,7 @@
     const routeChannel = channelId;
     const stillCurrent = () =>
       generation === loadGeneration && routeGuild === guildId && routeChannel === channelId;
+    const fromOpenPopover = () => Boolean(profile && entityKey(profile.user) === entityKey(user));
     try {
       const opened = await api<
         import('$lib/chat/types').Channel | { status: 'queued'; operation_id: string }
@@ -6055,13 +6094,21 @@
       });
       if (!stillCurrent()) return;
       if ('status' in opened) {
-        error = $t('ui_the_direct_message_request_is_queued_with_the_9b04c789');
+        const queuedMessage = $t('ui_the_direct_message_request_is_queued_with_the_9b04c789');
+        if (fromOpenPopover()) return queuedMessage;
+        error = queuedMessage;
         return;
       }
+      profile = null;
       window.location.assign(directMessagePath(opened));
     } catch (caught) {
       if (!stillCurrent()) return;
-      error = userErrorMessage(caught, $t('ui_could_not_open_a_direct_message_try_again_a1c9415b'));
+      const failureMessage = userErrorMessage(
+        caught,
+        $t('ui_could_not_open_a_direct_message_try_again_a1c9415b')
+      );
+      if (fromOpenPopover()) return failureMessage;
+      error = failureMessage;
     }
   }
 
@@ -6637,6 +6684,8 @@
         ? guildChannelPath(guild, channel)
         : guildLandingPath(target, draftAccount)}
     mentionCount={(item) => guildMentionCount(readStates, item)}
+    hasUnread={(item) => guildHasUnread(readStates, item, browserNotifications.isGuildMuted(item))}
+    canMarkRead={(item) => guildHasAnyUnreadOrMention(readStates, item)}
     activeGuildKey={guild ? entityKey(guild) : null}
   />
   <aside
@@ -6659,6 +6708,35 @@
                 <Icon name="chevron-down" size={16} />
               </summary>
               <div class="guild-name-menu-panel">
+                <button
+                  type="button"
+                  disabled={markingGuildHeaderRead ||
+                    !guildHasAnyUnreadOrMention(readStates, guild)}
+                  onclick={(event) => {
+                    event.currentTarget.closest('details')?.removeAttribute('open');
+                    void markCurrentGuildRead();
+                  }}
+                >
+                  <Icon name="check" size={17} />{$t('chat_mark_server_read')}
+                </button>
+                <button
+                  type="button"
+                  onclick={(event) => {
+                    event.currentTarget.closest('details')?.removeAttribute('open');
+                    headerNotificationModalOpen = true;
+                  }}
+                >
+                  <Icon name="bell" size={17} />{$t('guild_notification_settings_action')}
+                </button>
+                <button
+                  type="button"
+                  onclick={(event) => {
+                    event.currentTarget.closest('details')?.removeAttribute('open');
+                    headerPrivacyModalOpen = true;
+                  }}
+                >
+                  <Icon name="lock" size={17} />{$t('guild_privacy_settings_action')}
+                </button>
                 {#if canCreateScheduledEvents}
                   <button
                     type="button"
@@ -8017,6 +8095,15 @@
     onApplicationCommand={usableApplicationCommands.length ? executeContextCommand : undefined}
   />
 {/if}
+
+<GuildNotificationModal
+  guild={headerNotificationModalOpen ? guild : null}
+  onClose={() => (headerNotificationModalOpen = false)}
+/>
+<GuildPrivacyModal
+  guild={headerPrivacyModalOpen ? guild : null}
+  onClose={() => (headerPrivacyModalOpen = false)}
+/>
 
 {#if eventsOpen && guild && currentUser}
   <div use:portal class="channel-dialog-layer">

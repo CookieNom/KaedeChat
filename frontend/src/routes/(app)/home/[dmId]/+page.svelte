@@ -177,7 +177,16 @@
   import { uploadEncryptedChannelFile } from '$lib/e2ee/media';
   import { uploadChannelFile, type PendingUpload } from '$lib/media/uploads';
   import { assetUrl } from '$lib/media/assets';
-  import { directMessageUnreadCount, guildMentionCount } from '$lib/notifications/counts';
+  import {
+    directMessageUnreadCount,
+    guildHasAnyUnreadOrMention,
+    guildHasUnread,
+    guildMentionCount
+  } from '$lib/notifications/counts';
+  import {
+    browserNotifications,
+    guildMentionOptionsForChannel
+  } from '$lib/notifications/browser.svelte';
   import {
     applyIncomingMessage,
     applyReadStateDispatch,
@@ -893,7 +902,15 @@
         } else if (!message.e2ee) {
           speak?.(message, channel ? entityRef(channel) : null);
         }
-        setReadStates(applyIncomingMessage(readStates, message, currentUser, target ?? null));
+        setReadStates(
+          applyIncomingMessage(
+            readStates,
+            message,
+            currentUser,
+            target ?? null,
+            guildMentionOptionsForChannel(target ?? null, currentUser)
+          )
+        );
       }
     } else if (dispatch.t === 'MESSAGE_REACTION_ADD' || dispatch.t === 'MESSAGE_REACTION_REMOVE') {
       reconcileReactionMutation(dispatch.t, dispatch.d);
@@ -3213,6 +3230,8 @@
     {homeUnreadCount}
     guildHref={(target) => guildLandingPath(target, draftAccount)}
     mentionCount={(item) => guildMentionCount(readStates, item)}
+    hasUnread={(item) => guildHasUnread(readStates, item, browserNotifications.isGuildMuted(item))}
+    canMarkRead={(item) => guildHasAnyUnreadOrMention(readStates, item)}
   />
   <aside
     bind:this={mobileNavigationDrawer}

@@ -123,6 +123,7 @@ export const trackerFieldTypes = {
   url: 'Link',
   users: 'People',
   channels: 'Channels',
+  comments: 'Comments',
   attachments: 'Attachments'
 } as const;
 export interface TrackerField {
@@ -137,5 +138,17 @@ export interface TrackerAttachment {
   url?: string;
   type: 'file' | 'image' | 'video' | 'audio';
 }
-export type TrackerFieldValue = string | number | boolean | string[] | TrackerAttachment[] | null;
+export interface TrackerComment {
+  actor: string;
+  at: string;
+  text: string;
+}
+export type TrackerFieldValue =
+  | (TrackerComment | string)[]
+  | string
+  | number
+  | boolean
+  | string[]
+  | TrackerAttachment[]
+  | null;
 export type TrackerValues = Record<string, TrackerFieldValue>;

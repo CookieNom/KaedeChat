@@ -3304,6 +3304,9 @@ void main() {
       bool dmEnabled = true,
       bool mentionsEnabled = true,
       String guildLevel = 'mentions',
+      bool guildMuted = false,
+      bool guildMobilePushEnabled = true,
+      int messageFlags = 0,
     }) =>
         decideLocalMessageNotification(
           authoredByCurrentUser: own,
@@ -3314,6 +3317,9 @@ void main() {
           directMessagesEnabled: dmEnabled,
           mentionsEnabled: mentionsEnabled,
           guildNotificationLevel: guildLevel,
+          guildMuted: guildMuted,
+          guildMobilePushEnabled: guildMobilePushEnabled,
+          messageFlags: messageFlags,
         );
 
     test('suppresses own, visible, and do-not-disturb messages', () {
@@ -3342,6 +3348,166 @@ void main() {
       expect(decide(guildLevel: 'mentions'),
           LocalMessageNotificationDecision.none);
       expect(decide(guildLevel: 'none'), LocalMessageNotificationDecision.none);
+    });
+
+    test('enforces guild mute, mobile push, level none, and silent flag', () {
+      expect(
+        decide(mentioned: true, guildLevel: 'none'),
+        LocalMessageNotificationDecision.none,
+      );
+      expect(
+        decide(mentioned: true, guildMuted: true),
+        LocalMessageNotificationDecision.none,
+      );
+      expect(
+        decide(guildLevel: 'all', guildMuted: true),
+        LocalMessageNotificationDecision.none,
+      );
+      expect(
+        decide(mentioned: true, guildMobilePushEnabled: false),
+        LocalMessageNotificationDecision.none,
+      );
+      expect(
+        decide(guildLevel: 'all', guildMobilePushEnabled: false),
+        LocalMessageNotificationDecision.none,
+      );
+      expect(
+        decide(dm: true, guildMuted: true, guildMobilePushEnabled: false),
+        LocalMessageNotificationDecision.directMessage,
+      );
+      expect(
+        decide(dm: true, messageFlags: messageFlagSuppressNotifications),
+        LocalMessageNotificationDecision.none,
+      );
+      expect(
+        decide(mentioned: true, messageFlags: messageFlagSuppressNotifications),
+        LocalMessageNotificationDecision.none,
+      );
+    });
+
+    test('classifies direct, role, and mass mentions with guild suppressions',
+        () {
+      final self = EntityRef.parse('10@chat.example');
+      final other = EntityRef.parse('20@chat.example');
+      final channel = EntityRef.parse('100@chat.example');
+      final roleRef = EntityRef.parse('5@chat.example');
+      final guildRef = EntityRef.parse('1@chat.example');
+
+      KaedeMessage buildMessage({
+        EntityRef? author,
+        String? content,
+        List<EntityRef>? mentionUsers,
+        List<EntityRef>? directMentionUsers,
+        List<EntityRef> mentionRoles = const <EntityRef>[],
+        bool mentionEveryone = false,
+      }) =>
+          KaedeMessage(
+            ref: EntityRef.parse('900@chat.example'),
+            channelRef: channel,
+            authorRef: author ?? other,
+            content: content,
+            createdAt: DateTime.utc(2026),
+            mentionUserRefs: mentionUsers ?? <EntityRef>[self],
+            directMentionUserRefs: directMentionUsers,
+            mentionRoleRefs: mentionRoles,
+            mentionEveryone: mentionEveryone,
+          );
+
+      final suppressBoth = GuildNotificationSettings(
+        guildId: guildRef.id.value,
+        guildDomain: guildRef.domain.value,
+        suppressEveryone: true,
+        suppressRoles: true,
+      );
+      final suppressEveryoneOnly = suppressBoth.copyWith(suppressRoles: false);
+      final suppressRolesOnly = suppressBoth.copyWith(suppressEveryone: false);
+
+      expect(
+        isEffectiveMention(
+          message: buildMessage(author: self, directMentionUsers: [self]),
+          currentUser: self,
+        ),
+        isFalse,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            mentionUsers: const <EntityRef>[],
+            directMentionUsers: const <EntityRef>[],
+          ),
+          currentUser: self,
+        ),
+        isFalse,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            directMentionUsers: <EntityRef>[self],
+            mentionEveryone: true,
+            mentionRoles: <EntityRef>[roleRef],
+          ),
+          currentUser: self,
+          guildSettings: suppressBoth,
+        ),
+        isTrue,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            directMentionUsers: const <EntityRef>[],
+            mentionEveryone: true,
+          ),
+          currentUser: self,
+          guildSettings: suppressEveryoneOnly,
+        ),
+        isFalse,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            directMentionUsers: const <EntityRef>[],
+            mentionEveryone: true,
+          ),
+          currentUser: self,
+          guildSettings: suppressRolesOnly,
+        ),
+        isTrue,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            directMentionUsers: const <EntityRef>[],
+            mentionRoles: <EntityRef>[roleRef],
+          ),
+          currentUser: self,
+          guildSettings: suppressRolesOnly,
+        ),
+        isFalse,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            directMentionUsers: const <EntityRef>[],
+            mentionEveryone: true,
+            mentionRoles: <EntityRef>[roleRef],
+          ),
+          currentUser: self,
+          guildSettings: suppressEveryoneOnly,
+          memberRoleIds: const <String>['5'],
+        ),
+        isTrue,
+      );
+      expect(
+        isEffectiveMention(
+          message: buildMessage(
+            content: 'ping <@10@chat.example> @everyone',
+            mentionEveryone: true,
+          ),
+          currentUser: self,
+          guildSettings: suppressBoth,
+        ),
+        isTrue,
+      );
     });
   });
 }

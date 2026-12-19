@@ -3,7 +3,7 @@
   let saveNotice = $state('');
   import Toast from '$lib/components/Toast.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
-  import { t } from '$lib/ui/locale';
+  import { activeLocale, t } from '$lib/ui/locale';
 
   import { resolve } from '$app/paths';
   import type { Guild } from '$lib/chat/types';
@@ -28,31 +28,34 @@
     guildAuditLogPath,
     guildSettingsPath
   } from '$lib/navigation/routes';
+  import {
+    browserNotifications,
+    GUILD_MUTE_DURATION_MINUTES,
+    muteDurationExpiresAt,
+    type GuildMuteDurationMinutes,
+    type GuildNotificationLevel,
+    type GuildNotificationSettingsUpdate
+  } from '$lib/notifications/browser.svelte';
+  import { guildHasAnyUnreadOrMention, guildHasUnread } from '$lib/notifications/counts';
+  import { markConversationsRead } from '$lib/notifications/read-actions';
   import { guildNavigation } from '$lib/stores/guild-navigation.svelte';
-  import { placeContextMenu } from '$lib/ui/context-menu';
+  import { placeContextMenu, placeSubmenu } from '$lib/ui/context-menu';
+  import { userErrorMessage } from '$lib/api/client';
   import { tick } from 'svelte';
   import CreateGuildDialog from './CreateGuildDialog.svelte';
   import AnimatedAssetImage from './AnimatedAssetImage.svelte';
+  import GuildNotificationModal from './GuildNotificationModal.svelte';
+  import GuildPrivacyModal from './GuildPrivacyModal.svelte';
   import Icon from './Icon.svelte';
-  import { markConversationsRead } from '$lib/notifications/read-actions';
-  import { userErrorMessage } from '$lib/api/client';
-  let readError = $state('');
-  async function markServerRead() {
-    const guild = guildContextMenu?.guild;
-    if (!guild) return;
-    try {
-      await markConversationsRead({ guild: entityKey(guild) });
-      guildContextMenu = null;
-    } catch (caught) {
-      readError = userErrorMessage(caught, 'Could not mark server read. Try again.');
-    }
-  }
 
   let {
     guilds,
     homeHref,
     guildHref,
     mentionCount,
+    hasUnread,
+    canMarkRead,
+    onMarkedRead,
     homeActive = false,
     homeUnreadCount = 0,
     activeGuildKey = null
@@ -61,10 +64,107 @@
     homeHref: string;
     guildHref: (guild: Guild) => string;
     mentionCount: (guild: Guild) => number;
+    hasUnread?: (guild: Guild) => boolean;
+    canMarkRead?: (guild: Guild) => boolean;
+    onMarkedRead?: (guild: Guild) => void;
     homeActive?: boolean;
     homeUnreadCount?: number;
     activeGuildKey?: string | null;
   } = $props();
+
+  let readError = $state('');
+  let contextMenuBusy = $state(false);
+  let notificationModalGuild = $state<Guild | null>(null);
+  let privacyModalGuild = $state<Guild | null>(null);
+
+  function unreadForGuild(guild: Guild): boolean {
+    if (browserNotifications.isGuildMuted(guild)) return false;
+    if (hasUnread) return hasUnread(guild);
+    return guildHasUnread(chatEntities.readStates.values, guild, false);
+  }
+
+  function guildCanMarkRead(guild: Guild): boolean {
+    if (canMarkRead) return canMarkRead(guild);
+    return (
+      mentionCount(guild) > 0 || guildHasAnyUnreadOrMention(chatEntities.readStates.values, guild)
+    );
+  }
+
+  async function markServerRead() {
+    const guild = guildContextMenu?.guild;
+    if (!guild || contextMenuBusy || !guildCanMarkRead(guild)) return;
+    contextMenuBusy = true;
+    readError = '';
+    try {
+      await markConversationsRead({ guild: entityKey(guild) });
+      onMarkedRead?.(guild);
+      closeGuildContextMenu();
+    } catch (caught) {
+      readError = userErrorMessage(caught, $t('guild_mark_read_failed'));
+    } finally {
+      contextMenuBusy = false;
+    }
+  }
+
+  async function updateContextGuildNotifications(
+    patch: GuildNotificationSettingsUpdate,
+    closeAfter = false
+  ): Promise<void> {
+    const guild = guildContextMenu?.guild;
+    if (!guild || contextMenuBusy) return;
+    contextMenuBusy = true;
+    readError = '';
+    try {
+      await browserNotifications.updateGuildSettings(guild, patch);
+      if (closeAfter) closeGuildContextMenu();
+    } catch (caught) {
+      readError = userErrorMessage(caught, $t('guild_notification_save_failed'));
+    } finally {
+      contextMenuBusy = false;
+    }
+  }
+
+  function muteContextGuildFor(duration: GuildMuteDurationMinutes): void {
+    const expiresAt = muteDurationExpiresAt(duration);
+    void updateContextGuildNotifications({ muted: true, mute_expires_at: expiresAt }, true);
+  }
+
+  function unmuteContextGuild(): void {
+    void updateContextGuildNotifications({ muted: false, mute_expires_at: null }, true);
+  }
+
+  function selectQuickNotificationLevel(level: GuildNotificationLevel): void {
+    void updateContextGuildNotifications({ level }, false);
+  }
+
+  function durationMenuLabel(minutes: GuildMuteDurationMinutes): string {
+    switch (minutes) {
+      case 15:
+        return $t('guild_mute_for_15m');
+      case 60:
+        return $t('guild_mute_for_1h');
+      case 180:
+        return $t('guild_mute_for_3h');
+      case 480:
+        return $t('guild_mute_for_8h');
+      case 1440:
+        return $t('guild_mute_for_24h');
+      case null:
+        return $t('guild_mute_duration_indefinite');
+    }
+  }
+
+  function formatMutedUntil(iso: string | null): string {
+    if (!iso) return '';
+    const date = new Date(iso);
+    if (!Number.isFinite(date.getTime())) return '';
+    return date.toLocaleString($activeLocale, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  }
 
   const pendingRequests = $derived(
     chatEntities.relationships.values.filter((item) => item.type === 'pending_in').length
@@ -125,6 +225,7 @@
   );
   let railDropActive = $state(false);
   let createGuildOpen = $state(false);
+  type GuildContextSubmenu = 'mute' | 'notifications' | 'settings' | null;
   let guildContextMenu = $state<{
     guild: Guild;
     x: number;
@@ -132,10 +233,23 @@
     trigger: HTMLElement;
   } | null>(null);
   let guildContextMenuElement = $state<HTMLElement>();
+  let guildSubmenuElement = $state<HTMLElement>();
+  let muteServerMenuItem = $state<HTMLButtonElement>();
+  let notificationSettingsMenuItem = $state<HTMLButtonElement>();
   let serverSettingsMenuItem = $state<HTMLButtonElement>();
-  let settingsSubmenuOpen = $state(false);
+  let activeSubmenu = $state<GuildContextSubmenu>(null);
   let hoveredGuildRef = $state<string | null>(null);
   let hoveredFolderId = $state<string | null>(null);
+
+  const contextGuildSettings = $derived(
+    guildContextMenu ? browserNotifications.guildSettingsFor(guildContextMenu.guild) : null
+  );
+  const contextGuildMuted = $derived(
+    guildContextMenu ? browserNotifications.isGuildMuted(guildContextMenu.guild) : false
+  );
+  const contextGuildCanMarkRead = $derived(
+    guildContextMenu ? guildCanMarkRead(guildContextMenu.guild) : false
+  );
 
   function guildDragStart(event: DragEvent, guild: string) {
     if (!guildNavigation.loaded || guildNavigation.saving) return;
@@ -304,20 +418,31 @@
   function closeGuildContextMenu(restoreFocus = false): void {
     const trigger = guildContextMenu?.trigger;
     guildContextMenu = null;
-    settingsSubmenuOpen = false;
+    activeSubmenu = null;
+    readError = '';
     if (restoreFocus && trigger) void tick().then(() => trigger.focus());
+  }
+
+  function enabledMainMenuItems(): HTMLElement[] {
+    if (!guildContextMenuElement) return [];
+    return Array.from(
+      guildContextMenuElement.querySelectorAll<HTMLElement>(
+        ':scope > [role="menuitem"]:not(:disabled)'
+      )
+    );
   }
 
   async function positionAndFocusGuildContextMenu(): Promise<void> {
     await tick();
     if (!guildContextMenu || !guildContextMenuElement) return;
     placeContextMenu(guildContextMenuElement, guildContextMenu.x, guildContextMenu.y);
-    serverSettingsMenuItem?.focus();
+    enabledMainMenuItems()[0]?.focus();
   }
 
   function showGuildContextMenu(guild: Guild, trigger: HTMLElement, x: number, y: number): void {
     guildContextMenu = { guild, trigger, x, y };
-    settingsSubmenuOpen = false;
+    activeSubmenu = null;
+    readError = '';
     void positionAndFocusGuildContextMenu();
   }
 
@@ -336,26 +461,64 @@
     showGuildContextMenu(guild, trigger, bounds.right + 6, bounds.top);
   }
 
-  async function openSettingsSubmenu(focusFirst = false): Promise<void> {
-    settingsSubmenuOpen = true;
-    if (!focusFirst) return;
+  function submenuAnchorFor(kind: Exclude<GuildContextSubmenu, null>): HTMLElement | undefined {
+    if (kind === 'mute') return muteServerMenuItem;
+    if (kind === 'notifications') return notificationSettingsMenuItem;
+    return serverSettingsMenuItem;
+  }
+
+  async function openSubmenu(
+    kind: Exclude<GuildContextSubmenu, null>,
+    focusFirst = false
+  ): Promise<void> {
+    activeSubmenu = kind;
     await tick();
-    guildContextMenuElement
-      ?.querySelector<HTMLElement>('.guild-settings-submenu [role="menuitem"]')
+    const anchor = submenuAnchorFor(kind);
+    if (guildSubmenuElement && guildContextMenuElement && anchor) {
+      placeSubmenu(guildSubmenuElement, guildContextMenuElement, anchor);
+    }
+    if (!focusFirst) return;
+    guildSubmenuElement
+      ?.querySelector<HTMLElement>(
+        '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)'
+      )
       ?.focus();
   }
 
-  function guildSettingsSubmenuKeydown(event: KeyboardEvent): void {
+  function mainMenuKeydown(event: KeyboardEvent): void {
+    if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+    if (guildSubmenuElement?.contains(event.target as Node)) return;
+    const items = enabledMainMenuItems();
+    if (!items.length) return;
+    event.preventDefault();
+    const current = items.indexOf(document.activeElement as HTMLElement);
+    const next =
+      event.key === 'Home'
+        ? 0
+        : event.key === 'End'
+          ? items.length - 1
+          : event.key === 'ArrowUp'
+            ? (current - 1 + items.length) % items.length
+            : (current + 1) % items.length;
+    activeSubmenu = null;
+    items[next]?.focus();
+  }
+
+  function guildSubmenuKeydown(
+    event: KeyboardEvent,
+    kind: Exclude<GuildContextSubmenu, null>
+  ): void {
     if (event.key === 'ArrowLeft') {
       event.preventDefault();
-      settingsSubmenuOpen = false;
-      void tick().then(() => serverSettingsMenuItem?.focus());
+      const anchor = submenuAnchorFor(kind);
+      activeSubmenu = null;
+      void tick().then(() => anchor?.focus());
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
     const items = Array.from(
-      guildContextMenuElement?.querySelectorAll<HTMLElement>(
-        '.guild-settings-submenu [role="menuitem"]'
+      guildSubmenuElement?.querySelectorAll<HTMLElement>(
+        '[role="menuitem"]:not(:disabled), [role="menuitemradio"]:not(:disabled), [role="menuitemcheckbox"]:not(:disabled)'
       ) ?? []
     );
     if (!items.length) return;
@@ -370,6 +533,16 @@
             ? (current - 1 + items.length) % items.length
             : (current + 1) % items.length;
     items[next]?.focus();
+  }
+
+  function openNotificationModalFor(guild: Guild): void {
+    notificationModalGuild = guild;
+    closeGuildContextMenu();
+  }
+
+  function openPrivacyModalFor(guild: Guild): void {
+    privacyModalGuild = guild;
+    closeGuildContextMenu();
   }
 </script>
 
@@ -435,9 +608,11 @@
       {@const guild = guildByRef.get(item.guild)}
       {#if guild}
         {@const mentions = mentionCount(guild)}
+        {@const guildUnread = mentions === 0 && unreadForGuild(guild)}
         <a
           data-navigation-index={itemIndex}
           class:active={activeGuildKey === item.guild}
+          class:rail-has-unread={guildUnread}
           class:dragging={draggedGuild === item.guild}
           href={resolve(guildHref(guild).slice(1) as `g/${string}/${string}`)}
           draggable={guildNavigation.loaded && !guildNavigation.saving}
@@ -476,10 +651,19 @@
         const guild = guildByRef.get(ref);
         return guild ? [{ ref, guild }] : [];
       })}
+      {@const folderMentions = groupGuilds.reduce(
+        (total, member) => total + mentionCount(member.guild),
+        0
+      )}
+      {@const folderHasUnread =
+        item.collapsed &&
+        folderMentions === 0 &&
+        groupGuilds.some((member) => unreadForGuild(member.guild))}
       <section
         data-navigation-index={itemIndex}
         class:active={item.guilds.includes(activeGuildKey ?? '')}
         class:collapsed={item.collapsed}
+        class:rail-has-unread={folderHasUnread}
         class="guild-folder"
         role="group"
         draggable={guildNavigation.loaded && !guildNavigation.saving}
@@ -522,6 +706,9 @@
               {/if}
             {/each}
           </span>
+          {#if item.collapsed}
+            {@render unreadBadge(folderMentions)}
+          {/if}
         </button>
         <button
           class="folder-edit"
@@ -537,8 +724,10 @@
           <div class="folder-members">
             {#each groupGuilds as member (member.ref)}
               {@const mentions = mentionCount(member.guild)}
+              {@const memberUnread = mentions === 0 && unreadForGuild(member.guild)}
               <a
                 class:active={activeGuildKey === member.ref}
+                class:rail-has-unread={memberUnread}
                 class:dragging={draggedGuild === member.ref}
                 href={resolve(guildHref(member.guild).slice(1) as `g/${string}/${string}`)}
                 draggable={guildNavigation.loaded && !guildNavigation.saving}
@@ -604,7 +793,10 @@
   {/if}
 </nav>
 
-{#if guildContextMenu}
+{#if guildContextMenu && contextGuildSettings}
+  {@const mutedUntilText = formatMutedUntil(contextGuildSettings.mute_expires_at)}
+  {@const quickMobilePushDisabled =
+    contextMenuBusy || contextGuildMuted || contextGuildSettings.level === 'none'}
   <div
     bind:this={guildContextMenuElement}
     class="guild-context-menu"
@@ -612,23 +804,112 @@
     tabindex="-1"
     aria-label={`${guildContextMenu.guild.name} server menu`}
     oncontextmenu={(event) => event.preventDefault()}
+    onkeydown={mainMenuKeydown}
   >
+    <button
+      type="button"
+      role="menuitem"
+      disabled={contextMenuBusy || !contextGuildCanMarkRead}
+      onmouseenter={() => (activeSubmenu = null)}
+      onclick={() => void markServerRead()}
+    >
+      <Icon name="check" size={17} />
+      <span>{$t('chat_mark_server_read')}</span>
+    </button>
+
+    <div class="guild-menu-separator" role="separator"></div>
+
+    {#if contextGuildMuted}
+      <button
+        type="button"
+        role="menuitem"
+        disabled={contextMenuBusy}
+        onmouseenter={() => (activeSubmenu = null)}
+        onclick={() => unmuteContextGuild()}
+      >
+        <Icon name="bell-ring" size={17} />
+        <span class="guild-menu-item-copy">
+          <span>{$t('guild_unmute_server')}</span>
+          {#if mutedUntilText}
+            <small>{$t('guild_muted_until', { time: mutedUntilText })}</small>
+          {/if}
+        </span>
+      </button>
+    {:else}
+      <button
+        bind:this={muteServerMenuItem}
+        type="button"
+        role="menuitem"
+        disabled={contextMenuBusy}
+        aria-haspopup="menu"
+        aria-expanded={activeSubmenu === 'mute'}
+        aria-controls="guild-mute-context-submenu"
+        onmouseenter={() => void openSubmenu('mute')}
+        onclick={() => muteContextGuildFor(null)}
+        onkeydown={(event) => {
+          if (event.key === 'ArrowRight') {
+            event.preventDefault();
+            void openSubmenu('mute', true);
+          }
+        }}
+      >
+        <Icon name="bell" size={17} />
+        <span>{$t('guild_mute_server')}</span>
+        <Icon name="chevron-right" size={15} />
+      </button>
+    {/if}
+
+    <button
+      bind:this={notificationSettingsMenuItem}
+      type="button"
+      role="menuitem"
+      disabled={contextMenuBusy}
+      aria-haspopup="menu"
+      aria-expanded={activeSubmenu === 'notifications'}
+      aria-controls="guild-notifications-context-submenu"
+      onmouseenter={() => void openSubmenu('notifications')}
+      onclick={() => openNotificationModalFor(guildContextMenu!.guild)}
+      onkeydown={(event) => {
+        if (event.key === 'ArrowRight') {
+          event.preventDefault();
+          void openSubmenu('notifications', true);
+        }
+      }}
+    >
+      <Icon name="bell" size={17} />
+      <span>{$t('guild_notification_settings_action')}</span>
+      <Icon name="chevron-right" size={15} />
+    </button>
+
+    <button
+      type="button"
+      role="menuitem"
+      disabled={contextMenuBusy}
+      onmouseenter={() => (activeSubmenu = null)}
+      onclick={() => openPrivacyModalFor(guildContextMenu!.guild)}
+    >
+      <Icon name="lock" size={17} />
+      <span>{$t('guild_privacy_settings_action')}</span>
+    </button>
+
+    <div class="guild-menu-separator" role="separator"></div>
+
     <button
       bind:this={serverSettingsMenuItem}
       type="button"
       role="menuitem"
       aria-haspopup="menu"
-      aria-expanded={settingsSubmenuOpen}
+      aria-expanded={activeSubmenu === 'settings'}
       aria-controls="guild-settings-context-submenu"
-      onmouseenter={() => void openSettingsSubmenu()}
+      onmouseenter={() => void openSubmenu('settings')}
       onclick={() => {
-        if (settingsSubmenuOpen) settingsSubmenuOpen = false;
-        else void openSettingsSubmenu(true);
+        if (activeSubmenu === 'settings') activeSubmenu = null;
+        else void openSubmenu('settings', true);
       }}
       onkeydown={(event) => {
-        if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+        if (event.key === 'ArrowRight') {
           event.preventDefault();
-          void openSettingsSubmenu(true);
+          void openSubmenu('settings', true);
         }
       }}
     >
@@ -636,19 +917,167 @@
       <span>{$t('ui_server_settings_f2c21feb')}</span>
       <Icon name="chevron-right" size={15} />
     </button>
-    <button type="button" role="menuitem" tabindex="-1" onclick={() => void markServerRead()}>
-      <Icon name="check" size={17} />
-      <span>{$t('chat_mark_server_read')}</span>
-    </button>
-    {#if readError}<p role="alert">{readError}</p>{/if}
-    {#if settingsSubmenuOpen}
+
+    {#if readError}<p class="guild-menu-error" role="alert">{readError}</p>{/if}
+
+    {#if activeSubmenu === 'mute'}
       <div
+        bind:this={guildSubmenuElement}
+        id="guild-mute-context-submenu"
+        class="guild-settings-submenu"
+        role="menu"
+        tabindex="-1"
+        aria-label={$t('guild_mute_server')}
+        onkeydown={(event) => guildSubmenuKeydown(event, 'mute')}
+      >
+        {#each GUILD_MUTE_DURATION_MINUTES as duration (duration ?? 'indefinite')}
+          <button
+            type="button"
+            role="menuitem"
+            tabindex="-1"
+            disabled={contextMenuBusy}
+            onclick={() => muteContextGuildFor(duration)}
+          >
+            <span>{durationMenuLabel(duration)}</span>
+          </button>
+        {/each}
+      </div>
+    {:else if activeSubmenu === 'notifications'}
+      <div
+        bind:this={guildSubmenuElement}
+        id="guild-notifications-context-submenu"
+        class="guild-settings-submenu guild-notifications-submenu"
+        role="menu"
+        tabindex="-1"
+        aria-label={$t('guild_notification_settings_action')}
+        onkeydown={(event) => guildSubmenuKeydown(event, 'notifications')}
+      >
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={contextGuildSettings.level === 'all'}
+          tabindex="-1"
+          disabled={contextMenuBusy}
+          onclick={() => selectQuickNotificationLevel('all')}
+        >
+          <span>{$t('ui_all_messages_5eb8f655')}</span>
+          <span
+            class:checked={contextGuildSettings.level === 'all'}
+            class="submenu-radio-indicator"
+            aria-hidden="true"
+          ></span>
+        </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={contextGuildSettings.level === 'mentions'}
+          tabindex="-1"
+          disabled={contextMenuBusy}
+          onclick={() => selectQuickNotificationLevel('mentions')}
+        >
+          <span>{$t('guild_only_mentions_label')}</span>
+          <span
+            class:checked={contextGuildSettings.level === 'mentions'}
+            class="submenu-radio-indicator"
+            aria-hidden="true"
+          ></span>
+        </button>
+        <button
+          type="button"
+          role="menuitemradio"
+          aria-checked={contextGuildSettings.level === 'none'}
+          tabindex="-1"
+          disabled={contextMenuBusy}
+          onclick={() => selectQuickNotificationLevel('none')}
+        >
+          <span>{$t('ui_nothing_67e1bca0')}</span>
+          <span
+            class:checked={contextGuildSettings.level === 'none'}
+            class="submenu-radio-indicator"
+            aria-hidden="true"
+          ></span>
+        </button>
+
+        <div class="guild-menu-separator" role="separator"></div>
+
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={contextGuildSettings.suppress_everyone}
+          tabindex="-1"
+          disabled={contextMenuBusy}
+          onclick={() =>
+            void updateContextGuildNotifications({
+              suppress_everyone: !contextGuildSettings.suppress_everyone
+            })}
+        >
+          <span>{$t('guild_suppress_everyone_label')}</span>
+          <span
+            class:checked={contextGuildSettings.suppress_everyone}
+            class="submenu-check-indicator"
+            aria-hidden="true"
+          >
+            {#if contextGuildSettings.suppress_everyone}<Icon name="check" size={13} />{/if}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={contextGuildSettings.suppress_roles}
+          tabindex="-1"
+          disabled={contextMenuBusy}
+          onclick={() =>
+            void updateContextGuildNotifications({
+              suppress_roles: !contextGuildSettings.suppress_roles
+            })}
+        >
+          <span>{$t('guild_suppress_roles_label')}</span>
+          <span
+            class:checked={contextGuildSettings.suppress_roles}
+            class="submenu-check-indicator"
+            aria-hidden="true"
+          >
+            {#if contextGuildSettings.suppress_roles}<Icon name="check" size={13} />{/if}
+          </span>
+        </button>
+        <button
+          type="button"
+          role="menuitemcheckbox"
+          aria-checked={contextGuildSettings.mobile_push}
+          tabindex="-1"
+          disabled={quickMobilePushDisabled}
+          title={contextGuildMuted || contextGuildSettings.level === 'none'
+            ? $t('guild_mobile_push_unavailable_reason')
+            : undefined}
+          onclick={() =>
+            void updateContextGuildNotifications({
+              mobile_push: !contextGuildSettings.mobile_push
+            })}
+        >
+          <span class="guild-menu-item-copy">
+            <span>{$t('guild_mobile_push_label')}</span>
+            {#if contextGuildMuted || contextGuildSettings.level === 'none'}
+              <small>{$t('guild_mobile_push_unavailable_reason')}</small>
+            {/if}
+          </span>
+          <span
+            class:checked={contextGuildSettings.mobile_push}
+            class="submenu-check-indicator"
+            aria-hidden="true"
+          >
+            {#if contextGuildSettings.mobile_push}<Icon name="check" size={13} />{/if}
+          </span>
+        </button>
+      </div>
+    {:else if activeSubmenu === 'settings'}
+      <div
+        bind:this={guildSubmenuElement}
         id="guild-settings-context-submenu"
         class="guild-settings-submenu"
         role="menu"
         tabindex="-1"
         aria-label={$t('ui_server_settings_f2c21feb')}
-        onkeydown={guildSettingsSubmenuKeydown}
+        onkeydown={(event) => guildSubmenuKeydown(event, 'settings')}
       >
         <a
           role="menuitem"
@@ -684,6 +1113,11 @@
   </div>
 {/if}
 
+<GuildNotificationModal
+  guild={notificationModalGuild}
+  onClose={() => (notificationModalGuild = null)}
+/>
+<GuildPrivacyModal guild={privacyModalGuild} onClose={() => (privacyModalGuild = null)} />
 <CreateGuildDialog bind:open={createGuildOpen} />
 
 <dialog
@@ -776,9 +1210,11 @@
   .guild-context-menu,
   .guild-settings-submenu {
     z-index: 300;
-    min-width: 220px;
+    min-width: 224px;
     width: max-content;
-    max-width: min(280px, calc(100vw - 24px));
+    max-width: min(300px, calc(100vw - 16px));
+    max-height: calc(100dvh - 16px);
+    overflow-y: auto;
     box-sizing: border-box;
     border: 1px solid var(--line);
     border-radius: 10px;
@@ -788,8 +1224,30 @@
     box-shadow: var(--shadow-lg);
   }
 
-  .guild-context-menu {
+  .guild-context-menu,
+  .guild-settings-submenu {
     position: fixed;
+  }
+
+  .guild-notifications-submenu {
+    min-width: 256px;
+    max-width: min(312px, calc(100vw - 16px));
+  }
+
+  .guild-menu-separator {
+    height: 1px;
+    margin: 5px 4px;
+    background: var(--line-soft);
+  }
+
+  .guild-menu-error {
+    margin: 4px 6px 2px;
+    padding: 6px 8px;
+    border-radius: 6px;
+    color: var(--danger);
+    background: var(--danger-soft);
+    font-size: var(--text-xs);
+    white-space: normal;
   }
 
   .guild-context-menu button,
@@ -814,6 +1272,11 @@
     cursor: pointer;
   }
 
+  .guild-context-menu button:disabled {
+    opacity: 0.48;
+    cursor: not-allowed;
+  }
+
   .guild-context-menu button > span,
   .guild-context-menu a > span {
     flex: 1 1 auto;
@@ -822,24 +1285,94 @@
     text-overflow: ellipsis;
   }
 
+  .guild-context-menu button > .submenu-radio-indicator,
+  .guild-context-menu button > .submenu-check-indicator {
+    flex: 0 0 auto;
+  }
+
+  .guild-menu-item-copy {
+    display: grid;
+    gap: 2px;
+    white-space: normal;
+  }
+
+  .guild-menu-item-copy > small {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: var(--weight-regular);
+    line-height: 1.3;
+  }
+
+  .guild-context-menu button:hover:not(:disabled) .guild-menu-item-copy > small,
+  .guild-context-menu button:focus-visible:not(:disabled) .guild-menu-item-copy > small {
+    color: color-mix(in srgb, var(--text-inverse) 84%, transparent);
+  }
+
+  .submenu-radio-indicator {
+    display: grid;
+    place-items: center;
+    width: 16px;
+    height: 16px;
+    border: 2px solid var(--text-muted);
+    border-radius: 50%;
+    box-sizing: border-box;
+  }
+
+  .submenu-radio-indicator.checked {
+    border-color: var(--accent);
+  }
+
+  .submenu-radio-indicator.checked::after {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--accent);
+    content: '';
+  }
+
+  .submenu-check-indicator {
+    display: grid;
+    place-items: center;
+    width: 17px;
+    height: 17px;
+    border: 1.5px solid var(--text-muted);
+    border-radius: 5px;
+    box-sizing: border-box;
+  }
+
+  .submenu-check-indicator.checked {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+
+  .guild-context-menu button:hover:not(:disabled) .submenu-radio-indicator,
+  .guild-context-menu button:focus-visible:not(:disabled) .submenu-radio-indicator {
+    border-color: var(--text-inverse);
+  }
+
+  .guild-context-menu button:hover:not(:disabled) .submenu-radio-indicator.checked::after,
+  .guild-context-menu button:focus-visible:not(:disabled) .submenu-radio-indicator.checked::after {
+    background: var(--text-inverse);
+  }
+
+  .guild-context-menu button:hover:not(:disabled) .submenu-check-indicator,
+  .guild-context-menu button:focus-visible:not(:disabled) .submenu-check-indicator {
+    border-color: var(--text-inverse);
+  }
+
   .guild-context-menu button :global(svg),
   .guild-context-menu a :global(svg) {
     flex: 0 0 auto;
   }
 
-  .guild-context-menu button:hover,
-  .guild-context-menu button:focus-visible,
+  .guild-context-menu button:hover:not(:disabled),
+  .guild-context-menu button:focus-visible:not(:disabled),
   .guild-context-menu a:hover,
   .guild-context-menu a:focus-visible {
     outline: 0;
     color: var(--text-inverse);
     background: var(--accent);
-  }
-
-  .guild-settings-submenu {
-    position: absolute;
-    top: 0;
-    left: calc(100% + 6px);
   }
 
   .guild-folder {
@@ -852,6 +1385,18 @@
     border-radius: 20px;
     padding: 5px;
     background: color-mix(in srgb, var(--folder-color) 23%, var(--rail));
+  }
+
+  .guild-folder.collapsed.rail-has-unread:not(.active)::before {
+    position: absolute;
+    top: 29px;
+    left: -7px;
+    width: 4px;
+    height: 10px;
+    border-radius: 0 6px 6px 0;
+    background: var(--rail-text);
+    transform: translateY(-50%);
+    content: '';
   }
 
   .guild-spine.rail-drop-active {
@@ -904,6 +1449,7 @@
   }
 
   .guild-folder-toggle {
+    position: relative;
     display: grid;
     width: 48px;
     height: 48px;
@@ -980,6 +1526,23 @@
     font-size: 0.76rem;
     font-weight: 820;
     text-decoration: none;
+  }
+
+  .folder-members a.rail-has-unread:not(.active)::before {
+    position: absolute;
+    top: 50%;
+    left: -12px;
+    width: 4px;
+    height: 10px;
+    border-radius: 0 6px 6px 0;
+    background: var(--rail-text);
+    transform: translateY(-50%);
+    transition: height 150ms ease;
+    content: '';
+  }
+
+  .folder-members a.rail-has-unread:not(.active):hover::before {
+    height: 20px;
   }
 
   .folder-members a.active {

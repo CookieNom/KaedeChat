@@ -18,13 +18,52 @@ export function channelUnreadPresentation(
   };
 }
 
-export function guildMentionCount(readStates: ReadStateStatus[], guild: Guild): number {
+export function guildMentionCount(
+  readStates: ReadStateStatus[],
+  guild: Pick<Guild, 'id' | 'origin_domain'>
+): number {
   return readStates
     .filter(
       (state) =>
         state.guild_id === guild.id && state.guild_domain === guild.origin_domain && state.unread
     )
     .reduce((total, state) => total + state.mention_count, 0);
+}
+
+/**
+ * Whether a guild should display the white left-edge unread pill on the guild rail.
+ * Per Discord UX: shown when the guild has any unread channel and is NOT muted
+ * (even when notification level is 'none'); hidden completely when muted.
+ */
+export function guildHasUnread(
+  readStates: ReadStateStatus[],
+  guild: Pick<Guild, 'id' | 'origin_domain'>,
+  guildMuted?: boolean
+): boolean {
+  if (guildMuted === true) return false;
+  return readStates.some(
+    (state) =>
+      state.guild_id === guild.id &&
+      state.guild_domain === guild.origin_domain &&
+      state.unread &&
+      (guildMuted === false ? true : state.muted !== true)
+  );
+}
+
+/**
+ * Whether a guild has any unread channels or pending mentions at all (regardless of mute),
+ * used to enable/disable the 'Mark Server Read' action.
+ */
+export function guildHasAnyUnreadOrMention(
+  readStates: ReadStateStatus[],
+  guild: Pick<Guild, 'id' | 'origin_domain'>
+): boolean {
+  return readStates.some(
+    (state) =>
+      state.guild_id === guild.id &&
+      state.guild_domain === guild.origin_domain &&
+      (state.unread || state.mention_count > 0)
+  );
 }
 
 export function directMessageUnreadCount(readStates: ReadStateStatus[]): number {

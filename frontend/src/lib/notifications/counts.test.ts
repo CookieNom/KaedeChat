@@ -5,6 +5,8 @@ import {
   channelUnreadPresentation,
   compactBadgeCount,
   directMessageUnreadCount,
+  guildHasAnyUnreadOrMention,
+  guildHasUnread,
   guildMentionCount,
   taskbarUnreadCount
 } from './counts';
@@ -98,5 +100,19 @@ describe('rail notification counts', () => {
     expect(compactBadgeCount(99)).toBe('99');
     expect(compactBadgeCount(100)).toBe('99+');
     expect(compactBadgeCount(125)).toBe('99+');
+  });
+
+  it('shows the guild unread pill only when unmuted while keeping Mark Server Read accurate', () => {
+    const unreadNoMentions = [state({ unread: true, mention_count: 0 })];
+    expect(guildHasUnread(unreadNoMentions, guild, false)).toBe(true);
+    expect(guildHasUnread(unreadNoMentions, guild, true)).toBe(false);
+    expect(guildHasUnread([state({ unread: true, muted: true })], guild)).toBe(false);
+    expect(guildHasUnread([state({ unread: true, muted: true })], guild, false)).toBe(true);
+
+    // Even when muted, Mark Server Read stays enabled while unread channels exist
+    expect(guildHasAnyUnreadOrMention(unreadNoMentions, guild)).toBe(true);
+    expect(guildHasAnyUnreadOrMention([state({ unread: false, mention_count: 0 })], guild)).toBe(
+      false
+    );
   });
 });

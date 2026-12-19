@@ -413,6 +413,9 @@ class UserSettings(Base, LocalUserMixin, TimestampMixin):
     locale: Mapped[str] = mapped_column(String(16), server_default="en-US")
     theme: Mapped[str] = mapped_column(String(16), server_default="system")
     dm_privacy: Mapped[str] = mapped_column(String(16), server_default="shared_guild")
+    default_guild_dms: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
     share_locale_with_bots: Mapped[bool] = mapped_column(
         Boolean, default=True, server_default="true", nullable=False
     )
@@ -1534,6 +1537,19 @@ class GuildNotificationSetting(Base, LocalUserMixin, TimestampMixin):
     level: Mapped[str] = mapped_column(
         String(16), default="mentions", server_default="mentions", nullable=False
     )
+    muted: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    mute_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    suppress_everyone: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    suppress_roles: Mapped[bool] = mapped_column(
+        Boolean, default=False, server_default=false(), nullable=False
+    )
+    mobile_push: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
     __table_args__ = (
         PrimaryKeyConstraint("user_id", "user_domain", "guild_id", "guild_domain"),
         *LocalUserMixin.locality_constraints("guild_notification_settings"),
@@ -1548,6 +1564,29 @@ class GuildNotificationSetting(Base, LocalUserMixin, TimestampMixin):
             ondelete="CASCADE",
         ),
         CheckConstraint("level IN ('all','mentions','none')", name="notification_level_value"),
+    )
+
+
+class GuildPrivacySetting(Base, LocalUserMixin, TimestampMixin):
+    __tablename__ = "guild_privacy_settings"
+    guild_id: Mapped[int] = mapped_column(BigInteger)
+    guild_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
+    allow_direct_messages: Mapped[bool] = mapped_column(
+        Boolean, default=True, server_default=true(), nullable=False
+    )
+    __table_args__ = (
+        PrimaryKeyConstraint("user_id", "user_domain", "guild_id", "guild_domain"),
+        *LocalUserMixin.locality_constraints("guild_privacy_settings"),
+        ForeignKeyConstraint(
+            ["guild_id", "guild_domain", "user_id", "user_domain"],
+            [
+                "guild_members.guild_id",
+                "guild_members.guild_domain",
+                "guild_members.user_id",
+                "guild_members.user_domain",
+            ],
+            ondelete="CASCADE",
+        ),
     )
 
 
@@ -2270,6 +2309,9 @@ class TrackerLane(Base, FederatedIdMixin, TimestampMixin):
 
 
 class TrackerTask(Base, FederatedIdMixin, TimestampMixin):
+    activity: Mapped[dict[str, Any]] = mapped_column(
+        JSONB, default=dict, server_default="{}", nullable=False
+    )
     custom_values: Mapped[dict[str, Any]] = mapped_column(
         JSONB, default=dict, server_default="{}", nullable=False
     )
@@ -2848,6 +2890,7 @@ class MessageProjection(Base):
     mention_user_refs: Mapped[list[dict[str, Any]]] = mapped_column(
         JSONB, default=list, server_default="[]"
     )
+    direct_mention_user_refs: Mapped[list[dict[str, Any]] | None] = mapped_column(JSONB)
     processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     __table_args__ = (

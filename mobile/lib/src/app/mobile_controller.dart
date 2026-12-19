@@ -50,6 +50,7 @@ enum DegradedFeature {
   accountSettings,
   guildNavigation,
   guildNotifications,
+  guildPrivacy,
   readStates,
   acknowledgements,
 }
@@ -329,6 +330,36 @@ Map<String, String> decodeGuildNotificationLevels(
   return Map.unmodifiable(levels);
 }
 
+Map<String, GuildNotificationSettings> decodeGuildNotificationSettings(
+  Iterable<Map<String, Object?>> settings,
+) {
+  final parsed = <String, GuildNotificationSettings>{};
+  for (final item in settings) {
+    try {
+      final entry = GuildNotificationSettings.fromJson(item);
+      parsed[entry.guildRef.wire] = entry;
+    } on FormatException {
+      continue;
+    }
+  }
+  return Map.unmodifiable(parsed);
+}
+
+Map<String, GuildPrivacySettings> decodeGuildPrivacySettings(
+  Iterable<Map<String, Object?>> settings,
+) {
+  final parsed = <String, GuildPrivacySettings>{};
+  for (final item in settings) {
+    try {
+      final entry = GuildPrivacySettings.fromJson(item);
+      parsed[entry.guildRef.wire] = entry;
+    } on FormatException {
+      continue;
+    }
+  }
+  return Map.unmodifiable(parsed);
+}
+
 bool shouldAcknowledgeVisibleChannel({
   required bool appActive,
   required bool conversationPaneVisible,
@@ -518,6 +549,11 @@ final class MobileState {
     this.alwaysPlayAnimatedAvatars = false,
     this.notificationSettings = const <String, bool>{},
     this.guildNotificationLevels = const <String, String>{},
+    this.guildNotificationSettings =
+        const <String, GuildNotificationSettings>{},
+    this.guildPrivacySettings = const <String, GuildPrivacySettings>{},
+    this.dmPrivacy = 'shared_guild',
+    this.defaultGuildDms = true,
     this.unreadCounts = const <EntityRef, int>{},
     this.mentionCounts = const <EntityRef, int>{},
     this.typingByChannel = const <EntityRef, List<TypingParticipant>>{},
@@ -571,6 +607,10 @@ final class MobileState {
   final bool alwaysPlayAnimatedAvatars;
   final Map<String, bool> notificationSettings;
   final Map<String, String> guildNotificationLevels;
+  final Map<String, GuildNotificationSettings> guildNotificationSettings;
+  final Map<String, GuildPrivacySettings> guildPrivacySettings;
+  final String dmPrivacy;
+  final bool defaultGuildDms;
   final Map<EntityRef, int> unreadCounts;
   final Map<EntityRef, int> mentionCounts;
   final Map<EntityRef, List<TypingParticipant>> typingByChannel;
@@ -641,6 +681,31 @@ final class MobileState {
   bool isMessageBlocked(KaedeMessage? message) =>
       relationshipType(message?.authorRef) == 'blocked';
 
+  GuildNotificationSettings guildNotificationSettingsFor(EntityRef guild) {
+    final stored = guildNotificationSettings[guild.wire];
+    if (stored != null) return stored;
+    final legacyLevel = guildNotificationLevels[guild.wire];
+    if (legacyLevel != null) {
+      return GuildNotificationSettings.defaults(guild).copyWith(
+        level: legacyLevel,
+      );
+    }
+    return GuildNotificationSettings.defaults(guild);
+  }
+
+  bool isGuildMuted(EntityRef guild, [DateTime? now]) =>
+      guildNotificationSettingsFor(guild).isMuted(now);
+
+  GuildPrivacySettings guildPrivacySettingsFor(EntityRef guild) =>
+      guildPrivacySettings[guild.wire] ??
+      GuildPrivacySettings.defaults(
+        guild,
+        allowDirectMessages: defaultGuildDms,
+      );
+
+  bool allowsGuildDirectMessages(EntityRef guild) =>
+      guildPrivacySettingsFor(guild).allowDirectMessages;
+
   List<KaedeMessage> get messages => selectedChannel == null
       ? const <KaedeMessage>[]
       : messageStore[selectedChannel] ?? const <KaedeMessage>[];
@@ -686,6 +751,10 @@ final class MobileState {
     bool? alwaysPlayAnimatedAvatars,
     Map<String, bool>? notificationSettings,
     Map<String, String>? guildNotificationLevels,
+    Map<String, GuildNotificationSettings>? guildNotificationSettings,
+    Map<String, GuildPrivacySettings>? guildPrivacySettings,
+    String? dmPrivacy,
+    bool? defaultGuildDms,
     Map<EntityRef, int>? unreadCounts,
     Map<EntityRef, int>? mentionCounts,
     Map<EntityRef, List<TypingParticipant>>? typingByChannel,
@@ -750,6 +819,11 @@ final class MobileState {
         notificationSettings: notificationSettings ?? this.notificationSettings,
         guildNotificationLevels:
             guildNotificationLevels ?? this.guildNotificationLevels,
+        guildNotificationSettings:
+            guildNotificationSettings ?? this.guildNotificationSettings,
+        guildPrivacySettings: guildPrivacySettings ?? this.guildPrivacySettings,
+        dmPrivacy: dmPrivacy ?? this.dmPrivacy,
+        defaultGuildDms: defaultGuildDms ?? this.defaultGuildDms,
         unreadCounts: unreadCounts ?? this.unreadCounts,
         mentionCounts: mentionCounts ?? this.mentionCounts,
         typingByChannel: typingByChannel ?? this.typingByChannel,
@@ -864,6 +938,15 @@ MobileState purgeDeletedGuildProjection(
     ),
     guildNotificationLevels: Map.unmodifiable(
       Map<String, String>.of(current.guildNotificationLevels)
+        ..remove(guild.wire),
+    ),
+    guildNotificationSettings: Map.unmodifiable(
+      Map<String, GuildNotificationSettings>.of(
+        current.guildNotificationSettings,
+      )..remove(guild.wire),
+    ),
+    guildPrivacySettings: Map.unmodifiable(
+      Map<String, GuildPrivacySettings>.of(current.guildPrivacySettings)
         ..remove(guild.wire),
     ),
     unreadCounts: Map.unmodifiable(
@@ -1854,6 +1937,9 @@ final class MobileController extends StateNotifier<MobileState> {
     _scheduleMetadataCache(const {'preferences'});
   }
 
+  Future<void> markGuildRead(EntityRef guildRef) =>
+      markChannelsRead(guild: guildRef);
+
   Future<void> acknowledgeVisibleMessage(
       EntityRef channel, EntityRef message) async {
     if (_manualUnreadPaused.contains(channel) ||
@@ -2141,6 +2227,12 @@ final class MobileController extends StateNotifier<MobileState> {
       summary:
           'Guild notification preferences could not be loaded. Mention-only defaults may be shown.',
     );
+    final guildPrivacyLoad = await _optionalWithWarning(
+      repository.guildPrivacySettingsList,
+      const <Map<String, Object?>>[],
+      summary:
+          'Guild privacy preferences could not be loaded. Account defaults may be shown.',
+    );
     final readStatesLoad = await _optionalWithWarning(
       repository.readStates,
       const <Map<String, Object?>>[],
@@ -2149,7 +2241,9 @@ final class MobileController extends StateNotifier<MobileState> {
     );
     if (generation != _sessionLoadGeneration) return;
     final settings = settingsLoad.value;
+    final parsedUserSettings = UserSettings.fromJson(settings);
     final guildSettings = guildSettingsLoad.value;
+    final guildPrivacyRows = guildPrivacyLoad.value;
     final readStates = readStatesLoad.value;
     final rawNotifications = settings['notification_settings'];
     unawaited(mobileTextToSpeech.applySettings(
@@ -2160,6 +2254,9 @@ final class MobileController extends StateNotifier<MobileState> {
         : const <String, bool>{};
     final guildNotificationLevels =
         decodeGuildNotificationLevels(guildSettings);
+    final guildNotificationSettings =
+        decodeGuildNotificationSettings(guildSettings);
+    final guildPrivacySettings = decodeGuildPrivacySettings(guildPrivacyRows);
     final presenceState =
         PresenceControlState.tryParse(settings['presence_state']);
     final presence = presenceState?.effectiveStatus ??
@@ -2196,6 +2293,8 @@ final class MobileController extends StateNotifier<MobileState> {
         DegradedFeature.guildNavigation: warning,
       if (guildSettingsLoad.warning case final warning?)
         DegradedFeature.guildNotifications: warning,
+      if (guildPrivacyLoad.warning case final warning?)
+        DegradedFeature.guildPrivacy: warning,
       if (readStatesLoad.warning case final warning?)
         DegradedFeature.readStates: warning,
     };
@@ -2219,6 +2318,10 @@ final class MobileController extends StateNotifier<MobileState> {
           parseAlwaysPlayAnimatedAvatars(rawNotifications),
       notificationSettings: notifications,
       guildNotificationLevels: guildNotificationLevels,
+      guildNotificationSettings: guildNotificationSettings,
+      guildPrivacySettings: guildPrivacySettings,
+      dmPrivacy: parsedUserSettings.dmPrivacy,
+      defaultGuildDms: parsedUserSettings.defaultGuildDms,
       readPositions: badges.positions,
       visitReadPosition:
           badges.positions[initial?.ref] ?? _firstUnreadPositions[initial?.ref],
@@ -2891,6 +2994,8 @@ final class MobileController extends StateNotifier<MobileState> {
       await _cacheLists();
       refreshRelationships().ignore();
       unawaited(_retryGuildNavigation());
+      unawaited(_retryGuildNotificationSettings());
+      unawaited(_retryGuildPrivacySettings());
     } on Object catch (error) {
       if (_sessionIsCurrent(accountKey, generation)) {
         state = state.copyWith(error: _message(error));
@@ -3039,6 +3144,12 @@ final class MobileController extends StateNotifier<MobileState> {
         );
     state = state.copyWith(
       notificationSettings: notifications,
+      dmPrivacy: settings.containsKey('dm_privacy')
+          ? UserSettings.fromJson(settings).dmPrivacy
+          : state.dmPrivacy,
+      defaultGuildDms: settings.containsKey('default_guild_dms')
+          ? settings['default_guild_dms'] != false
+          : state.defaultGuildDms,
       presencePreference: presence,
       presenceState: presenceState,
       themePreference: parseThemePreference(
@@ -3061,6 +3172,117 @@ final class MobileController extends StateNotifier<MobileState> {
     _setDegradedWarning(DegradedFeature.accountSettings, null);
   }
 
+  Future<Map<String, Object?>> updateUserSettings(
+    Map<String, Object?> patch,
+  ) async {
+    final updated = await repository.updateSettings(patch);
+    applySettings(updated);
+    if (patch['apply_default_guild_dms_to_existing'] == true) {
+      state = state.copyWith(
+        guildPrivacySettings: const <String, GuildPrivacySettings>{},
+      );
+    }
+    _scheduleMetadataCache(const <String>{'preferences'});
+    return updated;
+  }
+
+  void applyGuildNotificationSettings(GuildNotificationSettings updated) {
+    final wire = updated.guildRef.wire;
+    final nextSettings = Map<String, GuildNotificationSettings>.of(
+      state.guildNotificationSettings,
+    )..[wire] = updated;
+    final nextLevels = Map<String, String>.of(state.guildNotificationLevels)
+      ..[wire] = updated.level;
+    state = state.copyWith(
+      guildNotificationSettings: Map.unmodifiable(nextSettings),
+      guildNotificationLevels: Map.unmodifiable(nextLevels),
+    );
+    _setDegradedWarning(DegradedFeature.guildNotifications, null);
+    _scheduleMetadataCache(const <String>{'preferences'});
+  }
+
+  Future<GuildNotificationSettings> updateGuildNotificationSettings(
+    EntityRef guild, {
+    String? level,
+    bool? muted,
+    DateTime? muteExpiresAt,
+    bool includeMuteExpiresAt = false,
+    bool? suppressEveryone,
+    bool? suppressRoles,
+    bool? mobilePush,
+  }) async {
+    final previousSettings = state.guildNotificationSettings;
+    final previousLevels = state.guildNotificationLevels;
+    final current = state.guildNotificationSettingsFor(guild);
+    final clearExpiry = muted == false ||
+        (muted == true && !includeMuteExpiresAt && muteExpiresAt == null) ||
+        (includeMuteExpiresAt && muteExpiresAt == null);
+    final nextMuted = muteExpiresAt != null ? true : (muted ?? current.muted);
+    final optimistic = current.copyWith(
+      level: level,
+      muted: nextMuted,
+      muteExpiresAt: muteExpiresAt,
+      clearMuteExpiresAt: clearExpiry,
+      suppressEveryone: suppressEveryone,
+      suppressRoles: suppressRoles,
+      mobilePush: mobilePush,
+    );
+    applyGuildNotificationSettings(optimistic);
+    try {
+      final saved = await repository.updateGuildNotificationSettings(
+        guild,
+        level: level,
+        muted: muted,
+        muteExpiresAt: muteExpiresAt,
+        includeMuteExpiresAt: includeMuteExpiresAt,
+        suppressEveryone: suppressEveryone,
+        suppressRoles: suppressRoles,
+        mobilePush: mobilePush,
+      );
+      applyGuildNotificationSettings(saved);
+      return saved;
+    } on Object {
+      state = state.copyWith(
+        guildNotificationSettings: previousSettings,
+        guildNotificationLevels: previousLevels,
+      );
+      _scheduleMetadataCache(const <String>{'preferences'});
+      rethrow;
+    }
+  }
+
+  void applyGuildPrivacySettings(GuildPrivacySettings updated) {
+    final next = Map<String, GuildPrivacySettings>.of(
+      state.guildPrivacySettings,
+    )..[updated.guildRef.wire] = updated;
+    state = state.copyWith(guildPrivacySettings: Map.unmodifiable(next));
+    _setDegradedWarning(DegradedFeature.guildPrivacy, null);
+    _scheduleMetadataCache(const <String>{'preferences'});
+  }
+
+  Future<GuildPrivacySettings> updateGuildPrivacySettings(
+    EntityRef guild, {
+    required bool allowDirectMessages,
+  }) async {
+    final previous = state.guildPrivacySettings;
+    final optimistic = state
+        .guildPrivacySettingsFor(guild)
+        .copyWith(allowDirectMessages: allowDirectMessages);
+    applyGuildPrivacySettings(optimistic);
+    try {
+      final saved = await repository.updateGuildPrivacySettings(
+        guild,
+        allowDirectMessages: allowDirectMessages,
+      );
+      applyGuildPrivacySettings(saved);
+      return saved;
+    } on Object {
+      state = state.copyWith(guildPrivacySettings: previous);
+      _scheduleMetadataCache(const <String>{'preferences'});
+      rethrow;
+    }
+  }
+
   Future<void> retryDegradedData() async {
     if (state.phase != SessionPhase.ready) return;
     final pending = Set<DegradedFeature>.of(state.degradedWarnings.keys);
@@ -3071,6 +3293,8 @@ final class MobileController extends StateNotifier<MobileState> {
         _retryGuildNavigation(),
       if (pending.contains(DegradedFeature.guildNotifications))
         _retryGuildNotificationSettings(),
+      if (pending.contains(DegradedFeature.guildPrivacy))
+        _retryGuildPrivacySettings(),
       if (pending.contains(DegradedFeature.readStates)) _refreshReadBadges(),
       if (pending.contains(DegradedFeature.acknowledgements))
         _retryPendingAcknowledgements(),
@@ -3138,10 +3362,13 @@ final class MobileController extends StateNotifier<MobileState> {
 
   Future<void> _retryGuildNotificationSettings() async {
     try {
-      final levels = decodeGuildNotificationLevels(
-        await repository.guildNotificationSettingsList(),
+      final raw = await repository.guildNotificationSettingsList();
+      final levels = decodeGuildNotificationLevels(raw);
+      final parsed = decodeGuildNotificationSettings(raw);
+      state = state.copyWith(
+        guildNotificationLevels: levels,
+        guildNotificationSettings: parsed,
       );
-      state = state.copyWith(guildNotificationLevels: levels);
       _setDegradedWarning(DegradedFeature.guildNotifications, null);
       _scheduleMetadataCache(const <String>{'preferences'});
     } on Object catch (error) {
@@ -3150,6 +3377,25 @@ final class MobileController extends StateNotifier<MobileState> {
         userFacingError(
           error,
           summary: 'Guild notification preferences still could not be loaded.',
+        ),
+      );
+    }
+  }
+
+  Future<void> _retryGuildPrivacySettings() async {
+    try {
+      final parsed = decodeGuildPrivacySettings(
+        await repository.guildPrivacySettingsList(),
+      );
+      state = state.copyWith(guildPrivacySettings: parsed);
+      _setDegradedWarning(DegradedFeature.guildPrivacy, null);
+      _scheduleMetadataCache(const <String>{'preferences'});
+    } on Object catch (error) {
+      _setDegradedWarning(
+        DegradedFeature.guildPrivacy,
+        userFacingError(
+          error,
+          summary: 'Guild privacy preferences still could not be loaded.',
         ),
       );
     }
@@ -4567,6 +4813,16 @@ final class MobileController extends StateNotifier<MobileState> {
           'notifications': Map<String, bool>.of(state.notificationSettings),
           'guild_notifications':
               Map<String, String>.of(state.guildNotificationLevels),
+          'guild_notification_settings': <String, Object?>{
+            for (final entry in state.guildNotificationSettings.entries)
+              entry.key: entry.value.toJson(),
+          },
+          'guild_privacy_settings': <String, Object?>{
+            for (final entry in state.guildPrivacySettings.entries)
+              entry.key: entry.value.toJson(),
+          },
+          'dm_privacy': state.dmPrivacy,
+          'default_guild_dms': state.defaultGuildDms,
           'read_versions': {
             for (final e in _readVersions.entries) e.key.wire: e.value
           },
@@ -4671,6 +4927,39 @@ final class MobileController extends StateNotifier<MobileState> {
     }
     final rawNotifications = preference['notifications'];
     final rawLevels = preference['guild_notifications'];
+    final rawGuildNotificationSettings =
+        preference['guild_notification_settings'];
+    final rawGuildPrivacySettings = preference['guild_privacy_settings'];
+    final cachedGuildNotifications = <String, GuildNotificationSettings>{};
+    if (rawGuildNotificationSettings is Map) {
+      for (final entry in rawGuildNotificationSettings.entries) {
+        if (entry.value is Map) {
+          try {
+            final parsed = GuildNotificationSettings.fromJson(
+              Map<String, Object?>.from(entry.value as Map),
+            );
+            cachedGuildNotifications[parsed.guildRef.wire] = parsed;
+          } on FormatException {
+            continue;
+          }
+        }
+      }
+    }
+    final cachedGuildPrivacy = <String, GuildPrivacySettings>{};
+    if (rawGuildPrivacySettings is Map) {
+      for (final entry in rawGuildPrivacySettings.entries) {
+        if (entry.value is Map) {
+          try {
+            final parsed = GuildPrivacySettings.fromJson(
+              Map<String, Object?>.from(entry.value as Map),
+            );
+            cachedGuildPrivacy[parsed.guildRef.wire] = parsed;
+          } on FormatException {
+            continue;
+          }
+        }
+      }
+    }
     final positions = <EntityRef, EntityRef>{};
     _readVersions.addAll(_decodeRefCounts(preference['read_versions']));
     final rawFirstUnread = preference['first_unread_positions'];
@@ -4720,6 +5009,14 @@ final class MobileController extends StateNotifier<MobileState> {
       guildNotificationLevels: rawLevels is Map
           ? rawLevels.map((key, value) => MapEntry('$key', '$value'))
           : const <String, String>{},
+      guildNotificationSettings: Map.unmodifiable(cachedGuildNotifications),
+      guildPrivacySettings: Map.unmodifiable(cachedGuildPrivacy),
+      dmPrivacy: switch (preference['dm_privacy']) {
+        'everyone' => 'everyone',
+        'friends' => 'friends',
+        _ => 'shared_guild',
+      },
+      defaultGuildDms: preference['default_guild_dms'] != false,
       readPositions: Map.unmodifiable(positions),
       visitReadPosition:
           positions[initial?.ref] ?? _firstUnreadPositions[initial?.ref],
@@ -5165,8 +5462,7 @@ final class MobileController extends StateNotifier<MobileState> {
         if (message.authorRef != state.user?.ref) {
           _incrementUnread(
             message.channelRef,
-            mentioned: state.user != null &&
-                message.mentionUserRefs.contains(state.user!.ref),
+            mentioned: _messageEffectivelyMentionsCurrentUser(message),
           );
         }
         break;
@@ -5569,6 +5865,19 @@ final class MobileController extends StateNotifier<MobileState> {
           ),
         );
         _setDegradedWarning(DegradedFeature.guildNavigation, null);
+        break;
+      case 'GUILD_NOTIFICATION_SETTINGS_UPDATE':
+        applyGuildNotificationSettings(
+          GuildNotificationSettings.fromJson(event.data),
+        );
+        break;
+      case 'GUILD_PRIVACY_SETTINGS_UPDATE':
+        applyGuildPrivacySettings(
+          GuildPrivacySettings.fromJson(
+            event.data,
+            defaultAllowDirectMessages: state.defaultGuildDms,
+          ),
+        );
         break;
       case 'GUILD_HISTORY_SYNC_UPDATE':
         try {
@@ -7455,33 +7764,71 @@ final class MobileController extends StateNotifier<MobileState> {
     _scheduleMetadataCache(const <String>{'preferences'});
   }
 
+  KaedeGuild? _guildForChannel(EntityRef channelRef) {
+    for (final candidate in state.guilds) {
+      if (candidate.channels.any((channel) => channel.ref == channelRef)) {
+        return candidate;
+      }
+    }
+    final thread = state.threads
+        .where((candidate) => candidate.ref == channelRef)
+        .firstOrNull;
+    if (thread?.guildRef case final guildRef?) {
+      return state.guilds
+          .where((candidate) => candidate.ref == guildRef)
+          .firstOrNull;
+    }
+    return null;
+  }
+
+  bool _messageEffectivelyMentionsCurrentUser(
+    KaedeMessage message, {
+    KaedeGuild? resolvedGuild,
+  }) {
+    final self = state.user;
+    if (self == null) return false;
+    final isDm = state.dms.any((channel) => channel.ref == message.channelRef);
+    final guild =
+        isDm ? null : (resolvedGuild ?? _guildForChannel(message.channelRef));
+    final guildSettings =
+        guild == null ? null : state.guildNotificationSettingsFor(guild.ref);
+    final selfMember = guild == null
+        ? null
+        : state.guildMembers[guild.ref]
+            ?.where((member) => member.user.ref == self.ref)
+            .firstOrNull;
+    return isEffectiveMention(
+      message: message,
+      currentUser: self.ref,
+      guildSettings: guildSettings,
+      memberRoleIds: selfMember?.roleIds,
+    );
+  }
+
   Future<void> _notifyFor(KaedeMessage message) async {
     if (state.isMessageBlocked(message)) return;
     final self = state.user;
     if (self == null) return;
 
     final isDm = state.dms.any((channel) => channel.ref == message.channelRef);
-    final mentioned = message.mentionUserRefs.contains(self.ref);
-    KaedeGuild? guild;
-    if (!isDm) {
-      for (final candidate in state.guilds) {
-        if (candidate.channels
-            .any((channel) => channel.ref == message.channelRef)) {
-          guild = candidate;
-          break;
-        }
-      }
-      if (guild == null) {
-        final thread = state.threads
+    final thread = isDm
+        ? null
+        : state.threads
             .where((candidate) => candidate.ref == message.channelRef)
             .firstOrNull;
-        if (thread?.guildRef case final guildRef?) {
-          guild = state.guilds
-              .where((candidate) => candidate.ref == guildRef)
-              .firstOrNull;
-        }
-      }
-    }
+    final guild = isDm ? null : _guildForChannel(message.channelRef);
+    final guildSettings =
+        guild == null ? null : state.guildNotificationSettingsFor(guild.ref);
+    final threadLevel = thread?.member?.notificationLevel;
+    final hasThreadOverride = threadLevel != null && threadLevel != 'inherit';
+    final resolvedGuildLevel =
+        hasThreadOverride ? threadLevel : guildSettings?.level;
+    final effectiveLevel =
+        guild == null ? 'none' : (resolvedGuildLevel ?? 'mentions');
+    final mentioned = _messageEffectivelyMentionsCurrentUser(
+      message,
+      resolvedGuild: guild,
+    );
     final decision = decideLocalMessageNotification(
       authoredByCurrentUser: message.authorRef == self.ref,
       doNotDisturb: _presenceSuppressesNotifications,
@@ -7491,9 +7838,10 @@ final class MobileController extends StateNotifier<MobileState> {
       directMessagesEnabled:
           state.notificationSettings['direct_messages'] ?? true,
       mentionsEnabled: state.notificationSettings['mentions'] ?? true,
-      guildNotificationLevel: guild == null
-          ? 'none'
-          : state.guildNotificationLevels[guild.ref.wire] ?? 'mentions',
+      guildNotificationLevel: effectiveLevel,
+      guildMuted: guildSettings?.isMuted() ?? false,
+      guildMobilePushEnabled: guildSettings?.mobilePush ?? true,
+      messageFlags: message.flags,
     );
     final kind = switch (decision) {
       LocalMessageNotificationDecision.none => null,

@@ -16,7 +16,7 @@
   } from '$lib/chat/emojis';
   import ColorPicker from '$lib/components/ColorPicker.svelte';
   import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
-  import { t } from '$lib/ui/locale';
+  import { activeLocale, t } from '$lib/ui/locale';
 
   import { trapDialogFocus } from '$lib/ui/focus';
   import { cancelableDelay } from '$lib/ui/delay';
@@ -99,9 +99,16 @@
   import { TRACKER_CHANNEL_TYPE } from '$lib/task-tracker/types';
   import {
     browserNotifications,
+    GUILD_MUTE_DURATION_MINUTES,
+    isGuildNotificationMuted,
+    muteDurationExpiresAt,
+    normalizeGuildNotificationSettings,
+    type GuildMuteDurationMinutes,
     type GuildNotificationLevel,
-    type GuildNotificationPreference
+    type GuildNotificationPreference,
+    type GuildNotificationSettingsUpdate
   } from '$lib/notifications/browser.svelte';
+  import { guildPrivacy, type GuildPrivacySettings } from '$lib/stores/guild-privacy.svelte';
   import {
     guildChannelPath,
     guildApplicationDirectoryPath,
@@ -358,6 +365,20 @@
   let guildHistoryPolicy = $state<'disabled' | 'full_retained'>('disabled');
   let guildNotificationLevel = $state<GuildNotificationLevel>('mentions');
   let guildNotificationDraft = $state<GuildNotificationLevel>('mentions');
+  let guildMutedSaved = $state(false);
+  let guildMutedDraft = $state(false);
+  let guildMuteExpiresAtSaved = $state<string | null>(null);
+  let guildMuteExpiresAtDraft = $state<string | null>(null);
+  let guildMuteDurationChoice = $state<GuildMuteDurationMinutes>(null);
+  let guildSuppressEveryoneSaved = $state(false);
+  let guildSuppressEveryoneDraft = $state(false);
+  let guildSuppressRolesSaved = $state(false);
+  let guildSuppressRolesDraft = $state(false);
+  let guildMobilePushSaved = $state(true);
+  let guildMobilePushDraft = $state(true);
+  let guildAllowDmsSaved = $state(true);
+  let guildAllowDmsDraft = $state(true);
+  let updatingGlobalDmPrivacy = $state(false);
   let onboarding = $state<ReturnType<typeof GuildOnboarding>>();
   let safetyTools = $state<ReturnType<typeof GuildSafetyTools>>();
   let savingAllChanges = $state(false);
@@ -1203,7 +1224,17 @@
     );
   });
   const notificationDirty = $derived(
-    !!guild && !channelOnly && guildNotificationDraft !== guildNotificationLevel
+    !!guild &&
+      !channelOnly &&
+      (guildNotificationDraft !== guildNotificationLevel ||
+        guildMutedDraft !== guildMutedSaved ||
+        guildMuteExpiresAtDraft !== guildMuteExpiresAtSaved ||
+        guildSuppressEveryoneDraft !== guildSuppressEveryoneSaved ||
+        guildSuppressRolesDraft !== guildSuppressRolesSaved ||
+        guildMobilePushDraft !== guildMobilePushSaved)
+  );
+  const guildPrivacyDirty = $derived(
+    !!guild && !channelOnly && guildAllowDmsDraft !== guildAllowDmsSaved
   );
   const changedEmojis = $derived(
     channelOnly
@@ -1232,6 +1263,7 @@
           (canEditSelectedPermissions && overwriteDirty) ||
           changedWebhooks.length > 0
         : notificationDirty ||
+          guildPrivacyDirty ||
           (canManageGuild && guildDirty) ||
           (canManageSelectedRole && roleDirty) ||
           changedEmojis.length > 0 ||
@@ -1659,22 +1691,151 @@
     });
   }
 
-  function saveGuildNotificationLevel(level: GuildNotificationLevel) {
-    if (!guild || level === guildNotificationLevel) return;
+  function applyLoadedGuildNotificationSettings(
+    targetGuild: Pick<Guild, 'id' | 'origin_domain'>,
+    preference: Partial<GuildNotificationPreference>
+  ) {
+    const normalized = normalizeGuildNotificationSettings({
+      guild_id: preference.guild_id ?? targetGuild.id,
+      guild_domain: preference.guild_domain ?? targetGuild.origin_domain,
+      level: preference.level ?? 'mentions',
+      muted: preference.muted,
+      mute_expires_at: preference.mute_expires_at,
+      suppress_everyone: preference.suppress_everyone,
+      suppress_roles: preference.suppress_roles,
+      mobile_push: preference.mobile_push
+    });
+    guildNotificationLevel = normalized.level;
+    guildNotificationDraft = normalized.level;
+    guildMutedSaved = normalized.muted;
+    guildMutedDraft = normalized.muted;
+    guildMuteExpiresAtSaved = normalized.mute_expires_at;
+    guildMuteExpiresAtDraft = normalized.mute_expires_at;
+    guildMuteDurationChoice = null;
+    guildSuppressEveryoneSaved = normalized.suppress_everyone;
+    guildSuppressEveryoneDraft = normalized.suppress_everyone;
+    guildSuppressRolesSaved = normalized.suppress_roles;
+    guildSuppressRolesDraft = normalized.suppress_roles;
+    guildMobilePushSaved = normalized.mobile_push;
+    guildMobilePushDraft = normalized.mobile_push;
+    browserNotifications.upsertGuildSettings(normalized);
+  }
+
+  function formatGuildMuteUntil(iso: string | null): string {
+    if (!iso) return '';
+    const parsed = new Date(iso);
+    if (!Number.isFinite(parsed.getTime())) return '';
+    return parsed.toLocaleString($activeLocale, {
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit'
+    });
+  }
+
+  function guildMuteDurationChipLabel(minutes: GuildMuteDurationMinutes): string {
+    switch (minutes) {
+      case 15:
+        return $t('guild_mute_duration_15m');
+      case 60:
+        return $t('guild_mute_duration_1h');
+      case 180:
+        return $t('guild_mute_duration_3h');
+      case 480:
+        return $t('guild_mute_duration_8h');
+      case 1440:
+        return $t('guild_mute_duration_24h');
+      case null:
+        return $t('guild_mute_duration_indefinite');
+    }
+  }
+
+  function saveGuildNotificationSettings() {
+    if (!guild || !notificationDirty) return;
+    const patch: GuildNotificationSettingsUpdate = {};
+    if (guildNotificationDraft !== guildNotificationLevel) {
+      patch.level = guildNotificationDraft;
+    }
+    if (
+      guildMutedDraft !== guildMutedSaved ||
+      guildMuteExpiresAtDraft !== guildMuteExpiresAtSaved
+    ) {
+      patch.muted = guildMutedDraft;
+      patch.mute_expires_at = guildMutedDraft ? guildMuteExpiresAtDraft : null;
+    }
+    if (guildSuppressEveryoneDraft !== guildSuppressEveryoneSaved) {
+      patch.suppress_everyone = guildSuppressEveryoneDraft;
+    }
+    if (guildSuppressRolesDraft !== guildSuppressRolesSaved) {
+      patch.suppress_roles = guildSuppressRolesDraft;
+    }
+    if (guildMobilePushDraft !== guildMobilePushSaved) {
+      patch.mobile_push = guildMobilePushDraft;
+    }
     return run(async (guildRef, generation) => {
-      const updated = await api<GuildNotificationPreference>(
+      const updated = await api<Partial<GuildNotificationPreference>>(
         `/guilds/${encodeURIComponent(guildRef)}/notification-settings`,
         {
           method: 'PUT',
-          body: JSON.stringify({ level })
+          body: JSON.stringify(patch)
         }
       );
       if (generation !== loadGeneration || !guild) return;
-      guildNotificationLevel = updated.level;
-      guildNotificationDraft = updated.level;
-      browserNotifications.setGuildPreference(guild, updated.level);
+      applyLoadedGuildNotificationSettings(guild, {
+        level: updated.level ?? guildNotificationDraft,
+        muted: updated.muted ?? guildMutedDraft,
+        mute_expires_at:
+          updated.mute_expires_at !== undefined
+            ? updated.mute_expires_at
+            : guildMutedDraft
+              ? guildMuteExpiresAtDraft
+              : null,
+        suppress_everyone: updated.suppress_everyone ?? guildSuppressEveryoneDraft,
+        suppress_roles: updated.suppress_roles ?? guildSuppressRolesDraft,
+        mobile_push: updated.mobile_push ?? guildMobilePushDraft
+      });
       notice = $t('ui_notification_settings_saved_d4b4e3ea');
     });
+  }
+
+  function saveGuildPrivacySettings() {
+    if (!guild || !guildPrivacyDirty) return;
+    return run(async (guildRef, generation) => {
+      const updated = await api<Partial<GuildPrivacySettings>>(
+        `/guilds/${encodeURIComponent(guildRef)}/privacy-settings`,
+        {
+          method: 'PUT',
+          body: JSON.stringify({ allow_direct_messages: guildAllowDmsDraft })
+        }
+      );
+      if (generation !== loadGeneration || !guild) return;
+      const nextValue =
+        typeof updated.allow_direct_messages === 'boolean'
+          ? updated.allow_direct_messages
+          : guildAllowDmsDraft;
+      guildAllowDmsSaved = nextValue;
+      guildAllowDmsDraft = nextValue;
+      guildPrivacy.upsertOverride({
+        guild_id: guild.id,
+        guild_domain: guild.origin_domain,
+        allow_direct_messages: nextValue
+      });
+      notice = $t('settings_saved');
+    });
+  }
+
+  async function switchGlobalDmPrivacyToSharedGuild() {
+    if (busy || updatingGlobalDmPrivacy) return;
+    updatingGlobalDmPrivacy = true;
+    error = '';
+    try {
+      await guildPrivacy.updateGlobalDmPrivacy('shared_guild');
+      notice = $t('guild_privacy_global_updated_notice');
+    } catch (caught) {
+      error = userErrorMessage(caught, $t('guild_privacy_save_failed'));
+    } finally {
+      updatingGlobalDmPrivacy = false;
+    }
   }
 
   async function saveAllGuildChanges() {
@@ -1690,8 +1851,8 @@
           if (!(await updateWebhook(webhook))) return;
         }
       } else {
-        if (notificationDirty && !(await saveGuildNotificationLevel(guildNotificationDraft)))
-          return;
+        if (notificationDirty && !(await saveGuildNotificationSettings())) return;
+        if (guildPrivacyDirty && !(await saveGuildPrivacySettings())) return;
         if (canManageGuild && guildDirty && !(await saveGuild())) return;
         if (canManageSelectedRole && roleDirty && !(await saveRole())) return;
         if (onboarding?.hasChanges()) {
@@ -1730,6 +1891,13 @@
     if (actionsBusy || savingAllChanges) return;
     const nextAction = leaveAttempted ? pendingSwitch : null;
     guildNotificationDraft = guildNotificationLevel;
+    guildMutedDraft = guildMutedSaved;
+    guildMuteExpiresAtDraft = guildMuteExpiresAtSaved;
+    guildMuteDurationChoice = null;
+    guildSuppressEveryoneDraft = guildSuppressEveryoneSaved;
+    guildSuppressRolesDraft = guildSuppressRolesSaved;
+    guildMobilePushDraft = guildMobilePushSaved;
+    guildAllowDmsDraft = guildAllowDmsSaved;
     if (guild) {
       name = guild.name;
       description = guild.description ?? '';
@@ -1804,15 +1972,19 @@
     loading = true;
     webhookProjectionReady = false;
     try {
-      const [loaded, currentUser, notificationSettings, authConfiguration] = await Promise.all([
-        api<GuildView>(`/guilds/${encodeURIComponent(targetGuild)}`, { signal }),
-        api<UserSummary>('/users/@me', { signal }),
-        api<GuildNotificationPreference>(
-          `/guilds/${encodeURIComponent(targetGuild)}/notification-settings`,
-          { signal }
-        ),
-        loadAuthConfiguration(signal)
-      ]);
+      const [loaded, currentUser, notificationSettings, privacySettings, authConfiguration] =
+        await Promise.all([
+          api<GuildView>(`/guilds/${encodeURIComponent(targetGuild)}`, { signal }),
+          api<UserSummary>('/users/@me', { signal }),
+          api<GuildNotificationPreference>(
+            `/guilds/${encodeURIComponent(targetGuild)}/notification-settings`,
+            { signal }
+          ),
+          api<GuildPrivacySettings>(`/guilds/${encodeURIComponent(targetGuild)}/privacy-settings`, {
+            signal
+          }).catch(() => null),
+          loadAuthConfiguration(signal)
+        ]);
       if (generation !== loadGeneration || targetGuild !== guildId) return;
       localDomain = currentUser.origin_domain;
       currentUserRef = entityRef(currentUser);
@@ -1829,8 +2001,20 @@
       welcomeEnabled = loaded.welcome_enabled ?? true;
       welcomeChannel = loaded.system_channel_id ?? '';
       guildHistoryPolicy = loaded.federated_history_policy ?? 'disabled';
-      guildNotificationLevel = notificationSettings.level;
-      guildNotificationDraft = notificationSettings.level;
+      applyLoadedGuildNotificationSettings(loaded, notificationSettings);
+      const effectiveAllowDms =
+        typeof privacySettings?.allow_direct_messages === 'boolean'
+          ? privacySettings.allow_direct_messages
+          : guildPrivacy.allowsDirectMessages(loaded);
+      if (typeof privacySettings?.allow_direct_messages === 'boolean') {
+        guildPrivacy.upsertOverride({
+          guild_id: loaded.id,
+          guild_domain: loaded.origin_domain,
+          allow_direct_messages: privacySettings.allow_direct_messages
+        });
+      }
+      guildAllowDmsSaved = effectiveAllowDms;
+      guildAllowDmsDraft = effectiveAllowDms;
       const requestedChannel = loaded.channels?.find(
         (channel) => entityRef(channel) === targetChannel
       );
@@ -4288,7 +4472,8 @@
           {
             title: $t('ui_personal_845f9286'),
             links: [
-              { href: '#notifications', icon: 'bell', label: $t('ui_notifications_78801183') }
+              { href: '#notifications', icon: 'bell', label: $t('ui_notifications_78801183') },
+              { href: '#privacy', icon: 'lock', label: $t('ui_privacy_54a57c31') }
             ]
           },
           {
@@ -4446,6 +4631,12 @@
       </section>
     {:else}
       {#if !channelOnly}
+        {@const draftIsMuted = isGuildNotificationMuted({
+          muted: guildMutedDraft,
+          mute_expires_at: guildMuteExpiresAtDraft
+        })}
+        {@const draftMutedUntil = formatGuildMuteUntil(guildMuteExpiresAtDraft)}
+        {@const draftMobilePushUnavailable = draftIsMuted || guildNotificationDraft === 'none'}
         <section id="notifications" class="settings-section" inert={savingAllChanges}>
           <div class="settings-section-heading">
             <span class="section-icon"><Icon name="bell" /></span>
@@ -4456,6 +4647,67 @@
           </div>
           <div class="settings-card notification-preferences">
             <div class="toggle-list notification-level-list">
+              <label class="toggle-row">
+                <span>
+                  <strong>{$t('guild_mute_named', { name: guild.name })}</strong>
+                  <small>{$t('guild_mute_description')}</small>
+                  {#if draftIsMuted && draftMutedUntil}
+                    <small class="guild-mute-status-note">
+                      {$t('guild_muted_until', { time: draftMutedUntil })}
+                    </small>
+                  {/if}
+                </span>
+                <input
+                  type="checkbox"
+                  name="guild-notification-muted"
+                  checked={draftIsMuted}
+                  disabled={busy}
+                  onchange={(event) => {
+                    const nextMuted = event.currentTarget.checked;
+                    guildMutedDraft = nextMuted;
+                    if (!nextMuted) {
+                      guildMuteExpiresAtDraft = null;
+                      guildMuteDurationChoice = null;
+                    } else {
+                      guildMuteExpiresAtDraft = muteDurationExpiresAt(guildMuteDurationChoice);
+                    }
+                  }}
+                />
+              </label>
+              {#if draftIsMuted}
+                <div class="guild-settings-mute-panel">
+                  <span class="guild-settings-mute-label">{$t('guild_mute_duration_label')}</span>
+                  <div
+                    class="guild-settings-mute-chips"
+                    role="group"
+                    aria-label={$t('guild_mute_duration_label')}
+                  >
+                    {#each GUILD_MUTE_DURATION_MINUTES as minutes (minutes ?? 'indefinite')}
+                      {@const selectedChip =
+                        minutes === null
+                          ? guildMuteExpiresAtDraft === null && guildMuteDurationChoice === null
+                          : guildMuteDurationChoice === minutes}
+                      <button
+                        type="button"
+                        class:selected={selectedChip}
+                        class="guild-mute-chip"
+                        disabled={busy}
+                        aria-pressed={selectedChip}
+                        onclick={() => {
+                          guildMuteDurationChoice = minutes;
+                          guildMutedDraft = true;
+                          guildMuteExpiresAtDraft = muteDurationExpiresAt(minutes);
+                        }}
+                      >
+                        {guildMuteDurationChipLabel(minutes)}
+                      </button>
+                    {/each}
+                  </div>
+                  <p class="guild-mute-paused-note" role="status">
+                    {$t('guild_notifications_paused_while_muted')}
+                  </p>
+                </div>
+              {/if}
               <label
                 class:selected={guildNotificationDraft === 'all'}
                 class="toggle-row notification-level-row"
@@ -4478,7 +4730,7 @@
                 class="toggle-row notification-level-row"
               >
                 <span>
-                  <strong>{$t('ui_mentions_only_78732e1d')}</strong>
+                  <strong>{$t('guild_only_mentions_label')}</strong>
                   <small>{$t('ui_notify_you_only_when_a_message_directly_menti_902bdf7e')}</small>
                 </span>
                 <input
@@ -4496,7 +4748,7 @@
               >
                 <span>
                   <strong>{$t('ui_nothing_67e1bca0')}</strong>
-                  <small>{$t('ui_do_not_send_notifications_for_messages_in_thi_dd8dc386')}</small>
+                  <small>{$t('guild_nothing_level_description')}</small>
                 </span>
                 <input
                   type="radio"
@@ -4507,12 +4759,121 @@
                   onchange={() => (guildNotificationDraft = 'none')}
                 />
               </label>
+              <label class="toggle-row">
+                <span>
+                  <strong>{$t('guild_suppress_everyone_label')}</strong>
+                  <small>{$t('guild_suppress_everyone_description')}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  name="guild-suppress-everyone"
+                  checked={guildSuppressEveryoneDraft}
+                  disabled={busy}
+                  onchange={(event) => (guildSuppressEveryoneDraft = event.currentTarget.checked)}
+                />
+              </label>
+              <label class="toggle-row">
+                <span>
+                  <strong>{$t('guild_suppress_roles_label')}</strong>
+                  <small>{$t('guild_suppress_roles_description')}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  name="guild-suppress-roles"
+                  checked={guildSuppressRolesDraft}
+                  disabled={busy}
+                  onchange={(event) => (guildSuppressRolesDraft = event.currentTarget.checked)}
+                />
+              </label>
+              <label class="toggle-row">
+                <span>
+                  <strong>{$t('guild_mobile_push_label')}</strong>
+                  <small>
+                    {draftMobilePushUnavailable
+                      ? $t('guild_mobile_push_unavailable_reason')
+                      : $t('guild_mobile_push_description')}
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  name="guild-mobile-push"
+                  checked={guildMobilePushDraft}
+                  disabled={busy || draftMobilePushUnavailable}
+                  onchange={(event) => (guildMobilePushDraft = event.currentTarget.checked)}
+                />
+              </label>
             </div>
             <p class="settings-helper">
               {$t('ui_notifications_must_also_be_enabled_in_ea8e841d')}
               <a href={resolve('settings#notifications')}>{$t('ui_user_settings_818ed0c8')}</a>{$t(
                 'ui_the_preference_syncs_across_the_web_desktop_a_30f07ec6'
               )}
+            </p>
+          </div>
+        </section>
+
+        <section id="privacy" class="settings-section" inert={savingAllChanges}>
+          <div class="settings-section-heading">
+            <span class="section-icon"><Icon name="lock" /></span>
+            <div>
+              <h2>{$t('ui_privacy_54a57c31')}</h2>
+              <p>{$t('guild_privacy_section_description')}</p>
+            </div>
+          </div>
+          <div class="settings-card notification-preferences">
+            <div class="toggle-list notification-level-list">
+              <label class="toggle-row">
+                <span>
+                  <strong>{$t('ui_direct_messages_95e66705')}</strong>
+                  <small>{$t('guild_privacy_dm_description')}</small>
+                </span>
+                <input
+                  type="checkbox"
+                  name="guild-allow-direct-messages"
+                  checked={guildAllowDmsDraft}
+                  disabled={busy}
+                  onchange={(event) => (guildAllowDmsDraft = event.currentTarget.checked)}
+                />
+              </label>
+            </div>
+            {#if guildPrivacy.dmPrivacy === 'friends'}
+              <div class="guild-privacy-global-banner">
+                <div>
+                  <strong>{$t('guild_privacy_global_friends_heading')}</strong>
+                  <p>{$t('guild_privacy_global_friends_notice')}</p>
+                </div>
+                <button
+                  type="button"
+                  class="secondary-button"
+                  disabled={busy || updatingGlobalDmPrivacy}
+                  onclick={() => void switchGlobalDmPrivacyToSharedGuild()}
+                >
+                  {updatingGlobalDmPrivacy
+                    ? $t('ui_updating_dfe40efe')
+                    : $t('guild_privacy_switch_to_shared_guild_action')}
+                </button>
+              </div>
+            {:else if guildPrivacy.dmPrivacy === 'everyone'}
+              <div class="guild-privacy-global-banner">
+                <div>
+                  <strong>{$t('guild_privacy_global_everyone_heading')}</strong>
+                  <p>{$t('guild_privacy_global_everyone_notice')}</p>
+                </div>
+                <button
+                  type="button"
+                  class="secondary-button"
+                  disabled={busy || updatingGlobalDmPrivacy}
+                  onclick={() => void switchGlobalDmPrivacyToSharedGuild()}
+                >
+                  {updatingGlobalDmPrivacy
+                    ? $t('ui_updating_dfe40efe')
+                    : $t('guild_privacy_limit_to_shared_guild_action')}
+                </button>
+              </div>
+            {/if}
+            <p class="settings-helper">
+              {$t('guild_privacy_default_hint')}
+              <a href={resolve('settings#privacy')}>{$t('ui_user_settings_818ed0c8')}</a>.
             </p>
           </div>
         </section>
@@ -7570,6 +7931,89 @@
     display: flex;
     flex-direction: column;
     flex: 1;
+  }
+  .guild-mute-status-note {
+    display: inline-block;
+    margin-top: 2px;
+    color: var(--accent-text);
+    font-weight: var(--weight-semibold);
+  }
+  .guild-settings-mute-panel {
+    display: grid;
+    gap: 10px;
+    padding: 0.8rem 1rem;
+    border-top: 1px solid var(--line-soft);
+    background: var(--surface-hover);
+  }
+  .guild-settings-mute-label {
+    color: var(--text-muted);
+    font-size: var(--text-xs);
+    font-weight: var(--weight-semibold);
+  }
+  .guild-settings-mute-chips {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .guild-mute-chip {
+    min-height: 34px;
+    padding: 6px 12px;
+    border: 1px solid var(--line);
+    border-radius: 999px;
+    background: var(--surface);
+    color: var(--text);
+    font: inherit;
+    font-size: var(--text-sm);
+    font-weight: var(--weight-medium);
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
+  }
+  .guild-mute-chip:hover:not(:disabled) {
+    border-color: var(--accent);
+    background: var(--accent-soft);
+  }
+  .guild-mute-chip.selected {
+    border-color: var(--accent);
+    background: var(--accent);
+    color: var(--on-accent);
+  }
+  .guild-mute-chip:disabled {
+    opacity: 0.6;
+    cursor: not-allowed;
+  }
+  .guild-mute-paused-note {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    line-height: 1.4;
+  }
+  .guild-privacy-global-banner {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0.85rem 1rem;
+    border-top: 1px solid var(--line-soft);
+    background: var(--surface-hover);
+  }
+  .guild-privacy-global-banner > div {
+    display: grid;
+    gap: 3px;
+    flex: 1 1 240px;
+    min-width: 0;
+  }
+  .guild-privacy-global-banner strong {
+    font-size: var(--text-label);
+  }
+  .guild-privacy-global-banner p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    line-height: 1.45;
   }
   .guild-settings-page .settings-nav {
     overscroll-behavior: contain;

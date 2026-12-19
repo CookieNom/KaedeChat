@@ -108,6 +108,7 @@ beforeEach(() => {
     if (path === root) return structuredClone(guild);
     if (path === '/users/@me') return user('7', 'Actor');
     if (path === `${root}/notification-settings`) return { level: 'all' };
+    if (path === `${root}/privacy-settings`) return { allow_direct_messages: true };
     if (path.startsWith(`${root}/members?`)) return structuredClone(members);
     if (
       path.includes('/scheduled-events') ||

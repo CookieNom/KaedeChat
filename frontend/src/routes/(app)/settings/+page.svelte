@@ -53,8 +53,10 @@
   import { loadMediaQuality, saveMediaQuality } from '$lib/voice/quality';
   import { activeVoice } from '$lib/voice/active.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import { defaultGuildDmsFromSettings, guildPrivacy } from '$lib/stores/guild-privacy.svelte';
+  import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
 
   const conversationHref = $derived(inCallSettingsReturnPath(page.url));
   const returnHref = $derived(conversationHref ?? resolve('home'));
@@ -75,6 +77,7 @@
     locale: string;
     theme: ThemePreference;
     dm_privacy: 'everyone' | 'shared_guild' | 'friends';
+    default_guild_dms: boolean;
     share_locale_with_bots: boolean;
     age_restricted_dm_commands_enabled: boolean;
     presence_preference?: 'online' | 'idle' | 'dnd' | 'invisible';
@@ -92,6 +95,7 @@
     locale: 'en-US',
     theme: 'system',
     dm_privacy: 'shared_guild',
+    default_guild_dms: true,
     share_locale_with_bots: true,
     age_restricted_dm_commands_enabled: false,
     notification_settings: {}
@@ -273,6 +277,9 @@
         resetStatus(loadedProfile);
         settings = {
           ...loadedSettings,
+          default_guild_dms: defaultGuildDmsFromSettings(
+            loadedSettings as unknown as Record<string, unknown>
+          ),
           locale:
             loadedSettings.locale === 'system'
               ? 'system'
@@ -282,6 +289,7 @@
           ...settings,
           notification_settings: { ...loadedSettings.notification_settings }
         };
+        guildPrivacy.applyUserSettings(settings as unknown as Record<string, unknown>);
         desktopThemeDraft = $desktopThemes.selected;
         developerModeDraft = developerModeFromSettings(loadedSettings.notification_settings);
         developerMode.apply(loadedSettings.notification_settings);
@@ -430,6 +438,10 @@
         settings = {
           ...settings,
           ...updated,
+          default_guild_dms:
+            typeof updated.default_guild_dms === 'boolean'
+              ? updated.default_guild_dms
+              : settings.default_guild_dms,
           locale: normalizedLocale,
           notification_settings: { ...updated.notification_settings }
         };
@@ -437,6 +449,7 @@
           ...settings,
           notification_settings: { ...updated.notification_settings }
         };
+        guildPrivacy.applyUserSettings(settings as unknown as Record<string, unknown>);
 
         if ('theme' in patch) {
           if (desktopThemeDraft !== $desktopThemes.selected) selectDesktopTheme(desktopThemeDraft);
@@ -510,6 +523,76 @@
       if (generation === lifecycle) {
         busy = false;
         savingSettings = false;
+      }
+    }
+  }
+
+  let pendingDefaultGuildDms = $state<boolean | null>(null);
+  let defaultGuildDmsDialog = $state<HTMLDialogElement | null>(null);
+  let savingDefaultGuildDms = $state(false);
+  let defaultGuildDmsError = $state('');
+
+  function promptDefaultGuildDmsChange(event: Event): void {
+    const input = event.currentTarget as HTMLInputElement;
+    const nextValue = input.checked;
+    // Keep the visual switch aligned with the persisted value until the user confirms scope.
+    input.checked = settings.default_guild_dms;
+    if (busy || savingDefaultGuildDms || nextValue === settings.default_guild_dms) return;
+    pendingDefaultGuildDms = nextValue;
+    defaultGuildDmsError = '';
+    void tick().then(() => {
+      if (defaultGuildDmsDialog && !defaultGuildDmsDialog.open) {
+        defaultGuildDmsDialog.showModal();
+      }
+    });
+  }
+
+  function closeDefaultGuildDmsPrompt(): void {
+    if (savingDefaultGuildDms) return;
+    pendingDefaultGuildDms = null;
+    defaultGuildDmsError = '';
+    if (defaultGuildDmsDialog?.open) defaultGuildDmsDialog.close();
+  }
+
+  async function applyDefaultGuildDmsChoice(applyToExisting: boolean): Promise<void> {
+    if (pendingDefaultGuildDms === null || savingDefaultGuildDms || busy || !routeController) {
+      return;
+    }
+    const controller = routeController;
+    const generation = lifecycle;
+    const targetValue = pendingDefaultGuildDms;
+    savingDefaultGuildDms = true;
+    defaultGuildDmsError = '';
+    notice = '';
+    try {
+      const updated = await api<Partial<UserSettings>>('/users/@me/settings', {
+        method: 'PATCH',
+        signal: controller.signal,
+        body: JSON.stringify({
+          default_guild_dms: targetValue,
+          apply_default_guild_dms_to_existing: applyToExisting
+        })
+      });
+      if (controller.signal.aborted || generation !== lifecycle) return;
+      const resolvedValue =
+        typeof updated.default_guild_dms === 'boolean' ? updated.default_guild_dms : targetValue;
+      settings = { ...settings, default_guild_dms: resolvedValue };
+      if (savedSettings) {
+        savedSettings = { ...savedSettings, default_guild_dms: resolvedValue };
+      }
+      guildPrivacy.applyUserSettings({ default_guild_dms: resolvedValue });
+      if (applyToExisting) {
+        guildPrivacy.clearOverrides();
+      }
+      pendingDefaultGuildDms = null;
+      if (defaultGuildDmsDialog?.open) defaultGuildDmsDialog.close();
+      notice = $t('ui_preferences_saved_60d6766a');
+    } catch (caught) {
+      if (controller.signal.aborted || generation !== lifecycle) return;
+      defaultGuildDmsError = userErrorMessage(caught, $t('ui_could_not_save_preferences_cc5fc9bd'));
+    } finally {
+      if (generation === lifecycle) {
+        savingDefaultGuildDms = false;
       }
     }
   }
@@ -1366,6 +1449,19 @@
           </label>
           <label class="toggle-row">
             <span>
+              <strong>{$t('privacy_default_guild_dms_label')}</strong>
+              <small>{$t('privacy_default_guild_dms_description')}</small>
+            </span>
+            <input
+              type="checkbox"
+              name="default_guild_dms"
+              checked={settings.default_guild_dms}
+              disabled={busy || savingDefaultGuildDms}
+              onchange={promptDefaultGuildDmsChange}
+            />
+          </label>
+          <label class="toggle-row">
+            <span>
               <strong>{$t('ui_age_restricted_commands_in_direct_messages_be070e4c')}</strong>
               <small>
                 {profile?.age_assurance_state === 'adult'
@@ -1750,7 +1846,118 @@
   </section>
 </main>
 
+<dialog
+  {@attach dismissOnBackdrop}
+  bind:this={defaultGuildDmsDialog}
+  class="default-guild-dms-dialog"
+  aria-labelledby="default-guild-dms-dialog-title"
+  onclose={() => {
+    if (!savingDefaultGuildDms) {
+      pendingDefaultGuildDms = null;
+      defaultGuildDmsError = '';
+    }
+  }}
+  oncancel={(event) => {
+    if (savingDefaultGuildDms) event.preventDefault();
+  }}
+>
+  {#if pendingDefaultGuildDms !== null}
+    <div class="default-guild-dms-shell">
+      <h2 id="default-guild-dms-dialog-title">{$t('privacy_default_guild_dms_prompt_title')}</h2>
+      <p>{$t('privacy_default_guild_dms_prompt_body')}</p>
+      {#if defaultGuildDmsError}
+        <div class="notice-banner error-banner" role="alert">{defaultGuildDmsError}</div>
+      {/if}
+      <div class="default-guild-dms-actions">
+        <button
+          type="button"
+          class="secondary-button"
+          disabled={savingDefaultGuildDms}
+          onclick={() => closeDefaultGuildDmsPrompt()}
+        >
+          {$t('ui_cancel_19766ed6')}
+        </button>
+        <button
+          type="button"
+          class="secondary-button"
+          disabled={savingDefaultGuildDms}
+          onclick={() => void applyDefaultGuildDmsChoice(false)}
+        >
+          {$t('privacy_default_guild_dms_only_new')}
+        </button>
+        <button
+          type="button"
+          class="primary-button"
+          disabled={savingDefaultGuildDms}
+          onclick={() => void applyDefaultGuildDmsChoice(true)}
+        >
+          {savingDefaultGuildDms
+            ? $t('ui_updating_dfe40efe')
+            : $t('privacy_default_guild_dms_apply_existing')}
+        </button>
+      </div>
+    </div>
+  {/if}
+</dialog>
+
 <style>
+  .default-guild-dms-dialog {
+    width: min(460px, calc(100% - 24px));
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    padding: clamp(18px, 4vw, 24px);
+    border: 1px solid var(--line);
+    border-radius: 20px;
+    background: var(--surface);
+    color: var(--text);
+    box-shadow: var(--shadow-lg);
+  }
+
+  .default-guild-dms-dialog::backdrop {
+    background: rgb(0 0 0 / 62%);
+  }
+
+  .default-guild-dms-shell {
+    display: grid;
+    gap: 14px;
+  }
+
+  .default-guild-dms-shell h2 {
+    margin: 0;
+    font-size: 1.15rem;
+    line-height: 1.3;
+  }
+
+  .default-guild-dms-shell p {
+    margin: 0;
+    color: var(--text-muted);
+    font-size: var(--text-sm);
+    line-height: 1.5;
+  }
+
+  .default-guild-dms-actions {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    gap: 8px;
+    margin-top: 4px;
+  }
+
+  .default-guild-dms-actions > button:first-child {
+    margin-right: auto;
+  }
+
+  @media (max-width: 480px) {
+    .default-guild-dms-actions {
+      flex-direction: column-reverse;
+    }
+
+    .default-guild-dms-actions > button,
+    .default-guild-dms-actions > button:first-child {
+      width: 100%;
+      margin-right: 0;
+    }
+  }
   .call-mic {
     display: flex;
     align-items: center;

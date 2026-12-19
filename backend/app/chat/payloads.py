@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.chat.e2ee import channel_encryption_policy_payload
 from app.chat.forwarding import federation_forward_snapshot
 from app.chat.message_flags import MESSAGE_FLAG_IS_CROSSPOST
+from app.chat.notification_policy import compute_direct_mention_user_refs_for_message
 from app.core.snowflake import EPOCH_MS, SEQUENCE_BITS, WORKER_BITS
 from app.db.models import (
     Attachment,
@@ -571,6 +572,7 @@ def message_payload(
     poll: dict[str, object] | None = None,
     view: MessageView | None = None,
     include_forward_source: bool = False,
+    direct_mention_user_refs: list[dict[str, str]] | None = None,
 ) -> dict[str, object]:
     webhook = (
         {
@@ -735,6 +737,13 @@ def message_payload(
         ),
         "referenced_message_domain": message.referenced_message_domain,
         "mention_user_refs": message.mention_user_refs,
+        "direct_mention_user_refs": (
+            []
+            if deleted
+            else list(direct_mention_user_refs)
+            if direct_mention_user_refs is not None
+            else compute_direct_mention_user_refs_for_message(message)
+        ),
         "mention_role_refs": [] if deleted else list(message.mention_role_refs or []),
         "mention_everyone": bool(message.mention_everyone) if not deleted else False,
         "attachments": [
@@ -788,6 +797,7 @@ def message_payload(
             poll=None,
             poll_result=None,
             mention_user_refs=[],
+            direct_mention_user_refs=[],
             mention_role_refs=[],
             mention_everyone=False,
         )

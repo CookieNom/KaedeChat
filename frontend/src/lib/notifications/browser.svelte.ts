@@ -1,26 +1,67 @@
 import { asset } from '$app/paths';
-import { isMentionRecipient, isPingedReply } from '$lib/chat/mentions';
-import { userErrorMessage } from '$lib/api/client';
+import {
+  isEffectiveMention,
+  isPingedReply,
+  type EffectiveMentionOptions
+} from '$lib/chat/mentions';
+import { api, userErrorMessage } from '$lib/api/client';
 import { entityKey } from '$lib/chat/refs';
 import { fetchChannel } from '$lib/chat/threads';
-import type { Channel, Message, PresenceStatus, UserSummary } from '$lib/chat/types';
+import {
+  MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS,
+  type Channel,
+  type Message,
+  type PresenceStatus,
+  type UserSummary
+} from '$lib/chat/types';
 import { userDisplayName } from '$lib/chat/users';
 import { assetUrl } from '$lib/media/assets';
 import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
 import { chatEntities } from '$lib/stores/entities.svelte';
 import { presenceControl } from '$lib/stores/presence.svelte';
 import { isNativeDesktop, nativeError, nativeInvoke } from '$lib/platform/native';
-import { SvelteMap, SvelteSet, SvelteURL } from 'svelte/reactivity';
+import { SvelteDate, SvelteMap, SvelteSet, SvelteURL } from 'svelte/reactivity';
 
 import { ringtoneFromSetting } from '$lib/voice/call-sounds';
 
 export type GuildNotificationLevel = 'all' | 'mentions' | 'none';
 
-export interface GuildNotificationPreference {
+export interface GuildNotificationSettings {
   guild_id: string;
   guild_domain: string;
   level: GuildNotificationLevel;
+  muted: boolean;
+  mute_expires_at: string | null;
+  suppress_everyone: boolean;
+  suppress_roles: boolean;
+  mobile_push: boolean;
 }
+
+export type GuildNotificationPreference = Pick<
+  GuildNotificationSettings,
+  'guild_id' | 'guild_domain' | 'level'
+> &
+  Partial<Omit<GuildNotificationSettings, 'guild_id' | 'guild_domain' | 'level'>>;
+
+export interface GuildNotificationSettingsUpdate {
+  level?: GuildNotificationLevel;
+  muted?: boolean;
+  mute_expires_at?: string | null;
+  suppress_everyone?: boolean;
+  suppress_roles?: boolean;
+  mobile_push?: boolean;
+}
+
+export type GuildMuteDurationMinutes = 15 | 60 | 180 | 480 | 1440 | null;
+
+export const GUILD_MUTE_DURATION_MINUTES: readonly GuildMuteDurationMinutes[] = [
+  15,
+  60,
+  180,
+  480,
+  1440,
+  null
+];
 
 export interface NotificationHealth {
   message: string;
@@ -28,12 +69,78 @@ export interface NotificationHealth {
   pendingCount: number;
 }
 
-export function guildNotificationPreferenceKey(
-  guild: { id: string; origin_domain: string } | { guild_id: string; guild_domain: string }
-): string {
+type GuildLookupRef =
+  | { id: string; origin_domain: string }
+  | { guild_id: string; guild_domain: string };
+
+export function guildNotificationPreferenceKey(guild: GuildLookupRef): string {
   const id = 'id' in guild ? guild.id : guild.guild_id;
   const domain = 'origin_domain' in guild ? guild.origin_domain : guild.guild_domain;
   return `${id}@${domain.trim().toLowerCase()}`;
+}
+
+function guildIdentityParts(guild: GuildLookupRef): { guild_id: string; guild_domain: string } {
+  const guild_id = 'id' in guild ? guild.id : guild.guild_id;
+  const guild_domain = ('origin_domain' in guild ? guild.origin_domain : guild.guild_domain).trim();
+  return { guild_id, guild_domain };
+}
+
+export function defaultGuildNotificationSettings(guild: GuildLookupRef): GuildNotificationSettings {
+  const { guild_id, guild_domain } = guildIdentityParts(guild);
+  return {
+    guild_id,
+    guild_domain,
+    level: 'mentions',
+    muted: false,
+    mute_expires_at: null,
+    suppress_everyone: false,
+    suppress_roles: false,
+    mobile_push: true
+  };
+}
+
+export function isGuildNotificationMuted(
+  settings: Pick<GuildNotificationSettings, 'muted' | 'mute_expires_at'> | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (!settings?.muted) return false;
+  if (settings.mute_expires_at === null) return true;
+  const expiresMs = Date.parse(settings.mute_expires_at);
+  return Number.isFinite(expiresMs) && expiresMs > nowMs;
+}
+
+export function muteDurationExpiresAt(
+  durationMinutes: GuildMuteDurationMinutes,
+  nowMs = Date.now()
+): string | null {
+  if (durationMinutes === null) return null;
+  return new SvelteDate(nowMs + durationMinutes * 60_000).toISOString();
+}
+
+export function normalizeGuildNotificationSettings(
+  preference: GuildNotificationPreference,
+  nowMs = Date.now()
+): GuildNotificationSettings {
+  const level: GuildNotificationLevel =
+    preference.level === 'all' || preference.level === 'none' ? preference.level : 'mentions';
+  const candidateExpiresAt =
+    typeof preference.mute_expires_at === 'string' && preference.mute_expires_at.trim()
+      ? preference.mute_expires_at
+      : null;
+  const activeMute = isGuildNotificationMuted(
+    { muted: preference.muted === true, mute_expires_at: candidateExpiresAt },
+    nowMs
+  );
+  return {
+    guild_id: preference.guild_id,
+    guild_domain: preference.guild_domain.trim(),
+    level,
+    muted: activeMute,
+    mute_expires_at: activeMute ? candidateExpiresAt : null,
+    suppress_everyone: preference.suppress_everyone === true,
+    suppress_roles: preference.suppress_roles === true,
+    mobile_push: typeof preference.mobile_push === 'boolean' ? preference.mobile_push : true
+  };
 }
 
 export function browserNotificationsFromSettings(settings: Record<string, unknown>): boolean {
@@ -72,21 +179,33 @@ export function shouldOfferBrowserNotificationPrompt(
   return permission === 'default' || !enabled;
 }
 
+export interface MessageNotificationPolicyOptions extends EffectiveMentionOptions {
+  guildMuted?: boolean;
+}
+
 export function shouldNotifyForMessage(
   message: Message,
   currentUser: UserSummary,
   isDirectMessage: boolean,
   guildLevel: GuildNotificationLevel = 'mentions',
-  currentPresence: PresenceStatus = 'online'
+  currentPresence: PresenceStatus = 'online',
+  options: MessageNotificationPolicyOptions = {}
 ): boolean {
   if (currentPresence === 'dnd') return false;
+  if (((message.flags ?? 0) & MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS) !== 0) return false;
   if (message.author_id === currentUser.id && message.author_domain === currentUser.origin_domain) {
     return false;
   }
   if (isDirectMessage) return true;
+  if (options.guildMuted) return false;
   if (guildLevel === 'none') return false;
   if (guildLevel === 'all') return true;
-  return isMentionRecipient(message, currentUser);
+  return isEffectiveMention(message, currentUser, {
+    suppressEveryone: options.suppressEveryone,
+    suppressRoles: options.suppressRoles,
+    memberRoleIds: options.memberRoleIds,
+    localDomain: options.localDomain ?? currentUser.origin_domain
+  });
 }
 
 export function notificationAuthorName(author: UserSummary | null | undefined): string {
@@ -102,9 +221,11 @@ export class BrowserNotifications {
   promptHandled = $state(false);
   health = $state<NotificationHealth>({ message: '', retryable: false, pendingCount: 0 });
   dismissedHealthMessage = $state('');
+  #now = $state(Date.now());
+  #muteExpiryTimer: ReturnType<typeof setTimeout> | null = null;
   #settingsLoaded = false;
   #guildPreferencesLoaded = false;
-  #guildLevels = new SvelteMap<string, GuildNotificationLevel>();
+  #guildSettings = new SvelteMap<string, GuildNotificationSettings>();
   #pendingMessages = new SvelteMap<string, Message>();
   #deliveryInFlight = new SvelteSet<string>();
   #deliveryFailures = new SvelteSet<string>();
@@ -114,6 +235,10 @@ export class BrowserNotifications {
 
   get supported(): boolean {
     return isNativeDesktop() || (typeof window !== 'undefined' && 'Notification' in window);
+  }
+
+  get now(): number {
+    return this.#now;
   }
 
   apply(settings: Record<string, unknown>): void {
@@ -127,23 +252,145 @@ export class BrowserNotifications {
   }
 
   applyGuildPreferences(preferences: GuildNotificationPreference[]): void {
-    this.#guildLevels = new SvelteMap(
+    const nowMs = Date.now();
+    this.#now = nowMs;
+    this.#guildSettings = new SvelteMap(
       preferences.map((preference) => [
         guildNotificationPreferenceKey(preference),
-        preference.level
+        normalizeGuildNotificationSettings(preference, nowMs)
       ])
     );
     this.#guildPreferencesLoaded = true;
+    this.#scheduleNextMuteExpiry();
     this.clearHealthIssue('guild-preferences');
     this.#flushPending();
   }
 
+  upsertGuildSettings(preference: GuildNotificationPreference): GuildNotificationSettings {
+    const nowMs = Date.now();
+    this.#now = nowMs;
+    const key = guildNotificationPreferenceKey(preference);
+    const existing = this.#guildSettings.get(key);
+    const merged: GuildNotificationPreference = existing
+      ? { ...existing, ...preference }
+      : preference;
+    const normalized = normalizeGuildNotificationSettings(merged, nowMs);
+    this.#guildSettings.set(key, normalized);
+    this.#scheduleNextMuteExpiry();
+    this.#flushPending();
+    return normalized;
+  }
+
   setGuildPreference(
     guild: { id: string; origin_domain: string },
-    level: GuildNotificationLevel
+    levelOrPatch:
+      | GuildNotificationLevel
+      | Partial<Omit<GuildNotificationSettings, 'guild_id' | 'guild_domain'>>
   ): void {
-    this.#guildLevels.set(guildNotificationPreferenceKey(guild), level);
-    this.#flushPending();
+    const key = guildNotificationPreferenceKey(guild);
+    const existing = this.#guildSettings.get(key) ?? defaultGuildNotificationSettings(guild);
+    const next: GuildNotificationPreference =
+      typeof levelOrPatch === 'string'
+        ? { ...existing, level: levelOrPatch }
+        : { ...existing, ...levelOrPatch };
+    this.upsertGuildSettings(next);
+  }
+
+  guildSettingsFor(guild: GuildLookupRef): GuildNotificationSettings {
+    const nowMs = this.#now;
+    const stored = this.#guildSettings.get(guildNotificationPreferenceKey(guild));
+    if (!stored) return defaultGuildNotificationSettings(guild);
+    if (!isGuildNotificationMuted(stored, nowMs) && (stored.muted || stored.mute_expires_at)) {
+      return { ...stored, muted: false, mute_expires_at: null };
+    }
+    return stored;
+  }
+
+  isGuildMuted(guild: GuildLookupRef, nowMs = this.#now): boolean {
+    return isGuildNotificationMuted(
+      this.#guildSettings.get(guildNotificationPreferenceKey(guild)),
+      nowMs
+    );
+  }
+
+  async fetchGuildSettings(
+    guild: GuildLookupRef,
+    signal?: AbortSignal
+  ): Promise<GuildNotificationSettings> {
+    const { guild_id, guild_domain } = guildIdentityParts(guild);
+    const loaded = await api<GuildNotificationSettings>(
+      `/guilds/${encodeURIComponent(`${guild_id}@${guild_domain}`)}/notification-settings`,
+      { signal }
+    );
+    return this.upsertGuildSettings(loaded);
+  }
+
+  async updateGuildSettings(
+    guild: GuildLookupRef,
+    patch: GuildNotificationSettingsUpdate,
+    signal?: AbortSignal
+  ): Promise<GuildNotificationSettings> {
+    const { guild_id, guild_domain } = guildIdentityParts(guild);
+    const updated = await api<GuildNotificationSettings>(
+      `/guilds/${encodeURIComponent(`${guild_id}@${guild_domain}`)}/notification-settings`,
+      {
+        method: 'PUT',
+        signal,
+        body: JSON.stringify(patch)
+      }
+    );
+    return this.upsertGuildSettings(updated);
+  }
+
+  refreshNow(nowMs = Date.now()): void {
+    this.#expireDueMutes(nowMs);
+  }
+
+  #clearMuteExpiryTimer(): void {
+    if (this.#muteExpiryTimer !== null) {
+      clearTimeout(this.#muteExpiryTimer);
+      this.#muteExpiryTimer = null;
+    }
+  }
+
+  #expireDueMutes(nowMs = Date.now()): void {
+    this.#now = nowMs;
+    for (const [key, entry] of this.#guildSettings) {
+      if (
+        entry.muted &&
+        entry.mute_expires_at !== null &&
+        !isGuildNotificationMuted(entry, nowMs)
+      ) {
+        this.#guildSettings.set(key, { ...entry, muted: false, mute_expires_at: null });
+      }
+    }
+    this.#scheduleNextMuteExpiry();
+  }
+
+  #scheduleNextMuteExpiry(): void {
+    this.#clearMuteExpiryTimer();
+    const nowMs = Date.now();
+    let earliestExpiresMs: number | null = null;
+    for (const [key, entry] of this.#guildSettings) {
+      if (!entry.muted || entry.mute_expires_at === null) continue;
+      const expiresMs = Date.parse(entry.mute_expires_at);
+      if (!Number.isFinite(expiresMs) || expiresMs <= nowMs) {
+        this.#guildSettings.set(key, { ...entry, muted: false, mute_expires_at: null });
+        continue;
+      }
+      if (earliestExpiresMs === null || expiresMs < earliestExpiresMs) {
+        earliestExpiresMs = expiresMs;
+      }
+    }
+    if (earliestExpiresMs === null || typeof setTimeout !== 'function') return;
+    const delayMs = Math.min(2_147_483_647, Math.max(10, earliestExpiresMs - nowMs + 20));
+    const timer = setTimeout(() => {
+      this.#expireDueMutes(Date.now());
+    }, delayMs);
+    if (typeof timer === 'object' && timer !== null && 'unref' in timer) {
+      (timer as { unref?: () => void }).unref?.();
+    }
+    this.#muteExpiryTimer = timer;
   }
 
   refreshPermission(): void {
@@ -227,18 +474,83 @@ export class BrowserNotifications {
 
   disable(): void {
     this.#generation += 1;
+    this.#clearMuteExpiryTimer();
     this.enabled = false;
     this.configured = false;
     this.promptHandled = false;
     this.#settingsLoaded = false;
     this.#guildPreferencesLoaded = false;
-    this.#guildLevels.clear();
+    this.#guildSettings.clear();
     this.#pendingMessages.clear();
     this.#deliveryInFlight.clear();
     this.#deliveryFailures.clear();
     this.#healthIssues.clear();
     this.dismissedHealthMessage = '';
     this.#syncHealth();
+  }
+
+  mentionOptionsForChannel(
+    channel: Pick<Channel, 'guild_id' | 'guild_domain'> | null | undefined,
+    currentUser: UserSummary | null | undefined,
+    memberRoleIdsOverride?: readonly string[] | null
+  ): EffectiveMentionOptions {
+    if (!currentUser) return {};
+    if (!channel?.guild_id || !channel.guild_domain) {
+      return { localDomain: currentUser.origin_domain };
+    }
+    const guildSettings = this.guildSettingsFor({
+      guild_id: channel.guild_id,
+      guild_domain: channel.guild_domain
+    });
+    const selfMember =
+      memberRoleIdsOverride !== undefined
+        ? null
+        : chatEntities.members.get(
+            `${channel.guild_id}@${channel.guild_domain}:${entityKey(currentUser)}`
+          );
+    return {
+      suppressEveryone: guildSettings.suppress_everyone,
+      suppressRoles: guildSettings.suppress_roles,
+      memberRoleIds: memberRoleIdsOverride ?? selfMember?.role_ids ?? null,
+      localDomain: currentUser.origin_domain
+    };
+  }
+
+  #mentionOptionsForChannel(
+    channel: Pick<Channel, 'guild_id' | 'guild_domain'>,
+    currentUser: UserSummary
+  ): MessageNotificationPolicyOptions {
+    if (!channel.guild_id || !channel.guild_domain) {
+      return { localDomain: currentUser.origin_domain };
+    }
+    const guildSettings = this.guildSettingsFor({
+      guild_id: channel.guild_id,
+      guild_domain: channel.guild_domain
+    });
+    const selfMember = chatEntities.members.get(
+      `${channel.guild_id}@${channel.guild_domain}:${entityKey(currentUser)}`
+    );
+    return {
+      guildMuted: isGuildNotificationMuted(guildSettings, Date.now()),
+      suppressEveryone: guildSettings.suppress_everyone,
+      suppressRoles: guildSettings.suppress_roles,
+      memberRoleIds: selfMember?.role_ids ?? null,
+      localDomain: currentUser.origin_domain
+    };
+  }
+
+  #effectiveGuildLevel(channel: Channel): GuildNotificationLevel {
+    const threadLevel = channel.member?.notification_level;
+    if (threadLevel && threadLevel !== 'inherit') {
+      return threadLevel;
+    }
+    if (channel.guild_id && channel.guild_domain) {
+      return this.guildSettingsFor({
+        guild_id: channel.guild_id,
+        guild_domain: channel.guild_domain
+      }).level;
+    }
+    return 'mentions';
   }
 
   #allowsNotification(message: Message, currentUser: UserSummary, channel: Channel): boolean {
@@ -249,21 +561,15 @@ export class BrowserNotifications {
       projectedPresence
     );
     const isDirectMessage = channel.guild_id === null;
-    const guildLevel =
-      channel.guild_id && channel.guild_domain
-        ? (this.#guildLevels.get(
-            guildNotificationPreferenceKey({
-              guild_id: channel.guild_id,
-              guild_domain: channel.guild_domain
-            })
-          ) ?? 'mentions')
-        : 'mentions';
+    const effectiveLevel = this.#effectiveGuildLevel(channel);
+    const options = this.#mentionOptionsForChannel(channel, currentUser);
     return shouldNotifyForMessage(
       message,
       currentUser,
       isDirectMessage,
-      guildLevel,
-      currentPresence
+      effectiveLevel,
+      currentPresence,
+      options
     );
   }
 
@@ -280,8 +586,12 @@ export class BrowserNotifications {
       )
         return;
       const channel = chatEntities.channels.get(`${message.channel_id}@${message.channel_domain}`);
+      if (!channel) return;
+      const mentionOptions = this.#mentionOptionsForChannel(channel, user);
+      const effectiveReplyMention =
+        channel.guild_id === null || isEffectiveMention(message, user, mentionOptions);
       if (
-        channel &&
+        effectiveReplyMention &&
         channel.member?.notification_level !== 'none' &&
         this.#allowsNotification(message, user, channel)
       ) {
@@ -512,3 +822,30 @@ export class BrowserNotifications {
 }
 
 export const browserNotifications = new BrowserNotifications();
+
+export function guildMentionOptionsForChannel(
+  channel: Pick<Channel, 'guild_id' | 'guild_domain'> | null | undefined,
+  currentUser: UserSummary | null | undefined,
+  memberRoleIdsOverride?: readonly string[] | null
+): EffectiveMentionOptions {
+  if (!currentUser) return {};
+  if (!channel?.guild_id || !channel.guild_domain) {
+    return { localDomain: currentUser.origin_domain };
+  }
+  const guildSettings = browserNotifications.guildSettingsFor({
+    guild_id: channel.guild_id,
+    guild_domain: channel.guild_domain
+  });
+  const selfMember =
+    memberRoleIdsOverride !== undefined
+      ? null
+      : chatEntities.members.get(
+          `${channel.guild_id}@${channel.guild_domain}:${entityKey(currentUser)}`
+        );
+  return {
+    suppressEveryone: guildSettings.suppress_everyone,
+    suppressRoles: guildSettings.suppress_roles,
+    memberRoleIds: memberRoleIdsOverride ?? selfMember?.role_ids ?? null,
+    localDomain: currentUser.origin_domain
+  };
+}

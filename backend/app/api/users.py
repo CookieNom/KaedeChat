@@ -25,6 +25,7 @@ from app.auth.schemas import (
 )
 from app.automod.service import evaluate_member_profile
 from app.chat.events import guild_topic, publish_dispatch, user_topic
+from app.chat.notification_policy import is_effective_guild_mention, is_guild_muted
 from app.chat.payloads import status_payload, user_payload
 from app.chat.permissions import get_permissions
 from app.chat.presence_control import (
@@ -47,7 +48,9 @@ from app.db.models import (
     Guild,
     GuildMember,
     GuildNotificationSetting,
+    GuildPrivacySetting,
     InboxDismissal,
+    MemberRole,
     Message,
     MessageBookmark,
     MessageProjection,
@@ -218,6 +221,7 @@ def settings_payload(settings: UserSettings) -> dict[str, object]:
         "locale": settings.locale,
         "theme": settings.theme,
         "dm_privacy": settings.dm_privacy,
+        "default_guild_dms": bool(getattr(settings, "default_guild_dms", True)),
         "share_locale_with_bots": settings.share_locale_with_bots,
         "age_restricted_dm_commands_enabled": bool(
             getattr(settings, "age_restricted_dm_commands_enabled", False)
@@ -341,9 +345,15 @@ async def patch_user_settings(
     )
     if settings is None:
         raise HTTPException(status_code=500, detail={"code": "SETTINGS_MISSING"})
-    if "dm_privacy" in payload.model_fields_set:
+    if payload.model_fields_set & {
+        "dm_privacy",
+        "default_guild_dms",
+        "apply_default_guild_dms_to_existing",
+    }:
         await lock_dm_privacy(session, auth.user)
+    previous_default_guild_dms = bool(getattr(settings, "default_guild_dms", True))
     changes = payload.model_dump(exclude_unset=True, exclude={"expected_presence_schedules"})
+    apply_default_guild_dms = changes.pop("apply_default_guild_dms_to_existing", None)
     presence_preference = changes.pop("presence_preference", None)
     presence_duration_provided = "presence_duration_minutes" in changes
     presence_duration_minutes = changes.pop("presence_duration_minutes", None)
@@ -369,6 +379,89 @@ async def patch_user_settings(
     notification_settings = changes.pop("notification_settings", None)
     for field, value in changes.items():
         setattr(settings, field, value)
+    guild_privacy_dispatches: list[dict[str, object]] = []
+    if apply_default_guild_dms is True:
+        overridden_rows = (
+            await session.execute(
+                select(
+                    GuildPrivacySetting.guild_id,
+                    GuildPrivacySetting.guild_domain,
+                )
+                .where(
+                    GuildPrivacySetting.user_id == auth.user.id,
+                    GuildPrivacySetting.user_domain == auth.user.origin_domain,
+                )
+                .order_by(
+                    GuildPrivacySetting.guild_domain,
+                    GuildPrivacySetting.guild_id,
+                )
+            )
+        ).all()
+        if overridden_rows:
+            await session.execute(
+                delete(GuildPrivacySetting).where(
+                    GuildPrivacySetting.user_id == auth.user.id,
+                    GuildPrivacySetting.user_domain == auth.user.origin_domain,
+                )
+            )
+            effective_default = bool(getattr(settings, "default_guild_dms", True))
+            guild_privacy_dispatches = [
+                {
+                    "guild_id": str(guild_id),
+                    "guild_domain": guild_domain,
+                    "allow_direct_messages": effective_default,
+                }
+                for guild_id, guild_domain in overridden_rows
+            ]
+    elif (
+        apply_default_guild_dms is False
+        and bool(getattr(settings, "default_guild_dms", True)) != previous_default_guild_dms
+    ):
+        existing_overrides = {
+            (guild_id, guild_domain)
+            for guild_id, guild_domain in (
+                await session.execute(
+                    select(
+                        GuildPrivacySetting.guild_id,
+                        GuildPrivacySetting.guild_domain,
+                    ).where(
+                        GuildPrivacySetting.user_id == auth.user.id,
+                        GuildPrivacySetting.user_domain == auth.user.origin_domain,
+                    )
+                )
+            ).all()
+        }
+        member_guilds = (
+            await session.execute(
+                select(GuildMember.guild_id, GuildMember.guild_domain)
+                .where(
+                    GuildMember.user_id == auth.user.id,
+                    GuildMember.user_domain == auth.user.origin_domain,
+                )
+                .order_by(GuildMember.guild_domain, GuildMember.guild_id)
+                .with_for_update()
+            )
+        ).all()
+        for guild_id, guild_domain in member_guilds:
+            if (guild_id, guild_domain) in existing_overrides:
+                continue
+            session.add(
+                GuildPrivacySetting(
+                    user_id=auth.user.id,
+                    user_domain=auth.user.origin_domain,
+                    user_is_local=True,
+                    guild_id=guild_id,
+                    guild_domain=guild_domain,
+                    allow_direct_messages=previous_default_guild_dms,
+                )
+            )
+            guild_privacy_dispatches.append(
+                {
+                    "guild_id": str(guild_id),
+                    "guild_domain": guild_domain,
+                    "allow_direct_messages": previous_default_guild_dms,
+                }
+            )
     if notification_settings is not None:
         # Presence is an account-level preference. Generic notification updates
         # must not erase a concurrent presence selection or schedule made by another client.
@@ -408,6 +501,15 @@ async def patch_user_settings(
     await session.commit()
     if presence_changed:
         await publish_committed_presence(redis, session, auth.user, presence_topics)
+    if guild_privacy_dispatches:
+        topic = user_topic(auth.user.origin_domain, auth.user.id)
+        for dispatch_payload in guild_privacy_dispatches:
+            await publish_dispatch(
+                redis,
+                topic,
+                "GUILD_PRIVACY_SETTINGS_UPDATE",
+                dispatch_payload,
+            )
     return settings_payload(settings)
 
 
@@ -472,14 +574,24 @@ async def list_read_states(
                 permissions & Permission.READ_MESSAGE_HISTORY
             )
     channels = visible_channels
+    now = datetime.now(UTC)
     muted_guilds = {
         (row.guild_id, row.guild_domain)
         for row in await session.scalars(
             select(GuildNotificationSetting).where(
                 GuildNotificationSetting.user_id == auth.user.id,
                 GuildNotificationSetting.user_domain == auth.user.origin_domain,
-                GuildNotificationSetting.level == "none",
+                GuildNotificationSetting.muted.is_(True),
+                or_(
+                    GuildNotificationSetting.mute_expires_at.is_(None),
+                    GuildNotificationSetting.mute_expires_at > now,
+                ),
             )
+        )
+        if is_guild_muted(
+            bool(getattr(row, "muted", False)),
+            getattr(row, "mute_expires_at", None),
+            now=now,
         )
     }
     states = list(
@@ -669,9 +781,119 @@ async def inbox_mentions(
         statement = statement.where(Message.mention_everyone.is_(False))
     if not include_roles:
         statement = statement.where(Message.mention_role_refs == [])
-    messages = await session.scalars(
-        statement.order_by(Message.id.desc(), Message.origin_domain.desc()).limit(limit)
+    messages = list(
+        await session.scalars(
+            statement.order_by(Message.id.desc(), Message.origin_domain.desc()).limit(limit)
+        )
     )
+    if messages and hasattr(session, "execute"):
+        visible_guild_refs = {
+            (int(str(state["guild_id"])), str(state["guild_domain"]))
+            for state in visible.values()
+            if state.get("guild_id") is not None and state.get("guild_domain") is not None
+        }
+        suppressed_prefs: dict[tuple[int, str], GuildNotificationSetting] = {}
+        if visible_guild_refs:
+            pref_rows = (
+                await session.execute(
+                    select(GuildNotificationSetting).where(
+                        GuildNotificationSetting.user_id == auth.user.id,
+                        GuildNotificationSetting.user_domain == auth.user.origin_domain,
+                        tuple_(
+                            GuildNotificationSetting.guild_id,
+                            GuildNotificationSetting.guild_domain,
+                        ).in_(visible_guild_refs),
+                        or_(
+                            GuildNotificationSetting.suppress_everyone.is_(True),
+                            GuildNotificationSetting.suppress_roles.is_(True),
+                        ),
+                    )
+                )
+            ).all()
+            suppressed_prefs = {(row[0].guild_id, row[0].guild_domain): row[0] for row in pref_rows}
+        if suppressed_prefs:
+            msg_refs = [(msg.id, msg.origin_domain) for msg in messages]
+            direct_refs_by_msg = {
+                (mid, mdom): direct_refs
+                for mid, mdom, direct_refs in (
+                    await session.execute(
+                        select(
+                            MessageProjection.message_id,
+                            MessageProjection.message_domain,
+                            MessageProjection.direct_mention_user_refs,
+                        ).where(
+                            tuple_(
+                                MessageProjection.message_id,
+                                MessageProjection.message_domain,
+                            ).in_(msg_refs)
+                        )
+                    )
+                ).all()
+            }
+            role_suppressed_guilds = {
+                gref for gref, pref in suppressed_prefs.items() if bool(pref.suppress_roles)
+            }
+            roles_by_guild: dict[tuple[int, str], set[tuple[int, str]]] = {}
+            if role_suppressed_guilds:
+                for gid, gdom, rid, rdom in (
+                    await session.execute(
+                        select(
+                            MemberRole.guild_id,
+                            MemberRole.guild_domain,
+                            MemberRole.role_id,
+                            MemberRole.role_domain,
+                        ).where(
+                            MemberRole.user_id == auth.user.id,
+                            MemberRole.user_domain == auth.user.origin_domain,
+                            tuple_(MemberRole.guild_id, MemberRole.guild_domain).in_(
+                                role_suppressed_guilds
+                            ),
+                        )
+                    )
+                ).all():
+                    roles_by_guild.setdefault((gid, gdom), set()).add((rid, rdom))
+            filtered_messages: list[Message] = []
+            for message in messages:
+                state = visible[(message.channel_id, message.channel_domain)]
+                raw_gid = state.get("guild_id")
+                raw_gdom = state.get("guild_domain")
+                if raw_gid is None or raw_gdom is None:
+                    filtered_messages.append(message)
+                    continue
+                gref = (int(str(raw_gid)), str(raw_gdom))
+                pref = suppressed_prefs.get(gref)
+                if pref is None:
+                    filtered_messages.append(message)
+                    continue
+                direct_refs = direct_refs_by_msg.get((message.id, message.origin_domain))
+                ref_author: tuple[int, str] | None = None
+                if (
+                    direct_refs is None
+                    and getattr(message, "referenced_message_id", None) is not None
+                    and getattr(message, "referenced_message_domain", None) is not None
+                ):
+                    ref_row = (
+                        await session.execute(
+                            select(Message.author_id, Message.author_domain).where(
+                                Message.id == message.referenced_message_id,
+                                Message.origin_domain == message.referenced_message_domain,
+                            )
+                        )
+                    ).first()
+                    if ref_row is not None:
+                        ref_author = (int(ref_row[0]), str(ref_row[1]))
+                if is_effective_guild_mention(
+                    message,
+                    user_id=auth.user.id,
+                    user_domain=auth.user.origin_domain,
+                    suppress_everyone=bool(pref.suppress_everyone),
+                    suppress_roles=bool(pref.suppress_roles),
+                    direct_mention_user_refs=direct_refs,
+                    referenced_author_ref=ref_author,
+                    user_role_refs=roles_by_guild.get(gref, set()),
+                ):
+                    filtered_messages.append(message)
+            messages = filtered_messages
     return [
         {
             **visible[(message.channel_id, message.channel_domain)],

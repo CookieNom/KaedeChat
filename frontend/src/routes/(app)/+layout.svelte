@@ -17,6 +17,7 @@
   } from '$lib/notifications/browser.svelte';
   import { initializeNativeInstance, isNativeDesktop } from '$lib/platform/native';
   import { guildNavigation } from '$lib/stores/guild-navigation.svelte';
+  import { guildPrivacy, type GuildPrivacySettings } from '$lib/stores/guild-privacy.svelte';
   import { animatedMedia } from '$lib/ui/animated-media.svelte';
   import { developerMode } from '$lib/ui/developer-mode.svelte';
   import { applyLocale } from '$lib/ui/locale';
@@ -58,6 +59,7 @@
   let notificationRetryBusy = $state(false);
   let notificationController: AbortController | null = null;
   let guildPreferenceRequest: Promise<void> | null = null;
+  let guildPrivacyRequest: Promise<void> | null = null;
   const canCheckMessages = $derived(
     authenticatedGateway.status.state === 'connected' ||
       authenticatedGateway.status.state === 'degraded'
@@ -132,6 +134,8 @@
   interface UserSettingsPayload {
     theme: ThemePreference;
     locale: string;
+    dm_privacy?: 'everyone' | 'shared_guild' | 'friends';
+    default_guild_dms?: boolean;
     presence_preference: 'online' | 'idle' | 'dnd' | 'invisible';
     presence_state?: PresenceStatePayload;
     notification_settings: Record<string, unknown>;
@@ -145,11 +149,19 @@
     const controller = notificationController;
     const signal = controller?.signal;
     try {
-      const { theme, locale, presence_preference, presence_state, notification_settings } =
-        await api<UserSettingsPayload>('/users/@me/settings', { signal });
+      const {
+        theme,
+        locale,
+        dm_privacy,
+        default_guild_dms,
+        presence_preference,
+        presence_state,
+        notification_settings
+      } = await api<UserSettingsPayload>('/users/@me/settings', { signal });
       if (controller?.signal.aborted || notificationController !== controller) return;
       applyTheme(theme);
       applyLocale(locale);
+      guildPrivacy.applyUserSettings({ dm_privacy, default_guild_dms });
       if (presence_state) {
         presenceControl.apply(presence_state);
       } else {
@@ -205,6 +217,25 @@
     return guildPreferenceRequest;
   }
 
+  function refreshGuildPrivacyPreferences(): Promise<void> {
+    if (guildPrivacyRequest) return guildPrivacyRequest;
+    const controller = notificationController;
+    guildPrivacyRequest = api<GuildPrivacySettings[]>('/users/@me/guild-privacy-settings', {
+      signal: controller?.signal
+    })
+      .then((preferences) => {
+        if (controller?.signal.aborted || notificationController !== controller) return;
+        guildPrivacy.applyOverrides(preferences);
+      })
+      .catch(() => {
+        // Guild privacy defaults safely to userSettings.default_guild_dms until loaded.
+      })
+      .finally(() => {
+        guildPrivacyRequest = null;
+      });
+    return guildPrivacyRequest;
+  }
+
   async function retryNotificationHealth(): Promise<void> {
     if (notificationRetryBusy) return;
     notificationRetryBusy = true;
@@ -216,7 +247,11 @@
       ) {
         await browserNotifications.requestPermission();
       }
-      await Promise.all([refreshUserSettings(), refreshGuildNotificationPreferences()]);
+      await Promise.all([
+        refreshUserSettings(),
+        refreshGuildNotificationPreferences(),
+        refreshGuildPrivacyPreferences()
+      ]);
       browserNotifications.retryPending();
     } finally {
       notificationRetryBusy = false;
@@ -245,6 +280,7 @@
 
     function refreshPreferencesWhenBackgrounded() {
       void refreshGuildNotificationPreferences();
+      void refreshGuildPrivacyPreferences();
       void guildNavigation.load(true);
     }
 
@@ -263,13 +299,14 @@
     browserNotifications.refreshPromptPreference();
     void refreshUserSettings();
     void refreshGuildNotificationPreferences();
+    void refreshGuildPrivacyPreferences();
     void guildNavigation.load();
     window.addEventListener('blur', refreshPreferencesWhenBackgrounded);
     document.addEventListener('visibilitychange', refreshPreferencesWhenBackgrounded);
-    const guildPreferenceRefreshTimer = window.setInterval(
-      refreshGuildNotificationPreferences,
-      60_000
-    );
+    const guildPreferenceRefreshTimer = window.setInterval(() => {
+      void refreshGuildNotificationPreferences();
+      void refreshGuildPrivacyPreferences();
+    }, 60_000);
     return () => {
       disposed = true;
       controller.abort();
@@ -281,6 +318,7 @@
       developerMode.reset();
       animatedMedia.reset();
       browserNotifications.disable();
+      guildPrivacy.reset();
       guildNavigation.reset();
     };
   });

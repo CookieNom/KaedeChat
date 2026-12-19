@@ -2176,6 +2176,23 @@ progress {
   transform: translateY(-1px);
 }
 
+.guild-spine > a.rail-has-unread:not(.active)::before {
+  position: absolute;
+  top: 50%;
+  left: -12px;
+  width: 4px;
+  height: 10px;
+  border-radius: 0 6px 6px 0;
+  background: var(--rail-text);
+  transform: translateY(-50%);
+  transition: height 150ms ease;
+  content: '';
+}
+
+.guild-spine > a.rail-has-unread:not(.active):hover::before {
+  height: 20px;
+}
+
 .guild-spine > a.active::before {
   position: absolute;
   left: -12px;
@@ -4263,7 +4280,7 @@ progress {
   margin: 0 0 0.75rem;
 }
 
-.settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox'] {
+:is(.toggle-row, .settings-toggle-row) > input[type='checkbox'] {
   appearance: none;
   display: grid;
   align-items: center;
@@ -4278,7 +4295,7 @@ progress {
   cursor: pointer;
 }
 
-.settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox']::before {
+:is(.toggle-row, .settings-toggle-row) > input[type='checkbox']::before {
   content: '';
   width: 18px;
   height: 18px;
@@ -4287,24 +4304,24 @@ progress {
   box-shadow: 0 1px 3px #0002;
 }
 
-.settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox']:checked {
+:is(.toggle-row, .settings-toggle-row) > input[type='checkbox']:checked {
   background: var(--accent);
 }
 
-.settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox']:checked::before {
+:is(.toggle-row, .settings-toggle-row) > input[type='checkbox']:checked::before {
   justify-self: end;
   background: var(--on-accent);
 }
 
-.settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox']:disabled {
+:is(.toggle-row, .settings-toggle-row) > input[type='checkbox']:disabled {
   cursor: not-allowed;
 }
 
 @media (forced-colors: active) {
-  .settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox'] {
+  :is(.toggle-row, .settings-toggle-row) > input[type='checkbox'] {
     appearance: auto;
   }
-  .settings-page :is(.toggle-row, .settings-toggle-row) > input[type='checkbox']::before {
+  :is(.toggle-row, .settings-toggle-row) > input[type='checkbox']::before {
     content: none;
   }
 }

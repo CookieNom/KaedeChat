@@ -22,6 +22,7 @@ FieldKind = Literal[
     "url",
     "users",
     "channels",
+    "comments",
     "attachments",
 ]
 
@@ -132,6 +133,15 @@ def validate_values(fields: list[dict[str, Any]], values: object) -> dict[str, A
                             )
                         if str(TypeAdapter(EntityRef).validate_python(ref)) != ref:
                             raise ValueError("use canonical user and channel references")
+        elif kind == "comments":
+            valid = isinstance(value, list) and all(
+                isinstance(item, dict)
+                and set(item) == {"text", "actor", "at"}
+                and all(isinstance(v, str) for v in item.values())
+                and 0 < len(item["text"]) <= 2000
+                and bool(item["text"].strip())
+                for item in value
+            )
         elif kind == "attachments":
             valid = isinstance(value, list) and len(value) <= 10
             if valid:

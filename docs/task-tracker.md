@@ -72,7 +72,7 @@ clear the filters and choose **Board order**.
 
 Open **Board settings → Add custom field** to add a field to every task in
 the channel. Field types are short or long text, dropdown, multiple choice,
-number, date, checkbox, link, people, channel, and attachment. People fields
+number, date, checkbox, link, people, channel, attachment, and comments. People fields
 hold extra assignments such as reviewers without replacing the main assignee.
 Channel fields pick channels from the same guild.
 
@@ -90,6 +90,17 @@ Edit custom values in the task details dialog. People fields follow the normal
 assignment rules, so adding or removing someone else needs
 `ASSIGN_TRACKER_TASKS`. Custom assignments don't grant edit rights, and
 removing a member from the guild clears them.
+
+Add **Comments** to let task editors leave optional notes. Save the task to
+post a comment of up to 2,000 characters. Saved comments show the author and
+time and can't be edited or removed individually. They count toward the task's
+custom value limit. API clients append one plain string to the returned list
+of comments and send it back with the other custom values.
+
+Task reports preserve field names and values as they were when filed. Later
+edits or deletions leave that snapshot unchanged. Reports include saved comments, the most recent editor of each tracked
+field, who added current attachments, and up to 100 recent changes. Attribution
+starts when tracking is deployed. Reports omit attachment URLs.
 
 Each attachment field takes up to ten uploaded files or external links, with
 image and video previews. Uploads use the normal quotas and scanning. While a

@@ -401,6 +401,7 @@ async def erase_private_account_state(
         m.PushDevice,
         m.UserSettings,
         m.GuildNotificationSetting,
+        m.GuildPrivacySetting,
         m.ReadState,
         m.InboxDismissal,
         m.MessageBookmark,

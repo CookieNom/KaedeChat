@@ -1,5 +1,6 @@
 <script lang="ts">
   import { categories as reportReasons } from '$lib/reports/categories';
+  import TaskReportSnapshot, { type TaskSnapshot } from '$lib/admin/TaskReportSnapshot.svelte';
   import ReportText, { type EmojiSnapshot } from '$lib/admin/ReportText.svelte';
   import RTCSettings from '$lib/admin/RTCSettings.svelte';
   import ChildSafetyQueue from '$lib/admin/ChildSafetyQueue.svelte';
@@ -84,6 +85,7 @@
     description: string | null;
     message_ref?: string | null;
     evidence: {
+      task_snapshot?: TaskSnapshot;
       custom_emojis?: Record<string, EmojiSnapshot>;
       content?: string | null;
       author_ref?: string;
@@ -1997,6 +1999,74 @@
                             emojis={report.evidence.custom_emojis}
                           />
                         </blockquote>
+                        {#if report.target_type === 'task'}
+                          <section class="evidence-timeline" aria-label="Task history">
+                            <strong>Created by {String(report.evidence.creator_ref)}</strong>
+                            {#if report.evidence.task_snapshot}
+                              <TaskReportSnapshot
+                                snapshot={report.evidence.task_snapshot}
+                                taskKey={String(report.evidence.task_key)}
+                                lane={String(report.evidence.task_lane)}
+                              />
+                            {/if}
+                            {#if Array.isArray(report.evidence.task_editors) && report.evidence.task_editors.length}
+                              <details>
+                                <summary>Last editor by field</summary>
+                                {#each report.evidence.task_editors as editor, i (i)}
+                                  <blockquote>
+                                    <strong>{editor.part}</strong>
+                                    <small
+                                      >{editor.actor} · {new Date(
+                                        editor.at
+                                      ).toLocaleString()}</small
+                                    >
+                                  </blockquote>
+                                {/each}
+                              </details>
+                            {/if}
+                            {#if Array.isArray(report.evidence.task_attachments)}
+                              {#each report.evidence.task_attachments as file, i (i)}
+                                <small
+                                  >{file.field} · Attachment #{file.index} added by {file.actor} · {new Date(
+                                    file.at
+                                  ).toLocaleString()}</small
+                                >
+                              {/each}
+                            {/if}
+                            {#if Array.isArray(report.evidence.task_comments)}
+                              {#each report.evidence.task_comments as comment, i (i)}
+                                <blockquote>
+                                  <small
+                                    >{comment.field} · {comment.actor} · {new Date(
+                                      comment.at
+                                    ).toLocaleString()}</small
+                                  >
+                                  <div style="white-space: pre-wrap; overflow-wrap: anywhere">
+                                    {comment.text}
+                                  </div>
+                                </blockquote>
+                              {/each}
+                            {/if}
+                            {#if Array.isArray(report.evidence.task_activity) && report.evidence.task_activity.length}
+                              <details>
+                                <summary
+                                  >Recent task changes ({report.evidence.task_activity
+                                    .length})</summary
+                                >
+                                {#each report.evidence.task_activity
+                                  .slice()
+                                  .reverse() as event, i (i)}
+                                  <blockquote>
+                                    <small
+                                      >{event.actor} · {new Date(event.at).toLocaleString()}</small
+                                    >
+                                    <div>{event.changes.join(', ')}</div>
+                                  </blockquote>
+                                {/each}
+                              </details>
+                            {/if}
+                          </section>
+                        {/if}
                       {:else if typeof report.evidence.content === 'string'}
                         <section
                           class="evidence-timeline"

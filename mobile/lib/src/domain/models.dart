@@ -1014,6 +1014,7 @@ const trackerFieldTypes = <String, String>{
   'url': 'Link',
   'users': 'People',
   'channels': 'Channels',
+  'comments': 'Comments',
   'attachments': 'Attachments',
 };
 
@@ -2000,6 +2001,7 @@ final class KaedeMessage {
     this.decryptedAttachments = const <Json>[],
     this.decryptedAllowedMentions,
     this.mentionUserRefs = const <EntityRef>[],
+    this.directMentionUserRefs,
     this.mentionRoleRefs = const <EntityRef>[],
     this.mentionEveryone = false,
     this.reference,
@@ -2201,6 +2203,11 @@ final class KaedeMessage {
       mentionUserRefs: (json['mention_user_refs'] as List? ?? const <Object>[])
           .map(EntityRef.fromJson)
           .toList(),
+      directMentionUserRefs: json['direct_mention_user_refs'] is List
+          ? (json['direct_mention_user_refs']! as List)
+              .map(EntityRef.fromJson)
+              .toList()
+          : null,
       mentionRoleRefs: (json['mention_role_refs'] as List? ?? const <Object>[])
           .map(EntityRef.fromJson)
           .toList(),
@@ -2352,6 +2359,7 @@ final class KaedeMessage {
   final List<Json> decryptedAttachments;
   final Json? decryptedAllowedMentions;
   final List<EntityRef> mentionUserRefs;
+  final List<EntityRef>? directMentionUserRefs;
   final List<EntityRef> mentionRoleRefs;
   final bool mentionEveryone;
   final EntityRef? reference;
@@ -2444,6 +2452,8 @@ final class KaedeMessage {
     Json? decryptedAllowedMentions,
     bool clearDecryptedAllowedMentions = false,
     List<EntityRef>? mentionUserRefs,
+    List<EntityRef>? directMentionUserRefs,
+    bool clearDirectMentionUserRefs = false,
     List<EntityRef>? mentionRoleRefs,
     bool? mentionEveryone,
     EntityRef? reference,
@@ -2532,6 +2542,9 @@ final class KaedeMessage {
             ? null
             : decryptedAllowedMentions ?? this.decryptedAllowedMentions,
         mentionUserRefs: mentionUserRefs ?? this.mentionUserRefs,
+        directMentionUserRefs: clearDirectMentionUserRefs
+            ? null
+            : directMentionUserRefs ?? this.directMentionUserRefs,
         mentionRoleRefs: mentionRoleRefs ?? this.mentionRoleRefs,
         mentionEveryone: mentionEveryone ?? this.mentionEveryone,
         reference: clearReference ? null : reference ?? this.reference,
@@ -2621,6 +2634,9 @@ final class KaedeMessage {
         'decrypted_attachments': decryptedAttachments,
         'decrypted_allowed_mentions': decryptedAllowedMentions,
         'mention_user_refs': mentionUserRefs.map((item) => item.wire).toList(),
+        if (directMentionUserRefs != null)
+          'direct_mention_user_refs':
+              directMentionUserRefs!.map((item) => item.wire).toList(),
         'mention_role_refs': mentionRoleRefs.map((item) => item.wire).toList(),
         'mention_everyone': mentionEveryone,
         'referenced_message_id': reference?.id.value,
@@ -2780,4 +2796,305 @@ DateTime? friendshipStartedAt(KaedeUser user, List<Json> relationships) {
     }
   }
   return null;
+}
+
+final class UserSettings {
+  const UserSettings({
+    this.dmPrivacy = 'shared_guild',
+    this.defaultGuildDms = true,
+    this.presencePreference = 'online',
+    this.theme = 'system',
+    this.locale = 'en-US',
+    this.ageRestrictedDmCommandsEnabled = false,
+    this.shareLocaleWithBots = true,
+    this.notificationSettings = const <String, Object?>{},
+  });
+
+  factory UserSettings.fromJson(Json json) {
+    final rawNotifications = json['notification_settings'];
+    return UserSettings(
+      dmPrivacy: switch (_string(json['dm_privacy'])) {
+        'everyone' => 'everyone',
+        'friends' => 'friends',
+        'shared_guild' => 'shared_guild',
+        _ => 'shared_guild',
+      },
+      defaultGuildDms: json['default_guild_dms'] != false,
+      presencePreference: _string(json['presence_preference']) ?? 'online',
+      theme: _string(json['theme']) ?? 'system',
+      locale: _string(json['locale']) ?? 'en-US',
+      ageRestrictedDmCommandsEnabled:
+          json['age_restricted_dm_commands_enabled'] == true,
+      shareLocaleWithBots: json['share_locale_with_bots'] != false,
+      notificationSettings: rawNotifications is Map
+          ? Map<String, Object?>.unmodifiable(
+              Map<String, Object?>.from(rawNotifications),
+            )
+          : const <String, Object?>{},
+    );
+  }
+
+  final String dmPrivacy;
+  final bool defaultGuildDms;
+  final String presencePreference;
+  final String theme;
+  final String locale;
+  final bool ageRestrictedDmCommandsEnabled;
+  final bool shareLocaleWithBots;
+  final Map<String, Object?> notificationSettings;
+
+  UserSettings copyWith({
+    String? dmPrivacy,
+    bool? defaultGuildDms,
+    String? presencePreference,
+    String? theme,
+    String? locale,
+    bool? ageRestrictedDmCommandsEnabled,
+    bool? shareLocaleWithBots,
+    Map<String, Object?>? notificationSettings,
+  }) =>
+      UserSettings(
+        dmPrivacy: dmPrivacy ?? this.dmPrivacy,
+        defaultGuildDms: defaultGuildDms ?? this.defaultGuildDms,
+        presencePreference: presencePreference ?? this.presencePreference,
+        theme: theme ?? this.theme,
+        locale: locale ?? this.locale,
+        ageRestrictedDmCommandsEnabled: ageRestrictedDmCommandsEnabled ??
+            this.ageRestrictedDmCommandsEnabled,
+        shareLocaleWithBots: shareLocaleWithBots ?? this.shareLocaleWithBots,
+        notificationSettings: notificationSettings ?? this.notificationSettings,
+      );
+
+  Json toJson() => <String, Object?>{
+        'dm_privacy': dmPrivacy,
+        'default_guild_dms': defaultGuildDms,
+        'presence_preference': presencePreference,
+        'theme': theme,
+        'locale': locale,
+        'age_restricted_dm_commands_enabled': ageRestrictedDmCommandsEnabled,
+        'share_locale_with_bots': shareLocaleWithBots,
+        'notification_settings': notificationSettings,
+      };
+
+  static Json buildPatch({
+    String? dmPrivacy,
+    bool? defaultGuildDms,
+    bool? applyDefaultGuildDmsToExisting,
+    String? presencePreference,
+    String? theme,
+    String? locale,
+    bool? ageRestrictedDmCommandsEnabled,
+    bool? shareLocaleWithBots,
+    Map<String, Object?>? notificationSettings,
+  }) =>
+      <String, Object?>{
+        if (dmPrivacy != null) 'dm_privacy': dmPrivacy,
+        if (defaultGuildDms != null) 'default_guild_dms': defaultGuildDms,
+        if (applyDefaultGuildDmsToExisting != null)
+          'apply_default_guild_dms_to_existing': applyDefaultGuildDmsToExisting,
+        if (presencePreference != null)
+          'presence_preference': presencePreference,
+        if (theme != null) 'theme': theme,
+        if (locale != null) 'locale': locale,
+        if (ageRestrictedDmCommandsEnabled != null)
+          'age_restricted_dm_commands_enabled': ageRestrictedDmCommandsEnabled,
+        if (shareLocaleWithBots != null)
+          'share_locale_with_bots': shareLocaleWithBots,
+        if (notificationSettings != null)
+          'notification_settings': notificationSettings,
+      };
+}
+
+final class GuildNotificationSettings {
+  const GuildNotificationSettings({
+    required this.guildId,
+    required this.guildDomain,
+    this.level = 'mentions',
+    this.muted = false,
+    this.muteExpiresAt,
+    this.suppressEveryone = false,
+    this.suppressRoles = false,
+    this.mobilePush = true,
+  });
+
+  factory GuildNotificationSettings.defaults(EntityRef guild) =>
+      GuildNotificationSettings(
+        guildId: guild.id.value,
+        guildDomain: guild.domain.value,
+      );
+
+  factory GuildNotificationSettings.fromJson(
+    Json json, {
+    EntityRef? fallbackGuild,
+  }) {
+    final rawId = json['guild_id'];
+    final rawDomain = _string(json['guild_domain']);
+    final guildId = rawId != null ? '$rawId' : (fallbackGuild?.id.value ?? '');
+    final guildDomain = rawDomain ?? (fallbackGuild?.domain.value ?? '');
+    if (guildId.isEmpty || guildDomain.isEmpty) {
+      throw const FormatException(
+        'Guild notification settings require guild_id and guild_domain.',
+      );
+    }
+    final rawExpires = _string(json['mute_expires_at']);
+    final expiresAt =
+        rawExpires == null ? null : DateTime.tryParse(rawExpires)?.toUtc();
+    return GuildNotificationSettings(
+      guildId: guildId,
+      guildDomain: guildDomain,
+      level: switch (_string(json['level'])) {
+        'all' => 'all',
+        'none' => 'none',
+        _ => 'mentions',
+      },
+      muted: json['muted'] == true,
+      muteExpiresAt: expiresAt,
+      suppressEveryone: json['suppress_everyone'] == true,
+      suppressRoles: json['suppress_roles'] == true,
+      mobilePush: json['mobile_push'] != false,
+    );
+  }
+
+  final String guildId;
+  final String guildDomain;
+  final String level;
+  final bool muted;
+  final DateTime? muteExpiresAt;
+  final bool suppressEveryone;
+  final bool suppressRoles;
+  final bool mobilePush;
+
+  EntityRef get guildRef => EntityRef(Snowflake(guildId), Domain(guildDomain));
+
+  bool isMuted([DateTime? now]) {
+    if (!muted) return false;
+    final expires = muteExpiresAt;
+    return expires == null || expires.isAfter((now ?? DateTime.now()).toUtc());
+  }
+
+  GuildNotificationSettings copyWith({
+    String? level,
+    bool? muted,
+    DateTime? muteExpiresAt,
+    bool clearMuteExpiresAt = false,
+    bool? suppressEveryone,
+    bool? suppressRoles,
+    bool? mobilePush,
+  }) =>
+      GuildNotificationSettings(
+        guildId: guildId,
+        guildDomain: guildDomain,
+        level: level ?? this.level,
+        muted: muted ?? this.muted,
+        muteExpiresAt:
+            clearMuteExpiresAt ? null : muteExpiresAt ?? this.muteExpiresAt,
+        suppressEveryone: suppressEveryone ?? this.suppressEveryone,
+        suppressRoles: suppressRoles ?? this.suppressRoles,
+        mobilePush: mobilePush ?? this.mobilePush,
+      );
+
+  Json toJson() => <String, Object?>{
+        'guild_id': guildId,
+        'guild_domain': guildDomain,
+        'level': level,
+        'muted': muted,
+        'mute_expires_at': muteExpiresAt?.toUtc().toIso8601String(),
+        'suppress_everyone': suppressEveryone,
+        'suppress_roles': suppressRoles,
+        'mobile_push': mobilePush,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is GuildNotificationSettings &&
+      other.guildId == guildId &&
+      other.guildDomain == guildDomain &&
+      other.level == level &&
+      other.muted == muted &&
+      other.muteExpiresAt == muteExpiresAt &&
+      other.suppressEveryone == suppressEveryone &&
+      other.suppressRoles == suppressRoles &&
+      other.mobilePush == mobilePush;
+
+  @override
+  int get hashCode => Object.hash(
+        guildId,
+        guildDomain,
+        level,
+        muted,
+        muteExpiresAt,
+        suppressEveryone,
+        suppressRoles,
+        mobilePush,
+      );
+}
+
+final class GuildPrivacySettings {
+  const GuildPrivacySettings({
+    required this.guildId,
+    required this.guildDomain,
+    this.allowDirectMessages = true,
+  });
+
+  factory GuildPrivacySettings.defaults(
+    EntityRef guild, {
+    bool allowDirectMessages = true,
+  }) =>
+      GuildPrivacySettings(
+        guildId: guild.id.value,
+        guildDomain: guild.domain.value,
+        allowDirectMessages: allowDirectMessages,
+      );
+
+  factory GuildPrivacySettings.fromJson(
+    Json json, {
+    EntityRef? fallbackGuild,
+    bool defaultAllowDirectMessages = true,
+  }) {
+    final rawId = json['guild_id'];
+    final rawDomain = _string(json['guild_domain']);
+    final guildId = rawId != null ? '$rawId' : (fallbackGuild?.id.value ?? '');
+    final guildDomain = rawDomain ?? (fallbackGuild?.domain.value ?? '');
+    if (guildId.isEmpty || guildDomain.isEmpty) {
+      throw const FormatException(
+        'Guild privacy settings require guild_id and guild_domain.',
+      );
+    }
+    return GuildPrivacySettings(
+      guildId: guildId,
+      guildDomain: guildDomain,
+      allowDirectMessages: json['allow_direct_messages'] is bool
+          ? json['allow_direct_messages']! as bool
+          : defaultAllowDirectMessages,
+    );
+  }
+
+  final String guildId;
+  final String guildDomain;
+  final bool allowDirectMessages;
+
+  EntityRef get guildRef => EntityRef(Snowflake(guildId), Domain(guildDomain));
+
+  GuildPrivacySettings copyWith({bool? allowDirectMessages}) =>
+      GuildPrivacySettings(
+        guildId: guildId,
+        guildDomain: guildDomain,
+        allowDirectMessages: allowDirectMessages ?? this.allowDirectMessages,
+      );
+
+  Json toJson() => <String, Object?>{
+        'guild_id': guildId,
+        'guild_domain': guildDomain,
+        'allow_direct_messages': allowDirectMessages,
+      };
+
+  @override
+  bool operator ==(Object other) =>
+      other is GuildPrivacySettings &&
+      other.guildId == guildId &&
+      other.guildDomain == guildDomain &&
+      other.allowDirectMessages == allowDirectMessages;
+
+  @override
+  int get hashCode => Object.hash(guildId, guildDomain, allowDirectMessages);
 }

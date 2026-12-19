@@ -140,6 +140,40 @@ impl KaedeService {
             )
             .await
     }
+    pub async fn patch_guild_notification_settings(
+        &self,
+        guild: &EntityRef,
+        patch: &NotificationSettingsUpdate,
+    ) -> Result<NotificationSettings, ApiClientError> {
+        self.api
+            .put(&format!("guilds/{guild}/notification-settings"), patch)
+            .await
+    }
+    pub async fn guild_privacy_settings(
+        &self,
+        guild: &EntityRef,
+    ) -> Result<GuildPrivacySettings, ApiClientError> {
+        self.api
+            .get(&format!("guilds/{guild}/privacy-settings"))
+            .await
+    }
+    pub async fn all_guild_privacy_settings(
+        &self,
+    ) -> Result<Vec<GuildPrivacySettings>, ApiClientError> {
+        self.api.get("users/@me/guild-privacy-settings").await
+    }
+    pub async fn update_guild_privacy_settings(
+        &self,
+        guild: &EntityRef,
+        allow_direct_messages: bool,
+    ) -> Result<GuildPrivacySettings, ApiClientError> {
+        self.api
+            .put(
+                &format!("guilds/{guild}/privacy-settings"),
+                &serde_json::json!({"allow_direct_messages": allow_direct_messages}),
+            )
+            .await
+    }
     pub async fn update_channel(
         &self,
         guild: &EntityRef,
@@ -853,13 +887,51 @@ pub struct InviteCreate {
     pub max_uses: Option<u16>,
 }
 
+const fn mobile_push_enabled_by_default() -> bool {
+    true
+}
+
+#[allow(clippy::struct_excessive_bools)]
 #[derive(Clone, Debug, Deserialize)]
 pub struct NotificationSettings {
     pub guild_id: Snowflake,
     pub guild_domain: Domain,
     pub level: String,
+    #[serde(default)]
+    pub muted: bool,
+    #[serde(default)]
+    pub mute_expires_at: Option<String>,
+    #[serde(default)]
+    pub suppress_everyone: bool,
+    #[serde(default)]
+    pub suppress_roles: bool,
+    #[serde(default = "mobile_push_enabled_by_default")]
+    pub mobile_push: bool,
     #[serde(flatten)]
     pub extra: HashMap<String, Value>,
+}
+
+#[derive(Clone, Debug, Default, Serialize)]
+pub struct NotificationSettingsUpdate {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mute_expires_at: Option<Option<String>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppress_everyone: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub suppress_roles: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub mobile_push: Option<bool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+pub struct GuildPrivacySettings {
+    pub guild_id: Snowflake,
+    pub guild_domain: Domain,
+    pub allow_direct_messages: bool,
 }
 
 #[derive(Clone, Debug, Deserialize)]

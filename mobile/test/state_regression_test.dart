@@ -173,6 +173,31 @@ void main() {
           ),
         ],
         guildNotificationLevels: <String, String>{guildRef.wire: 'all'},
+        guildNotificationSettings: <String, GuildNotificationSettings>{
+          guildRef.wire: GuildNotificationSettings(
+            guildId: guildRef.id.value,
+            guildDomain: guildRef.domain.value,
+            level: 'all',
+            muted: true,
+          ),
+          otherGuildRef.wire: GuildNotificationSettings(
+            guildId: otherGuildRef.id.value,
+            guildDomain: otherGuildRef.domain.value,
+            level: 'mentions',
+          ),
+        },
+        guildPrivacySettings: <String, GuildPrivacySettings>{
+          guildRef.wire: GuildPrivacySettings(
+            guildId: guildRef.id.value,
+            guildDomain: guildRef.domain.value,
+            allowDirectMessages: false,
+          ),
+          otherGuildRef.wire: GuildPrivacySettings(
+            guildId: otherGuildRef.id.value,
+            guildDomain: otherGuildRef.domain.value,
+            allowDirectMessages: true,
+          ),
+        },
         unreadCounts: <EntityRef, int>{channelRef: 1},
         mentionCounts: <EntityRef, int>{threadRef: 1},
         typingByChannel: <EntityRef, List<TypingParticipant>>{
@@ -240,6 +265,11 @@ void main() {
       expect(purged.channelsWithOlderMessages, isEmpty);
       expect(purged.outbox.map((item) => item.nonce), ['kept']);
       expect(purged.guildNotificationLevels, isEmpty);
+      expect(
+        purged.guildNotificationSettings.keys,
+        <String>[otherGuildRef.wire],
+      );
+      expect(purged.guildPrivacySettings.keys, <String>[otherGuildRef.wire]);
       expect(purged.unreadCounts, isEmpty);
       expect(purged.mentionCounts, isEmpty);
       expect(purged.typingByChannel, isEmpty);
@@ -255,6 +285,57 @@ void main() {
   });
 
   group('private self moderation status', () {
+    test('parses per-guild notification mute expiry and privacy fallbacks', () {
+      final guildRef = EntityRef.parse('10@guild.example');
+      final otherRef = EntityRef.parse('11@guild.example');
+      final timedMute = GuildNotificationSettings.fromJson(<String, Object?>{
+        'guild_id': '10',
+        'guild_domain': 'guild.example',
+        'level': 'mentions',
+        'muted': true,
+        'mute_expires_at': '2030-01-02T03:04:00Z',
+        'suppress_everyone': true,
+        'suppress_roles': false,
+        'mobile_push': false,
+      });
+      expect(timedMute.guildRef, guildRef);
+      expect(timedMute.isMuted(DateTime.utc(2029)), isTrue);
+      expect(timedMute.isMuted(DateTime.utc(2031)), isFalse);
+      expect(timedMute.suppressEveryone, isTrue);
+      expect(timedMute.mobilePush, isFalse);
+
+      final indefinite = timedMute.copyWith(clearMuteExpiresAt: true);
+      expect(indefinite.isMuted(DateTime.utc(2099)), isTrue);
+
+      final privacy = GuildPrivacySettings.fromJson(<String, Object?>{
+        'guild_id': '10',
+        'guild_domain': 'guild.example',
+        'allow_direct_messages': false,
+      });
+      final state = MobileState(
+        defaultGuildDms: false,
+        guildNotificationSettings: <String, GuildNotificationSettings>{
+          guildRef.wire: timedMute,
+        },
+        guildPrivacySettings: <String, GuildPrivacySettings>{
+          guildRef.wire: privacy.copyWith(allowDirectMessages: true),
+        },
+      );
+      expect(state.allowsGuildDirectMessages(guildRef), isTrue);
+      expect(state.allowsGuildDirectMessages(otherRef), isFalse);
+      expect(state.isGuildMuted(guildRef, DateTime.utc(2029)), isTrue);
+      expect(state.isGuildMuted(guildRef, DateTime.utc(2031)), isFalse);
+
+      final patch = UserSettings.buildPatch(
+        defaultGuildDms: false,
+        applyDefaultGuildDmsToExisting: true,
+      );
+      expect(patch, <String, Object?>{
+        'default_guild_dms': false,
+        'apply_default_guild_dms_to_existing': true,
+      });
+    });
+
     test('parses composite guild identity and expires finite timeouts', () {
       final status = GuildSelfModerationStatus.fromJson(<String, Object?>{
         'guild_id': '10',

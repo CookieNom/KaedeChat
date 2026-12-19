@@ -1,7 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { fetchChannel } from '$lib/chat/threads';
-import type { Channel, Message, UserSummary } from '$lib/chat/types';
+import {
+  MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS,
+  type Channel,
+  type Message,
+  type UserSummary
+} from '$lib/chat/types';
 import { chatEntities } from '$lib/stores/entities.svelte';
 import {
   browserNotificationsConfigured,
@@ -494,5 +499,134 @@ describe('browser notification settings', () => {
     await Promise.resolve();
 
     expect(notifications.health).toEqual({ message: '', retryable: false, pendingCount: 0 });
+  });
+
+  it('enforces guild mute, suppressions, MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS, and ignores mobile_push on PC', () => {
+    const play = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal(
+      'Audio',
+      class {
+        play = play;
+      }
+    );
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true });
+    chatEntities.ingestCurrentUser(currentUser);
+    chatEntities.channels.upsert({
+      id: '10',
+      origin_domain: 'home.test',
+      guild_id: '3',
+      guild_domain: 'home.test'
+    } as Channel);
+
+    // Silent flag suppresses notifications even in DMs and 'all' guilds
+    expect(
+      shouldNotifyForMessage(
+        { ...message, flags: MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS },
+        currentUser,
+        true,
+        'all'
+      )
+    ).toBe(false);
+
+    // Muted guild suppresses even 'all' and direct mentions
+    const directMention: Message = {
+      ...message,
+      mention_user_refs: [currentUser],
+      direct_mention_user_refs: [currentUser]
+    };
+    expect(
+      shouldNotifyForMessage(directMention, currentUser, false, 'all', 'online', {
+        guildMuted: true
+      })
+    ).toBe(false);
+
+    // Unmuted 'mentions' with suppress_everyone=true suppresses @everyone but allows direct @user
+    const everyoneMention: Message = {
+      ...message,
+      mention_user_refs: [currentUser],
+      direct_mention_user_refs: [],
+      mention_everyone: true
+    };
+    expect(
+      shouldNotifyForMessage(everyoneMention, currentUser, false, 'mentions', 'online', {
+        suppressEveryone: true
+      })
+    ).toBe(false);
+    expect(
+      shouldNotifyForMessage(everyoneMention, currentUser, false, 'all', 'online', {
+        suppressEveryone: true
+      })
+    ).toBe(true);
+    expect(
+      shouldNotifyForMessage(directMention, currentUser, false, 'mentions', 'online', {
+        suppressEveryone: true,
+        suppressRoles: true
+      })
+    ).toBe(true);
+
+    // Muted guild silences foreground reply sound; mobile_push=false does NOT silence PC sound
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: true });
+    notifications.applyGuildPreferences([
+      {
+        guild_id: '3',
+        guild_domain: 'home.test',
+        level: 'mentions',
+        muted: true,
+        mute_expires_at: null,
+        suppress_everyone: false,
+        suppress_roles: false,
+        mobile_push: false
+      }
+    ]);
+    const reply = {
+      ...directMention,
+      channel_id: '10',
+      channel_domain: 'home.test',
+      referenced_message_id: '4'
+    };
+    notifications.notifyMessage(reply);
+    expect(play).not.toHaveBeenCalled();
+
+    notifications.setGuildPreference({ id: '3', origin_domain: 'home.test' }, { muted: false });
+    notifications.notifyMessage(reply);
+    expect(play).toHaveBeenCalledTimes(1);
+    notifications.disable();
+  });
+
+  it('automatically expires timed guild mutes when mute_expires_at elapses', () => {
+    vi.useFakeTimers();
+    try {
+      vi.setSystemTime(new Date('2026-12-19T08:00:00Z'));
+      const notifications = new BrowserNotifications();
+      notifications.applyGuildPreferences([
+        {
+          guild_id: '3',
+          guild_domain: 'home.test',
+          level: 'mentions',
+          muted: true,
+          mute_expires_at: '2026-12-19T08:15:00Z',
+          suppress_everyone: true,
+          suppress_roles: false,
+          mobile_push: true
+        }
+      ]);
+
+      expect(notifications.isGuildMuted({ id: '3', origin_domain: 'home.test' })).toBe(true);
+
+      vi.advanceTimersByTime(15 * 60_000 + 50);
+
+      expect(notifications.isGuildMuted({ id: '3', origin_domain: 'home.test' })).toBe(false);
+      expect(notifications.guildSettingsFor({ id: '3', origin_domain: 'home.test' })).toMatchObject(
+        {
+          muted: false,
+          mute_expires_at: null,
+          suppress_everyone: true
+        }
+      );
+      notifications.disable();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

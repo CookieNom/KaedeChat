@@ -29,6 +29,7 @@ import 'package:kaede_mobile/src/features/guild/announcement_management_tab.dart
 import 'package:kaede_mobile/src/features/guild/application_command_permissions_screen.dart';
 import 'package:kaede_mobile/src/features/guild/bot_e2ee_participation_screen.dart';
 import 'package:kaede_mobile/src/features/guild/guild_admin_advanced.dart';
+import 'package:kaede_mobile/src/features/guild/guild_member_settings_sheets.dart';
 import 'package:kaede_mobile/src/features/guild/onboarding_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
@@ -1042,15 +1043,7 @@ final class _OverviewTabState extends State<_OverviewTab> {
   late var _welcome = widget.guild.welcomeEnabled;
   late var _destination = widget.guild.systemChannelId ?? '';
   late var _history = widget.guild.federatedHistoryPolicy;
-  var _notification = 'mentions';
-  String? _notificationError;
   var _busy = false;
-
-  @override
-  void initState() {
-    super.initState();
-    _loadNotificationSettings();
-  }
 
   @override
   void didUpdateWidget(covariant _OverviewTab oldWidget) {
@@ -1063,32 +1056,6 @@ final class _OverviewTabState extends State<_OverviewTab> {
       _welcome = widget.guild.welcomeEnabled;
       _destination = widget.guild.systemChannelId ?? '';
       _history = widget.guild.federatedHistoryPolicy;
-      if (oldWidget.guild.ref != widget.guild.ref) {
-        _notification = 'mentions';
-        _notificationError = null;
-        _loadNotificationSettings();
-      }
-    }
-  }
-
-  Future<void> _loadNotificationSettings() async {
-    try {
-      final value =
-          await widget.repository.guildNotificationSettings(widget.guild.ref);
-      if (!mounted) return;
-      setState(() {
-        _notification = '${value['level'] ?? 'mentions'}';
-        _notificationError = null;
-      });
-    } on Object catch (error) {
-      if (!mounted) return;
-      setState(() {
-        _notificationError = userFacingError(
-          error,
-          summary: L10n.of(context)
-              .ui_this_guild_s_notification_preference_could_no_a756f155,
-        );
-      });
     }
   }
 
@@ -1313,71 +1280,12 @@ final class _OverviewTabState extends State<_OverviewTab> {
           title: L10n.of(context).ui_notifications_381d190f,
           subtitle: L10n.of(context)
               .ui_what_this_guild_is_allowed_to_notify_you_abou_67dbc438,
-          child: Column(children: [
-            if (_notificationError case final warning?) ...[
-              DecoratedBox(
-                decoration: BoxDecoration(
-                  color: context.kaede.warning.withValues(alpha: 0.1),
-                  borderRadius: BorderRadius.circular(10),
-                  border: Border.all(
-                      color: context.kaede.warning.withValues(alpha: .4)),
-                ),
-                child: Padding(
-                  padding: EdgeInsets.symmetric(horizontal: 12, vertical: 10),
-                  child: Row(
-                    children: [
-                      Icon(Icons.warning_amber_rounded,
-                          size: 18, color: context.kaede.warning),
-                      SizedBox(width: 10),
-                      Expanded(
-                          child: Text(warning,
-                              style: TextStyle(
-                                  color: context.kaede.textSoft,
-                                  fontSize: 12.5,
-                                  height: 1.4))),
-                      ActionButton(
-                        kind: ActionButtonKind.text,
-                        onPressed: _loadNotificationSettings,
-                        child: Text(L10n.of(context).ui_retry_8036af59),
-                      ),
-                    ],
-                  ),
-                ),
-              ),
-              SizedBox(height: 8),
-            ],
-            SegmentedButton<String>(
-              segments: [
-                ButtonSegment(
-                    value: 'all',
-                    label: Text(L10n.of(context).ui_all_messages_a6bb8868)),
-                ButtonSegment(
-                    value: 'mentions',
-                    label: Text(L10n.of(context).ui_mentions_43e4fe52)),
-                ButtonSegment(
-                    value: 'none',
-                    label: Text(L10n.of(context).ui_nothing_2cea492a)),
-              ],
-              selected: {_notification},
-              onSelectionChanged: (value) async {
-                final previous = _notification;
-                setState(() => _notification = value.first);
-                try {
-                  await widget.repository.updateGuildNotificationSettings(
-                      widget.guild.ref, value.first);
-                  if (mounted) setState(() => _notificationError = null);
-                } on Object catch (error) {
-                  if (!mounted) return;
-                  setState(() => _notification = previous);
-                  _tabError(
-                    this.context,
-                    'Could not update guild notifications',
-                    error,
-                  );
-                }
-              },
-            ),
-          ]),
+          child: GuildNotificationSettingsPanel(guild: _guild),
+        ),
+        _Panel(
+          title: L10n.of(context).guild_privacy_settings,
+          subtitle: L10n.of(context).guild_direct_messages_helper,
+          child: GuildPrivacySettingsPanel(guild: _guild),
         ),
         _Panel(
           title: L10n.of(context).ui_ownership_5bfe229e,

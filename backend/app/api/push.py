@@ -25,6 +25,12 @@ from app.api.dependencies import (
     require_user,
 )
 from app.auth.security import encrypt_secret
+from app.chat.message_flags import MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS
+from app.chat.notification_policy import (
+    is_effective_guild_mention,
+    is_guild_muted,
+    parse_identity_ref_pairs,
+)
 from app.chat.payloads import public_user_display_name
 from app.chat.permissions import get_permissions
 from app.chat.presence_control import notifications_suppressed_by_presence
@@ -38,11 +44,14 @@ from app.db.models import (
     DMParticipant,
     Guild,
     GuildNotificationSetting,
+    MemberRole,
     Message,
+    MessageProjection,
     PushDevice,
     PushRelayDelivery,
     PushRelaySubscription,
     ReadState,
+    ThreadMember,
     User,
     UserSettings,
 )
@@ -865,6 +874,7 @@ async def redeem_push_notification(
     if (
         message is None
         or message.deleted_at is not None
+        or (int(getattr(message, "flags", 0) or 0) & MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS)
         or (message.author_id == auth.user.id and message.author_domain == auth.user.origin_domain)
     ):
         return await _suppress_push(redis, body.event_token, encoded)
@@ -907,7 +917,98 @@ async def redeem_push_notification(
             GuildNotificationSetting,
             (auth.user.id, auth.user.origin_domain, guild.id, guild.origin_domain),
         )
+        if notification_setting is not None:
+            if is_guild_muted(
+                bool(getattr(notification_setting, "muted", False)),
+                getattr(notification_setting, "mute_expires_at", None),
+            ):
+                return await _suppress_push(redis, body.event_token, encoded)
+            if not bool(getattr(notification_setting, "mobile_push", True)):
+                return await _suppress_push(redis, body.event_token, encoded)
+
+        raw_mention_refs = getattr(message, "mention_user_refs", None)
+        if raw_mention_refs is not None:
+            suppress_everyone = (
+                bool(getattr(notification_setting, "suppress_everyone", False))
+                if notification_setting is not None
+                else False
+            )
+            suppress_roles = (
+                bool(getattr(notification_setting, "suppress_roles", False))
+                if notification_setting is not None
+                else False
+            )
+            user_pair = (auth.user.id, auth.user.origin_domain.lower())
+            if user_pair not in set(parse_identity_ref_pairs(raw_mention_refs)):
+                is_mention = False
+            elif not suppress_everyone and not suppress_roles:
+                is_mention = True
+            else:
+                direct_refs: list[dict[str, Any]] | None = None
+                if hasattr(session, "get"):
+                    projection = await session.get(
+                        MessageProjection, (message.id, message.origin_domain)
+                    )
+                    if projection is not None:
+                        direct_refs = projection.direct_mention_user_refs
+                ref_author: tuple[int, str] | None = None
+                if (
+                    direct_refs is None
+                    and hasattr(session, "execute")
+                    and getattr(message, "referenced_message_id", None) is not None
+                    and getattr(message, "referenced_message_domain", None) is not None
+                ):
+                    ref_row = (
+                        await session.execute(
+                            select(Message.author_id, Message.author_domain).where(
+                                Message.id == message.referenced_message_id,
+                                Message.origin_domain == message.referenced_message_domain,
+                            )
+                        )
+                    ).first()
+                    if ref_row is not None:
+                        ref_author = (int(ref_row[0]), str(ref_row[1]))
+                user_role_refs: set[tuple[int, str]] | None = None
+                if (
+                    suppress_roles
+                    and hasattr(session, "execute")
+                    and getattr(message, "mention_role_refs", None)
+                ):
+                    user_role_refs = {
+                        (int(rid), str(rdom))
+                        for rid, rdom in (
+                            await session.execute(
+                                select(MemberRole.role_id, MemberRole.role_domain).where(
+                                    MemberRole.guild_id == guild.id,
+                                    MemberRole.guild_domain == guild.origin_domain,
+                                    MemberRole.user_id == auth.user.id,
+                                    MemberRole.user_domain == auth.user.origin_domain,
+                                )
+                            )
+                        ).all()
+                    }
+                is_mention = is_effective_guild_mention(
+                    message,
+                    user_id=auth.user.id,
+                    user_domain=auth.user.origin_domain,
+                    suppress_everyone=suppress_everyone,
+                    suppress_roles=suppress_roles,
+                    direct_mention_user_refs=direct_refs,
+                    referenced_author_ref=ref_author,
+                    user_role_refs=user_role_refs,
+                )
+
         level = notification_setting.level if notification_setting is not None else "mentions"
+        thread_preference: ThreadMember | None = None
+        if channel.type in {10, 11, 12}:
+            thread_preference = await session.get(
+                ThreadMember,
+                (channel.id, channel.origin_domain, auth.user.id, auth.user.origin_domain),
+            )
+            if thread_preference is None and not is_mention:
+                return await _suppress_push(redis, body.event_token, encoded)
+            if thread_preference is not None and thread_preference.notification_level != "inherit":
+                level = thread_preference.notification_level
         if level == "none" or (level == "mentions" and not is_mention):
             return await _suppress_push(redis, body.event_token, encoded)
         if is_mention and not bool(preferences.get("mentions", True)):

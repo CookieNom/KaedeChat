@@ -63,7 +63,7 @@
     y: number;
     isSelf?: boolean;
     onClose: () => void;
-    onMessage?: (user: UserSummary) => void;
+    onMessage?: (user: UserSummary) => void | string | null | Promise<void | string | null>;
     moderationActions?: Array<{ id: 'kick' | 'timeout' | 'ban'; label: string }>;
     onModerate?: (user: UserSummary, action: 'kick' | 'timeout' | 'ban') => void;
     roles?: Role[];
@@ -90,6 +90,8 @@
   let friendshipSince = $state<string | null>(null);
   const relationshipBusy = $derived(isRelationshipMutating(user));
   let relationshipError = $state('');
+  let messageBusy = $state(false);
+  let messageError = $state('');
   let roleBusy = $state<string | null>(null);
   let roleError = $state('');
   let rolePickerOpen = $state(false);
@@ -286,6 +288,8 @@
     const generation = ++profileRequestGeneration;
     openBannerMenu = null;
     relationshipError = '';
+    messageError = '';
+    messageBusy = false;
     profileApplication = null;
     profileApplicationError = '';
     if (canBlock && !useLiveRelationships) {
@@ -794,9 +798,30 @@
                 title={relationshipType === 'blocked'
                   ? $t('profile_message_blocked_hint')
                   : undefined}
-                disabled={relationshipBusy ||
+                disabled={messageBusy ||
+                  relationshipBusy ||
                   ['blocked', 'loading', 'unavailable'].includes(relationshipType)}
-                onclick={() => onMessage?.(user)}
+                onclick={async () => {
+                  if (messageBusy || !onMessage) return;
+                  const targetRef = profileRef;
+                  messageBusy = true;
+                  messageError = '';
+                  try {
+                    const result = await onMessage(user);
+                    if (entityRef(user) === targetRef && typeof result === 'string' && result) {
+                      messageError = result;
+                    }
+                  } catch (caught) {
+                    if (entityRef(user) === targetRef) {
+                      messageError = userErrorMessage(
+                        caught,
+                        $t('ui_could_not_open_a_direct_message_try_again_a1c9415b')
+                      );
+                    }
+                  } finally {
+                    if (entityRef(user) === targetRef) messageBusy = false;
+                  }
+                }}
               >
                 <span>{$t('profile_message_user', { name: userDisplayName(user) })}</span>
                 <Icon name="message" size={17} />
@@ -806,6 +831,9 @@
         </div>
       {/if}
 
+      {#if messageError}
+        <p class="user-popover-error" role="alert">{messageError}</p>
+      {/if}
       {#if relationshipError}
         <p class="user-popover-error" role="alert">{relationshipError}</p>
       {/if}

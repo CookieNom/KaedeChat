@@ -102,6 +102,45 @@ class _TrackerCustomFieldsState extends State<TrackerCustomFields> {
   Widget _field(BuildContext context, TrackerField field) {
     final value = values[field.id];
     final editable = onChanged != null;
+    if (field.type == 'comments') {
+      final entries = value is List ? value : const <Object?>[];
+      final saved = entries.whereType<Map<Object?, Object?>>().toList();
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(field.name, style: Theme.of(context).textTheme.titleSmall),
+          if (saved.isEmpty) const Text('No comments yet'),
+          for (final comment in saved)
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 6),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    "${comment['actor']} · ${DateTime.tryParse('${comment['at']}')?.toLocal() ?? ''}",
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                  Text('${comment['text']}'),
+                ],
+              ),
+            ),
+          if (editable)
+            TextFormField(
+              initialValue: entries.whereType<String>().firstOrNull,
+              maxLength: 2000,
+              maxLines: 4,
+              minLines: 2,
+              decoration: const InputDecoration(
+                labelText: 'Add a comment when you save',
+              ),
+              onChanged: (text) => _set(field, [
+                ...saved,
+                if (text.trim().isNotEmpty) text,
+              ]),
+            ),
+        ],
+      );
+    }
     if (field.type == 'attachments') {
       return TrackerAttachments(
           field: field,

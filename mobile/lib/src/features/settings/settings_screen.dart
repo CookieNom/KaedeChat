@@ -1298,6 +1298,14 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                     }
                   },
           ),
+          SettingsSwitchRow(
+            key: const ValueKey('default-guild-dms-switch'),
+            title: L10n.of(context).privacy_default_guild_dms,
+            subtitle: L10n.of(context).privacy_default_guild_dms_helper,
+            value: _settings['default_guild_dms'] != false,
+            divider: true,
+            onChanged: _saving ? null : _toggleDefaultGuildDms,
+          ),
           SettingsRow(
             title: L10n.of(context)
                 .ui_age_restricted_commands_in_direct_messages_8d888b5c,
@@ -2104,6 +2112,57 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
       ref.read(mobileControllerProvider.notifier).applySettings(updated);
       if (mounted) setState(() => _settings = updated);
     } on Object catch (error) {
+      _showError(
+        error,
+        summary: L10n.current.ui_could_not_save_that_setting_0e78d469,
+      );
+    } finally {
+      if (mounted) setState(() => _saving = false);
+    }
+  }
+
+  Future<void> _toggleDefaultGuildDms(bool nextValue) async {
+    if (_saving) return;
+    final labels = L10n.of(context);
+    final chosen = await showSettingsChoiceSheet(
+      context,
+      title: labels.privacy_apply_default_dms_title,
+      description: labels.privacy_apply_default_dms_description,
+      choices: <SettingsChoice>[
+        SettingsChoice(
+          'existing',
+          labels.privacy_apply_existing_servers,
+          hint: labels.privacy_apply_existing_servers_hint,
+        ),
+        SettingsChoice(
+          'new_only',
+          labels.privacy_only_new_servers,
+          hint: labels.privacy_only_new_servers_hint,
+        ),
+      ],
+    );
+    if (chosen == null || !mounted || _saving) return;
+    final applyToExisting = chosen == 'existing';
+    final previous = _settings['default_guild_dms'];
+    setState(() {
+      _saving = true;
+      _settings['default_guild_dms'] = nextValue;
+    });
+    try {
+      final controller = ref.read(mobileControllerProvider.notifier);
+      final updated = await controller.updateUserSettings(
+        UserSettings.buildPatch(
+          defaultGuildDms: nextValue,
+          applyDefaultGuildDmsToExisting: applyToExisting,
+        ),
+      );
+      final merged = updated.containsKey('default_guild_dms')
+          ? updated
+          : <String, Object?>{...updated, 'default_guild_dms': nextValue};
+      controller.applySettings(merged);
+      if (mounted) setState(() => _settings = merged);
+    } on Object catch (error) {
+      if (mounted) setState(() => _settings['default_guild_dms'] = previous);
       _showError(
         error,
         summary: L10n.current.ui_could_not_save_that_setting_0e78d469,

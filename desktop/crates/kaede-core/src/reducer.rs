@@ -48,6 +48,7 @@ pub struct AppState {
     /// carry authoritative hashes so this derived cache can be discarded.
     pub public_assets: HashMap<String, String>,
     pub guild_notification_levels: HashMap<EntityRef, String>,
+    pub guild_muted: HashMap<EntityRef, Option<chrono::DateTime<chrono::Utc>>>,
     pub inaccessible_channels: HashSet<EntityRef>,
 }
 
@@ -272,10 +273,13 @@ impl AppState {
                 self.upsert_guild(envelope.d)
             }
             "GUILD_DELETE" => self.remove_guild(&envelope.d),
-            // The shared web UI owns guild-folder presentation. Recognize the
-            // account-scoped dispatch so native protocol health does not treat
-            // a valid cross-device layout update as an unknown event.
-            "GUILD_NAVIGATION_UPDATE" => Ok(Reduction::default()),
+            // The shared web UI owns guild-folder and per-guild privacy presentation.
+            // Recognize account-scoped dispatches so native protocol health does not
+            // treat valid cross-device preference updates as unknown events.
+            "GUILD_NAVIGATION_UPDATE" | "GUILD_PRIVACY_SETTINGS_UPDATE" => Ok(Reduction::default()),
+            "GUILD_NOTIFICATION_SETTINGS_UPDATE" => {
+                self.update_guild_notification_settings(envelope.d)
+            }
             "GUILD_HISTORY_SYNC_UPDATE" => self.update_guild_history_sync(envelope.d),
             "GUILD_ROLE_CREATE" | "GUILD_ROLE_UPDATE" => self.upsert_role(envelope.d),
             "GUILD_ROLE_DELETE" => self.remove_role(&envelope.d),
@@ -299,6 +303,39 @@ impl AppState {
                 ..Reduction::default()
             }),
         }
+    }
+
+    fn update_guild_notification_settings(
+        &mut self,
+        value: Value,
+    ) -> Result<Reduction, ReduceError> {
+        #[derive(Deserialize)]
+        struct GuildNotificationSettingsDispatch {
+            guild_id: kaede_protocol::Snowflake,
+            guild_domain: kaede_protocol::Domain,
+            level: String,
+            #[serde(default)]
+            muted: bool,
+            #[serde(default)]
+            mute_expires_at: Option<chrono::DateTime<chrono::Utc>>,
+        }
+        let update: GuildNotificationSettingsDispatch = decode(value)?;
+        let guild_ref = EntityRef::new(update.guild_id, update.guild_domain);
+        self.guild_notification_levels
+            .insert(guild_ref.clone(), update.level);
+        if update.muted
+            && update
+                .mute_expires_at
+                .is_none_or(|expires| expires > chrono::Utc::now())
+        {
+            self.guild_muted.insert(guild_ref, update.mute_expires_at);
+        } else {
+            self.guild_muted.remove(&guild_ref);
+        }
+        Ok(Reduction {
+            changed: true,
+            ..Reduction::default()
+        })
     }
 
     fn upsert_typing(&mut self, value: Value) -> Result<Reduction, ReduceError> {

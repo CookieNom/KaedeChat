@@ -126,6 +126,12 @@ from app.chat.message_flags import (
     inferred_message_shape_flags,
 )
 from app.chat.message_references import build_qualified_message_reference
+from app.chat.notification_policy import (
+    compute_direct_mention_user_refs_for_message,
+    extract_direct_mention_pairs_from_message,
+    format_identity_refs,
+    is_effective_guild_mention,
+)
 from app.chat.payloads import (
     attachment_payload,
     channel_payload,
@@ -218,7 +224,9 @@ from app.db.models import (
     FederationOutbox,
     Guild,
     GuildMember,
+    GuildNotificationSetting,
     MediaTombstoneSource,
+    MemberRole,
     Message,
     MessageCrosspost,
     MessageProjection,
@@ -2443,6 +2451,7 @@ async def resolve_encrypted_rich_mention_projection(
         return None
     users = _encrypted_mention_refs(envelope, "message_mention_user_refs")
     roles = _encrypted_mention_refs(envelope, "message_mention_role_refs")
+    direct_users = set(users)
     recipients = set(users)
     role_recipients: set[tuple[int, str]] = set()
     mention_everyone = envelope.get("message_mention_everyone")
@@ -2479,6 +2488,7 @@ async def resolve_encrypted_rich_mention_projection(
                 detail={"code": "E2EE_RICH_CONTEXT_MISMATCH"},
             )
         recipients.add((referenced.author_id, referenced.author_domain))
+        direct_users.add((referenced.author_id, referenced.author_domain))
     resolved = sorted(recipients)
     expected = [f"{user_id}@{domain}" for user_id, domain in resolved]
     if envelope.get("message_mention_refs") != expected:
@@ -2489,6 +2499,7 @@ async def resolve_encrypted_rich_mention_projection(
         roles=tuple(roles),
         everyone=mention_everyone,
         role_recipients=tuple(sorted(role_recipients)),
+        user_recipients=tuple(sorted(direct_users)),
     )
 
 
@@ -5533,14 +5544,19 @@ async def resolve_message_create_mentions(
                 detail={"code": "E2EE_RICH_CONTEXT_MISMATCH"},
             )
         projection = MessageCreateMentions(
-            explicit_recipients=encrypted_recipients,
+            explicit_recipients=list(encrypted.user_recipients),
             recipients=encrypted_recipients,
             role_recipients=set(encrypted.role_recipients),
             roles=list(encrypted.roles),
             everyone=encrypted.everyone,
         )
     elif options.authoritative_mention_refs is not None:
-        projection = authoritative_message_mentions(options)
+        projection = authoritative_message_mentions(
+            options,
+            payload=payload,
+            channel_domain=access.channel.origin_domain,
+            referenced=referenced,
+        )
     elif "allowed_mentions" in payload.model_fields_set or (
         application_ref is not None
         and options.webhook_id is None
@@ -5585,18 +5601,51 @@ async def resolve_message_create_mentions(
     return projection
 
 
-def authoritative_message_mentions(options: MessageAdmissionOptions) -> MessageCreateMentions:
+def authoritative_message_mentions(
+    options: MessageAdmissionOptions,
+    *,
+    payload: MessageCreate | None = None,
+    channel_domain: str | None = None,
+    referenced: Message | None = None,
+) -> MessageCreateMentions:
     """Restore an already-authorized application/webhook mention projection."""
 
     if options.authoritative_mention_refs is None:
         raise ValueError("authoritative mention recipients are required")
     recipients = list(dict.fromkeys(options.authoritative_mention_refs))
+    roles = list(dict.fromkeys(options.authoritative_mention_role_refs or ()))
+    everyone = bool(options.authoritative_mention_everyone)
+    if payload is not None and (everyone or roles):
+        direct_set = extract_direct_mention_pairs_from_message(
+            dataclass_like := type(
+                "_AuthoritativeMentionContext",
+                (),
+                {
+                    "mention_user_refs": format_identity_refs(recipients),
+                    "mention_role_refs": format_identity_refs(roles),
+                    "mention_everyone": everyone,
+                    "content": payload.content,
+                    "components": payload.components,
+                    "e2ee": payload.e2ee,
+                    "channel_domain": channel_domain or "",
+                },
+            )(),
+            referenced_author_ref=(
+                (referenced.author_id, referenced.author_domain) if referenced is not None else None
+            ),
+        )
+        del dataclass_like
+        explicit_recipients = [
+            (uid, dom) for uid, dom in recipients if (uid, dom.lower()) in direct_set
+        ]
+    else:
+        explicit_recipients = recipients
     return MessageCreateMentions(
-        explicit_recipients=recipients,
+        explicit_recipients=explicit_recipients,
         recipients=recipients,
         role_recipients=set(options.authoritative_mention_role_recipient_refs or ()),
-        roles=list(dict.fromkeys(options.authoritative_mention_role_refs or ())),
-        everyone=bool(options.authoritative_mention_everyone),
+        roles=roles,
+        everyone=everyone,
     )
 
 
@@ -6479,8 +6528,14 @@ async def create_message(
             status_code=409,
             detail={"code": "INTERACTION_METADATA_INVALID"},
         ) from exc
+    explicit_mention_set = {(user_id, domain.lower()) for user_id, domain in explicit_mention_pairs}
     mention_refs = [
         {"id": str(user_id), "origin_domain": domain} for user_id, domain in mention_pairs
+    ]
+    direct_mention_refs = [
+        {"id": str(user_id), "origin_domain": domain}
+        for user_id, domain in mention_pairs
+        if (user_id, domain.lower()) in explicit_mention_set
     ]
     mention_role_refs = [
         {"id": str(role_id), "origin_domain": domain} for role_id, domain in stored_role_mentions
@@ -6906,6 +6961,7 @@ async def create_message(
             channel_id=channel.id,
             channel_domain=channel.origin_domain,
             mention_user_refs=mention_refs,
+            direct_mention_user_refs=direct_mention_refs,
         )
     )
     result = message_payload(
@@ -6914,6 +6970,7 @@ async def create_message(
         message_attachments,
         poll=stored_poll_payload,
         view=message_view,
+        direct_mention_user_refs=direct_mention_refs,
     )
     if access.guild is None:
         result["delivery_status"] = "pending" if remote_destinations else "delivered"
@@ -7851,8 +7908,16 @@ async def edit_message(
     if payload.flags is not None:
         editable_flags = MESSAGE_FLAG_SUPPRESS_EMBEDS | MESSAGE_FLAG_IS_COMPONENTS_V2
         message.flags = (message.flags & ~editable_flags) | (payload.flags & editable_flags)
+    if authoritative_role_pairs is not None:
+        message.mention_role_refs = [
+            {"id": str(role_id), "origin_domain": domain}
+            for role_id, domain in authoritative_role_pairs
+        ]
+    if authoritative_mention_everyone is not None:
+        message.mention_everyone = authoritative_mention_everyone
     if authoritative_mention_refs is not None:
         message.mention_user_refs = authoritative_mention_refs
+        edited_direct_refs = compute_direct_mention_user_refs_for_message(message)
         projection = await session.get(
             MessageProjection,
             (message.id, message.origin_domain),
@@ -7866,17 +7931,12 @@ async def edit_message(
                     channel_id=message.channel_id,
                     channel_domain=message.channel_domain,
                     mention_user_refs=authoritative_mention_refs,
+                    direct_mention_user_refs=edited_direct_refs,
                 )
             )
         else:
             projection.mention_user_refs = authoritative_mention_refs
-    if authoritative_role_pairs is not None:
-        message.mention_role_refs = [
-            {"id": str(role_id), "origin_domain": domain}
-            for role_id, domain in authoritative_role_pairs
-        ]
-    if authoritative_mention_everyone is not None:
-        message.mention_everyone = authoritative_mention_everyone
+            projection.direct_mention_user_refs = edited_direct_refs
     message.encryption_policy_generation = channel.encryption_policy_generation
     message.encryption_epoch = channel.encryption_epoch
     message.edited_at = datetime.now(UTC)
@@ -14472,32 +14532,103 @@ async def acknowledge_channel(
     cursor_id = cursor.id if cursor is not None else None
     cursor_domain = cursor.origin_domain if cursor is not None else None
     # Pending projections increment later, provided their message is still unread.
-    remaining_mentions = (
-        select(func.count())
-        .select_from(Message)
-        .outerjoin(
-            MessageProjection,
-            and_(
-                Message.id == MessageProjection.message_id,
-                Message.origin_domain == MessageProjection.message_domain,
-            ),
-        )
-        .where(
-            Message.channel_id == channel.id,
-            Message.channel_domain == channel.origin_domain,
-            Message.deleted_at.is_(None),
-            (MessageProjection.message_id.is_(None) | MessageProjection.processed_at.is_not(None)),
-            tuple_(Message.id, Message.origin_domain) > (cursor_id, cursor_domain)
-            if cursor_id is not None
-            else literal(True),
-            Message.mention_user_refs.contains(
-                [{"id": str(auth.user.id), "origin_domain": auth.user.origin_domain}]
-            ),
-            tuple_(Message.author_id, Message.author_domain)
-            != (auth.user.id, auth.user.origin_domain),
-        )
-        .scalar_subquery()
+    mention_filter_clauses = (
+        Message.channel_id == channel.id,
+        Message.channel_domain == channel.origin_domain,
+        Message.deleted_at.is_(None),
+        (MessageProjection.message_id.is_(None) | MessageProjection.processed_at.is_not(None)),
+        tuple_(Message.id, Message.origin_domain) > (cursor_id, cursor_domain)
+        if cursor_id is not None
+        else literal(True),
+        Message.mention_user_refs.contains(
+            [{"id": str(auth.user.id), "origin_domain": auth.user.origin_domain}]
+        ),
+        tuple_(Message.author_id, Message.author_domain) != (auth.user.id, auth.user.origin_domain),
     )
+    guild_id_val = getattr(channel, "guild_id", None)
+    guild_domain_val = getattr(channel, "guild_domain", None)
+    guild_pref: GuildNotificationSetting | None = None
+    if guild_id_val is not None and guild_domain_val is not None and hasattr(session, "get"):
+        guild_pref = await session.get(
+            GuildNotificationSetting,
+            (auth.user.id, auth.user.origin_domain, guild_id_val, guild_domain_val),
+        )
+    remaining_mentions: object
+    if guild_pref is not None and (
+        bool(guild_pref.suppress_everyone) or bool(guild_pref.suppress_roles)
+    ):
+        candidate_rows = (
+            await session.execute(
+                select(Message, MessageProjection.direct_mention_user_refs)
+                .outerjoin(
+                    MessageProjection,
+                    and_(
+                        Message.id == MessageProjection.message_id,
+                        Message.origin_domain == MessageProjection.message_domain,
+                    ),
+                )
+                .where(*mention_filter_clauses)
+            )
+        ).all()
+        user_role_refs: set[tuple[int, str]] = set()
+        if candidate_rows and bool(guild_pref.suppress_roles):
+            user_role_refs = {
+                (role_id, role_domain)
+                for role_id, role_domain in (
+                    await session.execute(
+                        select(MemberRole.role_id, MemberRole.role_domain).where(
+                            MemberRole.guild_id == guild_id_val,
+                            MemberRole.guild_domain == guild_domain_val,
+                            MemberRole.user_id == auth.user.id,
+                            MemberRole.user_domain == auth.user.origin_domain,
+                        )
+                    )
+                ).all()
+            }
+        effective_count = 0
+        for candidate_msg, direct_refs in candidate_rows:
+            ref_author: tuple[int, str] | None = None
+            if (
+                direct_refs is None
+                and candidate_msg.referenced_message_id is not None
+                and candidate_msg.referenced_message_domain is not None
+            ):
+                ref_row = (
+                    await session.execute(
+                        select(Message.author_id, Message.author_domain).where(
+                            Message.id == candidate_msg.referenced_message_id,
+                            Message.origin_domain == candidate_msg.referenced_message_domain,
+                        )
+                    )
+                ).first()
+                if ref_row is not None:
+                    ref_author = (int(ref_row[0]), str(ref_row[1]))
+            if is_effective_guild_mention(
+                candidate_msg,
+                user_id=auth.user.id,
+                user_domain=auth.user.origin_domain,
+                suppress_everyone=bool(guild_pref.suppress_everyone),
+                suppress_roles=bool(guild_pref.suppress_roles),
+                direct_mention_user_refs=direct_refs,
+                referenced_author_ref=ref_author,
+                user_role_refs=user_role_refs,
+            ):
+                effective_count += 1
+        remaining_mentions = effective_count
+    else:
+        remaining_mentions = (
+            select(func.count())
+            .select_from(Message)
+            .outerjoin(
+                MessageProjection,
+                and_(
+                    Message.id == MessageProjection.message_id,
+                    Message.origin_domain == MessageProjection.message_domain,
+                ),
+            )
+            .where(*mention_filter_clauses)
+            .scalar_subquery()
+        )
     statement = pg_insert(ReadState).values(
         user_id=auth.user.id,
         user_domain=auth.user.origin_domain,

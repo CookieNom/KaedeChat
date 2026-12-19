@@ -9,6 +9,7 @@
   import TaskTrackerAttachment from './TaskTrackerAttachment.svelte';
   import Icon from './Icon.svelte';
   import type {
+    TrackerComment,
     TrackerField,
     TrackerValues,
     TrackerAttachment,
@@ -46,6 +47,13 @@
       (c) => `${c.guild_id}@${c.guild_domain}` === guildRef && c.type !== 4
     )
   );
+  function comments(field: TrackerField) {
+    const entries = (values[field.id] ?? []) as (TrackerComment | string)[];
+    return {
+      saved: entries.filter((entry): entry is TrackerComment => typeof entry !== 'string'),
+      draft: entries.find((entry) => typeof entry === 'string') ?? ''
+    };
+  }
   function selected(field: TrackerField): string[] {
     return (values[field.id] as string[]) ?? [];
   }
@@ -61,6 +69,7 @@
       const index = saved.findIndex(
         (item) =>
           typeof item === 'object' &&
+          !('text' in item) &&
           (attachment.id ? item.id === attachment.id : item.url === attachment.url)
       );
       if (index >= 0)
@@ -585,11 +594,42 @@
   <section aria-label="Custom task fields">
     {#each fields as field (field.id)}
       <div
-        class:wide={['textarea', 'attachments'].includes(field.type)}
+        class:wide={['textarea', 'comments', 'attachments'].includes(field.type)}
         class="field"
         data-attachment-field-id={field.type === 'attachments' ? field.id : undefined}
       >
-        {#if field.type === 'users'}
+        {#if field.type === 'comments'}
+          {@const thread = comments(field)}
+          <span class="field-label">{field.name}</span>
+          <div class="comments">
+            {#each thread.saved as comment, i (i)}
+              <article>
+                <small
+                  >{members.find((m) => entityRef(m.user) === comment.actor)?.user.username ??
+                    comment.actor} · {new Date(comment.at).toLocaleString()}</small
+                >
+                <div>{comment.text}</div>
+              </article>
+            {:else}
+              <small>No comments yet</small>
+            {/each}
+          </div>
+          {#if !disabled}
+            <textarea
+              id={`field-${field.id}`}
+              aria-label={`Add a comment to ${field.name}`}
+              rows="2"
+              maxlength="2000"
+              placeholder="Add a comment when you save"
+              value={thread.draft}
+              oninput={(event) => {
+                const draft = event.currentTarget.value;
+                if (draft.trim()) values[field.id] = [...thread.saved, draft];
+                else if (thread.saved.length) values[field.id] = thread.saved;
+                else delete values[field.id];
+              }}></textarea>
+          {/if}
+        {:else if field.type === 'users'}
           <span class="field-label" id={`field-${field.id}`}>{field.name}</span>
           <div role="group" aria-labelledby={`field-${field.id}`}>
             <GuildMemberPicker
@@ -812,6 +852,18 @@
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 0.45rem;
+  }
+  .comments {
+    max-height: 16rem;
+    overflow: auto;
+    overflow-wrap: anywhere;
+  }
+  article {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--line);
+  }
+  article div {
+    white-space: pre-wrap;
   }
   .wide {
     grid-column: 1 / -1;

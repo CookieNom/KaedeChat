@@ -39,6 +39,7 @@ from app.federation.guild_management import (
     qualified_management_ref,
 )
 from app.federation.tracker import hydrate_replicated_tracker
+from app.tracker.activity import attribution, record_activity
 from app.tracker.federation import queue_tracker_federation_invalidation
 from app.tracker.fields import validate_values
 from app.tracker.outbox import queue_tracker_dispatch, wake_tracker_dispatch_outbox
@@ -538,7 +539,9 @@ async def update_board(
                     409, detail={"code": "TRACKER_FIELD_IN_USE", "message": str(exc)}
                 ) from exc
             if values != (task.custom_values or {}):
+                previous = task.custom_values
                 task.custom_values = values
+                record_activity(task, auth.user, ["Removed custom fields"], previous)
                 task.updated_at = next_tracker_version(task.updated_at)
     changed = any((getattr(context.board, key) or []) != value for key, value in changes.items())
     if changed:
@@ -1081,6 +1084,27 @@ async def validated_custom_values(
     fields = context.board.custom_fields or []
     previous = previous or {}
     try:
+        if isinstance(values, dict):
+            values = dict(values)
+            for field in fields:
+                if field["type"] != "comments":
+                    continue
+                key = field["id"]
+                history = previous.get(key, [])
+                incoming = values.get(key, history)
+                if incoming == history:
+                    values[key] = history
+                elif (
+                    isinstance(incoming, list)
+                    and incoming[:-1] == history
+                    and incoming
+                    and isinstance(incoming[-1], str)
+                ):
+                    values[key] = [*history, {**attribution(actor), "text": incoming[-1].strip()}]
+                else:
+                    raise ValueError(
+                        "Comments can only be appended. Refresh the task and try again."
+                    )
         normalized = validate_values(fields, values)
     except ValueError as exc:
         raise HTTPException(
@@ -1258,6 +1282,7 @@ async def create_task(
         client_nonce=payload.client_nonce,
         client_request_hash=request_hash if payload.client_nonce is not None else None,
     )
+    record_activity(task, auth.user, ["Created task"], {})
     lane_tasks.insert(position, task)
     positions_shifted = other_positions_need_normalization(lane_tasks, target=task)
     apply_positions(lane_tasks, updated_at=now)
@@ -1366,13 +1391,20 @@ async def update_task(
             values["custom_values"],
             task.custom_values,
         )
+    previous = task.custom_values or {}
+    parts = ["assignee"] if assignee_changed else []
     changed = False
     for field, value in values.items():
         if getattr(task, field) != value:
+            if field != "custom_values":
+                parts.append("due date" if field == "due_at" else field)
             setattr(task, field, value)
             changed = True
     changed = changed or assignee_changed
     if changed:
+        record_activity(
+            task, auth.user, [], previous if "custom_values" in values else None, parts=tuple(parts)
+        )
         context.board.updated_at = next_tracker_version(context.board.updated_at)
     users.update(await task_users(session, [task]))
     if changed:
@@ -1494,6 +1526,9 @@ async def move_task(
             raise AssertionError("changed tracker task lacks a mutation version")
         context.board.updated_at = mutation_version
         task.updated_at = mutation_version
+        record_activity(
+            task, auth.user, [f"Moved to lane {task.lane_id}, position {task.position + 1}"]
+        )
     users = await task_users(session, [task])
     if position_changed or completion_changed:
         await queue_context_federation(

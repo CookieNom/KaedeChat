@@ -76,6 +76,8 @@ from app.db.models import (
     MediaTombstoneSource,
     Message,
     Session,
+    TrackerBoard,
+    TrackerLane,
     TrackerTask,
     User,
 )
@@ -95,6 +97,7 @@ from app.media.processing import IMAGE_TYPES
 from app.media.schemas import AssetCommitRequest, UploadTicketRequest
 from app.media.service import create_upload_ticket, finalize_attachment, ticket_payload
 from app.tasks import media_process
+from app.tracker.activity import task_evidence
 
 router = APIRouter(prefix="/api/v1", tags=["instance administration"])
 federation_router = APIRouter(tags=["report federation"])
@@ -1204,16 +1207,44 @@ async def content_report_evidence(
 ) -> tuple[dict[str, object], str]:
     ref = EntityRef(payload.target_ref)
     if payload.target_type == "task":
-        task = await session.get(TrackerTask, ref.resolve(settings.domain))
-        if task is None:
+        # Read values and labels in one statement so concurrent edits cannot mix versions.
+        task_id, domain = ref.resolve(settings.domain)
+        row = (
+            await session.execute(
+                select(
+                    TrackerTask,
+                    TrackerBoard.custom_fields,
+                    TrackerBoard.key_prefix,
+                    TrackerLane.name,
+                )
+                .select_from(TrackerTask)
+                .join(
+                    TrackerBoard,
+                    (TrackerTask.channel_id == TrackerBoard.channel_id)
+                    & (TrackerTask.channel_domain == TrackerBoard.channel_domain),
+                )
+                .join(
+                    TrackerLane,
+                    (TrackerTask.lane_id == TrackerLane.id)
+                    & (TrackerTask.lane_domain == TrackerLane.origin_domain),
+                )
+                .where(TrackerTask.id == task_id, TrackerTask.origin_domain == domain)
+            )
+        ).one_or_none()
+        if row is None:
             raise HTTPException(status_code=404, detail={"code": "TASK_NOT_FOUND"})
+        task, fields, prefix, lane = row
         channel_ref = EntityRef(f"{task.channel_id}@{task.channel_domain}")
         access = await load_channel_access(session, settings, user, channel_ref)
         await require_channel_permissions(
             session, redis, access, user, required_permissions("tracker.read")
         )
+
         # Tasks are collaborative. The creator may not have written the reported text.
         return {
+            **task_evidence(task, fields or []),
+            "task_key": f"{prefix}-{task.number}",
+            "task_lane": lane,
             "creator_ref": f"{task.creator_id}@{task.creator_domain}",
             "channel_ref": str(channel_ref),
             "guild_ref": f"{task.guild_id}@{task.guild_domain}",

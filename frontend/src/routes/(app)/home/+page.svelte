@@ -54,7 +54,16 @@
   import { lastVisitedChannel } from '$lib/navigation/history';
   import { directMessagePath, guildChannelPath } from '$lib/navigation/routes';
   import { assetUrl } from '$lib/media/assets';
-  import { directMessageUnreadCount, guildMentionCount } from '$lib/notifications/counts';
+  import {
+    directMessageUnreadCount,
+    guildHasAnyUnreadOrMention,
+    guildHasUnread,
+    guildMentionCount
+  } from '$lib/notifications/counts';
+  import {
+    browserNotifications,
+    guildMentionOptionsForChannel
+  } from '$lib/notifications/browser.svelte';
   import { applyIncomingMessage, applyReadStateDispatch } from '$lib/notifications/read-state';
   import UserProfileCard from '$lib/components/UserProfileCard.svelte';
   import { guildNavigation } from '$lib/stores/guild-navigation.svelte';
@@ -203,7 +212,13 @@
               item.id === message.channel_id && item.origin_domain === message.channel_domain
           ) ??
         null;
-      readStates = applyIncomingMessage(readStates, message, currentUser, channel);
+      readStates = applyIncomingMessage(
+        readStates,
+        message,
+        currentUser,
+        channel,
+        guildMentionOptionsForChannel(channel, currentUser)
+      );
       if (directMessage) directMessages = promoteDirectMessage(directMessages, directMessage);
     } else if (dispatch.t === 'CHANNEL_CREATE') {
       const channel = dispatch.d as Channel;
@@ -1061,6 +1076,12 @@
     {homeUnreadCount}
     guildHref={(target) => guildLandingPath(target, currentUser ? entityRef(currentUser) : null)}
     mentionCount={guildUnread}
+    hasUnread={(target) =>
+      guildHasUnread(readStates, target, browserNotifications.isGuildMuted(target))}
+    canMarkRead={(target) => guildHasAnyUnreadOrMention(readStates, target)}
+    onMarkedRead={() => {
+      readStates = [...chatEntities.readStates.values];
+    }}
   />
 
   {#if navigationOpen}

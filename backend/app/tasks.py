@@ -46,6 +46,8 @@ from app.chat.guild_revision import (
     queue_guild_mutation,
     wake_queued_guild_federation,
 )
+from app.chat.message_flags import MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS
+from app.chat.notification_policy import is_effective_guild_mention, is_guild_muted
 from app.chat.payloads import (
     channel_payload,
     dm_channel_payload,
@@ -98,6 +100,7 @@ from app.db.models import (
     GuildNotificationSetting,
     Instance,
     MediaTombstoneSource,
+    MemberRole,
     Message,
     MessageProjection,
     OneTimeToken,
@@ -497,13 +500,15 @@ async def project_message_record(
     from app.api.channels import lock_message_delete_access
     from app.chat.channel_access import ChannelAccess
 
+    channel: Channel | None = None
+    guild: Guild | None = None
     message = await session.get(Message, (message_id, message_domain))
     if message is not None:
         channel = await session.get(Channel, (message.channel_id, message.channel_domain))
         if channel is not None:
             guild = (
                 await session.get(Guild, (channel.guild_id, channel.guild_domain))
-                if channel.guild_id is not None
+                if channel.guild_id is not None and channel.guild_domain is not None
                 else None
             )
             await lock_message_delete_access(
@@ -557,6 +562,7 @@ async def project_message_record(
     mention_states: list[tuple[int, int | None, str | None, int, int]] = []
     for pending, message in messages:
         seen: set[int] = set()
+        candidate_user_ids: list[int] = []
         for reference in pending.mention_user_refs[:5_000]:
             try:
                 user_id = int(reference["id"])
@@ -570,6 +576,83 @@ async def project_message_record(
             ):
                 continue
             seen.add(user_id)
+            candidate_user_ids.append(user_id)
+
+        if guild is not None and candidate_user_ids:
+            guild_prefs = {
+                pref.user_id: pref
+                for pref in await session.scalars(
+                    select(GuildNotificationSetting).where(
+                        GuildNotificationSetting.user_id.in_(candidate_user_ids),
+                        GuildNotificationSetting.user_domain == settings.domain,
+                        GuildNotificationSetting.guild_id == guild.id,
+                        GuildNotificationSetting.guild_domain == guild.origin_domain,
+                    )
+                )
+            }
+            if any(
+                bool(pref.suppress_everyone) or bool(pref.suppress_roles)
+                for pref in guild_prefs.values()
+            ):
+                direct_refs = getattr(pending, "direct_mention_user_refs", None)
+                ref_author: tuple[int, str] | None = None
+                if (
+                    direct_refs is None
+                    and getattr(message, "referenced_message_id", None) is not None
+                    and getattr(message, "referenced_message_domain", None) is not None
+                ):
+                    ref_row = (
+                        await session.execute(
+                            select(Message.author_id, Message.author_domain).where(
+                                Message.id == message.referenced_message_id,
+                                Message.origin_domain == message.referenced_message_domain,
+                            )
+                        )
+                    ).first()
+                    if ref_row is not None:
+                        ref_author = (int(ref_row[0]), str(ref_row[1]))
+                roles_by_user: dict[int, set[tuple[int, str]]] = {}
+                if any(bool(pref.suppress_roles) for pref in guild_prefs.values()) and getattr(
+                    message, "mention_role_refs", None
+                ):
+                    for uid, rid, rdom in (
+                        await session.execute(
+                            select(
+                                MemberRole.user_id,
+                                MemberRole.role_id,
+                                MemberRole.role_domain,
+                            ).where(
+                                MemberRole.guild_id == guild.id,
+                                MemberRole.guild_domain == guild.origin_domain,
+                                MemberRole.user_domain == settings.domain,
+                                MemberRole.user_id.in_(candidate_user_ids),
+                            )
+                        )
+                    ).all():
+                        roles_by_user.setdefault(int(uid), set()).add((int(rid), str(rdom)))
+                filtered_user_ids: list[int] = []
+                for user_id in candidate_user_ids:
+                    pref = guild_prefs.get(user_id)
+                    if pref is None or (
+                        not bool(pref.suppress_everyone) and not bool(pref.suppress_roles)
+                    ):
+                        filtered_user_ids.append(user_id)
+                        continue
+                    if is_effective_guild_mention(
+                        message,
+                        user_id=user_id,
+                        user_domain=settings.domain,
+                        suppress_everyone=bool(pref.suppress_everyone),
+                        suppress_roles=bool(pref.suppress_roles),
+                        direct_mention_user_refs=direct_refs,
+                        mention_user_refs=pending.mention_user_refs,
+                        referenced_author_ref=ref_author,
+                        user_role_refs=roles_by_user.get(user_id, set()),
+                    ):
+                        filtered_user_ids.append(user_id)
+                candidate_user_ids = filtered_user_ids
+
+        for user_id in candidate_user_ids:
             statement = pg_insert(ReadState).values(
                 user_id=user_id,
                 user_domain=settings.domain,
@@ -685,7 +768,11 @@ async def mobile_push_message(
     try:
         async with sessionmaker() as session:
             message = await session.get(Message, (message_id, message_domain))
-            if message is None or message.deleted_at is not None:
+            if (
+                message is None
+                or message.deleted_at is not None
+                or (int(getattr(message, "flags", 0) or 0) & MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS)
+            ):
                 return 0
             channel = await session.get(Channel, (message.channel_id, message.channel_domain))
             author = await session.get(User, (message.author_id, message.author_domain))
@@ -794,6 +881,9 @@ async def mobile_push_message(
                 devices_by_user.setdefault(device.user_id, []).append(device)
             guild_preferences: dict[int, GuildNotificationSetting] = {}
             thread_preferences: dict[int, ThreadMember] = {}
+            direct_mention_refs: list[dict[str, Any]] | None = None
+            referenced_author_ref: tuple[int, str] | None = None
+            member_roles_by_user: dict[int, set[tuple[int, str]]] = {}
             if guild is not None:
                 guild_preferences = {
                     item.user_id: item
@@ -818,7 +908,49 @@ async def mobile_push_message(
                             )
                         )
                     }
+                if mentioned:
+                    projection = await session.get(
+                        MessageProjection, (message.id, message.origin_domain)
+                    )
+                    if projection is not None:
+                        direct_mention_refs = projection.direct_mention_user_refs
+                    if (
+                        direct_mention_refs is None
+                        and message.referenced_message_id is not None
+                        and message.referenced_message_domain is not None
+                    ):
+                        ref_row = (
+                            await session.execute(
+                                select(Message.author_id, Message.author_domain).where(
+                                    Message.id == message.referenced_message_id,
+                                    Message.origin_domain == message.referenced_message_domain,
+                                )
+                            )
+                        ).first()
+                        if ref_row is not None:
+                            referenced_author_ref = (int(ref_row[0]), str(ref_row[1]))
+                    if message.mention_role_refs:
+                        mentioned_candidates = [uid for uid in candidate_ids if uid in mentioned]
+                        if mentioned_candidates:
+                            for uid, rid, rdom in (
+                                await session.execute(
+                                    select(
+                                        MemberRole.user_id,
+                                        MemberRole.role_id,
+                                        MemberRole.role_domain,
+                                    ).where(
+                                        MemberRole.guild_id == guild.id,
+                                        MemberRole.guild_domain == guild.origin_domain,
+                                        MemberRole.user_domain == settings.domain,
+                                        MemberRole.user_id.in_(mentioned_candidates),
+                                    )
+                                )
+                            ).all():
+                                member_roles_by_user.setdefault(int(uid), set()).add(
+                                    (int(rid), str(rdom))
+                                )
 
+            now = datetime.now(UTC)
             for user_id in candidate_ids:
                 user = users.get(user_id)
                 if user is None:
@@ -830,12 +962,19 @@ async def mobile_push_message(
                 if notifications_suppressed_by_presence(notification_settings):
                     continue
 
-                is_mention = user_id in mentioned
                 if guild is None:
                     if not bool(notification_settings.get("direct_messages", True)):
                         continue
                     android_channel = "kaede_dms"
                 else:
+                    preference = guild_preferences.get(user_id)
+                    if preference is not None:
+                        if is_guild_muted(
+                            bool(preference.muted), preference.mute_expires_at, now=now
+                        ):
+                            continue
+                        if not bool(preference.mobile_push):
+                            continue
                     permissions = await get_permissions(
                         session,
                         redis,
@@ -845,7 +984,20 @@ async def mobile_push_message(
                     )
                     if not permissions & Permission.VIEW_CHANNEL:
                         continue
-                    preference = guild_preferences.get(user_id)
+                    is_mention = user_id in mentioned and is_effective_guild_mention(
+                        message,
+                        user_id=user_id,
+                        user_domain=settings.domain,
+                        suppress_everyone=(
+                            bool(preference.suppress_everyone) if preference is not None else False
+                        ),
+                        suppress_roles=(
+                            bool(preference.suppress_roles) if preference is not None else False
+                        ),
+                        direct_mention_user_refs=direct_mention_refs,
+                        referenced_author_ref=referenced_author_ref,
+                        user_role_refs=member_roles_by_user.get(user_id, set()),
+                    )
                     level = preference.level if preference is not None else "mentions"
                     thread_preference = thread_preferences.get(user_id)
                     if (

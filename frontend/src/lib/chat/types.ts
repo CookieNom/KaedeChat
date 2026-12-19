@@ -251,6 +251,8 @@ export interface MessageInteractionMetadata {
   triggering_interaction_metadata?: MessageInteractionMetadata | null;
 }
 
+export const MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS = 1 << 12;
+
 /** Discord message-reference fields plus the domains required for federation. */
 export interface MessageReference {
   type?: number;
@@ -324,6 +326,10 @@ export interface Message {
   /** Resolved source/reply payload. Type-21 thread starters keep their body only here. */
   referenced_message?: Message | null;
   mention_user_refs: FederatedIdentity[];
+  /** Direct @user and pinged @reply recipients (excludes pure @everyone/@here/@role expansions). */
+  direct_mention_user_refs?: Array<
+    FederatedIdentity | { id: string; domain?: string; origin_domain?: string }
+  >;
   /** Canonical public mention intent retained for Discord-style search. */
   mention_role_refs?: FederatedIdentity[];
   mention_everyone?: boolean;
