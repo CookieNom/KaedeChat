@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Optional isolated VVC conformance probe. It installs no runtime component.
 set -euo pipefail
+jobs=$(bash "$(dirname "$0")/build-jobs.sh")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -14,5 +15,5 @@ mkdir vvdec
 tar xf vvdec.tar.gz -C vvdec --strip-components=1
 unzip fixture.zip -d fixture
 cmake -G Ninja -S vvdec -B build -DCMAKE_BUILD_TYPE=Release
-ninja -C build -j2 vvdecapp
+ninja -C build -j"$jobs" vvdecapp
 vvdec/bin/release-static/vvdecapp -b fixture/8b420_A_Bytedance_2.bit -md5 da63784a3f1adb4eb171a0207e7c8d0f

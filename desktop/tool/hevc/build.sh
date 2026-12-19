@@ -5,6 +5,7 @@
 set -euo pipefail
 root=$PWD
 source_dir="$root/desktop/tool/hevc"
+jobs=$(bash "$(dirname "$0")/build-jobs.sh")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 cd "$work"
@@ -45,7 +46,7 @@ if [[ ${1:-} == --wasm ]]; then
   meson setup --cross-file "$source_dir/wasm.ini" build dav1d "${meson_options[@]}" -Dtrim_dsp=false -Denable_asm=false
   # The worker needs no SharedArrayBuffer. Emscripten supplies pthread stubs.
   sed -i.bak 's/-pthread//g' build/build.ninja
-  ninja -C build -j4 install
+  ninja -C build -j"$jobs" install
   sed -i.bak 's/-pthread//g;s/-ldl//g' "$PKG_CONFIG_PATH/dav1d.pc"
   flags=(-O3 -msimd128 -I. --no-entry -sSTANDALONE_WASM=1 -sALLOW_MEMORY_GROWTH=1
     -sSTACK_SIZE=2097152 -sFILESYSTEM=0 -sERROR_ON_UNDEFINED_SYMBOLS=1)
@@ -53,7 +54,7 @@ if [[ ${1:-} == --wasm ]]; then
   cd ffmpeg
   patch -p1 < "$source_dir/wasm-cms.patch"
   ./configure "${common[@]}" "${options[@]}"
-  make -j4 "${archives[@]}"
+  make -j"$jobs" "${archives[@]}"
   emcc "${flags[@]}" "$source_dir/decoder.c" "${archives[@]}" ../install/lib/libdav1d.a \
     -sMAXIMUM_MEMORY=402653184 -sEXPORTED_FUNCTIONS=_reserve_packet,_decode_packet -o video.wasm
   install -m 644 video.wasm "$media/video-decoder.wasm"
@@ -66,7 +67,7 @@ if [[ ${1:-} == --wasm ]]; then
     --enable-demuxer=avi,flv,asf,mpegps,mpegts,mov,matroska,mpegvideo \
     --enable-parser=mpeg4video,mpegvideo,h263,h264,hevc,vvc,aac,ac3,mpegaudio,vc1
   archives=(libavformat/libavformat.a libavcodec/libavcodec.a libavutil/libavutil.a)
-  make -j4 "${archives[@]}"
+  make -j"$jobs" "${archives[@]}"
   emcc "${flags[@]}" "$source_dir/demux.c" "${archives[@]}" \
     -sMAXIMUM_MEMORY=134217728 -sEXPORTED_FUNCTIONS=_reserve_file,_open_file,_stream_config,_next_packet -o demux.wasm
   install -m 644 demux.wasm "$media/video-demux.wasm"
@@ -108,7 +109,7 @@ if [[ $target == x86_64-* ]] && ! command -v nasm >/dev/null; then
   options+=(--disable-x86asm)
 fi
 meson setup build dav1d "${meson_options[@]}"
-ninja -C build -j4 install
+ninja -C build -j"$jobs" install
 cd ffmpeg
 ./configure --cc="${CC:-cc}" "${common[@]}" "${options[@]}"
 # A missing SDK header can silently disable individual FFmpeg accelerators.
@@ -124,7 +125,7 @@ for backend in "${required[@]}"; do
       { echo "Missing $codec $backend decoder"; exit 1; }
   done
 done
-make -j4 "${archives[@]}"
+make -j"$jobs" "${archives[@]}"
 "${CC:-cc}" -O2 -I. "$source_dir/decoder.c" "${archives[@]}" ../install/lib/libdav1d.a "${libs[@]}" -o "$out"
 cp "$root/frontend/static/video-decoder-LICENSE.txt" "$root/desktop/tauri/src-tauri/FFmpeg-LICENSE.txt"
 cd "$root"

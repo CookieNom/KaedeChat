@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    outputs:
+      android_e2ee_sha256:
+        description: Digest of the Android encryption libraries used by CI
+        value: ${{ jobs.mobile-e2ee-android.outputs.sha256 }}
 
 permissions:
   contents: read
@@ -145,8 +149,64 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: bash .github/scripts/enforce-cache-budgets.sh mobile
 
+  mobile-e2ee-android:
+    needs: release-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - name: Restore Android encryption libraries
+        id: native
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: mobile/android/app/src/main/jniLibs/*/libkaede_e2ee_ffi.so
+          # Flutter pins the NDK and minimum SDK used by the native build.
+          key: android-e2ee-v1-${{ runner.arch }}-${{ env.RUST_VERSION }}-${{ env.FLUTTER_VERSION }}-${{ hashFiles('desktop/Cargo.toml', 'desktop/Cargo.lock', 'desktop/rust-toolchain.toml', 'desktop/.cargo/**', '.cargo/**', 'desktop/crates/kaede-e2ee/**', 'desktop/crates/kaede-e2ee-ffi/**', 'mobile/tool/build_e2ee_native.sh', '.github/scripts/install-android-ndk.sh', 'desktop/tool/prepare_codecs.py') }}
+      - name: Install Flutter Android toolchain
+        if: steps.native.outputs.cache-hit != 'true'
+        run: |
+          git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          bash .github/scripts/install-android-ndk.sh "$RUNNER_TEMP/flutter" --native
+      - name: Install pinned Rust Android targets
+        if: steps.native.outputs.cache-hit != 'true'
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup target add --toolchain "$RUST_VERSION" \
+            aarch64-linux-android \
+            armv7-linux-androideabi \
+            x86_64-linux-android
+      - name: Cache Cargo downloads
+        if: steps.native.outputs.cache-hit != 'true'
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        with:
+          path: |
+            ~/.cargo/registry/cache
+            ~/.cargo/registry/index
+            ~/.cargo/git/db
+          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
+          enableCrossOsArchive: true
+      - name: Compile Android encryption libraries
+        if: steps.native.outputs.cache-hit != 'true'
+        run: bash mobile/tool/build_e2ee_native.sh --android
+      - name: Package all three Android architectures
+        id: package
+        working-directory: mobile/android/app/src/main/jniLibs
+        run: |
+          archive="$RUNNER_TEMP/e2ee-android.tar"
+          tar -cf "$archive" {arm64-v8a,armeabi-v7a,x86_64}/libkaede_e2ee_ffi.so
+          echo "sha256=$(sha256sum "$archive" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+      - uses: ./.github/actions/upload-artifact
+        with:
+          name: kaede-e2ee-android
+          path: ${{ runner.temp }}/e2ee-android.tar
+      - name: Enforce Cargo download budget
+        if: always() && steps.native.outputs.cache-hit != 'true'
+        run: bash .github/scripts/enforce-cache-budgets.sh cargo
+
   mobile:
-    needs: [mobile-check, mobile-webrtc-android]
+    needs: [mobile-check, mobile-webrtc-android, mobile-e2ee-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
     defaults: { run: { working-directory: mobile } }
@@ -184,22 +244,6 @@ jobs:
       - name: Install Flutter Android NDK
         timeout-minutes: 10
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-android-ndk.sh" "$RUNNER_TEMP/flutter"
-      - name: Install pinned Rust Android targets
-        run: |
-          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
-          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup target add --toolchain "$RUST_VERSION" \
-            aarch64-linux-android \
-            armv7-linux-androideabi \
-            x86_64-linux-android
-      - name: Cache Cargo downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
-          enableCrossOsArchive: true
       - name: Cache Android dependency downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -214,6 +258,14 @@ jobs:
           path: ${{ runner.temp }}
       - name: Install patched WebRTC
         run: tar -xf "$RUNNER_TEMP/webrtc-android.tar" -C native/webrtc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kaede-e2ee-android
+          path: ${{ runner.temp }}
+      - name: Verify and install Android encryption libraries
+        env:
+          EXPECTED_SHA256: ${{ needs.mobile-e2ee-android.outputs.sha256 }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-android-e2ee.sh"
       - run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" flutter build apk --debug
       - name: Check Android native library page alignment
         run: python3 tool/check_android_page_sizes.py build/app/outputs/flutter-apk/app-debug.apk
@@ -245,16 +297,6 @@ jobs:
         run: |
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git flutter
           echo "${{ runner.temp }}/flutter/bin" >> "$GITHUB_PATH"
-      - name: Cache CocoaPods downloads
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-          key: cocoapods-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.COCOAPODS_VERSION }}-${{ hashFiles('mobile/ios/Podfile.lock') }}
-          restore-keys: |
-            cocoapods-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.COCOAPODS_VERSION }}-
       - name: Install pinned CocoaPods
         run: |
           gem_home="$RUNNER_TEMP/cocoapods-gems"
@@ -272,12 +314,14 @@ jobs:
           path: ${{ runner.temp }}
       - name: Install patched WebRTC
         run: tar -xf "$RUNNER_TEMP/webrtc-ios.tar" -C native/webrtc
-      - name: Build unsigned iOS release
+      - name: Prepare iOS dependencies
         run: |
           flutter pub get --enforce-lockfile
           flutter precache --ios
           ./tool/build_e2ee_native.sh --ios
-          bash tool/install_pods.sh
+      - uses: ./.github/actions/install-ios-pods
+      - name: Build unsigned iOS release
+        run: |
           # The Xcode project bundles this file. CI needs a resource, not Firebase credentials.
           python3 - <<'PYTHON'
           import plistlib

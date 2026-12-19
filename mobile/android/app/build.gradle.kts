@@ -72,6 +72,8 @@ dependencies {
 }
 
 val buildKaedeE2ee by tasks.registering(Exec::class) {
+    val prebuilt = providers.environmentVariable("KAEDE_PREBUILT_ANDROID_E2EE")
+    onlyIf { prebuilt.orNull != "true" }
     val nativeScript = rootProject.file("../tool/build_e2ee_native.sh")
     val rustSources = rootProject.file("../../desktop/crates/kaede-e2ee/src")
     inputs.file(nativeScript)

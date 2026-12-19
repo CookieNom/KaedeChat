@@ -57,13 +57,12 @@ build_android() {
   mkdir -p "$mobile_dir/android/app/src/main/jniLibs/armeabi-v7a"
   mkdir -p "$mobile_dir/android/app/src/main/jniLibs/x86_64"
 
+  # One Cargo invocation shares its CPU-sized worker pool across all ABIs.
   CARGO_TARGET_AARCH64_LINUX_ANDROID_LINKER="$bin/aarch64-linux-android${api}-clang" \
-    "$cargo_bin" build --locked --release --manifest-path "$manifest" --target aarch64-linux-android
   CARGO_TARGET_ARMV7_LINUX_ANDROIDEABI_LINKER="$bin/armv7a-linux-androideabi${api}-clang" \
-    "$cargo_bin" build --locked --release --manifest-path "$manifest" --target armv7-linux-androideabi
   CARGO_TARGET_X86_64_LINUX_ANDROID_LINKER="$bin/x86_64-linux-android${api}-clang" \
-    "$cargo_bin" build --locked --release --manifest-path "$manifest" --target x86_64-linux-android
-
+    "$cargo_bin" build --locked --release --manifest-path "$manifest" \
+      --target aarch64-linux-android --target armv7-linux-androideabi --target x86_64-linux-android
   install -m 0644 "$repo_dir/desktop/target/aarch64-linux-android/release/libkaede_e2ee_ffi.so" \
     "$mobile_dir/android/app/src/main/jniLibs/arm64-v8a/libkaede_e2ee_ffi.so"
   install -m 0644 "$repo_dir/desktop/target/armv7-linux-androideabi/release/libkaede_e2ee_ffi.so" \
@@ -82,9 +81,8 @@ build_ios() {
     exit 1
   fi
   "$rustup_bin" target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-  "$cargo_bin" build --locked --release --manifest-path "$manifest" --target aarch64-apple-ios
-  "$cargo_bin" build --locked --release --manifest-path "$manifest" --target aarch64-apple-ios-sim
-  "$cargo_bin" build --locked --release --manifest-path "$manifest" --target x86_64-apple-ios
+  "$cargo_bin" build --locked --release --manifest-path "$manifest" \
+    --target aarch64-apple-ios --target aarch64-apple-ios-sim --target x86_64-apple-ios
   local output="$mobile_dir/ios/KaedeE2EE.xcframework"
   local sim="$repo_dir/desktop/target/kaede-e2ee-simulator.a"
   lipo -create \

@@ -1,0 +1,58 @@
+name: Install locked iOS pods
+description: Reuse installed pods and verify the public specs needed for deployment.
+runs:
+  using: composite
+  steps:
+    - name: Identify Xcode build
+      id: xcode
+      shell: bash
+      run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
+    - name: Restore installed pods and locked public specs
+      id: pods
+      continue-on-error: true
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "5"
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          mobile/ios/Pods
+          .ci-pod-repos/cocoapods/Specs
+        key: ios-pods-v1-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ env.FLUTTER_VERSION }}-${{ env.COCOAPODS_VERSION }}-${{ hashFiles('mobile/ios/Podfile*', 'mobile/ios/Runner.xcodeproj/project.pbxproj', 'mobile/pubspec.*', 'mobile/vendor/*/ios/**', 'mobile/vendor/*/darwin/**', 'mobile/native/webrtc/*.podspec.json', 'mobile/native/webrtc/ios-build.json', '.github/scripts/locked-pod-specs.rb') }}
+    - name: Cache CocoaPods downloads
+      if: steps.pods.outputs.cache-hit != 'true'
+      continue-on-error: true
+      env:
+        SEGMENT_DOWNLOAD_TIMEOUT_MINS: "5"
+      uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          ~/Library/Caches/CocoaPods
+        key: cocoapods-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.COCOAPODS_VERSION }}-${{ hashFiles('mobile/ios/Podfile.lock') }}
+        restore-keys: |
+          cocoapods-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.COCOAPODS_VERSION }}-
+    - name: Verify locked specs and regenerate runner-specific project files
+      shell: bash
+      env:
+        RESTORED: ${{ steps.pods.outputs.cache-hit }}
+      run: |
+        cd "$GITHUB_WORKSPACE"
+        export CP_REPOS_DIR="$GITHUB_WORKSPACE/.ci-pod-repos"
+        if ! ruby .github/scripts/locked-pod-specs.rb; then
+          echo "::warning::Unable to prepare locked specs. Using the standard CocoaPods repository."
+          unset CP_REPOS_DIR
+        fi
+        cd mobile
+        if [[ -d ios/Pods ]] && { [[ "$RESTORED" != true ]] || ! cmp -s ios/Podfile.lock ios/Pods/Manifest.lock; }; then
+          mv ios/Pods "$RUNNER_TEMP/incomplete-pods"
+        fi
+        if ! bash tool/install_pods.sh; then
+          if [[ -z "${CP_REPOS_DIR:-}" && "$RESTORED" != true ]]; then exit 1; fi
+          echo "::warning::Retrying locked installation with a fresh sandbox and standard repository."
+          unset CP_REPOS_DIR
+          if [[ -d ios/Pods ]]; then mv ios/Pods "$RUNNER_TEMP/failed-pods"; fi
+          bash tool/install_pods.sh
+        fi
+        cmp ios/Podfile.lock ios/Pods/Manifest.lock
+        git diff --exit-code -- ios/Podfile.lock
+        # Flutter may run pod install again during packaging.
+        if [[ -n "${CP_REPOS_DIR:-}" ]]; then echo "CP_REPOS_DIR=$CP_REPOS_DIR" >> "$GITHUB_ENV"; fi

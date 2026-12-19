@@ -16,7 +16,7 @@ class AndroidNdkTests(unittest.TestCase):
                 root = Path(directory)
                 extension = root / 'flutter/packages/flutter_tools/gradle/src/main/kotlin/FlutterExtension.kt'
                 extension.parent.mkdir(parents=True)
-                extension.write_text('val ndkVersion: String = "28.2.13676358"\n')
+                extension.write_text('val ndkVersion: String = "28.2.13676358"\nval minSdkVersion: Int = 24\n')
                 manager = root / 'sdk/cmdline-tools/latest/bin/sdkmanager'
                 manager.parent.mkdir(parents=True)
                 manager.write_text('''#!/bin/bash
@@ -47,6 +47,10 @@ chmod +x "$ndk/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
                 self.assertEqual(result.returncode, status, result.stderr)
                 self.assertEqual(int((root / 'count').read_text()), attempts)
                 if status == 0:
-                    result = subprocess.run(command, env=env, capture_output=True, text=True)
+                    env['GITHUB_ENV'] = str(root / 'env')
+                    result = subprocess.run([*command, '--native'], env=env, capture_output=True, text=True)
                     self.assertEqual(result.returncode, 0, result.stderr)
+                    self.assertEqual((root / 'env').read_text().splitlines(), [
+                        f'ANDROID_NDK_HOME={root}/sdk/ndk/28.2.13676358', 'KAEDE_ANDROID_MIN_SDK=24',
+                    ])
                     self.assertEqual(int((root / 'count').read_text()), attempts)

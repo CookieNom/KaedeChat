@@ -621,22 +621,6 @@ jobs:
       - name: Install Flutter Android NDK
         timeout-minutes: 10
         run: bash "$GITHUB_WORKSPACE/.github/scripts/install-android-ndk.sh" "$RUNNER_TEMP/flutter"
-      - name: Install pinned Rust Android targets
-        run: |
-          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
-          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup target add --toolchain "$RUST_VERSION" \
-            aarch64-linux-android \
-            armv7-linux-androideabi \
-            x86_64-linux-android
-      - name: Cache Cargo downloads
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/registry/cache
-            ~/.cargo/registry/index
-            ~/.cargo/git/db
-          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
-          enableCrossOsArchive: true
       - name: Cache Dart packages
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -658,6 +642,14 @@ jobs:
           path: ${{ runner.temp }}
       - name: Install tested WebRTC
         run: tar -xf "$RUNNER_TEMP/webrtc-android.tar" -C native/webrtc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: kaede-e2ee-android
+          path: ${{ runner.temp }}
+      - name: Verify and install Android encryption libraries
+        env:
+          EXPECTED_SHA256: ${{ needs.ci.outputs.android_e2ee_sha256 }}
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-android-e2ee.sh"
       - name: Configure Android release signing
         env:
           ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
@@ -780,16 +772,6 @@ jobs:
         run: |
           git clone --depth 1 --branch "$FLUTTER_VERSION" https://github.com/flutter/flutter.git flutter
           echo "${{ runner.temp }}/flutter/bin" >> "$GITHUB_PATH"
-      - name: Cache CocoaPods downloads
-        timeout-minutes: 5
-        continue-on-error: true
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/Library/Caches/CocoaPods
-          key: cocoapods-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.COCOAPODS_VERSION }}-${{ hashFiles('mobile/ios/Podfile.lock') }}
-          restore-keys: |
-            cocoapods-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.COCOAPODS_VERSION }}-
       - name: Install pinned CocoaPods
         run: |
           gem_home="$RUNNER_TEMP/cocoapods-gems"
@@ -853,14 +835,16 @@ jobs:
           printf '%s' "$IOS_GOOGLE_SERVICE_INFO_PLIST_BASE64" | base64 -D > ios/Runner/GoogleService-Info.plist
           test "$(/usr/libexec/PlistBuddy -c 'Print :BUNDLE_ID' ios/Runner/GoogleService-Info.plist)" = "chat.kaede.mobile"
           chmod 600 ios/Runner/GoogleService-Info.plist
-      - name: Validate and build signed iOS release
+      - name: Prepare iOS dependencies
         run: |
           flutter pub get --enforce-lockfile
           flutter analyze
           flutter test
           ./tool/build_e2ee_native.sh --ios
           flutter precache --ios
-          bash tool/install_pods.sh
+      - uses: ./.github/actions/install-ios-pods
+      - name: Validate and build signed iOS release
+        run: |
           flutter build ipa --release --export-options-plist=ios/ExportOptions.plist \
             --build-name="$IOS_BUILD_NAME" \
             --build-number="${GITHUB_RUN_NUMBER}.${GITHUB_RUN_ATTEMPT}" \
