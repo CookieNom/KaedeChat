@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
 """Install checksum-verified kubectl, k3d and Tilt into this checkout; no sudo."""
 
+import argparse
 import hashlib
+import http.client
 import io
 import os
 import platform
 import tarfile
+import time
+import urllib.error
 import urllib.request
 from pathlib import Path
 
@@ -13,12 +17,36 @@ ROOT = Path(__file__).resolve().parents[2]
 VERSIONS = {"kubectl": "v1.36.4", "k3d": "v5.8.3", "tilt": "0.37.7"}
 
 
+# Published release checksums allow offline verification on GitHub's Linux runners.
+LINUX_AMD64_SHA256 = {
+    ("kubectl", "v1.36.4"): "8b8f088da2dab964f853b38464033b1be15ede2839eca751482357c45abdd05a",
+    ("k3d", "v5.8.3"): "dbaa79a76ace7f4ca230a1ff41dc7d8a5036a8ad0309e9c54f9bf3836dbe853e",
+}
+
+
 def fetch(url: str) -> bytes:
-    with urllib.request.urlopen(url, timeout=120) as response:
-        return response.read()
+    retries = 0
+    while True:
+        try:
+            with urllib.request.urlopen(url, timeout=30) as response:
+                return response.read()
+        except (OSError, http.client.IncompleteRead) as error:
+            if retries == 3:
+                raise
+            if isinstance(error, urllib.error.HTTPError) and error.code not in (
+                408, 429, 500, 502, 503, 504
+            ):
+                raise
+            delay = 2**retries
+            retries += 1
+            print(f"Download failed for {url}: {error}. Retrying in {delay}s", flush=True)
+            time.sleep(delay)
 
 
 def main() -> None:
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--skip-tilt", action="store_true", help="Install only kubectl and k3d")
+    args = parser.parse_args()
     system = platform.system().lower()
     arch = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[platform.machine()]
     if system not in {"linux", "darwin"}:
@@ -46,22 +74,30 @@ def main() -> None:
             "checksums.txt",
         ),
     }
+    if args.skip_tilt:
+        del sources["tilt"]
     for name, (base, filename, checksum_file) in sources.items():
         marker = directory / f".{name}-version"
-        if (
-            marker.exists()
-            and marker.read_text() == VERSIONS[name]
-            and (directory / name).is_file()
-        ):
-            continue
+        binary = directory / name
+        expected = None
+        if (system, arch) == ("linux", "amd64"):
+            expected = LINUX_AMD64_SHA256.get((name, VERSIONS[name]))
+        if binary.is_file():
+            if expected:
+                if hashlib.sha256(binary.read_bytes()).hexdigest() == expected:
+                    binary.chmod(0o755)
+                    continue
+            elif marker.exists() and marker.read_text() == VERSIONS[name]:
+                continue
         print(f"Downloading {name} {VERSIONS[name]}", flush=True)
-        checksums = fetch(f"{base}/{checksum_file}").decode().splitlines()
-        expected = next(
-            line.split()[0]
-            for line in checksums
-            if len(line.split()) == 1
-            or Path(line.split()[-1].lstrip("*")).name == filename
-        )
+        if not expected:
+            checksums = fetch(f"{base}/{checksum_file}").decode().splitlines()
+            expected = next(
+                line.split()[0]
+                for line in checksums
+                if len(line.split()) == 1
+                or Path(line.split()[-1].lstrip("*")).name == filename
+            )
         data = fetch(f"{base}/{filename}")
         if hashlib.sha256(data).hexdigest() != expected:
             raise SystemExit(f"Checksum mismatch for {name}")
@@ -71,7 +107,7 @@ def main() -> None:
         temporary = directory / f".{name}.download"
         temporary.write_bytes(data)
         temporary.chmod(0o755)
-        os.replace(temporary, directory / name)
+        os.replace(temporary, binary)
         marker.write_text(VERSIONS[name])
     print(f"Tools installed in {directory}")
 

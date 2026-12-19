@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import base64
 import copy
+import hashlib
+import importlib
+import io
 import json
 import sys
 import subprocess
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +21,51 @@ import manage
 import update_notices
 from dev import development_values, import_images, instances
 from stack import ROOT, read_env_file, render
+
+
+tools = importlib.import_module("install-tools")
+
+
+class ToolInstallerTests(unittest.TestCase):
+    def test_retry_temporary_download_errors_only(self):
+        url = "https://example.org/tool"
+        timeout = urllib.error.URLError(TimeoutError())
+        missing = urllib.error.HTTPError(url, 404, "missing", {}, None)
+        with (
+            patch("urllib.request.urlopen", side_effect=[timeout, timeout, io.BytesIO(b"ok"), missing]),
+            patch("time.sleep") as sleep,
+        ):
+            self.assertEqual(tools.fetch(url), b"ok")
+            self.assertEqual([call.args[0] for call in sleep.call_args_list], [1, 2])
+            with self.assertRaises(urllib.error.HTTPError):
+                tools.fetch(url)
+
+    def test_ci_verifies_cached_tools_and_replaces_only_corrupt_files(self):
+        with (
+            tempfile.TemporaryDirectory() as root,
+            patch.object(tools, "ROOT", Path(root)),
+            patch("platform.system", return_value="Linux"),
+            patch("platform.machine", return_value="x86_64"),
+            patch.object(sys, "argv", ["install-tools.py", "--skip-tilt"]),
+            patch.object(tools, "fetch", return_value=b"bad") as fetch,
+        ):
+            directory = Path(root) / ".kaede-tools/bin"
+            directory.mkdir(parents=True)
+            for name in ("kubectl", "k3d"):
+                (directory / name).write_bytes(name.encode())
+                key = (name, tools.VERSIONS[name])
+                self.assertIn(key, tools.LINUX_AMD64_SHA256)
+                digest = hashlib.sha256(name.encode()).hexdigest()
+                self.enterContext(patch.dict(tools.LINUX_AMD64_SHA256, {key: digest}))
+            tools.main()
+            fetch.assert_not_called()
+            (directory / "k3d").write_bytes(b"corrupt")
+            with self.assertRaisesRegex(SystemExit, "Checksum mismatch for k3d"):
+                tools.main()
+            fetch.return_value = b"k3d"
+            tools.main()
+            self.assertEqual((directory / "k3d").read_bytes(), b"k3d")
+            self.assertEqual(fetch.call_count, 2)
 
 
 class KubernetesTests(unittest.TestCase):

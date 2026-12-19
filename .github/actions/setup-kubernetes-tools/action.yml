@@ -1,0 +1,13 @@
+name: Set up Kubernetes tools
+description: Cache and verify kubectl and k3d for disposable CI clusters.
+runs:
+  using: composite
+  steps:
+    - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+      with:
+        path: |
+          .kaede-tools/bin/kubectl
+          .kaede-tools/bin/k3d
+        key: kubernetes-tools-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('deploy/kubernetes/install-tools.py') }}
+    - shell: bash
+      run: python3 deploy/kubernetes/install-tools.py --skip-tilt
