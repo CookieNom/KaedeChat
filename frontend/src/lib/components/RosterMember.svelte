@@ -167,7 +167,7 @@
 
   .roster-avatar :global(img),
   .roster-avatar :global(canvas) {
-    flex: 1;
+    width: 100%;
     height: 100%;
     border-radius: inherit;
     clip-path: circle(50%);

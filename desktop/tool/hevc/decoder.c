@@ -6,6 +6,8 @@
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/hwcontext.h>
+#include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
 #include <libswscale/swscale.h>
 #ifdef _WIN32
@@ -47,10 +49,61 @@ static uint8_t *output(uint32_t bytes, uint32_t a, uint32_t b) {
     return reply + 20;
 }
 
+#ifndef __EMSCRIPTEN__
+static enum AVPixelFormat device_format;
+static enum AVPixelFormat choose_format(AVCodecContext *decoder, const enum AVPixelFormat *formats) {
+    enum AVPixelFormat software = AV_PIX_FMT_NONE;
+    for (; *formats != AV_PIX_FMT_NONE; formats++) {
+        if (*formats == device_format) return *formats;
+        const AVPixFmtDescriptor *desc = av_pix_fmt_desc_get(*formats);
+        if (software == AV_PIX_FMT_NONE && desc && !(desc->flags & AV_PIX_FMT_FLAG_HWACCEL))
+            software = *formats;
+    }
+    // FFmpeg calls again without the failed format on unsupported profiles.
+    return software;
+}
+
+static AVBufferRef *open_device(const AVCodec *codec) {
+    static const enum AVHWDeviceType order[] = {
+        AV_HWDEVICE_TYPE_CUDA, AV_HWDEVICE_TYPE_D3D11VA,
+        AV_HWDEVICE_TYPE_VAAPI, AV_HWDEVICE_TYPE_VIDEOTOOLBOX
+    };
+    for (unsigned i = 0; i < sizeof(order) / sizeof(*order); i++) {
+        const AVCodecHWConfig *config;
+        for (int j = 0; (config = avcodec_get_hw_config(codec, j)); j++) {
+            if (config->device_type != order[i] ||
+                !(config->methods & AV_CODEC_HW_CONFIG_METHOD_HW_DEVICE_CTX)) continue;
+            AVBufferRef *device = NULL;
+            if (av_hwdevice_ctx_create(&device, order[i], NULL, NULL, 0) < 0) break;
+            device_format = config->pix_fmt;
+            return device;
+        }
+    }
+    return NULL;
+}
+#endif
+
 static int video_frame(void) {
     int longest = FFMAX(frame->width, frame->height);
     if (longest < 1 || longest > 8192 || (int64_t)frame->width * frame->height > MAX_PIXELS)
         return 0;
+#ifndef __EMSCRIPTEN__
+    static int reported;
+    if (!reported) {
+        fprintf(stderr, "Decoded frame: %s\n", frame->hw_frames_ctx
+            ? av_get_pix_fmt_name(frame->format) : "software");
+        reported = 1;
+    }
+    if (frame->hw_frames_ctx) {
+        // Download once for the existing SDR tone mapping and I420 transport.
+        // Keep the original PTS, color metadata and HDR side data.
+        av_frame_unref(scaled);
+        if (av_hwframe_transfer_data(scaled, frame, 0) < 0 ||
+            av_frame_copy_props(scaled, frame) < 0) return 0;
+        av_frame_unref(frame);
+        av_frame_move_ref(frame, scaled);
+    }
+#endif
     int limit = FFMIN(longest, MAX_EDGE);
     av_frame_unref(scaled);
     scaled->width = FFMAX(2, (frame->width * limit / longest) & ~1);
@@ -103,10 +156,31 @@ static int audio_frame(void) {
 // Codec id, transfer, primaries, matrix, dimensions (or audio rate and channels),
 // followed by optional codec private data (hvcC, avcC, AudioSpecificConfig...).
 static int init(uint32_t len) {
-    if (len < 12 || input[0] >= sizeof(codecs) / sizeof(codecs[0])) return 0;
+    if (len < 12) return 0;
+#ifndef __EMSCRIPTEN__
+    // Native-only bit 7 requests a clean software retry after a driver error.
+    int software = input[0] & 0x80;
+    input[0] &= 0x7f;
+#endif
+    if (input[0] >= sizeof(codecs) / sizeof(codecs[0])) return 0;
     const AVCodec *codec = avcodec_find_decoder_by_name(codecs[input[0]].name);
     if (!codec) return 0;
+#ifndef __EMSCRIPTEN__
+    AVBufferRef *device = NULL;
+    if (!software && codec->type == AVMEDIA_TYPE_VIDEO) {
+        // FFmpeg's av1 decoder requires hardware. Retain dav1d for CPU playback.
+        const AVCodec *candidate = codec->id == AV_CODEC_ID_AV1
+            ? avcodec_find_decoder_by_name("av1") : codec;
+        if (candidate && (device = open_device(candidate))) codec = candidate;
+    }
+#endif
     ctx = avcodec_alloc_context3(codec);
+#ifndef __EMSCRIPTEN__
+    if (ctx && device) {
+        ctx->hw_device_ctx = device;
+        ctx->get_format = choose_format;
+    }
+#endif
     packet = av_packet_alloc();
     frame = av_frame_alloc();
     scaled = av_frame_alloc();
@@ -148,7 +222,7 @@ static int init(uint32_t len) {
 #ifdef __EMSCRIPTEN__
     ctx->thread_count = 1;
 #else
-    ctx->thread_count = 2;
+    ctx->thread_count = device ? 1 : 2;
 #endif
     return avcodec_open2(ctx, codec, NULL) >= 0;
 }

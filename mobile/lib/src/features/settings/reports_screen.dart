@@ -6,6 +6,8 @@ import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/content_report.dart';
+import 'package:kaede_mobile/src/features/shared/profile_editor.dart'
+    show BioText;
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/l10n/report_categories.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
@@ -181,7 +183,7 @@ final class _MessagePreview extends ConsumerStatefulWidget {
 }
 
 final class _MessagePreviewState extends ConsumerState<_MessagePreview> {
-  Future<String>? _message;
+  Future<({String content, List<String> images})>? _message;
 
   void _load() {
     final repository = ref.read(mobileControllerProvider.notifier).repository;
@@ -217,7 +219,7 @@ final class _MessagePreviewState extends ConsumerState<_MessagePreview> {
           if (expanded)
             Padding(
               padding: EdgeInsets.fromLTRB(16, 0, 16, 16),
-              child: FutureBuilder<String>(
+              child: FutureBuilder<({String content, List<String> images})>(
                 future: _message,
                 builder: (context, snapshot) {
                   if (snapshot.connectionState != ConnectionState.done) {
@@ -232,8 +234,38 @@ final class _MessagePreviewState extends ConsumerState<_MessagePreview> {
                           child: Text(strings.ui_retry_8036af59)),
                     ]);
                   }
-                  return Text(snapshot.requireData,
-                      style: TextStyle(height: 1.5));
+                  final preview = snapshot.requireData;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    spacing: 10,
+                    children: [
+                      if (preview.content.isNotEmpty)
+                        BioText(
+                          preview.content,
+                          viewerHome: ref
+                              .read(mobileControllerProvider)
+                              .user
+                              ?.ref
+                              .domain,
+                        ),
+                      for (final url in preview.images)
+                        ClipRRect(
+                          borderRadius: BorderRadius.circular(8),
+                          child: ConstrainedBox(
+                            constraints: const BoxConstraints(maxHeight: 360),
+                            child: Image.network(
+                              url,
+                              fit: BoxFit.contain,
+                              semanticLabel: strings.reports_image,
+                              errorBuilder: (_, __, ___) => Text(
+                                strings
+                                    .ui_could_not_load_this_report_attachment_29c41078,
+                              ),
+                            ),
+                          ),
+                        ),
+                    ],
+                  );
                 },
               ),
             ),

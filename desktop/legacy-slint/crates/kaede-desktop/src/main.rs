@@ -1108,7 +1108,7 @@ async fn activate_voice_handle(
                         }
                     }
                     changed = occupancy_status.changed() => {
-                        if changed.is_err() || matches!(*occupancy_status.borrow(), kaede_voice::VoiceStatus::Disconnected | kaede_voice::VoiceStatus::Failed(_)) {
+                        if changed.is_err() || matches!(*occupancy_status.borrow(), kaede_voice::VoiceStatus::Disconnected | kaede_voice::VoiceStatus::Failed(_) | kaede_voice::VoiceStatus::TransportLost(_)) {
                             break;
                         }
                     }
@@ -1163,7 +1163,8 @@ async fn activate_voice_handle(
                             camera_enabled,
                         )
                     }
-                    kaede_voice::VoiceStatus::Failed(reason) => {
+                    kaede_voice::VoiceStatus::Failed(reason)
+                    | kaede_voice::VoiceStatus::TransportLost(reason) => {
                         (friendly_error(&reason), false, false, false, false)
                     }
                 };

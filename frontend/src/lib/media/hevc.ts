@@ -6,7 +6,13 @@ import {
   UrlSource,
   VideoSampleSink
 } from 'mediabunny';
-import { enableHevcFallback, registerVideoDecoders, supportedVideoFormats } from './video-decoders';
+import { playbackWithFallback, supportsHardware } from './video-playback';
+import {
+  hasNativeDecoder,
+  enableHevcFallback,
+  registerVideoDecoders,
+  supportedVideoFormats
+} from './video-decoders';
 import { fetchVideoRange } from './authenticated';
 import { assertMediaAvailable } from './content-revocation';
 export { registerVideoDecoders, supportedVideoFormats } from './video-decoders';
@@ -80,10 +86,18 @@ export async function openHevc(
       input.dispose();
       return legacy();
     }
+    const sinks: VideoSampleSink[] = [];
+    if (await supportsHardware(await track.getDecoderConfig().catch(() => null))) {
+      sinks.push(new VideoSampleSink(track, { hardwareAcceleration: 'prefer-hardware' }));
+    }
+    sinks.push(new VideoSampleSink(track));
+    if (hasNativeDecoder() || (await track.getCodec()) === 'hevc') {
+      sinks.push(new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' }));
+    }
     signal.throwIfAborted();
     return {
       dispose: () => input.dispose(),
-      video: new VideoSampleSink(track),
+      video: playbackWithFallback(sinks, signal),
       audio:
         audio && (await audio.canDecode().catch(() => false)) ? new AudioBufferSink(audio) : null,
       firstFrame,

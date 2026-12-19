@@ -1,3 +1,4 @@
+import type { Attachment, Message } from '$lib/chat/types';
 import {
   isNativeDesktop,
   nativeError,
@@ -107,6 +108,7 @@ class DesktopDiagnostics {
   notice = $state('');
 
   #queue: FrontendTelemetryEvent[] = [];
+  #recentAttachmentIssues = new Map<string, number>();
   #flushing = false;
   #flushTimer: ReturnType<typeof setInterval> | null = null;
   #collectorsActive = false;
@@ -195,6 +197,49 @@ class DesktopDiagnostics {
     if (category === 'crash' || level === 'fatal' || this.#queue.length >= 32) {
       void this.flush();
     }
+  }
+
+  recordAttachmentIssue(
+    message: Message,
+    issue: 'empty_message' | 'rejected' | 'processing_failed' | 'load_failed',
+    attachment?: Attachment
+  ): void {
+    if (!this.enabled || !isNativeDesktop()) return;
+    // Virtualized rows can remount repeatedly while scrolling through history.
+    const key = JSON.stringify([
+      message.id,
+      message.origin_domain,
+      attachment?.id,
+      attachment?.origin_domain,
+      issue
+    ]);
+    const now = Date.now();
+    const last = this.#recentAttachmentIssues.get(key);
+    if (last !== undefined && now - last < 60_000) return;
+    for (const [prior, time] of this.#recentAttachmentIssues) {
+      if (now - time < 60_000 && this.#recentAttachmentIssues.size < MAX_QUEUED_EVENTS) break;
+      this.#recentAttachmentIssues.delete(prior);
+    }
+    this.#recentAttachmentIssues.set(key, now);
+
+    // Only include public status and bounded metadata, never user-supplied filenames or URLs.
+    const data: Record<string, unknown> = {
+      message_id: message.id,
+      encrypted: Boolean(message.e2ee),
+      attachment_count: message.attachments?.length ?? 0
+    };
+    if (attachment && !message.e2ee && attachment.encryption_mode !== 'e2ee') {
+      data.attachment_id = attachment.id;
+      data.scan_status =
+        attachment.scan_status === 'infected' ? 'rejected' : attachment.scan_status;
+      data.content_type = /^(image|audio|video)\/[a-z0-9.+-]{1,32}$/i.test(attachment.content_type)
+        ? attachment.content_type
+        : 'other';
+      data.size_bytes = attachment.size;
+      data.width = attachment.width;
+      data.height = attachment.height;
+    }
+    this.record('render', 'attachment.' + issue, data, 'warn');
   }
 
   async flush(): Promise<void> {
@@ -546,6 +591,7 @@ class DesktopDiagnostics {
   }
 
   #stopCollectors(): void {
+    this.#recentAttachmentIssues.clear();
     this.#collectorsActive = false;
     this.#cleanupCollectors?.();
     this.#cleanupCollectors = null;

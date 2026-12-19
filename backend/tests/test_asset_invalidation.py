@@ -1402,6 +1402,9 @@ async def test_profile_emoji_only_fetches_known_verified_images(monkeypatch):
         max_response_bytes=1024,
         guild_context=True,
     )
+    with pytest.raises(HTTPException) as replaced:
+        await media_api.profile_emoji(ref, session, config, expected_hash="0" * 64)
+    assert replaced.value.status_code == 404
     for status, data in [(302, image), (200, image + b"changed"), (200, b"<svg/>")]:
         peer.return_value = SimpleNamespace(status_code=status, content=data)
         if data.startswith(b"<"):

@@ -14,6 +14,7 @@ import {
   type AudioCodec
 } from 'mediabunny';
 import { nativeInvoke, nativeInvokeBytes } from '$lib/platform/native';
+import { supportsHardware } from './video-playback';
 
 export const supportedVideoFormats = [MP4, QTFF, WEBM, MATROSKA, MPEG_TS];
 
@@ -42,6 +43,9 @@ const codecIds = [
 ];
 let native = false;
 let hevcPlugin = false;
+export function hasNativeDecoder() {
+  return native;
+}
 // A host can have two copies of Mediabunny (for example, a dev bundle).
 // Register an explicit fallback when hevc.js was not visible to this copy.
 export function enableHevcFallback() {
@@ -61,9 +65,17 @@ async function register() {
   registerDecoder(SoftwareVideo);
   registerDecoder(SoftwareAudio);
   if (!native && typeof VideoFrame !== 'undefined') {
+    // The plugin registers globally and cannot yield to a hardware sink once
+    // it claims a profile. Keep it off browsers with HEVC acceleration and
+    // use the bundled FFmpeg fallback for their unsupported streams.
+    if (
+      (await supportsHardware({ codec: 'hvc1.1.6.L93.B0' })) ||
+      (await supportsHardware({ codec: 'hvc1.2.4.L93.B0' }))
+    )
+      return;
     try {
       const { registerHevcDecoder } = await import('@hevcjs/mediabunny-plugin');
-      await registerHevcDecoder({ force: true, workerUrl: '/hevc/decode-worker.js' });
+      await registerHevcDecoder({ workerUrl: '/hevc/decode-worker.js' });
       hevcPlugin = true;
     } catch {
       // The bundled FFmpeg worker can also handle SDR HEVC.
@@ -114,12 +126,18 @@ export class Session {
           : new Uint8Array(extra),
         12
       );
-    return this.start(payload);
+    return this.start(
+      payload,
+      'hardwareAcceleration' in config && config.hardwareAcceleration === 'prefer-software'
+    );
   }
-  async start(payload: Uint8Array<ArrayBuffer>) {
+  async start(payload: Uint8Array<ArrayBuffer>, software = false) {
     if (this.useNative) {
       try {
-        await this.send(0, payload);
+        // Bit 7 is native-only. Leave the worker's wire ID unchanged.
+        const header = software ? payload.slice() : payload;
+        if (software) header[0] |= 0x80;
+        await this.send(0, header);
         return;
       } catch {
         // A missing, outdated or busy sidecar must not disable playback.
@@ -245,6 +263,9 @@ export function softwareFrame(
 }
 class SoftwareVideo extends CustomVideoDecoder {
   static supports(codec: VideoCodec, config: VideoDecoderConfig) {
+    // Custom decoders otherwise take precedence over the platform decoder.
+    if (config.hardwareAcceleration === 'prefer-hardware') return false;
+    if (config.hardwareAcceleration === 'prefer-software') return codecIds.includes(codec);
     // hevc.js handles standard 8-bit SDR. Use FFmpeg for Main 10, HDR
     // and other profiles to preserve precision until tone mapping.
     if (
@@ -277,8 +298,8 @@ class SoftwareVideo extends CustomVideoDecoder {
   }
 }
 class HevcFallback extends SoftwareVideo {
-  static supports(codec: VideoCodec) {
-    return codec === 'hevc';
+  static supports(codec: VideoCodec, config: VideoDecoderConfig) {
+    return codec === 'hevc' && config.hardwareAcceleration !== 'prefer-hardware';
   }
 }
 class SoftwareAudio extends CustomAudioDecoder {

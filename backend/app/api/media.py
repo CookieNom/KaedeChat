@@ -1856,8 +1856,27 @@ async def profile_emoji(
     emoji_ref: EntityRef,
     session: AsyncSession = Depends(get_session),
     settings: Settings = Depends(get_settings),
+    expected_hash: Annotated[str | None, Query(pattern="^[a-f0-9]{64}$")] = None,
 ) -> Response:
     """Serve public emoji bytes without sending a profile viewer to another host."""
+    data = await read_emoji_image(emoji_ref, session, settings, release_lock=True)
+    if expected_hash and hashlib.sha256(data).hexdigest() != expected_hash:
+        raise HTTPException(status_code=404, detail={"code": "EMOJI_NOT_FOUND"})
+    data, mime = await display_emoji_image(data, qualified=emoji_ref.domain is not None)
+    return Response(
+        data,
+        media_type=mime,
+        headers={
+            "Cache-Control": f"public, max-age={PUBLIC_MEDIA_REDIRECT_CACHE_SECONDS}",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+        },
+    )
+
+
+async def read_emoji_image(
+    emoji_ref: EntityRef, session: AsyncSession, settings: Settings, *, release_lock: bool = False
+) -> bytes:
     emoji_id, domain = emoji_ref.resolve(settings.domain)
     missing = HTTPException(status_code=404, detail={"code": "EMOJI_NOT_FOUND"})
     limit = settings.media_max_emoji_bytes
@@ -1865,7 +1884,8 @@ async def profile_emoji(
         attachment = await public_emoji_attachment(emoji_id, session, settings)
         digest = attachment.content_sha256
         bucket, key, _ = select_variant(settings, attachment, "original")
-        await session.commit()
+        if release_lock:
+            await session.commit()
         try:
             data = await S3Storage(settings).get(bucket, key, max_bytes=limit)
         except StorageError as exc:
@@ -1915,25 +1935,22 @@ async def profile_emoji(
     mime = sniff_content_type(data)
     if mime not in IMAGE_TYPES or hashlib.sha256(data).hexdigest() != digest:
         raise missing
+    return data
+
+
+async def display_emoji_image(data: bytes, *, qualified: bool = True) -> tuple[bytes, str]:
+    mime = sniff_content_type(data)
     # Bare IDs are also the federation source. Keep those bytes identical to
     # the published digest. Only render the viewer-facing qualified reference.
-    if emoji_ref.domain is not None and mime in {"image/heic", "image/heif", "image/tiff"}:
+    if qualified and mime in {"image/heic", "image/heif", "image/tiff"}:
         try:
             data = await anyio.to_thread.run_sync(
                 profile_emoji_thumbnail, data, mime, limiter=_profile_emoji_limiter
             )
         except MediaValidationError as exc:
-            raise missing from exc
+            raise HTTPException(status_code=404, detail={"code": "EMOJI_NOT_FOUND"}) from exc
         mime = "image/webp"
-    return Response(
-        data,
-        media_type=mime,
-        headers={
-            "Cache-Control": f"public, max-age={PUBLIC_MEDIA_REDIRECT_CACHE_SECONDS}",
-            "X-Content-Type-Options": "nosniff",
-            "Content-Security-Policy": "default-src 'none'; sandbox",
-        },
-    )
+    return data, mime
 
 
 @router.get("/media/stickers/{sticker_id}/{variant}")

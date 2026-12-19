@@ -638,9 +638,11 @@ class Room extends DisposableChangeNotifier with EventsEmittable<RoomEvent> {
     ..on<SignalReconnectedEvent>((event) async {
       await _sendSyncState();
     })
+    ..on<NegotiationStepEvent>((event) => events.emit(event))
     ..on<EngineAttemptReconnectEvent>((event) async {
       events.emit(
         RoomAttemptReconnectEvent(
+          reason: event.reason,
           attempt: event.attempt,
           maxAttemptsRetry: event.maxAttempts,
           nextRetryDelaysInMs: event.nextRetryDelaysInMs,

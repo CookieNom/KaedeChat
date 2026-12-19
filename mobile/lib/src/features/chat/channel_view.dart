@@ -14,6 +14,10 @@ import 'package:flutter/services.dart';
 import 'package:flutter_markdown/flutter_markdown.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
+import 'package:image_picker/image_picker.dart';
+import 'package:image_picker_android/image_picker_android.dart';
+import 'package:image_picker_platform_interface/image_picker_platform_interface.dart'
+    show MediaOptions;
 import 'package:intl/intl.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
@@ -1125,7 +1129,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
   var _updatingComposer = false;
   var _notifyReply = true;
   var _sending = false;
-  var _pastingImage = false;
+  var _addingAttachment = false;
   var _automaticHistoryCheckScheduled = false;
   var _automaticHistoryLoadInFlight = false;
   String? _mentionQuery;
@@ -1918,8 +1922,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                 reply: _reply,
                 notifyReply: _notifyReply,
                 uploads: _uploads,
-                sending: _sending || _pastingImage,
-                onPasteImage: composerReady && _canPasteImage(channel.ref)
+                sending: _sending || _addingAttachment,
+                onPasteImage: composerReady && _canAddAttachment(channel.ref)
                     ? (content) => _pasteImage(channel.ref, content)
                     : null,
                 slowModeRemaining: _slowModeRemaining(channel),
@@ -2945,6 +2949,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     final action = await showComposerActionPicker(
       context,
       canAttach: _canAttach(channel),
+      atAttachmentLimit: _uploads.length >= 10,
       gifsAllowed: composerAllowsGifs(channel),
       canCreatePoll: canCreatePollInChannel(channel),
     );
@@ -2961,6 +2966,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       return;
     }
     switch (action) {
+      case ComposerAction.photos:
+      case ComposerAction.camera:
       case ComposerAction.attach:
         if (!_canAttach(channel)) {
           ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -2969,7 +2976,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           ));
           return;
         }
-        await _pickFiles();
+        await _pickFiles(channel.ref, action);
         break;
       case ComposerAction.media:
         final state = ref.read(mobileControllerProvider);
@@ -3179,7 +3186,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }, 'Could not send that GIF');
   }
 
-  bool _canPasteImage(EntityRef target) {
+  bool _canAddAttachment(EntityRef target) {
     if (!mounted ||
         _sending ||
         _uploads.length >= 10 ||
@@ -3194,8 +3201,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     EntityRef target,
     KeyboardInsertedContent? content,
   ) async {
-    if (_pastingImage || !_canPasteImage(target)) return;
-    setState(() => _pastingImage = true);
+    if (_addingAttachment || !_canAddAttachment(target)) return;
+    setState(() => _addingAttachment = true);
     File? source;
     try {
       if (content == null) {
@@ -3217,7 +3224,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       }
       final path = source.path;
       final size = await source.length();
-      if (!_canPasteImage(target)) return;
+      if (!_canAddAttachment(target)) return;
       final name = 'image.${path.split('.').last}';
       final upload = _PendingUpload(
         commandKey: path.split('/').last,
@@ -3236,16 +3243,73 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         ));
       }
     } finally {
-      if (mounted) setState(() => _pastingImage = false);
+      if (mounted) setState(() => _addingAttachment = false);
       if (source != null && await source.exists()) await source.delete();
     }
   }
 
-  Future<void> _pickFiles() async {
-    final additions = await _chooseFiles(10 - _uploads.length);
-    if (additions.isNotEmpty && mounted) {
+  Future<void> _pickFiles(EntityRef target, ComposerAction action) async {
+    if (_addingAttachment || !_canAddAttachment(target)) return;
+    setState(() => _addingAttachment = true);
+    final capacity = 10 - _uploads.length;
+    try {
+      final additions = action == ComposerAction.attach
+          ? await _chooseFiles(capacity)
+          : await _chooseVisualMedia(action, capacity);
+      if (!_canAddAttachment(target)) {
+        for (final upload in additions) {
+          await upload.deleteIfTemporary();
+        }
+        return;
+      }
       setState(() => _uploads.addAll(additions));
+    } on Exception catch (error) {
+      if (!mounted || _composerChannel != target) return;
+      final strings = L10n.of(context);
+      final denied =
+          error is PlatformException && error.code == 'camera_access_denied';
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+        content: Text(denied
+            ? strings.ui_camera_access_was_not_granted_d30811e7
+            : strings.ui_could_not_add_that_file_0b187501),
+      ));
+    } finally {
+      if (mounted) setState(() => _addingAttachment = false);
     }
+  }
+
+  Future<List<_PendingUpload>> _chooseVisualMedia(
+    ComposerAction action,
+    int capacity,
+  ) async {
+    final List<XFile> files;
+    if (action == ComposerAction.camera) {
+      final photo = await ImagePicker().pickImage(source: ImageSource.camera);
+      files = [if (photo != null) photo];
+    } else {
+      // Opt into the system photo picker, including its AndroidX backport,
+      // without changing picker behavior elsewhere in the app.
+      final picker = ImagePickerAndroid()..useAndroidPhotoPicker = true;
+      files = await picker.getMedia(
+        options: MediaOptions(
+          allowMultiple: capacity > 1,
+          limit: capacity > 1 ? capacity : null,
+        ),
+      );
+    }
+    final additions = <_PendingUpload>[];
+    for (final file in files.take(capacity)) {
+      additions.add(_PendingUpload(
+        commandKey:
+            '${DateTime.now().microsecondsSinceEpoch}-${additions.length}-${_safeName(file.name)}',
+        name: file.name,
+        file: File(file.path),
+        size: await file.length(),
+        contentType: _contentType(file.name),
+        temporary: true,
+      ));
+    }
+    return additions;
   }
 
   Future<List<_PendingUpload>> _chooseFiles(
@@ -3413,7 +3477,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
   }
 
   Future<void> _send() async {
-    if (_sending || _pastingImage || _composer.text.length > 3000) return;
+    if (_sending || _addingAttachment || _composer.text.length > 3000) return;
     final state = ref.read(mobileControllerProvider);
     final channel = state.activeChannel;
     if (channel == null || _composerChannel != channel.ref) return;

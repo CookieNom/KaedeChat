@@ -7,6 +7,7 @@ import 'package:cryptography/cryptography.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/api/privacy_metadata.dart';
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/content_safety.dart';
 import 'package:path_provider/path_provider.dart';
@@ -152,70 +153,76 @@ Future<EncryptedMobileUpload> uploadEncryptedFile({
   int? durationMillis,
   String? waveform,
   void Function(int sent, int total)? onProgress,
-}) async {
-  if ((durationMillis == null) != (waveform == null)) {
-    throw const FormatException(
-      'Encrypted voice metadata must include duration and waveform together.',
-    );
-  }
-  Uint8List? waveformBytes;
-  if (durationMillis != null && waveform != null) {
-    try {
-      if (durationMillis < 1 ||
-          durationMillis > 1200000 ||
-          waveform.length < 4 ||
-          waveform.length > 344 ||
-          !RegExp(
-            r'^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$',
-          ).hasMatch(waveform)) {
-        throw const FormatException('Encrypted voice metadata is invalid.');
+}) =>
+    UploadTrace.track(UploadSource.encrypted, (trace) async {
+      if ((durationMillis == null) != (waveform == null)) {
+        throw const FormatException(
+          'Encrypted voice metadata must include duration and waveform together.',
+        );
       }
-      waveformBytes = base64.decode(waveform);
-      if (waveformBytes.isEmpty ||
-          waveformBytes.length > 256 ||
-          base64.encode(waveformBytes) != waveform) {
-        throw const FormatException('Encrypted voice metadata is invalid.');
+      Uint8List? waveformBytes;
+      if (durationMillis != null && waveform != null) {
+        try {
+          if (durationMillis < 1 ||
+              durationMillis > 1200000 ||
+              waveform.length < 4 ||
+              waveform.length > 344 ||
+              !RegExp(
+                r'^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$',
+              ).hasMatch(waveform)) {
+            throw const FormatException('Encrypted voice metadata is invalid.');
+          }
+          waveformBytes = base64.decode(waveform);
+          if (waveformBytes.isEmpty ||
+              waveformBytes.length > 256 ||
+              base64.encode(waveformBytes) != waveform) {
+            throw const FormatException('Encrypted voice metadata is invalid.');
+          }
+        } on FormatException {
+          throw const FormatException('Encrypted voice metadata is invalid.');
+        } finally {
+          waveformBytes?.fillRange(0, waveformBytes.length, 0);
+        }
       }
-    } on FormatException {
-      throw const FormatException('Encrypted voice metadata is invalid.');
-    } finally {
-      waveformBytes?.fillRange(0, waveformBytes.length, 0);
-    }
-  }
-  final encrypted = await _encryptFile(source, filename, contentType);
-  try {
-    final ticket = await repository.createAttachmentTicket(
-      channel: channel,
-      filename: 'encrypted-file',
-      contentType: 'application/octet-stream',
-      size: await encrypted.file.length(),
-      encryptionMode: 'e2ee',
-      encryptionProtocol: 'kaede-file-v1',
-    );
-    await repository.api.putPresignedFile(
-      ticket['upload_url']! as String,
-      encrypted.file,
-      contentType: 'application/octet-stream',
-      onProgress: onProgress,
-    );
-    final attachment = EntityRef(
-      Snowflake('${ticket['id']}'),
-      Domain('${ticket['origin_domain']}'),
-    );
-    return EncryptedMobileUpload(
-      attachment: attachment,
-      manifest: {
-        ...encrypted.manifest,
-        'attachment_id': attachment.id.value,
-        'attachment_domain': attachment.domain.value,
-        if (durationMillis != null) 'duration_millis': durationMillis,
-        if (waveform != null) 'waveform': waveform,
-      },
-    );
-  } finally {
-    if (await encrypted.file.exists()) await encrypted.file.delete();
-  }
-}
+      trace.stage(UploadStage.encrypt);
+      final encrypted = await _encryptFile(source, filename, contentType);
+      try {
+        final size = await encrypted.file.length();
+        trace.stage(UploadStage.ticket, sizeBytes: size);
+        final ticket = await repository.createAttachmentTicket(
+          channel: channel,
+          filename: 'encrypted-file',
+          contentType: 'application/octet-stream',
+          size: size,
+          encryptionMode: 'e2ee',
+          encryptionProtocol: 'kaede-file-v1',
+        );
+        await repository.api.putPresignedFile(
+          ticket['upload_url']! as String,
+          encrypted.file,
+          contentType: 'application/octet-stream',
+          trace: trace,
+          onProgress: onProgress,
+        );
+        trace.stage(UploadStage.finalize);
+        final attachment = EntityRef(
+          Snowflake('${ticket['id']}'),
+          Domain('${ticket['origin_domain']}'),
+        );
+        return EncryptedMobileUpload(
+          attachment: attachment,
+          manifest: {
+            ...encrypted.manifest,
+            'attachment_id': attachment.id.value,
+            'attachment_domain': attachment.domain.value,
+            if (durationMillis != null) 'duration_millis': durationMillis,
+            if (waveform != null) 'waveform': waveform,
+          },
+        );
+      } finally {
+        if (await encrypted.file.exists()) await encrypted.file.delete();
+      }
+    });
 
 final class _EncryptedFile {
   const _EncryptedFile(this.file, this.manifest);

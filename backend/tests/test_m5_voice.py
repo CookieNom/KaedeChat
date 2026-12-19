@@ -32,6 +32,7 @@ from app.federation.security import FederationPrincipal
 from app.voice.background import _publish_local_room_snapshot
 from app.voice.e2ee import MediaSessionRotationError, evict_channel_media_sessions
 from app.voice.livekit import (
+    LiveKitControl,
     LiveKitError,
     mint_join_token,
     publication_sources,
@@ -632,6 +633,19 @@ async def test_empty_room_creation_does_not_start_the_voice_timer(monkeypatch: A
 
     assert response.status_code == 204
     publish_start_time.assert_not_awaited()
+
+
+async def test_delayed_join_cannot_evict_a_replacement_participant(monkeypatch: Any) -> None:
+    control = LiveKitControl(settings())
+    client = AsyncMock()
+    client.__aenter__.return_value.room.get_participant.return_value = SimpleNamespace(sid="new")
+    monkeypatch.setattr(LiveKitControl, "_client", lambda *_: client)
+    remove = AsyncMock()
+    monkeypatch.setattr(LiveKitControl, "remove_participant", remove)
+    await control.remove_stale_participant("g.12.34", "78@alpha.localhost", "old")
+    remove.assert_not_awaited()
+    await control.remove_stale_participant("g.12.34", "78@alpha.localhost", "new")
+    remove.assert_awaited_once_with("g.12.34", "78@alpha.localhost")
 
 
 async def test_track_webhook_cannot_evict_a_joined_participant(monkeypatch: Any) -> None:

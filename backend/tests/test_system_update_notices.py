@@ -181,7 +181,7 @@ async def test_review_notices_reach_each_actionable_admin_once(notice_session):
         )
 
     for report_id, category, status in [
-        (101, "spam", "submitted"),
+        (101, "illegal_content", "submitted"),
         (102, "spam", "awaiting_remote"),
         (103, "csam", "submitted"),
         (104, "csam", "submitted"),
@@ -211,6 +211,9 @@ async def test_review_notices_reach_each_actionable_admin_once(notice_session):
     ).all()
     assert len(rows) == 5
     assert all("private" not in content for _, content in rows)
+    assert all(
+        "Report needs review · Illegal content" in text for _, text in rows if "`101`" in text
+    )
     assert sorted(uid for uid, content in rows if "Reports" in content and "`101`" in content) == [
         1,
         3,

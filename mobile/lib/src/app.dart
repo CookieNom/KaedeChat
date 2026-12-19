@@ -8,6 +8,7 @@ import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:go_router/go_router.dart';
 import 'package:kaede_mobile/l10n/generated/app_localizations.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/domain/client_preferences.dart';
 import 'package:kaede_mobile/src/features/auth/auth_screen.dart';
 import 'package:kaede_mobile/src/features/auth/deep_link_screen.dart';
@@ -80,6 +81,7 @@ final class _KaedeAppState extends ConsumerState<KaedeApp>
   }
 
   void _handleConnectivity(List<ConnectivityResult> results) {
+    DebugLog.instance.connectivity(results);
     final available =
         results.any((result) => result != ConnectivityResult.none);
     final restored = _networkAvailable == false && available;
@@ -95,6 +97,7 @@ final class _KaedeAppState extends ConsumerState<KaedeApp>
 
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
+    DebugLog.instance.record(DebugEvent.lifecycle, step: state.name);
     final active = state == AppLifecycleState.resumed;
     ref.read(mobileControllerProvider.notifier).setAppActive(active);
     final voice = ref.read(voiceSessionProvider);

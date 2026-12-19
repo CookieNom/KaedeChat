@@ -226,6 +226,20 @@ class LiveKitControl:
                 "RTC room creation failed; check project permissions and endpoints"
             ) from exc
 
+    async def remove_stale_participant(self, room: str, identity: str, sid: str) -> None:
+        """A delayed join or reconciliation snapshot may name a previous session."""
+        if sid:
+            try:
+                async with self._client(room) as client:
+                    current = await client.room.get_participant(
+                        api.RoomParticipantIdentity(room=room, identity=identity)
+                    )
+            except Exception as exc:
+                raise LiveKitError("LiveKit participant lookup failed") from exc
+            if current.sid != sid:
+                return
+        await self.remove_participant(room, identity)
+
     async def remove_participant(self, room: str, identity: str) -> None:
         try:
             async with self._client(room) as client:

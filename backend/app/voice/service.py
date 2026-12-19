@@ -403,6 +403,8 @@ async def authoritative_guild_token(
     bot_installation: BotRuntimeInstallation | None = None,
     bot_worker: BotWorker | None = None,
     connection_id: str,
+    previous_connection_id: str | None = None,
+    recovery_generation: int | None = None,
     takeover: bool = False,
     client_kind: str = "web",
     allow_listen: bool = True,
@@ -487,9 +489,13 @@ async def authoritative_guild_token(
         connection_id=connection_id,
         room=room,
         client_kind=client_kind,
+        previous_connection_id=previous_connection_id,
+        recovery_generation=recovery_generation,
         takeover=takeover,
         bot_lineage=bot_lineage,
     )
+    if not claimed and recovery_generation is not None:
+        raise HTTPException(status_code=409, detail={"code": "VOICE_SESSION_ENDED"})
     if not claimed:
         raise HTTPException(
             status_code=409,

@@ -1849,6 +1849,8 @@ final class MobileController extends StateNotifier<MobileState> {
         readPositions: badges.positions,
         unreadCounts: badges.unread,
         mentionCounts: badges.mentions);
+    final selected = state.selectedChannel;
+    if (selected != null) _dismissReadDividerIfCaughtUp(selected);
     _scheduleMetadataCache(const {'preferences'});
   }
 
@@ -4053,6 +4055,23 @@ final class MobileController extends StateNotifier<MobileState> {
     return message;
   }
 
+  // A reply can arrive before the visible-message acknowledgement completes.
+  void _dismissReadDividerIfCaughtUp(EntityRef channel) {
+    final anchor = state.visitReadPosition;
+    if (anchor == null ||
+        channel != state.selectedChannel ||
+        (state.unreadCounts[channel] ?? 0) > 0) {
+      return;
+    }
+    for (final message in state.messages.reversed) {
+      if (compareReadPositions(message.ref, anchor) <= 0) break;
+      if (message.authorRef == state.user?.ref) {
+        _dismissReadDividerAfterSend(message);
+        if (state.visitReadPosition == null) return;
+      }
+    }
+  }
+
   void _dismissReadDividerAfterSend(KaedeMessage message) {
     final channel = message.channelRef;
     final anchor = state.visitReadPosition;
@@ -5391,6 +5410,7 @@ final class MobileController extends StateNotifier<MobileState> {
             mentionCounts: Map.unmodifiable(mentions),
             unreadCounts: Map.unmodifiable(unread),
           );
+          _dismissReadDividerIfCaughtUp(channel);
           _scheduleMetadataCache(const <String>{'preferences'});
         }
         break;
@@ -5994,7 +6014,11 @@ final class MobileController extends StateNotifier<MobileState> {
       final index = entry.value.indexWhere((item) => item.ref == target);
       if (index < 0) continue;
       final messages = List<KaedeMessage>.of(entry.value);
-      messages[index] = patch(messages[index]);
+      final previous = messages[index];
+      messages[index] = patch(previous);
+      if (previous.deliveryStatus != messages[index].deliveryStatus) {
+        _dismissReadDividerAfterSend(messages[index]);
+      }
       _setChannelMessages(entry.key, messages);
       unawaited(_cacheMessage(messages[index]));
       return;
@@ -6946,6 +6970,7 @@ final class MobileController extends StateNotifier<MobileState> {
         unreadCounts: reconciled.unread,
         mentionCounts: reconciled.mentions,
       );
+      _dismissReadDividerIfCaughtUp(channel);
       _setDegradedWarning(DegradedFeature.readStates, null);
       _scheduleMetadataCache(const <String>{'preferences'});
     } on Object catch (error) {

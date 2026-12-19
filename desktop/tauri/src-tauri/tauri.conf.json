@@ -43,12 +43,13 @@
     },
     "linux": {
       "deb": {
-        "depends": ["libpulse0", "libxcb1"]
+        "depends": ["libpulse0", "libxcb1", "libva2", "libva-drm2"]
       },
       "rpm": {
         "depends": [
           "pulseaudio-libs",
           "libxcb",
+          "libva",
           "alsa-lib",
           "systemd-libs",
           "openssl-libs"

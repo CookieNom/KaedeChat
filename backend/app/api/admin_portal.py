@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 from contextlib import suppress
@@ -17,7 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.admin.audit import audit
 from app.admin.auth import AdminPrincipal, require_admin, require_manageable_account
 from app.admin.instance_statistics import instance_statistics_statement
-from app.admin.report_emojis import snapshot_report_emojis
+from app.admin.report_emojis import add_report_with_emojis
 from app.admin.report_enforcement import (
     publish_message_purge,
     publish_remote_user_guild_removals,
@@ -37,7 +38,7 @@ from app.api.dependencies import (
     get_snowflake,
     require_user,
 )
-from app.api.media import redirect_to_object
+from app.api.media import display_emoji_image, redirect_to_object
 from app.auth.tokens import AccessTokenStore
 from app.bots.developer_projection import commit_developer_application_mutation
 from app.bots.e2ee import revoke_bot_e2ee_access
@@ -63,6 +64,7 @@ from app.db.bot_models import (
     BotInstallation,
     InstanceAdminGrant,
     InstanceAuditEvent,
+    ReportEmojiImage,
 )
 from app.db.materialization import materialize_updated_at
 from app.db.models import (
@@ -88,6 +90,8 @@ from app.federation.security import (
     authenticate_federation,
     enforce_federation_route_rate_limit,
 )
+from app.media.digest_revocation import DIGEST_REVOCATION_STATUSES, valid_content_digest
+from app.media.processing import IMAGE_TYPES
 from app.media.schemas import AssetCommitRequest, UploadTicketRequest
 from app.media.service import create_upload_ticket, finalize_attachment, ticket_payload
 from app.tasks import media_process
@@ -330,30 +334,57 @@ def grant_payload(grant: InstanceAdminGrant, user: User) -> dict[str, object]:
     }
 
 
-async def reporter_message_texts(
-    session: AsyncSession, reports: list[AbuseReport]
-) -> dict[int, str]:
-    """Never expose an old snapshot when its source is absent or under review."""
+def reporter_image_refs(report: AbuseReport) -> list[str]:
+    evidence = report.evidence
+    if report.encryption_mode == "e2ee_user_disclosed":
+        disclosed = evidence.get("disclosed_attachment_ref")
+        return [disclosed] if isinstance(disclosed, str) else []
+    if report.encryption_mode == "e2ee_metadata":
+        return []
+    focused = evidence.get("attachment_ref")
+    if isinstance(focused, str):
+        return [focused]
+    if report.target_type == "attachment":
+        return [report.target_ref]
+    rows = evidence.get("attachments")
+    if not isinstance(rows, list):
+        return []
+    return list(
+        dict.fromkeys(
+            row["attachment_ref"]
+            for row in rows
+            if isinstance(row, dict) and isinstance(row.get("attachment_ref"), str)
+        )
+    )
+
+
+async def reporter_previews(
+    session: AsyncSession, reports: list[AbuseReport], domain: str
+) -> dict[int, tuple[str, list[Attachment]]]:
+    """Check the current safety state both at listing and on explicit reveal."""
     from app.safety.models import ChildSafetyCase
 
-    candidates: dict[int, tuple[str, str]] = {}
+    candidates: dict[int, tuple[str, list[str]]] = {}
     keys: set[tuple[int, str]] = set()
     for report in reports:
         if (
             report.target_type not in {"message", "attachment"}
             or report.category == "csam"
-            or report.evidence.get("photodna")
+            or report.source == "photodna"
+            or "photodna" in report.evidence
             or not report.message_ref
         ):
             continue
         content = report.evidence.get("content")
-        if not isinstance(content, str) or not content.strip():
+        text = content if isinstance(content, str) and content.strip() else ""
+        refs = reporter_image_refs(report)
+        if not text and not refs:
             continue
         with suppress(ValueError):
             ref = EntityRef(report.message_ref)
             if ref.domain:
                 keys.add((ref.id, ref.domain))
-                candidates[report.id] = (str(ref), content)
+                candidates[report.id] = (text, refs)
     if not keys:
         return {}
 
@@ -374,7 +405,69 @@ async def reporter_message_texts(
             )
         )
     )
-    return {key: text for key, (ref_value, text) in candidates.items() if ref_value in allowed}
+    image_ids = set()
+    for report in reports:
+        if report.id in candidates and report.message_ref in allowed:
+            for value in candidates[report.id][1]:
+                with suppress(ValueError):
+                    ref = EntityRef(value)
+                    if ref.domain == domain:
+                        image_ids.add(ref.id)
+
+    images: dict[str, Attachment] = {}
+    if image_ids:
+        image_ref = sql_cast(Attachment.id, String) + "@" + Attachment.origin_domain
+        rows = await session.scalars(
+            select(Attachment)
+            .where(
+                Attachment.id.in_(image_ids),
+                Attachment.origin_domain == domain,
+                Attachment.deleted_at.is_(None),
+                Attachment.purpose == "attachment",
+                Attachment.scan_status == "clean",
+                Attachment.encryption_mode == "plaintext",
+                func.coalesce(Attachment.detected_content_type, Attachment.content_type).in_(
+                    IMAGE_TYPES
+                ),
+                ~select(MediaTombstoneSource.attachment_id)
+                .where(
+                    MediaTombstoneSource.attachment_id == Attachment.id,
+                    MediaTombstoneSource.attachment_domain == domain,
+                )
+                .exists(),
+                ~select(ChildSafetyCase.id)
+                .where(
+                    ChildSafetyCase.attachment_ref == image_ref,
+                    ChildSafetyCase.status.in_(("pending", "confirmed")),
+                )
+                .exists(),
+            )
+            .with_for_update(read=True)
+        )
+        images = {f"{item.id}@{domain}": item for item in rows}
+
+    visible = {}
+    for report in reports:
+        if report.id not in candidates or report.message_ref not in allowed:
+            continue
+        text, refs = candidates[report.id]
+        bound = []
+        for value in refs:
+            item = images.get(value)
+            if item is None:
+                continue
+            if report.encryption_mode == "e2ee_user_disclosed":
+                if item.report_id != report.id:
+                    continue
+            elif (
+                item.report_id is not None
+                or f"{item.message_id}@{item.message_domain}" != report.message_ref
+            ):
+                continue
+            bound.append(item)
+        if text or bound:
+            visible[report.id] = (text, bound)
+    return visible
 
 
 def reporter_report_payload(report: AbuseReport) -> dict[str, object]:
@@ -1361,7 +1454,6 @@ async def create_report(
                 {"report_authority": report_authority, "forwarded_report_id": forwarded_id}
             )
             report_status = "awaiting_remote"
-    await snapshot_report_emojis(session, evidence)
     report = AbuseReport(
         id=report_id,
         reporter_id=auth.user.id,
@@ -1376,7 +1468,7 @@ async def create_report(
         encryption_mode=report_encryption_mode,
         status=report_status,
     )
-    session.add(report)
+    await add_report_with_emojis(session, settings, report)
     from app.safety.enforcement import intake_report
 
     await intake_report(session, settings, report, snowflake)
@@ -1524,7 +1616,6 @@ async def create_federated_report(
                 access.channel.created_floor_id,
             )
     evidence["source_report_ref"] = source_report_ref
-    await snapshot_report_emojis(session, evidence)
     report = AbuseReport(
         id=await snowflake.mint(),
         reporter_id=reporter.id,
@@ -1538,7 +1629,7 @@ async def create_federated_report(
         evidence=evidence,
         encryption_mode=encryption_mode,
     )
-    session.add(report)
+    await add_report_with_emojis(session, settings, report)
     from app.safety.enforcement import intake_report
 
     await intake_report(session, settings, report, snowflake)
@@ -1942,6 +2033,7 @@ async def commit_federated_report_attachment_evidence(
 async def my_reports(
     auth: Annotated[AuthenticatedUser, Depends(require_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> list[dict[str, object]]:
     reports = list(
         await session.scalars(
@@ -1954,7 +2046,7 @@ async def my_reports(
             .limit(100)
         )
     )
-    visible = await reporter_message_texts(session, reports)
+    visible = await reporter_previews(session, reports, settings.domain)
     return [
         {**reporter_report_payload(report), "has_message": report.id in visible}
         for report in reports
@@ -1967,17 +2059,26 @@ async def my_report_message(
     response: Response,
     auth: Annotated[AuthenticatedUser, Depends(require_user)],
     session: Annotated[AsyncSession, Depends(get_session)],
-) -> dict[str, str]:
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> dict[str, object]:
     report = await session.get(AbuseReport, report_id)
     if (
         report is None
         or report.reporter_id != auth.user.id
         or report.reporter_domain != auth.user.origin_domain
-        or (content := (await reporter_message_texts(session, [report])).get(report.id)) is None
+        or (preview := (await reporter_previews(session, [report], settings.domain)).get(report.id))
+        is None
     ):
         raise HTTPException(status_code=404, detail={"code": "REPORT_NOT_FOUND"})
     response.headers["Cache-Control"] = "no-store"
-    return {"content": content}
+    content, images = preview
+    return {
+        "content": content,
+        "images": [
+            redirect_to_object(settings, item, "thumbnail_1024", public=False).headers["location"]
+            for item in images
+        ],
+    }
 
 
 def regular_report_conditions() -> tuple[Any, ...]:
@@ -2165,6 +2266,46 @@ async def list_reports(
     reports = list(await session.scalars(statement.order_by(AbuseReport.id.desc()).limit(500)))
     users = await report_identity_lookup(session, reports, settings.domain)
     return [report_payload_with_lookup(report, users, settings.domain) for report in reports]
+
+
+@router.get("/administration/reports/{report_id}/emojis/{emoji_ref}")
+async def view_report_emoji(
+    report_id: int,
+    emoji_ref: EntityRef,
+    response: Response,
+    principal: Annotated[AdminPrincipal, Depends(require_admin)],
+    session: Annotated[AsyncSession, Depends(get_session)],
+) -> dict[str, str]:
+    from app.safety.enforcement import require_regular_report
+
+    principal.require("reports.read")
+    missing = HTTPException(status_code=404, detail={"code": "REPORT_EMOJI_NOT_FOUND"})
+    report = await session.get(AbuseReport, report_id)
+    if report is None:
+        raise missing
+    await require_regular_report(session, report)
+    snapshot = report.evidence.get("custom_emojis", {}).get(emoji_ref, {})
+    digest = snapshot.get("media_hash")
+    if not snapshot.get("preserved") or not valid_content_digest(digest):
+        raise missing
+    revoked = await session.scalar(
+        select(Attachment.id)
+        .where(
+            Attachment.content_sha256 == digest,
+            Attachment.scan_status.in_(DIGEST_REVOCATION_STATUSES),
+        )
+        .limit(1)
+    )
+    if revoked is not None:
+        raise missing
+    image = await session.get(ReportEmojiImage, (report.id, digest))
+    if image is None or hashlib.sha256(image.data).hexdigest() != digest:
+        raise missing
+    data, mime = await display_emoji_image(image.data)
+    if mime not in IMAGE_TYPES:
+        raise missing
+    response.headers["Cache-Control"] = "private, no-store"
+    return {"url": f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"}
 
 
 @router.get("/administration/reports/{report_id}/attachment/{variant}")

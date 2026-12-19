@@ -1992,6 +1992,7 @@
                         <strong>{$t('reports_' + report.target_type)}</strong>
                         <blockquote>
                           <ReportText
+                            reportId={report.id}
                             content={String(report.evidence.content ?? '')}
                             emojis={report.evidence.custom_emojis}
                           />
@@ -2022,6 +2023,7 @@
                                   : ''}</small
                               >
                               <ReportText
+                                reportId={report.id}
                                 content={String(entry.content || 'No text / attachment message')}
                                 emojis={report.evidence.custom_emojis}
                               />

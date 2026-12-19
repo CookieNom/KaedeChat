@@ -9,6 +9,7 @@ import 'package:kaede_mobile/src/api/privacy_metadata.dart';
 import 'package:kaede_mobile/src/auth/password_kdf.dart';
 import 'package:kaede_mobile/src/auth/password_vault.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/network_json.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -1431,9 +1432,14 @@ final class KaedeRepository {
   Future<List<Map<String, Object?>>> myReports() =>
       api.getList('/api/v1/reports/@me');
 
-  Future<String> reportedMessage(String reportId) async {
+  Future<({String content, List<String> images})> reportedMessage(
+      String reportId) async {
     final result = await api.getJson('/api/v1/reports/@me/$reportId/message');
-    return result['content'] as String;
+    return (
+      content: result['content'] as String,
+      images: (result['images'] as List<Object?>? ?? const <String>[])
+          .cast<String>(),
+    );
   }
 
   Future<void> react(EntityRef channel, EntityRef message, String emoji) =>
@@ -1994,6 +2000,8 @@ final class KaedeRepository {
     EntityRef channel, {
     String? senderDeviceId,
     required String connectionId,
+    String? previousConnectionId,
+    int? recoveryGeneration,
     bool takeover = false,
     Map<String, Object?>? routing,
   }) =>
@@ -2004,6 +2012,10 @@ final class KaedeRepository {
         data: <String, Object?>{
           'sender_device_id': senderDeviceId,
           'connection_id': connectionId,
+          if (previousConnectionId != null)
+            'previous_connection_id': previousConnectionId,
+          if (recoveryGeneration != null)
+            'recovery_generation': recoveryGeneration,
           'takeover': takeover,
           'client_kind': 'mobile',
           if (routing != null) 'routing': routing,
@@ -2088,6 +2100,8 @@ final class KaedeRepository {
     EntityRef call, {
     String? senderDeviceId,
     required String connectionId,
+    String? previousConnectionId,
+    int? recoveryGeneration,
     bool takeover = false,
     Map<String, Object?>? routing,
   }) =>
@@ -2098,6 +2112,10 @@ final class KaedeRepository {
         data: <String, Object?>{
           'sender_device_id': senderDeviceId,
           'connection_id': connectionId,
+          if (previousConnectionId != null)
+            'previous_connection_id': previousConnectionId,
+          if (recoveryGeneration != null)
+            'recovery_generation': recoveryGeneration,
           'takeover': takeover,
           'client_kind': 'mobile',
           if (routing != null) 'routing': routing,
@@ -2389,25 +2407,30 @@ final class KaedeRepository {
     required String filename,
     required String contentType,
     required List<int> bytes,
-  }) async {
-    final effectiveContentType =
-        detectImageBytesContentType(bytes, contentType);
-    final ticket = await createAttachmentTicket(
-      channel: channel,
-      filename: filename,
-      contentType: effectiveContentType,
-      size: bytes.length,
-    );
-    await api.putPresigned(
-      ticket['upload_url']! as String,
-      bytes,
-      contentType: ticket['content_type'] as String? ?? effectiveContentType,
-    );
-    return EntityRef(
-      Snowflake('${ticket['id']}'),
-      Domain('${ticket['origin_domain']}'),
-    );
-  }
+  }) =>
+      UploadTrace.track(UploadSource.bytes, (trace) async {
+        final effectiveContentType =
+            detectImageBytesContentType(bytes, contentType);
+        trace.stage(UploadStage.ticket, sizeBytes: bytes.length);
+        final ticket = await createAttachmentTicket(
+          channel: channel,
+          filename: filename,
+          contentType: effectiveContentType,
+          size: bytes.length,
+        );
+        await api.putPresigned(
+          ticket['upload_url']! as String,
+          bytes,
+          trace: trace,
+          contentType:
+              ticket['content_type'] as String? ?? effectiveContentType,
+        );
+        trace.stage(UploadStage.finalize);
+        return EntityRef(
+          Snowflake('${ticket['id']}'),
+          Domain('${ticket['origin_domain']}'),
+        );
+      });
 
   Future<EntityRef> uploadAttachmentFile({
     required EntityRef channel,
@@ -2417,29 +2440,34 @@ final class KaedeRepository {
     double? durationSecs,
     String? waveform,
     void Function(int sent, int total)? onProgress,
-  }) async {
-    final size = await file.length();
-    final effectiveContentType =
-        await detectImageFileContentType(file, contentType);
-    final ticket = await createAttachmentTicket(
-      channel: channel,
-      filename: filename,
-      contentType: effectiveContentType,
-      size: size,
-      durationSecs: durationSecs,
-      waveform: waveform,
-    );
-    await api.putPresignedFile(
-      ticket['upload_url']! as String,
-      file,
-      contentType: ticket['content_type'] as String? ?? effectiveContentType,
-      onProgress: onProgress,
-    );
-    return EntityRef(
-      Snowflake('${ticket['id']}'),
-      Domain('${ticket['origin_domain']}'),
-    );
-  }
+  }) =>
+      UploadTrace.track(UploadSource.file, (trace) async {
+        final size = await file.length();
+        final effectiveContentType =
+            await detectImageFileContentType(file, contentType);
+        trace.stage(UploadStage.ticket, sizeBytes: size);
+        final ticket = await createAttachmentTicket(
+          channel: channel,
+          filename: filename,
+          contentType: effectiveContentType,
+          size: size,
+          durationSecs: durationSecs,
+          waveform: waveform,
+        );
+        await api.putPresignedFile(
+          ticket['upload_url']! as String,
+          file,
+          trace: trace,
+          contentType:
+              ticket['content_type'] as String? ?? effectiveContentType,
+          onProgress: onProgress,
+        );
+        trace.stage(UploadStage.finalize);
+        return EntityRef(
+          Snowflake('${ticket['id']}'),
+          Domain('${ticket['origin_domain']}'),
+        );
+      });
 
   LocalDatabase? deviceCache;
   KaedeMessage? Function(EntityRef)? attachmentOwner;

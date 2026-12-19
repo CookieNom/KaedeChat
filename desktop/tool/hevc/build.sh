@@ -36,8 +36,9 @@ common=(--disable-everything --disable-programs --disable-network --disable-auto
 options=(--enable-libdav1d --disable-avformat
   --enable-decoder=hevc,vvc,h264,libdav1d,vp8,vp9,prores,mpeg4,mpeg2video,wmv1,wmv2,wmv3,vc1,aac,ac3,eac3,flac,mp3float,opus,vorbis,flv,h263,mp2float,wmav1,wmav2,pcm_s16le)
 archives=(libavcodec/libavcodec.a libswscale/libswscale.a libswresample/libswresample.a libavutil/libavutil.a)
-export PKG_CONFIG_PATH="$work/install/lib/pkgconfig"
+export PKG_CONFIG_PATH="$work/install/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
 if [[ ${1:-} == --wasm ]]; then
+  export PKG_CONFIG_PATH="$work/install/lib/pkgconfig"
   common+=(--cc=emcc --cxx=em++ --ar=emar --nm=emnm --ranlib=emranlib --ld=emcc --target-os=none
     --arch=wasm32 --enable-cross-compile --disable-pthreads --disable-asm --pkg-config=pkg-config
     --extra-cflags=-msimd128 --enable-small)
@@ -75,17 +76,32 @@ fi
 target=$(rustc -vV | tr -d '\r' | awk '/^host:/{print $2}')
 out="$root/desktop/tauri/src-tauri/kaede-hevc-$target"
 libs=(-lm -lpthread)
+# Only the native decoder links platform APIs. NVDEC loads the driver at runtime.
+options+=(--enable-decoder=av1)
+case "$target" in
+  *windows*|*linux*)
+    download https://codeload.github.com/FFmpeg/nv-codec-headers/tar.gz/refs/tags/n13.0.19.0 nv.tgz \
+      86d15d1a7c0ac73a0eafdfc57bebfeba7da8264595bf531cf4d8db1c22940116
+    tar xf nv.tgz
+    make -C nv-codec-headers-n13.0.19.0 PREFIX="$work/install" install
+    options+=(--enable-ffnvcodec --enable-cuda --enable-nvdec '--enable-hwaccel=*_nvdec')
+    ;;
+esac
 case "$target" in
   *windows*)
     out="$out.exe"
-    libs+=(-static -lbcrypt)
-    options+=(--target-os=mingw32 --arch=x86_64)
+    libs+=(-static -lbcrypt -ldxguid -luuid)
+    options+=(--target-os=mingw32 --arch=x86_64 --enable-d3d11va '--enable-hwaccel=*_d3d11va,*_d3d11va2')
     ;;
   *apple*)
     export MACOSX_DEPLOYMENT_TARGET=11.0
-    libs+=(-framework CoreFoundation -framework CoreVideo)
+    options+=(--enable-videotoolbox '--enable-hwaccel=*_videotoolbox')
+    libs+=(-framework CoreFoundation -framework CoreVideo -framework CoreMedia -framework VideoToolbox -framework QuartzCore -framework CoreServices)
     ;;
-  *linux*) libs+=(-ldl) ;;
+  *linux*)
+    options+=(--enable-vaapi '--enable-hwaccel=*_vaapi')
+    libs+=(-ldl -lva-drm -lva)
+    ;;
 esac
 if [[ $target == x86_64-* ]] && ! command -v nasm >/dev/null; then
   meson_options+=(-Denable_asm=false)
@@ -95,6 +111,19 @@ meson setup build dav1d "${meson_options[@]}"
 ninja -C build -j4 install
 cd ffmpeg
 ./configure --cc="${CC:-cc}" "${common[@]}" "${options[@]}"
+# A missing SDK header can silently disable individual FFmpeg accelerators.
+case "$target" in
+  *windows*) required=(NVDEC D3D11VA2) ;;
+  *apple*) required=(VIDEOTOOLBOX) ;;
+  *linux*) required=(NVDEC VAAPI) ;;
+  *) required=() ;;
+esac
+for backend in "${required[@]}"; do
+  for codec in H264 HEVC; do
+    grep -q "^#define CONFIG_${codec}_${backend}_HWACCEL 1$" config_components.h ||
+      { echo "Missing $codec $backend decoder"; exit 1; }
+  done
+done
 make -j4 "${archives[@]}"
 "${CC:-cc}" -O2 -I. "$source_dir/decoder.c" "${archives[@]}" ../install/lib/libdav1d.a "${libs[@]}" -o "$out"
 cp "$root/frontend/static/video-decoder-LICENSE.txt" "$root/desktop/tauri/src-tauri/FFmpeg-LICENSE.txt"

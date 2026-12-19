@@ -12,6 +12,7 @@ from fastapi import HTTPException, Response
 from pydantic import ValidationError
 from sqlalchemy import create_engine
 
+from app.admin import report_emojis
 from app.admin.auth import AdminPrincipal
 from app.api import admin_portal
 from app.api.admin_portal import (
@@ -23,7 +24,7 @@ from app.api.admin_portal import (
     report_payload,
 )
 from app.core.types import EntityRef
-from app.db.bot_models import AbuseReport
+from app.db.bot_models import AbuseReport, ReportEmojiImage
 from app.db.models import Attachment, MediaTombstoneSource, Message, User
 from app.federation.security import FederationPrincipal
 from app.media.jobs import update_report_evidence_status
@@ -480,7 +481,21 @@ async def test_create_message_report_bundles_attachment_metadata(
         ),
     )
 
+    image = b"GIF89a-original"
+    digest = hashlib.sha256(image).hexdigest()
+
+    async def read_image(ref: EntityRef, *_: object) -> bytes:
+        return image if ref.domain == "beta.localhost" else b"replacement"
+
+    read = AsyncMock(side_effect=read_image)
+    monkeypatch.setattr(report_emojis, "read_emoji_image", read)
+
     class MessageReportSession:
+        saved: ReportEmojiImage | None = None
+
+        async def flush(self) -> None:
+            pass
+
         def __init__(self) -> None:
             self.added: AbuseReport | None = None
 
@@ -490,15 +505,26 @@ async def test_create_message_report_bundles_attachment_metadata(
             assert "42, 'alpha.localhost'" in query
             if "application_emojis" in query:
                 return [(42, "alpha.localhost", "wave", False, "a" * 64, 31, "Bot", True)]
-            return [(42, "beta.localhost", "renamed", True, "b" * 64, 32, "Friends", True)]
+            return [(42, "beta.localhost", "renamed", True, digest, 32, "Friends", True)]
 
         async def get(self, model: type[object], _key: object) -> object | None:
+            if model is AbuseReport:
+                return self.added
+            if model is ReportEmojiImage:
+                assert self.added and _key == (self.added.id, digest)
+                return self.saved
             return message if model is Message else None
+
+        async def scalar(self, _statement: object) -> None:
+            return None
 
         async def scalars(self, _statement: object) -> list[Attachment]:
             return [attachment]
 
-        def add(self, report: AbuseReport) -> None:
+        def add(self, report: AbuseReport | ReportEmojiImage) -> None:
+            if isinstance(report, ReportEmojiImage):
+                self.saved = report
+                return
             self.added = report
 
         async def commit(self) -> None:
@@ -537,14 +563,34 @@ async def test_create_message_report_bundles_attachment_metadata(
     emojis = session.added.evidence["custom_emojis"]
     assert emojis["42@alpha.localhost"]["source_type"] == "application"
     assert emojis["42@beta.localhost"] == {
+        "preserved": True,
         "name": "renamed",
         "animated": True,
-        "media_hash": "b" * 64,
+        "media_hash": digest,
         "available": True,
         "source_type": "guild",
         "source_ref": "32@beta.localhost",
         "source_name": "Friends",
     }
+    assert "preserved" not in emojis["42@alpha.localhost"]
+    read.reset_mock()
+    principal = AdminPrincipal(reporter, frozenset({"auditor"}), frozenset({"reports.read"}))
+    response = Response()
+    preview = await admin_portal.view_report_emoji(
+        session.added.id, EntityRef("42@beta.localhost"), response, principal, cast(Any, session)
+    )
+    assert preview["url"] == "data:image/gif;base64,R0lGODlhLW9yaWdpbmFs"
+    assert response.headers["Cache-Control"] == "private, no-store"
+    read.assert_not_awaited()
+    with pytest.raises(HTTPException) as missing:
+        await admin_portal.view_report_emoji(
+            session.added.id,
+            EntityRef("42@alpha.localhost"),
+            response,
+            principal,
+            cast(Any, session),
+        )
+    assert missing.value.status_code == 404
     bundled = cast(list[dict[str, Any]], session.added.evidence["attachments"])
     assert bundled[0]["content_type"] == "image/png"
 
@@ -566,24 +612,82 @@ async def test_only_reporter_can_request_saved_message_text() -> None:
     session.get.return_value = report
     user = SimpleNamespace(id=7, origin_domain="home.test")
     auth = cast(Any, SimpleNamespace(user=user))
-    [summary] = await admin_portal.my_reports(auth, session)
+    settings = cast(Any, SimpleNamespace(domain="home.test"))
+    [summary] = await admin_portal.my_reports(auth, session, settings)
     assert summary["has_message"] is True
     assert "saved text" not in str(summary)
-    assert await admin_portal.my_report_message(12, Response(), auth, session) == {
-        "content": "saved text"
+    assert await admin_portal.my_report_message(12, Response(), auth, session, settings) == {
+        "content": "saved text",
+        "images": [],
     }
     session.scalars.side_effect = [[report], [], []]
-    assert (await admin_portal.my_reports(auth, session))[0]["has_message"] is False
+    assert (await admin_portal.my_reports(auth, session, settings))[0]["has_message"] is False
     with pytest.raises(HTTPException) as hidden:
-        await admin_portal.my_report_message(12, Response(), auth, session)
+        await admin_portal.my_report_message(12, Response(), auth, session, settings)
     assert hidden.value.status_code == 404
     for user.id, user.origin_domain in [(8, "home.test"), (7, "other.test")]:
         with pytest.raises(HTTPException) as raised:
-            await admin_portal.my_report_message(12, Response(), auth, session)
+            await admin_portal.my_report_message(12, Response(), auth, session, settings)
         assert raised.value.status_code == 404
     session.scalars.side_effect = [[report]]
     report.evidence["content"] = " "
-    assert (await admin_portal.my_reports(auth, session))[0]["has_message"] is False
+    assert (await admin_portal.my_reports(auth, session, settings))[0]["has_message"] is False
+
+
+@pytest.mark.asyncio
+async def test_reporter_image_preview_is_opt_in_and_bound_to_the_report(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    report = AbuseReport(
+        id=12,
+        reporter_id=7,
+        reporter_domain="home.test",
+        target_type="message",
+        category="violence",
+        message_ref="9@home.test",
+        evidence={"content": "", "attachments": [{"attachment_ref": "42@home.test"}]},
+        created_at=datetime.now(UTC),
+        updated_at=datetime.now(UTC),
+    )
+    image = Attachment(id=42, origin_domain="home.test", message_id=9, message_domain="home.test")
+    session = AsyncMock()
+    session.get.return_value = report
+    session.scalars.side_effect = [[report], ["9@home.test"], [image], ["9@home.test"], [image]]
+    auth = cast(Any, SimpleNamespace(user=SimpleNamespace(id=7, origin_domain="home.test")))
+    settings = cast(Any, SimpleNamespace(domain="home.test"))
+
+    def sign(settings: Any, attachment: Attachment, variant: str, *, public: bool) -> Response:
+        assert attachment is image and not public and variant == "thumbnail_1024"
+        return Response(headers={"location": "https://storage.test/private"})
+
+    monkeypatch.setattr(admin_portal, "redirect_to_object", sign)
+    [summary] = await admin_portal.my_reports(auth, session, settings)
+    assert summary["has_message"] and "private" not in str(summary)
+    response = Response()
+    assert await admin_portal.my_report_message(12, response, auth, session, settings) == {
+        "content": "",
+        "images": ["https://storage.test/private"],
+    }
+    assert response.headers["cache-control"] == "no-store"
+    report.evidence = {"attachment_ref": "42@home.test"}
+    image.message_id = 10
+    session.scalars.side_effect = [["9@home.test"], [image]]
+    assert not await admin_portal.reporter_previews(session, [report], "home.test")
+    report.encryption_mode = "e2ee_user_disclosed"
+    report.evidence = {"disclosed_attachment_ref": "42@home.test"}
+    image.message_id = None
+    image.message_domain = None
+    image.report_id = 13
+    session.scalars.side_effect = [["9@home.test"], [image], ["9@home.test"], [image]]
+    assert not await admin_portal.reporter_previews(session, [report], "home.test")
+    image.report_id = report.id
+    assert await admin_portal.reporter_previews(session, [report], "home.test") == {
+        12: ("", [image])
+    }
+    report.category = "csam"
+    with pytest.raises(HTTPException) as hidden:
+        await admin_portal.my_report_message(12, Response(), auth, session, settings)
+    assert hidden.value.status_code == 404
 
 
 @pytest.mark.asyncio
@@ -617,7 +721,9 @@ async def test_saved_text_is_blocked_during_review_even_before_message_projectio
         """)
         session = AsyncMock()
         session.scalars.side_effect = connection.scalars
-        assert await admin_portal.reporter_message_texts(session, reports) == {1: "snapshot"}
+        assert await admin_portal.reporter_previews(session, reports, "home.test") == {
+            1: ("snapshot", [])
+        }
 
 
 @pytest.mark.asyncio

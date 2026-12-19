@@ -3694,7 +3694,9 @@ async fn observe_native_voice_diagnostics(
             VoiceStatus::Disconnected => ("disconnected", "info", None),
             VoiceStatus::Connecting => ("connecting", "info", None),
             VoiceStatus::Reconnecting => ("reconnecting", "warn", None),
-            VoiceStatus::Failed(message) => ("failed", "error", Some(message)),
+            VoiceStatus::Failed(message) | VoiceStatus::TransportLost(message) => {
+                ("failed", "error", Some(message))
+            }
             VoiceStatus::Connected {
                 screen_sharing,
                 camera_enabled,
@@ -4032,6 +4034,9 @@ async fn native_voice_status(state: State<'_, NativeState>) -> Result<Value, Nat
         VoiceStatus::Disconnected => json!({"state": "disconnected"}),
         VoiceStatus::Connecting => json!({"state": "connecting"}),
         VoiceStatus::Reconnecting => json!({"state": "reconnecting"}),
+        VoiceStatus::TransportLost(message) => {
+            json!({"state": "failed", "recoverable": true, "message": message})
+        }
         VoiceStatus::Failed(message) => json!({"state": "failed", "message": message}),
         VoiceStatus::Connected {
             room,
@@ -4776,7 +4781,7 @@ async fn collect_voice_snapshot(state: &NativeState) -> Value {
             "deafened": ui.deafened,
             "video_degraded": degraded,
         }),
-        VoiceStatus::Failed(message) => json!({
+        VoiceStatus::Failed(message) | VoiceStatus::TransportLost(message) => json!({
             "state": "failed",
             "message": message,
             "muted": ui.muted,

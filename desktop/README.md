@@ -47,15 +47,24 @@ runs a full `tauri build`, which produces bundles and updater artifacts as well
 as the binary. Published installers come from the desktop release workflow and
 must pass the signing and notarization steps in [releasing](docs/releasing.md).
 
-Published installers bundle a standalone software decoder for video attachments.
+Published installers bundle a video attachment decoder. It tries NVDEC on
+Windows and Linux, D3D11VA on Windows, VA-API on Linux and VideoToolbox on
+macOS. Unsupported streams can retry in software.
 To include it in a local installer, run `bash desktop/tool/hevc/build.sh` from
 the repository root before `make desktop-build`. This downloads pinned FFmpeg and
-dav1d sources and tests the helper. The Make target detects the helper and uses
+dav1d sources plus NVIDIA codec headers on Windows and Linux, then tests the helper.
+The Make target detects the helper and uses
 `src-tauri/tauri.decoder.conf.json` for packaging.
 It needs a C compiler, Make, curl, pkg-config and Python with venv. Install NASM
 for x86 acceleration. On Windows use MSYS2 MinGW64 with Meson and Ninja.
-Without the helper, the desktop client uses the same WebAssembly fallback as
-the browser.
+On Linux install the libva development package and ship the libva and libva-drm
+runtime libraries. Without the helper the client can still use WebCodecs and
+WebAssembly.
+
+To check the actual HEVC output on a GPU-equipped host, run
+`python3 desktop/tool/hevc/check.py <helper-path> cuda` for NVDEC. Use
+`d3d11`, `vaapi`, or `videotoolbox_vld` for other device frame types.
+Omit the last argument to allow CPU fallback.
 
 ## Platform support
 
@@ -79,6 +88,13 @@ To investigate recurring flashes or freezes, enable local logging under
 **Settings → Diagnostics & Crash Logs**. After an incident, choose **Create
 Diagnostic Package**. The package includes WebView2 process failures, window
 size and display-scaling events, and updater activity recorded while logging was on.
+
+For an attachment warning, open the affected message with logging enabled, then
+create a package. Search the logs for `attachment.rejected` (server rejection),
+`attachment.processing_failed` (processing unavailable), `attachment.load_failed`
+(client load error), or `attachment.empty_message` (nothing to display). Use
+`message_id` to match server records. The client doesn't receive the exact
+reason for a rejection.
 
 Kaede uses CPAL for the microphone and speakers. By default, WebRTC skips its
 own Windows audio device scan, which can delay the first call after a restart.

@@ -2,9 +2,12 @@
   import { parseCanonicalEntityRef, isCanonicalFederationDomain } from '$lib/chat/refs';
   import { isNativeDesktop, storedNativeInstance } from '$lib/platform/native';
 
-  function reportEmojiUrl(ref: string) {
+  function reportEmojiUrl(ref: string, digest?: string | null) {
     if (!parseCanonicalEntityRef(ref)) return '';
-    const path = '/media/profile-emojis/' + ref;
+    const path =
+      '/media/profile-emojis/' +
+      ref +
+      (digest ? '?expected_hash=' + encodeURIComponent(digest) : '');
     if (!isNativeDesktop()) return path;
     const home = storedNativeInstance();
     return isCanonicalFederationDomain(home) ? 'https://' + home + path : '';
@@ -14,6 +17,7 @@
     name: string;
     animated: boolean;
     available: boolean;
+    preserved?: boolean;
     media_hash: string | null;
     source_type: 'guild' | 'application';
     source_name: string;
@@ -48,7 +52,10 @@
       const [token, animated, name, id, domain] = match;
       const ref = id + '@' + domain.toLowerCase().replace(/\.+$/, '');
       const snapshot = emojis[ref];
-      const url = snapshot?.available && snapshot.media_hash ? reportEmojiUrl(ref) : '';
+      const url =
+        snapshot?.preserved || snapshot?.available === false
+          ? ''
+          : reportEmojiUrl(ref, snapshot?.media_hash);
       yield* unicodeParts(content.slice(start, match.index));
       yield {
         unicode: false as const,
@@ -66,16 +73,49 @@
 </script>
 
 <script lang="ts">
+  import { SvelteSet } from 'svelte/reactivity';
+  import { api } from '$lib/api/client';
   import { loadUnicodeEmojis } from '$lib/chat/emojis';
   import Icon from '$lib/components/Icon.svelte';
   import { t } from '$lib/ui/locale';
 
-  let { content, emojis = {} }: { content: string; emojis?: Record<string, EmojiSnapshot> } =
-    $props();
+  let {
+    reportId,
+    content,
+    emojis = {}
+  }: { reportId: string; content: string; emojis?: Record<string, EmojiSnapshot> } = $props();
   const message = $derived([...parse(content, emojis)]);
   let selected = $state<number>();
   const current = $derived(selected === undefined ? undefined : message[selected]);
   let failed = $state<Record<string, boolean>>({});
+  let saved = $state<Record<string, string>>({});
+  $effect(() => {
+    const controller = new AbortController();
+    const refs = new SvelteSet<string>();
+    saved = {};
+    failed = {};
+    for (const part of message) {
+      if (
+        typeof part === 'string' ||
+        part.unicode ||
+        !part.snapshot?.preserved ||
+        refs.has(part.ref)
+      )
+        continue;
+      refs.add(part.ref);
+      api<{ url: string }>(
+        `/administration/reports/${reportId}/emojis/${encodeURIComponent(part.ref)}`,
+        { signal: controller.signal }
+      )
+        .then(({ url }) => {
+          if (!controller.signal.aborted) saved[part.ref] = url;
+        })
+        .catch(() => {
+          if (!controller.signal.aborted) failed[part.ref] = true;
+        });
+    }
+    return () => controller.abort();
+  });
 </script>
 
 <p>
@@ -85,13 +125,14 @@
         title={part.unicode ? part.ref : (part.snapshot?.source_name ?? part.ref)}
         onclick={() => (selected = selected === index ? undefined : index)}
       >
-        {#if part.unicode}<span>{part.token}</span>{:else if part.url && !failed[part.url]}
+        {#if part.unicode}<span>{part.token}</span
+          >{:else if (part.url || saved[part.ref]) && !failed[part.ref]}
           <img
-            src={part.url}
+            src={part.url || saved[part.ref]}
             alt=""
             loading="lazy"
             referrerpolicy="no-referrer"
-            onerror={() => (failed[part.url] = true)}
+            onerror={() => (failed[part.ref] = true)}
           />
         {/if}
         {#if !part.unicode}<bdi>:{part.name}:</bdi>{/if}
@@ -120,12 +161,12 @@
   {:else}
     {@const source = current.snapshot}
     <section aria-live="polite">
-      {#if current.url && !failed[current.url]}
+      {#if (current.url || saved[current.ref]) && !failed[current.ref]}
         <img
-          src={current.url}
+          src={current.url || saved[current.ref]}
           alt=""
           referrerpolicy="no-referrer"
-          onerror={() => (failed[current.url] = true)}
+          onerror={() => (failed[current.ref] = true)}
         />
       {/if}
       <div>
@@ -136,7 +177,11 @@
         >
         <strong>:{source?.name ?? current.name}:</strong>
         <bdi>{current.ref}</bdi>
-        {#if !current.url || failed[current.url]}<small>{$t('reports_emoji_preview')}</small>{/if}
+        {#if (!current.url && !source?.preserved) || failed[current.ref]}<small
+            >{$t('reports_emoji_preview')}</small
+          >
+        {:else if saved[current.ref]}<small>{$t('reports_emoji_saved')}</small>
+        {:else if !source?.media_hash}<small>{$t('reports_emoji_live')}</small>{/if}
       </div>
       <div class="source">
         {#if source}
@@ -192,6 +237,7 @@
     object-fit: contain;
   }
   section {
+    overflow-wrap: anywhere;
     display: flex;
     flex-wrap: wrap;
     gap: 0.75rem;
@@ -210,8 +256,8 @@
     font-size: 2.5rem;
   }
   section img {
-    width: 4rem;
-    height: 4rem;
+    width: 7rem;
+    height: 7rem;
   }
   div {
     display: grid;

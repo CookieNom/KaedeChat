@@ -33,6 +33,7 @@
   let gain: GainNode | undefined;
   let start = 0;
   let animation = 0;
+  let releaseFrames: (() => void) | undefined;
 
   const time = (s: number) =>
     `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
@@ -47,6 +48,8 @@
   function stop() {
     ++generation;
     cancelAnimationFrame(animation);
+    releaseFrames?.();
+    releaseFrames = undefined;
     playing = false;
     if (audio) void audio.close();
     audio = undefined;
@@ -106,43 +109,99 @@
     try {
       const context = new AudioContext();
       audio = context;
-      gain = context.createGain();
+      const output = context.createGain();
+      gain = output;
       gain.gain.value = muted ? 0 : volume;
       gain.connect(context.destination);
       await context.resume();
       if (id !== generation) return;
-      let first = true;
-      let lastDraw = -Infinity;
+      const frames: VideoSample[] = [];
+      let wake: (() => void) | undefined;
+      let ended = false;
+      let started = false;
+      let buffering = false;
+      let lastFrameEnd = at;
+      releaseFrames = () => {
+        for (const frame of frames) frame.close();
+        frames.length = 0;
+        wake?.();
+      };
+
+      // Bound both decoder lead and memory, including full-resolution phone frames.
+      const full = () => {
+        const first = frames[0];
+        const last = frames.at(-1);
+        return (
+          !!first &&
+          !!last &&
+          (frames.length >= 12 ||
+            frames.length * first.codedWidth * first.codedHeight * 1.5 >= 24 * 1024 * 1024 ||
+            last.timestamp - first.timestamp >= 0.3)
+        );
+      };
       const tick = () => {
         if (id !== generation) return;
-        position = Math.min(clip.duration, Math.max(at, context.currentTime - start - clip.offset));
-        if (position >= clip.duration) stop();
-        else animation = requestAnimationFrame(tick);
-      };
-      for await (const frame of clip.video.samples(at + clip.offset)) {
         try {
-          if (id !== generation) break;
-          if (first) {
-            start = context.currentTime + 0.08 - at - clip.offset;
-            first = false;
-            void schedule(id, at + clip.offset, context, gain).catch(() => {
-              if (id === generation) audioFailed = true;
-            });
-            tick();
+          if ((!started || buffering) && (full() || ended)) {
+            if (!started) {
+              start = context.currentTime + 0.08 - at - clip.offset;
+              started = true;
+              void schedule(id, at + clip.offset, context, output).catch(() => {
+                if (id === generation) audioFailed = true;
+              });
+            } else {
+              buffering = false;
+              void context.resume().catch(() => failed(id));
+            }
           }
-          const delay = start + frame.timestamp - context.currentTime;
-          if (delay > 0) await new Promise((resolve) => setTimeout(resolve, delay * 1000));
-          if (id !== generation) break;
-          // Skip stale frames when software decoding falls behind the presentation clock.
-          if (delay > -0.1 || context.currentTime - lastDraw >= 0.12) {
-            draw(frame);
-            lastDraw = context.currentTime;
+          if (started && !buffering) {
+            const now = context.currentTime - start;
+            // Present only the newest due frame. Drawing stale frames in sequence
+            // costs another canvas upload for each frame and compounds the lag.
+            while (frames.length > 1 && frames[1].timestamp <= now) frames.shift()!.close();
+            if (frames.length && frames[0].timestamp <= now) {
+              const frame = frames.shift()!;
+              try {
+                draw(frame);
+                lastFrameEnd = frame.timestamp - clip.offset + (frame.duration || 0);
+              } finally {
+                frame.close();
+              }
+              wake?.();
+              wake = undefined;
+            }
+            position = Math.min(clip.duration, Math.max(at, now - clip.offset));
+            if (!frames.length && ended && position >= clip.duration) {
+              stop();
+              return;
+            }
+            // Freeze the presentation clock and already scheduled audio together.
+            // The decoder keeps running until there is enough video to resume.
+            if (!frames.length && !ended && now - clip.offset > lastFrameEnd + 0.05) {
+              buffering = true;
+              void context.suspend().catch(() => failed(id));
+            }
           }
-        } finally {
-          frame.close();
+          animation = requestAnimationFrame(tick);
+        } catch {
+          failed(id);
         }
+      };
+      tick();
+      for await (const frame of clip.video.samples(at + clip.offset)) {
+        if (id !== generation) {
+          frame.close();
+          break;
+        }
+        frames.push(frame);
+        if (full())
+          await new Promise<void>((resolve) => {
+            wake = resolve;
+          });
+        if (id !== generation) break;
       }
-      if (first) failed(id);
+      ended = true;
+      if (!started && !frames.length) failed(id);
     } catch {
       failed(id);
     }

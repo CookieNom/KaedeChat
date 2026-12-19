@@ -13,6 +13,17 @@ import 'package:permission_handler/permission_handler.dart';
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test('crash recovery requires the same account, channel and call', () {
+    const scope = '1@a/2@b/3@b';
+    final id = 'a' * 43;
+    final saved = '$scope|$id';
+    expect(previousVoiceConnection(saved, scope), id);
+    expect(previousVoiceConnection(saved, '4@a/2@b/3@b'), isNull);
+    expect(previousVoiceConnection(saved, '1@a/4@b/3@b'), isNull);
+    expect(previousVoiceConnection(saved, '1@a/2@b/4@b'), isNull);
+    expect(previousVoiceConnection('$scope|broken', scope), isNull);
+  });
+
   test(
       'feedback requires continuous overlap with one peer and respects dismissal',
       () {
@@ -91,6 +102,8 @@ void main() {
 
   test('does not auto-restore authoritative voice removals', () {
     for (final reason in [
+      DisconnectReason.duplicateIdentity,
+      DisconnectReason.clientInitiated,
       DisconnectReason.participantRemoved,
       DisconnectReason.roomClosed,
       DisconnectReason.userRejected,

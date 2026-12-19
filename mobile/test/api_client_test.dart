@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:dio/dio.dart';
@@ -7,9 +8,14 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:kaede_mobile/src/api/api_client.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
+import 'package:mocktail/mocktail.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+final class _StorageClient extends Mock implements HttpClient {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -45,6 +51,102 @@ void main() {
       expect(adapter.request?.path, '/api/v1/users/@me/relationships');
       expect(adapter.request?.data, {'handle': entry.value});
       expect(adapter.request?.baseUrl, 'https://chat.example');
+    }
+  });
+
+  group('attachment diagnostics', () {
+    final log = DebugLog.instance;
+    final channel = EntityRef.parse('1@private-chat.example');
+    setUp(() async {
+      SharedPreferences.setMockInitialValues({});
+      await log.setEnabled(true);
+      addTearDown(() => log.setEnabled(false));
+    });
+
+    test('a missing file fails before ticket creation and hides the path',
+        () async {
+      final folder = await Directory.systemTemp.createTemp();
+      addTearDown(() => folder.delete());
+      final repository =
+          KaedeRepository(KaedeApiClient(vault: const SessionVault()));
+      await expectLater(
+          repository.uploadAttachmentFile(
+            channel: channel,
+            filename: 'private-name',
+            contentType: 'application/octet-stream',
+            file: File('${folder.path}/private-file'),
+          ),
+          throwsA(isA<FileSystemException>()));
+      expect(log.text, contains('uploadFailed step=inspect'));
+      expect(log.text, contains('failure=fileSystem'));
+      expect(log.text, isNot(contains('private-')));
+      expect(log.text, isNot(contains('attachmentTicket')));
+    });
+
+    test(
+        'streaming preserves the underlying connection failure before mapping it',
+        () async {
+      final folder = await Directory.systemTemp.createTemp();
+      addTearDown(() => folder.delete(recursive: true));
+      final file =
+          await File('${folder.path}/private-file').writeAsBytes([1, 2, 3]);
+      const url =
+          'https://private-storage.example/private-path?signature=private-secret';
+      final storage = _StorageClient();
+      when(() => storage.putUrl(Uri.parse(url))).thenThrow(
+          const SocketException('Failed host lookup: private-storage.example'));
+      final api = KaedeApiClient(vault: const SessionVault());
+      await HttpOverrides.runZoned(() async {
+        await expectLater(
+            api.putPresignedFile(url, file,
+                contentType: 'application/octet-stream'),
+            throwsA(isA<KaedeException>()
+                .having((error) => error.code, 'code', 'UPLOAD_FAILED')));
+      }, createHttpClient: (_) => storage);
+      expect(log.text, contains('uploadFailed step=connect'));
+      expect(log.text, contains('failure=dns'));
+      expect(log.text, isNot(contains('private-')));
+      expect('uploadFailed'.allMatches(log.text), hasLength(1));
+    });
+
+    for (final status in [200, 403]) {
+      test('ticket and storage share one upload with storage status $status',
+          () async {
+        final api = KaedeApiClient(
+            vault: const SessionVault(),
+            httpClient: Dio(
+                BaseOptions(baseUrl: 'https://private-chat.example'))
+              ..httpClientAdapter = _JsonAdapter(
+                  '{"id":"2","origin_domain":"private-chat.example","upload_url":"https://private-storage.example/private-path?signature=private-secret"}'));
+        api.uploadClient.httpClientAdapter = _JsonAdapter('{}', status: status);
+        final upload = KaedeRepository(api).uploadAttachment(
+            channel: channel,
+            filename: 'private-name',
+            contentType: 'application/octet-stream',
+            bytes: [1, 2, 3]);
+        if (status == 200) {
+          expect((await upload).id.value, '2');
+        } else {
+          await expectLater(upload, throwsA(isA<KaedeException>()));
+        }
+        final lines = log.text.split('\n');
+        expect(lines.where((line) => line.contains('uploadStarted')),
+            hasLength(1));
+        expect(log.text, contains('operation=attachmentTicket'));
+        expect(log.text, contains('size=under1MiB'));
+        final terminal = lines.singleWhere((line) =>
+            line.contains('uploadCompleted') || line.contains('uploadFailed'));
+        expect(
+            terminal,
+            contains(status == 200
+                ? 'uploadCompleted'
+                : 'uploadFailed step=transfer'));
+        expect(terminal, contains('status=$status'));
+        expect(
+            RegExp(r'upload=\d+').allMatches(log.text).map((m) => m[0]).toSet(),
+            hasLength(1));
+        expect(log.text, isNot(contains('private-')));
+      });
     }
   });
 

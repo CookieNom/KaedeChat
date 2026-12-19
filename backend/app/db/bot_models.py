@@ -2238,3 +2238,13 @@ class AbuseReport(Base, TimestampMixin):
             postgresql_where=text("source = 'photodna'"),
         ),
     )
+
+
+class ReportEmojiImage(Base):
+    __tablename__ = "report_emoji_images"
+    report_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    digest: Mapped[str] = mapped_column(String(64), primary_key=True)
+    data: Mapped[bytes] = mapped_column(LargeBinary, nullable=False)
+    __table_args__ = (
+        ForeignKeyConstraint(["report_id"], ["abuse_reports.id"], ondelete="CASCADE"),
+    )

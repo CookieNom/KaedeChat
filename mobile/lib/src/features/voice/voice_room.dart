@@ -11,6 +11,7 @@ import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/stage_instances_repository.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/app/providers.dart';
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/guild_admin.dart';
@@ -1094,6 +1095,19 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     required VoidCallback onCollapse,
   }) {
     final quickActions = <Widget>[
+      if (session.channel?.ref == channel.ref &&
+          session.callRef == callRef &&
+          session.connected)
+        _DrawerActionRow(
+          icon: Icons.refresh_rounded,
+          title: 'Reconnect voice',
+          subtitle: 'Restart the connection if audio stops working.',
+          enabled: !session.connecting,
+          onTap: () {
+            onCollapse();
+            unawaited(_runVoiceAction(context, session.reconnect));
+          },
+        ),
       if (widget.onApps case final onApps?)
         _DrawerActionRow(
           icon: Icons.grid_view_rounded,
@@ -1327,7 +1341,11 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
   }) {
     final canPreMute =
         channel.type != ChannelType.stage && channel.allows(Permission.speak);
-    final canJoinNow = canConnect && !connecting && !stageUnstarted;
+    final transferPending = session.channel?.ref == channel.ref &&
+        session.callRef == callRef &&
+        session.activeElsewhereClient != null;
+    final canJoinNow =
+        canConnect && !connecting && !stageUnstarted && !transferPending;
     final joinText = connecting
         ? L10n.of(context).ui_connecting_4d2cf951
         : callRef != null
@@ -3506,6 +3524,11 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                 if (hasVideo)
                   VideoTrackRenderer(
                     track,
+                    onFirstFrameRendered: screenShare
+                        ? null
+                        : () => DebugLog.instance.record(DebugEvent.voiceCamera,
+                            step:
+                                isLocal ? 'previewRendered' : 'remoteRendered'),
                     placeholderBuilder: screenShare ? waitingForScreen : null,
                   )
                 else if (screenShare)

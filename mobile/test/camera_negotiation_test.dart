@@ -4,6 +4,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:livekit_client/livekit_client.dart';
+import 'package:livekit_client/src/core/signal_client.dart';
 import 'package:livekit_client/src/core/transport.dart';
 import 'package:mocktail/mocktail.dart';
 
@@ -11,6 +12,19 @@ class _PeerConnection extends Mock implements rtc.RTCPeerConnection {}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  test('a disconnected offer reports a send failure without exporting SDP',
+      () async {
+    final client = SignalClient((_, {options, headers, networkOptions}) async =>
+        throw StateError('Unexpected connection'));
+    addTearDown(client.dispose);
+    final result = client.events
+        .waitFor<NegotiationStepEvent>(duration: const Duration(seconds: 1));
+    client.sendOffer(rtc.RTCSessionDescription('private SDP', 'offer'));
+    final event = await result;
+    expect(event.step, NegotiationStep.offerSendFailed);
+    expect(event.toString(), isNot(contains('private SDP')));
+  });
 
   test('adding a single-payload camera to a live microphone sends the offer',
       () async {
@@ -44,6 +58,8 @@ void main() {
       codec: 'vp8',
       maxbr: 500,
     ));
+    final steps = <NegotiationStep>[];
+    transport.onNegotiationStep = steps.add;
     final sent = <String?>[];
     transport.onOffer = (description) => sent.add(description.sdp);
 
@@ -56,5 +72,13 @@ void main() {
     await transport.createAndSendOffer();
     expect(sent.last, sdp);
     verify(() => pc.setLocalDescription(offer)).called(2);
+    expect(steps, isEmpty);
+
+    when(() => pc.setLocalDescription(offer))
+        .thenThrow(StateError('private SDP'));
+    await expectLater(
+        transport.createAndSendOffer(), throwsA(isA<NegotiationError>()));
+    expect(steps, [NegotiationStep.localOfferRejected]);
+    expect(sent, hasLength(2));
   });
 }

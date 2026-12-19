@@ -511,6 +511,8 @@ async def channel_voice_token(
         if payload is not None and payload.connection_id
         else secrets.token_urlsafe(32)
     )
+    recovery_generation = payload.recovery_generation if payload else None
+    previous_connection_id = payload.previous_connection_id if payload else None
     takeover = payload.takeover if payload is not None else False
     client_kind = payload.client_kind if payload is not None else "web"
     if guild.origin_domain == settings.domain:
@@ -523,6 +525,8 @@ async def channel_voice_token(
             actor=auth.user,
             sender_device_id=sender_device_id,
             connection_id=connection_id,
+            previous_connection_id=previous_connection_id,
+            recovery_generation=recovery_generation,
             takeover=takeover,
             client_kind=client_kind,
             routing=await fresh_routing(
@@ -541,6 +545,8 @@ async def channel_voice_token(
         sender_device_id=sender_device_id,
         supports_aes256=media_key_bits == "256",
         connection_id=connection_id,
+        previous_connection_id=previous_connection_id,
+        recovery_generation=recovery_generation,
         takeover=takeover,
         client_kind=client_kind,
         routing=payload.routing if payload else None,
@@ -584,6 +590,8 @@ async def federation_voice_token(
         sender_device_id=payload.sender_device_id,
         remote_device_attested=True,
         connection_id=payload.connection_id,
+        previous_connection_id=payload.previous_connection_id,
+        recovery_generation=payload.recovery_generation,
         takeover=payload.takeover,
         client_kind=payload.client_kind,
         routing=await fresh_routing(
@@ -1560,7 +1568,9 @@ async def process_livekit_event(
             client_kind=str(metadata["client_kind"]),
         ):
             with suppress(LiveKitError):
-                await LiveKitControl(settings).remove_participant(room, identity)
+                await LiveKitControl(settings).remove_stale_participant(
+                    room, identity, str(getattr(event.participant, "sid", ""))
+                )
             return await completed()
         move_session_id = metadata.get("move_session_id")
         if kind == "g":

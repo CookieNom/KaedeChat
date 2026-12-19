@@ -5,7 +5,7 @@ import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 
 /// Drag a message to the left to reply to it.
 ///
-/// The direction matters: the shell's page view uses rightward drags to return
+/// The direction matters: the conversation pane uses rightward drags to return
 /// to the channel list, so reply keeps the opposite direction and the two
 /// gestures never compete for the same pointer.
 final class SwipeToReply extends StatefulWidget {

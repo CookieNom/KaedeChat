@@ -253,6 +253,16 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
     lk_rtc.SignalRequest req, {
     bool enqueueIfReconnecting = true,
   }) {
+    final offer = req.hasOffer();
+    final answer = req.hasAnswer();
+    void report(bool sent) {
+      if (offer) {
+        events.emit(NegotiationStepEvent(sent ? NegotiationStep.offerSent : NegotiationStep.offerSendFailed));
+      } else if (answer) {
+        events.emit(NegotiationStepEvent(sent ? NegotiationStep.answerSent : NegotiationStep.answerSendFailed));
+      }
+    }
+
     if (isDisposed) {
       logger.warning('[$objectId] Could not send message, already disposed');
       return;
@@ -260,15 +270,28 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
 
     if (connectionState == ConnectionState.reconnecting && req._canQueue() && enqueueIfReconnecting) {
       _queue.add(req);
+      if (offer) events.emit(const NegotiationStepEvent(NegotiationStep.offerQueued));
       return;
     }
 
     if (connectionState != ConnectionState.connected) {
+      report(false);
       logger.warning('[$objectId] Could not send message, socket not connected');
       return;
     }
 
-    _ws?.send(req.writeToBuffer());
+    final socket = _ws;
+    if (socket == null) {
+      report(false);
+      return;
+    }
+    try {
+      socket.send(req.writeToBuffer());
+    } catch (_) {
+      report(false);
+      rethrow;
+    }
+    report(true);
   }
 
   Future<void> _onSocketData(dynamic message) async {

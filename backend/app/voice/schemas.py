@@ -32,6 +32,10 @@ class VoiceTokenRequest(StrictVoiceModel):
         max_length=43,
         pattern=r"^[A-Za-z0-9_-]{43}$",
     )
+    recovery_generation: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    previous_connection_id: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]{43}$", min_length=43, max_length=43
+    )
     takeover: bool = False
     client_kind: Literal["web", "desktop", "mobile"] = "web"
 
@@ -365,6 +369,10 @@ class VoiceBrokerRequest(StrictVoiceModel):
         max_length=43,
         pattern=r"^[A-Za-z0-9_-]{43}$",
     )
+    recovery_generation: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    previous_connection_id: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]{43}$", min_length=43, max_length=43
+    )
     takeover: bool = False
     client_kind: Literal["web", "desktop", "mobile"] = "web"
     allow_listen: bool = True
@@ -400,6 +408,10 @@ class DMVoiceBrokerRequest(StrictVoiceModel):
         min_length=43,
         max_length=43,
         pattern=r"^[A-Za-z0-9_-]{43}$",
+    )
+    recovery_generation: int | None = Field(default=None, ge=0, le=2**53 - 1)
+    previous_connection_id: str | None = Field(
+        default=None, pattern=r"^[A-Za-z0-9_-]{43}$", min_length=43, max_length=43
     )
     takeover: bool = False
     client_kind: Literal["web", "desktop", "mobile"] = "web"

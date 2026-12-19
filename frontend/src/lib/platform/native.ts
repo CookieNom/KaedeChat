@@ -68,6 +68,7 @@ export interface NativeScreenSource {
 }
 
 export interface NativeVoiceStatus {
+  recoverable?: boolean;
   state: 'disconnected' | 'connecting' | 'connected' | 'reconnecting' | 'media_error' | 'failed';
   message?: string;
   video_degraded?: boolean;

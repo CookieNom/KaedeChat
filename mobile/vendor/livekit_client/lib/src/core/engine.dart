@@ -704,6 +704,9 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       }
     };
 
+    void reportStep(NegotiationStep step) => events.emit(NegotiationStepEvent(step));
+    publisher?.onNegotiationStep = reportStep;
+    subscriber?.onNegotiationStep = reportStep;
     publisher?.onOffer = (offer) {
       logger.fine('publisher onOffer');
       signalClient.sendOffer(offer);
@@ -1130,6 +1133,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
     events.emit(
       EngineAttemptReconnectEvent(
+        reason: reason.name,
         attempt: _reconnectAttempts + 1,
         maxAttempts: _reconnectCount,
         nextRetryDelaysInMs: delay,
@@ -1432,6 +1436,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   });
 
   void _setUpSignalListeners() => _signalListener
+    ..on<NegotiationStepEvent>((event) => events.emit(event))
     ..on<SignalJoinResponseEvent>((event) async {
       // create peer connections
       _subscriberPrimary = event.response.subscriberPrimary;
@@ -1555,13 +1560,17 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
 
       await subscriber!.setRemoteDescription(event.sd);
 
+      NegotiationStep? failure = NegotiationStep.createAnswerFailed;
       try {
         final answer = await subscriber!.pc.createAnswer();
+        failure = NegotiationStep.localAnswerRejected;
         logger.fine('Created answer');
         logger.finer('sdp: ${answer.sdp}');
         await subscriber!.pc.setLocalDescription(answer);
+        failure = null; // SignalClient reports send errors separately.
         signalClient.sendAnswer(answer);
       } catch (_) {
+        if (failure != null) events.emit(NegotiationStepEvent(failure));
         logger.severe('[$objectId] Failed to createAnswer()');
       }
     })
@@ -1783,6 +1792,7 @@ extension EngineInternalMethods on Engine {
     try {
       await transceiver.setCodecPreferences(matched);
     } catch (e) {
+      if (kind == 'video') events.emit(const NegotiationStepEvent(NegotiationStep.codecPreferencesFailed));
       logger.warning('setCodecPreferences failed: $e');
     }
   }

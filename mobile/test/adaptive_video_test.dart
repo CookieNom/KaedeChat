@@ -19,12 +19,32 @@ class _Video extends Mock implements LocalVideoTrack {}
 
 class _MediaTrack extends Mock implements rtc.MediaStreamTrack {}
 
+class _Receiver extends Mock implements rtc.RTCRtpReceiver {}
+
 class _Sender extends Mock implements rtc.RTCRtpSender {}
 
 class _Publication extends Mock
     implements LocalTrackPublication<LocalVideoTrack> {}
 
 void main() {
+  testWidgets('a stalled receiver cannot block stats after a rejoin',
+      (tester) async {
+    final old = _Receiver();
+    final pending = Completer<List<rtc.StatsReport>>();
+    when(old.getStats).thenAnswer((_) => pending.future);
+    final sample = readVideoReceiverStats(old);
+    await tester.pump(VideoPolicy.sample);
+    expect(await sample, isEmpty);
+
+    final replacement = _Receiver();
+    final report =
+        rtc.StatsReport('new', 'inbound-rtp', 1, {'framesDecoded': 1});
+    when(replacement.getStats).thenAnswer((_) async => [report]);
+    expect(await readVideoReceiverStats(replacement), [report]);
+    pending.completeError(StateError('old receiver closed'));
+    await tester.pump();
+  });
+
   test('initial SDK encodings reserve the compatible ladder before premium RTP',
       () async {
     final room = _Room();

@@ -17,6 +17,7 @@ import 'package:kaede_mobile/src/api/rtc_routing.dart';
 import 'package:kaede_mobile/src/api/stage_instances_repository.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/app/providers.dart';
+import 'package:kaede_mobile/src/auth/session_vault.dart';
 import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
@@ -32,6 +33,17 @@ import 'package:kaede_mobile/src/platform/voice_background_service.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:livekit_client/livekit_client.dart';
 import 'package:permission_handler/permission_handler.dart' as permissions;
+
+@visibleForTesting
+String? previousVoiceConnection(String value, String scope) {
+  final parts = value.split('|');
+  if (parts.length != 2 ||
+      parts.first != scope ||
+      !RegExp(r'^[a-zA-Z0-9_-]{43}$').hasMatch(parts.last)) {
+    return null;
+  }
+  return parts.last;
+}
 
 final voiceSessionProvider = ChangeNotifierProvider<VoiceSession>((ref) {
   final controller = ref.watch(mobileControllerProvider.notifier);
@@ -661,6 +673,52 @@ final class VoiceSession extends ChangeNotifier {
 
   AudioPlayer? _soundboardPlayer;
   String? _connectionId;
+  int? _grantGeneration;
+  String? _pendingRecoveryId;
+  bool _restoring = false;
+  Timer? _recoveryTimer;
+  int _recoveryAttempts = 0;
+  DateTime? _lastRecovery;
+
+  static const _resumeKey = 'kaede.voice.resume.v1';
+  final _storage = const SessionVault().storage;
+
+  Future<String?> _readPrevious(String scope) async {
+    try {
+      final value = await _storage.read(key: _resumeKey);
+      if (value == null) return null;
+      return previousVoiceConnection(value, scope);
+    } on Object {
+      return null;
+    }
+  }
+
+  Future<void> _savePrevious(String? value) async {
+    try {
+      await _storage.write(key: _resumeKey, value: value);
+    } on Object {
+      // Storage may be locked. A live session can still recover in memory.
+    }
+  }
+
+  Future<void> reconnect() async {
+    final target = _channel;
+    if (target == null ||
+        _connecting ||
+        _restoring ||
+        !connected ||
+        _disposed) {
+      return;
+    }
+    _recoveryAttempts = 0;
+    await connect(target, callRef: _callRef, force: true);
+  }
+
+  void _cancelRecovery() {
+    _recoveryTimer?.cancel();
+    _recoveryTimer = null;
+  }
+
   String? _activeElsewhereClient;
   EntityRef? _endedCallRef;
   static const _backgroundServiceError =
@@ -784,7 +842,8 @@ final class VoiceSession extends ChangeNotifier {
         recoverableDisconnect: _recoverableDisconnect,
       );
   bool get joined => phase == VoiceConnectionPhase.connected || reconnecting;
-  bool get reconnecting => phase == VoiceConnectionPhase.reconnecting;
+  bool get reconnecting =>
+      _restoring || phase == VoiceConnectionPhase.reconnecting;
   bool get muted => _muted;
   bool get deafened => _deafened;
   bool get camera => _camera;
@@ -973,7 +1032,7 @@ final class VoiceSession extends ChangeNotifier {
     bool takeover = false,
   }) async {
     if (!force &&
-        (_connecting || connected) &&
+        (_connecting || connected || _restoring) &&
         _channel?.ref == target.ref &&
         _callRef == callRef) {
       return;
@@ -982,18 +1041,35 @@ final class VoiceSession extends ChangeNotifier {
     _initialMicrophoneStarting = false;
     final requestedCamera = _camera;
     final generation = ++_generation;
-    if (_connectionId == null || takeover) {
-      final random = Random.secure();
-      _connectionId = base64UrlEncode(
-        List<int>.generate(32, (_) => random.nextInt(256)),
-      ).replaceAll('=', '');
+    _cancelRecovery();
+    final sameRoom = _channel?.ref == target.ref && _callRef == callRef;
+    final previous = sameRoom && !takeover ? _connectionId : null;
+    if (!sameRoom || takeover) {
+      _connectionId = null;
+      _grantGeneration = null;
     }
+    final automatic = sameRoom && force && !takeover && _recoveryAttempts > 0;
+    if (!automatic) {
+      _recoveryAttempts = 0;
+      _pendingRecoveryId = null;
+    }
+    _restoring = automatic || (force && !takeover && sameRoom && connected);
+    final user = _participantUser(target, null)?.ref.wire;
+    final scope =
+        user == null ? null : '$user/${target.ref.wire}/${callRef?.wire ?? ''}';
+    final random = Random.secure();
+    final connectionId = _pendingRecoveryId ??
+        base64UrlEncode(
+          List<int>.generate(32, (_) => random.nextInt(256)),
+        ).replaceAll('=', '');
+    if (automatic) _pendingRecoveryId = connectionId;
     // Keep Android's existing foreground service across a replacement room.
     // Once backgrounded we cannot stop and restart it or add capture types.
     final recovering = force &&
         !takeover &&
         _recoverableDisconnect &&
-        _room?.connectionState == ConnectionState.disconnected &&
+        (_room?.connectionState == ConnectionState.disconnected ||
+            _room?.connectionState == ConnectionState.reconnecting) &&
         _channel?.ref == target.ref &&
         _callRef == callRef;
     final isAndroid =
@@ -1023,6 +1099,7 @@ final class VoiceSession extends ChangeNotifier {
     EventsListener<RoomEvent>? candidateEvents;
     var backgroundServiceStarted = retainService;
     var connectedSuccessfully = false;
+    Duration? retryDelay;
     var step = 'start_voice';
     try {
       final serviceAction = resolveVoiceServiceAction(
@@ -1103,22 +1180,36 @@ final class VoiceSession extends ChangeNotifier {
       step = 'request_voice_grant';
       final routing = await rtcHintsFuture;
       if (generation != _generation) return;
+      final previousId = previous ??
+          (takeover || scope == null ? null : await _readPrevious(scope));
+      if (generation != _generation) return;
       final grant = callRef == null
           ? await _repository.voiceToken(
               target.ref,
               senderDeviceId: e2ee?.deviceId,
-              connectionId: _connectionId!,
+              connectionId: connectionId,
+              previousConnectionId: previousId,
+              recoveryGeneration: automatic ? _grantGeneration : null,
               takeover: takeover,
               routing: routing,
             )
           : await _repository.callVoiceToken(
               callRef,
               senderDeviceId: e2ee?.deviceId,
-              connectionId: _connectionId!,
+              connectionId: connectionId,
+              previousConnectionId: previousId,
+              recoveryGeneration: automatic ? _grantGeneration : null,
               takeover: takeover,
               routing: routing,
             );
       if (generation != _generation) return;
+      _pendingRecoveryId = null;
+      _connectionId = connectionId;
+      _grantGeneration = grant['generation'] as int?;
+      if (scope != null) {
+        await _savePrevious('$scope|$connectionId');
+        if (generation != _generation) return;
+      }
       final url = '${grant['url'] ?? ''}';
       final token = '${grant['token'] ?? ''}';
       if (url.isEmpty || token.isEmpty) {
@@ -1218,9 +1309,27 @@ final class VoiceSession extends ChangeNotifier {
       );
       final events = candidateEvents = room.createListener();
       events
+        ..on<NegotiationStepEvent>((event) {
+          if (_room != room && candidate != room) return;
+          DebugLog.instance
+              .record(DebugEvent.voiceNegotiation, step: event.step.name);
+        })
+        ..on<RoomAttemptReconnectEvent>((event) {
+          if (_room != room) return;
+          DebugLog.instance.record(DebugEvent.voiceReconnectAttempt,
+              step: event.reason, attempt: event.attempt);
+        })
         ..on<RoomReconnectingEvent>((_) {
           if (_room != room) return;
+          DebugLog.instance.record(DebugEvent.voiceRoom, step: 'reconnecting');
           _recoverableDisconnect = true;
+          _recoveryTimer ??= Timer(const Duration(seconds: 30), () {
+            _recoveryTimer = null;
+            if (_room == room &&
+                room.connectionState == ConnectionState.reconnecting) {
+              unawaited(_recoverDisconnectedRoom(room));
+            }
+          });
           _micSignal.dismiss();
           _feedback.dismiss();
           _error = L10n
@@ -1229,6 +1338,8 @@ final class VoiceSession extends ChangeNotifier {
         })
         ..on<RoomReconnectedEvent>((_) {
           if (_room != room) return;
+          DebugLog.instance.record(DebugEvent.voiceRoom, step: 'reconnected');
+          _cancelRecovery();
           _recoverableDisconnect = false;
           _error = null;
           notifyListeners();
@@ -1237,6 +1348,8 @@ final class VoiceSession extends ChangeNotifier {
         })
         ..on<RoomDisconnectedEvent>((event) {
           if (_room != room) return;
+          DebugLog.instance.record(DebugEvent.voiceRoom,
+              step: 'disconnected_${event.reason?.name ?? 'unknown'}');
           final recoverable = voiceDisconnectIsRecoverable(event.reason);
           if (!recoverable) {
             unawaited(_finishTerminalDisconnect(room, event.reason));
@@ -1249,6 +1362,9 @@ final class VoiceSession extends ChangeNotifier {
           unawaited(_recoverDisconnectedRoom(room));
         })
         ..on<ParticipantConnectedEvent>((_) {
+          if (_room == room) {
+            DebugLog.instance.record(DebugEvent.voiceRoom, step: 'peerJoined');
+          }
           if (_audibleRoom == room && !_deafened && !_recoverableDisconnect) {
             unawaited(_playCue('join'));
           }
@@ -1256,6 +1372,9 @@ final class VoiceSession extends ChangeNotifier {
           unawaited(refreshOccupancy());
         })
         ..on<ParticipantDisconnectedEvent>((_) {
+          if (_room == room) {
+            DebugLog.instance.record(DebugEvent.voiceRoom, step: 'peerLeft');
+          }
           if (_audibleRoom == room && !_deafened && !_recoverableDisconnect) {
             unawaited(_playCue('leave'));
           }
@@ -1264,8 +1383,17 @@ final class VoiceSession extends ChangeNotifier {
         })
         ..on<ActiveSpeakersChangedEvent>(
             (event) => _observeSpeakers(room, event.speakers))
+        ..on<TrackSubscriptionExceptionEvent>((event) {
+          if (_room != room) return;
+          DebugLog.instance.record(DebugEvent.voiceSubscriptionFailed,
+              step: event.reason.name);
+        })
         ..on<TrackSubscribedEvent>((event) {
           if (_room != room) return;
+          if (event.publication.source == TrackSource.camera) {
+            DebugLog.instance
+                .record(DebugEvent.voiceCamera, step: 'subscribed');
+          }
           if (event.track is RemoteAudioTrack) {
             if (_deafened) unawaited(event.publication.disable());
             unawaited(_applyVolume(
@@ -1276,8 +1404,17 @@ final class VoiceSession extends ChangeNotifier {
           }
           notifyListeners();
         })
-        ..on<TrackUnsubscribedEvent>((_) => _roomChanged(room))
+        ..on<TrackUnsubscribedEvent>((event) {
+          if (_room == room && event.publication.source == TrackSource.camera) {
+            DebugLog.instance
+                .record(DebugEvent.voiceCamera, step: 'unsubscribed');
+          }
+          _roomChanged(room);
+        })
         ..on<LocalTrackPublishedEvent>((event) {
+          if (_room == room && event.publication.source == TrackSource.camera) {
+            DebugLog.instance.record(DebugEvent.voiceCamera, step: 'published');
+          }
           if (_room == room &&
               event.publication.source == TrackSource.microphone) {
             if (event.publication.track case final LocalAudioTrack track) {
@@ -1362,6 +1499,7 @@ final class VoiceSession extends ChangeNotifier {
       candidate = null;
       candidateEvents = null;
       connectedSuccessfully = true;
+      _restoring = false;
       _retryJoinOnResume = false;
       _audibleRoom = room;
       _connecting = false;
@@ -1413,7 +1551,7 @@ final class VoiceSession extends ChangeNotifier {
         DebugLog.instance
             .record(DebugEvent.voiceJoinFailed, step: step, error: exception);
         // A network outage may outlast the background recovery attempt.
-        if (recovering &&
+        if (automatic &&
             !_appActive &&
             (exception is! KaedeException ||
                 exception.status == 0 ||
@@ -1422,11 +1560,28 @@ final class VoiceSession extends ChangeNotifier {
         }
         final error = _friendly(exception, step: step);
         if (_room != null) await _disposeRoom(notify: false);
+        if (generation != _generation) return;
         ++_microphoneGeneration;
         _canSpeak = false;
         _canStream = false;
         _recoverableDisconnect = false;
         _error = error;
+        _restoring = false;
+        if (automatic &&
+            _appActive &&
+            _recoveryAttempts < 3 &&
+            step == 'request_voice_grant' &&
+            exception is KaedeException &&
+            (exception.status == 0 || exception.status >= 500)) {
+          final backoff = Duration(seconds: 1 << _recoveryAttempts);
+          final requested = exception.retryAfter ?? Duration.zero;
+          if (requested <= const Duration(seconds: 15)) {
+            _error = L10n
+                .current.ui_voice_connection_interrupted_reconnecting_6458068c;
+            _restoring = true;
+            retryDelay = requested > backoff ? requested : backoff;
+          }
+        }
       }
     } finally {
       if (candidate != null) {
@@ -1442,10 +1597,16 @@ final class VoiceSession extends ChangeNotifier {
         if (!connectedSuccessfully && backgroundServiceStarted) {
           await _setBackgroundServiceActive(false);
         }
-        if (_connecting) {
+        if (generation == _generation && !connectedSuccessfully) {
           _connecting = false;
-          notifyListeners();
-        } else if (!connectedSuccessfully) {
+          if (retryDelay != null) {
+            _recoveryTimer = Timer(retryDelay, () {
+              _recoveryTimer = null;
+              if (_disposed || generation != _generation || _connecting) return;
+              _recoveryAttempts++;
+              unawaited(connect(target, callRef: callRef, force: true));
+            });
+          }
           notifyListeners();
         }
       }
@@ -1754,7 +1915,11 @@ final class VoiceSession extends ChangeNotifier {
   Future<void> toggleCamera() async {
     if (!_canStream) return;
     final next = !_camera;
+    DebugLog.instance.record(DebugEvent.voiceCamera,
+        step: next ? 'startRequested' : 'stopRequested');
     if (next && !(await permissions.Permission.camera.request()).isGranted) {
+      DebugLog.instance
+          .record(DebugEvent.voiceCamera, step: 'permissionDenied');
       _error = L10n.current.ui_camera_access_was_not_granted_d30811e7;
       notifyListeners();
       return;
@@ -1774,6 +1939,10 @@ final class VoiceSession extends ChangeNotifier {
         ),
       );
       if (_room == room) _camera = next;
+    } on Object catch (error) {
+      DebugLog.instance.record(DebugEvent.voiceCamera,
+          step: next ? 'startFailed' : 'stopFailed', error: error);
+      rethrow;
     } finally {
       if (_room == room && !_camera) {
         await _activateBackgroundService(room, camera: false);
@@ -2365,11 +2534,23 @@ final class VoiceSession extends ChangeNotifier {
     final call = _callRef;
     if (target == null ||
         _room != room ||
-        room.connectionState != ConnectionState.disconnected ||
+        (room.connectionState != ConnectionState.disconnected &&
+            room.connectionState != ConnectionState.reconnecting) ||
         !_recoverableDisconnect ||
         _connecting) {
       return;
     }
+    final now = DateTime.now();
+    if (_lastRecovery == null ||
+        now.difference(_lastRecovery!) > const Duration(minutes: 1)) {
+      _recoveryAttempts = 0;
+    }
+    if (_recoveryAttempts >= 3) {
+      await leave(reason: 'Voice could not reconnect. Join again to retry.');
+      return;
+    }
+    _lastRecovery = now;
+    _recoveryAttempts++;
     await connect(target, callRef: call, force: true);
   }
 
@@ -2555,7 +2736,13 @@ final class VoiceSession extends ChangeNotifier {
     _retryJoinOnResume = false;
     _activeElsewhereClient = null;
     _endedCallRef = null;
+    _cancelRecovery();
+    _recoveryAttempts = 0;
     _connectionId = null;
+    _grantGeneration = null;
+    _pendingRecoveryId = null;
+    _restoring = false;
+    unawaited(_savePrevious(null));
     _error = voiceDisconnectMessage(reason);
     _notify();
     await disposeVoiceRoomResources(
@@ -2601,6 +2788,8 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   Future<void> leave({String? reason}) async {
+    _cancelRecovery();
+    _retryJoinOnResume = false;
     ++_microphoneGeneration;
     _initialMicrophoneStarting = false;
     final generation = ++_generation;
@@ -2625,7 +2814,13 @@ final class VoiceSession extends ChangeNotifier {
     _retryJoinOnResume = false;
     _activeElsewhereClient = null;
     _endedCallRef = null;
+    _cancelRecovery();
+    _recoveryAttempts = 0;
     _connectionId = null;
+    _grantGeneration = null;
+    _pendingRecoveryId = null;
+    _restoring = false;
+    unawaited(_savePrevious(null));
     _error = reason;
     notifyListeners();
   }
@@ -2805,6 +3000,10 @@ final class VoiceSession extends ChangeNotifier {
   }
 
   String _friendly(Object exception, {required String step}) {
+    if (exception is KaedeException &&
+        exception.code == 'VOICE_SESSION_ENDED') {
+      return 'This voice session ended. Join again to start a new connection.';
+    }
     if (exception is KaedeException || exception is UserInputException) {
       return userFacingError(exception);
     }
@@ -2821,6 +3020,7 @@ final class VoiceSession extends ChangeNotifier {
 
   @override
   void dispose() {
+    _cancelRecovery();
     _disposed = true;
     videoPip.dispose();
     _occupancyTimer?.cancel();

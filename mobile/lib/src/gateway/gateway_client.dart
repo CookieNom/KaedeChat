@@ -405,11 +405,17 @@ final class GatewayClient {
         'encoding': 'json'
       },
     );
-    final socket = _socketConnector(uri);
-    _socket = socket;
+    final timer = Stopwatch()..start();
+    late final WebSocketChannel socket;
     try {
+      socket = _socketConnector(uri);
+      _socket = socket;
       await socket.ready.timeout(transportReadyTimeout);
-    } on Object {
+    } on Object catch (error) {
+      if (!_closed && generation == _generation) {
+        DebugLog.instance.record(DebugEvent.gatewayFailed,
+            step: 'open', elapsed: timer.elapsed, error: error);
+      }
       if (generation == _generation) await _disconnectTransport();
       rethrow;
     }
@@ -417,6 +423,8 @@ final class GatewayClient {
       await socket.sink.close();
       return;
     }
+    DebugLog.instance.record(DebugEvent.gatewayTransport,
+        step: 'open', elapsed: timer.elapsed);
     _malformedFrames = 0;
     _subscription = socket.stream.listen(
       (value) => unawaited(
@@ -426,6 +434,8 @@ final class GatewayClient {
       ),
       onDone: () {
         if (_closed || generation != _generation) return;
+        DebugLog.instance.record(DebugEvent.gatewayClosed,
+            elapsed: timer.elapsed, closeCode: socket.closeCode);
         if (socket.closeCode == GatewayCloseCode.invalidSequence.value) {
           _sessionId = null;
           _sequence = null;
@@ -444,13 +454,20 @@ final class GatewayClient {
           minimumDelay: close.retryAfter,
         ));
       },
-      onError: (_) => unawaited(_reconnect(generation,
-          reason: 'Could not reach realtime updates. Retrying…')),
+      onError: (Object error) {
+        if (_closed || generation != _generation) return;
+        DebugLog.instance.record(DebugEvent.gatewayFailed,
+            step: 'stream', elapsed: timer.elapsed, error: error);
+        unawaited(_reconnect(generation,
+            reason: 'Could not reach realtime updates. Retrying…'));
+      },
       cancelOnError: true,
     );
     _sessionReadyWatchdog?.cancel();
     _sessionReadyWatchdog = Timer(sessionReadyTimeout, () {
       if (_closed || generation != _generation || _health.isConnected) return;
+      DebugLog.instance.record(DebugEvent.gatewayFailed,
+          step: 'sessionTimeout', elapsed: timer.elapsed);
       unawaited(_reconnect(
         generation,
         reason: 'Realtime updates did not respond. Retrying…',
@@ -501,7 +518,9 @@ final class GatewayClient {
     });
     try {
       socket.sink.add(payload);
-    } on Object {
+    } on Object catch (error) {
+      DebugLog.instance
+          .record(DebugEvent.gatewayFailed, step: 'voiceSend', error: error);
       unawaited(_reconnect(
         _generation,
         reason: 'Could not send a realtime voice update. Reconnecting…',
@@ -567,7 +586,10 @@ final class GatewayClient {
         return;
       }
       final token = currentTokens.accessToken;
-      if (_sessionId != null && _sequence != null) {
+      final resume = _sessionId != null && _sequence != null;
+      DebugLog.instance.record(DebugEvent.gatewayTransport,
+          step: resume ? 'resume' : 'identify');
+      if (resume) {
         _send(GatewayOp.resume, <String, Object?>{
           'token': token,
           'heartbeat_auth': true,
@@ -598,6 +620,7 @@ final class GatewayClient {
       return;
     }
     if (op == GatewayOp.reconnect.value) {
+      DebugLog.instance.record(DebugEvent.gatewayTransport, step: 'reconnect');
       await _reconnect(
         generation,
         reason: 'The server requested a realtime reconnect…',
@@ -605,6 +628,8 @@ final class GatewayClient {
       return;
     }
     if (op == GatewayOp.invalidSession.value) {
+      DebugLog.instance
+          .record(DebugEvent.gatewayTransport, step: 'invalidSession');
       _sessionId = null;
       _sequence = null;
       await _reconnect(
@@ -701,6 +726,8 @@ final class GatewayClient {
     _heartbeat = Timer(_heartbeatCadence, () {
       if (_closed || generation != _generation) return;
       if (_awaitingHeartbeatAck || _renewingToken) {
+        DebugLog.instance.record(DebugEvent.gatewayFailed,
+            step: _renewingToken ? 'renewalTimeout' : 'heartbeatTimeout');
         unawaited(_reconnect(
           generation,
           reason: 'Realtime updates stopped responding. Reconnecting…',
@@ -731,8 +758,10 @@ final class GatewayClient {
       }
       _tokens = current;
       _sendHeartbeat(generation, token: current.accessToken);
-    } on Object {
+    } on Object catch (error) {
       if (_closed || generation != _generation) return;
+      DebugLog.instance.record(DebugEvent.gatewayFailed,
+          step: 'heartbeatRenewal', error: error);
       _refreshTokens = true;
       unawaited(_reconnect(generation));
     } finally {
@@ -750,7 +779,9 @@ final class GatewayClient {
     });
     try {
       socket.sink.add(payload);
-    } on Object {
+    } on Object catch (error) {
+      DebugLog.instance
+          .record(DebugEvent.gatewayFailed, step: 'send', error: error);
       // A timer or UI action can race a transport close. Route that failure
       // through the one generation-fenced reconnect supervisor instead of
       // surfacing an unhandled asynchronous exception.
@@ -803,11 +834,15 @@ final class GatewayClient {
       final delay = minimumDelay != null && minimumDelay > backoff
           ? minimumDelay
           : backoff;
+      DebugLog.instance
+          .record(DebugEvent.gatewayRetry, attempt: attempt + 1, delay: delay);
       minimumDelay = null;
       await Future<void>.delayed(delay);
       if (_closed || expectedGeneration != _generation) return;
+      var obtainingTokens = true;
       try {
         final current = await tokens(_refreshTokens);
+        obtainingTokens = false;
         if (current == null || _closed || expectedGeneration != _generation) {
           return;
         }
@@ -820,7 +855,11 @@ final class GatewayClient {
         expectedGeneration = ++_generation;
         await _openTransport(current, expectedGeneration);
         return;
-      } on Object {
+      } on Object catch (error) {
+        if (obtainingTokens && !_closed && expectedGeneration == _generation) {
+          DebugLog.instance
+              .record(DebugEvent.gatewayFailed, step: 'tokens', error: error);
+        }
         // A failed token refresh or DNS/TLS/WebSocket handshake has no callback to
         // schedule another attempt. Keep this single supervisor alive and
         // carry forward the generation created by the failed transport.

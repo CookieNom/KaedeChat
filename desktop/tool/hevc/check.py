@@ -33,7 +33,7 @@ vvc = b64decode(
 )
 
 
-def decode(header: bytes, data: bytes) -> bytes:
+def decode(header: bytes, data: bytes, expected_backend: str = "") -> bytes:
     stream = (
         packet(header)
         + packet(pack("<q", 12345) + data)
@@ -42,9 +42,13 @@ def decode(header: bytes, data: bytes) -> bytes:
         + packet(b"\x00")
         + packet(b"") * 2
     )
-    reply = run(
+    result = run(
         [argv[1]], input=stream, capture_output=True, check=True, timeout=10
-    ).stdout
+    )
+    reply = result.stdout
+    if expected_backend:
+        marker = f"Decoded frame: {expected_backend}".encode()
+        assert marker in result.stderr.splitlines(), result.stderr.decode(errors="replace")
     frames = []
     while reply:
         (size,) = unpack_from("<I", reply)
@@ -62,7 +66,10 @@ def main() -> None:
     assert len(red) == 16 + 128 * 128 * 3 // 2
     assert red[16 + 128 * 128 * 5 // 4] > 220
 
-    frame = decode(pack("<4BII", 0, 1, 1, 1, 640, 1440) + config, sample)
+    header = pack("<4BII", 0, 1, 1, 1, 640, 1440) + config
+    frame = decode(header, sample, argv[2] if len(argv) > 2 else "")
+    cpu = decode(b"\x80" + header[1:], sample, "software")
+    assert cpu[:16] == frame[:16]
     width, height, pts = unpack_from("<IIq", frame)
     assert (width, height, pts) == (568, 1280, 12345)
     area = width * height

@@ -177,7 +177,7 @@
   } from '$lib/chat/reconcile';
   import { compareEntityRefs, entityKey, entityRef, matchesEntityRef } from '$lib/chat/refs';
   import { interactionResponses } from '$lib/chat/interaction-responses.svelte';
-  import { buildTimeline, withInteractionResponses } from '$lib/chat/timeline';
+  import { buildTimeline, hasSentSince, withInteractionResponses } from '$lib/chat/timeline';
   import { loadMessageHistory } from '$lib/chat/message-history';
   import { createTypingState } from '$lib/chat/typing';
   import type {
@@ -1110,6 +1110,20 @@
       )
     );
   }
+  // Sending and catching up can complete in either order.
+  $effect(() => {
+    if (
+      visitReadRef &&
+      currentUser &&
+      !manualUnreadPaused &&
+      !currentReadState?.unread &&
+      hasSentSince(messages, visitReadRef, currentUser)
+    ) {
+      visitReadRef = null;
+      visitReadInclusive = false;
+    }
+  });
+
   const timeline = $derived(
     withInteractionResponses(
       buildTimeline(

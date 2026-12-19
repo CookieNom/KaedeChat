@@ -535,6 +535,19 @@ export class VoiceSession extends EventTarget {
   #nativeSpeakingUntil = 0;
   #nativeSpeechFrames = 0;
   #nativeRoomJoined = false;
+  #watchdog?: ReturnType<typeof setTimeout>;
+  #closingRoom?: Room;
+
+  #watchTransport(reconnecting: boolean) {
+    if (!reconnecting) {
+      clearTimeout(this.#watchdog);
+      this.#watchdog = undefined;
+    } else if (this.#watchdog === undefined) {
+      this.#watchdog = setTimeout(() => {
+        this.dispatchEvent(new Event('transportlost'));
+      }, 30_000);
+    }
+  }
   #nativeRemoteParticipants: VoiceParticipant[] = [];
   #nativePrioritySpeakers = new Set<string>();
   #activeSpeakers = new Set<string>();
@@ -757,14 +770,32 @@ export class VoiceSession extends EventTarget {
       if (this.room !== room) return;
       this.#observeOverlap();
       changed();
+      this.#watchTransport(true);
       desktopDiagnostics.record('voice', 'state.reconnecting', {}, 'warn');
     });
     room.on(RoomEvent.Reconnected, () => {
       if (this.room !== room) return;
+      this.#watchTransport(false);
+      this.dispatchEvent(new Event('transportrestored'));
       desktopDiagnostics.record('voice', 'state.reconnected', {}, 'info');
     });
     room.on(RoomEvent.Disconnected, (reason) => {
-      if (this.room !== room) return;
+      if (this.room !== room || this.#closingRoom === room || !this.connected) return;
+      this.#watchTransport(false);
+      const recoverable =
+        reason === undefined ||
+        [
+          DisconnectReason.UNKNOWN_REASON,
+          DisconnectReason.SERVER_SHUTDOWN,
+          DisconnectReason.MIGRATION,
+          DisconnectReason.SIGNAL_CLOSE,
+          DisconnectReason.CONNECTION_TIMEOUT,
+          DisconnectReason.MEDIA_FAILURE
+        ].includes(reason);
+      const audio = {
+        microphone: this.microphone && !this.pushToTalkRequired,
+        deafened: this.deafened
+      };
       desktopDiagnostics.record(
         'voice',
         'disconnected',
@@ -794,6 +825,9 @@ export class VoiceSession extends EventTarget {
       }
       this.#activeSpeakers.clear();
       this.#changed();
+      this.dispatchEvent(
+        new CustomEvent(recoverable ? 'transportlost' : 'transportended', { detail: audio })
+      );
     });
     return room;
   }
@@ -801,8 +835,10 @@ export class VoiceSession extends EventTarget {
   async connect(
     grant: VoiceToken,
     channel: VoiceChannelPolicy,
-    encryptionKey?: ArrayBuffer
+    encryptionKey?: ArrayBuffer,
+    audio?: { microphone: boolean; deafened: boolean }
   ): Promise<void> {
+    this.#watchTransport(false);
     ++this.#microphoneGeneration;
     this.#mediaQuality = loadMediaQuality();
     this.#pushToTalkDesired = false;
@@ -910,7 +946,9 @@ export class VoiceSession extends EventTarget {
       }
 
       const micStartedAt = performance.now();
-      if (grant.can_speak && grant.can_use_vad) {
+      const openMic =
+        grant.can_speak && grant.can_use_vad && !audio?.deafened && (audio?.microphone ?? true);
+      if (openMic) {
         if (generation !== this.#connectGeneration) return;
         await candidate.localParticipant.setMicrophoneEnabled(true);
         if (generation !== this.#connectGeneration) {
@@ -968,7 +1006,14 @@ export class VoiceSession extends EventTarget {
         video_quality_mode: expected.video_quality_mode
       };
       this.moveSessionId = grant.move_session_id ?? null;
-      this.microphone = grant.can_speak && grant.can_use_vad;
+      this.microphone = openMic;
+      this.deafened = audio?.deafened ?? false;
+      if (audio && !openMic) {
+        this.#setBrowserDeafened(this.deafened);
+        void this.#publishVoiceState({ self_mute: true, self_deaf: this.deafened }).catch(
+          () => undefined
+        );
+      }
     } catch (caught) {
       if (generation !== this.#connectGeneration) return;
       desktopDiagnostics.record(
@@ -1077,6 +1122,10 @@ export class VoiceSession extends EventTarget {
       const status = await nativeInvoke<NativeVoiceStatus>('native_voice_status');
       if (this.#nativePoll !== timer) return;
       const wasReconnecting = this.connecting;
+      const wasWatching = this.#watchdog !== undefined;
+      this.#watchTransport(status.state === 'reconnecting');
+      if (wasWatching && (status.state === 'connected' || status.state === 'media_error'))
+        this.dispatchEvent(new Event('transportrestored'));
       const wasConnected = this.connected;
       this.connected = status.state === 'connected' || status.state === 'media_error';
       this.connecting = status.state === 'connecting' || status.state === 'reconnecting';
@@ -1148,7 +1197,10 @@ export class VoiceSession extends EventTarget {
           )
         : statusFallback;
       if (status.state === 'disconnected' || status.state === 'failed') {
-        if (this.#nativeRoomJoined) playCallSound('leave');
+        if (this.#nativeRoomJoined) {
+          playCallSound('leave');
+          this.dispatchEvent(new Event(status.recoverable ? 'transportlost' : 'transportended'));
+        }
         this.#nativeRoomJoined = false;
         this.encrypted = null;
         this.moveSessionId = null;
@@ -1752,6 +1804,7 @@ export class VoiceSession extends EventTarget {
   }
 
   async disconnect(): Promise<void> {
+    this.#watchTransport(false);
     ++this.#microphoneGeneration;
     const generation = ++this.#connectGeneration;
     this.cameraSwitching = false;
@@ -1789,6 +1842,7 @@ export class VoiceSession extends EventTarget {
       return;
     }
     const activeRoom = this.room;
+    this.#closingRoom = activeRoom;
     const candidateRoom = this.#candidateRoom;
     const activeWorker = this.#e2eeWorker;
     const candidateWorker = this.#candidateWorker;
@@ -1996,6 +2050,7 @@ export function attachVideo(
 ): { update: (next: VoiceTile) => void; destroy: () => void } {
   let canvas: HTMLCanvasElement | undefined;
   let drawn: NativeVideoFrame | undefined;
+  let cameraState: 'rendered' | 'failed' | undefined;
   let track: Track | undefined;
   let media: HTMLMediaElement | undefined;
   const update = (next: VoiceTile) => {
@@ -2018,6 +2073,7 @@ export function attachVideo(
     if (drawn === frame) return;
     drawn = frame;
     if (!frame) {
+      cameraState = undefined;
       canvas?.remove();
       canvas = undefined;
       return;
@@ -2028,9 +2084,27 @@ export function attachVideo(
     }
     if (canvas.width !== frame.width) canvas.width = frame.width;
     if (canvas.height !== frame.height) canvas.height = frame.height;
-    canvas
-      .getContext('2d')
-      ?.putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
+    const remoteCamera = !next.local && next.source === Track.Source.Camera;
+    let rendered = false;
+    try {
+      const context = canvas.getContext('2d');
+      if (context) {
+        context.putImageData(new ImageData(frame.rgba, frame.width, frame.height), 0, 0);
+        rendered = true;
+      }
+    } catch (error) {
+      if (!remoteCamera) throw error;
+    }
+    if (!remoteCamera) return;
+    const state = rendered ? 'rendered' : 'failed';
+    if (cameraState === state) return;
+    cameraState = state;
+    desktopDiagnostics.record(
+      'streaming',
+      rendered ? 'camera.remote_rendered' : 'camera.error',
+      { stage: 'remote_canvas', width: frame.width, height: frame.height },
+      rendered ? 'info' : 'warn'
+    );
   };
   update(tile);
   return {
@@ -2045,15 +2119,29 @@ export function attachVideo(
   };
 }
 
+let videoReadError: 'bridge' | 'invalid_packet' | undefined;
+
 export async function nextNativeVideoFrame(): Promise<DecodedNativeVideo | null> {
   const scale = window.devicePixelRatio || 1;
   const view = [Math.ceil(window.innerWidth * scale), Math.ceil(window.innerHeight * scale)];
-  const response = await nativeInvoke<ArrayBuffer | Uint8Array>('native_voice_next_video', {
-    view: view.every((size) => Number.isFinite(size) && size > 0) ? view : undefined
-  });
-  return decodeNativeVideoFrame(
-    response instanceof Uint8Array ? response : new Uint8Array(response)
-  );
+  let bytes: Uint8Array;
+  try {
+    const response = await nativeInvoke<ArrayBuffer | Uint8Array>('native_voice_next_video', {
+      view: view.every((size) => Number.isFinite(size) && size > 0) ? view : undefined
+    });
+    bytes = response instanceof Uint8Array ? response : new Uint8Array(response);
+  } catch (error) {
+    if (videoReadError !== 'bridge')
+      desktopDiagnostics.record('streaming', 'video.bridge_error', {}, 'warn');
+    videoReadError = 'bridge';
+    throw error;
+  }
+  if (!bytes.length) return null;
+  const frame = decodeNativeVideoFrame(bytes);
+  if (!frame && videoReadError !== 'invalid_packet')
+    desktopDiagnostics.record('streaming', 'video.invalid_packet', {}, 'warn');
+  videoReadError = frame ? undefined : 'invalid_packet';
+  return frame;
 }
 
 export function decodeNativeVideoFrame(bytes: Uint8Array): DecodedNativeVideo | null {

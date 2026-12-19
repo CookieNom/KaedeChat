@@ -256,6 +256,7 @@ pub enum VoiceStatus {
         screen_sharing: bool,
         camera_enabled: bool,
     },
+    TransportLost(String),
     Failed(String),
 }
 
@@ -1266,7 +1267,7 @@ async fn run_room(
     let mut camera_start: Option<PendingVideo<'_>> = None;
     let mut video_tick = time::interval(Duration::from_secs(2));
     video_tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-    let mut subscriptions = BTreeSet::new();
+    let mut subscriptions = RoomSubscriptions::default();
     let mut video_visible = true;
     let (preview_visible, _) = watch::channel(video_visible);
     let mut budget = VideoBudget::default();
@@ -1531,6 +1532,9 @@ async fn run_room(
                                             }
                                             let codec = publication.mime_type().to_ascii_lowercase();
                                             let codec = codec.strip_prefix("video/").unwrap_or("");
+                                            if publication.source() == TrackSource::Camera && state.received == 0 && stat.received.packets_received > 0 {
+                                                tracing::info!("remote camera packets received");
+                                            }
                                             let watching_premium = premium_codec(codec);
                                             if codec == "h265" && stat.inbound.frames_decoded > state.frames {
                                                 native_video_probe::observe_hevc_decoder(stat.inbound.power_efficient_decoder, &stat.inbound.decoder_implementation);
@@ -1675,6 +1679,7 @@ async fn run_room(
                             true
                         });
                         if video_visible == remote { continue; }
+                        tracing::info!(visible = remote, "remote video visibility changed");
                         video_visible = remote;
                         reconcile_video_subscriptions(&room, &mut subscriptions, &receiver_health, video_visible, &video_peers);
                     }
@@ -2003,10 +2008,19 @@ async fn run_room(
             }
             event = events.recv() => {
                 match event {
+                    Some(RoomEvent::TrackUnpublished { publication, .. }) => {
+                        if subscriptions.camera_states.remove(&publication.sid().to_string()).is_some() {
+                            tracing::info!("remote camera unpublished");
+                        }
+                    }
+                    Some(RoomEvent::TrackSubscriptionFailed { track_sid, .. }) => {
+                        let camera = subscriptions.cameras.contains_key(&track_sid.to_string());
+                        tracing::warn!(camera, "remote track subscription failed");
+                    }
                     Some(RoomEvent::TrackPublished { publication, .. }) => {
                         if publication.kind() == TrackKind::Audio {
                             let sid = publication.sid().to_string();
-                            if subscriptions.insert(sid) {
+                            if subscriptions.requested.insert(sid) {
                                 publication.set_subscribed(true);
                             }
                         } else {
@@ -2085,6 +2099,8 @@ async fn run_room(
                         });
                     }
                     Some(RoomEvent::TrackSubscribed { track: RemoteTrack::Video(track), publication, participant }) => {
+                        // A late subscription for a discarded variant must not replace the active reader.
+                        if !publication.is_desired() { continue; }
                         let screen_share = publication.source() == TrackSource::Screenshare;
                         let video_frames = video_frames.clone();
                         let slots = video_slots.clone();
@@ -2095,9 +2111,17 @@ async fn run_room(
                             let _ = reader.await;
                         }
                         let sid = publication.sid().to_string();
+                        let mut first_frame = subscriptions.cameras.get_mut(&sid).map(CameraStartup::new_reader);
+                        if first_frame.is_some() {
+                            tracing::info!("remote camera subscribed");
+                        }
                         let reader = tokio::spawn(async move {
                             let mut stream = NativeVideoStream::new(track.rtc_track());
                             while let Some(frame) = stream.next().await {
+                                if let Some(received) = first_frame.take() {
+                                    received.store(true, Ordering::Relaxed);
+                                    tracing::info!(width = frame.buffer.width(), height = frame.buffer.height(), "first remote camera frame decoded");
+                                }
                                 let Ok(slot) = slots.clone().acquire_owned().await else { break };
                                 // The SDK keeps the latest frame while other tracks take their turn.
                                 let frame = stream.next().now_or_never().flatten().unwrap_or(frame);
@@ -2115,6 +2139,10 @@ async fn run_room(
                             if let Some((_, reader)) = video_readers.remove(&key) {
                                 reader.abort();
                                 let _ = reader.await;
+                            }
+                            if let Some(camera) = subscriptions.cameras.get_mut(&publication.sid().to_string()) {
+                                tracing::info!("remote camera reader ended");
+                                camera.reader_ended(Instant::now());
                             }
                             let _ = video_frames.send(PendingRemoteVideo {
                                 participant: key.0, source: VideoFrameSource::remote(key.1),
@@ -2210,6 +2238,7 @@ async fn run_room(
                         }
                     }
                     Some(RoomEvent::ParticipantConnected(participant)) => {
+                        tracing::info!("voice peer joined");
                         // A new viewer needs our hints before its publishers choose codecs.
                         let identity = participant.identity().to_string();
                         video_peers.remove(&identity);
@@ -2222,6 +2251,7 @@ async fn run_room(
                         force_announce = true;
                     }
                     Some(RoomEvent::ParticipantDisconnected(participant)) => {
+                        tracing::info!("voice peer left");
                         let identity = participant.identity().to_string();
                         playback_mixer.remove_participant(&identity);
                         video_peers.remove(&identity);
@@ -2250,6 +2280,7 @@ async fn run_room(
                         }
                     }
                     Some(RoomEvent::Reconnecting) => {
+                        tracing::info!("voice reconnecting");
                         video_degraded.store(false, Ordering::Release);
                         video_peers.clear();
                         allow_h264.store(!encrypted, Ordering::Release);
@@ -2266,12 +2297,14 @@ async fn run_room(
                         let _ = status.send(VoiceStatus::Reconnecting);
                     }
                     Some(RoomEvent::Reconnected) => {
+                        tracing::info!("voice reconnected");
                         if encrypted {
                             video_peers.clear();
                             allow_h264.store(false, Ordering::Release);
                             force_announce = true;
                         }
-                        subscriptions.clear();
+                        subscriptions.requested.clear();
+                        subscriptions.camera_states.clear();
                         capability_tick.reset_immediately();
                         reconcile_video_subscriptions(&room, &mut subscriptions, &receiver_health, video_visible, &video_peers);
                         let _ = status.send(VoiceStatus::Connected {
@@ -2289,9 +2322,7 @@ async fn run_room(
                             break;
                         }
                         tracing::warn!(?reason, "voice room disconnected unexpectedly");
-                        let _ = status.send(VoiceStatus::Failed(
-                            disconnect_message(reason.into()).to_owned(),
-                        ));
+                        let _ = status.send(disconnect_status(reason.into()));
                         break;
                     }
                     None => {
@@ -2325,7 +2356,13 @@ async fn run_room(
     if let Err(error) = room.close().await {
         tracing::warn!(%error, "LiveKit room close failed");
     }
-    if !restart_requested {
+    // The UI polls status. Keep the cause available after media teardown.
+    if !restart_requested
+        && !matches!(
+            *status.borrow(),
+            VoiceStatus::Failed(_) | VoiceStatus::TransportLost(_)
+        )
+    {
         let _ = status.send(VoiceStatus::Disconnected);
     }
 }
@@ -3322,11 +3359,145 @@ fn encode_video_hints(
     encoded
 }
 
+#[derive(Default)]
+struct RoomSubscriptions {
+    requested: BTreeSet<String>,
+    cameras: BTreeMap<String, CameraStartup>,
+    camera_states: BTreeMap<String, &'static str>,
+}
+
+impl RoomSubscriptions {
+    fn update(
+        &mut self,
+        publication: &livekit::prelude::RemoteTrackPublication,
+        sid: &str,
+        wanted: bool,
+        skipped: Option<&'static str>,
+    ) {
+        if publication.source() == TrackSource::Camera {
+            let state = skipped.unwrap_or(if wanted { "selected" } else { "alternate" });
+            if self.camera_states.get(sid) != Some(&state) {
+                self.camera_states.insert(sid.to_owned(), state);
+                let mime = publication.mime_type().to_ascii_lowercase();
+                let codec = mime
+                    .strip_prefix("video/")
+                    .filter(|codec| {
+                        LEGACY_VIDEO_CODECS.contains(codec) || EXTENDED_VIDEO_CODECS.contains(codec)
+                    })
+                    .unwrap_or("unknown");
+                tracing::info!(state, codec, "remote camera publication");
+            }
+        }
+        if wanted && publication.source() == TrackSource::Camera {
+            let now = Instant::now();
+            let camera = self
+                .cameras
+                .entry(sid.to_owned())
+                .or_insert_with(|| CameraStartup::new(now));
+            if camera.retry_due(now) {
+                tracing::warn!("no first camera frame, renewing subscription");
+                // The SDK sends updates asynchronously. Clearing its desired flag
+                // makes the next reconciliation request a fresh receiver.
+                publication.set_subscribed(false);
+                return;
+            }
+        }
+        if wanted != self.requested.contains(sid) || wanted != publication.is_desired() {
+            if publication.source() == TrackSource::Camera {
+                tracing::info!(subscribe = wanted, "remote camera subscription requested");
+            }
+            publication.set_subscribed(wanted);
+        }
+    }
+}
+
+// A subscription request can be lost, and even an attached track may never decode.
+struct CameraStartup {
+    received: Arc<AtomicBool>,
+    deadline: Instant,
+    delay: Duration,
+}
+
+impl CameraStartup {
+    fn new(now: Instant) -> Self {
+        let delay = Duration::from_secs(8);
+        Self {
+            received: Arc::default(),
+            deadline: now + delay,
+            delay,
+        }
+    }
+
+    fn new_reader(&mut self) -> Arc<AtomicBool> {
+        self.received = Arc::default();
+        self.received.clone()
+    }
+
+    fn reader_ended(&mut self, now: Instant) {
+        if self.received.load(Ordering::Relaxed) {
+            *self = Self::new(now);
+        }
+    }
+
+    fn retry_due(&mut self, now: Instant) -> bool {
+        if self.received.load(Ordering::Relaxed) || now < self.deadline {
+            return false;
+        }
+        self.received = Arc::default();
+        self.delay = (self.delay * 2).min(Duration::from_mins(1));
+        self.deadline = now + self.delay;
+        true
+    }
+}
+
+// Use the same decision for subscription and diagnostics. Only fixed skip
+// reasons and recognized codec labels are recorded, never publisher text.
+fn receivable_video_mime(
+    publication: &livekit::prelude::RemoteTrackPublication,
+    visible: bool,
+    allow_h264: bool,
+    supported: impl FnOnce(&str) -> bool,
+) -> Result<String, &'static str> {
+    if !visible {
+        return Err("hidden");
+    }
+    if publication.source() == TrackSource::Camera && publication.is_muted() {
+        return Err("muted");
+    }
+    let mut mime = publication.mime_type().to_ascii_lowercase();
+    if !allow_h264 {
+        let name = publication.name();
+        let named_codec = name
+            .strip_prefix("kaede.video.v1:")
+            .and_then(|name| name.split_once(':'))
+            .filter(|(source, codec)| {
+                matches!(*source, "camera" | "screen_share")
+                    && (LEGACY_VIDEO_CODECS.contains(codec)
+                        || EXTENDED_VIDEO_CODECS.contains(codec))
+            })
+            .map(|(_, codec)| codec);
+        if mime == "video/h264" || named_codec == Some("h264") {
+            return Err("encrypted_h264_unavailable");
+        }
+        if mime.is_empty() {
+            let codec = named_codec.ok_or("missing_codec")?;
+            mime = format!("video/{codec}");
+        }
+    }
+    if mime == "video/h265" && !native_video_probe::hardware_hevc_decode() {
+        return Err("hevc_hardware_unavailable");
+    }
+    if !mime.is_empty() && !supported(&mime) {
+        return Err("unsupported_codec");
+    }
+    Ok(mime)
+}
+
 // Select one publication per logical source. Audio is explicitly retained when
 // automatic subscriptions are disabled, including independent share audio.
 fn reconcile_video_subscriptions(
     room: &Room,
-    subscribed: &mut BTreeSet<String>,
+    subscriptions: &mut RoomSubscriptions,
     receiver_health: &Mutex<BTreeMap<String, ReceiverHealth>>,
     video_visible: bool,
     peers: &BTreeMap<String, VideoPeer>,
@@ -3344,45 +3515,25 @@ fn reconcile_video_subscriptions(
     for participant in participants.values() {
         let publications = participant.track_publications();
         let mut selected = BTreeMap::new();
+        let mut skipped = BTreeMap::new();
         for publication in publications.values() {
             if publication.kind() == TrackKind::Audio {
                 next.insert(publication.sid().to_string());
                 continue;
             }
-            if !video_visible {
-                continue;
-            }
-            let mut mime = publication.mime_type().to_ascii_lowercase();
-            let name = publication.name();
-            if !allow_h264 {
-                let named_codec = name
-                    .strip_prefix("kaede.video.v1:")
-                    .and_then(|name| name.split_once(':'))
-                    .filter(|(source, codec)| {
-                        matches!(*source, "camera" | "screen_share")
-                            && (LEGACY_VIDEO_CODECS.contains(codec)
-                                || EXTENDED_VIDEO_CODECS.contains(codec))
-                    })
-                    .map(|(_, codec)| codec);
-                if mime == "video/h264" || named_codec == Some("h264") {
-                    continue;
-                }
-                if mime.is_empty() {
-                    let Some(codec) = named_codec else { continue };
-                    mime = format!("video/{codec}");
-                }
-            }
-            if mime == "video/h265" && !native_video_probe::hardware_hevc_decode() {
-                continue;
-            }
-            if !mime.is_empty()
-                && !capabilities
+            let mime = match receivable_video_mime(publication, video_visible, allow_h264, |mime| {
+                capabilities
                     .codecs
                     .iter()
-                    .any(|codec| codec.mime_type.eq_ignore_ascii_case(&mime))
-            {
-                continue;
-            }
+                    .any(|codec| codec.mime_type.eq_ignore_ascii_case(mime))
+            }) {
+                Ok(mime) => mime,
+                Err(reason) => {
+                    skipped.insert(publication.sid().to_string(), reason);
+                    continue;
+                }
+            };
+            let name = publication.name();
             let source = format!("{:?}", publication.source());
             // Software AV1 decoding is allowed; MIME support never authorizes
             // hardware AV1 publishing. Prefer AV1 only over an equivalent source.
@@ -3426,12 +3577,16 @@ fn reconcile_video_subscriptions(
         next.extend(selected.into_values().map(|(_, sid)| sid));
         for publication in publications.values() {
             let sid = publication.sid().to_string();
-            if next.contains(&sid) != subscribed.contains(&sid) {
-                publication.set_subscribed(next.contains(&sid));
-            }
+            subscriptions.update(
+                publication,
+                &sid,
+                next.contains(&sid),
+                skipped.get(&sid).copied(),
+            );
         }
     }
-    *subscribed = next;
+    subscriptions.cameras.retain(|sid, _| next.contains(sid));
+    subscriptions.requested = next;
 }
 
 // Dropping a pending chooser/camera future must also cancel its capture thread.
@@ -4700,6 +4855,18 @@ impl VoiceError {
     }
 }
 
+fn disconnect_status(reason: DisconnectReason) -> VoiceStatus {
+    let message = disconnect_message(reason).to_owned();
+    match reason {
+        DisconnectReason::ServerShutdown
+        | DisconnectReason::Migration
+        | DisconnectReason::SignalClose
+        | DisconnectReason::ConnectionTimeout
+        | DisconnectReason::MediaFailure => VoiceStatus::TransportLost(message),
+        _ => VoiceStatus::Failed(message),
+    }
+}
+
 fn disconnect_message(reason: DisconnectReason) -> &'static str {
     match reason {
         DisconnectReason::ClientInitiated => "You left voice.",
@@ -4848,6 +5015,28 @@ mod tests {
         assert!(removal.removed);
         assert!(removal.rgba.is_empty());
         Ok(())
+    }
+
+    #[test]
+    fn camera_retries_missing_subscription_and_missing_first_frame_with_backoff() {
+        use super::{CameraStartup, Duration, Instant, Ordering};
+        let start = Instant::now();
+        let at = |seconds| start + Duration::from_secs(seconds);
+        let mut camera = CameraStartup::new(start);
+        assert!(!camera.retry_due(at(7)));
+        assert!(camera.retry_due(at(8)));
+        let stale = camera.new_reader();
+        camera.reader_ended(at(12));
+        assert!(!camera.retry_due(at(16)));
+        assert!(camera.retry_due(at(24)));
+        stale.store(true, Ordering::Relaxed);
+        assert!(camera.retry_due(at(56)));
+        let live = camera.new_reader();
+        live.store(true, Ordering::Relaxed);
+        assert!(!camera.retry_due(at(150)));
+        camera.reader_ended(at(151));
+        assert!(!camera.retry_due(at(152)));
+        assert!(camera.retry_due(at(159)));
     }
 
     #[test]
@@ -5520,6 +5709,20 @@ mod tests {
 
     #[test]
     fn disconnect_reasons_do_not_leak_debug_enum_names() {
+        for reason in [
+            DisconnectReason::DuplicateIdentity,
+            DisconnectReason::ParticipantRemoved,
+            DisconnectReason::RoomClosed,
+        ] {
+            assert!(matches!(
+                super::disconnect_status(reason),
+                super::VoiceStatus::Failed(_)
+            ));
+        }
+        assert!(matches!(
+            super::disconnect_status(DisconnectReason::ConnectionTimeout),
+            super::VoiceStatus::TransportLost(_)
+        ));
         let message = disconnect_message(DisconnectReason::DuplicateIdentity);
         assert!(message.contains("another device") && message.contains("disconnected"));
         assert!(!message.contains("DuplicateIdentity"));

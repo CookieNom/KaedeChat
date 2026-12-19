@@ -25,6 +25,25 @@ function isAfterRead(
   return compareEntityRefs(message, readRef) >= (inclusive ? 0 : 1);
 }
 
+export function hasSentSince(
+  messages: readonly Message[],
+  anchor: { id: string; origin_domain: string },
+  user: { id: string; origin_domain: string }
+): boolean {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const message = messages[i];
+    if (message.pending || message.failed || message.id.startsWith('pending-')) continue;
+    if (compareEntityRefs(message, anchor) <= 0) break;
+    if (
+      message.author_id === user.id &&
+      message.author_domain === user.origin_domain &&
+      (!message.delivery_status || message.delivery_status === 'delivered')
+    )
+      return true;
+  }
+  return false;
+}
+
 export function buildTimeline(
   messages: Message[],
   readRef: { id: string; origin_domain: string } | null = null,

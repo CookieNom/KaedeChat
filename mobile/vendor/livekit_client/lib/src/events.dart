@@ -48,6 +48,33 @@ mixin TrackEvent implements LiveKitEvent {}
 /// Base type for all [Engine] events.
 mixin EngineEvent implements LiveKitEvent {}
 
+/// Fixed categories only. SDP and platform exception details stay out of diagnostics.
+enum NegotiationStep {
+  codecPreferencesFailed,
+  createOfferFailed,
+  videoHintsSkipped,
+  videoHintsRejected,
+  localOfferRejected,
+  offerQueued,
+  offerSendFailed,
+  offerSent,
+  remoteAnswerApplied,
+  remoteAnswerRejected,
+  remoteOfferRejected,
+  createAnswerFailed,
+  localAnswerRejected,
+  answerSendFailed,
+  answerSent,
+}
+
+class NegotiationStepEvent with RoomEvent, EngineEvent, SignalEvent {
+  final NegotiationStep step;
+  const NegotiationStepEvent(this.step);
+
+  @override
+  String toString() => 'NegotiationStepEvent(${step.name})';
+}
+
 /// Base type for all [SignalClient] events.
 mixin SignalEvent implements LiveKitEvent {}
 
@@ -94,8 +121,11 @@ class RoomResumingEvent with RoomEvent, ReconnectingEvent {
 class RoomAttemptReconnectEvent with RoomEvent {
   final int attempt;
   final int maxAttemptsRetry;
+  /// SDK disconnect category only. Never includes signaling payloads.
+  final String? reason;
   final int nextRetryDelaysInMs;
   const RoomAttemptReconnectEvent({
+    this.reason,
     required this.attempt,
     required this.maxAttemptsRetry,
     required this.nextRetryDelaysInMs,

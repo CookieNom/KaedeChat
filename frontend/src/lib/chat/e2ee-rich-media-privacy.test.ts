@@ -12,6 +12,7 @@ import {
   type InteractionRequestContext
 } from './interaction-responses.svelte';
 import type { Message } from './types';
+import { desktopDiagnostics } from '$lib/platform/diagnostics.svelte';
 const calls = vi.hoisted(() => ({ api: vi.fn(), media: vi.fn(), decrypt: vi.fn() }));
 vi.mock('$lib/api/client', async (original) => ({
   ...(await original<typeof import('$lib/api/client')>()),
@@ -88,6 +89,84 @@ const noExternalActivity = () => {
   expect(calls.media).not.toHaveBeenCalled();
   expect(calls.decrypt).not.toHaveBeenCalled();
 };
+it('distinguishes an empty row from a rejected attachment in opt-in desktop logs without leaking content', async () => {
+  const invoke = vi.fn();
+  vi.stubGlobal('__TAURI__', { core: { invoke } });
+  const enabled = vi.spyOn(desktopDiagnostics, 'enabled', 'get').mockReturnValue(false);
+  const empty = { ...message, embeds: [], components: [] };
+  const rejected = {
+    ...empty,
+    content: 'private caption',
+    attachments: [
+      {
+        id: '8',
+        origin_domain: 'chat.example',
+        filename: 'private.png',
+        content_type: 'image/png',
+        size: 40,
+        width: null,
+        height: null,
+        blurhash: null,
+        variants: {},
+        scan_status: 'rejected' as const
+      }
+    ]
+  };
+  try {
+    component = createClassComponent({
+      component: MessageRow,
+      target: document.body,
+      props: { message: { ...empty, id: '1' } }
+    });
+    flushSync();
+    enabled.mockReturnValue(true);
+    for (const next of [
+      empty,
+      rejected,
+      empty,
+      rejected,
+      { ...rejected, id: '9', e2ee: {}, e2ee_verified: true, decrypted_content: 'private' }
+    ]) {
+      component.$set({ message: next });
+      await tick();
+    }
+    await desktopDiagnostics.flush();
+    const batch = invoke.mock.calls.find(
+      ([command]) => command === 'native_diagnostics_record'
+    )?.[1];
+    expect(
+      batch?.events.map(({ name, data }: { name: string; data: unknown }) => ({ name, data }))
+    ).toEqual([
+      {
+        name: 'attachment.empty_message',
+        data: { message_id: '3', encrypted: false, attachment_count: 0 }
+      },
+      {
+        name: 'attachment.rejected',
+        data: {
+          message_id: '3',
+          encrypted: false,
+          attachment_count: 1,
+          attachment_id: '8',
+          scan_status: 'rejected',
+          content_type: 'image/png',
+          size_bytes: 40,
+          width: null,
+          height: null
+        }
+      },
+      {
+        name: 'attachment.rejected',
+        data: { message_id: '9', encrypted: true, attachment_count: 1 }
+      }
+    ]);
+  } finally {
+    enabled.mockRestore();
+    vi.unstubAllGlobals();
+    desktopDiagnostics.dispose();
+  }
+});
+
 describe('encrypted rich media privacy', () => {
   it('loads only the selected invitation and requests consent again for another message or edit', async () => {
     const decrypted = {

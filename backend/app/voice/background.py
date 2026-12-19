@@ -37,7 +37,7 @@ from app.voice.state import (
     occupant_from_metadata,
     public_occupant_state,
     release_voice_connection,
-    remove_occupant,
+    remove_occupant_connection,
     room_occupants,
     room_state_key,
     set_federated_voice_authority_session,
@@ -317,6 +317,8 @@ async def _reconcile_room(
     settings: Settings,
     room: str,
 ) -> None:
+    # A replacement joining during the LiveKit request is absent from its snapshot.
+    before = await room_occupants(redis, settings.domain, room)
     try:
         participants = await LiveKitControl(settings).list_participants(room)
     except LiveKitError:
@@ -442,7 +444,9 @@ async def _reconcile_room(
             client_kind=str(metadata["client_kind"]),
         ):
             with suppress(LiveKitError):
-                await LiveKitControl(settings).remove_participant(room, identity)
+                await LiveKitControl(settings).remove_stale_participant(
+                    room, identity, str(getattr(participant, "sid", ""))
+                )
             continue
         seen.add(identity)
         resolved_channel_id = leaf_id if kind == "g" else scope_id
@@ -479,16 +483,26 @@ async def _reconcile_room(
                     client_kind=str(metadata["client_kind"]),
                 ),
             )
-    for occupant in await room_occupants(redis, settings.domain, room):
+    for occupant in before:
         if occupant.identity not in seen:
-            await remove_occupant(redis, settings.domain, room, occupant.identity)
-            if occupant.connection_id:
+            stored_generation = occupant.participant_metadata.get("generation")
+            expected = stored_generation if type(stored_generation) is int else None
+            removed = await remove_occupant_connection(
+                redis,
+                settings.domain,
+                room,
+                occupant.identity,
+                occupant.connection_id,
+                generation=expected,
+            )
+            if removed and occupant.connection_id:
                 await release_voice_connection(
                     redis,
                     settings.domain,
                     occupant.identity,
                     occupant.connection_id,
                     room=room,
+                    generation=expected,
                     client_kind=occupant.client_kind,
                 )
 

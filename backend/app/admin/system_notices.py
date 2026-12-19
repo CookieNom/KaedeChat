@@ -22,6 +22,22 @@ from app.db.models import (
     User,
 )
 
+_REPORT_CATEGORY_LABELS = {
+    "spam": "Spam",
+    "harassment": "Harassment",
+    "hate": "Hate",
+    "sexual_content": "Sexual content",
+    "revenge_porn": "Revenge porn",
+    "unsolicited_sexual_content": "Unsolicited sexual content",
+    "violence": "Extreme Violence/Gore",
+    "self_harm": "Glorifying or encouraging self-harm",
+    "impersonation": "Impersonation",
+    "privacy": "Privacy",
+    "malware": "Malware",
+    "illegal_content": "Illegal content",
+    "other": "Other",
+}
+
 
 async def notify_reviewers(
     session: AsyncSession,
@@ -29,6 +45,8 @@ async def notify_reviewers(
     snowflake: SnowflakeGenerator,
     kind: Literal["report", "safety"],
     record_id: int,
+    *,
+    category: str | None = None,
 ) -> None:
     from app.admin.auth import ROLE_CAPABILITIES
 
@@ -44,9 +62,11 @@ async def notify_reviewers(
         role for role, grants in ROLE_CAPABILITIES.items() if "*" in grants or capability in grants
     ]
     # Keep evidence and user-supplied text out of plaintext DMs.
+    heading = f"{title} needs review"
+    if kind == "report" and category and category in _REPORT_CATEGORY_LABELS:
+        heading += f" · {_REPORT_CATEGORY_LABELS[category]}"
     content = (
-        f"**{title} needs review**\n\n"
-        f"Open Administration → {queue} to review {title.lower()} `{record_id}`."
+        f"**{heading}**\n\nOpen Administration → {queue} to review {title.lower()} `{record_id}`."
     )
     # A notification failure must not prevent a report from reaching its queue.
     try:

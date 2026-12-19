@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { Message } from './types';
 import type { InteractionResponseEvent } from './rich-content';
-import { buildTimeline, withInteractionResponses } from './timeline';
+import { buildTimeline, hasSentSince, withInteractionResponses } from './timeline';
 
 function message(id: string, author = '1', createdAt = '2026-07-20T10:00:00Z'): Message {
   return {
@@ -24,6 +24,19 @@ function message(id: string, author = '1', createdAt = '2026-07-20T10:00:00Z'): 
     created_at: createdAt
   };
 }
+
+it('only dismisses the divider for a confirmed reply from the same account after the anchor', () => {
+  const anchor = message('10');
+  const user = { id: '1', origin_domain: 'chat.example' };
+  const reply = message('11');
+  const others = [anchor, { ...reply, author_domain: 'remote.example' }, message('12', '2')];
+  expect(hasSentSince(others, anchor, user)).toBe(false);
+  for (const delivery_status of ['pending', 'failed', 'retrying'] as const) {
+    expect(hasSentSince([{ ...reply, delivery_status }], anchor, user)).toBe(false);
+  }
+  expect(hasSentSince([reply, message('12', '2')], anchor, user)).toBe(true);
+  expect(hasSentSince([{ ...reply, delivery_status: 'delivered' }], anchor, user)).toBe(true);
+});
 
 describe('buildTimeline', () => {
   it('omits deleted messages without leaving dividers or interrupting grouping', () => {

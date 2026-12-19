@@ -1,6 +1,7 @@
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 
@@ -44,11 +45,16 @@ Future<FilePickerResult?> pickAttachments(
     if (source == null || !context.mounted) return null;
     type = source;
   }
-  return FilePicker.platform.pickFiles(
-    type: type,
-    allowedExtensions: allowedExtensions,
-    allowMultiple: allowMultiple,
-    withData: withData,
-    withReadStream: withReadStream,
-  );
+  try {
+    return await FilePicker.platform.pickFiles(
+      type: type,
+      allowedExtensions: allowedExtensions,
+      allowMultiple: allowMultiple,
+      withData: withData,
+      withReadStream: withReadStream,
+    );
+  } on Object catch (error) {
+    DebugLog.instance.record(DebugEvent.attachmentPickerFailed, error: error);
+    rethrow;
+  }
 }

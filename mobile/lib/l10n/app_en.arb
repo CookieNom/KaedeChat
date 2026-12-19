@@ -250,6 +250,8 @@
   "@profile_confirm_remove_friend": {"placeholders": {"name": {"type": "String"}}},
 
   "attachmentPhotosAndVideos": "Photos and videos",
+  "attachmentCamera": "Camera",
+  "attachmentLimitReached": "Remove an attachment to add another. The limit is 10.",
   "attachmentFiles": "Files",
   "chat_jump_to_read": "Jump to where you left off",
   "chat_load_newer": "Load newer messages",
@@ -1270,10 +1272,11 @@
   "@ui_my_reports_78d941fc": {
     "description": "Interface text in lib/src/features/settings/settings_screen.dart"
   },
-  "ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": "Track your reports here. Reported messages stay hidden until you choose to show them.",
-  "reports_show_message": "Show reported message",
-  "reports_hide_message": "Hide reported message",
-  "reports_message_error": "Could not load the reported message.",
+  "ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": "Track your reports here. Reported messages and images stay hidden until you choose to show them.",
+  "reports_image": "Reported image",
+  "reports_show_message": "Show reported content",
+  "reports_hide_message": "Hide reported content",
+  "reports_message_error": "Could not load the reported content.",
   "reports_your_note": "Your note",
   "@ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"

@@ -75,6 +75,9 @@ class VideoTrackRenderer extends StatefulWidget {
   final rtc.RTCVideoRenderer? cachedRenderer;
   final bool autoDisposeRenderer;
 
+  /// First native frame on a texture owned by this widget.
+  final VoidCallback? onFirstFrameRendered;
+
   /// wrap the video view in a Center widget (if [fit] is [VideoViewFit.contain])
   final bool autoCenter;
 
@@ -95,6 +98,7 @@ class VideoTrackRenderer extends StatefulWidget {
     this.mirrorMode = VideoViewMirrorMode.auto,
     this.renderMode = VideoRenderMode.auto,
     this.autoDisposeRenderer = true,
+    this.onFirstFrameRendered,
     this.cachedRenderer,
     this.autoCenter = true,
     this.adaptiveStreamPixelDensity = AdaptiveStreamPixelDensity.auto,
@@ -142,7 +146,11 @@ class _VideoTrackRendererState extends State<VideoTrackRenderer> {
       if (cachedRenderer != null) {
         _renderer = cachedRenderer;
       } else {
-        _renderer = rtc.RTCVideoRenderer();
+        final renderer = rtc.RTCVideoRenderer();
+        _renderer = renderer;
+        renderer.onFirstFrameRendered = () {
+          if (mounted && identical(_renderer, renderer)) widget.onFirstFrameRendered?.call();
+        };
         await _renderer!.initialize();
       }
     }

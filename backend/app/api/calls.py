@@ -1021,6 +1021,8 @@ async def mint_dm_call_token(
     remote_device_attested: bool = False,
     supports_aes256: bool = True,
     connection_id: str,
+    previous_connection_id: str | None = None,
+    recovery_generation: int | None = None,
     takeover: bool = False,
     client_kind: str = "web",
     move_session_id: str | None = None,
@@ -1079,9 +1081,13 @@ async def mint_dm_call_token(
         connection_id=connection_id,
         room=room,
         client_kind=client_kind,
+        previous_connection_id=previous_connection_id,
+        recovery_generation=recovery_generation,
         takeover=takeover,
         bot_lineage=bot_lineage,
     )
+    if not claimed and recovery_generation is not None:
+        raise HTTPException(status_code=409, detail={"code": "VOICE_SESSION_ENDED"})
     if not claimed:
         raise HTTPException(
             status_code=409,
@@ -1199,6 +1205,8 @@ async def call_voice_token(
         if payload is not None and payload.connection_id
         else secrets.token_urlsafe(32)
     )
+    recovery_generation = payload.recovery_generation if payload else None
+    previous_connection_id = payload.previous_connection_id if payload else None
     takeover = payload.takeover if payload is not None else False
     client_kind = payload.client_kind if payload is not None else "web"
     if authority == settings.domain:
@@ -1211,6 +1219,8 @@ async def call_voice_token(
             supports_aes256=media_key_bits == "256",
             sender_device_id=payload.sender_device_id if payload is not None else None,
             connection_id=connection_id,
+            previous_connection_id=previous_connection_id,
+            recovery_generation=recovery_generation,
             takeover=takeover,
             client_kind=client_kind,
             routing=await fresh_routing(
@@ -1266,6 +1276,16 @@ async def call_voice_token(
                 "move_session_id": move_session_id,
                 "sender_device_id": payload.sender_device_id if payload is not None else None,
                 "connection_id": connection_id,
+                **(
+                    {"previous_connection_id": previous_connection_id}
+                    if previous_connection_id
+                    else {}
+                ),
+                **(
+                    {"recovery_generation": recovery_generation}
+                    if recovery_generation is not None
+                    else {}
+                ),
                 "takeover": takeover,
                 "client_kind": client_kind,
                 **(
@@ -1286,6 +1306,7 @@ async def call_voice_token(
                     detail = {}
                 if isinstance(detail, dict) and detail.get("code") in (
                     "VOICE_ACTIVE_ELSEWHERE",
+                    "VOICE_SESSION_ENDED",
                     "VOICE_CLIENT_UPDATE_REQUIRED",
                 ):
                     raise HTTPException(status_code=409, detail=detail)
@@ -1357,6 +1378,8 @@ async def federation_dm_voice_token(
         remote_device_attested=True,
         supports_aes256=media_key_bits == "256",
         connection_id=payload.connection_id,
+        previous_connection_id=payload.previous_connection_id,
+        recovery_generation=payload.recovery_generation,
         takeover=payload.takeover,
         client_kind=payload.client_kind,
         routing=await fresh_routing(redis, settings, user.id, payload.routing, user.origin_domain),

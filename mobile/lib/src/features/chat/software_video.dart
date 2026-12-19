@@ -79,8 +79,9 @@ class _SoftwareVideoState extends State<SoftwareVideo> {
         _timeout?.cancel();
         setState(() => _aspectRatio = width / height);
       });
-      final controller = VideoController(player,
-          configuration: const VideoControllerConfiguration(hwdec: 'no'));
+      // Keep media_kit's platform defaults (including its Android emulator guard)
+      // and let mpv fall back to CPU decoding on unsupported streams.
+      final controller = VideoController(player);
       setState(() => _controller = controller);
       await player.open(Media(widget.file.uri.toString()), play: false);
     } on Object {

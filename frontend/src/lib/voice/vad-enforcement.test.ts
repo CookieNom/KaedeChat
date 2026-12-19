@@ -377,7 +377,7 @@ it('keeps the priority cue visible in participant and video layouts', async () =
 });
 
 it.each([true, false])(
-  'renders voice profile pictures with native desktop set to %s',
+  'renders voice profile pictures and tracks local mute changes with native desktop set to %s',
   async (native) => {
     mocks.nativeDesktop = native;
     const hash = 'a'.repeat(64);
@@ -400,6 +400,18 @@ it.each([true, false])(
     expect(avatars[1]?.src).toContain(`https://remote.example/media/assets/${hash}/thumbnail_128`);
     avatars[1]!.dispatchEvent(new Event('error'));
     expect(avatars[1]!.hidden).toBe(true);
+
+    const localMic = document.querySelector('.participant-card.local .participant-mic')!;
+    expect(localMic.classList.contains('muted')).toBe(true);
+    await current().startPushToTalk();
+    await tick();
+    expect(localMic.classList.contains('muted')).toBe(false);
+    await current().stopPushToTalk();
+    await tick();
+    expect(localMic.classList.contains('muted')).toBe(true);
+    expect(
+      document.querySelector('.participant-card:not(.local) .participant-mic.muted')
+    ).toBeNull();
   }
 );
 

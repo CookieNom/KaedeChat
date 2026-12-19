@@ -6,6 +6,7 @@ import 'package:connectivity_plus/connectivity_plus.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
+import 'package:kaede_mobile/src/core/debug_log.dart';
 import 'package:livekit_client/livekit_client.dart';
 
 import 'media_quality.dart';
@@ -314,6 +315,19 @@ class VideoEvidence {
   }
 }
 
+// A receiver can disappear during a rejoin. Its native stats request must
+// not hold the subscription loop open or prevent checking the next track.
+Future<List<rtc.StatsReport>> readVideoReceiverStats(
+    rtc.RTCRtpReceiver receiver) async {
+  try {
+    return await receiver.getStats().timeout(VideoPolicy.sample);
+  } on Object catch (error) {
+    DebugLog.instance.record(DebugEvent.voiceVideoCheckFailed,
+        step: 'receiverStats', error: error);
+    return const [];
+  }
+}
+
 String? videoReceiverHealth(
   Map<String, dynamic> current,
   Map<String, dynamic> previous,
@@ -394,8 +408,15 @@ class AdaptiveVideo {
       screenShareEncoding: quality.screen.profile.parameters.encoding,
       backupVideoCodec: const BackupVideoCodec(enabled: false),
       configureEncodings: (track, encodings, codec) async {
+        if (source == TrackSource.camera) {
+          DebugLog.instance.record(DebugEvent.voiceNegotiation,
+              step:
+                  'requested_${_safeCodec(initialCodec)}_selected_${_safeCodec(codec)}');
+        }
         // LiveKit can substitute its negotiated codec after we choose our preference.
         if (codec == 'h264' && !h264Allowed()) {
+          DebugLog.instance.record(DebugEvent.voiceNegotiation,
+              step: 'encryptedH264Unavailable');
           throw StateError('This call requires another video codec');
         }
         await _prepareInitialEncodings(room, quality, track, encodings, codec);
@@ -530,6 +551,33 @@ class AdaptiveVideo {
   final _upload = VideoEvidence();
   final _backoff = VideoBackoff();
   final _device = VideoDeviceState();
+  // Only log transitions. Keep participant and track identifiers out of exports.
+  final _cameraSteps = Expando<String>();
+
+  static String _safeCodec(String codec) =>
+      videoCodecPolicy.containsKey(codec) ? codec : 'unknown';
+
+  // A codec preference can differ from the negotiated RTP codec. Follow
+  // the local stats reference without exporting report IDs or raw MIME text.
+  static String _rtpCodec(List<rtc.StatsReport> reports, rtc.StatsReport rtp) {
+    final id = rtp.values['codecId'];
+    if (id is! String) return 'unknown';
+    final codec =
+        reports.where((r) => r.type == 'codec' && r.id == id).firstOrNull;
+    final mime = codec?.values['mimeType'];
+    return mime is String
+        ? _safeCodec(mime.toLowerCase().split('/').last)
+        : 'unknown';
+  }
+
+  static bool _positive(Object? value) => value is num && value > 0;
+
+  void _cameraStep(Object publication, String step) {
+    if (!DebugLog.instance.enabled || _cameraSteps[publication] == step) return;
+    _cameraSteps[publication] = step;
+    DebugLog.instance.record(DebugEvent.voiceCamera, step: step);
+  }
+
   final _receivers = <String, VideoEvidence>{};
   final _capabilityDemand = <String>{};
   final _previous = <String, Map<String, dynamic>>{};
@@ -605,6 +653,9 @@ class AdaptiveVideo {
       })
       ..on<TrackPublishedEvent>((event) {
         if (_closed) return;
+        if (event.publication.source == TrackSource.camera) {
+          _cameraStep(event.publication, 'remotePublished');
+        }
         if (event.publication.kind == TrackType.AUDIO) {
           unawaited(event.publication.subscribe().catchError((_) {}));
         } else {
@@ -776,7 +827,9 @@ class AdaptiveVideo {
             : null,
       );
       await _announce();
-    } catch (_) {
+    } on Object catch (error) {
+      DebugLog.instance.record(DebugEvent.voiceVideoCheckFailed,
+          step: 'videoUpdate', error: error);
       // Reconnection and platform-specific missing stats are retryable; never
       // renegotiate the room or downgrade encryption to recover video.
     } finally {
@@ -802,7 +855,11 @@ class AdaptiveVideo {
       final groups =
           <TrackSource, List<RemoteTrackPublication<RemoteVideoTrack>>>{};
       for (final publication in participant.videoTrackPublications) {
-        if (!_videoVisible) {
+        final camera = publication.source == TrackSource.camera;
+        if (!_videoVisible || (camera && publication.muted)) {
+          if (camera) {
+            _cameraStep(publication, _videoVisible ? 'remoteMuted' : 'hidden');
+          }
           await publication.unsubscribe();
           continue;
         }
@@ -907,7 +964,12 @@ class AdaptiveVideo {
                 .where((publication) => codec(publication).isEmpty)
                 .firstOrNull
             : null;
+        final camera = entry.key == TrackSource.camera;
         if (selected == null) {
+          if (camera) {
+            _cameraStep(entry.value.first,
+                'noCompatibleTrack_${_safeCodec(codec(entry.value.first))}');
+          }
           for (final publication in entry.value) {
             await publication.unsubscribe();
           }
@@ -922,6 +984,10 @@ class AdaptiveVideo {
                 !_h264Allowed)) {
           await selected.unsubscribe();
           continue;
+        }
+        if (camera && selected.track == null) {
+          _cameraStep(
+              selected, 'subscribeRequested_${_safeCodec(selectedCodec)}');
         }
         await selected.subscribe();
         final selectedDimensions = selected.dimensions;
@@ -942,12 +1008,30 @@ class AdaptiveVideo {
                     : VideoQuality.LOW;
         await selected.setVideoQuality(receiveQuality());
         final track = selected.track;
-        if (track?.receiver == null) continue;
-        final reports = await track!.receiver!.getStats();
+        final receiver = track?.receiver;
+        if (receiver == null) continue;
+        final reports = await readVideoReceiverStats(receiver);
+        if (_closed) return;
+        if (!identical(
+                room.remoteParticipants[participant.identity], participant) ||
+            !identical(selected.track, track)) {
+          continue;
+        }
         final report =
             reports.where((r) => r.type == 'inbound-rtp').firstOrNull;
-        if (report == null) continue;
+        if (report == null) {
+          if (camera) _cameraStep(selected, 'receiverStatsUnavailable');
+          continue;
+        }
         final current = Map<String, dynamic>.from(report.values);
+        if (camera && DebugLog.instance.enabled) {
+          final stage = switch (current['framesDecoded']) {
+            final num frames when frames > 0 => 'decoded',
+            _ when _positive(current['packetsReceived']) => 'packetsReceived',
+            _ => 'waitingForPackets',
+          };
+          _cameraStep(selected, '${stage}_${_rtpCodec(reports, report)}');
+        }
         reportKeys.add('r:${selected.sid}');
         final previous = _previous['r:${selected.sid}'];
         _previous['r:${selected.sid}'] = current;
@@ -1422,8 +1506,10 @@ class AdaptiveVideo {
     for (final publication in publications) {
       if (_closed) return;
       if (publication.muted || _detached.contains(publication.sid)) continue;
+      final camera = publication.source == TrackSource.camera;
       final sender = publication.track?.sender;
       if (sender == null) {
+        if (camera) _cameraStep(publication, 'senderUnavailable');
         incompleteEncoding = true;
         continue;
       }
@@ -1437,8 +1523,23 @@ class AdaptiveVideo {
       try {
         reports = await sender.getStats().timeout(VideoPolicy.sample);
       } catch (_) {
+        if (camera) _cameraStep(publication, 'senderStatsUnavailable');
         incompleteEncoding = true;
         continue;
+      }
+      if (camera && DebugLog.instance.enabled) {
+        final outbound =
+            reports.where((report) => report.type == 'outbound-rtp');
+        final sending = outbound
+            .where((r) => _positive(r.values['packetsSent']))
+            .firstOrNull;
+        final report = sending ?? outbound.firstOrNull;
+        if (report == null) {
+          _cameraStep(publication, 'senderStatsUnavailable');
+        } else {
+          final stage = sending == null ? 'waitingToSend' : 'packetsSent';
+          _cameraStep(publication, '${stage}_${_rtpCodec(reports, report)}');
+        }
       }
       for (final report in reports) {
         if (report.type != 'outbound-rtp') continue;

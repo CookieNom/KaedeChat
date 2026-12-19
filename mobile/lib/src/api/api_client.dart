@@ -19,21 +19,62 @@ final class KaedeApiClient {
   })  : _vault = vault,
         _refreshClient = refreshClient,
         _dio = httpClient ?? _defaultHttpClient() {
-    _dio.interceptors.add(
-      InterceptorsWrapper(
-        onRequest: _authorize,
-        onResponse: (response, handler) {
-          DebugLog.instance
-              .record(DebugEvent.apiResponse, status: response.statusCode);
-          handler.next(response);
-        },
-        onError: (error, handler) {
-          DebugLog.instance.record(DebugEvent.apiFailed,
-              error: error, status: error.response?.statusCode);
-          _recover(error, handler);
-        },
-      ),
-    );
+    _dio.interceptors.add(InterceptorsWrapper(
+      onRequest: _authorize,
+      onResponse: (response, handler) {
+        _recordResponse(response);
+        handler.next(response);
+      },
+      onError: (error, handler) {
+        _recordFailure(error);
+        _recover(error, handler);
+      },
+    ));
+  }
+
+  // Keep timers off the wire and let Dio release them with each request.
+  final _timers = Expando<Stopwatch>();
+
+  void _startTimer(RequestOptions request) {
+    if (DebugLog.instance.enabled) _timers[request] = Stopwatch()..start();
+  }
+
+  void _recordResponse(Response<Object?> response) {
+    DebugLog.instance.record(DebugEvent.apiResponse,
+        request: response.requestOptions,
+        elapsed: _timers[response.requestOptions]?.elapsed,
+        response: response);
+  }
+
+  void _recordFailure(DioException error) {
+    DebugLog.instance.record(DebugEvent.apiFailed,
+        request: error.requestOptions,
+        elapsed: _timers[error.requestOptions]?.elapsed,
+        error: error);
+  }
+
+  // Relay and refresh calls bypass the authenticated interceptors.
+  Future<Response<T>> _observe<T>(
+      Future<Response<T>> pending, String step) async {
+    final log = DebugLog.instance;
+    if (!log.enabled) return pending;
+    final timer = Stopwatch()..start();
+    try {
+      final response = await pending;
+      final status = response.statusCode;
+      log.record(
+          status != null && status >= 400
+              ? DebugEvent.apiFailed
+              : DebugEvent.apiResponse,
+          step: step,
+          elapsed: timer.elapsed,
+          response: response);
+      return response;
+    } on DioException catch (error) {
+      log.record(DebugEvent.apiFailed,
+          step: step, elapsed: timer.elapsed, error: error);
+      rethrow;
+    }
   }
 
   final bool allowSessionRefresh;
@@ -207,7 +248,9 @@ final class KaedeApiClient {
       },
     ));
     try {
-      final response = await client.post<Object?>(uri.toString(), data: data);
+      final response = await _observe(
+          client.post<Object?>(uri.toString(), data: data),
+          'pushRelayRegister');
       if (response.statusCode == HttpStatus.noContent) {
         return const <String, Object?>{};
       }
@@ -247,7 +290,7 @@ final class KaedeApiClient {
       },
     ));
     try {
-      await client.delete<Object?>(uri.toString());
+      await _observe(client.delete<Object?>(uri.toString()), 'pushRelayDelete');
     } on DioException catch (error) {
       throw KaedeException.fromDio(error);
     } finally {
@@ -299,95 +342,120 @@ final class KaedeApiClient {
     String url,
     List<int> bytes, {
     required String contentType,
-  }) async {
-    bytes = await scrubImageMetadata(bytes, contentType);
-    final uri = _safeExternalUri(url, purpose: 'upload');
-    try {
-      final response = await uploadClient.put<Object?>(
-        uri.toString(),
-        data: Stream<List<int>>.value(bytes),
-        options: Options(
-          headers: <String, Object>{
-            Headers.contentTypeHeader: contentType,
-            Headers.contentLengthHeader: bytes.length,
-          },
-          followRedirects: false,
-          validateStatus: (status) =>
-              status != null && status >= 200 && status < 300,
-        ),
-      );
-      if ((response.statusCode ?? 500) >= 300) {
-        throw const KaedeException(
+    UploadTrace? trace,
+  }) =>
+      UploadTrace.track(UploadSource.bytes, (upload) async {
+        upload.stage(UploadStage.prepare);
+        bytes = await scrubImageMetadata(bytes, contentType);
+        upload.stage(UploadStage.validateUrl);
+        final uri = _safeExternalUri(url, purpose: 'upload');
+        try {
+          upload.stage(UploadStage.transfer, sizeBytes: bytes.length);
+          final response = await uploadClient.put<Object?>(
+            uri.toString(),
+            data: Stream<List<int>>.value(bytes),
+            options: Options(
+              headers: <String, Object>{
+                Headers.contentTypeHeader: contentType,
+                Headers.contentLengthHeader: bytes.length,
+              },
+              followRedirects: false,
+              validateStatus: (status) =>
+                  status != null && status >= 200 && status < 300,
+            ),
+          );
+          upload.status = response.statusCode;
+          if ((response.statusCode ?? 500) >= 300) {
+            throw const KaedeException(
+                code: 'UPLOAD_FAILED',
+                message: 'The upload could not be completed.',
+                status: 502);
+          }
+        } on DioException catch (error) {
+          upload.fail(error);
+          final failure = KaedeException.fromDio(error);
+          throw KaedeException(
             code: 'UPLOAD_FAILED',
-            message: 'The upload could not be completed.',
-            status: 502);
-      }
-    } on DioException catch (error) {
-      final failure = KaedeException.fromDio(error);
-      throw KaedeException(
-        code: 'UPLOAD_FAILED',
-        message: failure.status == 403
-            ? 'The upload authorization expired. Choose the file and try again.'
-            : failure.message,
-        status: failure.status,
-        traceId: failure.traceId,
-        retryAfter: failure.retryAfter,
-        details: failure.details,
-      );
-    }
-  }
+            message: failure.status == 403
+                ? 'The upload authorization expired. Choose the file and try again.'
+                : failure.message,
+            status: failure.status,
+            traceId: failure.traceId,
+            retryAfter: failure.retryAfter,
+            details: failure.details,
+          );
+        }
+      }, parent: trace);
 
   Future<void> putPresignedFile(
     String url,
     File file, {
     required String contentType,
     void Function(int sent, int total)? onProgress,
-  }) async {
-    final prepared = await prepareImageFile(file, contentType);
-    file = prepared.file;
-    final uri = _safeExternalUri(url, purpose: 'upload');
-    final client = _fileHttpClient();
-    try {
-      final request = await client.putUrl(uri);
-      request.followRedirects = false;
-      request.contentLength = await file.length();
-      request.headers.contentType = ContentType.parse(contentType);
-      var sent = 0;
-      await for (final chunk in file.openRead()) {
-        request.add(chunk);
-        sent += chunk.length;
-        onProgress?.call(sent, request.contentLength);
-      }
-      final response =
-          await request.close().timeout(const Duration(minutes: 3));
-      await response.drain<void>();
-      if (response.statusCode < 200 || response.statusCode >= 300) {
-        throw KaedeException(
-          code: 'UPLOAD_FAILED',
-          message: response.statusCode == 403
-              ? 'The upload authorization expired. Choose the file and try again.'
-              : response.statusCode >= 500
-                  ? 'Attachment storage is temporarily unavailable. Try again later.'
-                  : 'Attachment storage rejected the upload. Choose the file and try again.',
-          status: response.statusCode,
-        );
-      }
-    } on KaedeException {
-      rethrow;
-    } on Object catch (error) {
-      throw KaedeException(
-        code: 'UPLOAD_FAILED',
-        message: error is FileSystemException
-            ? 'Kaede could not read the selected file. Choose it again and check available device storage.'
-            : error is TimeoutException
-                ? 'The upload took too long. Check your connection and try again.'
-                : 'Kaede could not reach attachment storage. Check your connection and try again.',
-        status: 502,
-      );
-    } finally {
-      await prepared.dispose();
-    }
-  }
+    UploadTrace? trace,
+  }) =>
+      UploadTrace.track(UploadSource.file, (upload) async {
+        upload.stage(UploadStage.prepare);
+        final prepared = await prepareImageFile(file, contentType);
+        try {
+          file = prepared.file;
+          upload.stage(UploadStage.validateUrl);
+          final uri = _safeExternalUri(url, purpose: 'upload');
+          upload.stage(UploadStage.connect);
+          final client = _fileHttpClient();
+          try {
+            final request = await client.putUrl(uri);
+            request.followRedirects = false;
+            upload.stage(UploadStage.inspect);
+            request.contentLength = await file.length();
+            request.headers.contentType = ContentType.parse(contentType);
+            upload.stage(UploadStage.transfer,
+                sizeBytes: request.contentLength);
+            var sent = 0;
+            await for (final chunk in file.openRead()) {
+              request.add(chunk);
+              sent += chunk.length;
+              if (DebugLog.instance.enabled && request.contentLength > 0) {
+                upload.queuedPercent =
+                    (sent * 100 ~/ request.contentLength).clamp(0, 100);
+              }
+              onProgress?.call(sent, request.contentLength);
+            }
+            upload.stage(UploadStage.response);
+            final response =
+                await request.close().timeout(const Duration(minutes: 3));
+            upload.status = response.statusCode;
+            await response.drain<void>();
+            if (response.statusCode < 200 || response.statusCode >= 300) {
+              throw KaedeException(
+                code: 'UPLOAD_FAILED',
+                message: response.statusCode == 403
+                    ? 'The upload authorization expired. Choose the file and try again.'
+                    : response.statusCode >= 500
+                        ? 'Attachment storage is temporarily unavailable. Try again later.'
+                        : 'Attachment storage rejected the upload. Choose the file and try again.',
+                status: response.statusCode,
+              );
+            }
+          } on KaedeException {
+            rethrow;
+          } on Object catch (error) {
+            upload.fail(error);
+            throw KaedeException(
+              code: 'UPLOAD_FAILED',
+              message: error is FileSystemException
+                  ? 'Kaede could not read the selected file. Choose it again and check available device storage.'
+                  : error is TimeoutException
+                      ? 'The upload took too long. Check your connection and try again.'
+                      : 'Kaede could not reach attachment storage. Check your connection and try again.',
+              status: 502,
+            );
+          }
+          upload.stage(UploadStage.cleanup);
+        } finally {
+          await prepared.dispose();
+        }
+      }, parent: trace);
 
   static Uri _safeExternalUri(String value, {required String purpose}) {
     final uri = Uri.tryParse(value);
@@ -634,6 +702,7 @@ final class KaedeApiClient {
 
   Future<void> _authorize(
       RequestOptions options, RequestInterceptorHandler handler) async {
+    _startTimer(options);
     final requestOrigin = _origin(options.uri);
     options.extra['kaedeSessionGeneration'] = _sessionGeneration;
     options.extra['kaedeRequestOrigin'] = requestOrigin;
@@ -761,10 +830,12 @@ final class KaedeApiClient {
           ),
         );
     try {
-      final response = await refreshClient.post<Map<String, Object?>>(
-        'https://${current.instance.value}/api/v1/auth/refresh',
-        data: <String, Object?>{'refresh_token': current.refreshToken},
-      );
+      final response = await _observe(
+          refreshClient.post<Map<String, Object?>>(
+            'https://${current.instance.value}/api/v1/auth/refresh',
+            data: <String, Object?>{'refresh_token': current.refreshToken},
+          ),
+          'refresh');
       final latestStored = await _vault.read();
       if (generation != _sessionGeneration ||
           _tokens?.refreshToken != current.refreshToken ||

@@ -17,6 +17,7 @@
   import { verifiedMessageContent } from '$lib/chat/reconcile';
   import { protectMessage } from '$lib/chat/content-safety.svelte';
   import { t } from '$lib/ui/locale';
+  import { desktopDiagnostics } from '$lib/platform/diagnostics.svelte';
 
   import GroupMembershipNotice from './GroupMembershipNotice.svelte';
   import AnimatedAssetImage from './AnimatedAssetImage.svelte';
@@ -515,6 +516,7 @@
   }
 
   function markMediaFailed(attachment: Attachment, event: Event) {
+    desktopDiagnostics.recordAttachmentIssue(presentedMessage, 'load_failed', attachment);
     const target = event.currentTarget as HTMLImageElement | HTMLVideoElement;
     mediaFailures = {
       ...mediaFailures,
@@ -1616,12 +1618,24 @@
                       })}</span
                     >
                   {:else if attachment.scan_status === 'rejected' || attachment.scan_status === 'infected'}
-                    <span class="attachment-file"
-                      >{$t('ui_attachment_rejected_during_server_processing_8353b663')}</span
+                    <span
+                      class="attachment-file"
+                      {@attach () =>
+                        desktopDiagnostics.recordAttachmentIssue(
+                          presentedMessage,
+                          'rejected',
+                          attachment
+                        )}>{$t('ui_attachment_rejected_during_server_processing_8353b663')}</span
                     >
                   {:else if attachment.scan_status === 'failed'}
-                    <span class="attachment-file"
-                      >{$t('ui_attachment_processing_unavailable_675a0424')}</span
+                    <span
+                      class="attachment-file"
+                      {@attach () =>
+                        desktopDiagnostics.recordAttachmentIssue(
+                          presentedMessage,
+                          'processing_failed',
+                          attachment
+                        )}>{$t('ui_attachment_processing_unavailable_675a0424')}</span
                     >
                   {:else if attachment.content_type.startsWith('image/')}
                     {#if mediaFailures[attachmentKey(attachment)]}
@@ -1791,7 +1805,12 @@
         {/if}
       {/if}
       {#if !presentedMessage.content_unavailable && !groupSystemNotice && !safetyRestricted && !presentedMessage.deleted_at && !(presentedMessage.e2ee && presentedMessage.e2ee_verified !== true) && !gifUrl && !(renderedContent && !legacySticker) && !(richPresentationVerified && (stickerItems.length || legacySticker)) && !(richPresentationVerified && hasForwardedSnapshot) && presentedMessage.message_type !== 46 && !(richPresentationVerified && presentedMessage.embeds?.length) && !(richPresentationVerified && presentedMessage.poll) && !(richPresentationVerified && presentedMessage.components?.length) && !(message.thread && !threadCreatedNotice) && !(richPresentationVerified && presentedMessage.attachments?.length) && !(presentedMessage.e2ee && presentedMessage.e2ee_verified === true && presentedMessage.decrypted_attachments?.length) && !message.pending && !message.queued && !message.failed && message.delivery_status !== 'failed' && message.delivery_status !== 'retrying'}
-        <p class="message-removed" role="status">
+        <p
+          class="message-removed"
+          role="status"
+          {@attach () =>
+            desktopDiagnostics.recordAttachmentIssue(presentedMessage, 'empty_message')}
+        >
           {$t('ui_attachment_rejected_during_server_processing_8353b663')}
         </p>
       {/if}

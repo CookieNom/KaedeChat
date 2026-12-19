@@ -239,8 +239,11 @@ class EngineFullRestartingEvent with InternalEvent, EngineEvent {
 class EngineAttemptReconnectEvent with InternalEvent, EngineEvent {
   int attempt;
   int maxAttempts;
+  /// SDK disconnect category only. Never includes signaling payloads.
+  final String? reason;
   int nextRetryDelaysInMs;
   EngineAttemptReconnectEvent({
+    this.reason,
     required this.attempt,
     required this.maxAttempts,
     required this.nextRetryDelaysInMs,

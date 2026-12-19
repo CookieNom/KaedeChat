@@ -456,6 +456,21 @@ void main() {
     expect(controller.state.drafts[channelRef], 'Unsent draft');
   });
 
+  test('a late read acknowledgement clears the divider after sending',
+      () async {
+    final (controller, _, _) = await fixture();
+    controller.setConversationPaneVisible(true);
+    await controller.selectDm(controller.state.dms.single);
+    await controller.jumpToLatest();
+    await controller.send(channelRef, 'Hi');
+    expect(controller.state.visitReadPosition, messageRef(20));
+    expect(controller.state.unreadCounts[channelRef], 180);
+
+    await controller.acknowledgeVisibleMessage(channelRef, messageRef(200));
+    expect(controller.state.visitReadPosition, isNull);
+    expect(controller.state.readPositions[channelRef], messageRef(200));
+  });
+
   test('sending after catching up clears only the visit divider', () async {
     final (controller, _, _) = await fixture();
     controller.setConversationPaneVisible(true);

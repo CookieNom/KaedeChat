@@ -275,6 +275,61 @@ void main() {
     });
   });
 
+  testWidgets('Android attachment shortcuts return the chosen source',
+      (tester) async {
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    ComposerAction? selected;
+    var full = false;
+    await tester.pumpWidget(MaterialApp(
+      theme: kaedeTheme(),
+      home: Scaffold(
+        body: Builder(builder: (context) {
+          return FilledButton(
+            onPressed: () async {
+              selected = await showComposerActionPicker(
+                context,
+                canAttach: true,
+                atAttachmentLimit: full,
+                gifsAllowed: true,
+                canCreatePoll: true,
+              );
+            },
+            child: const Text('Open'),
+          );
+        }),
+      ),
+    ));
+
+    for (final size in [const Size(320, 640), const Size(1024, 768)]) {
+      await tester.binding.setSurfaceSize(size);
+      for (final entry in {
+        'Photos and videos': ComposerAction.photos,
+        'Camera': ComposerAction.camera,
+        'Files': ComposerAction.attach,
+      }.entries) {
+        await tester.tap(find.text('Open'));
+        await tester.pumpAndSettle();
+        expect(tester.takeException(), isNull);
+        await tester.tap(find.text(entry.key));
+        await tester.pumpAndSettle();
+        expect(selected, entry.value);
+      }
+    }
+
+    full = true;
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(find.text('Camera'), findsNothing);
+    expect(find.text('Photos and videos'), findsNothing);
+    expect(find.textContaining('The limit is 10'), findsOneWidget);
+    expect(
+        tester
+            .widget<SettingsRow>(
+                find.byKey(const ValueKey('composer-action-attach')))
+            .enabled,
+        isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('add sheet keeps all mobile media in one action', (tester) async {
     await tester.pumpWidget(MaterialApp(
       theme: kaedeTheme(),

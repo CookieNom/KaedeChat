@@ -210,6 +210,8 @@
   "profile_confirm_block": "{name}さんをブロックしますか？",
   "profile_confirm_remove_friend": "{name}さんをフレンドから削除しますか？",
   "attachmentPhotosAndVideos": "写真と動画",
+  "attachmentCamera": "カメラ",
+  "attachmentLimitReached": "添付できるのは10件までです。追加するには他の添付を削除してください。",
   "attachmentFiles": "ファイル",
   "@@locale": "ja",
   "language_name": "日本語",
@@ -4711,10 +4713,11 @@
   "@ui_none_selected_acd94230": {
     "description": "Interface text in lib/src/features/settings/developer_portal_screen.dart"
   },
-  "ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": "通報の状況を確認できます。通報したメッセージは、表示を選ぶまで非表示のままです。",
-  "reports_show_message": "通報したメッセージを表示",
-  "reports_hide_message": "通報したメッセージを隠す",
-  "reports_message_error": "通報したメッセージを読み込めませんでした。",
+  "ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": "通報の状況を確認できます。通報したメッセージや画像は、表示を選ぶまで非表示のままです。",
+  "reports_image": "通報した画像",
+  "reports_show_message": "通報した内容を表示",
+  "reports_hide_message": "通報した内容を隠す",
+  "reports_message_error": "通報した内容を読み込めませんでした。",
   "reports_your_note": "あなたのメモ",
   "@ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"

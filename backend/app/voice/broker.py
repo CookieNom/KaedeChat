@@ -64,6 +64,8 @@ async def request_remote_guild_voice_token(
     sender_device_id: str | None,
     supports_aes256: bool = False,
     connection_id: str,
+    previous_connection_id: str | None = None,
+    recovery_generation: int | None = None,
     takeover: bool,
     client_kind: Literal["web", "desktop", "mobile"],
     routing: RoutingHints | None = None,
@@ -110,6 +112,16 @@ async def request_remote_guild_voice_token(
                 "move_session_id": move_session_id,
                 "sender_device_id": sender_device_id,
                 "connection_id": connection_id,
+                **(
+                    {"previous_connection_id": previous_connection_id}
+                    if previous_connection_id
+                    else {}
+                ),
+                **(
+                    {"recovery_generation": recovery_generation}
+                    if recovery_generation is not None
+                    else {}
+                ),
                 "takeover": takeover,
                 "client_kind": client_kind,
                 **({"routing": routing.federation_payload()} if routing else {}),

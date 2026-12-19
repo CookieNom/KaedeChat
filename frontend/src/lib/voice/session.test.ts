@@ -1,7 +1,9 @@
+import { desktopDiagnostics } from '$lib/platform/diagnostics.svelte';
 import * as callSounds from './call-sounds';
 import { DEFAULT_MEDIA_QUALITY, webCameraDefaults } from './quality';
 import {
   ExternalE2EEKeyProvider,
+  DisconnectReason,
   RoomEvent,
   Track,
   type Participant,
@@ -1088,6 +1090,35 @@ describe('native camera and share frame identity', () => {
     return bytes;
   }
 
+  it('reports remote camera drawing failures and recovery once without frame data or identity', () => {
+    const record = vi.spyOn(desktopDiagnostics, 'record').mockImplementation(() => {});
+    const context = { putImageData: vi.fn() };
+    const canvas = { getContext: vi.fn().mockReturnValue(null), remove: vi.fn() };
+    vi.stubGlobal('document', { createElement: () => canvas });
+    vi.stubGlobal('ImageData', class {});
+    const video = new NativeVideoPresentation();
+    const next = () => {
+      video.applyFrame(decodeNativeVideoFrame(packet('KVD2'))!);
+      return video.tiles()[0];
+    };
+    try {
+      const render = attachVideo({ append: vi.fn() } as unknown as HTMLElement, next());
+      render.update(next());
+      canvas.getContext.mockReturnValue(context);
+      render.update(next());
+      render.update(next());
+      render.destroy();
+      expect(context.putImageData).toHaveBeenCalledTimes(2);
+      const data = { stage: 'remote_canvas', width: 1, height: 1 };
+      expect(record.mock.calls).toEqual([
+        ['streaming', 'camera.error', data, 'warn'],
+        ['streaming', 'camera.remote_rendered', data, 'info']
+      ]);
+    } finally {
+      record.mockRestore();
+    }
+  });
+
   it('starts fetching frames when a native join finishes and ignores an old room response', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-07-19T12:00:00Z'));
@@ -1380,3 +1411,33 @@ it.each(['deafen', 'revoke'] as const)(
     else expect(voice.canSpeak).toBe(false);
   }
 );
+
+it('keeps capture closed during recovery and cancels the watchdog after the SDK recovers', async () => {
+  vi.useFakeTimers();
+  const candidate = new FakeVoiceRoom();
+  const rooms = [new FakeVoiceRoom(), candidate];
+  const voice = new VoiceSession(() => rooms.shift() as unknown as Room);
+  const lost = vi.fn();
+  voice.addEventListener('transportlost', lost);
+  await voice.connect(grant({ expires_at: '2099-07-19T12:15:00Z' }), plaintextChannel, undefined, {
+    microphone: false,
+    deafened: true
+  });
+  expect(voice.deafened).toBe(true);
+  expect(candidate.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+  const emit = (event: RoomEvent, reason?: DisconnectReason) => {
+    const listener = candidate.on.mock.calls.find(([name]) => name === event)![1];
+    (listener as unknown as (value?: DisconnectReason) => void)(reason);
+  };
+  emit(RoomEvent.Reconnecting);
+  emit(RoomEvent.Reconnected);
+  vi.advanceTimersByTime(30000);
+  expect(lost).not.toHaveBeenCalled();
+  emit(RoomEvent.Reconnecting);
+  vi.advanceTimersByTime(30000);
+  expect(lost).toHaveBeenCalledOnce();
+  emit(RoomEvent.Disconnected, DisconnectReason.PARTICIPANT_REMOVED);
+  vi.advanceTimersByTime(30000);
+  expect(lost).toHaveBeenCalledOnce();
+  await voice.disconnect();
+});

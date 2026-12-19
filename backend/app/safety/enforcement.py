@@ -404,7 +404,9 @@ async def intake_report(
         if report.status != "awaiting_remote":
             from app.admin.system_notices import notify_reviewers
 
-            await notify_reviewers(session, settings, snowflake, "report", report.id)
+            await notify_reviewers(
+                session, settings, snowflake, "report", report.id, category=report.category
+            )
         return
     try:
         _ = settings.safety_evidence_key_bytes

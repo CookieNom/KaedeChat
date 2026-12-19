@@ -128,6 +128,8 @@ class VoiceRedis:
             _generation_ttl,
             bot_lineage,
             index_member,
+            _previous_connection_id,
+            _recovery_generation,
         ) = args
         raw = self.values.get(connection_key)
         current = json.loads(raw) if raw is not None else None

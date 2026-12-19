@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 import 'package:cached_network_image/cached_network_image.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
@@ -16,7 +17,7 @@ import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum ComposerAction { attach, media, poll }
+enum ComposerAction { photos, camera, attach, media, poll }
 
 const defaultComposerEmojiCategories = <String, List<String>>{
   'Recent': <String>[],
@@ -691,9 +692,66 @@ final class ComposerGifPage {
   final int? nextPage;
 }
 
+class _AndroidAttachmentActions extends StatelessWidget {
+  const _AndroidAttachmentActions();
+
+  @override
+  Widget build(BuildContext context) {
+    final strings = L10n.of(context);
+    final colors = Theme.of(context).colorScheme;
+    Widget tile(ComposerAction action, IconData icon, String label) {
+      final primary = action == ComposerAction.photos;
+      return Expanded(
+        child: FilledButton(
+          key: ValueKey('composer-action-${action.name}'),
+          style: FilledButton.styleFrom(
+            backgroundColor: primary
+                ? colors.primaryContainer
+                : colors.surfaceContainerHighest,
+            foregroundColor:
+                primary ? colors.onPrimaryContainer : colors.onSurface,
+            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 14),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
+          ),
+          onPressed: () => Navigator.pop(context, action),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(icon, size: 28),
+              const SizedBox(height: 8),
+              Text(label, textAlign: TextAlign.center),
+            ],
+          ),
+        ),
+      );
+    }
+
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
+      child: IntrinsicHeight(
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            tile(ComposerAction.photos, Icons.photo_library_outlined,
+                strings.attachmentPhotosAndVideos),
+            const SizedBox(width: 8),
+            tile(ComposerAction.camera, Icons.photo_camera_outlined,
+                strings.attachmentCamera),
+            const SizedBox(width: 8),
+            tile(ComposerAction.attach, Icons.attach_file_rounded,
+                strings.attachmentFiles),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
 Future<ComposerAction?> showComposerActionPicker(
   BuildContext context, {
   required bool canAttach,
+  bool atAttachmentLimit = false,
   required bool gifsAllowed,
   required bool canCreatePoll,
 }) =>
@@ -706,20 +764,28 @@ Future<ComposerAction?> showComposerActionPicker(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              SettingsRow.chevron(
-                key: ValueKey('composer-action-attach'),
-                leading: Icon(Icons.attach_file_rounded),
-                title: L10n.of(context).ui_attach_files_01ac02eb,
-                subtitle: canAttach
-                    ? L10n.of(context)
-                        .ui_upload_images_video_audio_or_documents_33ffb7b2
-                    : L10n.of(context)
-                        .ui_you_do_not_have_permission_to_attach_files_765a3568,
-                enabled: canAttach,
-                onTap: canAttach
-                    ? () => Navigator.pop(context, ComposerAction.attach)
-                    : null,
-              ),
+              if (canAttach &&
+                  !atAttachmentLimit &&
+                  !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.android)
+                const _AndroidAttachmentActions()
+              else
+                SettingsRow.chevron(
+                  key: ValueKey('composer-action-attach'),
+                  leading: Icon(Icons.attach_file_rounded),
+                  title: L10n.of(context).ui_attach_files_01ac02eb,
+                  subtitle: canAttach && atAttachmentLimit
+                      ? L10n.of(context).attachmentLimitReached
+                      : canAttach
+                          ? L10n.of(context)
+                              .ui_upload_images_video_audio_or_documents_33ffb7b2
+                          : L10n.of(context)
+                              .ui_you_do_not_have_permission_to_attach_files_765a3568,
+                  enabled: canAttach && !atAttachmentLimit,
+                  onTap: canAttach && !atAttachmentLimit
+                      ? () => Navigator.pop(context, ComposerAction.attach)
+                      : null,
+                ),
               SettingsRow.chevron(
                 key: ValueKey('composer-action-media'),
                 leading: Icon(Icons.emoji_emotions_outlined),

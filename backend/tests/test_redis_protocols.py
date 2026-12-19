@@ -16,13 +16,17 @@ from app.voice.state import (
     DM_CALL_ALONE_SECONDS,
     Occupant,
     admit_occupant,
+    bump_generation,
     call_key,
     call_recipient_is_ringing,
+    claim_voice_connection,
     create_call,
     get_active_call,
     get_call,
+    release_voice_connection,
     remove_occupant,
     transition_call,
+    voice_connection_matches,
 )
 
 
@@ -406,3 +410,48 @@ async def test_remote_presence_lua_preserves_payload_and_rejects_older_generatio
     assert generation == observed_at + 2
     assert await gateway.finalize_expired_presence(redis, handle, generation, 1140)
     assert await redis.get(keys[1]) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("room", ["d.10.20", "g.10.20"])
+async def test_voice_replacement_is_atomic_and_fences_late_disconnects(redis_scope, room) -> None:
+    redis, domain = redis_scope
+    identity = f"7@{domain}"
+    common = redis, domain, identity
+
+    async def claim(new, old=None, target=room, kind="mobile", recovery=None):
+        return await claim_voice_connection(
+            *common,
+            connection_id=new * 43,
+            room=target,
+            client_kind=kind,
+            previous_connection_id=old * 43 if old else None,
+            recovery_generation=recovery,
+            takeover=False,
+        )
+
+    ok, generation, *_ = await claim("a")
+    assert ok
+    assert not (await claim("b", "a", target="g.10.21"))[0]
+    assert not (await claim("b", "a", kind="web"))[0]
+    assert not (await claim("b", "x"))[0]
+    results = await asyncio.gather(claim("b", "a"), claim("c", "a"))
+    assert sum(result[0] for result in results) == 1
+    winner = "b" if results[0][0] else "c"
+    assert not await release_voice_connection(
+        *common, "a" * 43, room=room, generation=generation, client_kind="mobile"
+    )
+    assert await voice_connection_matches(
+        *common, connection_id=winner * 43, room=room, generation=generation + 1
+    )
+
+    # Retrying a lost grant response must not rotate a second time.
+    recovered = await claim("e", winner, recovery=generation + 1)
+    assert recovered[0] and recovered[1] == generation + 2
+    assert (await claim("e", winner, recovery=generation + 1))[:2] == recovered[:2]
+
+    # A server-side removal must win even when no terminal event reached the app.
+    await bump_generation(redis, domain, room, identity)
+    await release_voice_connection(*common, "e" * 43, room=room, client_kind="mobile")
+    assert not (await claim("d", "e", recovery=generation + 2))[0]
+    assert (await claim("d"))[0]

@@ -2,7 +2,8 @@ import { AudioSample, type VideoSample } from 'mediabunny';
 import { mediaPreferences } from '$lib/chat/media-budget';
 import { authenticatedMediaBlob } from './authenticated';
 import { assertMediaAvailable } from './content-revocation';
-import { registerVideoDecoders, Session, softwareFrame } from './video-decoders';
+import { playbackWithFallback } from './video-playback';
+import { hasNativeDecoder, registerVideoDecoders, Session, softwareFrame } from './video-decoders';
 import type { LegacyFile, LegacyTrack } from './video-demux.worker';
 
 // Wire ID from desktop/tool/hevc/codecs.h. Only the FFmpeg demuxer emits VVC.
@@ -34,7 +35,7 @@ function demux(bytes: ArrayBuffer, signal: AbortSignal) {
   });
 }
 
-async function* samples(track: LegacyTrack, at: number, signal: AbortSignal) {
+async function* samples(track: LegacyTrack, at: number, signal: AbortSignal, software = false) {
   const frames: { data: Uint8Array; a: number; b: number; timestamp: number }[] = [];
   const session = new Session((data, a, b, pts) =>
     frames.push({ data, a, b, timestamp: pts / 1e6 })
@@ -42,7 +43,7 @@ async function* samples(track: LegacyTrack, at: number, signal: AbortSignal) {
   try {
     signal.throwIfAborted();
     if (!playbackAllowed(track)) throw new Error('H.266 playback disabled');
-    await session.start(track.config.slice());
+    await session.start(track.config.slice(), software);
     let first = 0;
     for (let i = 0; i < track.packets.length; i++) {
       const packet = track.packets[i];
@@ -79,11 +80,25 @@ export async function openLegacy(path: string, size: number | undefined, signal:
   await registerVideoDecoders();
   signal.throwIfAborted();
   const { video, audio, duration } = file;
-  async function* videoFrames(at: number) {
-    for await (const { data, a, b, timestamp } of samples(video, at, signal)) {
-      if (timestamp + 0.04 < at) continue;
-      yield softwareFrame(data, a, b, timestamp);
-    }
+  function backend(software: boolean) {
+    return {
+      async *samples(at: number) {
+        for await (const { data, a, b, timestamp } of samples(video, at, signal, software)) {
+          if (timestamp + 0.04 < at) continue;
+          yield softwareFrame(data, a, b, timestamp);
+        }
+      },
+      async getSample(at: number) {
+        let previous: VideoSample | null = null;
+        for await (const { data, a, b, timestamp } of samples(video, at, signal, software)) {
+          if (timestamp > at && previous) return previous;
+          previous?.close();
+          previous = softwareFrame(data, a, b, timestamp);
+          if (timestamp >= at) return previous;
+        }
+        return previous;
+      }
+    };
   }
   return {
     duration,
@@ -93,19 +108,10 @@ export async function openLegacy(path: string, size: number | undefined, signal:
       video.packets.length = 0;
       if (audio) audio.packets.length = 0;
     },
-    video: {
-      samples: videoFrames,
-      async getSample(at: number) {
-        let previous: VideoSample | null = null;
-        for await (const { data, a, b, timestamp } of samples(video, at, signal)) {
-          if (timestamp > at && previous) return previous;
-          previous?.close();
-          previous = softwareFrame(data, a, b, timestamp);
-          if (timestamp >= at) return previous;
-        }
-        return previous;
-      }
-    },
+    video: playbackWithFallback(
+      hasNativeDecoder() ? [backend(false), backend(true)] : [backend(false)],
+      signal
+    ),
     audio: audio
       ? {
           async *buffers(at: number) {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import BioText from '$lib/components/BioText.svelte';
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
   let reporting = $state(false);
   let submitted = $state(false);
@@ -21,11 +22,16 @@
     delivery?: 'local_only' | 'forwarded';
   }
 
+  interface Preview {
+    content: string;
+    images?: string[];
+  }
+
   let reports = $state<Report[]>([]);
-  let previews = $state<Record<string, Promise<{ content: string }> | undefined>>({});
+  let previews = $state<Record<string, Promise<Preview> | undefined>>({});
 
   function loadMessage(id: string) {
-    previews[id] = api<{ content: string }>(`/reports/@me/${id}/message`);
+    previews[id] = api<Preview>(`/reports/@me/${id}/message`);
   }
 
   let loaded = $state(false);
@@ -143,7 +149,19 @@
                 {#await preview}
                   {$t('ui_loading_ba3bbbe1')}
                 {:then message}
-                  <blockquote dir="auto">{message.content}</blockquote>
+                  {#if message.content}
+                    <blockquote dir="auto"><BioText value={message.content} /></blockquote>
+                  {/if}
+                  {#each message.images ?? [] as url, index (index)}
+                    <img
+                      src={url}
+                      alt={$t('reports_image')}
+                      referrerpolicy="no-referrer"
+                      onerror={(event) => {
+                        event.currentTarget.setAttribute('alt', $t('reports_image_error'));
+                      }}
+                    />
+                  {/each}
                 {:catch}
                   <span role="alert">{$t('reports_message_error')}</span>
                   <button class="secondary-button" onclick={() => loadMessage(report.id)}
@@ -364,6 +382,19 @@
   .preview {
     padding: 0.5rem 1.2rem 1.2rem;
     background: var(--surface-subtle);
+  }
+  blockquote :global(img) {
+    display: inline-block;
+  }
+  .preview > img {
+    display: block;
+    max-width: 100%;
+    max-height: min(60vh, 32rem);
+    object-fit: contain;
+    border-radius: 0.5rem;
+  }
+  .preview > * + img {
+    margin-top: 0.75rem;
   }
   blockquote {
     border-inline-start: 3px solid var(--line);

@@ -281,6 +281,17 @@ return generation
 """
 CLAIM_CONNECTION_LUA = """
 local raw = redis.call('GET', KEYS[1])
+-- A moderator can revoke the generation even while this device is offline.
+-- Permit an idempotent retry only if its replacement is still current.
+if ARGV[13] ~= '' then
+  local latest = redis.call('GET', KEYS[2])
+  local pending = raw and cjson.decode(raw)
+  local replay = pending and pending['connection_id'] == ARGV[1]
+      and pending['room'] == ARGV[2] and tostring(pending['generation']) == latest
+  if ARGV[5] == '1' or ARGV[12] == '' or (latest ~= ARGV[13] and not replay) then
+    return {0, '0', '', ''}
+  end
+end
 local function retain_index()
   if ARGV[11] ~= '' then
     redis.call('SADD', KEYS[3], ARGV[11])
@@ -297,7 +308,12 @@ if raw then
     redis.call('EXPIRE', KEYS[1], tonumber(ARGV[6]))
     return {1, tostring(current['generation']), '', ''}
   end
-  if ARGV[5] ~= '1' then
+  -- A replacement must still own this exact room when the claim commits.
+  -- Rotate the generation so a delayed leave cannot clear its successor.
+  local replacing = ARGV[12] ~= '' and current['connection_id'] == ARGV[12]
+      and current['room'] == ARGV[2] and current['client_kind'] == ARGV[3]
+      and ARGV[3] ~= 'bot'
+  if ARGV[5] ~= '1' and not replacing then
     return {
       0,
       tostring(current['generation']),
@@ -859,6 +875,8 @@ async def claim_voice_connection(
     room: str,
     client_kind: str,
     takeover: bool,
+    previous_connection_id: str | None = None,
+    recovery_generation: int | None = None,
     bot_lineage: Mapping[str, object] | None = None,
 ) -> tuple[bool, int, str, str]:
     authority = _authority(authority_domain)
@@ -898,6 +916,8 @@ async def claim_voice_connection(
                 else ""
             ),
             index_member,
+            previous_connection_id or "",
+            str(recovery_generation) if recovery_generation is not None else "",
         ),
     )
     if not isinstance(result, (list, tuple)) or len(result) != 4:

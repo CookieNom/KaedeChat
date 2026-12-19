@@ -35,6 +35,7 @@ import 'package:kaede_mobile/src/features/guild/guild_invite_dialog.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart';
 import 'package:kaede_mobile/src/features/guild/onboarding_screen.dart';
 import 'package:kaede_mobile/src/features/guild/scheduled_events_tab.dart';
+import 'package:kaede_mobile/src/features/home/conversation_pane.dart';
 import 'package:kaede_mobile/src/features/presence/presence_schedules_sheet.dart';
 import 'package:kaede_mobile/src/features/settings/settings_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
@@ -389,9 +390,10 @@ final class MobileShell extends ConsumerStatefulWidget {
   ConsumerState<MobileShell> createState() => _MobileShellState();
 }
 
-final class _MobileShellState extends ConsumerState<MobileShell> {
+final class _MobileShellState extends ConsumerState<MobileShell>
+    with SingleTickerProviderStateMixin {
   var _section = _ShellSection.messages;
-  late final PageController _pages;
+  late final AnimationController _pane;
   late final AppLifecycleListener _shoppingLifecycle;
   void _openShopping() {
     if (!mounted) return;
@@ -402,15 +404,12 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
     }
   }
 
-  /// Page index and conversation visibility are notifiers rather than state
-  /// fields so settling a swipe rebuilds the back handler and nothing else.
-  final _messagePage = ValueNotifier(0);
   final _conversationVisible = ValueNotifier(false);
 
   @override
   void initState() {
     super.initState();
-    _pages = PageController();
+    _pane = AnimationController(vsync: this)..addListener(_updateVisibility);
     _shoppingLifecycle = AppLifecycleListener(onResume: _openShopping);
     ref.listenManual(
         mobileControllerProvider.select((state) => state.user?.ref),
@@ -456,8 +455,7 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
   void dispose() {
     _shoppingLifecycle.dispose();
     shoppingLinks.reset(null);
-    _pages.dispose();
-    _messagePage.dispose();
+    _pane.dispose();
     _conversationVisible.dispose();
     super.dispose();
   }
@@ -466,7 +464,7 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
   Widget build(BuildContext context) {
     // Only the open conversation belongs to this build. Banners and the voice
     // strip watch their own slices, so an arriving message or presence update
-    // cannot rebuild the page view while a swipe is still in flight.
+    // cannot rebuild the conversation pane while a swipe is still in flight.
     final conversation = ref.watch(mobileControllerProvider.select((state) => (
           channel: state.activeChannel,
           guild: state.activeGuild,
@@ -488,35 +486,28 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
           ),
           Expanded(
             child: switch (_section) {
-              _ShellSection.messages => PageView(
-                  controller: _pages,
-                  // Builds the neighbouring page ahead of time so the first
-                  // frames of a swipe are not spent laying it out.
-                  allowImplicitScrolling: true,
-                  onPageChanged: _onPageChanged,
-                  children: [
-                    _ChatBrowser(
-                      onOpenChannel: _openConversation,
-                      onOpenFriends: () => _showSection(_ShellSection.friends),
-                      onOpenSettings: () =>
-                          _showSection(_ShellSection.settings),
-                    ),
-                    activeChannel == null
-                        ? const _NoConversationSelected()
-                        : _ConversationScreen(
-                            channel: activeChannel,
-                            visible: _conversationVisible,
-                            onBack: _backFromConversation,
-                            onMembers: activeChannel.guildRef != null &&
-                                    conversation.guild != null &&
-                                    canViewGuildMemberRoster(
-                                      conversation.guild!,
-                                      conversation.actor,
-                                    )
-                                ? _openMembers
-                                : null,
-                          ),
-                  ],
+              _ShellSection.messages => ConversationPane(
+                  progress: _pane,
+                  browser: _ChatBrowser(
+                    onOpenChannel: _openConversation,
+                    onOpenFriends: () => _showSection(_ShellSection.friends),
+                    onOpenSettings: () => _showSection(_ShellSection.settings),
+                  ),
+                  conversation: activeChannel == null
+                      ? const _NoConversationSelected()
+                      : _ConversationScreen(
+                          channel: activeChannel,
+                          visible: _conversationVisible,
+                          onBack: _backFromConversation,
+                          onMembers: activeChannel.guildRef != null &&
+                                  conversation.guild != null &&
+                                  canViewGuildMemberRoster(
+                                    conversation.guild!,
+                                    conversation.actor,
+                                  )
+                              ? _openMembers
+                              : null,
+                        ),
                 ),
               _ShellSection.friends => _SectionScreen(
                   title: L10n.of(context).ui_friends_63cc7b7a,
@@ -538,14 +529,14 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
         ],
       ),
     );
-    return ValueListenableBuilder<int>(
-      valueListenable: _messagePage,
+    return ValueListenableBuilder<bool>(
+      valueListenable: _conversationVisible,
       child: Scaffold(body: body),
-      builder: (context, page, child) => PopScope(
-        canPop: _section == _ShellSection.messages && page == 0,
+      builder: (context, visible, child) => PopScope(
+        canPop: _section == _ShellSection.messages && !visible,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) return;
-          if (page > 0) {
+          if (_section == _ShellSection.messages && visible) {
             _backFromConversation();
           } else {
             _showSection(_ShellSection.messages);
@@ -591,12 +582,15 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
     ));
   }
 
-  void _onPageChanged(int page) {
-    _messagePage.value = page;
-    _conversationVisible.value = page == 1;
-    ref
-        .read(mobileControllerProvider.notifier)
-        .setConversationPaneVisible(page == 1);
+  void _updateVisibility() {
+    final visible = _pane.value >= .5;
+    if (_conversationVisible.value == visible) return;
+    _conversationVisible.value = visible;
+    if (_section == _ShellSection.messages) {
+      ref
+          .read(mobileControllerProvider.notifier)
+          .setConversationPaneVisible(visible);
+    }
   }
 
   Future<void> _openVoiceChannel(KaedeChannel channel) async {
@@ -618,9 +612,7 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
   }
 
   void _openConversation() {
-    if (!_pages.hasClients) return;
-    _pages.animateToPage(1,
-        duration: Duration(milliseconds: 220), curve: Curves.easeOutCubic);
+    ConversationPane.settle(_pane, true);
   }
 
   void _backFromConversation() {
@@ -638,9 +630,7 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
   }
 
   void _openNavigation() {
-    if (!_pages.hasClients) return;
-    _pages.animateToPage(0,
-        duration: Duration(milliseconds: 220), curve: Curves.easeOutCubic);
+    ConversationPane.settle(_pane, false);
   }
 
   void _openMembers() {
@@ -657,7 +647,7 @@ final class _MobileShellState extends ConsumerState<MobileShell> {
   void _showSection(_ShellSection section) {
     setState(() => _section = section);
     ref.read(mobileControllerProvider.notifier).setConversationPaneVisible(
-          section == _ShellSection.messages && _messagePage.value == 1,
+          section == _ShellSection.messages && _conversationVisible.value,
         );
   }
 }
@@ -4096,7 +4086,7 @@ final class _GroupDmSettingsState extends ConsumerState<_GroupDmSettings> {
 ///
 /// It used to be a third page of the shell's page view, which meant leftward
 /// drags were shared between it and swipe-to-reply. Pushing it instead leaves
-/// the page view with one gesture per direction.
+/// the conversation pane with one gesture per direction.
 final class _GuildMemberRoute extends ConsumerWidget {
   const _GuildMemberRoute({required this.guild});
 
@@ -6872,7 +6862,7 @@ final class _AccountBar extends ConsumerWidget {
 /// Connection and account warnings shown above the shell's pages.
 ///
 /// Kept in its own consumer because these fields change often; rebuilding a
-/// banner must not rebuild the page view underneath an in-flight swipe.
+/// banner must not rebuild the conversation pane underneath an in-flight swipe.
 final class _ShellBanners extends ConsumerWidget {
   const _ShellBanners({required this.onOpenSettings});
 

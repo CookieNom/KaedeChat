@@ -19,6 +19,7 @@ import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
 import 'package:meta/meta.dart';
 import 'package:sdp_transform/sdp_transform.dart' as sdp_transform;
 
+import '../events.dart' show NegotiationStep;
 import '../exceptions.dart';
 import '../extensions.dart';
 import '../internal/types.dart';
@@ -232,6 +233,7 @@ class Transport extends Disposable {
   bool renegotiate = false;
   TransportOnOffer? onOffer;
   TransportOnNegotiationError? onNegotiationError;
+  void Function(NegotiationStep)? onNegotiationStep;
   Function? _cancelDebounce;
   ConnectOptions connectOptions;
 
@@ -318,7 +320,11 @@ class Transport extends Disposable {
 
     try {
       await pc.setRemoteDescription(sd);
+      if (sd.type == 'answer') onNegotiationStep?.call(NegotiationStep.remoteAnswerApplied);
     } catch (e) {
+      onNegotiationStep?.call(
+        sd.type == 'answer' ? NegotiationStep.remoteAnswerRejected : NegotiationStep.remoteOfferRejected,
+      );
       logger.warning('[$objectId] setRemoteDescription() failed with error: $e');
     }
 
@@ -378,7 +384,13 @@ class Transport extends Disposable {
 
     // actually negotiate
     logger.fine('starting to negotiate');
-    final offer = await pc.createOffer(options?.toMap() ?? <String, dynamic>{});
+    final rtc.RTCSessionDescription offer;
+    try {
+      offer = await pc.createOffer(options?.toMap() ?? <String, dynamic>{});
+    } catch (_) {
+      onNegotiationStep?.call(NegotiationStep.createOfferFailed);
+      rethrow;
+    }
 
     if ((offer.sdp ?? '').contains('goog-sped-v1')) {
       logger.fine('negotiate with sped (WARP)');
@@ -391,11 +403,13 @@ class Transport extends Disposable {
     try {
       (mungedSdp, appliedVideoStartBitrate) = _prepareVideoOffer(offer.sdp ?? '');
     } catch (error) {
+      onNegotiationStep?.call(NegotiationStep.videoHintsSkipped);
       logger.warning('Skipping video SDP hints (${error.runtimeType})');
     }
     try {
       await setMungedSDP(sd: offer, munged: mungedSdp);
     } catch (e) {
+      onNegotiationStep?.call(NegotiationStep.localOfferRejected);
       throw NegotiationError(e.toString());
     }
     // setMungedSDP falls back to the unmunged SDP on rejection. Only consume the one-shot
@@ -533,6 +547,7 @@ class Transport extends Disposable {
         return;
       } catch (e) {
         logger.warning('not able to set ${sd.type}, falling back to unmodified sdp error: $e, sdp: $munged ');
+        if (remote != true && sd.type == 'offer') onNegotiationStep?.call(NegotiationStep.videoHintsRejected);
         sd.sdp = originalSdp;
       }
     }

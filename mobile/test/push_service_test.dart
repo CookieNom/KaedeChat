@@ -94,6 +94,8 @@ void main() {
     expect(DebugLog.instance.text, contains('tokenPending'));
     expect(DebugLog.instance.text, contains('tokenReady'));
     expect(DebugLog.instance.text, isNot(contains('fcm-token')));
+    // The retries advanced only half of DebugLog's two-second connectivity timeout.
+    await tester.pump(const Duration(seconds: 1));
   });
 
   testWidgets('missing Apple registration stops with an actionable error',

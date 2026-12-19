@@ -2,6 +2,7 @@
   import { beforeNavigate, goto } from '$app/navigation';
   import { inCallSettingsPath } from '$lib/navigation/routes';
   import { recentRegionalLatency, type RegionalProbe } from './rtc-probes';
+  import { VoiceRecovery, VoiceResume } from './recovery';
   import { activeVoice } from './active.svelte';
   import ListeningVolume from './ListeningVolume.svelte';
   import ListeningVolumeMenu from './ListeningVolumeMenu.svelte';
@@ -199,7 +200,59 @@
     canUseVad: boolean;
   } | null = null;
   const connectionFence = new VoiceConnectionFence();
-  let connectionId = base64url(randomBytes(32));
+  const resume = new VoiceResume();
+  const recovery = new VoiceRecovery();
+  let grantGeneration: number | undefined;
+  let pendingRecoveryId: string | undefined;
+  let recovering = $state(false);
+  type AudioState = { microphone: boolean; deafened: boolean };
+  const scope = (reference = channelRef) =>
+    entities.currentUser
+      ? JSON.stringify([entityKey(entities.currentUser), reference, callRef, isNativeDesktop()])
+      : undefined;
+
+  function cancelRecovery() {
+    pendingRecoveryId = undefined;
+    recovery.reset();
+    recovering = false;
+  }
+
+  function restored() {
+    recovery.cancel();
+    recovering = false;
+  }
+
+  function ended() {
+    cancelRecovery();
+    grantGeneration = undefined;
+    resume.clear();
+  }
+
+  function currentAudio(): AudioState {
+    return { microphone: voice.microphone && !voice.pushToTalkRequired, deafened: voice.deafened };
+  }
+
+  function scheduleRecovery(audio: AudioState, retryAfter = 0) {
+    const target = scope();
+    if (!mounted || !target || !canJoinVoice || takeoverPrompt) {
+      cancelRecovery();
+      return;
+    }
+    recovering = recovery.schedule(() => {
+      if (!mounted || scope() !== target || !canJoinVoice || takeoverPrompt) {
+        cancelRecovery();
+        return;
+      }
+      void join(false, audio, true);
+    }, retryAfter);
+    if (!recovering) error = 'Voice could not reconnect. Join again to retry.';
+  }
+
+  function transportLost(event: Event) {
+    if (!preparingRTC && joinedPolicy) {
+      scheduleRecovery(event instanceof CustomEvent ? event.detail : currentAudio());
+    }
+  }
   let joinController: AbortController | null = null;
   let joinedPolicy = $state.raw<{ reference: string; encryption: string } | null>(null);
   const permissionBits = $derived.by(() => {
@@ -646,6 +699,7 @@
     ).detail;
     if (!voice.connected || !grant.move_session_id || grant.move_session_id !== voice.moveSessionId)
       return;
+    cancelRecovery();
     const generation = connectionFence.begin();
     joinController?.abort();
     joinController = null;
@@ -661,11 +715,14 @@
         }
         monitorChannelPolicy(channel);
         const key = await mediaKey(grant, channel);
-        connectionId = grant.connection_id;
+
         const deviceId = await senderDeviceId(channel);
         if (!mounted || !connectionFence.isCurrent(generation)) return;
         await voice.disconnect();
         if (!mounted || !connectionFence.isCurrent(generation)) return;
+        const destination = scope(targetRef);
+        grantGeneration = grant.generation;
+        if (destination) resume.remember(destination, grant.connection_id);
         if (isNativeDesktop()) {
           await voice.connectNative(targetRef, false, grant, channel, key, deviceId ?? undefined);
           return;
@@ -787,6 +844,9 @@
   onMount(() => {
     mounted = true;
     voice.addEventListener('change', changed);
+    voice.addEventListener('transportlost', transportLost);
+    voice.addEventListener('transportrestored', restored);
+    voice.addEventListener('transportended', ended);
     window.addEventListener('kaede:voice-token', moved);
     window.addEventListener('kaede:voice-soundboard', soundboardPlayed);
     window.addEventListener('kaede:stage-instance', stageChanged);
@@ -819,10 +879,14 @@
 
   onDestroy(() => {
     mounted = false;
+    ended();
     connectionFence.invalidate();
     joinController?.abort();
     joinController = null;
     voice.removeEventListener('change', changed);
+    voice.removeEventListener('transportlost', transportLost);
+    voice.removeEventListener('transportrestored', restored);
+    voice.removeEventListener('transportended', ended);
     window.removeEventListener('kaede:voice-token', moved);
     window.removeEventListener('kaede:voice-soundboard', soundboardPlayed);
     window.removeEventListener('kaede:stage-instance', stageChanged);
@@ -843,6 +907,7 @@
 
   async function leave() {
     joinedPolicy = null;
+    ended();
     connectionFence.invalidate();
     joinController?.abort();
     joinController = null;
@@ -852,6 +917,7 @@
 
   async function requireFreshBrowserVoiceGrant() {
     joinedPolicy = null;
+    ended();
     connectionFence.invalidate();
     joinController?.abort();
     joinController = null;
@@ -864,8 +930,9 @@
     if (callRef) onKeepCallElsewhere?.(callRef);
   }
 
-  async function join(takeover = false) {
-    if (!mounted || preparingRTC || view.connecting) return;
+  async function join(takeover = false, audio?: AudioState, automatic = false) {
+    if (!mounted || preparingRTC || (voice.connecting && !audio)) return;
+    if (!automatic) cancelRecovery();
     if (!canJoinVoice) {
       error = isStageChannel
         ? 'This Stage has not started yet.'
@@ -879,7 +946,13 @@
     error = '';
     takeoverPrompt = null;
     preparingRTC = true;
+    const target = scope();
+    let requestingGrant = false;
     try {
+      if (audio) {
+        await voice.disconnect();
+        if (!mounted || !connectionFence.isCurrent(generation) || target !== scope()) return;
+      }
       const channel = selectedChannel();
       if (!channel)
         throw new Error($t('ui_voice_channel_policy_is_unavailable_refresh_a_412347ce'));
@@ -909,12 +982,24 @@
         /* Older instances and failed discovery retain default routing. */
       }
       if (controller.signal.aborted || !connectionFence.isCurrent(generation)) return;
+      const previous = !takeover && target ? await resume.previous(target) : undefined;
+      if (controller.signal.aborted || !connectionFence.isCurrent(generation) || target !== scope())
+        return;
+      if (automatic && (!previous || grantGeneration === undefined)) {
+        error = 'Voice could not reconnect. Join again to retry.';
+        return;
+      }
+      const id = pendingRecoveryId ?? base64url(randomBytes(32));
+      if (automatic) pendingRecoveryId = id;
+      requestingGrant = true;
       const grant = await api<VoiceToken>(path, {
         method: 'POST',
         headers: isNativeDesktop() ? undefined : { 'X-Kaede-Media-Key-Bits': '256' },
         body: JSON.stringify({
           sender_device_id: deviceId,
-          connection_id: connectionId,
+          connection_id: id,
+          recovery_generation: automatic ? grantGeneration : undefined,
+          previous_connection_id: previous,
           takeover,
           client_kind: isNativeDesktop() ? 'desktop' : 'web',
           ...(routing ? { routing } : {})
@@ -922,6 +1007,11 @@
         signal: controller.signal
       });
       if (!mounted || !connectionFence.isCurrent(generation) || controller.signal.aborted) return;
+      requestingGrant = false;
+      if (target !== scope()) return;
+      grantGeneration = grant.generation;
+      pendingRecoveryId = undefined;
+      if (target) resume.remember(target, grant.connection_id);
       const key = await mediaKey(grant, channel);
       if (!mounted || !connectionFence.isCurrent(generation) || controller.signal.aborted) return;
       if (isNativeDesktop()) {
@@ -936,7 +1026,7 @@
           deviceId ?? undefined
         );
       } else {
-        await voice.connect(grant, channel, key);
+        await voice.connect(grant, channel, key, audio);
       }
       if (!mounted || !connectionFence.isCurrent(generation) || controller.signal.aborted) {
         // Native joins have their own generation fence in Rust. A stale
@@ -951,10 +1041,24 @@
       }
     } catch (caught) {
       if (mounted && connectionFence.isCurrent(generation) && !controller.signal.aborted) {
+        if (
+          automatic &&
+          audio &&
+          requestingGrant &&
+          (caught instanceof TypeError ||
+            (caught instanceof DOMException && caught.name === 'TimeoutError') ||
+            (caught instanceof ApiError && (caught.status === 0 || caught.status >= 500)))
+        ) {
+          scheduleRecovery(audio, caught instanceof ApiError ? (caught.retryAfterMs ?? 0) : 0);
+          return;
+        }
         joinedPolicy = null;
         if (callRef && caught instanceof ApiError && caught.code === 'CALL_NOT_FOUND') {
           error = '';
           onCallEnded?.(callRef);
+        } else if (caught instanceof ApiError && caught.code === 'VOICE_SESSION_ENDED') {
+          ended();
+          error = 'This voice session ended. Join again to start a new connection.';
         } else if (caught instanceof ApiError && caught.code === 'VOICE_ACTIVE_ELSEWHERE') {
           const activeClient =
             typeof caught.detail.active_client === 'string' ? caught.detail.active_client : '';
@@ -981,6 +1085,7 @@
         }
       }
     } finally {
+      if (!requestingGrant || !joinedPolicy) recovering = false;
       preparingRTC = false;
       if (joinController === controller) joinController = null;
     }
@@ -1386,6 +1491,18 @@
       </div>
     </div>
     <div class="voice-heading-actions">
+      {#if recovering}
+        <span role="status">Reconnecting…</span>
+        <button class="secondary" onclick={() => safely(leave)}
+          >{callRef ? $t('call_leave') : 'Leave voice'}</button
+        >
+      {:else if view.connected && !presenting}
+        <button
+          class="secondary"
+          disabled={preparingRTC || !canJoinVoice}
+          onclick={() => join(false, currentAudio())}>Reconnect voice</button
+        >
+      {/if}
       {#if view.connected && view.screen}
         <button
           class="stop-sharing"
@@ -1431,7 +1548,7 @@
           >
         {/if}
       {/if}
-      {#if !view.connected && (!isStageChannel || stageInstance)}
+      {#if !view.connected && !recovering && !takeoverPrompt && (!isStageChannel || stageInstance)}
         {#if !callRef && rtcRouting?.provider === 'cinnamon' && rtcRouting.allow_region_selection}
           <label class="rtc-region-choice"
             >Call region
@@ -1499,6 +1616,8 @@
           >
         </div>
       </div>
+    {:else if recovering && !view.connected}
+      <p role="status">Trying to restore your voice connection…</p>
     {:else if view.connected}
       {#if isStageChannel}
         <div class="stage-roster">
@@ -1535,6 +1654,7 @@
       {:else}
         <div class="participant-grid">
           {#each participantCards as participant (participant.key)}
+            {@const microphone = participant.local ? view.microphone : participant.microphone}
             <article
               class:speaking={participant.speaking}
               class:priority-speaker={participant.priority}
@@ -1565,13 +1685,11 @@
                 />
               {/if}
               <span
-                class:muted={!participant.microphone}
+                class:muted={!microphone}
                 class="participant-mic"
-                title={participant.microphone
-                  ? $t('ui_microphone_on_891fd461')
-                  : $t('ui_muted_2346f214')}
+                title={microphone ? $t('ui_microphone_on_891fd461') : $t('ui_muted_2346f214')}
               >
-                <Icon name={participant.microphone ? 'microphone' : 'microphone-off'} size={17} />
+                <Icon name={microphone ? 'microphone' : 'microphone-off'} size={17} />
               </span>
             </article>
           {/each}
@@ -2636,8 +2754,13 @@
       padding-inline: 0.85rem;
     }
 
-    .voice-status span {
-      max-width: 44vw;
+    .voice-panel:not(.presenting) .voice-status > div > span {
+      white-space: normal;
+      overflow-wrap: anywhere;
+    }
+
+    .voice-panel:not(.presenting) .voice-heading-actions button {
+      min-height: 44px;
     }
 
     .sharing .voice-status > div > span {
