@@ -1,4 +1,4 @@
-# Prepare a disposable CocoaPods source containing only the locked public specs.
+# Prepare a disposable CocoaPods source containing the public specs needed for iOS.
 require 'cocoapods-core'
 require 'digest'
 
@@ -14,11 +14,13 @@ system('git', '-C', repo.to_s, 'config', 'remote.origin.url', url, exception: tr
 # Match the public Specs repository's three-level directory layout.
 repo.join('CocoaPods-version.yml').write("prefix_lengths: [1, 1, 1]\n")
 source = Pod::Source.new(repo)
-repos.fetch(url).each do |name|
-  version = lock.version(name).to_s
+specs = repos.fetch(url).to_h { |name| [name, [lock.version(name).to_s, lock.checksum(name)]] }
+# Shared Darwin plugins reference FlutterMacOS during resolution, but the
+# iOS lockfile has no installed version or checksum for this macOS-only pod.
+specs['FlutterMacOS'] ||= ['3.16.0', 'e3a770a0491c92e0a818040ef520b21a29defdbc']
+specs.each do |name, (version, checksum)|
   abort 'Invalid pod path' unless [name, version].all? { |part| /\A[\w-][\w.+-]*\z/.match?(part) }
   file = source.pod_path(name).join(version, "#{name}.podspec.json")
-  checksum = lock.checksum(name)
   next if file.file? && Digest::SHA1.file(file).hexdigest == checksum
 
   file.dirname.mkpath
@@ -26,4 +28,4 @@ repos.fetch(url).each do |name|
   system('curl', '-fsS', '--retry', '2', '--max-time', '20', '-o', file.to_s, remote, exception: true)
   abort "Unexpected checksum for #{name} #{version}" unless Digest::SHA1.file(file).hexdigest == checksum
 end
-puts "Verified #{repos.fetch(url).size} locked CocoaPods specs."
+puts "Verified #{specs.size} public CocoaPods specs."

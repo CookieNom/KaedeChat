@@ -127,7 +127,11 @@
   {/if}
 {:else if preview && (hasUsableMedia || hasTextSummary)}
   {@const isMediaCard = !preview.title && !preview.description && hasUsableMedia}
-  <article class="link-preview" class:media-card={isMediaCard}>
+  <article
+    class="link-preview"
+    class:media-card={isMediaCard}
+    class:summary={hasTextSummary && !(hasUsableMedia && preview.media_type === 'video')}
+  >
     {#if hasUsableMedia && preview.media_type === 'image' && isSafeSameOriginMediaPath(preview.media_url)}
       <a
         data-shopping-link={preview.url === url ? true : undefined}
@@ -195,6 +199,47 @@
     min-width: 0;
     overflow: hidden;
   }
+  .link-preview.summary {
+    box-sizing: border-box;
+    width: min(460px, 100%);
+    margin-top: 5px;
+    padding: 10px 12px;
+    border-radius: 6px;
+    box-shadow: none;
+    display: flex;
+    flex-direction: row-reverse;
+    align-items: flex-start;
+    gap: 12px;
+  }
+  .summary > a {
+    flex: 0 0 min(112px, 30%);
+    border-radius: 5px;
+  }
+  .link-preview.summary > div {
+    flex: 1;
+    min-width: 0;
+    padding: 0;
+    overflow-wrap: anywhere;
+  }
+  .summary small,
+  .link-preview.summary > div > a {
+    display: -webkit-box;
+    overflow: hidden;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+  }
+  .summary small {
+    -webkit-line-clamp: 1;
+    line-clamp: 1;
+  }
+  .link-preview.summary > div > a {
+    color: var(--accent);
+    font-size: 1rem;
+  }
+  .summary p {
+    font-size: 0.875rem;
+  }
   .link-preview.media-card {
     width: fit-content;
     max-width: min(520px, 100%);
@@ -206,6 +251,10 @@
     max-height: 340px;
     object-fit: contain;
     background: rgb(0 0 0 / 20%);
+  }
+  .summary img {
+    max-height: 112px;
+    background: transparent;
   }
   .link-preview.media-card img {
     width: auto;

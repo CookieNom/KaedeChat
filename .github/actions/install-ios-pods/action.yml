@@ -7,7 +7,7 @@ runs:
       id: xcode
       shell: bash
       run: echo "build=$(xcodebuild -version | awk '/Build version/ {print $3}')" >> "$GITHUB_OUTPUT"
-    - name: Restore installed pods and locked public specs
+    - name: Restore installed pods, public specs and media_kit downloads
       id: pods
       continue-on-error: true
       env:
@@ -17,6 +17,8 @@ runs:
         path: |
           mobile/ios/Pods
           .ci-pod-repos/cocoapods/Specs
+          ~/.pub-cache/hosted/pub.dev/media_kit_libs_ios_video-*/ios/.cache
+          ~/.pub-cache/hosted/pub.dev/media_kit_video-*/ios/.cache
         key: ios-pods-v1-${{ runner.arch }}-${{ steps.xcode.outputs.build }}-${{ env.FLUTTER_VERSION }}-${{ env.COCOAPODS_VERSION }}-${{ hashFiles('mobile/ios/Podfile*', 'mobile/ios/Runner.xcodeproj/project.pbxproj', 'mobile/pubspec.*', 'mobile/vendor/*/ios/**', 'mobile/vendor/*/darwin/**', 'mobile/native/webrtc/*.podspec.json', 'mobile/native/webrtc/ios-build.json', '.github/scripts/locked-pod-specs.rb') }}
     - name: Cache CocoaPods downloads
       if: steps.pods.outputs.cache-hit != 'true'
