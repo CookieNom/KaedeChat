@@ -38,6 +38,9 @@ async def snapshot_report_emojis(
     context = evidence.get("context_messages")
     if isinstance(context, list):
         entries.extend(context)
+    for comment in evidence.get("task_comments", []):
+        entries.append({"content": comment["text"]})
+        entries.extend({"content": emoji} for emoji in comment.get("reactions", {}))
     keys = {
         (ref.id, ref.origin_domain)
         for entry in entries

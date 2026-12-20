@@ -6,6 +6,7 @@
 #include <string.h>
 #include <libavcodec/avcodec.h>
 #include <libavutil/imgutils.h>
+#include <libavutil/cpu.h>
 #include <libavutil/hwcontext.h>
 #include <libavutil/pixdesc.h>
 #include <libswresample/swresample.h>
@@ -26,6 +27,11 @@ static AVFrame *frame, *scaled;
 static AVPacket *packet;
 static SwsContext *scale;
 static SwrContext *resample;
+// Native protocol bit 6 enables a one-byte processing tier after each PTS
+// and a no-more-output flag on replies. Older clients and WASM keep v1.
+static int fast, tier, prefetched;
+static AVFrame *tail;
+static int64_t last_pts = AV_NOPTS_VALUE;
 static int draining, audio_channels, audio_rate, audio_format;
 static int64_t next_audio_pts = AV_NOPTS_VALUE;
 static uint8_t *input, *reply;
@@ -50,6 +56,8 @@ static uint8_t *output(uint32_t bytes, uint32_t a, uint32_t b) {
 }
 
 #ifndef __EMSCRIPTEN__
+static AVFrame *reduced;
+static SwsContext *resize;
 static enum AVPixelFormat device_format;
 static enum AVPixelFormat choose_format(AVCodecContext *decoder, const enum AVPixelFormat *formats) {
     enum AVPixelFormat software = AV_PIX_FMT_NONE;
@@ -104,7 +112,8 @@ static int video_frame(void) {
         av_frame_move_ref(frame, scaled);
     }
 #endif
-    int limit = FFMIN(longest, MAX_EDGE);
+    static const int edges[] = { MAX_EDGE, MAX_EDGE, 768, 576 };
+    int limit = FFMIN(longest, edges[tier]);
     av_frame_unref(scaled);
     scaled->width = FFMAX(2, (frame->width * limit / longest) & ~1);
     scaled->height = FFMAX(2, (frame->height * limit / longest) & ~1);
@@ -119,7 +128,32 @@ static int video_frame(void) {
     scaled->colorspace = AVCOL_SPC_BT709;
     scaled->color_primaries = AVCOL_PRI_BT709;
     scaled->color_trc = AVCOL_TRC_BT709;
-    if (sws_scale_frame(scale, scaled, frame) < 0) return 0;
+    AVFrame *source = frame;
+#ifndef __EMSCRIPTEN__
+    // swscale applies its 3D color LUT at source resolution. For phone HDR,
+    // shrink in the original transfer function and bit depth before the LUT.
+    if (longest > limit &&
+        (frame->color_trc == AVCOL_TRC_ARIB_STD_B67 || frame->color_trc == AVCOL_TRC_SMPTE2084 ||
+         frame->color_primaries == AVCOL_PRI_BT2020) &&
+        (frame->format == AV_PIX_FMT_YUV420P10 || frame->format == AV_PIX_FMT_P010 ||
+         frame->format == AV_PIX_FMT_YUV420P || frame->format == AV_PIX_FMT_NV12)) {
+        if (!resize) {
+            resize = sws_alloc_context();
+            reduced = av_frame_alloc();
+            if (!resize || !reduced) return 0;
+            resize->flags = scale->flags;
+            resize->threads = scale->threads;
+        }
+        av_frame_unref(reduced);
+        reduced->format = frame->format == AV_PIX_FMT_P010 ? AV_PIX_FMT_YUV420P10 :
+                          frame->format == AV_PIX_FMT_NV12 ? AV_PIX_FMT_YUV420P : frame->format;
+        reduced->width = scaled->width;
+        reduced->height = scaled->height;
+        if (av_frame_copy_props(reduced, frame) >= 0 &&
+            sws_scale_frame(resize, reduced, frame) >= 0) source = reduced;
+    }
+#endif
+    if (sws_scale_frame(scale, scaled, source) < 0) return 0;
     int size = scaled->width * scaled->height * 3 / 2;
     uint8_t *pixels = output(size, scaled->width, scaled->height);
     return pixels && av_image_copy_to_buffer(pixels, size, (const uint8_t *const *)scaled->data,
@@ -160,7 +194,8 @@ static int init(uint32_t len) {
 #ifndef __EMSCRIPTEN__
     // Native-only bit 7 requests a clean software retry after a driver error.
     int software = input[0] & 0x80;
-    input[0] &= 0x7f;
+    fast = input[0] & 0x40;
+    input[0] &= 0x3f;
 #endif
     if (input[0] >= sizeof(codecs) / sizeof(codecs[0])) return 0;
     const AVCodec *codec = avcodec_find_decoder_by_name(codecs[input[0]].name);
@@ -197,7 +232,13 @@ static int init(uint32_t len) {
         if (!scale) return 0;
         scale->flags = SWS_BILINEAR | SWS_BITEXACT;
         scale->intent = SWS_INTENT_PERCEPTUAL;
+#ifdef __EMSCRIPTEN__
         scale->threads = 1;
+#else
+        scale->threads = FFMIN(4, av_cpu_count());
+        tail = av_frame_alloc();
+        if (!tail) return 0;
+#endif
     } else {
         if (a < 8000 || a > 192000 || b < 1 || b > 16) return 0;
         if (codec->id == AV_CODEC_ID_WMAV1 || codec->id == AV_CODEC_ID_WMAV2) {
@@ -222,7 +263,7 @@ static int init(uint32_t len) {
 #ifdef __EMSCRIPTEN__
     ctx->thread_count = 1;
 #else
-    ctx->thread_count = device ? 1 : 2;
+    ctx->thread_count = device ? 1 : FFMIN(4, av_cpu_count());
 #endif
     return avcodec_open2(ctx, codec, NULL) >= 0;
 }
@@ -240,11 +281,14 @@ uint8_t *decode_packet(uint32_t len) {
     memset(reply, 0, 4);
     if (!ctx) return init(len) ? reply : NULL;
     if (len > 1) {
-        if (draining || packet->size || len <= 8 || av_new_packet(packet, len - 8) < 0)
-            return NULL;
+        unsigned header = fast ? 9 : 8;
+        if (draining || prefetched || packet->size || len <= header ||
+            (fast && input[8] > 3) || av_new_packet(packet, len - header) < 0) return NULL;
+        tier = fast ? input[8] : 0;
         memcpy(&packet->pts, input, 8);
-        memcpy(packet->data, input + 8, len - 8);
+        memcpy(packet->data, input + header, len - header);
     }
+receive:
     // Keep a rejected packet until the next poll. Each reply is bounded to
     // one frame, including for packets containing many compressed frames.
     if (packet->size || (!len && !draining)) {
@@ -256,8 +300,17 @@ uint8_t *decode_packet(uint32_t len) {
             if (!sending) draining = 1;
         }
     }
-    int result = avcodec_receive_frame(ctx, frame);
+    int result = prefetched ? 0 : avcodec_receive_frame(ctx, frame);
+    prefetched = 0;
     if (result == AVERROR_EOF && draining) {
+        // Even a frame skipped for pacing must be shown if it was the last.
+        if (tail && tail->buf[0]) {
+            av_frame_move_ref(frame, tail);
+            int ok = video_frame();
+            av_frame_unref(frame);
+            return ok ? reply : NULL;
+        }
+        last_pts = AV_NOPTS_VALUE;
         avcodec_flush_buffers(ctx);
         swr_free(&resample);
         next_audio_pts = AV_NOPTS_VALUE;
@@ -269,8 +322,28 @@ uint8_t *decode_packet(uint32_t len) {
         av_packet_unref(packet);
         return NULL;
     }
+    if (tail) {
+        // Decode all reference pictures, but avoid GPU readback, scaling and
+        // IPC for intermediate pictures when delivery falls below real time.
+        static const int interval_us[] = { 0, 32000, 40000, 64000 };
+        av_frame_unref(tail);
+        if (tier && last_pts != AV_NOPTS_VALUE && frame->pts > last_pts &&
+            (uint64_t)frame->pts - (uint64_t)last_pts < interval_us[tier]) {
+            av_frame_move_ref(tail, frame);
+            goto receive;
+        }
+        last_pts = frame->pts;
+    }
     int ok = ctx->codec_type == AVMEDIA_TYPE_VIDEO ? video_frame() : audio_frame();
     av_frame_unref(frame);
+    if (ok && fast && !draining && !packet->size) {
+        // Avoid a WebView round trip to discover an empty decoder. Preserve
+        // extra output (e.g. multiple audio frames) for the next poll.
+        int next = avcodec_receive_frame(ctx, frame);
+        if (next == AVERROR(EAGAIN)) reply[7] |= 0x80;
+        else if (next == 0) prefetched = 1;
+        else return NULL;
+    }
     if (!ok) av_packet_unref(packet);
     return ok ? reply : NULL;
 }
@@ -288,9 +361,12 @@ int main(void) {
             fflush(stdout) != 0) return 1;
     }
     sws_free_context(&scale);
+    sws_free_context(&resize);
+    av_frame_free(&reduced);
     swr_free(&resample);
     av_frame_free(&frame);
     av_frame_free(&scaled);
+    av_frame_free(&tail);
     av_packet_free(&packet);
     avcodec_free_context(&ctx);
     av_free(input);

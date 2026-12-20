@@ -786,3 +786,44 @@ it('copies a task image on desktop without reading pixels from the signed previe
     vi.unstubAllGlobals();
   }
 });
+
+it('renders Markdown and toggles a comment reaction without submitting the draft', async () => {
+  const comment = {
+    actor: '5@example.test',
+    at: '2026-12-19T08:00:00Z',
+    text: '**Ready**',
+    reactions: { '👍': ['5@example.test'] }
+  };
+  const saveComments = vi.fn(async () => [
+    { ...comment, reactions: { '👍': ['5@example.test', '7@example.test'] } }
+  ]);
+  const onSave = vi.fn();
+  component = mount(TaskTrackerTaskDialog, {
+    target: document.body,
+    props: {
+      task: { ...existingTask, custom_values: { discussion: [comment] } },
+      fields,
+      initialLane: lane,
+      lanes: [lane],
+      members: [],
+      currentUser: creator,
+      saveComments,
+      onSave,
+      onClose: vi.fn()
+    }
+  });
+  flushSync();
+  expect(document.querySelector('article .message-markdown strong')?.textContent).toBe('Ready');
+  const input = document.querySelector<HTMLTextAreaElement>('#field-discussion')!;
+  input.value = 'Draft';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  flushSync();
+  const chip = document.querySelector<HTMLButtonElement>('article button[aria-pressed]')!;
+  chip.click();
+  await vi.waitFor(() => expect(chip.getAttribute('aria-pressed')).toBe('true'));
+  expect(saveComments).toHaveBeenCalledWith('discussion', [
+    { ...comment, reactions: { '👍': ['5@example.test', '7@example.test'] } }
+  ]);
+  expect(input.value).toBe('Draft');
+  expect(onSave).not.toHaveBeenCalled();
+});

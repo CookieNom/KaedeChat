@@ -60,7 +60,51 @@ def decode(header: bytes, data: bytes, expected_backend: str = "") -> bytes:
     return frame
 
 
+def check_pacing() -> None:
+    # Six frames at 60 fps under high pressure. The last one falls inside
+    # the skip interval but must still appear when delayed output drains.
+    header = pack("<4BII", 0xC0, 1, 1, 1, 640, 1440) + config
+    stream = packet(header)
+    for i in range(6):
+        stream += packet(pack("<qB", i * 16667, 3) + sample)
+    stream += packet(b"") * 8
+    reply = run(
+        [argv[1]], input=stream, capture_output=True, check=True, timeout=10
+    ).stdout
+    timestamps = []
+    while reply:
+        (size,) = unpack_from("<I", reply)
+        if size:
+            width, height, pts = unpack_from("<IIq", reply, 4)
+            assert (width & 0x7FFFFFFF, height) == (256, 576)
+            timestamps.append(pts)
+        reply = reply[4 + size :]
+    assert timestamps == [0, 66668, 83335], timestamps
+
+
+def check_multi_frame_audio() -> None:
+    # Three silent mono MP3 frames in one packet. Only the final reply
+    # should tell the client it can skip the empty poll.
+    header = pack("<4BII", 0x40 | 18, 0, 0, 0, 48000, 1)
+    audio = (bytes.fromhex("fffb14c0") + bytes(92)) * 3
+    stream = packet(header) + packet(bytes(9) + audio) + packet(bytes(1)) * 2
+    reply = run(
+        [argv[1]], input=stream, capture_output=True, check=True, timeout=10
+    ).stdout
+    assert reply[:4] == bytes(4)
+    reply = reply[4:]
+    for pts in (0, 24000, 48000):
+        size, rate, channels, timestamp = unpack_from("<IIIq", reply)
+        assert size == 16 + 1152 * 4
+        assert (rate & 0x7FFFFFFF, channels, timestamp) == (48000, 1, pts)
+        assert bool(rate >> 31) == (pts == 48000)
+        reply = reply[4 + size :]
+    assert not reply
+
+
 def main() -> None:
+    check_pacing()
+    check_multi_frame_audio()
     red = decode(pack("<4BII", 25, 1, 1, 1, 128, 128), vvc)
     assert unpack_from("<IIq", red) == (128, 128, 12345)
     assert len(red) == 16 + 128 * 128 * 3 // 2

@@ -1780,12 +1780,21 @@ async def test_task_report_requires_board_access_and_omits_file_urls(
             "files": [{"name": "Proof", "type": "file", "url": "https://example.com/private"}],
             "status": ["Ready"],
             "approved": False,
+            "discussion": [
+                {
+                    "actor": "8@alpha.localhost",
+                    "at": "2026-12-19T08:00:00Z",
+                    "text": "**Ready**",
+                    "reactions": {"<:wave:1@alpha.localhost>": ["7@alpha.localhost"]},
+                }
+            ],
         },
     )
     fields = [
         {"id": "files", "name": "Evidence", "type": "attachments"},
         {"id": "status", "name": "Review", "type": "multiselect"},
         {"id": "approved", "name": "Approved", "type": "checkbox"},
+        {"id": "discussion", "name": "Discussion", "type": "comments"},
     ]
     result = Mock()
     result.one_or_none.return_value = (task, fields, "OPS", "Planned")
@@ -1808,6 +1817,12 @@ async def test_task_report_requires_board_access_and_omits_file_urls(
     permissions.side_effect = None
     evidence, _ = await admin_portal.content_report_evidence(*args)
     task.title = "Edited"
+    task.custom_values["discussion"][0]["text"] = "Revised"
+    task.custom_values["discussion"][0]["reactions"].clear()
+    assert evidence["task_comments"][0]["text"] == "**Ready**"
+    assert evidence["task_comments"][0]["reactions"] == {
+        "<:wave:1@alpha.localhost>": ["7@alpha.localhost"]
+    }
     task.custom_values["status"].clear()
     task.custom_values["files"][0]["name"] = "Changed"
     task.activity["events"][0]["changes"].clear()

@@ -495,7 +495,10 @@ async def test_runtime_suspend_serializes_before_user_install_create_or_reactiva
     engine = create_async_engine(DATABASE_URL)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     app_domain = "user-install-race-app-it.example"
-    target_domain = "user-install-race-target-it.example"
+    # A migrated database may already have its single local instance.
+    async with sessions() as session:
+        local_domain = await session.scalar(select(Instance.domain).where(Instance.is_self))
+    target_domain = local_domain or "user-install-race-target-it.example"
     ids = AtomicSnowflake(sequence=700 if existing_installation else 600)
     team_id = await ids.mint()
     bot_id = await ids.mint()
@@ -512,11 +515,14 @@ async def test_runtime_suspend_serializes_before_user_install_create_or_reactiva
             delete(DeveloperTeam).where(DeveloperTeam.origin_domain == app_domain)
         )
         await session.execute(
-            delete(User).where(User.origin_domain.in_([app_domain, target_domain]))
+            delete(User).where(
+                ((User.origin_domain == target_domain) & (User.id == user_id))
+                | (User.origin_domain == app_domain)
+            )
         )
-        await session.execute(
-            delete(Instance).where(Instance.domain.in_([app_domain, target_domain]))
-        )
+        await session.execute(delete(Instance).where(Instance.domain == app_domain))
+        if local_domain is None:
+            await session.execute(delete(Instance).where(Instance.domain == target_domain))
         await session.commit()
 
     async def noop(*args: object, **kwargs: object) -> None:
@@ -541,18 +547,17 @@ async def test_runtime_suspend_serializes_before_user_install_create_or_reactiva
     try:
         async with sessions() as session:
             await cleanup(session)
-            session.add_all(
-                [
-                    Instance(domain=app_domain, is_self=False),
+            session.add(Instance(domain=app_domain, is_self=False))
+            if local_domain is None:
+                session.add(
                     Instance(
                         domain=target_domain,
                         is_self=True,
                         current_key_id="ed25519:test",
                         encrypted_private_key=b"test-only",
                         private_key_nonce=b"n" * 12,
-                    ),
-                ]
-            )
+                    )
+                )
             await session.flush()
             actor = User(
                 id=user_id,

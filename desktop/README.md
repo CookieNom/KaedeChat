@@ -55,7 +55,7 @@ the repository root before `make desktop-build`. This downloads pinned FFmpeg an
 dav1d sources plus NVIDIA codec headers on Windows and Linux, then tests the helper.
 The Make target detects the helper and uses
 `src-tauri/tauri.decoder.conf.json` for packaging.
-It needs a C compiler, Make, curl, pkg-config and Python with venv. Install NASM
+It needs a C compiler, Make, curl, patch, pkg-config and Python with venv. Install NASM
 for x86 acceleration. On Windows use MSYS2 MinGW64 with Meson and Ninja.
 On Linux install the libva development package and ship the libva and libva-drm
 runtime libraries. Without the helper the client can still use WebCodecs and

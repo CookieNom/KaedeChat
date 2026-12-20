@@ -40,7 +40,23 @@ def record_activity(
             if previous.get(key) != current.get(key):
                 if key in current:
                     editors[f"field {key}"] = stamp
-                    changes.append(f"Updated field {key}")
+                    items = current[key]
+                    if (
+                        isinstance(items, list)
+                        and items
+                        and isinstance(items[0], dict)
+                        and "text" in items[0]
+                    ):
+                        previous_items = previous.get(key, [])
+                        for index, comment in enumerate(items):
+                            if index >= len(previous_items):
+                                changes.append(f"Commented on {key} #{index + 1}")
+                            elif previous_items[index]["text"] != comment["text"]:
+                                changes.append(f"Edited comment {key} #{index + 1}")
+                            elif previous_items[index] != comment:
+                                changes.append(f"Changed reactions on {key} #{index + 1}")
+                    else:
+                        changes.append(f"Updated field {key}")
                 else:
                     editors.pop(f"field {key}", None)
                     changes.append(f"Cleared field {key}")

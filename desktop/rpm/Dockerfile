@@ -6,7 +6,7 @@ RUN dnf install -y dnf-plugins-core epel-release \
     && dnf install -y \
       alsa-lib-devel clang cmake curl-minimal dbus-devel file gcc gcc-c++ git \
       gtk3-devel libappindicator-gtk3-devel librsvg2-devel libva-devel libxcb-devel \
-      make meson ninja-build nasm python3 xz openssl-devel pkgconf-pkg-config pulseaudio-libs-devel \
+      make meson ninja-build nasm patch python3 xz openssl-devel pkgconf-pkg-config pulseaudio-libs-devel \
       systemd-devel tar unzip webkit2gtk4.1-devel \
     && dnf clean all
 

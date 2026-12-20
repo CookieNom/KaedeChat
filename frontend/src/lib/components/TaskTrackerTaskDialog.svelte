@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { CustomEmojiOption } from '$lib/chat/emojis';
+  import type { SaveComments } from '$lib/task-tracker/types';
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
   let reportTarget = $state<{ ref: string; name: string } | null>(null);
   let reportedRef = $state('');
@@ -24,6 +26,8 @@
   import UnsavedChangesBar from './UnsavedChangesBar.svelte';
 
   let {
+    customEmojis = [],
+    saveComments,
     fields = [],
     task = null,
     initialLane,
@@ -41,6 +45,8 @@
     onDelete,
     onClose
   }: {
+    customEmojis?: CustomEmojiOption[];
+    saveComments?: SaveComments;
     fields?: TrackerField[];
     task?: TrackerTask | null;
     initialLane: TrackerLane;
@@ -214,7 +220,7 @@
   function discardChanges() {
     if (busy || uploading) return;
     const shouldClose = leaveAttempted;
-    customValues = $state.snapshot(initialTask?.custom_values ?? {});
+    customValues = $state.snapshot(task?.custom_values ?? {});
     title = initialTask?.title ?? '';
     description = initialTask?.description ?? '';
     priority = initialTask?.priority ?? 'none';
@@ -429,11 +435,13 @@
 
       <div class="wide-field">
         <TaskTrackerFields
+          {customEmojis}
+          {saveComments}
           bind:this={fieldsComponent}
           {fields}
           bind:uploading
           channelRef={`${initialLane.channel_id}@${initialLane.channel_domain}`}
-          savedTask={initialTask}
+          savedTask={task}
           bind:values={customValues}
           {guildRef}
           {members}

@@ -1765,7 +1765,7 @@ async def test_bot_tracker_media_requires_task_and_attachment_scopes(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_task_comments_are_optional_and_server_attributed():
+async def test_task_comments_are_optional_and_server_attributed(monkeypatch):
     field = {"id": "notes", "type": "comments", "name": "Notes"}
     context = SimpleNamespace(board=SimpleNamespace(custom_fields=[field]))
     validate = tracker_service.validated_custom_values
@@ -1779,6 +1779,35 @@ async def test_task_comments_are_optional_and_server_attributed():
     for invalid in ([], [" "], [entry], [{**entry, "actor": "1@home.example"}]):
         with pytest.raises(HTTPException):
             await validate(*args, {"notes": invalid}, saved if invalid != [entry] else {})
+
+    context.access = SimpleNamespace(guild=object())
+    context.permissions = 42
+    check = AsyncMock()
+    monkeypatch.setattr(tracker_service, "validate_custom_emoji_use", check)
+    emoji = "<:wave:1@home.example>"
+    edited = await validate(*args, {"notes": [{**entry, "text": f"**Hello** {emoji}"}]}, saved)
+    assert edited["notes"][0]["edited_at"]
+    check.assert_awaited_once_with(
+        None,
+        args[-1],
+        f"**Hello** {emoji}",
+        target_guild=context.access.guild,
+        target_permissions=42,
+    )
+    other = (*args[:-1], user(user_id=9))
+    reacted = {"notes": [{**entry, "reactions": {emoji: ["9@home.example"]}}]}
+    assert await validate(*other, reacted, saved) == reacted
+    assert check.await_args.args[2] == emoji
+    assert await validate(*other, saved, reacted) == saved
+    for invalid in (
+        {"text": "changed"},
+        {"reactions": {"bad": ["9@home.example"]}},
+        {"reactions": {"👍": ["8@home.example"]}},
+    ):
+        with pytest.raises(HTTPException):
+            await validate(*other, {"notes": [{**entry, **invalid}]}, saved)
+    with pytest.raises(HTTPException):
+        await validate(*args, saved, reacted)
 
 
 def test_task_report_keeps_original_attachment_actor_after_move():

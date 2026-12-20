@@ -2,9 +2,10 @@ Kaede Chat playback modules
 
 The video-decoder.wasm and video-demux.wasm modules and kaede-hevc helper
 include FFmpeg 8.1.4 (LGPL 2.1 or later) and dav1d 1.5.5
-(BSD 2-Clause). The WebAssembly build modifies libswscale for single-threaded
-color conversion and smaller lookup tables (2026-12-17). The native build uses
-the original FFmpeg sources. No FFmpeg encoders or network protocols are enabled.
+(BSD 2-Clause). Both builds modify libswscale to use smaller color lookup
+tables (WebAssembly 2026-12-17, native 2026-12-20). The WebAssembly build also
+supports single-threaded color conversion (2026-12-17).
+No FFmpeg encoders or network protocols are enabled.
 
 Corresponding source and build inputs:
 https://ffmpeg.org/releases/ffmpeg-8.1.4.tar.xz

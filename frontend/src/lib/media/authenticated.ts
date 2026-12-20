@@ -1,5 +1,5 @@
 import { isNativeDesktop, nativeInvoke, nativeInvokeBytes } from '$lib/platform/native';
-import { mediaCache } from '$lib/chat/device-cache';
+import { mediaCache, onCacheReset } from '$lib/chat/device-cache';
 import { api, refreshSession } from '$lib/api/client';
 import { apiErrorMessage } from '$lib/api/errors';
 import { parseCanonicalEntityRef } from '$lib/chat/refs';
@@ -84,6 +84,51 @@ const requests = new Map<
   string,
   { controller: AbortController; users: number; reply: Promise<Uint8Array> }
 >();
+
+const LINK_PREVIEW_MEDIA_RE = /^\/api\/v1\/link-previews\/media\/[a-f0-9]{48}$/;
+const MAX_PREVIEW_MEDIA_ITEM_BYTES = 4 * 1024 * 1024;
+const MAX_PREVIEW_MEDIA_TOTAL_BYTES = 24 * 1024 * 1024;
+const PREVIEW_MEDIA_TTL_MS = 30 * 60_000;
+const previewMediaCache = new Map<string, { bytes: ArrayBuffer; expiresAt: number }>();
+let previewMediaBytes = 0;
+
+function readPreviewMediaCache(path: string, now = Date.now()): ArrayBuffer | undefined {
+  const entry = previewMediaCache.get(path);
+  if (!entry) return undefined;
+  if (entry.expiresAt <= now) {
+    previewMediaCache.delete(path);
+    previewMediaBytes = Math.max(0, previewMediaBytes - entry.bytes.byteLength);
+    return undefined;
+  }
+  previewMediaCache.delete(path);
+  previewMediaCache.set(path, entry);
+  return entry.bytes;
+}
+
+function writePreviewMediaCache(path: string, bytes: ArrayBuffer, now = Date.now()): void {
+  if (bytes.byteLength === 0 || bytes.byteLength > MAX_PREVIEW_MEDIA_ITEM_BYTES) return;
+  const existing = previewMediaCache.get(path);
+  if (existing) {
+    previewMediaCache.delete(path);
+    previewMediaBytes = Math.max(0, previewMediaBytes - existing.bytes.byteLength);
+  }
+  while (
+    previewMediaCache.size > 0 &&
+    previewMediaBytes + bytes.byteLength > MAX_PREVIEW_MEDIA_TOTAL_BYTES
+  ) {
+    const oldest = previewMediaCache.entries().next().value;
+    if (!oldest) break;
+    previewMediaCache.delete(oldest[0]);
+    previewMediaBytes = Math.max(0, previewMediaBytes - oldest[1].bytes.byteLength);
+  }
+  previewMediaCache.set(path, { bytes, expiresAt: now + PREVIEW_MEDIA_TTL_MS });
+  previewMediaBytes += bytes.byteLength;
+}
+
+onCacheReset(() => {
+  previewMediaCache.clear();
+  previewMediaBytes = 0;
+});
 
 export async function fetchVideoRange(
   path: string,
@@ -405,7 +450,9 @@ export function authenticatedMedia(node: MediaElement, source: AuthenticatedMedi
         if (node instanceof HTMLMediaElement) node.load();
         return;
       }
-      const cached = await cache?.read();
+      const isPreviewMedia = LINK_PREVIEW_MEDIA_RE.test(next.path);
+      const cached =
+        (await cache?.read()) ?? (isPreviewMedia ? readPreviewMediaCache(next.path) : undefined);
       if (current !== generation) return;
       const download = async (abort: AbortSignal) => {
         if (isNativeDesktop()) {
@@ -452,11 +499,14 @@ export function authenticatedMedia(node: MediaElement, source: AuthenticatedMedi
           ? cached
           : cache
             ? await sharedDownload(cache.key() + '-inline', requestController.signal, download)
-            : await download(requestController.signal);
+            : await sharedDownload('ephemeral:' + next.path, requestController.signal, download);
       if (current !== generation) return;
       assertMediaAvailable(next.path);
       const bytes = asBlobPart(response);
-      if (!cached) cache?.save(bytes);
+      if (!cached) {
+        if (cache) cache.save(bytes);
+        else if (isPreviewMedia) writePreviewMediaCache(next.path, bytes);
+      }
       let blob = trackMediaBlob(
         new Blob([bytes], { type: isBoundedThumbnail(next) ? 'image/webp' : next.contentType }),
         next.path

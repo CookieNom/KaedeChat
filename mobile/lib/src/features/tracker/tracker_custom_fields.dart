@@ -6,9 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
 import 'package:kaede_mobile/src/api/tracker_media_repository.dart';
+import 'package:kaede_mobile/src/app/mobile_controller.dart' show MobileState;
 import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
+import 'package:kaede_mobile/src/features/chat/channel_view.dart'
+    show KaedeMessageMarkdown;
+import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -55,6 +59,16 @@ class TrackerCustomFields extends StatefulWidget {
 }
 
 class _TrackerCustomFieldsState extends State<TrackerCustomFields> {
+  final _commentInputs = <String, TextEditingController>{};
+
+  @override
+  void dispose() {
+    for (final controller in _commentInputs.values) {
+      controller.dispose();
+    }
+    super.dispose();
+  }
+
   final _resolvedNames = <String, String>{};
   List<TrackerField> get fields => widget.fields;
   late Json _draftValues = {...widget.values};
@@ -105,39 +119,217 @@ class _TrackerCustomFieldsState extends State<TrackerCustomFields> {
     if (field.type == 'comments') {
       final entries = value is List ? value : const <Object?>[];
       final saved = entries.whereType<Map<Object?, Object?>>().toList();
+      final draft = entries.whereType<String>().firstOrNull ?? '';
+      final target = channels.where((item) => item.ref == channel).firstOrNull;
+      final api = repository;
+      final me = actor?.ref.wire;
+      final controller = _commentInputs.putIfAbsent(
+        field.id,
+        () => TextEditingController(text: draft),
+      );
+      void write(String text) {
+        _set(field, [...saved, if (text.trim().isNotEmpty) text]);
+      }
+
+      void insert(String prefix, [String suffix = '']) {
+        if (!mounted || onChanged == null) return;
+        final selection = controller.selection;
+        final text = controller.text;
+        final start = selection.isValid ? selection.start : text.length;
+        final end = selection.isValid ? selection.end : text.length;
+        final next = text.replaceRange(
+          start,
+          end,
+          '$prefix${text.substring(start, end)}$suffix',
+        );
+        if (next.length > 2000) return;
+        controller.value = TextEditingValue(
+          text: next,
+          selection: TextSelection.collapsed(offset: end + prefix.length),
+        );
+        write(next);
+      }
+
+      Widget markdown(String text) => KaedeMessageMarkdown(
+            content: text,
+            state: MobileState(user: actor),
+            allowExternalMedia: false,
+          );
+
+      Widget commentRow(int index) {
+        final comment = saved[index];
+        final author = members
+            .where((m) => m.user.ref.wire == comment['actor'])
+            .firstOrNull
+            ?.user
+            .name;
+        final text = '${comment['text']}';
+        final reactions = Map<String, Object?>.from(
+          comment['reactions'] as Map<Object?, Object?>? ?? const {},
+        );
+        void update(Json patch) {
+          if (!mounted || onChanged == null) return;
+          final next = [...saved];
+          next[index] = {...comment, ...patch};
+          _set(field, [...next, if (draft.isNotEmpty) draft]);
+        }
+
+        void react(String emoji) {
+          if (me == null) return;
+          final users = List<String>.from(
+            reactions[emoji] as List<Object?>? ?? const [],
+          );
+          if (!users.remove(me)) users.add(me);
+          if (users.isEmpty) {
+            reactions.remove(emoji);
+          } else {
+            reactions[emoji] = users;
+          }
+          update({'reactions': reactions});
+        }
+
+        return Padding(
+          padding: const EdgeInsets.symmetric(vertical: 8),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                "${author ?? comment['actor']} · ${DateTime.tryParse('${comment['at']}')?.toLocal() ?? ''}${comment['edited_at'] == null ? '' : ' · edited'}",
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              const SizedBox(height: 4),
+              markdown(text),
+              Wrap(
+                spacing: 6,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  for (final reaction in reactions.entries)
+                    FilterChip(
+                      avatar: ReactionEmojiGlyph(emoji: reaction.key),
+                      label: Text(
+                        '${(reaction.value as List<Object?>).length}',
+                      ),
+                      selected: (reaction.value as List<Object?>).contains(me),
+                      showCheckmark: false,
+                      onSelected: editable && me != null
+                          ? (_) => react(reaction.key)
+                          : null,
+                    ),
+                  if (editable && me != null && target != null && api != null)
+                    IconButton(
+                      tooltip: 'React',
+                      icon: const Icon(Icons.add_reaction_outlined),
+                      onPressed: () async {
+                        final emoji = await showReactionEmojiPicker(
+                          context,
+                          repository: api,
+                          channel: target,
+                          categories: defaultComposerEmojiCategories,
+                        );
+                        if (emoji != null) react(emoji);
+                      },
+                    ),
+                  if (editable)
+                    TextButton(
+                      onPressed: () => insert(
+                        '> ${author ?? comment['actor']}: ${text.split('\n').first.characters.take(160)}\n\n',
+                      ),
+                      child: const Text('Reply'),
+                    ),
+                  if (editable && comment['actor'] == me)
+                    TextButton(
+                      onPressed: () async {
+                        var edited = text;
+                        final result = await showDialog<String>(
+                          context: context,
+                          builder: (context) => AlertDialog(
+                            title: const Text('Edit comment'),
+                            content: TextFormField(
+                              initialValue: text,
+                              minLines: 2,
+                              maxLines: 6,
+                              maxLength: 2000,
+                              onChanged: (value) => edited = value,
+                            ),
+                            actions: [
+                              TextButton(
+                                onPressed: () => Navigator.pop(context),
+                                child: const Text('Cancel'),
+                              ),
+                              FilledButton(
+                                onPressed: () {
+                                  if (edited.trim().isNotEmpty) {
+                                    Navigator.pop(context, edited.trim());
+                                  }
+                                },
+                                child: const Text('Apply'),
+                              ),
+                            ],
+                          ),
+                        );
+                        if (result != null) update({'text': result});
+                      },
+                      child: const Text('Edit'),
+                    ),
+                ],
+              ),
+            ],
+          ),
+        );
+      }
+
       return Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
           Text(field.name, style: Theme.of(context).textTheme.titleSmall),
           if (saved.isEmpty) const Text('No comments yet'),
-          for (final comment in saved)
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 6),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    "${comment['actor']} · ${DateTime.tryParse('${comment['at']}')?.toLocal() ?? ''}",
-                    style: Theme.of(context).textTheme.bodySmall,
+          for (var i = 0; i < saved.length; i++) commentRow(i),
+          if (editable) ...[
+            Wrap(
+              children: [
+                for (final tool in const [
+                  ('Bold', Icons.format_bold, '**'),
+                  ('Italic', Icons.format_italic, '*'),
+                  ('Code', Icons.code, '`'),
+                ])
+                  IconButton(
+                    tooltip: tool.$1,
+                    icon: Icon(tool.$2),
+                    onPressed: () => insert(tool.$3, tool.$3),
                   ),
-                  Text('${comment['text']}'),
-                ],
-              ),
+                if (target != null && api != null)
+                  IconButton(
+                    tooltip: 'Add emoji',
+                    icon: const Icon(Icons.emoji_emotions_outlined),
+                    onPressed: () async {
+                      final emoji = await showComposerEmojiPicker(
+                        context,
+                        repository: api,
+                        channel: target,
+                        categories: defaultComposerEmojiCategories,
+                      );
+                      if (emoji != null) insert(emoji);
+                    },
+                  ),
+              ],
             ),
-          if (editable)
-            TextFormField(
-              initialValue: entries.whereType<String>().firstOrNull,
+            TextField(
+              controller: controller,
               maxLength: 2000,
               maxLines: 4,
               minLines: 2,
               decoration: const InputDecoration(
                 labelText: 'Add a comment when you save',
               ),
-              onChanged: (text) => _set(field, [
-                ...saved,
-                if (text.trim().isNotEmpty) text,
-              ]),
+              onChanged: write,
             ),
+            if (draft.isNotEmpty)
+              ExpansionTile(
+                title: const Text('Preview'),
+                children: [markdown(draft)],
+              ),
+            const Text('Save the task to apply comments and reactions.'),
+          ],
         ],
       );
     }

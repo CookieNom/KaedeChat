@@ -2041,9 +2041,24 @@
                                       comment.at
                                     ).toLocaleString()}</small
                                   >
-                                  <div style="white-space: pre-wrap; overflow-wrap: anywhere">
-                                    {comment.text}
-                                  </div>
+                                  <ReportText
+                                    reportId={report.id}
+                                    content={comment.text}
+                                    emojis={report.evidence.custom_emojis}
+                                  />
+                                  {#if comment.edited_at}<small
+                                      >Edited {new Date(comment.edited_at).toLocaleString()}</small
+                                    >{/if}
+                                  {#each Object.entries(comment.reactions ?? {}) as [emoji, actors] (emoji)}
+                                    {#if Array.isArray(actors)}
+                                      <ReportText
+                                        reportId={report.id}
+                                        content={emoji}
+                                        emojis={report.evidence.custom_emojis}
+                                      />
+                                      <small>Reacted by {actors.join(', ')}</small>
+                                    {/if}
+                                  {/each}
                                 </blockquote>
                               {/each}
                             {/if}

@@ -8,13 +8,15 @@ import {
   MPEG_TS,
   VideoSample,
   AudioSample,
+  AudioBufferSink,
+  type InputAudioTrack,
   registerDecoder,
   type EncodedPacket,
   type VideoCodec,
   type AudioCodec
 } from 'mediabunny';
 import { nativeInvoke, nativeInvokeBytes } from '$lib/platform/native';
-import { supportsHardware } from './video-playback';
+import { supportsHardware, VideoPacing } from './video-playback';
 
 export const supportedVideoFormats = [MP4, QTFF, WEBM, MATROSKA, MPEG_TS];
 
@@ -90,6 +92,8 @@ export class Session {
   private worker?: Worker;
   private useNative = native;
   private closed = false;
+  private pacing?: VideoPacing;
+  private activeMs = 0;
   constructor(private emit: (data: Uint8Array, a: number, b: number, pts: number) => void) {}
   async init(codec: string, config: VideoDecoderConfig | AudioDecoderConfig) {
     const extra = config.description;
@@ -126,6 +130,7 @@ export class Session {
           : new Uint8Array(extra),
         12
       );
+    if (!('sampleRate' in config)) this.pacing = new VideoPacing();
     return this.start(
       payload,
       'hardwareAcceleration' in config && config.hardwareAcceleration === 'prefer-software'
@@ -134,8 +139,9 @@ export class Session {
   async start(payload: Uint8Array<ArrayBuffer>, software = false) {
     if (this.useNative) {
       try {
-        // Bit 7 is native-only. Leave the worker's wire ID unchanged.
-        const header = software ? payload.slice() : payload;
+        // Native helper flags. Keep the worker's wire ID unchanged.
+        const header = payload.slice();
+        header[0] |= 0x40;
         if (software) header[0] |= 0x80;
         await this.send(0, header);
         return;
@@ -182,22 +188,28 @@ export class Session {
     });
   }
   private async send(op: number, payload = new Uint8Array()) {
+    const measure = this.useNative && this.pacing && (op === 1 || op === 4);
+    const start = measure ? performance.now() : 0;
     const reply = await this.request(op, payload);
+    if (measure) this.activeMs += performance.now() - start;
     if (!reply.length) return false;
     const view = new DataView(reply.buffer, reply.byteOffset, reply.byteLength);
-    this.emit(
-      reply.subarray(16),
-      view.getUint32(0, true),
-      view.getUint32(4, true),
-      Number(view.getBigInt64(8, true))
-    );
-    return true;
+    const widthOrRate = view.getUint32(0, true);
+    const pts = Number(view.getBigInt64(8, true));
+    if (measure) {
+      this.pacing?.observe(pts, this.activeMs);
+      this.activeMs = 0;
+    }
+    this.emit(reply.subarray(16), widthOrRate & 0x7fffffff, view.getUint32(4, true), pts);
+    return !(widthOrRate & 0x80000000);
   }
   async decode(packet: Pick<EncodedPacket, 'timestamp' | 'data'>) {
-    if (packet.data.length > (16 << 20) - 8) throw new Error('Invalid packet size');
-    const payload = new Uint8Array(8 + packet.data.length);
+    const header = this.useNative ? 9 : 8;
+    if (packet.data.length > (16 << 20) - header) throw new Error('Invalid packet size');
+    const payload = new Uint8Array(header + packet.data.length);
     new DataView(payload.buffer).setBigInt64(0, BigInt(Math.round(packet.timestamp * 1e6)), true);
-    payload.set(packet.data, 8);
+    if (this.useNative) payload[8] = this.pacing?.tier ?? 0;
+    payload.set(packet.data, header);
     let more = await this.send(1, payload);
     while (more && !this.closed) more = await this.send(4, Uint8Array.of(0));
   }
@@ -225,14 +237,30 @@ export function softwareFrame(
   duration?: number
 ) {
   if (typeof VideoFrame !== 'undefined') {
-    return new VideoSample(data, {
+    const format = {
       format: 'I420',
       codedWidth,
       codedHeight,
-      timestamp,
-      duration,
       colorSpace: { matrix: 'bt709', transfer: 'bt709', primaries: 'bt709', fullRange: false }
-    });
+    } as const;
+    // The worker and native helper each return one exclusively owned buffer
+    // per picture. Hand it straight to WebCodecs instead of copying it into
+    // a sample and constructing a second frame on the rendering thread.
+    const init = {
+      ...format,
+      timestamp: Math.round(timestamp * 1e6),
+      duration: duration ? Math.round(duration * 1e6) : undefined,
+      transfer: [data.buffer]
+    };
+    let frame: VideoFrame;
+    try {
+      frame = new VideoFrame(data, init);
+    } catch (error) {
+      // Some WebViews reject transfers of bridge-managed buffers.
+      if (!data.byteLength) throw error;
+      return new VideoSample(data, { ...format, timestamp, duration });
+    }
+    return new VideoSample(frame, { timestamp, duration });
   }
   const canvas =
     typeof document === 'undefined'
@@ -287,6 +315,9 @@ class SoftwareVideo extends CustomVideoDecoder {
     return this.session.init(this.codec, this.config);
   }
   decode(packet: EncodedPacket) {
+    // Pacing can omit intermediate outputs. Bound unmatched timestamps while
+    // retaining enough entries for reordered pictures.
+    if (this.durations.size >= 128) this.durations.delete(this.durations.keys().next().value!);
     this.durations.set(Math.round(packet.timestamp * 1e6), packet.duration);
     return this.session.decode(packet);
   }
@@ -302,9 +333,51 @@ class HevcFallback extends SoftwareVideo {
     return codec === 'hevc' && config.hardwareAcceleration !== 'prefer-hardware';
   }
 }
+// Custom decoders take precedence over WebCodecs. Opt out only for the
+// specific track we probed. A demuxer returning fresh config objects simply
+// retains the original FFmpeg path.
+const browserAudio = new WeakSet<AudioDecoderConfig>();
+
+export async function playbackAudio(track: InputAudioTrack, signal: AbortSignal) {
+  const sink = new AudioBufferSink(track);
+  if (typeof AudioDecoder === 'undefined') return sink;
+  const config = await track.getDecoderConfig().catch(() => null);
+  if (!config || !codecIds.includes((await track.getCodec()) ?? '')) return sink;
+  try {
+    if (!(await AudioDecoder.isConfigSupported(config)).supported) return sink;
+  } catch {
+    return sink;
+  }
+  browserAudio.add(config);
+  return {
+    async *buffers(at: number) {
+      if (!browserAudio.has(config)) {
+        yield* sink.buffers(at);
+        return;
+      }
+      let last = -Infinity;
+      try {
+        for await (const sample of sink.buffers(at)) {
+          last = sample.timestamp;
+          yield sample;
+        }
+        if (last !== -Infinity) return;
+      } catch (error) {
+        if (!browserAudio.has(config)) throw error;
+      }
+      // A browser may accept a codec but reject the bitstream at runtime.
+      signal.throwIfAborted();
+      browserAudio.delete(config);
+      for await (const sample of sink.buffers(Math.max(at, last))) {
+        if (sample.timestamp > last) yield sample;
+      }
+    }
+  };
+}
+
 class SoftwareAudio extends CustomAudioDecoder {
-  static supports(codec: AudioCodec) {
-    return codecIds.includes(codec);
+  static supports(codec: AudioCodec, config: AudioDecoderConfig) {
+    return !browserAudio.has(config) && codecIds.includes(codec);
   }
   private session = new Session((data, sampleRate, numberOfChannels, pts) => {
     this.onSample(

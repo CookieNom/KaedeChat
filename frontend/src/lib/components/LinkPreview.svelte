@@ -1,19 +1,15 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
 
-  import { api, userErrorMessage } from '$lib/api/client';
+  import { userErrorMessage } from '$lib/api/client';
+  import {
+    loadLinkPreview,
+    peekCachedLinkPreview,
+    type LinkPreview as Preview
+  } from '$lib/chat/link-previews';
   import { spotifyEmbedUrl } from '$lib/chat/links';
   import { authenticatedMedia, isSafeSameOriginMediaPath } from '$lib/media/authenticated';
   import VideoPlayer from './VideoPlayer.svelte';
-
-  interface Preview {
-    url: string;
-    title: string | null;
-    description: string | null;
-    site_name: string | null;
-    media_url: string | null;
-    media_type: 'image' | 'video' | null;
-  }
 
   let {
     url,
@@ -22,29 +18,52 @@
   }: { url: string; mediaOnly?: boolean; compactMedia?: boolean } = $props();
   let preview = $state<Preview | null>(null);
   let loadError = $state('');
+  let loading = $state(false);
+  let mediaFailed = $state(false);
   let loadAttempt = $state(0);
   const spotifyUrl = $derived(!mediaOnly && !compactMedia ? spotifyEmbedUrl(url) : null);
   const playerUrl = $derived(
     spotifyUrl || (!mediaOnly && !compactMedia && preview ? spotifyEmbedUrl(preview.url) : null)
   );
+  const hasUsableMedia = $derived(
+    Boolean(
+      preview &&
+      !mediaFailed &&
+      isSafeSameOriginMediaPath(preview.media_url) &&
+      (preview.media_type === 'image' || preview.media_type === 'video')
+    )
+  );
+  const hasTextSummary = $derived(Boolean(preview && (preview.title || preview.description)));
 
   $effect(() => {
     const target = url;
-    void loadAttempt;
+    const attempt = loadAttempt;
     const controller = new AbortController();
-    preview = null;
     loadError = '';
-    if (spotifyUrl) return () => controller.abort();
-    void api<Preview>('/link-previews', {
-      method: 'POST',
-      body: JSON.stringify({ url: target }),
-      signal: controller.signal
-    })
-      .then((result) => {
-        if (!controller.signal.aborted && target === url) preview = result;
+    mediaFailed = false;
+    if (spotifyUrl) {
+      preview = null;
+      loading = false;
+      return () => controller.abort();
+    }
+    const cached = attempt === 0 ? peekCachedLinkPreview(target) : null;
+    if (cached) {
+      preview = cached.kind === 'ok' ? cached.preview : null;
+      loading = false;
+      return () => controller.abort();
+    }
+    preview = null;
+    loading = true;
+    void loadLinkPreview(target, controller.signal, { force: attempt > 0 })
+      .then((outcome) => {
+        if (!controller.signal.aborted && target === url) {
+          preview = outcome.kind === 'ok' ? outcome.preview : null;
+          loading = false;
+        }
       })
       .catch((caught) => {
         if (!controller.signal.aborted && target === url) {
+          loading = false;
           loadError = userErrorMessage(
             caught,
             $t('ui_could_not_load_this_link_preview_open_the_lin_02e6a4d3')
@@ -74,22 +93,25 @@
       <a data-shopping-link href={url} target="_blank" rel="noopener noreferrer nofollow"
         >{$t('ui_open_link_aab63f85')}</a
       >
-      <button type="button" onclick={() => (loadAttempt += 1)}>{$t('ui_try_again_d8b8392e')}</button
+      <button type="button" disabled={loading} onclick={() => (loadAttempt += 1)}
+        >{$t('ui_try_again_d8b8392e')}</button
       >
     </div>
   </aside>
-{:else if preview && compactMedia && isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'image'}
+{:else if preview && compactMedia && hasUsableMedia && preview.media_type === 'image' && isSafeSameOriginMediaPath(preview.media_url)}
   <img
     class="compact-media"
     use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+    onerror={() => (mediaFailed = true)}
     alt=""
     loading="lazy"
   />
-{:else if preview && mediaOnly && isSafeSameOriginMediaPath(preview.media_url)}
+{:else if preview && mediaOnly && hasUsableMedia && isSafeSameOriginMediaPath(preview.media_url)}
   {#if preview.media_type === 'image'}
     <img
       class="media-only"
       use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+      onerror={() => (mediaFailed = true)}
       alt=""
       loading="lazy"
     />
@@ -103,11 +125,10 @@
       label={preview.title ?? ''}
     />
   {/if}
-{:else if preview}
-  {@const isMediaCard =
-    !preview.title && !preview.description && isSafeSameOriginMediaPath(preview.media_url)}
+{:else if preview && (hasUsableMedia || hasTextSummary)}
+  {@const isMediaCard = !preview.title && !preview.description && hasUsableMedia}
   <article class="link-preview" class:media-card={isMediaCard}>
-    {#if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'image'}
+    {#if hasUsableMedia && preview.media_type === 'image' && isSafeSameOriginMediaPath(preview.media_url)}
       <a
         data-shopping-link={preview.url === url ? true : undefined}
         href={preview.url}
@@ -116,11 +137,12 @@
       >
         <img
           use:authenticatedMedia={{ path: preview.media_url, contentType: '' }}
+          onerror={() => (mediaFailed = true)}
           alt=""
           loading="lazy"
         />
       </a>
-    {:else if isSafeSameOriginMediaPath(preview.media_url) && preview.media_type === 'video'}
+    {:else if hasUsableMedia && preview.media_type === 'video' && isSafeSameOriginMediaPath(preview.media_url)}
       <VideoPlayer
         authenticated={{ path: preview.media_url, contentType: '' }}
         fullWidth={!isMediaCard}
@@ -130,7 +152,7 @@
         label={preview.title ?? ''}
       />
     {/if}
-    {#if preview.title || preview.description || preview.site_name}
+    {#if hasTextSummary}
       <div>
         {#if preview.site_name}<small>{preview.site_name}</small>{/if}
         {#if preview.title}

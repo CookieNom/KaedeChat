@@ -407,6 +407,7 @@
   {#if clip}
     <div class="decoded" class:pending={!ready}>
       <HevcPlayer
+        viewer={variant === 'viewer'}
         {clip}
         {label}
         onready={markReady}

@@ -18,6 +18,7 @@ from app.chat.channel_access import (
     load_channel_access,
     lock_local_channel_mutation,
 )
+from app.chat.custom_emojis import validate_custom_emoji_use
 from app.chat.guild_revision import wake_queued_guild_federation
 from app.chat.permissions import get_permissions, require_permissions
 from app.core.permission_contract import required_permissions
@@ -39,7 +40,8 @@ from app.federation.guild_management import (
     qualified_management_ref,
 )
 from app.federation.tracker import hydrate_replicated_tracker
-from app.tracker.activity import attribution, record_activity
+from app.tracker.activity import record_activity
+from app.tracker.comments import update_comments
 from app.tracker.federation import queue_tracker_federation_invalidation
 from app.tracker.fields import validate_values
 from app.tracker.outbox import queue_tracker_dispatch, wake_tracker_dispatch_outbox
@@ -1084,6 +1086,7 @@ async def validated_custom_values(
     fields = context.board.custom_fields or []
     previous = previous or {}
     try:
+        emoji_content: list[str] = []
         if isinstance(values, dict):
             values = dict(values)
             for field in fields:
@@ -1091,25 +1094,21 @@ async def validated_custom_values(
                     continue
                 key = field["id"]
                 history = previous.get(key, [])
-                incoming = values.get(key, history)
-                if incoming == history:
-                    values[key] = history
-                elif (
-                    isinstance(incoming, list)
-                    and incoming[:-1] == history
-                    and incoming
-                    and isinstance(incoming[-1], str)
-                ):
-                    values[key] = [*history, {**attribution(actor), "text": incoming[-1].strip()}]
-                else:
-                    raise ValueError(
-                        "Comments can only be appended. Refresh the task and try again."
-                    )
+                values[key], changed = update_comments(history, values.get(key, history), actor)
+                emoji_content.extend(changed)
         normalized = validate_values(fields, values)
     except ValueError as exc:
         raise HTTPException(
             400, detail={"code": "TRACKER_FIELD_INVALID", "message": str(exc)}
         ) from exc
+    if any("<" in text for text in emoji_content):
+        await validate_custom_emoji_use(
+            session,
+            actor,
+            "\n".join(emoji_content),
+            target_guild=context.access.guild,
+            target_permissions=context.permissions,
+        )
     existing_attachments = [
         item
         for field in fields

@@ -91,11 +91,17 @@ assignment rules, so adding or removing someone else needs
 `ASSIGN_TRACKER_TASKS`. Custom assignments don't grant edit rights, and
 removing a member from the guild clears them.
 
-Add **Comments** to let task editors leave optional notes. Save the task to
-post a comment of up to 2,000 characters. Saved comments show the author and
-time and can't be edited or removed individually. They count toward the task's
-custom value limit. API clients append one plain string to the returned list
-of comments and send it back with the other custom values.
+Add **Comments** to let task editors post Markdown, use custom emoji, quote
+a reply, or react to a comment. Select **Preview** to check formatting. On
+web, choose **Post comment** or press Ctrl/Command+Enter on an existing task.
+On mobile or when creating a task, save the task to apply changes.
+
+Only authors can edit their comments. Each person can add or remove their
+own reactions. Comments are limited to 2,000 characters each and share the
+task's custom value limit. API clients append a string to the returned list
+to post, change their own comment's `text` to edit, or toggle their user
+reference in `reactions` under a canonical emoji key. Preserve the rest of
+the list and send it back with the other custom values.
 
 Task reports preserve field names and values as they were when filed. Later
 edits or deletions leave that snapshot unchanged. Reports include saved comments, the most recent editor of each tracked

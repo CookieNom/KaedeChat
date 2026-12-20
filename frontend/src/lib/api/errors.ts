@@ -365,6 +365,8 @@ const ERROR_MESSAGES: Record<string, string> = {
   FEDERATION_INVITE_PREVIEW_BUSY: 'The remote server is still checking that invite.',
   GIF_PICKER_DISABLED: 'The GIF picker is disabled on this instance.',
   GIF_PROVIDER_UNAVAILABLE: 'The GIF provider is temporarily unavailable.',
+  LINK_PREVIEW_UNAVAILABLE: 'A preview could not be loaded for this link.',
+  LINK_PREVIEW_URL_INVALID: 'That link is not a valid public HTTP or HTTPS address.',
   INTERNAL_SERVER_ERROR:
     'The server encountered an unexpected problem and could not complete this request.',
   INVALID_SERVER_RESPONSE:
@@ -483,6 +485,7 @@ function statusMessage(status: number): string {
 }
 
 function retryGuidance(status: number, code: string, retryAfterMs: number | null): string {
+  if (status === 422 && code === 'LINK_PREVIEW_UNAVAILABLE') return '';
   const shouldRetry =
     status === 408 ||
     status === 429 ||

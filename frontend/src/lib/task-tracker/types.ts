@@ -139,6 +139,8 @@ export interface TrackerAttachment {
   type: 'file' | 'image' | 'video' | 'audio';
 }
 export interface TrackerComment {
+  edited_at?: string;
+  reactions?: Record<string, string[]>;
   actor: string;
   at: string;
   text: string;
@@ -152,3 +154,8 @@ export type TrackerFieldValue =
   | TrackerAttachment[]
   | null;
 export type TrackerValues = Record<string, TrackerFieldValue>;
+
+export type SaveComments = (
+  key: string,
+  entries: (TrackerComment | string)[]
+) => Promise<TrackerComment[] | null>;

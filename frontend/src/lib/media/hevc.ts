@@ -1,5 +1,4 @@
 import {
-  AudioBufferSink,
   CustomSource,
   Input,
   UnsupportedInputFormatError,
@@ -9,6 +8,7 @@ import {
 import { playbackWithFallback, supportsHardware } from './video-playback';
 import {
   hasNativeDecoder,
+  playbackAudio,
   enableHevcFallback,
   registerVideoDecoders,
   supportedVideoFormats
@@ -94,12 +94,15 @@ export async function openHevc(
     if (hasNativeDecoder() || (await track.getCodec()) === 'hevc') {
       sinks.push(new VideoSampleSink(track, { hardwareAcceleration: 'prefer-software' }));
     }
+    const sound =
+      audio && (await audio.canDecode().catch(() => false))
+        ? await playbackAudio(audio, signal)
+        : null;
     signal.throwIfAborted();
     return {
       dispose: () => input.dispose(),
       video: playbackWithFallback(sinks, signal),
-      audio:
-        audio && (await audio.canDecode().catch(() => false)) ? new AudioBufferSink(audio) : null,
+      audio: sound,
       firstFrame,
       offset,
       duration

@@ -6,6 +6,7 @@ import binascii
 import ipaddress
 import secrets
 import socket
+from collections.abc import Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -274,10 +275,29 @@ def public_address(address: str) -> bool:
     )
 
 
+def _ordered_pinned_addresses(address: str | Iterable[str]) -> tuple[str, ...]:
+    if isinstance(address, str):
+        return (address,)
+
+    def sort_key(candidate: str) -> tuple[int, str]:
+        try:
+            ip = ipaddress.ip_address(candidate)
+            is_pure_v6 = isinstance(ip, ipaddress.IPv6Address) and ip.ipv4_mapped is None
+            return (1 if is_pure_v6 else 0, candidate)
+        except ValueError:
+            return (2, candidate)
+
+    ordered = tuple(sorted(set(address), key=sort_key))
+    if not ordered:
+        raise FederationNetworkError("peer resolved to no public addresses")
+    return ordered
+
+
 class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
-    def __init__(self, hostname: str, address: str) -> None:
+    def __init__(self, hostname: str, address: str | Iterable[str]) -> None:
         self.hostname = hostname
-        self.address = address
+        self.addresses = _ordered_pinned_addresses(address)
+        self.address = self.addresses[0]
         self.backend = httpcore.AnyIOBackend()
 
     async def connect_tcp(  # noqa: ASYNC109 -- httpcore interface name
@@ -290,9 +310,17 @@ class PinnedNetworkBackend(httpcore.AsyncNetworkBackend):
     ) -> httpcore.AsyncNetworkStream:
         if host != self.hostname:
             raise FederationNetworkError("unexpected hostname for pinned connection")
-        return await self.backend.connect_tcp(
-            self.address, port, timeout, local_address, socket_options
-        )
+        last_error: Exception | None = None
+        for candidate in self.addresses[:4]:
+            try:
+                return await self.backend.connect_tcp(
+                    candidate, port, timeout, local_address, socket_options
+                )
+            except Exception as exc:
+                last_error = exc
+        if last_error is not None:
+            raise last_error
+        raise FederationNetworkError("peer resolved to no public addresses")
 
     async def connect_unix_socket(  # noqa: ASYNC109 -- httpcore interface name
         self,

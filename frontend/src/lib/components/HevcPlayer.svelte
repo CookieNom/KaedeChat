@@ -8,11 +8,13 @@
   let {
     clip,
     label,
+    viewer = false,
     onready,
     onfailure
   }: {
     clip: HevcClip;
     label: string;
+    viewer?: boolean;
     onready: () => void;
     onfailure: () => void;
   } = $props();
@@ -45,7 +47,44 @@
     frame.draw(canvas.getContext('2d')!, 0, 0);
   }
 
-  function stop() {
+  // Only the open viewer keeps a decoder warm. Inline chat previews must
+  // release their sessions immediately, even in a long list of attachments.
+  let previewStream: AsyncIterator<VideoSample> | undefined;
+  let previewFrame: VideoSample | undefined;
+  let expiry: ReturnType<typeof setTimeout> | undefined;
+
+  function releasePreview() {
+    clearTimeout(expiry);
+    previewFrame?.close();
+    previewFrame = undefined;
+    void previewStream?.return?.().catch(() => {});
+    previewStream = undefined;
+  }
+
+  async function* playback(at: number) {
+    if (!previewStream || !previewFrame || at !== 0) {
+      yield* clip.video.samples(at + clip.offset);
+      return;
+    }
+    clearTimeout(expiry);
+    const stream = previewStream;
+    const first = previewFrame;
+    previewStream = undefined;
+    previewFrame = undefined;
+    try {
+      yield first;
+      while (true) {
+        const next = await stream.next();
+        if (next.done) break;
+        yield next.value;
+      }
+    } finally {
+      await stream.return?.();
+    }
+  }
+
+  function stop(keepPreview = false) {
+    if (!keepPreview) releasePreview();
     ++generation;
     cancelAnimationFrame(animation);
     releaseFrames?.();
@@ -68,13 +107,27 @@
     position = at;
     loading = true;
     try {
-      const frame = await clip.video.getSample(Math.max(clip.firstFrame, at + clip.offset));
-      if (!frame) throw new Error('No video frame');
-      try {
-        if (id !== generation) return;
-        draw(frame);
-      } finally {
-        frame.close();
+      const timestamp = Math.max(clip.firstFrame, at + clip.offset);
+      if (viewer && at === 0) {
+        previewStream = clip.video.samples(timestamp)[Symbol.asyncIterator]();
+        const first = await previewStream.next();
+        if (first.done) throw new Error('No video frame');
+        if (id !== generation) {
+          first.value.close();
+          return;
+        }
+        previewFrame = first.value;
+        draw(previewFrame);
+        expiry = setTimeout(releasePreview, 10000);
+      } else {
+        const frame = await clip.video.getSample(timestamp);
+        if (!frame) throw new Error('No video frame');
+        try {
+          if (id !== generation) return;
+          draw(frame);
+        } finally {
+          frame.close();
+        }
       }
       loading = false;
       onready();
@@ -102,7 +155,7 @@
   }
 
   async function play(at: number) {
-    stop();
+    stop(at === 0);
     const id = generation;
     playing = true;
     position = at;
@@ -127,22 +180,50 @@
         wake?.();
       };
 
-      // Bound both decoder lead and memory, including full-resolution phone frames.
-      const full = () => {
-        const first = frames[0];
-        const last = frames.at(-1);
-        return (
-          !!first &&
-          !!last &&
-          (frames.length >= 12 ||
-            frames.length * first.codedWidth * first.codedHeight * 1.5 >= 24 * 1024 * 1024 ||
-            last.timestamp - first.timestamp >= 0.3)
-        );
+      // Start quickly, then build a deeper reserve during playback. Account
+      // for changes in output size as the decoder adapts to a slow device.
+      const budget =
+        ((navigator as Navigator & { deviceMemory?: number }).deviceMemory ?? 8) <= 4
+          ? 32 << 20
+          : 64 << 20;
+      let bytes = 0;
+      let refill = 0.4;
+      let firstArrival = 0;
+      let firstTimestamp = 0;
+      let lastArrival = 0;
+      const size = (frame: VideoSample) =>
+        frame.codedWidth *
+        frame.codedHeight *
+        (frame.format === 'I420' || frame.format === 'NV12' ? 1.5 : 4);
+      const take = () => {
+        const frame = frames.shift()!;
+        bytes -= size(frame);
+        return frame;
+      };
+      const lead = () => (frames.length ? frames.at(-1)!.timestamp - frames[0].timestamp : 0);
+      const full = () => frames.length >= 120 || bytes >= budget || lead() >= 2;
+      const ready = () => {
+        if (ended || full()) return true;
+        if (!frames.length) return false;
+        // Some hardware decoders stop producing until a surface is returned.
+        if (performance.now() - lastArrival > 1200) return true;
+        const buffered = lead();
+        const minimum = started ? refill : 0.3;
+        if (buffered < minimum && (started || frames.length < 12)) return false;
+        // Reserve the predicted shortfall up front on slow devices. Measure
+        // only continuous production while the presentation clock is held.
+        const elapsed = (lastArrival - firstArrival) / 1000;
+        const span = frames.at(-1)!.timestamp - firstTimestamp;
+        if (firstTimestamp !== frames[0].timestamp && span < 0.3) return false;
+        if (elapsed < 0.15) return true;
+        const remaining = clip.duration - position;
+        const deficit = remaining * (1 - (0.85 * span) / elapsed);
+        return buffered >= Math.min(2, deficit);
       };
       const tick = () => {
         if (id !== generation) return;
         try {
-          if ((!started || buffering) && (full() || ended)) {
+          if ((!started || buffering) && ready()) {
             if (!started) {
               start = context.currentTime + 0.08 - at - clip.offset;
               started = true;
@@ -158,9 +239,9 @@
             const now = context.currentTime - start;
             // Present only the newest due frame. Drawing stale frames in sequence
             // costs another canvas upload for each frame and compounds the lag.
-            while (frames.length > 1 && frames[1].timestamp <= now) frames.shift()!.close();
+            while (frames.length > 1 && frames[1].timestamp <= now) take().close();
             if (frames.length && frames[0].timestamp <= now) {
-              const frame = frames.shift()!;
+              const frame = take();
               try {
                 draw(frame);
                 lastFrameEnd = frame.timestamp - clip.offset + (frame.duration || 0);
@@ -177,7 +258,8 @@
             }
             // Freeze the presentation clock and already scheduled audio together.
             // The decoder keeps running until there is enough video to resume.
-            if (!frames.length && !ended && now - clip.offset > lastFrameEnd + 0.05) {
+            if (!frames.length && !ended && now - clip.offset > lastFrameEnd + 0.1) {
+              refill = Math.min(2, refill * 2);
               buffering = true;
               void context.suspend().catch(() => failed(id));
             }
@@ -188,12 +270,25 @@
         }
       };
       tick();
-      for await (const frame of clip.video.samples(at + clip.offset)) {
+      for await (const frame of playback(at)) {
         if (id !== generation) {
           frame.close();
           break;
         }
         frames.push(frame);
+        bytes += size(frame);
+        lastArrival = performance.now();
+        // A new output resolution can require a one-off HDR lookup table.
+        // Predict ongoing throughput from the new frames, not setup time.
+        const previous = frames.at(-2);
+        if (
+          !previous ||
+          previous.codedWidth !== frame.codedWidth ||
+          previous.codedHeight !== frame.codedHeight
+        ) {
+          firstArrival = lastArrival;
+          firstTimestamp = frame.timestamp;
+        }
         if (full())
           await new Promise<void>((resolve) => {
             wake = resolve;

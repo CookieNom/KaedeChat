@@ -3843,9 +3843,7 @@
           : loadMessageHistory(targetChannel, targetAround),
         api<ReadStateStatus[]>('/users/@me/read-states'),
         api<UserSummary>('/users/@me'),
-        trackerRoute
-          ? Promise.resolve([] as CustomEmoji[])
-          : api<CustomEmoji[]>('/users/@me/emojis'),
+        api<CustomEmoji[]>('/users/@me/emojis').catch(() => [] as CustomEmoji[]),
         trackerRoute
           ? Promise.resolve([] as GuildSticker[])
           : api<GuildSticker[]>('/users/@me/stickers'),
@@ -7332,6 +7330,7 @@
       {#if channel}
         {#key entityRef(channel)}
           <TaskTrackerView
+            customEmojis={pickerEmojis}
             {channel}
             {members}
             {currentUser}

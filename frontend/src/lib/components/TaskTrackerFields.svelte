@@ -1,4 +1,7 @@
 <script lang="ts">
+  import type { CustomEmojiOption } from '$lib/chat/emojis';
+  import type { SaveComments } from '$lib/task-tracker/types';
+  import TaskComments from './TaskComments.svelte';
   import UploadProgress from './UploadProgress.svelte';
   import { api } from '$lib/api/client';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
@@ -20,6 +23,8 @@
   import { entityKey, entityRef } from '$lib/chat/refs';
   import GuildMemberPicker from './GuildMemberPicker.svelte';
   let {
+    customEmojis = [],
+    saveComments,
     fields,
     channelRef,
     savedTask = null,
@@ -31,6 +36,8 @@
     canAssign = false,
     disabled = false
   }: {
+    customEmojis?: CustomEmojiOption[];
+    saveComments?: SaveComments;
     fields: TrackerField[];
     channelRef: string;
     savedTask?: TrackerTask | null;
@@ -599,36 +606,19 @@
         data-attachment-field-id={field.type === 'attachments' ? field.id : undefined}
       >
         {#if field.type === 'comments'}
-          {@const thread = comments(field)}
-          <span class="field-label">{field.name}</span>
-          <div class="comments">
-            {#each thread.saved as comment, i (i)}
-              <article>
-                <small
-                  >{members.find((m) => entityRef(m.user) === comment.actor)?.user.username ??
-                    comment.actor} · {new Date(comment.at).toLocaleString()}</small
-                >
-                <div>{comment.text}</div>
-              </article>
-            {:else}
-              <small>No comments yet</small>
-            {/each}
-          </div>
-          {#if !disabled}
-            <textarea
-              id={`field-${field.id}`}
-              aria-label={`Add a comment to ${field.name}`}
-              rows="2"
-              maxlength="2000"
-              placeholder="Add a comment when you save"
-              value={thread.draft}
-              oninput={(event) => {
-                const draft = event.currentTarget.value;
-                if (draft.trim()) values[field.id] = [...thread.saved, draft];
-                else if (thread.saved.length) values[field.id] = thread.saved;
-                else delete values[field.id];
-              }}></textarea>
-          {/if}
+          <TaskComments
+            {field}
+            {members}
+            {currentUser}
+            {customEmojis}
+            {disabled}
+            thread={comments(field)}
+            {saveComments}
+            change={(entries) => {
+              if (entries.length) values[field.id] = entries;
+              else delete values[field.id];
+            }}
+          />
         {:else if field.type === 'users'}
           <span class="field-label" id={`field-${field.id}`}>{field.name}</span>
           <div role="group" aria-labelledby={`field-${field.id}`}>
@@ -852,18 +842,6 @@
     grid-template-columns: minmax(0, 1fr);
     align-content: start;
     gap: 0.45rem;
-  }
-  .comments {
-    max-height: 16rem;
-    overflow: auto;
-    overflow-wrap: anywhere;
-  }
-  article {
-    padding: 0.5rem 0;
-    border-bottom: 1px solid var(--line);
-  }
-  article div {
-    white-space: pre-wrap;
   }
   .wide {
     grid-column: 1 / -1;

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import type { CustomEmojiOption } from '$lib/chat/emojis';
+  import type { SaveComments, TrackerComment } from '$lib/task-tracker/types';
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
   let reportTarget = $state<{ ref: string; name: string } | null>(null);
@@ -65,6 +67,7 @@
   import TaskTrackerTaskDialog from './TaskTrackerTaskDialog.svelte';
 
   let {
+    customEmojis = [],
     channel,
     members = [],
     currentUser = null,
@@ -72,6 +75,7 @@
     onOpenNavigation,
     onToggleMembers
   }: {
+    customEmojis?: CustomEmojiOption[];
     channel: Channel;
     members?: GuildMemberSummary[];
     currentUser?: UserSummary | null;
@@ -438,6 +442,30 @@
       actionBusy = false;
     }
   }
+
+  const saveComments: SaveComments = async (key, entries) => {
+    if (!editingTask || actionBusy) return null;
+    actionBusy = true;
+    actionError = '';
+    try {
+      const updated = await updateTrackerTask(channel, editingTask, {
+        custom_values: { ...editingTask.custom_values, [key]: entries }
+      });
+      editingTask = updated;
+      if (board)
+        board.tasks = board.tasks.map((item) =>
+          entityKey(item) === entityKey(updated) ? updated : item
+        );
+      return updated.custom_values?.[key] as TrackerComment[];
+    } catch (caught) {
+      actionError = isVersionConflict(caught)
+        ? 'This task changed. Copy your draft and reopen the task to see the latest comments.'
+        : userErrorMessage(caught, 'Could not save the comment. Try again.');
+      return null;
+    } finally {
+      actionBusy = false;
+    }
+  };
 
   async function saveTask(
     request: CreateTrackerTaskRequest | UpdateTrackerTaskRequest,
@@ -1770,8 +1798,10 @@
 </section>
 
 {#if taskDialogOpen && taskDialogLane}
-  {#key editingTask ? `${entityKey(editingTask)}:${editingTask.version}` : `new:${taskCreateNonce}`}
+  {#key editingTask ? entityKey(editingTask) : `new:${taskCreateNonce}`}
     <TaskTrackerTaskDialog
+      {customEmojis}
+      saveComments={editingTask ? saveComments : undefined}
       fields={board?.custom_fields ?? []}
       task={editingTask}
       initialLane={taskDialogLane}

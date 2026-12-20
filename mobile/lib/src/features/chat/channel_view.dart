@@ -10417,7 +10417,27 @@ final class _NestedForwardSnapshot extends StatelessWidget {
       );
 }
 
-final _linkPreviewCache = <String, Future<Map<String, Object?>>>{};
+final class _CachedLinkPreviewEntry {
+  _CachedLinkPreviewEntry(this.future, this.expiresAt);
+
+  final Future<Map<String, Object?>> future;
+  DateTime expiresAt;
+}
+
+const _maxLinkPreviewCacheEntries = 250;
+const _positiveLinkPreviewTtl = Duration(minutes: 30);
+const _negativeLinkPreviewTtl = Duration(minutes: 5);
+final _linkPreviewCache = <String, _CachedLinkPreviewEntry>{};
+
+bool _isUnavailableLinkPreviewError(Object? error) {
+  if (error is! KaedeException) return false;
+  return error.code == 'LINK_PREVIEW_UNAVAILABLE' ||
+      error.code == 'LINK_PREVIEW_URL_INVALID' ||
+      error.status == 400 ||
+      error.status == 404 ||
+      error.status == 415 ||
+      error.status == 422;
+}
 
 Future<Map<String, Object?>> _cachedLinkPreview(
   WidgetRef ref,
@@ -10428,12 +10448,38 @@ Future<Map<String, Object?>> _cachedLinkPreview(
       ref.read(mobileControllerProvider.notifier).api.tokens?.instance.value ??
           '';
   final key = '$instance\n$url';
-  if (retry) _linkPreviewCache.remove(key);
-  return _linkPreviewCache.putIfAbsent(
-    key,
-    () =>
-        ref.read(mobileControllerProvider.notifier).repository.linkPreview(url),
-  );
+  final now = DateTime.now();
+  if (retry) {
+    _linkPreviewCache.remove(key);
+  } else {
+    final existing = _linkPreviewCache.remove(key);
+    if (existing != null && existing.expiresAt.isAfter(now)) {
+      _linkPreviewCache[key] = existing;
+      return existing.future;
+    }
+  }
+  late final _CachedLinkPreviewEntry entry;
+  final future = ref
+      .read(mobileControllerProvider.notifier)
+      .repository
+      .linkPreview(url)
+      .then((value) {
+    entry.expiresAt = DateTime.now().add(_positiveLinkPreviewTtl);
+    return value;
+  }, onError: (Object error, StackTrace stackTrace) {
+    if (_isUnavailableLinkPreviewError(error)) {
+      entry.expiresAt = DateTime.now().add(_negativeLinkPreviewTtl);
+    } else if (identical(_linkPreviewCache[key], entry)) {
+      _linkPreviewCache.remove(key);
+    }
+    Error.throwWithStackTrace(error, stackTrace);
+  });
+  entry = _CachedLinkPreviewEntry(future, now.add(_positiveLinkPreviewTtl));
+  _linkPreviewCache[key] = entry;
+  while (_linkPreviewCache.length > _maxLinkPreviewCacheEntries) {
+    _linkPreviewCache.remove(_linkPreviewCache.keys.first);
+  }
+  return future;
 }
 
 /// Renders authored remote embed media only through Kaede's authenticated
@@ -10569,12 +10615,12 @@ final class _LinkPreviewCardState extends ConsumerState<_LinkPreviewCard> {
         future: _preview,
         builder: (context, snapshot) {
           if (snapshot.connectionState != ConnectionState.done) {
-            return Padding(
-              padding: EdgeInsets.only(top: 8),
-              child: LinearProgressIndicator(minHeight: 2),
-            );
+            return SizedBox.shrink();
           }
           if (snapshot.hasError) {
+            if (_isUnavailableLinkPreviewError(snapshot.error)) {
+              return SizedBox.shrink();
+            }
             return Container(
               margin: EdgeInsets.only(top: 8),
               padding: EdgeInsets.fromLTRB(12, 8, 6, 8),

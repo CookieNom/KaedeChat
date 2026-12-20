@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run from the repository root. Default: bundle the native sidecar.
 # Browser modules: activate emsdk 4.0.23 and run this script with --wasm.
-# Requires Python 3, curl, make and pkg-config. Windows uses MSYS2 MINGW64.
+# Requires Python 3, curl, make, patch and pkg-config. Windows uses MSYS2 MINGW64.
 set -euo pipefail
 root=$PWD
 source_dir="$root/desktop/tool/hevc"
@@ -24,6 +24,9 @@ download https://download.videolan.org/pub/videolan/dav1d/1.5.5/dav1d-1.5.5.tar.
 mkdir ffmpeg dav1d
 tar xf ffmpeg.tar.xz -C ffmpeg --strip-components=1
 tar xf dav1d.tar.xz -C dav1d --strip-components=1
+# Share the compact HDR tables across desktop and browser. FFmpeg generates
+# them at first decode and again when adaptive output dimensions change.
+patch -d ffmpeg -p1 < "$source_dir/color-lut.patch"
 
 if ! command -v meson >/dev/null || ! command -v ninja >/dev/null; then
   "$python" -m venv tools
