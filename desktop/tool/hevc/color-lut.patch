@@ -5,8 +5,11 @@
 -    INPUT_LUT_BITS = 6,
 +    INPUT_LUT_BITS = 5,
      INPUT_LUT_SIZE = (1 << INPUT_LUT_BITS) + 1, /* +1 to simplify interpolation */
-@@ -43,2 +43,2 @@
+@@ -42,5 +42,5 @@
+     /* Output LUT size (for dynamic tone mapping). This is only calculated once. */
 -    OUTPUT_LUT_BITS_I  = 6,
 -    OUTPUT_LUT_BITS_PT = 7,
 +    OUTPUT_LUT_BITS_I  = 5,
 +    OUTPUT_LUT_BITS_PT = 6,
+
+     OUTPUT_LUT_SIZE_I  = (1 << OUTPUT_LUT_BITS_I)  + 1,
