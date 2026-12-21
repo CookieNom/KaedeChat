@@ -130,7 +130,12 @@
     ReadStateStatus,
     UserSummary
   } from '$lib/chat/types';
-  import { isSystemUser, userDisplayName, userPublicHandle } from '$lib/chat/users';
+  import {
+    isSystemUser,
+    SYSTEM_AVATAR_URL,
+    userDisplayName,
+    userPublicHandle
+  } from '$lib/chat/users';
   import {
     GATEWAY_SESSION_RESET_EVENT,
     type Dispatch,
@@ -3297,6 +3302,8 @@
           <span class="avatar avatar-small presence-avatar">
             {#if isGroupDm(item)}
               <Icon name="users" size={16} />
+            {:else if isSystemUser(itemRecipient)}
+              <img src={SYSTEM_AVATAR_URL} alt="" />
             {:else if itemRecipient?.avatar_hash}
               <img
                 src={assetUrl(itemRecipient.avatar_hash, 'thumbnail_128', itemRecipient)}

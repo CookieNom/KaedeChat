@@ -1,0 +1,45 @@
+--- a/libswscale/lut3d.c
++++ b/libswscale/lut3d.c
+@@ -219,6 +219,21 @@
+     lut3d->dynamic = map->src.frame_peak.num > 0;
+     lut3d->map = *map;
+ 
++    /* Kaede's native helper has one stream and serializes graph setup.
++     * A resize changes geometry alone. Reuse the last successful RGB
++     * transform only for an identical color map, including HDR metadata.
++     * Keep a private copy so per-frame tone updates cannot modify it. */
++    static SwsLut3D cached;
++    static int valid;
++    if (valid && !memcmp(&cached.map, map, sizeof(*map))) {
++        memcpy(lut3d->input, cached.input, sizeof(cached.input));
++        if (lut3d->dynamic) {
++            memcpy(lut3d->output, cached.output, sizeof(cached.output));
++            ff_sws_lut3d_update(lut3d, &map->src);
++        }
++        return 0;
++    }
++
+     if (lut3d->dynamic) {
+         ret = ff_sws_color_map_generate_dynamic(&lut3d->input[0][0][0],
+                                              &lut3d->output[0][0][0],
+@@ -229,11 +244,18 @@
+ 
+         /* Make sure initial state is valid */
+         ff_sws_lut3d_update(lut3d, &map->src);
+-        return 0;
+     } else {
+-        return ff_sws_color_map_generate_static(&lut3d->input[0][0][0],
++        ret = ff_sws_color_map_generate_static(&lut3d->input[0][0][0],
+                                              INPUT_LUT_SIZE, map);
+     }
++    if (ret < 0)
++        return ret;
++    cached.map = *map;
++    memcpy(cached.input, lut3d->input, sizeof(cached.input));
++    if (lut3d->dynamic)
++        memcpy(cached.output, lut3d->output, sizeof(cached.output));
++    valid = 1;
++    return 0;
+ }
+ 
+ void ff_sws_lut3d_update(SwsLut3D *lut3d, const SwsColor *new_src)

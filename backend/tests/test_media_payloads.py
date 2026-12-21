@@ -51,6 +51,15 @@ def test_public_attachment_status_preserves_non_rejection_states(status: str) ->
     assert public_scan_status(status) == status
 
 
+def test_playback_projection_keeps_the_private_object_key_at_the_origin() -> None:
+    item = attachment("clean")
+    metadata = {"size": 100, "content_type": "video/mp4"}
+    item.variants = {"h264": {**metadata, "object_key": "private.mp4"}}
+    assert federation_attachment_payload(item)["variants"] == {"h264": metadata}
+    assert chat_attachment_payload(item)["variants"] == {"h264": metadata}
+    assert item.variants["h264"]["object_key"] == "private.mp4"
+
+
 def test_attachment_update_is_channel_scoped_and_hides_quarantine() -> None:
     payload = attachment_update_payload(
         attachment("quarantined"),

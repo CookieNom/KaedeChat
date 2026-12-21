@@ -424,7 +424,10 @@ export interface Attachment {
   scan_status: 'pending' | 'clean' | 'rejected' | 'infected' | 'failed' | 'encrypted';
   encryption_mode?: 'plaintext' | 'e2ee';
   encryption_protocol?: 'kaede-file-v1' | null;
-  variants: Record<string, { width?: number; height?: number; content_type?: string }>;
+  variants: Record<
+    string,
+    { width?: number; height?: number; content_type?: string; size?: number }
+  >;
   /** Discord voice-message metadata. Present together on the single audio attachment. */
   duration_secs?: number | null;
   waveform?: string | null;
@@ -435,6 +438,7 @@ export interface Attachment {
    * exist.
    */
   history_media_url?: string | null;
+  history_h264_url?: string | null;
   /** Same-origin authenticated base path for an isolated interaction file. */
   private_media_url?: string | null;
   /** Client-only manifest authenticated inside an encrypted forwarded snapshot. */

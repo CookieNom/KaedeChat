@@ -285,6 +285,34 @@ versions stay billable and recoverable. Disable versioning, or add a lifecycle
 rule that expires noncurrent and hidden versions. B2 versions by default, so
 it needs that rule.
 
+### Attachment deduplication
+
+Apply the database migration and upgrade the API, media gate and all workers
+together. Stop old workers before accepting uploads. Older cleanup jobs can
+delete a shared object while other attachments still need it.
+
+Kaede automatically shares identical clean local message uploads and matching
+renditions. Each upload still counts toward its owner's quota and goes through
+scanning. Encrypted files, report evidence, public assets and remote caches
+stay separate. Keep the scheduler running. Unreferenced objects have a
+15-minute grace period after retirement, and failed deletions are retried.
+
+Every five minutes the scheduler checks up to 2,000 local attachment records
+and attempts to migrate up to 20 existing duplicates. Each migration verifies
+the original, copies the file and matching renditions into shared storage,
+then queues the old keys for cleanup. Allow temporary extra space and provider
+read charges. After a full pass, the scheduler waits six hours before checking
+again for skipped or failed files.
+
+To speed up migration during low traffic, run an additional batch:
+
+```sh
+make exec SERVICE=api COMMAND='kaede deduplicate-media --limit 100'
+```
+
+The administration overview counts active managed files and renditions,
+excluding crosspost copies, pending cleanup and provider version history.
+
 ### Changing storage backends
 
 Changing the backend doesn't move objects. Copy all three buckets with keys
@@ -305,6 +333,27 @@ attachment size plus 1 MiB (16 MiB by default), with connection, rate, and
 five-minute timeout limits; the main host stays at 2 MiB. If you raise
 `KAEDE_MEDIA_MAX_ATTACHMENT_BYTES`, raise the media server's
 `client_max_body_size` too.
+
+### Video playback copies
+
+The Taskiq worker converts scanned, unencrypted chat videos to H.264/AAC MP4
+in the private derived bucket. Keep FFmpeg with libx264 and zscale, nice,
+prlimit and writable temporary storage available to workers. The supplied
+backend image includes these tools. Clients can play and save the original
+while conversion runs. Older videos enter the queue on authorized access.
+
+Each worker process handles one video at a time. Set
+`KAEDE_MEDIA_VIDEO_ENCODE_SLOTS` consistently across workers to cap concurrent
+jobs per instance (default 2, maximum 16, 0 pauses conversion). Allow up to
+356 MiB of temporary disk per active encode. Videos above 256 MiB, 4096×2304
+pixels or 20 minutes, and jobs exceeding resource limits retain source playback.
+Check worker logs for `video_encode_failed` and `video_queue_poll_failed`.
+
+Only the attachment origin encodes video. Peers advertising `media-h264/1`
+receive signed availability notices and fetch playback copies on demand
+through the authenticated remote media cache. Original downloads also carry
+availability information to recover missed notices. Older peers can continue
+serving originals during rolling upgrades. Encrypted files stay source-only.
 
 ## Upload quotas
 

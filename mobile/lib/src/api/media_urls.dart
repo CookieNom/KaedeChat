@@ -71,6 +71,7 @@ String? attachmentMediaType(String filename) =>
 /// from the signed-in instance and handles any object-storage redirect.
 String attachmentMediaPath(
   EntityRef attachment, {
+  bool optimizedVideo = false,
   String? historyMediaUrl,
   String? privateMediaUrl,
 }) {
@@ -81,12 +82,15 @@ String attachmentMediaPath(
   if (privatePath != null) return privatePath;
   final historyPath = dmHistoryAttachmentMediaPath(
     attachment,
-    'original',
+    optimizedVideo ? 'h264' : 'original',
     historyMediaUrl,
   );
   if (historyPath != null) return historyPath;
+  if (optimizedVideo && historyMediaUrl != null) {
+    throw const FormatException('Invalid video history path.');
+  }
   return '/media/${Uri.encodeComponent(attachment.domain.value)}/'
-      '${Uri.encodeComponent(attachment.id.value)}/original';
+      '${Uri.encodeComponent(attachment.id.value)}/${optimizedVideo ? 'h264' : 'original'}';
 }
 
 /// Accepts only the signed, identity-bound DM-history route projected by the
@@ -97,13 +101,14 @@ String? dmHistoryAttachmentMediaPath(
   String variant,
   String? value,
 ) {
-  if (!_assetVariants.contains(variant) || !isSafeSameOriginMediaPath(value)) {
+  if ((variant != 'h264' && !_assetVariants.contains(variant)) ||
+      !isSafeSameOriginMediaPath(value)) {
     return null;
   }
   final uri = Uri.tryParse(value!);
   if (uri == null || uri.fragment.isNotEmpty) return null;
   final match = RegExp(
-    r'^/api/v1/dms/([^/]+)/history-media/([^/]+)/([^/]+)/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$',
+    r'^/api/v1/dms/([^/]+)/history-media/([^/]+)/([^/]+)/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$',
   ).firstMatch(uri.path);
   if (match == null || match.group(4) != variant) return null;
   try {

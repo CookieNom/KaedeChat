@@ -60,13 +60,12 @@ def decode(header: bytes, data: bytes, expected_backend: str = "") -> bytes:
     return frame
 
 
-def check_pacing() -> None:
-    # Six frames at 60 fps under high pressure. The last one falls inside
-    # the skip interval but must still appear when delayed output drains.
+def paced_timestamps(tier: int, step: int, dimensions: tuple[int, int]) -> list[int]:
+    # Every tier must return every input timestamp, including during drain.
     header = pack("<4BII", 0xC0, 1, 1, 1, 640, 1440) + config
     stream = packet(header)
     for i in range(6):
-        stream += packet(pack("<qB", i * 16667, 3) + sample)
+        stream += packet(pack("<qB", i * step, tier) + sample)
     stream += packet(b"") * 8
     reply = run(
         [argv[1]], input=stream, capture_output=True, check=True, timeout=10
@@ -76,10 +75,16 @@ def check_pacing() -> None:
         (size,) = unpack_from("<I", reply)
         if size:
             width, height, pts = unpack_from("<IIq", reply, 4)
-            assert (width & 0x7FFFFFFF, height) == (256, 576)
+            assert (width & 0x7FFFFFFF, height) == dimensions
             timestamps.append(pts)
         reply = reply[4 + size :]
-    assert timestamps == [0, 66668, 83335], timestamps
+    return timestamps
+
+
+def check_pacing() -> None:
+    for tier, dimensions in enumerate([(426, 960), (340, 768), (256, 576)], start=1):
+        for step in (16667, 33333):
+            assert paced_timestamps(tier, step, dimensions) == [i * step for i in range(6)]
 
 
 def check_multi_frame_audio() -> None:

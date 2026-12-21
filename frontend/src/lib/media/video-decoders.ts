@@ -315,7 +315,7 @@ class SoftwareVideo extends CustomVideoDecoder {
     return this.session.init(this.codec, this.config);
   }
   decode(packet: EncodedPacket) {
-    // Pacing can omit intermediate outputs. Bound unmatched timestamps while
+    // Bound unmatched timestamps from incomplete or malformed streams while
     // retaining enough entries for reordered pictures.
     if (this.durations.size >= 128) this.durations.delete(this.durations.keys().next().value!);
     this.durations.set(Math.round(packet.timestamp * 1e6), packet.duration);

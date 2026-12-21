@@ -783,3 +783,14 @@ async def apply_case_review(
                 state="removed",
                 reason=REMOVED_REASON,
             )
+
+    # Confirmed removals use verified physical purges outside ordinary GC.
+    # Retire the targeted generations before a purge can race a publisher.
+    from app.db.models import MediaBlob
+    from app.media.blobs import shared
+
+    shared_keys = [item["key"] for item in case.removal_objects or [] if shared(item["key"])]
+    if shared_keys:
+        await session.execute(
+            update(MediaBlob).where(MediaBlob.object_key.in_(shared_keys)).values(fingerprint=None)
+        )

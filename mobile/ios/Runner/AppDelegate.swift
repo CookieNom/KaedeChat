@@ -88,22 +88,26 @@ import CryptoKit
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
+  private static let clipboardImageTypes = [
+    "com.compuserve.gif", "public.heic", "public.heif", "public.avif",
+    "org.webmproject.webp", "public.jpeg", "public.png", "public.image",
+  ]
+
   private static func pasteImage(_ result: @escaping FlutterResult) {
     // Read only on explicit paste. Keep encoded images off the platform channel.
-    let formats = ["com.compuserve.gif", "public.heic", "public.heif", "public.avif",
-                   "org.webmproject.webp", "public.jpeg", "public.png", "public.image"]
-    guard let provider = UIPasteboard.general.itemProviders.first(where: {
-      $0.hasItemConformingToTypeIdentifier("public.image")
-    }), let type = formats.first(where: { provider.hasItemConformingToTypeIdentifier($0) }) else {
-      result(nil)
+    for provider in UIPasteboard.general.itemProviders {
+      guard let type = clipboardImageTypes.first(where: {
+        provider.hasItemConformingToTypeIdentifier($0)
+      }) else { continue }
+      // The temporary representation exists only for the duration of this
+      // background callback. Copy encoded files without decoding camera pixels.
+      provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
+        let path = url.flatMap { Self.copyPastedImage($0) }
+        DispatchQueue.main.async { result(path) }
+      }
       return
     }
-    // The temporary representation exists only for the duration of this
-    // background callback. Copy encoded files without decoding camera pixels.
-    provider.loadFileRepresentation(forTypeIdentifier: type) { url, _ in
-      let path = url.flatMap { Self.copyPastedImage($0) }
-      DispatchQueue.main.async { result(path) }
-    }
+    result(nil)
   }
 
   private static func copyPastedImage(_ sourceURL: URL) -> String? {
@@ -168,7 +172,10 @@ import CryptoKit
     clipboard.setMethodCallHandler { call, result in
       switch call.method {
       case "hasImage":
-        result(UIPasteboard.general.hasImages)
+        let board = UIPasteboard.general
+        result(board.hasImages || board.contains(
+          pasteboardTypes: Self.clipboardImageTypes, inItemSet: nil
+        ))
       case "pasteImage":
         Self.pasteImage(result)
       default:

@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
@@ -275,9 +277,15 @@ void main() {
     });
   });
 
-  testWidgets('Android attachment shortcuts return the chosen source',
-      (tester) async {
+  testWidgets('attachment shortcuts return the chosen source', (tester) async {
     addTearDown(() => tester.binding.setSurfaceSize(null));
+    tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+      const MethodChannel('chat.kaede.mobile/clipboard'),
+      (call) async {
+        expect(call.method, 'hasImage');
+        return true;
+      },
+    );
     ComposerAction? selected;
     var full = false;
     await tester.pumpWidget(MaterialApp(
@@ -303,9 +311,13 @@ void main() {
     for (final size in [const Size(320, 640), const Size(1024, 768)]) {
       await tester.binding.setSurfaceSize(size);
       for (final entry in {
-        'Photos and videos': ComposerAction.photos,
-        'Camera': ComposerAction.camera,
-        'Files': ComposerAction.attach,
+        if (defaultTargetPlatform == TargetPlatform.iOS)
+          'Paste Image': ComposerAction.pasteImage
+        else ...{
+          'Photos and videos': ComposerAction.photos,
+          'Camera': ComposerAction.camera,
+          'Files': ComposerAction.attach,
+        },
       }.entries) {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
@@ -319,6 +331,7 @@ void main() {
     full = true;
     await tester.tap(find.text('Open'));
     await tester.pumpAndSettle();
+    expect(find.text('Paste Image'), findsNothing);
     expect(find.text('Camera'), findsNothing);
     expect(find.text('Photos and videos'), findsNothing);
     expect(find.textContaining('The limit is 10'), findsOneWidget);
@@ -328,7 +341,9 @@ void main() {
                 find.byKey(const ValueKey('composer-action-attach')))
             .enabled,
         isFalse);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  },
+      variant: const TargetPlatformVariant(
+          {TargetPlatform.android, TargetPlatform.iOS}));
 
   testWidgets('add sheet keeps all mobile media in one action', (tester) async {
     await tester.pumpWidget(MaterialApp(

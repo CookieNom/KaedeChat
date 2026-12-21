@@ -14,6 +14,8 @@ import 'package:kaede_mobile/src/features/chat/channel_view.dart'
     show KaedeMessageMarkdown;
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
+import 'package:kaede_mobile/src/features/shared/remote_media.dart'
+    show UserAvatar;
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:video_player/video_player.dart';
@@ -158,11 +160,13 @@ class _TrackerCustomFieldsState extends State<TrackerCustomFields> {
 
       Widget commentRow(int index) {
         final comment = saved[index];
-        final author = members
-            .where((m) => m.user.ref.wire == comment['actor'])
-            .firstOrNull
-            ?.user
-            .name;
+        final user = comment['actor'] == me
+            ? actor
+            : members
+                .where((m) => m.user.ref.wire == comment['actor'])
+                .firstOrNull
+                ?.user;
+        final author = user?.name ?? comment['actor'];
         final text = '${comment['text']}';
         final reactions = Map<String, Object?>.from(
           comment['reactions'] as Map<Object?, Object?>? ?? const {},
@@ -193,9 +197,19 @@ class _TrackerCustomFieldsState extends State<TrackerCustomFields> {
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Text(
-                "${author ?? comment['actor']} · ${DateTime.tryParse('${comment['at']}')?.toLocal() ?? ''}${comment['edited_at'] == null ? '' : ' · edited'}",
-                style: Theme.of(context).textTheme.bodySmall,
+              Row(
+                children: [
+                  if (user != null) ...[
+                    UserAvatar(user: user, radius: 16),
+                    const SizedBox(width: 8),
+                  ],
+                  Expanded(
+                    child: Text(
+                      "$author · ${DateTime.tryParse('${comment['at']}')?.toLocal() ?? ''}${comment['edited_at'] == null ? '' : ' · edited'}",
+                      style: Theme.of(context).textTheme.bodySmall,
+                    ),
+                  ),
+                ],
               ),
               const SizedBox(height: 4),
               markdown(text),
@@ -232,7 +246,7 @@ class _TrackerCustomFieldsState extends State<TrackerCustomFields> {
                   if (editable)
                     TextButton(
                       onPressed: () => insert(
-                        '> ${author ?? comment['actor']}: ${text.split('\n').first.characters.take(160)}\n\n',
+                        '> $author: ${text.split('\n').first.characters.take(160)}\n\n',
                       ),
                       child: const Text('Reply'),
                     ),

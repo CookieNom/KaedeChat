@@ -1538,10 +1538,12 @@ final class KaedeAttachment {
     required this.contentType,
     required this.size,
     required this.scanStatus,
+    this.h264Size,
     this.width,
     this.height,
     this.blurHash,
     this.historyMediaUrl,
+    this.historyH264Url,
     this.privateMediaUrl,
     this.durationSecs,
     this.waveform,
@@ -1560,10 +1562,17 @@ final class KaedeAttachment {
         contentType: json['content_type']! as String,
         size: _integer(json['size']),
         scanStatus: _string(json['scan_status']) ?? 'pending',
+        h264Size: switch (json['variants']) {
+          {'h264': {'size': final int bytes, 'content_type': 'video/mp4'}}
+              when bytes > 0 =>
+            bytes,
+          _ => null,
+        },
         width: json['width'] is num ? (json['width']! as num).toInt() : null,
         height: json['height'] is num ? (json['height']! as num).toInt() : null,
         blurHash: _string(json['blurhash']),
         historyMediaUrl: _string(json['history_media_url']),
+        historyH264Url: _string(json['history_h264_url']),
         privateMediaUrl: _string(json['private_media_url']),
         durationSecs: json['duration_secs'] is num
             ? (json['duration_secs']! as num).toDouble()
@@ -1585,11 +1594,24 @@ final class KaedeAttachment {
   final String filename;
   final String contentType;
   final int size;
+  final int? h264Size;
+  bool get hasOptimizedVideo =>
+      h264Size != null &&
+      scanStatus == 'clean' &&
+      contentType.startsWith('video/') &&
+      encryptedManifest == null &&
+      (historyMediaUrl == null || historyH264Url != null) &&
+      privateMediaUrl == null;
+
+  String get optimizedFilename =>
+      '${filename.replaceFirst(RegExp(r'\.[^./]+$'), '')}.mp4';
+
   final int? width;
   final int? height;
   final String? blurHash;
   final String scanStatus;
   final String? historyMediaUrl;
+  final String? historyH264Url;
   final String? privateMediaUrl;
   final double? durationSecs;
   final String? waveform;
@@ -1606,11 +1628,16 @@ final class KaedeAttachment {
         'filename': filename,
         'content_type': contentType,
         'size': size,
+        if (hasOptimizedVideo)
+          'variants': {
+            'h264': {'size': h264Size, 'content_type': 'video/mp4'},
+          },
         'width': width,
         'height': height,
         'blurhash': blurHash,
         'scan_status': scanStatus,
         'history_media_url': historyMediaUrl,
+        if (historyH264Url != null) 'history_h264_url': historyH264Url,
         'private_media_url': privateMediaUrl,
         'duration_secs': durationSecs,
         'waveform': waveform,

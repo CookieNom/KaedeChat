@@ -2,8 +2,9 @@
   import { t } from '$lib/ui/locale';
   import { authenticatedMedia, type AuthenticatedMediaSource } from '$lib/media/authenticated';
   import Icon from './Icon.svelte';
-  import { mediaPreferences } from '$lib/chat/media-budget';
+  import { mediaPreferences, MiB } from '$lib/chat/media-budget';
   import { onCacheReset, setMediaPreferences } from '$lib/chat/device-cache';
+  import type { VideoPosition } from '$lib/media/video-copy';
   import HevcPlayer from './HevcPlayer.svelte';
   import { isNativeDesktop } from '$lib/platform/native';
   import { prepareVideo, preparedPlayback, queueVideoPreparation } from '$lib/media/prepare-video';
@@ -18,6 +19,9 @@
 
   let {
     authenticated,
+    optimized,
+    sourceQuality = false,
+    onSourceFallback,
     src,
     label = '',
     variant = 'inline',
@@ -31,6 +35,9 @@
     onerror
   }: {
     authenticated?: AuthenticatedMediaSource;
+    optimized?: AuthenticatedMediaSource;
+    sourceQuality?: boolean;
+    onSourceFallback?: () => void;
     src?: string;
     label?: string;
     variant?: 'inline' | 'viewer';
@@ -88,6 +95,21 @@
     retry();
   }
   let video: HTMLVideoElement;
+  let software = $state<HevcPlayer>();
+  let restore = $state.raw<VideoPosition>();
+  let failedCopy = $state('');
+  const useCopy = $derived(optimized && !sourceQuality && failedCopy !== optimized.path);
+  const selected = $derived(useCopy ? optimized : authenticated);
+
+  function fallbackToSource() {
+    if (!optimized || !useCopy) return false;
+    failedCopy = optimized.path;
+    onSourceFallback?.();
+    return true;
+  }
+  $effect(() => {
+    if (sourceQuality) failedCopy = '';
+  });
   let ready = $state(false);
   let fallbackError = $state('');
   let metadataTimer: ReturnType<typeof setTimeout> | null = null;
@@ -135,7 +157,15 @@
     const target = event.currentTarget as HTMLVideoElement;
     if (checking || clip) return;
     // A WebView without HEVC support may accept the AAC track alone.
-    if (target.videoWidth === 0 && probe?.(true)) return;
+    if (target.videoWidth === 0 && (fallbackToSource() || probe?.(true))) return;
+    if (restore) {
+      const snapshot = restore;
+      restore = undefined;
+      target.muted = snapshot.muted;
+      target.volume = snapshot.volume;
+      target.currentTime = Math.min(snapshot.position, target.duration || snapshot.position);
+      if (snapshot.playing) void target.play().catch(() => {});
+    }
     if (target.readyState >= 2) {
       markReady();
       return;
@@ -152,6 +182,7 @@
 
   function handleError(event: Event): void {
     clearMetadataTimer();
+    if (fallbackToSource()) return;
     if (!(event.currentTarget as HTMLVideoElement).dataset.mediaError && probe?.(true)) return;
     clip = null;
     if (onerror) {
@@ -163,6 +194,8 @@
   }
 
   interface SourceParams {
+    originalPath?: string;
+    serverCopy?: boolean;
     authenticated?: AuthenticatedMediaSource;
     src?: string;
   }
@@ -178,11 +211,24 @@
     let authHandle: ReturnType<typeof authenticatedMedia> | null = null;
     let cleanup: (() => void) | undefined;
     let activeKey = '';
+    let originalPath: string | undefined;
 
     function apply(next: SourceParams) {
       const nextKey = sourceIdentity(next);
       // A message update can replace the source object during playback.
       if (nextKey === activeKey) return;
+      // A live derivative switch keeps the current playhead. Never carry a
+      // position across different attachments, including recycled chat rows.
+      if (next.originalPath && originalPath === next.originalPath) {
+        restore = software?.snapshot() ??
+          restore ?? {
+            position: node.currentTime || 0,
+            playing: !node.paused && !node.ended,
+            muted: node.muted,
+            volume: node.volume
+          };
+      } else restore = undefined;
+      originalPath = next.originalPath;
       cleanup?.();
       node.removeAttribute('data-media-error');
       node.removeAttribute('data-media-error-message');
@@ -266,7 +312,7 @@
             return;
           }
           // Only queue clips confirmed to need software playback.
-          if (next.authenticated) queueVideoPreparation(path);
+          if (next.authenticated && !next.serverCopy) queueVideoPreparation(path);
           checking = false;
           node.removeAttribute('src');
           node.load();
@@ -278,7 +324,9 @@
       // Preparing a clip retires the original from the device cache. Look up
       // an authorized playback copy before issuing any original media requests.
       const cached =
-        next.authenticated && playable ? preparedPlayback(next.authenticated.path) : null;
+        next.authenticated && !next.serverCopy && playable
+          ? preparedPlayback(next.authenticated.path)
+          : null;
       if (cached) {
         checking = true;
         void cached
@@ -299,10 +347,14 @@
       } else startOriginal();
 
       function startOriginal() {
-        // Avoid the full attachment download on desktops without an HEVC decoder.
+        // Probe large files before downloading them on desktops without HEVC.
+        // For small clips, use one local blob for both native playback and
+        // fallback, avoiding a separate range probe for ordinary H.264 MOVs.
         if (
+          !next.authenticated?.path.endsWith('/h264') &&
           isNativeDesktop() &&
           next.authenticated?.size &&
+          next.authenticated.size > 8 * MiB &&
           ['video/mp4', 'video/quicktime', 'video/x-m4v'].includes(
             next.authenticated.contentType
           ) &&
@@ -359,7 +411,7 @@
 </script>
 
 <div
-  use:prepareVideo={authenticated}
+  use:prepareVideo={optimized ? null : authenticated}
   class={`video-player ${variant} ${className}`.trim()}
   class:full-width={fullWidth}
   class:is-ready={ready}
@@ -407,10 +459,15 @@
   {#if clip}
     <div class="decoded" class:pending={!ready}>
       <HevcPlayer
+        bind:this={software}
+        initialPlayback={restore}
         viewer={variant === 'viewer'}
         {clip}
         {label}
-        onready={markReady}
+        onready={() => {
+          restore = undefined;
+          markReady();
+        }}
         onfailure={() => {
           video.dataset.mediaError = 'true';
           video.dispatchEvent(new Event('error'));
@@ -422,7 +479,12 @@
     bind:this={video}
     hidden={!!clip}
     class:is-loading={!ready || Boolean(fallbackError) || !!clip}
-    use:videoSource={{ authenticated, src }}
+    use:videoSource={{
+      authenticated: selected,
+      originalPath: authenticated?.path,
+      serverCopy: !!optimized,
+      src
+    }}
     onloadedmetadata={handleLoadedMetadata}
     onloadeddata={() => {
       if (!checking && !clip) markReady();

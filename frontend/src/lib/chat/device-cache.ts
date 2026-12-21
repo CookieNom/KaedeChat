@@ -758,7 +758,7 @@ export function mediaCache(path: string, request: Request) {
     !connected ||
     !owner ||
     !mediaPreferences().limit ||
-    !/^\/media\/[a-z0-9.-]+\/[0-9]+\/(original|poster|thumbnail_(128|512|1024))$/.test(path)
+    !/^\/media\/[a-z0-9.-]+\/[0-9]+\/(original|h264|poster|thumbnail_(128|512|1024))$/.test(path)
   )
     return;
   const epoch = currentEpoch();

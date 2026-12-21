@@ -9143,6 +9143,26 @@ async def federation_dm_history_page(
     return result
 
 
+@router.post("/_kaede/v1/media/{attachment_id}/playback", status_code=204)
+async def federation_playback_ready(
+    attachment_id: Snowflake,
+    size: int = Query(ge=1, le=MAX_SNOWFLAKE),
+    principal: FederationPrincipal = Depends(authenticate_federation),
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings),
+) -> Response:
+    from app.federation.video import accept_playback
+
+    await enforce_federation_route_rate_limit(
+        redis, principal.origin, "media-playback", capacity=120, refill_per_minute=120
+    )
+    await accept_playback(
+        session, redis, settings, principal.origin, int(attachment_id), size, principal=principal
+    )
+    return Response(status_code=204)
+
+
 async def _federation_media_attachment(
     session: AsyncSession,
     redis: Redis,
@@ -9159,7 +9179,14 @@ async def _federation_media_attachment(
 
     from app.safety.media_access import safety_blocked
 
-    if variant not in {"original", "thumbnail_128", "thumbnail_512", "thumbnail_1024", "poster"}:
+    if variant not in {
+        "original",
+        "thumbnail_128",
+        "thumbnail_512",
+        "thumbnail_1024",
+        "poster",
+        "h264",
+    }:
         raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
     attachment = await session.get(Attachment, (attachment_id, settings.domain))
     if (
@@ -9246,6 +9273,12 @@ async def _federation_media_attachment(
             )
         ),
     )
+    if variant == "original" and (
+        attachment.detected_content_type or attachment.content_type or ""
+    ).startswith("video/"):
+        from app.media.video_queue import queue_video
+
+        await queue_video(session, settings, attachment)
     # The recipient ledger must be durable before authorization or bytes are
     # returned. A later membership/permission revocation cannot erase the only
     # evidence that this peer may retain a cache.
@@ -9343,6 +9376,10 @@ async def _federation_media_attachment(
             )
     if not reauthorized:
         raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
+    if variant == "h264":
+        from app.api.media import select_variant
+
+        select_variant(settings, refreshed_attachment, variant)
     return refreshed_attachment
 
 
@@ -9511,6 +9548,10 @@ async def federation_media_get(
         "X-Content-Type-Options": "nosniff",
         "Content-Length": str(len(body)),
     }
+    if variant == "original" and "h264" in attachment.variants:
+        from app.federation.video import SIZE_HEADER
+
+        headers[SIZE_HEADER] = str(attachment.variants["h264"]["size"])
     return Response(
         content=body,
         media_type=content_type,

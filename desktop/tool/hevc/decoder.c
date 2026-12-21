@@ -30,8 +30,6 @@ static SwrContext *resample;
 // Native protocol bit 6 enables a one-byte processing tier after each PTS
 // and a no-more-output flag on replies. Older clients and WASM keep v1.
 static int fast, tier, prefetched;
-static AVFrame *tail;
-static int64_t last_pts = AV_NOPTS_VALUE;
 static int draining, audio_channels, audio_rate, audio_format;
 static int64_t next_audio_pts = AV_NOPTS_VALUE;
 static uint8_t *input, *reply;
@@ -112,7 +110,7 @@ static int video_frame(void) {
         av_frame_move_ref(frame, scaled);
     }
 #endif
-    static const int edges[] = { MAX_EDGE, MAX_EDGE, 768, 576 };
+    static const int edges[] = { MAX_EDGE, 960, 768, 576 };
     int limit = FFMIN(longest, edges[tier]);
     av_frame_unref(scaled);
     scaled->width = FFMAX(2, (frame->width * limit / longest) & ~1);
@@ -236,8 +234,6 @@ static int init(uint32_t len) {
         scale->threads = 1;
 #else
         scale->threads = FFMIN(4, av_cpu_count());
-        tail = av_frame_alloc();
-        if (!tail) return 0;
 #endif
     } else {
         if (a < 8000 || a > 192000 || b < 1 || b > 16) return 0;
@@ -288,7 +284,6 @@ uint8_t *decode_packet(uint32_t len) {
         memcpy(&packet->pts, input, 8);
         memcpy(packet->data, input + header, len - header);
     }
-receive:
     // Keep a rejected packet until the next poll. Each reply is bounded to
     // one frame, including for packets containing many compressed frames.
     if (packet->size || (!len && !draining)) {
@@ -303,14 +298,6 @@ receive:
     int result = prefetched ? 0 : avcodec_receive_frame(ctx, frame);
     prefetched = 0;
     if (result == AVERROR_EOF && draining) {
-        // Even a frame skipped for pacing must be shown if it was the last.
-        if (tail && tail->buf[0]) {
-            av_frame_move_ref(frame, tail);
-            int ok = video_frame();
-            av_frame_unref(frame);
-            return ok ? reply : NULL;
-        }
-        last_pts = AV_NOPTS_VALUE;
         avcodec_flush_buffers(ctx);
         swr_free(&resample);
         next_audio_pts = AV_NOPTS_VALUE;
@@ -321,18 +308,6 @@ receive:
     if (result < 0) {
         av_packet_unref(packet);
         return NULL;
-    }
-    if (tail) {
-        // Decode all reference pictures, but avoid GPU readback, scaling and
-        // IPC for intermediate pictures when delivery falls below real time.
-        static const int interval_us[] = { 0, 32000, 40000, 64000 };
-        av_frame_unref(tail);
-        if (tier && last_pts != AV_NOPTS_VALUE && frame->pts > last_pts &&
-            (uint64_t)frame->pts - (uint64_t)last_pts < interval_us[tier]) {
-            av_frame_move_ref(tail, frame);
-            goto receive;
-        }
-        last_pts = frame->pts;
     }
     int ok = ctx->codec_type == AVMEDIA_TYPE_VIDEO ? video_frame() : audio_frame();
     av_frame_unref(frame);
@@ -366,7 +341,6 @@ int main(void) {
     swr_free(&resample);
     av_frame_free(&frame);
     av_frame_free(&scaled);
-    av_frame_free(&tail);
     av_packet_free(&packet);
     avcodec_free_context(&ctx);
     av_free(input);

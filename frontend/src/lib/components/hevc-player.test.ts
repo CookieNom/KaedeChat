@@ -41,7 +41,7 @@ it.each([false, true])(
       draw: vi.fn(),
       close: vi.fn()
     });
-    const last = frame(0.97);
+    const late = [frame(0.91), frame(0.94), frame(0.97)];
     let release!: () => void;
     const stalled = new Promise<void>((resolve) => {
       release = resolve;
@@ -60,7 +60,7 @@ it.each([false, true])(
           yield frame(0);
           yield frame(0.31);
           await stalled;
-          yield last;
+          yield* late;
           drained = true;
         }
       }
@@ -84,15 +84,29 @@ it.each([false, true])(
         { interval: 5 }
       );
       // Even if the clock reaches the reported duration, decoding is incomplete.
+      const heldAt = now;
       now = 2;
       next(0);
       expect(close).not.toHaveBeenCalled();
+      now = heldAt;
       release();
       await vi.waitFor(() => expect(drained).toBe(true));
       next(0);
       expect(resume).toHaveBeenCalledTimes(2);
-      expect(last.draw).toHaveBeenCalledOnce();
-      expect(last.close).toHaveBeenCalledOnce();
+      now = 2;
+      next(0);
+      expect(suspend).toHaveBeenCalledTimes(2);
+      // All remaining frames are overdue. Give each its own refresh and
+      // keep scheduled audio suspended until the backlog has drained.
+      expect(late[0].draw).toHaveBeenCalledOnce();
+      expect(late[1].draw).not.toHaveBeenCalled();
+      expect(close).not.toHaveBeenCalled();
+      next(0);
+      expect(late[1].draw).toHaveBeenCalledOnce();
+      expect(late[2].draw).not.toHaveBeenCalled();
+      next(0);
+      expect(late[2].draw).toHaveBeenCalledOnce();
+      for (const sample of late) expect(sample.close).toHaveBeenCalledOnce();
       expect(close).toHaveBeenCalledOnce();
       expect(getSample).toHaveBeenCalledTimes(viewer ? 0 : 1);
       expect(opened).toBe(1);
@@ -116,7 +130,16 @@ it('releases an unused viewer decoder and preview frame after the warm interval'
     video: {
       async *samples() {
         try {
-          yield { timestamp: 0, displayWidth: 16, displayHeight: 16, draw: vi.fn(), close };
+          for (const timestamp of [0, 0.2, 0.4, 0.6])
+            yield {
+              timestamp,
+              codedWidth: 16,
+              codedHeight: 16,
+              displayWidth: 16,
+              displayHeight: 16,
+              draw: vi.fn(),
+              close
+            };
         } finally {
           release();
         }
@@ -133,7 +156,7 @@ it('releases an unused viewer decoder and preview frame after the warm interval'
     expect(ready).toHaveBeenCalledOnce();
     expect(close).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(10000);
-    expect(close).toHaveBeenCalledOnce();
+    expect(close).toHaveBeenCalledTimes(3);
     expect(release).toHaveBeenCalledOnce();
   } finally {
     await unmount(player);

@@ -9,6 +9,7 @@ import 'package:kaede_mobile/src/auth/session_vault.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/chat/channel_view.dart';
+import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/shared/remote_media.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
@@ -57,29 +58,16 @@ void main() {
       await tester.pumpAndSettle();
     }
 
-    final android = defaultTargetPlatform == TargetPlatform.android;
-    Iterable<IOSSystemContextMenuItemCustom> iosActions() => tester
-        .widget<SystemContextMenu>(find.byType(SystemContextMenu))
-        .items
-        .whereType<IOSSystemContextMenuItemCustom>();
-
     await showMenu();
     expect(pasted, isFalse);
-    if (android) {
-      await tester.tap(find.text('Paste Image'));
-    } else {
-      final paste = iosActions().single;
-      expect(paste.title, 'Paste Image');
-      paste.onPressed();
-    }
+    await tester.tap(find.text('Paste Image'));
     await tester.pumpAndSettle();
     expect(pasted, isTrue);
     hasImage = false;
     await showMenu();
-    if (android) {
-      expect(find.text('Paste Image'), findsNothing);
-    } else {
-      expect(iosActions(), isEmpty);
+    expect(find.text('Paste Image'), findsNothing);
+    if (defaultTargetPlatform == TargetPlatform.iOS) {
+      expect(find.byType(SystemContextMenu), findsOneWidget);
     }
   },
       variant: const TargetPlatformVariant(

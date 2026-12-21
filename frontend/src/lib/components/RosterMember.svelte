@@ -115,6 +115,13 @@
     background: var(--surface-raised);
   }
 
+  @media (hover: hover) and (pointer: fine) {
+    .roster-row:not(:hover):not(:has(:focus-visible)) .member-actions {
+      opacity: 0;
+      pointer-events: none;
+    }
+  }
+
   @media (pointer: coarse) {
     .member-actions {
       width: 44px;
@@ -163,6 +170,10 @@
     background: var(--pine);
     font-size: 0.72rem;
     font-weight: 800;
+  }
+
+  .roster-avatar:has(> :global(img), > :global(canvas)) {
+    background: transparent;
   }
 
   .roster-avatar :global(img),

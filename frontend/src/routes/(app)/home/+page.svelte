@@ -45,6 +45,7 @@
     applyUserProfileToHomeProjections,
     isApplicationUser,
     isSystemUser,
+    SYSTEM_AVATAR_URL,
     userDisplayName,
     userPublicHandle
   } from '$lib/chat/users';
@@ -1156,6 +1157,8 @@
           <span class="avatar avatar-small presence-avatar">
             {#if isGroupDm(channel)}
               <Icon name="users" size={16} />
+            {:else if isSystemUser(recipient)}
+              <img src={SYSTEM_AVATAR_URL} alt="" />
             {:else if recipient?.avatar_hash}
               <img src={assetUrl(recipient.avatar_hash, 'thumbnail_128', recipient)} alt="" />
             {:else}

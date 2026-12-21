@@ -598,10 +598,11 @@ it('retries failed files and refreshes their signed links before expiry', async 
   });
   await vi.waitFor(() => expect(document.querySelector('.attachment [role="alert"]')).toBeTruthy());
   const actions = document.querySelectorAll<HTMLButtonElement>('.attachment button');
-  expect(Array.from(actions, (button) => button.textContent?.trim())).toEqual([
-    'Retry',
-    'Report attachment'
-  ]);
+  expect(actions[0].textContent?.trim()).toBe('Retry');
+  expect(document.body.textContent).not.toContain('Report attachment');
+  flushSync(() => actions[1].click());
+  expect(document.querySelector('[role=menuitem]')?.textContent).toContain('Report attachment');
+  flushSync(() => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' })));
   vi.useFakeTimers();
   try {
     mocks.api.mockResolvedValueOnce({ url: 'https://cdn.example.test/renewed.pdf' });
@@ -673,7 +674,11 @@ it('lets a read-only viewer report a task once while submission is pending', asy
     }
   });
   flushSync();
-  const report = Array.from(document.querySelectorAll('button')).find(
+  expect(document.body.textContent).not.toContain('Report Task');
+  flushSync(() =>
+    document.querySelector<HTMLButtonElement>('.task-dialog header [aria-haspopup=menu]')!.click()
+  );
+  const report = Array.from(document.querySelectorAll<HTMLButtonElement>('[role=menuitem]')).find(
     (button) => button.textContent?.trim() === 'Report Task'
   )!;
   flushSync(() => report.click());

@@ -2701,24 +2701,31 @@ final class KaedeRepository {
 
   Future<File> downloadAttachment(
     KaedeAttachment attachment,
-    File destination,
-  ) async {
+    File destination, {
+    bool optimizedVideo = false,
+  }) async {
+    if (optimizedVideo && !attachment.hasOptimizedVideo) {
+      throw const FormatException('Unavailable video quality.');
+    }
+    final size = optimizedVideo ? attachment.h264Size! : attachment.size;
     contentSafety.trackFile(attachment.ref, destination);
     final generation = contentSafety.attachmentGeneration(attachment.ref);
     bool revoked() =>
         contentSafety.blocksAttachment(attachment.ref) ||
         generation != contentSafety.attachmentGeneration(attachment.ref);
     final path = attachmentMediaPath(attachment.ref,
-        historyMediaUrl: attachment.historyMediaUrl,
+        optimizedVideo: optimizedVideo,
+        historyMediaUrl: optimizedVideo
+            ? attachment.historyH264Url
+            : attachment.historyMediaUrl,
         privateMediaUrl: attachment.privateMediaUrl);
     final account = api.tokens?.accountKey;
     final epoch = deviceCache?.mediaGeneration;
-    var hit = account == null ||
-            epoch == null ||
-            attachment.size > LocalDatabase.maxMediaBytes
-        ? null
-        : await _readMedia(attachment.ref, path, account, epoch,
-            destination: destination);
+    var hit =
+        account == null || epoch == null || size > LocalDatabase.maxMediaBytes
+            ? null
+            : await _readMedia(attachment.ref, path, account, epoch,
+                destination: destination);
     // Never share a temporary file. Wait for the encrypted object, then
     // reauthorize and restore into this caller's own destination. Failed or
     // cancelled writes fall through to an independent download.
@@ -2726,7 +2733,7 @@ final class KaedeRepository {
             !hit.restored &&
             account != null &&
             epoch != null &&
-            deviceCache!.canCacheMedia(attachment.size)
+            deviceCache!.canCacheMedia(size)
         ? (account, epoch, hit.identity ?? path)
         : null;
     final pending = _fileDownloads[key];

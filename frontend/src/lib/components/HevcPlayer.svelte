@@ -1,6 +1,8 @@
 <script lang="ts">
   import { onMount } from 'svelte';
   import type { VideoSample } from 'mediabunny';
+  import { PresentationClock } from '$lib/media/video-playback';
+  import type { VideoPosition } from '$lib/media/video-copy';
   import type { HevcClip } from '$lib/media/hevc';
   import { t } from '$lib/ui/locale';
   import Icon from './Icon.svelte';
@@ -9,12 +11,14 @@
     clip,
     label,
     viewer = false,
+    initialPlayback,
     onready,
     onfailure
   }: {
     clip: HevcClip;
     label: string;
     viewer?: boolean;
+    initialPlayback?: VideoPosition;
     onready: () => void;
     onfailure: () => void;
   } = $props();
@@ -49,37 +53,76 @@
 
   // Only the open viewer keeps a decoder warm. Inline chat previews must
   // release their sessions immediately, even in a long list of attachments.
-  let previewStream: AsyncIterator<VideoSample> | undefined;
-  let previewFrame: VideoSample | undefined;
+  const size = (frame: VideoSample) =>
+    frame.codedWidth *
+    frame.codedHeight *
+    (frame.format === 'I420' || frame.format === 'NV12' ? 1.5 : 4);
+  type Preview = {
+    stream: AsyncIterator<VideoSample>;
+    frames: VideoSample[];
+    pending?: Promise<void>;
+    expired?: boolean;
+  };
+  // The preview queue drains synchronously on Play. Keep actual arrival
+  // times so that a slow decoder doesn't look fast during startup.
+  const previewArrival = new WeakMap<VideoSample, number>();
+  let warm: Preview | undefined;
   let expiry: ReturnType<typeof setTimeout> | undefined;
 
   function releasePreview() {
     clearTimeout(expiry);
-    previewFrame?.close();
-    previewFrame = undefined;
-    void previewStream?.return?.().catch(() => {});
-    previewStream = undefined;
+    if (!warm) return;
+    warm.expired = true;
+    for (const frame of warm.frames) frame.close();
+    void warm.stream.return?.().catch(() => {});
+    warm = undefined;
+  }
+
+  // Use the time between opening the viewer and pressing Play. Limit
+  // additional full-resolution hardware surfaces and stop while hidden.
+  async function prime(state: Preview) {
+    let bytes = size(state.frames[0]);
+    while (
+      warm === state &&
+      !document.hidden &&
+      bytes + size(state.frames.at(-1)!) <= 16 << 20 &&
+      state.frames.length < 16 &&
+      state.frames.at(-1)!.timestamp - state.frames[0].timestamp < 0.35
+    ) {
+      const next = await state.stream.next();
+      if (next.done) break;
+      if (state.expired) {
+        next.value.close();
+        return;
+      }
+      previewArrival.set(next.value, performance.now());
+      state.frames.push(next.value);
+      bytes += size(next.value);
+    }
   }
 
   async function* playback(at: number) {
-    if (!previewStream || !previewFrame || at !== 0) {
+    if (!warm || at !== 0) {
       yield* clip.video.samples(at + clip.offset);
       return;
     }
     clearTimeout(expiry);
-    const stream = previewStream;
-    const first = previewFrame;
-    previewStream = undefined;
-    previewFrame = undefined;
+    const state = warm;
+    warm = undefined;
     try {
-      yield first;
+      while (state.frames.length) yield state.frames.shift()!;
+      await state.pending;
+      if (state.expired) throw new Error('Video preview failed');
+      while (state.frames.length) yield state.frames.shift()!;
       while (true) {
-        const next = await stream.next();
+        const next = await state.stream.next();
         if (next.done) break;
         yield next.value;
       }
     } finally {
-      await stream.return?.();
+      state.expired = true;
+      for (const frame of state.frames) frame.close();
+      await state.stream.return?.();
     }
   }
 
@@ -109,15 +152,24 @@
     try {
       const timestamp = Math.max(clip.firstFrame, at + clip.offset);
       if (viewer && at === 0) {
-        previewStream = clip.video.samples(timestamp)[Symbol.asyncIterator]();
-        const first = await previewStream.next();
+        const state: Preview = {
+          stream: clip.video.samples(timestamp)[Symbol.asyncIterator](),
+          frames: []
+        };
+        warm = state;
+        const first = await state.stream.next();
         if (first.done) throw new Error('No video frame');
         if (id !== generation) {
           first.value.close();
           return;
         }
-        previewFrame = first.value;
-        draw(previewFrame);
+        previewArrival.set(first.value, performance.now());
+        state.frames.push(first.value);
+        draw(first.value);
+        state.pending = prime(state).catch(() => {
+          state.expired = true;
+          if (warm === state) releasePreview();
+        });
         expiry = setTimeout(releasePreview, 10000);
       } else {
         const frame = await clip.video.getSample(timestamp);
@@ -173,8 +225,24 @@
       let ended = false;
       let started = false;
       let buffering = false;
+      let catchingUp = false;
+      let held = false;
+      let clock = new PresentationClock();
+      // Stop already scheduled audio too. A hidden tab can stop receiving
+      // animation callbacks entirely, so don't wait for a tick to hold it.
+      const syncAudio = () => {
+        const pause = document.hidden || buffering || catchingUp;
+        if (pause === held) return;
+        held = pause;
+        clock = new PresentationClock();
+        const change = held ? context.suspend() : context.resume();
+        void change.catch(() => failed(id));
+      };
+      document.addEventListener('visibilitychange', syncAudio);
+      syncAudio();
       let lastFrameEnd = at;
       releaseFrames = () => {
+        document.removeEventListener('visibilitychange', syncAudio);
         for (const frame of frames) frame.close();
         frames.length = 0;
         wake?.();
@@ -188,58 +256,66 @@
           : 64 << 20;
       let bytes = 0;
       let refill = 0.4;
+      const clicked = performance.now();
       let firstArrival = 0;
       let firstTimestamp = 0;
       let lastArrival = 0;
-      const size = (frame: VideoSample) =>
-        frame.codedWidth *
-        frame.codedHeight *
-        (frame.format === 'I420' || frame.format === 'NV12' ? 1.5 : 4);
       const take = () => {
         const frame = frames.shift()!;
         bytes -= size(frame);
         return frame;
       };
       const lead = () => (frames.length ? frames.at(-1)!.timestamp - frames[0].timestamp : 0);
-      const full = () => frames.length >= 120 || bytes >= budget || lead() >= 2;
+      const full = () => frames.length >= 120 || bytes >= budget || lead() >= (buffering ? 4 : 2);
       const ready = () => {
         if (ended || full()) return true;
         if (!frames.length) return false;
         // Some hardware decoders stop producing until a surface is returned.
-        if (performance.now() - lastArrival > 1200) return true;
+        if (performance.now() - Math.max(clicked, lastArrival) > (started ? 1200 : 350))
+          return true;
         const buffered = lead();
-        const minimum = started ? refill : 0.3;
-        if (buffered < minimum && (started || frames.length < 12)) return false;
+        const minimum = started ? refill : 0.15;
+        if (buffered < minimum && (started || frames.length < 9)) return false;
         // Reserve the predicted shortfall up front on slow devices. Measure
         // only continuous production while the presentation clock is held.
         const elapsed = (lastArrival - firstArrival) / 1000;
         const span = frames.at(-1)!.timestamp - firstTimestamp;
-        if (firstTimestamp !== frames[0].timestamp && span < 0.3) return false;
-        if (elapsed < 0.15) return true;
+        // Startup has a smaller target than recovery after a real stall.
+        // A slow decoder may already have switched to a lighter output.
+        if (
+          !started &&
+          (buffered >= 0.55 || (buffered >= 0.3 && performance.now() - clicked >= 650))
+        )
+          return true;
+        if (firstTimestamp !== frames[0].timestamp && span < 0.15) return false;
+        if (elapsed < 0.15 && elapsed <= span) return true;
         const remaining = clip.duration - position;
         const deficit = remaining * (1 - (0.85 * span) / elapsed);
-        return buffered >= Math.min(2, deficit);
+        return buffered >= Math.min(started ? 4 : 0.55, deficit);
       };
-      const tick = () => {
+      const tick = (displayMs: number) => {
         if (id !== generation) return;
         try {
+          if (document.hidden) {
+            animation = requestAnimationFrame(tick);
+            return;
+          }
           if ((!started || buffering) && ready()) {
             if (!started) {
-              start = context.currentTime + 0.08 - at - clip.offset;
+              start = context.currentTime + (clip.audio ? 0.05 : 0) - at - clip.offset;
               started = true;
               void schedule(id, at + clip.offset, context, output).catch(() => {
                 if (id === generation) audioFailed = true;
               });
             } else {
               buffering = false;
-              void context.resume().catch(() => failed(id));
             }
           }
           if (started && !buffering) {
-            const now = context.currentTime - start;
-            // Present only the newest due frame. Drawing stale frames in sequence
-            // costs another canvas upload for each frame and compounds the lag.
-            while (frames.length > 1 && frames[1].timestamp <= now) take().close();
+            const audioTime = context.currentTime - start;
+            const now = held ? audioTime : clock.sample(displayMs, audioTime);
+            // One picture per refresh, even if several are already due.
+            // Keep the rest queued and let the display catch up with audio.
             if (frames.length && frames[0].timestamp <= now) {
               const frame = take();
               try {
@@ -251,25 +327,29 @@
               wake?.();
               wake = undefined;
             }
-            position = Math.min(clip.duration, Math.max(at, now - clip.offset));
+            catchingUp = frames.length > 0 && frames[0].timestamp <= now;
+            position = Math.min(
+              clip.duration,
+              Math.max(at, catchingUp ? lastFrameEnd : now - clip.offset)
+            );
             if (!frames.length && ended && position >= clip.duration) {
               stop();
               return;
             }
             // Freeze the presentation clock and already scheduled audio together.
             // The decoder keeps running until there is enough video to resume.
-            if (!frames.length && !ended && now - clip.offset > lastFrameEnd + 0.1) {
+            if (!frames.length && !ended && now - clip.offset >= lastFrameEnd) {
               refill = Math.min(2, refill * 2);
               buffering = true;
-              void context.suspend().catch(() => failed(id));
             }
+            syncAudio();
           }
           animation = requestAnimationFrame(tick);
         } catch {
           failed(id);
         }
       };
-      tick();
+      animation = requestAnimationFrame(tick);
       for await (const frame of playback(at)) {
         if (id !== generation) {
           frame.close();
@@ -277,7 +357,7 @@
         }
         frames.push(frame);
         bytes += size(frame);
-        lastArrival = performance.now();
+        lastArrival = previewArrival.get(frame) ?? performance.now();
         // A new output resolution can require a one-off HDR lookup table.
         // Predict ongoing throughput from the new frames, not setup time.
         const previous = frames.at(-2);
@@ -311,8 +391,19 @@
     if (playing && at < clip.duration) void play(at);
     else void preview(at);
   }
+  export function snapshot(): VideoPosition {
+    return { position, playing, muted, volume };
+  }
+
   onMount(() => {
-    void preview(0);
+    const at = Math.min(initialPlayback?.position ?? 0, clip.duration);
+    muted = initialPlayback?.muted ?? false;
+    volume = initialPlayback?.volume ?? 1;
+    if (initialPlayback?.playing && at < clip.duration) {
+      loading = false;
+      onready();
+      void play(at);
+    } else void preview(at >= clip.duration ? 0 : at);
     const update = () => (fullscreen = document.fullscreenElement === root);
     document.addEventListener('fullscreenchange', update);
     return () => {

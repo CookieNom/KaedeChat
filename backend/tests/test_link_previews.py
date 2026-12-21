@@ -188,8 +188,7 @@ async def test_pinned_network_backend_prefers_ipv4_and_falls_back_on_unreachable
 @pytest.mark.asyncio
 async def test_large_gzipped_html_streams_head_prefix_and_caches_preview(monkeypatch) -> None:
     head = (
-        b"<html><head>"
-        b"<title>Heavy Product Page</title>"
+        b"<html><head>".ljust(768 * 1024) + b"<title>Heavy Product Page</title>"
         b'<meta property="og:description" content="2 MiB body still previews cleanly.">'
         b'<meta property="og:image" content="https://cdn.example.com/product.jpg">'
         b"</head><body>"
@@ -307,3 +306,60 @@ async def test_unavailable_preview_is_negatively_cached_and_media_bytes_are_cach
     assert second_resp.body == first_resp.body
     assert third_resp.body == first_resp.body
     assert calls["https://cdn.example.com/thumb.png"] == 1
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://www.youtube.com/watch?t=45&v=AbC-dEf_123",
+        "https://youtu.be/AbC-dEf_123?si=share",
+        "https://m.youtube.com/shorts/AbC-dEf_123",
+        "https://youtube.com/live/AbC-dEf_123",
+        "https://www.youtube.com/embed/AbC-dEf_123",
+    ],
+)
+@pytest.mark.asyncio
+async def test_youtube_preview_uses_oembed_and_preserves_shared_link(monkeypatch, url) -> None:
+    thumbnail = "https://i.ytimg.com/vi/AbC-dEf_123/hqdefault.jpg"
+    fetch = AsyncMock(
+        return_value=(
+            httpx.Response(
+                200,
+                json={
+                    "title": "Video title",
+                    "author_name": "Creator",
+                    "thumbnail_url": thumbnail,
+                    "provider_name": "YouTube",
+                },
+            ),
+            "",
+        )
+    )
+    monkeypatch.setattr(link_previews, "fetch_bounded", fetch)
+    redis = FakeRedis()
+    result = await link_previews._resolve_and_cache_preview(redis, url)
+    fetch.assert_awaited_once()
+    endpoint = httpx.URL(fetch.await_args.args[0])
+    assert endpoint.host == "www.youtube.com" and endpoint.path == "/oembed"
+    assert endpoint.params["url"] == "https://www.youtube.com/watch?v=AbC-dEf_123"
+    assert result == {
+        "url": url,
+        "title": "Video title",
+        "description": "Creator",
+        "site_name": "YouTube",
+        "media_source": thumbnail,
+        "media_type": "image",
+    }
+    assert redis.ttls[link_previews._preview_cache_key(url)] == link_previews.PREVIEW_CACHE_SECONDS
+
+
+@pytest.mark.asyncio
+async def test_youtube_oembed_failure_falls_back_to_page_metadata(monkeypatch) -> None:
+    url = "https://youtu.be/AbC-dEf_123"
+    fetch = AsyncMock(side_effect=FederationNetworkError("unavailable"))
+    monkeypatch.setattr(link_previews, "fetch_bounded", fetch)
+    page = link_previews.FetchedPreviewTarget(url, "text/html", "utf-8", b"<title>Fallback</title>")
+    monkeypatch.setattr(link_previews, "fetch_preview_target", AsyncMock(return_value=page))
+    result = await link_previews._resolve_and_cache_preview(FakeRedis(), url)
+    fetch.assert_awaited_once()
+    assert result and result["title"] == "Fallback"

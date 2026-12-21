@@ -36,6 +36,9 @@
     onEncryption,
     onInvitable,
     onArchive,
+    onPostContextMenu,
+    onReport,
+    reported = false,
     onLock,
     onMemberChange,
     onPin,
@@ -67,6 +70,9 @@
     onEncryption: () => Promise<void> | void;
     onInvitable: (invitable: boolean) => Promise<void> | void;
     onArchive: (archived: boolean) => Promise<void> | void;
+    onPostContextMenu?: (event: MouseEvent) => void;
+    onReport?: () => void;
+    reported?: boolean;
     onLock: (locked: boolean) => Promise<void> | void;
     onMemberChange: (userRef: string, joined: boolean) => Promise<void> | void;
     onPin: (pinned: boolean) => Promise<void> | void;
@@ -170,7 +176,7 @@
 
 <div class="thread-detail-header">
   <div class="thread-header">
-    <div class="thread-heading">
+    <div class="thread-heading" role="group" oncontextmenu={onPostContextMenu}>
       {#if !forumPost}
         <div class="thread-breadcrumb">
           {#if parent}<a href={guildChannelPath(guild, parent)}>{parent.name ?? 'channel'}</a><span
@@ -291,12 +297,17 @@
           </div>
         </details>
       {/if}
-      {#if canEdit || canManage || canEnableEncryption || canRekeyEncryption}
+      {#if (forumPost && onReport) || canEdit || canManage || canEnableEncryption || canRekeyEncryption}
         <details bind:this={threadActionsMenu}>
           <summary aria-label={$t('ui_thread_actions_3f526143')}
             ><Icon name="more" size={19} /></summary
           >
           <div class="thread-menu">
+            {#if forumPost && onReport}
+              <button type="button" disabled={reported} onclick={() => runThreadAction(onReport)}>
+                {reported ? $t('report_submitted') : $t('report_forum_post')}
+              </button>
+            {/if}
             {#if canEnableEncryption || canRekeyEncryption}
               <button type="button" disabled={busy} onclick={() => runThreadAction(onEncryption)}>
                 {canRekeyEncryption
@@ -573,6 +584,10 @@
     text-decoration: none;
   }
 
+  .thread-header:has(.thread-close-action) .thread-actions {
+    flex-shrink: 0;
+  }
+
   .thread-title strong {
     overflow: hidden;
     text-overflow: ellipsis;
@@ -700,7 +715,9 @@
   }
 
   .thread-menu {
-    width: 180px;
+    width: min(180px, calc(100vw - 5rem));
+    max-height: 70dvh;
+    overflow-y: auto;
   }
 
   .thread-menu button {

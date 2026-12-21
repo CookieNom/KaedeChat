@@ -275,6 +275,16 @@
     }
   ]);
 
+  function storageSize(bytes: number): string {
+    const units = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+    const index = Math.min(units.length - 1, Math.floor(Math.log10(Math.max(1, bytes)) / 3));
+    return (
+      (bytes / 1000 ** index).toLocaleString(undefined, { maximumFractionDigits: 1 }) +
+      ' ' +
+      units[index]
+    );
+  }
+
   const overviewCards = [
     ['local_users', 'Local users', 'Human and bot accounts hosted here'],
     ['known_instances', 'Known instances', 'Federation peers discovered by this instance'],
@@ -1331,6 +1341,31 @@
             </article>
           {/each}
         </div>
+        {#if overview.media_logical_bytes !== undefined}
+          {@const saved = overview.media_logical_bytes - overview.media_stored_bytes}
+          <section class="panel storage-summary">
+            <h3>{$t('admin_storage_title')}</h3>
+            <p>{$t('admin_storage_description')}</p>
+            <dl>
+              <div>
+                <dt>{$t('admin_storage_logical')}</dt>
+                <dd>{storageSize(overview.media_logical_bytes)}</dd>
+              </div>
+              <div>
+                <dt>{$t('admin_storage_stored')}</dt>
+                <dd>{storageSize(overview.media_stored_bytes)}</dd>
+              </div>
+              <div>
+                <dt>{$t('admin_storage_saved')}</dt>
+                <dd>{storageSize(saved)}</dd>
+              </div>
+              <div>
+                <dt>{$t('admin_storage_duplicates')}</dt>
+                <dd>{overview.media_duplicate_count.toLocaleString()}</dd>
+              </div>
+            </dl>
+          </section>
+        {/if}
         <section class="panel access-panel">
           <div class="panel-icon"><Icon name="key" size={24} /></div>
           <div>
@@ -2801,6 +2836,45 @@
   .metrics article {
     min-height: 150px;
     padding: 1.15rem;
+  }
+
+  .storage-summary {
+    container-type: inline-size;
+  }
+
+  .storage-summary p {
+    margin: 0.35rem 0 1rem;
+    color: var(--text-soft);
+  }
+
+  .storage-summary dl {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 1rem;
+    margin: 0;
+  }
+
+  @container (max-width: 39rem) {
+    .storage-summary dl {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+  }
+
+  @container (max-width: 16rem) {
+    .storage-summary dl {
+      grid-template-columns: 1fr;
+    }
+  }
+
+  .storage-summary dt {
+    font-size: 0.85rem;
+    color: var(--text-soft);
+  }
+
+  .storage-summary dd {
+    margin: 0.25rem 0 0;
+    font-size: 1.3rem;
+    font-weight: var(--weight-bold);
   }
 
   .metrics article.attention {

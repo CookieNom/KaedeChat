@@ -46,6 +46,7 @@ async def test_cache_sync_and_media_are_bounded_and_respect_revocations(
     for name in [
         "messages",
         "attachments",
+        "video_encodes",
         "channels",
         "guilds",
         "guild_members",
@@ -75,6 +76,7 @@ async def test_cache_sync_and_media_are_bounded_and_respect_revocations(
     async def sql(statement):
         await postgres_schema.execute(text(statement))
 
+    await sql("ALTER TABLE video_encodes ADD PRIMARY KEY (attachment_id, origin_domain)")
     await sql("INSERT INTO guilds(id,origin_domain,unavailable) VALUES(3,'peer.test',false)")
     await sql(
         "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain)"
@@ -112,6 +114,7 @@ async def test_cache_sync_and_media_are_bounded_and_respect_revocations(
         domain="home.test",
         secret_key_bytes=bytes(range(32)),
         media_attachments_bucket="attachments",
+        media_video_encode_slots=2,
     )
     monkeypatch.setattr(client_api, "enforce_client_rate_limit", AsyncMock())
     monkeypatch.setattr(media, "enforce_client_rate_limit", AsyncMock())
@@ -175,6 +178,10 @@ async def test_cache_sync_and_media_are_bounded_and_respect_revocations(
             )
             return result["identities"]
 
+        await sql(
+            "UPDATE attachments SET detected_content_type='video/quicktime',"
+            "purpose='attachment',size=1024,variants='{}' WHERE id IN (45,46,47)"
+        )
         hints = await identities(auth)
         assert set(hints) == {local, duplicate}
         assert hints[local] == hints[duplicate] != "a" * 64
@@ -182,6 +189,13 @@ async def test_cache_sync_and_media_are_bounded_and_respect_revocations(
             user=SimpleNamespace(id=8, origin_domain="home.test", account_type="user")
         )
         assert (await identities(other))[local] != hints[local]
+        # A cached video can skip the original GET entirely. Queue once even
+        # across viewers and never schedule the encrypted attachment.
+        assert list(
+            await session.scalars(
+                text("SELECT attachment_id FROM video_encodes ORDER BY attachment_id")
+            )
+        ) == [45, 46]
         await sql(
             "INSERT INTO channel_overwrites(channel_id,channel_domain,target_type,"
             "target_id,target_domain,allow,deny) VALUES(2,'peer.test','member',7,"

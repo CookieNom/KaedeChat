@@ -159,6 +159,7 @@ FEDERATION_CAPABILITIES = (
     "guild-history-sync/2",
     "member-self-moderation/1",
     "message-search/1",
+    "media-h264/1",
     "profile-by-ref/1",
     "request-nonce/1",
 )

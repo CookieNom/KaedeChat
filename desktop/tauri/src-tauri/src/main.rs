@@ -1979,7 +1979,7 @@ fn validate_attachment_media_path(path: &str) -> Result<&str, NativeError> {
     }
     if !matches!(
         *variant,
-        "original" | "thumbnail_128" | "thumbnail_512" | "thumbnail_1024" | "poster"
+        "original" | "thumbnail_128" | "thumbnail_512" | "thumbnail_1024" | "poster" | "h264"
     ) {
         return Err(NativeError::local(
             "INVALID_MEDIA_PATH",
@@ -2012,7 +2012,7 @@ fn validate_history_media_path(path: &str) -> bool {
         || attachment.parse::<EntityRef>().is_err()
         || !matches!(
             *variant,
-            "original" | "thumbnail_128" | "thumbnail_512" | "thumbnail_1024" | "poster"
+            "original" | "thumbnail_128" | "thumbnail_512" | "thumbnail_1024" | "poster" | "h264"
         )
     {
         return false;
@@ -2191,7 +2191,7 @@ async fn native_media_request(
     let max_bytes = if path
         .split('?')
         .next()
-        .is_some_and(|route| route.ends_with("/original"))
+        .is_some_and(|route| route.ends_with("/original") || route.ends_with("/h264"))
     {
         ATTACHMENT_SAVE_MAX_BYTES
     } else {
@@ -6327,11 +6327,18 @@ mod tests {
             valid_path,
             "media/chat.example/75512661369970688/thumbnail_512"
         );
+        assert_eq!(
+            validate_attachment_media_path("/media/chat.example/75512661369970688/h264").ok(),
+            Some("media/chat.example/75512661369970688/h264")
+        );
         let history_path = "/api/v1/dms/43@home.example/history-media/50@remote.example/60@remote.example/original?expires=2000000000&token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO";
         assert_eq!(
             validate_attachment_media_path(history_path).ok(),
             Some(history_path.trim_start_matches('/'))
         );
+        assert!(super::validate_history_media_path(
+            &history_path.replace("/original?", "/h264?")
+        ));
         let expired_history_path = "/api/v1/dms/43@home.example/history-media/50@remote.example/60@remote.example/original?expires=1&token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO";
         assert_eq!(
             validate_attachment_media_path(expired_history_path).ok(),

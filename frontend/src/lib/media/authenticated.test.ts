@@ -1,3 +1,4 @@
+import { videoCopy } from './video-copy';
 import { describe, expect, it, vi } from 'vitest';
 import {
   attachmentMediaPath,
@@ -139,6 +140,30 @@ describe('federated history media paths', () => {
     const path =
       '/api/v1/dms/43@home.example/history-media/50@remote.example/60@remote.example/original?expires=1787961600&token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO';
     expect(attachmentMediaPath('remote.example', '60', 'original', path)).toBe(path);
+  });
+
+  it('uses only a matching H.264 grant for a history video', () => {
+    const original =
+      '/api/v1/dms/43@home.example/history-media/50@remote.example/60@remote.example/original?expires=1787961600&token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO';
+    const copy = original.replace('/original?', '/h264?');
+    const attachment = {
+      id: '60',
+      origin_domain: 'remote.example',
+      filename: 'movie.mov',
+      content_type: 'video/quicktime',
+      size: 800,
+      width: null,
+      height: null,
+      blurhash: null,
+      scan_status: 'clean' as const,
+      history_media_url: original,
+      variants: { h264: { size: 400, content_type: 'video/mp4' } }
+    };
+    expect(videoCopy(attachment)).toBeUndefined();
+    for (const invalid of [original, copy.replace('60@', '61@'), 'https://evil.example' + copy]) {
+      expect(videoCopy({ ...attachment, history_h264_url: invalid })).toBeUndefined();
+    }
+    expect(videoCopy({ ...attachment, history_h264_url: copy })?.path).toBe(copy);
   });
 
   it('preserves an expired capability for downstream handling', () => {

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ReportMenu from './ReportMenu.svelte';
+  let reportMenu = $state<ReportMenu>();
   import { isNativeDesktop, nativeInvoke } from '$lib/platform/native';
   import { api } from '$lib/api/client';
   import type { TrackerAttachment } from '$lib/task-tracker/types';
@@ -153,6 +155,7 @@
 <!-- eslint-disable svelte/no-navigation-without-resolve -- attachments use external URLs, not application routes -->
 <div
   class="attachment"
+  oncontextmenu={(event) => reportMenu?.open(event)}
   class:is-media={isMedia}
   class:draggable
   class:dragging
@@ -240,7 +243,12 @@
       {#if reported}
         <span role="status">{$t('report_submitted')}</span>
       {:else if reportTarget && (!url || attachment.type !== 'image')}
-        <button type="button" onclick={() => (reporting = true)}>{$t('report_attachment')}</button>
+        <ReportMenu
+          bind:this={reportMenu}
+          label={`${$t('profile_more_options')} · ${attachment.name}`}
+          action={$t('report_attachment')}
+          onReport={() => (reporting = true)}
+        />
       {/if}
       {#if openUrl}
         <a href={openUrl} target="_blank" rel="noopener noreferrer" draggable="false">Open</a>

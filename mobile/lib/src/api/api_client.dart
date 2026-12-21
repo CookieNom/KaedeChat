@@ -905,7 +905,7 @@ bool isKaedeApiPath(String path) =>
 bool shouldAttachKaedeAuthorization(Uri uri, Domain instance) =>
     _origin(uri) == 'https://${instance.value}' &&
     (isKaedeApiPath(uri.path) ||
-        RegExp(r'^/media/[a-zA-Z0-9.-]+/[0-9]+/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$')
+        RegExp(r'^/media/[a-zA-Z0-9.-]+/[0-9]+/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$')
             .hasMatch(uri.path));
 
 Map<String, Object?> _jsonObject(Object? value) {

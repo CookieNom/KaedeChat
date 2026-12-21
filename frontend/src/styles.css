@@ -748,6 +748,10 @@ progress {
   font-weight: 800;
 }
 
+:is(.avatar, .message-avatar, .voice-member-avatar):has(> img, > canvas) {
+  background: transparent;
+}
+
 .avatar :is(img, canvas) {
   width: 100%;
   height: 100%;
@@ -8740,7 +8744,7 @@ body.media-viewer-open {
   padding: 0.65rem 0.8rem;
 }
 
-.media-viewer > header > div {
+.media-viewer > header > div:first-child {
   display: grid;
   min-width: 0;
   margin-right: auto;
@@ -8757,7 +8761,7 @@ body.media-viewer-open {
 }
 
 .media-viewer > header a,
-.media-viewer > header button {
+.media-viewer > header > button {
   display: inline-flex;
   flex-shrink: 0;
   min-height: 2.375rem;
@@ -8778,7 +8782,7 @@ body.media-viewer-open {
 }
 
 .media-viewer > header a:hover,
-.media-viewer > header button:hover:not(:disabled) {
+.media-viewer > header > button:hover:not(:disabled) {
   border-color: var(--line-strong);
   color: var(--text);
   background: var(--surface-hover);
@@ -8789,25 +8793,10 @@ body.media-viewer-open {
   padding: 0;
 }
 
-.media-viewer > header .report-media {
-  color: var(--danger);
-}
-
-.media-viewer > header .report-media:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--danger) 45%, var(--line));
-  color: var(--danger-hover);
-  background: var(--danger-soft);
-}
-
 @media (max-width: 560px) {
   .media-viewer > header {
     gap: 0.5rem;
     padding: 0.55rem 0.65rem;
-  }
-
-  .media-viewer > header .report-media {
-    padding-inline: 0.55rem;
-    font-size: 0.85rem;
   }
 }
 

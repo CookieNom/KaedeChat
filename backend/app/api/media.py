@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import re
 import secrets
 import tempfile
 from collections.abc import AsyncIterator, Awaitable, Mapping
@@ -11,6 +12,7 @@ from pathlib import Path as FilePath
 from typing import Annotated, cast
 
 import anyio
+import structlog
 from anyio import CapacityLimiter, WouldBlock
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Response, status
 from fastapi.responses import RedirectResponse
@@ -93,6 +95,7 @@ from app.federation.network import (
     normalize_domain,
 )
 from app.federation.relationships import queue_profile_updates
+from app.federation.video import SIZE_HEADER, accept_playback, video_attachment
 from app.media.digest_revocation import (
     DIGEST_REVOCATION_STATUSES,
     lock_asset_digest,
@@ -106,6 +109,7 @@ from app.media.photodna import (
 )
 from app.media.processing import (
     IMAGE_TYPES,
+    VIDEO_TYPES,
     MediaValidationError,
     clamav_scan_file,
     normalize_declared_type,
@@ -137,6 +141,7 @@ from app.media.service import (
     ticket_payload,
 )
 from app.media.storage import S3Storage, StorageError
+from app.media.video_queue import queue_video
 from app.tasks import federation_deliver, media_cache_gc, media_local_purge
 
 router = APIRouter(tags=["media"])
@@ -1657,6 +1662,22 @@ def select_variant(
     if variant == "original":
         return settings.media_attachments_bucket, attachment.object_key, attachment.filename
     raw = attachment.variants.get(variant)
+    if variant == "h264":
+        if (
+            attachment.origin_domain != settings.domain
+            or attachment.scan_status != "clean"
+            or attachment.encryption_mode != "plaintext"
+            or attachment.detected_content_type not in VIDEO_TYPES
+            or not isinstance(raw, dict)
+            or raw.get("content_type") != "video/mp4"
+            or not isinstance(raw.get("object_key"), str)
+        ):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_VARIANT_NOT_FOUND"})
+        return (
+            settings.media_derived_bucket,
+            raw["object_key"],
+            attachment.filename.rsplit(".", 1)[0] + ".mp4",
+        )
     if not isinstance(raw, dict) or not isinstance(raw.get("object_key"), str):
         # Older scanned images can predate generated derivatives. Falling back
         # to the bounded, clean original preserves compatibility without
@@ -2338,6 +2359,10 @@ async def cache_remote_media(
                 max_response_bytes=settings.media_max_attachment_bytes,
                 guild_context=guild_context,
             ) as remote:
+                if remote.status_code == 404 and variant == "h264":
+                    # An older or rolled-back origin may no longer serve a previously
+                    # advertised MP4. Let the player fall back without capacity retries.
+                    raise HTTPException(status_code=404, detail={"code": "MEDIA_VARIANT_NOT_FOUND"})
                 if remote.status_code == 404:
                     # A federated message can arrive before its origin finishes
                     # scanning the newly finalized attachment.  The local replica
@@ -2354,6 +2379,7 @@ async def cache_remote_media(
                         status_code=503,
                         detail={"code": "REMOTE_MEDIA_UNAVAILABLE"},
                     )
+                playback_size = remote.headers.get(SIZE_HEADER, "")
                 raw_length = remote.headers.get("Content-Length")
                 if raw_length is not None:
                     declared_size = int(raw_length)
@@ -2406,6 +2432,8 @@ async def cache_remote_media(
                 raise HTTPException(status_code=422, detail={"code": "REMOTE_MEDIA_REJECTED"})
 
             detected_type = sniff_content_type(bytes(prefix))
+            if variant == "h264" and (declared_type != "video/mp4" or detected_type != "video/mp4"):
+                raise HTTPException(status_code=422, detail={"code": "REMOTE_MEDIA_REJECTED"})
             try:
                 validate_detected_type(declared_type, detected_type)
             except MediaValidationError as exc:
@@ -2773,6 +2801,23 @@ async def cache_remote_media(
                 )
                 await session.commit()
         await enqueue_best_effort(media_cache_gc)
+        # Recover if publication beat message replication or the peer upgraded later.
+        if (
+            variant == "original"
+            and detected_type in VIDEO_TYPES
+            and dm_history_scope is None
+            and redis is not None
+            and re.fullmatch(r"[0-9]{1,10}", playback_size)
+        ):
+            try:
+                await accept_playback(
+                    session, redis, settings, origin_domain, attachment_id, int(playback_size)
+                )
+            except Exception:
+                await session.rollback()
+                structlog.get_logger().warning(
+                    "remote_playback_hint_failed", attachment_id=attachment_id
+                )
         cached = await session.get(
             RemoteMediaCache,
             (origin_domain, attachment_id, variant),
@@ -2791,7 +2836,9 @@ async def authorized_attachment(
     origin_domain: str,
     attachment_id: Snowflake,
     response_status: Response,
-    variant: str = Path(pattern=r"^(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$"),
+    variant: str = Path(
+        pattern=r"^(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$"
+    ),
     auth: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
@@ -2961,9 +3008,17 @@ async def authorized_attachment(
             )
         locked_attachment.updated_at = datetime.now(UTC)
         response = redirect_to_object(settings, locked_attachment, variant, public=False)
+        if variant == "original" and locked_attachment.detected_content_type in VIDEO_TYPES:
+            # Lazily upgrade older videos after authorized access, never from
+            # untrusted filenames, remote attachments or anonymous probes.
+            await queue_video(session, settings, locked_attachment)
         await session.commit()
         return response
 
+    if variant == "h264" and (
+        not video_attachment(attachment) or "h264" not in attachment.variants
+    ):
+        raise HTTPException(status_code=404, detail={"code": "MEDIA_VARIANT_NOT_FOUND"})
     remote_attachment_id = int(attachment_id)
     if (
         await session.get(RemoteMediaTombstone, (origin_domain, remote_attachment_id)) is not None
@@ -3076,7 +3131,7 @@ async def cached_attachment_access(
             Annotated[
                 str,
                 Field(
-                    pattern=r"^/media/[a-z0-9.-]{1,253}/[1-9][0-9]{0,18}/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$"
+                    pattern=r"^/media/[a-z0-9.-]{1,253}/[1-9][0-9]{0,18}/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$"
                 ),
             ]
         ],
@@ -3202,6 +3257,7 @@ async def cached_attachment_access(
         }
     available = []
     identities = {}
+    cached_videos = []
     for (i, d, v), path in requested.items():
         asset = live.get((i, d))
         if asset is None:
@@ -3217,6 +3273,8 @@ async def cached_attachment_access(
                 and asset.encryption_mode == "plaintext"
                 and valid_content_digest(asset.content_sha256)
             ):
+                if asset.detected_content_type in VIDEO_TYPES:
+                    cached_videos.append(asset)
                 # This is only an account-local deduplication hint. Reauthorize
                 # every path independently, even for identical underlying bytes.
                 scope = (
@@ -3226,9 +3284,14 @@ async def cached_attachment_access(
                 identities[path] = hmac.digest(
                     settings.secret_key_bytes, scope.encode(), "sha256"
                 ).hex()
-        elif (i, d, v) not in cached:
+        elif (i, d, v) not in cached or (
+            v == "h264" and (not video_attachment(asset) or "h264" not in asset.variants)
+        ):
             continue
         available.append(path)
+    # A cached original may never hit the download endpoint.
+    if await queue_video(session, settings, *cached_videos):
+        await session.commit()
     return {"available": available, "identities": identities}
 
 
@@ -3259,7 +3322,9 @@ async def authorized_dm_history_media(
     response_status: Response,
     expires: int = Query(ge=0),
     token: str = Query(min_length=40, max_length=48),
-    variant: str = Path(pattern=r"^(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$"),
+    variant: str = Path(
+        pattern=r"^(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$"
+    ),
     auth: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),

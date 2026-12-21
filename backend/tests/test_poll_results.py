@@ -346,3 +346,23 @@ async def test_foundation_migration_guards_poll_result_downgrade(migrate_to) -> 
         lambda sync: {column["name"] for column in inspect(sync).get_columns("messages")}
     )
     assert await connection.scalar(text("SELECT content FROM messages WHERE id = 10")) == "original"
+
+
+async def test_encrypted_poll_finalizes_without_plaintext_system_message() -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from app.api.channels import ensure_poll_result_message
+
+    poll = SimpleNamespace(finalized_at=object())
+    source = Message(
+        id=123, origin_domain="polls.example", channel_id=77, channel_domain="polls.example"
+    )
+    session = AsyncMock()
+    session.scalar.side_effect = [poll, None]
+    session.get.return_value = SimpleNamespace(encryption_mode="e2ee")
+    snowflake = Mock()
+    result = await ensure_poll_result_message(session, Mock(), Mock(), snowflake, source, poll)
+    assert result == (None, False)
+    session.commit.assert_awaited_once()
+    snowflake.mint.assert_not_called()

@@ -10,6 +10,7 @@ import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/domain/reaction_emoji.dart';
+import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
@@ -17,7 +18,7 @@ import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-enum ComposerAction { photos, camera, attach, media, poll }
+enum ComposerAction { photos, camera, attach, pasteImage, media, poll }
 
 const defaultComposerEmojiCategories = <String, List<String>>{
   'Recent': <String>[],
@@ -785,6 +786,20 @@ Future<ComposerAction?> showComposerActionPicker(
                   onTap: canAttach && !atAttachmentLimit
                       ? () => Navigator.pop(context, ComposerAction.attach)
                       : null,
+                ),
+              if (canAttach &&
+                  !atAttachmentLimit &&
+                  !kIsWeb &&
+                  defaultTargetPlatform == TargetPlatform.iOS)
+                ClipboardImageAvailability(
+                  builder: (available) => available
+                      ? SettingsRow.chevron(
+                          leading: const Icon(Icons.content_paste_rounded),
+                          title: L10n.of(context).pasteImage,
+                          onTap: () =>
+                              Navigator.pop(context, ComposerAction.pasteImage),
+                        )
+                      : const SizedBox.shrink(),
                 ),
               SettingsRow.chevron(
                 key: ValueKey('composer-action-media'),

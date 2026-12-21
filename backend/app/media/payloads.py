@@ -19,6 +19,11 @@ def attachment_payload(
 ) -> dict[str, object]:
     """Render an attachment without exposing its internal moderation decision."""
 
+    variants = {
+        name: {k: v for k, v in meta.items() if k != "object_key"}
+        for name, meta in (attachment.variants or {}).items()
+        if isinstance(meta, dict)
+    }
     payload: dict[str, object] = {
         "id": str(attachment.id),
         "origin_domain": attachment.origin_domain,
@@ -37,8 +42,14 @@ def attachment_payload(
         "scan_status": public_scan_status(attachment.scan_status),
         "encryption_mode": attachment.encryption_mode,
         "encryption_protocol": attachment.encryption_protocol,
-        "variants": attachment.variants,
+        "variants": variants,
     }
+    # Clients and peers use authenticated routes. Keep the private object key local.
+    copy = (attachment.variants or {}).get("h264")
+    if isinstance(copy, dict):
+        variants["h264"] = {
+            k: copy[k] for k in ("size", "content_type", "width", "height") if k in copy
+        }
     if include_lifecycle:
         payload.update(
             {

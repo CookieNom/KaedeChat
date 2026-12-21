@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ReportMenu from './ReportMenu.svelte';
+  let reportMenu = $state<ReportMenu>();
   import { photoPreview, needsPhotoPreview } from '$lib/media/photo';
   import { t } from '$lib/ui/locale';
 
@@ -18,6 +20,7 @@
   import { onDestroy, onMount, tick } from 'svelte';
   import ImageContextMenu from './ImageContextMenu.svelte';
   import Icon from './Icon.svelte';
+  import { videoCopy, videoCopyName } from '$lib/media/video-copy';
   import VideoPlayer from './VideoPlayer.svelte';
 
   const ZOOM_LEVELS = [1, 1.25, 1.5, 2, 3, 4];
@@ -35,10 +38,21 @@
 
   let { attachment, file, image, onClose, onReport }: MediaViewerProps = $props();
 
+  const optimized = $derived(videoCopy(attachment));
+  let quality = $state<'standard' | 'source'>('standard');
+  const standard = $derived(optimized && quality === 'standard');
+
   const filename = $derived(
-    attachment ? attachment.filename : image ? image.name : displayAttachmentFilename(file!.name)
+    attachment
+      ? standard
+        ? videoCopyName(attachment.filename)
+        : attachment.filename
+      : image
+        ? image.name
+        : displayAttachmentFilename(file!.name)
   );
   const subtitle = $derived.by(() => {
+    if (standard) return 'video/mp4';
     if (attachment) return attachment.content_type;
     if (image) return $t('ui_image_1aa4cb0b');
     const normalizedType = file!.type.split(';', 1)[0].trim();
@@ -97,6 +111,10 @@
     };
   });
 
+  $effect(() => {
+    if (optimized) loadError = '';
+  });
+
   function mediaFailed(event: Event) {
     const target = event.currentTarget as HTMLImageElement | HTMLVideoElement;
     if (
@@ -127,8 +145,10 @@
     downloadError = '';
     try {
       await downloadAuthenticatedMedia(
-        { path: originalUrl, contentType: attachment.content_type },
-        attachment.filename
+        standard && optimized
+          ? optimized
+          : { path: originalUrl, contentType: attachment.content_type },
+        filename
       );
     } catch (caught) {
       downloadError = userErrorMessage(
@@ -212,33 +232,34 @@
     class:download-failed={Boolean(downloadError)}
     aria-label={filename}
   >
-    <header>
+    <header role="group" oncontextmenu={(event) => reportMenu?.open(event)}>
       <div>
         <strong title={filename}>{filename}</strong>
         <small>{subtitle}</small>
       </div>
-      {#if onReport}
-        <button
-          type="button"
-          class="report-media"
-          onclick={onReport}
-          aria-label={$t('ui_report_message_0a1e3c52')}
-          title={$t('ui_report_message_0a1e3c52')}
+      {#if optimized}
+        <select
+          class="video-quality"
+          aria-label={$t('video_quality')}
+          disabled={downloading}
+          value={quality}
+          onchange={(e) => {
+            quality = e.currentTarget.value === 'source' ? 'source' : 'standard';
+            loadError = '';
+            downloadError = '';
+          }}
         >
-          <span>{$t('ui_report_message_0a1e3c52')}</span>
-          <svg
-            aria-hidden="true"
-            viewBox="0 0 24 24"
-            width="18"
-            height="18"
-            fill="none"
-            stroke="currentColor"
-            stroke-width="1.8"
-            stroke-linejoin="round"
-          >
-            <path d="M5 22V4c5-5 9 4 15 0v11c-6 4-10-5-15 0" />
-          </svg>
-        </button>
+          <option value="standard">{$t('video_standard')}</option>
+          <option value="source">{$t('video_source')}</option>
+        </select>
+      {/if}
+      {#if onReport}
+        <ReportMenu
+          bind:this={reportMenu}
+          label={$t('profile_more_options')}
+          action={$t('ui_report_message_0a1e3c52')}
+          {onReport}
+        />
       {/if}
       {#if attachment}
         <button
@@ -282,6 +303,9 @@
             {#if attachment}
               <VideoPlayer
                 variant="viewer"
+                {optimized}
+                sourceQuality={quality === 'source'}
+                onSourceFallback={() => (quality = 'source')}
                 authenticated={{
                   path: originalUrl,
                   size: attachment.size,
@@ -365,6 +389,28 @@
 </div>
 
 <style>
+  .video-quality {
+    width: auto;
+    flex: none;
+    min-height: 2.375rem;
+    padding: 0.4rem 0.55rem;
+    color: var(--text);
+    background-color: var(--surface-subtle);
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    cursor: pointer;
+  }
+  @media (max-width: 480px) {
+    .media-viewer > header:has(.video-quality) {
+      flex-wrap: wrap;
+    }
+    .media-viewer > header:has(.video-quality) > div:first-child {
+      flex-basis: 100%;
+    }
+    .video-quality {
+      margin-right: auto;
+    }
+  }
   .media-viewer {
     padding: 0;
   }
@@ -372,17 +418,6 @@
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
-  }
-  .report-media svg {
-    display: none;
-  }
-  @media (max-width: 480px) {
-    .report-media span {
-      display: none;
-    }
-    .report-media svg {
-      display: block;
-    }
   }
   .media-viewer.download-failed {
     grid-template-rows: auto auto minmax(0, 1fr);

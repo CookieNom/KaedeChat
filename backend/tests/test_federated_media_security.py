@@ -244,8 +244,10 @@ async def test_known_remote_photodna_match_is_rejected_without_refetch(
     stream.assert_not_called()
 
 
-async def test_remote_media_not_yet_published_is_retryable(
+@pytest.mark.parametrize("variant", ["thumbnail_512", "h264"])
+async def test_remote_publication_race_or_legacy_origin(
     monkeypatch: pytest.MonkeyPatch,
+    variant: str,
 ) -> None:
     install_direct_file_io(monkeypatch)
     response = httpx.Response(
@@ -266,9 +268,13 @@ async def test_remote_media_not_yet_published_is_retryable(
             cast(Any, media_settings()),
             origin_domain="beta.localhost",
             attachment_id=7,
-            variant="thumbnail_512",
+            variant=variant,
         )
 
+    if variant == "h264":
+        assert raised.value.status_code == 404
+        assert not raised.value.headers
+        return
     assert raised.value.status_code == 503
     assert cast(dict[str, object], raised.value.detail)["code"] == "REMOTE_MEDIA_BUSY"
     assert raised.value.headers == {"Retry-After": "1"}
@@ -279,10 +285,11 @@ async def test_photodna_match_retires_every_previously_clean_cached_variant(
 ) -> None:
     thumbnail = SimpleNamespace(object_key="beta/7/thumbnail_128/hash", size=123)
     poster = SimpleNamespace(object_key="beta/7/poster/hash", size=456)
+    copy = SimpleNamespace(object_key="beta/7/h264/hash", size=789)
     session = CacheSession(
         None,
         photodna_report=900,
-        cached_variants=cast(list[RemoteMediaCache], [thumbnail, poster]),
+        cached_variants=cast(list[RemoteMediaCache], [thumbnail, poster, copy]),
     )
     enqueue = AsyncMock()
     monkeypatch.setattr(media_api, "enqueue_best_effort", enqueue)
@@ -296,27 +303,33 @@ async def test_photodna_match_retires_every_previously_clean_cached_variant(
 
     assert raised.value.status_code == 422
     assert cast(dict[str, object], raised.value.detail)["code"] == "REMOTE_MEDIA_REJECTED"
-    assert session.deleted == [thumbnail, poster]
+    assert session.deleted == [thumbnail, poster, copy]
     assert session.commits == 1
-    assert len(session.statements) == 2
+    assert len(session.statements) == 3
     assert all("remote_media_orphans" in str(statement) for statement in session.statements)
     enqueue.assert_awaited_once_with(media_api.media_cache_gc)
 
 
+@pytest.mark.parametrize("variant", ["original", "h264"])
 async def test_spool_scan_upload_pipeline_behavior(
     monkeypatch: pytest.MonkeyPatch,
+    variant: str,
 ) -> None:
     body = b"\x89PNG\r\n\x1a\n" + (b"a" * 700)
+    content_type = "image/png"
+    if variant == "h264":
+        body = b"\x00\x00\x00\x18ftypisom" + bytes(700)
+        content_type = "video/mp4"
     digest = hashlib.sha256(body).hexdigest()
     response = httpx.Response(
         200,
-        headers={"Content-Type": "image/png", "Content-Length": str(len(body))},
+        headers={"Content-Type": content_type, "Content-Length": str(len(body))},
         stream=ChunkStream([body[:17], body[17:513], body[513:]]),
         request=httpx.Request("GET", "https://beta.localhost/media"),
     )
     captured_path: Path | None = None
     uploads: list[tuple[str, int, str, bytes]] = []
-    cached = SimpleNamespace(object_key=f"beta.localhost/7/original/{digest}")
+    cached = SimpleNamespace(object_key=f"beta.localhost/7/{variant}/{digest}")
     session = CacheSession(cached)
     install_direct_file_io(monkeypatch)
     signed_query: dict[str, str] | None = None
@@ -324,6 +337,7 @@ async def test_spool_scan_upload_pipeline_behavior(
     @asynccontextmanager
     async def stream(*_args: object, **_kwargs: object) -> AsyncIterator[httpx.Response]:
         nonlocal signed_query
+        assert _args[4] == f"/_kaede/v1/media/7/{variant}"
         signed_query = cast(dict[str, str] | None, _kwargs.get("query"))
         try:
             yield response
@@ -370,7 +384,7 @@ async def test_spool_scan_upload_pipeline_behavior(
             cast(Any, media_settings()),
             origin_domain="beta.localhost",
             attachment_id=7,
-            variant="original",
+            variant=variant,
             dm_history_scope=(
                 (30, "authority.localhost"),
                 (20, "beta.localhost"),
@@ -384,7 +398,7 @@ async def test_spool_scan_upload_pipeline_behavior(
     assert isinstance(session.added[0], media_api.RemoteMediaOrphan)
     reservation = cast(RemoteMediaOrphan, session.added[0])
     assert reservation.next_retry_at > media_jobs.datetime.now(media_jobs.UTC)
-    assert uploads == [(f"beta.localhost/7/original/{digest}", len(body), "image/png", body)]
+    assert uploads == [(f"beta.localhost/7/{variant}/{digest}", len(body), content_type, body)]
     assert captured_path is not None
     assert not await anyio.Path(captured_path).exists()
     assert signed_query == {
@@ -972,3 +986,85 @@ async def test_cache_gc_evicts_below_low_water_when_cache_is_at_limit(
     assert [call.args[0] for call in session.delete.await_args_list] == candidates[:2]
     session.commit.assert_awaited_once()
     assert drain.await_count == 2
+
+
+async def test_video_announcement_only_reaches_upgraded_peers_and_updates_once(
+    postgres_schema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app import tasks
+    from app.api import federation
+    from app.db.models import Attachment
+    from app.federation import video
+    from app.federation.security import FederationPrincipal
+    from app.safety import media_access
+
+    for table in (
+        "instances",
+        "attachment_federation_recipients",
+        "attachments",
+        "messages",
+        "channels",
+        "dm_participants",
+        "remote_media_tombstones",
+        "media_tombstone_sources",
+    ):
+        await postgres_schema.execute(
+            text(f"CREATE TABLE {table} AS TABLE public.{table} WITH NO DATA")
+        )
+    for sql in (
+        """INSERT INTO instances(domain,is_self,capabilities) VALUES
+        ('new.example',false,'["media-h264/1"]'),('legacy.example',false,'[]'),
+        ('other.example',false,'["media-h264/1"]')""",
+        """INSERT INTO attachment_federation_recipients
+        (attachment_id,attachment_domain,destination_domain)
+        VALUES(7,'origin.example','new.example'),(7,'origin.example','legacy.example')""",
+        """INSERT INTO attachments(id,origin_domain,purpose,scan_status,encryption_mode,
+        content_type,message_id,message_domain,variants)
+        VALUES(7,'origin.example','attachment','clean','plaintext',
+        'video/quicktime',8,'origin.example',
+        '{"h264":{"size": 120,"content_type":"video/mp4"}}')""",
+        "INSERT INTO messages(id,origin_domain,channel_id,channel_domain)"
+        " VALUES(8,'origin.example',9,'origin.example')",
+        "INSERT INTO channels(id,origin_domain,unavailable) VALUES(9,'origin.example',false)",
+        "INSERT INTO dm_participants(conversation_id,conversation_domain,user_id,user_domain)"
+        " VALUES(9,'origin.example',1,'new.example')",
+    ):
+        await postgres_schema.execute(text(sql))
+    send = AsyncMock()
+    publish = AsyncMock()
+    monkeypatch.setattr(video, "signed_request", send)
+    monkeypatch.setattr(tasks, "_publish_attachment_update", publish)
+    monkeypatch.setattr(media_access, "safety_blocked", AsyncMock(return_value=False))
+    monkeypatch.setattr(federation, "enforce_federation_route_rate_limit", AsyncMock())
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        assert await video.recipients(session, "origin.example", 7, "") == ["new.example"]
+        await video.announce_playback(
+            session, SimpleNamespace(domain="origin.example"), 7, "new.example"
+        )
+        assert send.await_args.args[2:] == ("POST", "new.example", "/_kaede/v1/media/7/playback")
+        assert send.await_args.kwargs["required_capability"] == "media-h264/1"
+        size = int(send.await_args.kwargs["query"]["size"])
+        # Simulate the receiving replica before the encode completed.
+        asset = await session.get(Attachment, (7, "origin.example"))
+        asset.variants = {"poster": {}}
+        await session.flush()
+
+        async def announce(origin):
+            await federation.federation_playback_ready(
+                "7",
+                size,
+                FederationPrincipal(origin, "key"),
+                session,
+                None,
+                SimpleNamespace(domain="new.example", media_max_attachment_bytes=1024),
+            )
+
+        await announce("other.example")
+        assert asset.variants == {"poster": {}}
+        await announce("origin.example")
+        await announce("origin.example")
+        assert asset.variants == {"poster": {}, "h264": {"size": 120, "content_type": "video/mp4"}}
+        publish.assert_awaited_once()

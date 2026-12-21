@@ -233,6 +233,7 @@ it('shows the system badge without friendship, app installation, or message acti
     }
   });
   await vi.waitFor(() => expect(document.querySelector('.app-badge')?.textContent).toBe('SYSTEM'));
+  expect(document.querySelector('.face img')?.getAttribute('src')).toBe('/favicon.ico');
   expect(findButton('Message')).toBeUndefined();
   expect(findButton('Add Friend')).toBeUndefined();
   expect(findButton('Friends')).toBeUndefined();

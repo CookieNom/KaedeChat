@@ -30,12 +30,14 @@
     x,
     y,
     label,
+    compact = false,
     items,
     onClose
   }: {
     x: number;
     y: number;
     label: string;
+    compact?: boolean;
     items: ContextMenuItem[];
     onClose: (restoreFocus?: boolean) => void;
   } = $props();
@@ -136,6 +138,7 @@
   bind:this={menuElement}
   use:mountMenu
   class="app-context-menu"
+  class:compact
   role="menu"
   tabindex="-1"
   aria-label={label}
@@ -196,6 +199,10 @@
     color: var(--text);
     background: var(--surface-raised);
     box-shadow: var(--shadow-lg);
+  }
+
+  .app-context-menu.compact {
+    min-width: min(160px, calc(100vw - 16px));
   }
 
   .app-context-menu:focus {

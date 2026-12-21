@@ -41,6 +41,7 @@
   import type { CustomEmojiOption } from '$lib/chat/emojis';
   import {
     isSystemUser,
+    SYSTEM_AVATAR_URL,
     isApplicationUser,
     userDisplayName,
     userPublicHandle
@@ -92,6 +93,7 @@
   import MessagePollResult from './MessagePollResult.svelte';
   import RichEmbed from './RichEmbed.svelte';
   import MediaViewer from './MediaViewer.svelte';
+  import { videoCopy } from '$lib/media/video-copy';
   import VideoPlayer from './VideoPlayer.svelte';
   import ReactionEmoji from './ReactionEmoji.svelte';
   import ReactionPicker from './ReactionPicker.svelte';
@@ -515,12 +517,16 @@
     }
   }
 
+  function failureKey(attachment: Attachment) {
+    return attachmentKey(attachment) + (videoCopy(attachment) ? '/h264' : '');
+  }
+
   function markMediaFailed(attachment: Attachment, event: Event) {
     desktopDiagnostics.recordAttachmentIssue(presentedMessage, 'load_failed', attachment);
     const target = event.currentTarget as HTMLImageElement | HTMLVideoElement;
     mediaFailures = {
       ...mediaFailures,
-      [attachmentKey(attachment)]:
+      [failureKey(attachment)]:
         target.dataset.mediaErrorMessage ??
         `Could not load ${attachment.filename}. Check your connection and try again.`
     };
@@ -529,7 +535,7 @@
   function retryMedia(attachment: Attachment) {
     const key = attachmentKey(attachment);
     const nextFailures = { ...mediaFailures };
-    delete nextFailures[key];
+    delete nextFailures[failureKey(attachment)];
     mediaFailures = nextFailures;
     mediaAttempts = { ...mediaAttempts, [key]: (mediaAttempts[key] ?? 0) + 1 };
   }
@@ -1242,7 +1248,9 @@
         : $t('ui_unknown_author_d5edd2d1')}
       onclick={viewProfile}
     >
-      {#if !compact && (message.webhook?.avatar_hash || message.author?.avatar_hash)}
+      {#if !compact && !message.webhook && isSystemUser(message.author)}
+        <img src={SYSTEM_AVATAR_URL} alt="" />
+      {:else if !compact && (message.webhook?.avatar_hash || message.author?.avatar_hash)}
         <AnimatedAssetImage
           src={assetUrl(
             message.webhook?.avatar_hash ?? message.author?.avatar_hash ?? '',
@@ -1638,9 +1646,9 @@
                         )}>{$t('ui_attachment_processing_unavailable_675a0424')}</span
                     >
                   {:else if attachment.content_type.startsWith('image/')}
-                    {#if mediaFailures[attachmentKey(attachment)]}
+                    {#if mediaFailures[failureKey(attachment)]}
                       <div class="attachment-load-error" role="alert">
-                        <span>{mediaFailures[attachmentKey(attachment)]}</span>
+                        <span>{mediaFailures[failureKey(attachment)]}</span>
                         <button type="button" onclick={() => retryMedia(attachment)}
                           >{$t('ui_try_again_d8b8392e')}</button
                         >
@@ -1677,9 +1685,9 @@
                       {/key}
                     {/if}
                   {:else if attachment.content_type.startsWith('video/')}
-                    {#if mediaFailures[attachmentKey(attachment)]}
+                    {#if mediaFailures[failureKey(attachment)]}
                       <div class="attachment-load-error" role="alert">
-                        <span>{mediaFailures[attachmentKey(attachment)]}</span>
+                        <span>{mediaFailures[failureKey(attachment)]}</span>
                         <button type="button" onclick={() => retryMedia(attachment)}
                           >{$t('ui_try_again_d8b8392e')}</button
                         >
@@ -1688,6 +1696,7 @@
                       {#key `${attachmentKey(attachment)}:${mediaAttempts[attachmentKey(attachment)] ?? 0}`}
                         <div class="attachment-video">
                           <VideoPlayer
+                            optimized={videoCopy(attachment)}
                             authenticated={{
                               path: attachmentMediaPath(
                                 attachment.origin_domain,
@@ -1712,9 +1721,9 @@
                       {/key}
                     {/if}
                   {:else if attachment.content_type.startsWith('audio/')}
-                    {#if mediaFailures[attachmentKey(attachment)]}
+                    {#if mediaFailures[failureKey(attachment)]}
                       <div class="attachment-load-error" role="alert">
-                        <span>{mediaFailures[attachmentKey(attachment)]}</span>
+                        <span>{mediaFailures[failureKey(attachment)]}</span>
                         <button type="button" onclick={() => retryMedia(attachment)}
                           >{$t('ui_try_again_d8b8392e')}</button
                         >
@@ -2331,7 +2340,9 @@
 
 {#if mediaViewer}
   <MediaViewer
-    attachment={mediaViewer}
+    attachment={presentedMessage.attachments?.find(
+      (row) => attachmentKey(row) === attachmentKey(mediaViewer!)
+    ) ?? mediaViewer}
     onClose={() => (mediaViewer = null)}
     onReport={() => {
       const attachment = mediaViewer;

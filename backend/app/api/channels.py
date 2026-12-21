@@ -9650,8 +9650,8 @@ async def ensure_poll_result_message(
     snowflake: SnowflakeGenerator,
     source: Message,
     poll: Poll,
-) -> tuple[dict[str, object], bool]:
-    """Create the automatic type-46 result exactly once at channel authority."""
+) -> tuple[dict[str, object] | None, bool]:
+    """Commit finalization and create a type-46 result where policy permits."""
 
     locked_poll = await session.scalar(
         select(Poll)
@@ -9681,6 +9681,14 @@ async def ensure_poll_result_message(
         return await render_message_payload(session, existing), False
     if poll.finalized_at is None:
         raise RuntimeError("poll result cannot precede poll finalization")
+    channel = await session.get(Channel, (source.channel_id, source.channel_domain))
+    if channel is None:
+        raise RuntimeError("poll channel disappeared during finalization")
+    if channel.encryption_mode == "e2ee":
+        # The server cannot author an encrypted envelope. Commit the poll and
+        # its federation mutation without inserting a plaintext system message.
+        await session.commit()
+        return None, False
     author = await session.get(User, (source.author_id, source.author_domain))
     if author is None:
         raise RuntimeError("poll author disappeared before result materialization")

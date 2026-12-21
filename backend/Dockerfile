@@ -3,7 +3,7 @@ FROM ghcr.io/astral-sh/uv:0.11.8 AS uv
 FROM python:3.12.13-slim AS tooling
 COPY --from=uv /uv /uvx /bin/
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y ffmpeg libvips42 \
+    && apt-get install --no-install-recommends -y ffmpeg libvips42 util-linux \
     && rm -rf /var/lib/apt/lists/*
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PROJECT_ENVIRONMENT=/opt/venv
 WORKDIR /workspace
@@ -25,7 +25,7 @@ RUN uv sync --locked --no-dev --no-editable
 
 FROM python:3.12.13-slim AS runtime
 RUN apt-get update \
-    && apt-get install --no-install-recommends -y ffmpeg libvips42 \
+    && apt-get install --no-install-recommends -y ffmpeg libvips42 util-linux \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=production-dependencies /opt/venv /opt/venv

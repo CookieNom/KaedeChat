@@ -11363,7 +11363,7 @@ async def finalize_interaction_poll(
                 "MESSAGE_UPDATE",
                 await render_message_payload(session, message, viewer=principal.user),
             )
-            if result_created:
+            if result_created and result_message is not None:
                 await publish_channel_dispatch(
                     redis,
                     access,

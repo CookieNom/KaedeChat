@@ -438,6 +438,7 @@ class Settings(StorageSettings):
     media_inflight_limit: int = Field(default=10, ge=1, le=100)
     media_inflight_quota_bytes: int = Field(default=500 * 1024 * 1024, ge=1)
     media_upload_ttl_seconds: int = Field(default=15 * 60, ge=60, le=3600)
+    media_video_encode_slots: int = Field(default=2, ge=0, le=16)
     media_scan_enabled: bool = True
     media_clamav_host: str = "clamav"
     media_clamav_port: int = Field(default=3310, ge=1, le=65535)

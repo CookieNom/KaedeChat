@@ -42,6 +42,7 @@ import 'package:kaede_mobile/src/e2ee/client.dart';
 import 'package:kaede_mobile/src/e2ee/media.dart';
 import 'package:kaede_mobile/src/features/chat/application_launcher.dart';
 import 'package:kaede_mobile/src/features/chat/attachment_spoiler.dart';
+import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/chat/dm_encryption_consent.dart';
 import 'package:kaede_mobile/src/features/chat/invite_card.dart';
@@ -2966,6 +2967,9 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       return;
     }
     switch (action) {
+      case ComposerAction.pasteImage:
+        await _pasteImage(channel.ref, null);
+        break;
       case ComposerAction.photos:
       case ComposerAction.camera:
       case ComposerAction.attach:
@@ -3206,9 +3210,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     File? source;
     try {
       if (content == null) {
-        final path = await _clipboard.invokeMethod<String>('pasteImage');
-        if (path == null) throw const FormatException();
-        source = File(path);
+        source = await pasteClipboardImage();
       } else {
         // Android keyboards grant access for the duration of insertion only.
         // Flutter already copied the bytes before releasing that grant.
@@ -11483,6 +11485,12 @@ final class _VisibleAttachmentCardState
   Future<Uint8List>? _imagePreview;
   late KaedeAttachment _displayAttachment;
   File? _file;
+  bool _optimized = false;
+  bool _switching = false;
+  bool _saving = false;
+
+  bool get _canSwitch =>
+      widget.encryptedManifest == null && _displayAttachment.hasOptimizedVideo;
   File? _actionFile;
   String? _detectedType;
   Timer? _statusTimer;
@@ -11515,6 +11523,8 @@ final class _VisibleAttachmentCardState
             widget.attachment.historyMediaUrl ||
         oldWidget.attachment.privateMediaUrl !=
             widget.attachment.privateMediaUrl) {
+      _optimized = false;
+      _switching = false;
       _loadGeneration += 1;
       unawaited(_deleteFile(_takeFile()));
       _displayAttachment = _manifestAttachment(
@@ -11525,6 +11535,14 @@ final class _VisibleAttachmentCardState
       _statusFailures = 0;
       _future = _initialFuture();
       _scheduleStatusPoll();
+    } else if (widget.attachment.h264Size != oldWidget.attachment.h264Size &&
+        widget.encryptedManifest == null) {
+      _displayAttachment = widget.attachment;
+      if (_file == null) {
+        _future = _initialFuture();
+      } else if (_optimized != _canSwitch) {
+        unawaited(_switchQuality(_canSwitch));
+      }
     }
   }
 
@@ -11564,12 +11582,17 @@ final class _VisibleAttachmentCardState
   }
 
   Future<void> _pollStatus() async {
+    final generation = _loadGeneration;
     try {
       final attachment = await ref
           .read(mobileControllerProvider.notifier)
           .repository
           .attachmentStatus(_displayAttachment);
-      if (!mounted || attachment.ref != widget.attachment.ref) return;
+      if (!mounted ||
+          generation != _loadGeneration ||
+          attachment.ref != widget.attachment.ref) {
+        return;
+      }
       setState(() {
         _displayAttachment = _manifestAttachment(
           attachment,
@@ -11579,7 +11602,7 @@ final class _VisibleAttachmentCardState
         _statusFailures = 0;
         if (attachment.scanStatus == 'clean' ||
             attachment.scanStatus == 'encrypted') {
-          _future = _load(_displayAttachment);
+          _future = _load();
         }
       });
     } on Object catch (error) {
@@ -11602,10 +11625,83 @@ final class _VisibleAttachmentCardState
     unawaited(_pollStatus());
   }
 
-  Future<File> _load([KaedeAttachment? resolved]) async {
+  Future<void> _switchQuality(bool optimized) async {
+    if (_switching || _saving || optimized == _optimized || _disposed) return;
+    final previous = _file;
+    setState(() => _switching = true);
+    final pending = _load(optimized: optimized);
+    final generation = _loadGeneration;
+    try {
+      await pending;
+      if (!mounted || generation != _loadGeneration) return;
+      setState(() => _future = pending);
+      if (previous != _actionFile) unawaited(_deleteFile(previous));
+    } on Object {
+      if (mounted && generation == _loadGeneration) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(L10n.of(context).media_video_switch_failed),
+        ));
+      }
+    } finally {
+      if (mounted && generation == _loadGeneration) {
+        setState(() => _switching = false);
+      }
+    }
+  }
+
+  Future<void> _saveVideo() async {
+    final file = _file;
+    if (_saving || _switching || file == null) return;
+    final attachment = _displayAttachment;
+    final name =
+        _optimized ? attachment.optimizedFilename : attachment.filename;
+    setState(() => _saving = true);
+    try {
+      final bytes = await file.readAsBytes();
+      if (!mounted || file != _file) return;
+      contentSafety.requireAttachment(attachment.ref);
+      await FilePicker.platform.saveFile(
+        fileName: _safeName(name),
+        bytes: bytes,
+      );
+    } on Object {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(L10n.of(context).media_video_save_failed),
+        ));
+      }
+    } finally {
+      if (mounted) {
+        setState(() => _saving = false);
+        if (file == _file && !attachment.hasOptimizedVideo && _canSwitch) {
+          unawaited(_switchQuality(true));
+        }
+      }
+    }
+  }
+
+  Future<File> _load({bool? optimized}) async {
+    final useH264 = optimized ?? _canSwitch;
+    final generation = _loadGeneration + 1;
+    try {
+      return await _fetchFile(useH264);
+    } on Object {
+      if (optimized != null ||
+          !useH264 ||
+          _disposed ||
+          generation != _loadGeneration) {
+        rethrow;
+      }
+      // A stale projection or missing rendition must not hide the source.
+      return _fetchFile(false);
+    }
+  }
+
+  Future<File> _fetchFile(bool optimized) async {
     _imagePreview = null;
     final generation = ++_loadGeneration;
-    final attachment = resolved ?? _displayAttachment;
+    final attachment = _displayAttachment;
+    final name = optimized ? attachment.optimizedFilename : attachment.filename;
     contentSafety.requireAttachment(attachment.ref);
     final directory = await getTemporaryDirectory();
     final safeDomain = attachment.ref.domain.value.replaceAll(
@@ -11613,7 +11709,7 @@ final class _VisibleAttachmentCardState
       '_',
     );
     final destination = File(
-      '${directory.path}/kaede-media-${attachment.ref.id.value}-$safeDomain-${DateTime.now().microsecondsSinceEpoch}-${_safeName(attachment.filename)}',
+      '${directory.path}/kaede-media-${attachment.ref.id.value}-$safeDomain-${DateTime.now().microsecondsSinceEpoch}-${_safeName(name)}',
     );
     contentSafety.trackFile(attachment.ref, destination);
     final manifest = widget.encryptedManifest;
@@ -11622,6 +11718,7 @@ final class _VisibleAttachmentCardState
             attachment,
             destination,
             generation,
+            optimized,
           )
         : await downloadEncryptedFile(
             repository: ref.read(mobileControllerProvider.notifier).repository,
@@ -11649,6 +11746,7 @@ final class _VisibleAttachmentCardState
       throw FileSystemException('Attachment load was cancelled.');
     }
     _detectedType = detected;
+    _optimized = optimized;
     _file = downloaded;
     return downloaded;
   }
@@ -11657,11 +11755,13 @@ final class _VisibleAttachmentCardState
     KaedeAttachment attachment,
     File destination,
     int generation,
+    bool optimized,
   ) async {
     final repository = ref.read(mobileControllerProvider.notifier).repository;
     for (var attempt = 0;; attempt += 1) {
       try {
-        return await repository.downloadAttachment(attachment, destination);
+        return await repository.downloadAttachment(attachment, destination,
+            optimizedVideo: optimized);
       } on KaedeException catch (error) {
         final transientCapacity = error.code == 'REMOTE_MEDIA_BUSY' ||
             error.code == 'REMOTE_MEDIA_CACHE_FULL';
@@ -11784,8 +11884,8 @@ final class _VisibleAttachmentCardState
     if (_actionFile != null || file == null) return;
     _actionFile = file;
     try {
-      await widget.onActions
-          ?.call(widget.attachment, widget.encryptedManifest, file);
+      await widget.onActions?.call(widget.attachment, widget.encryptedManifest,
+          _optimized ? null : file);
     } finally {
       _actionFile = null;
       if (file != _file) await _deleteFile(file);
@@ -11957,7 +12057,7 @@ final class _VisibleAttachmentCardState
               ? AspectRatio(aspectRatio: imageRatio, child: loading)
               : loading;
         }
-        final file = snapshot.data!;
+        final file = _file ?? snapshot.data!;
         final displayType = _detectedType ?? attachment.contentType;
         if (displayType.startsWith('image/')) {
           if (widget.compact) {
@@ -12032,9 +12132,42 @@ final class _VisibleAttachmentCardState
           );
         }
         if (displayType.startsWith('video/')) {
-          return GestureDetector(
-            onLongPress: widget.onActions == null ? null : _openActions,
-            child: _FileVideo(file: file),
+          return Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              GestureDetector(
+                onLongPress: widget.onActions == null ? null : _openActions,
+                child: _FileVideo(
+                  file: file,
+                  onError: _optimized ? () => _switchQuality(false) : null,
+                ),
+              ),
+              if (widget.encryptedManifest == null && !widget.compact)
+                Row(children: [
+                  Expanded(
+                    child: _canSwitch
+                        ? SwitchListTile.adaptive(
+                            dense: true,
+                            contentPadding: EdgeInsets.zero,
+                            title: Text(L10n.of(context).media_video_source),
+                            value: !_optimized,
+                            onChanged: _switching || _saving
+                                ? null
+                                : (source) => _switchQuality(!source),
+                          )
+                        : const SizedBox.shrink(),
+                  ),
+                  IconButton(
+                    tooltip: L10n.of(context).media_video_download,
+                    onPressed: _switching || _saving ? null : _saveVideo,
+                    icon: _switching || _saving
+                        ? const SizedBox.square(
+                            dimension: 18,
+                            child: CircularProgressIndicator(strokeWidth: 2))
+                        : const Icon(Icons.download_rounded),
+                  ),
+                ]),
+            ],
           );
         }
         if (attachment.contentType.startsWith('audio/')) {
@@ -12103,7 +12236,8 @@ final class _TypingIndicator extends StatelessWidget {
 }
 
 final class _FileVideo extends StatefulWidget {
-  const _FileVideo({required this.file});
+  const _FileVideo({required this.file, this.onError});
+  final VoidCallback? onError;
   final File file;
   @override
   State<_FileVideo> createState() => _FileVideoState();
@@ -12348,6 +12482,8 @@ final class _VoiceWaveformPainter extends CustomPainter {
 final class _FileVideoState extends State<_FileVideo> {
   VideoPlayerController? controller;
   bool _software = false;
+  PlaybackSnapshot? _resume;
+  PlaybackSnapshot Function()? _softwareState;
   var _prepareGeneration = 0;
 
   @override
@@ -12359,7 +12495,14 @@ final class _FileVideoState extends State<_FileVideo> {
   @override
   void didUpdateWidget(covariant _FileVideo oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.file.path != widget.file.path) unawaited(_prepare());
+    if (oldWidget.file.path != widget.file.path) {
+      final value = controller?.value;
+      _resume = value == null
+          ? _softwareState?.call()
+          : (position: value.position, playing: value.isPlaying);
+      _softwareState = null;
+      unawaited(_prepare());
+    }
   }
 
   Future<void> _prepare() async {
@@ -12379,6 +12522,17 @@ final class _FileVideoState extends State<_FileVideo> {
         await next.dispose();
         return;
       }
+      final resume = _resume;
+      if (resume != null) {
+        await next.seekTo(resume.position);
+        if (resume.playing && mounted && generation == _prepareGeneration) {
+          await next.play();
+        }
+        if (!mounted || generation != _prepareGeneration) {
+          await next.dispose();
+          return;
+        }
+      }
       next.addListener(_checkPlayer);
       setState(() => controller = next);
     } on Object {
@@ -12396,7 +12550,13 @@ final class _FileVideoState extends State<_FileVideo> {
   void _switchPlayer() {
     if (!mounted || _software) return;
     final previous = controller;
-    previous?.removeListener(_checkPlayer);
+    if (previous != null) {
+      _resume = (
+        position: previous.value.position,
+        playing: previous.value.isPlaying
+      );
+      previous.removeListener(_checkPlayer);
+    }
     setState(() {
       controller = null;
       _software = true;
@@ -12419,6 +12579,9 @@ final class _FileVideoState extends State<_FileVideo> {
         child: SoftwareVideo(
           key: ValueKey(widget.file.path),
           file: widget.file,
+          resume: _resume,
+          onError: widget.onError,
+          onReady: (snapshot) => _softwareState = snapshot,
           error: _MediaDecodeError(
             kind: 'video',
             onRetry: () {
@@ -13373,74 +13536,6 @@ const _keyboardImageExtensions = {
   'image/gif': 'gif',
   'image/webp': 'webp',
 };
-
-const _clipboard = MethodChannel('chat.kaede.mobile/clipboard');
-
-Widget composerContextMenu(
-  BuildContext context,
-  EditableTextState field, {
-  required VoidCallback? onPasteImage,
-}) {
-  Widget menu({VoidCallback? paste}) {
-    final label = L10n.of(context).pasteImage;
-    if (SystemContextMenu.isSupportedByField(field)) {
-      return SystemContextMenu.editableText(
-        editableTextState: field,
-        items: [
-          if (paste != null)
-            IOSSystemContextMenuItemCustom(title: label, onPressed: paste),
-          ...SystemContextMenu.getDefaultItems(field),
-        ],
-      );
-    }
-    return AdaptiveTextSelectionToolbar.buttonItems(
-      anchors: field.contextMenuAnchors,
-      buttonItems: [
-        if (paste != null)
-          ContextMenuButtonItem(label: label, onPressed: paste),
-        ...field.contextMenuButtonItems,
-      ],
-    );
-  }
-
-  if (onPasteImage == null ||
-      (defaultTargetPlatform != TargetPlatform.iOS &&
-          defaultTargetPlatform != TargetPlatform.android)) {
-    return menu();
-  }
-  return _ClipboardMenu(
-    key: ObjectKey(field),
-    builder: (available) => available
-        ? menu(paste: () {
-            field.hideToolbar();
-            onPasteImage();
-          })
-        : menu(),
-  );
-}
-
-// A single availability check belongs to the open menu, even when selection
-// handles move or the composer rebuilds. A new menu reads fresh clipboard state.
-final class _ClipboardMenu extends StatefulWidget {
-  const _ClipboardMenu({required this.builder, super.key});
-  final Widget Function(bool available) builder;
-
-  @override
-  State<_ClipboardMenu> createState() => _ClipboardMenuState();
-}
-
-final class _ClipboardMenuState extends State<_ClipboardMenu> {
-  final _available = _clipboard.invokeMethod<bool>('hasImage');
-
-  @override
-  Widget build(BuildContext context) => FutureBuilder<bool?>(
-        future: _available,
-        builder: (_, snapshot) =>
-            snapshot.connectionState != ConnectionState.done
-                ? const SizedBox.shrink()
-                : widget.builder(snapshot.data == true),
-      );
-}
 
 final class _Composer extends StatelessWidget {
   const _Composer(

@@ -38,6 +38,7 @@ from app.db.models import (
     User,
 )
 from app.federation.dm_history import (
+    _validated_attachment,
     dm_history_page_is_complete,
     history_media_capability_status,
     history_media_path,
@@ -1254,6 +1255,45 @@ async def test_rolling_cache_migration_preserves_reference_integrity_outside_opa
                 )
             )
     assert restored.value.orig.sqlstate == "23503"
+
+
+def test_history_playback_has_an_independent_grant_only_when_advertised() -> None:
+    configured = settings()
+    raw = {
+        "id": "3",
+        "origin_domain": "authority.example",
+        "filename": "movie.mov",
+        "content_type": "video/quicktime",
+        "size": 1024,
+        "scan_status": "clean",
+    }
+
+    def render():
+        return _validated_attachment(
+            raw,
+            settings=configured,
+            author_domain="authority.example",
+            conversation_ref=(1, "authority.example"),
+            message_ref=(2, "authority.example"),
+        )
+
+    assert "history_h264_url" not in render()
+    raw["variants"] = {"h264": {"size": 512, "content_type": "video/mp4"}}
+    result = render()
+    assert "/original?" in str(result["history_media_url"])
+    path = str(result["history_h264_url"])
+    assert "/h264?" in path
+    query = dict(item.split("=", 1) for item in path.split("?", 1)[1].split("&"))
+    for variant in ("original", "h264"):
+        assert verify_history_media_capability(
+            configured,
+            conversation_ref=(1, "authority.example"),
+            message_ref=(2, "authority.example"),
+            attachment_ref=(3, "authority.example"),
+            variant=variant,
+            expires=int(query["expires"]),
+            token=query["token"],
+        ) == (variant == "h264")
 
 
 def test_history_media_capability_is_short_lived_and_bound_to_every_reference() -> None:

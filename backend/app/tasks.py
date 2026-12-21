@@ -11,14 +11,15 @@ from typing import Any, cast
 import httpx
 import structlog
 from redis.asyncio import Redis
+from redis.exceptions import ConnectionError as RedisConnectionError
+from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import and_, case, delete, exists, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.dml import Delete
-from taskiq import SimpleRetryMiddleware, TaskiqEvents, TaskiqState
-from taskiq_redis import RedisStreamBroker
+from taskiq import TaskiqEvents, TaskiqState
 
 from app.bots.interaction_dispatch import drain_interaction_create_dispatch_outbox
 from app.bots.interaction_events import (
@@ -71,6 +72,7 @@ from app.core.permissions import Permission
 from app.core.settings import Settings, get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.core.task_wake import enqueue_best_effort
+from app.core.task_worker import WorkerBroker, WorkerMiddleware, retry_delay
 from app.core.types import EntityRef
 from app.db.bot_models import (
     BotInteraction,
@@ -194,6 +196,7 @@ from app.media.tombstones import (
     queue_terminal_attachment_tombstone,
     terminal_attachment_refs_for_messages,
 )
+from app.media.video_queue import work_one
 from app.push.client import send_relay_wake
 from app.push.presentation import relationship_alerts_enabled
 from app.push.relay import (
@@ -231,20 +234,21 @@ log = structlog.get_logger()
 broker_url = os.environ.get("KAEDE_DRAGONFLY_URL")
 if not broker_url:
     raise RuntimeError("KAEDE_DRAGONFLY_URL is required for Taskiq")
-broker = RedisStreamBroker(url=broker_url).with_middlewares(
-    SimpleRetryMiddleware(default_retry_count=5)
+broker = WorkerBroker(url=broker_url, xread_count=8, unacknowledged_batch_size=8).with_middlewares(
+    WorkerMiddleware(default_retry_count=5)
 )
 
 _worker_snowflake_redis: Redis | None = None
 _worker_snowflake_lease: WorkerLease | None = None
 _worker_snowflake: SnowflakeGenerator | None = None
+_video_loop: asyncio.Task[None] | None = None
 
 
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def acquire_worker_snowflake(_state: TaskiqState) -> None:
     """Lease one collision-safe Snowflake worker for this Taskiq process."""
 
-    global _worker_snowflake, _worker_snowflake_lease, _worker_snowflake_redis
+    global _worker_snowflake, _worker_snowflake_lease, _worker_snowflake_redis, _video_loop
     settings = get_settings()
     engine, _ = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     try:
@@ -253,19 +257,34 @@ async def acquire_worker_snowflake(_state: TaskiqState) -> None:
         await engine.dispose()
     redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
-        lease = await WorkerLease.acquire(redis)
-    except Exception:
+        for attempt in range(6):
+            try:
+                lease = await WorkerLease.acquire(redis)
+                break
+            except (RedisConnectionError, RedisTimeoutError) as exc:
+                if attempt == 5:
+                    raise
+                delay = retry_delay(attempt)
+                log.warning("worker_lease_retry", delay_s=delay, error=type(exc).__name__)
+                await asyncio.sleep(delay)
+    except BaseException:
         await redis.aclose()
         raise
     lease.start_heartbeat()
     _worker_snowflake_redis = redis
     _worker_snowflake_lease = lease
     _worker_snowflake = SnowflakeGenerator(lease)
+    if settings.media_video_encode_slots:
+        _video_loop = asyncio.create_task(_video_worker(settings))
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def release_worker_snowflake(_state: TaskiqState) -> None:
-    global _worker_snowflake, _worker_snowflake_lease, _worker_snowflake_redis
+    global _worker_snowflake, _worker_snowflake_lease, _worker_snowflake_redis, _video_loop
+    if _video_loop is not None:
+        _video_loop.cancel()
+        await asyncio.gather(_video_loop, return_exceptions=True)
+        _video_loop = None
     lease, redis = _worker_snowflake_lease, _worker_snowflake_redis
     _worker_snowflake = None
     _worker_snowflake_lease = None
@@ -1741,7 +1760,7 @@ async def poll_expiry_sweep() -> int:
                     "MESSAGE_UPDATE",
                     await render_message_payload(session, message, viewer=author),
                 )
-                if result_created:
+                if result_created and result_message is not None:
                     await publish_channel_dispatch(
                         redis,
                         access,
@@ -2683,6 +2702,104 @@ async def media_terminal_asset_digest_repair(digest: str) -> int:
         await engine.dispose()
 
 
+async def _publish_attachment_update(
+    session: AsyncSession, redis: Redis, settings: Settings, attachment: Attachment
+) -> None:
+    message = (
+        await session.get(
+            Message,
+            (attachment.message_id, attachment.message_domain),
+        )
+        if attachment.message_id is not None and attachment.message_domain is not None
+        else None
+    )
+    channel = (
+        await session.get(Channel, (message.channel_id, message.channel_domain))
+        if message is not None
+        else None
+    )
+    if message is not None and channel is not None:
+        payload = attachment_update_payload(
+            attachment,
+            message_id=message.id,
+            message_domain=message.origin_domain,
+            channel_id=channel.id,
+            channel_domain=channel.origin_domain,
+        )
+        if channel.guild_id is not None and channel.guild_domain is not None:
+            await publish_dispatch(
+                redis,
+                guild_topic(channel.guild_domain, channel.guild_id),
+                "ATTACHMENT_UPDATE",
+                payload,
+            )
+        else:
+            participants = await session.execute(
+                select(DMParticipant.user_id, DMParticipant.user_domain).where(
+                    DMParticipant.conversation_id == channel.id,
+                    DMParticipant.conversation_domain == channel.origin_domain,
+                    DMParticipant.user_domain == settings.domain,
+                )
+            )
+            for user_id, user_domain in participants:
+                await publish_dispatch(
+                    redis,
+                    user_topic(user_domain, user_id),
+                    "ATTACHMENT_UPDATE",
+                    payload,
+                )
+
+
+@broker.task(task_name="federation.video_ready")
+@observed_job("federation.video_ready")
+async def federation_video_ready(identifier: int, after: str = "") -> None:
+    """Bound each batch independently of encode slots and normal message delivery."""
+    from app.federation.video import announce_playback, recipients
+
+    settings = get_settings()
+    engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    try:
+        async with factory() as session:
+            peers = await recipients(session, settings.domain, identifier, after)
+        for peer in peers:
+            try:
+                async with factory() as session:
+                    await announce_playback(session, settings, identifier, peer)
+            except Exception:
+                # Original GETs also carry the hint for missed or reordered notifications.
+                log.warning("video_hint_failed", attachment_id=identifier, destination=peer)
+        if len(peers) == 16:
+            await enqueue_best_effort(federation_video_ready, identifier, peers[-1])
+    finally:
+        await engine.dispose()
+
+
+async def _video_worker(settings: Settings) -> None:
+    engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+
+    async def notify(session: AsyncSession, attachment: Attachment) -> None:
+        await _publish_attachment_update(session, redis, settings, attachment)
+        await enqueue_best_effort(federation_video_ready, attachment.id)
+
+    try:
+        while True:
+            try:
+                if not await work_one(factory, settings, notify):
+                    await asyncio.sleep(2)
+            except Exception:
+                log.exception("video_queue_poll_failed")
+                await asyncio.sleep(10)
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+# Bound full-resolution buffers before opening a DB session or fetching an
+# attachment. Both queues share the budget, independently of federation I/O.
+_media_slot = asyncio.Semaphore(1)
+
+
 async def _run_media_process(
     attachment_id: int,
     origin_domain: str,
@@ -2820,51 +2937,8 @@ async def _run_media_process(
                             private_response = candidate_response
                             private_interaction = candidate_interaction
                             await session.commit()
-            message = (
-                await session.get(
-                    Message,
-                    (attachment.message_id, attachment.message_domain),
-                )
-                if attachment is not None
-                and attachment.message_id is not None
-                and attachment.message_domain is not None
-                else None
-            )
-            channel = (
-                await session.get(Channel, (message.channel_id, message.channel_domain))
-                if message is not None
-                else None
-            )
-            if attachment is not None and message is not None and channel is not None:
-                payload = attachment_update_payload(
-                    attachment,
-                    message_id=message.id,
-                    message_domain=message.origin_domain,
-                    channel_id=channel.id,
-                    channel_domain=channel.origin_domain,
-                )
-                if channel.guild_id is not None and channel.guild_domain is not None:
-                    await publish_dispatch(
-                        redis,
-                        guild_topic(channel.guild_domain, channel.guild_id),
-                        "ATTACHMENT_UPDATE",
-                        payload,
-                    )
-                else:
-                    participants = await session.execute(
-                        select(DMParticipant.user_id, DMParticipant.user_domain).where(
-                            DMParticipant.conversation_id == channel.id,
-                            DMParticipant.conversation_domain == channel.origin_domain,
-                            DMParticipant.user_domain == settings.domain,
-                        )
-                    )
-                    for user_id, user_domain in participants:
-                        await publish_dispatch(
-                            redis,
-                            user_topic(user_domain, user_id),
-                            "ATTACHMENT_UPDATE",
-                            payload,
-                        )
+            if attachment is not None:
+                await _publish_attachment_update(session, redis, settings, attachment)
             if private_response is not None and private_interaction is not None:
                 await publish_interaction_response_event(
                     redis,
@@ -2881,21 +2955,23 @@ async def _run_media_process(
 @broker.task(task_name="media.process", retry_on_error=True, max_retries=3)
 @observed_job("media.process")
 async def media_process(attachment_id: int, origin_domain: str) -> str:
-    return await _run_media_process(
-        attachment_id,
-        origin_domain,
-        allow_slow_animation=False,
-    )
+    async with _media_slot:
+        return await _run_media_process(
+            attachment_id,
+            origin_domain,
+            allow_slow_animation=False,
+        )
 
 
 @broker.task(task_name="media.process_animation", retry_on_error=True, max_retries=5)
 @observed_job("media.process_animation")
 async def media_process_animation(attachment_id: int, origin_domain: str) -> str:
-    return await _run_media_process(
-        attachment_id,
-        origin_domain,
-        allow_slow_animation=True,
-    )
+    async with _media_slot:
+        return await _run_media_process(
+            attachment_id,
+            origin_domain,
+            allow_slow_animation=True,
+        )
 
 
 async def expire_federated_interaction_attachment_grants(
@@ -3525,6 +3601,38 @@ async def media_terminal_tombstone_sweep(after_attachment_id: int = 0) -> int:
     finally:
         if redis is not None:
             await redis.aclose()
+        await engine.dispose()
+
+
+@broker.task(task_name="media.blob_backfill", schedule=[{"cron": "*/5 * * * *"}])
+@observed_job("media.blob_backfill")
+async def media_blob_backfill() -> int:
+    from app.media.blobs import backfill
+    from app.media.storage import S3Storage
+
+    settings = get_settings()
+    engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    try:
+        async with factory() as session:
+            return await backfill(session, settings, S3Storage(settings), limit=20, redis=redis)
+    finally:
+        await redis.aclose()
+        await engine.dispose()
+
+
+@broker.task(task_name="media.blob_gc", schedule=[{"cron": "* * * * *"}])
+@observed_job("media.blob_gc")
+async def media_blob_gc() -> int:
+    from app.media.blobs import sweep_blobs
+    from app.media.storage import S3Storage
+
+    settings = get_settings()
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    try:
+        async with sessionmaker() as session:
+            return await sweep_blobs(session, settings, S3Storage(settings))
+    finally:
         await engine.dispose()
 
 

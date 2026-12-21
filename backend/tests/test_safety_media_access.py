@@ -55,12 +55,22 @@ def test_private_or_ambiguous_object_paths_never_pass(path):
 
 
 @pytest.mark.asyncio
-async def test_already_issued_read_is_rechecked_after_review_without_object_deletion():
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/attachments/home.test/1/clean/hash/original",
+        "/derived/home.test/1/h264.mp4",
+        f"/attachments/home.test/blobs/{'a' * 32}/original",
+        f"/derived/home.test/blobs/{'b' * 32}/poster.webp",
+        f"/derived/home.test/blobs/{'c' * 32}/h264.mp4",
+    ],
+)
+async def test_already_issued_read_is_rechecked_after_review_without_object_deletion(path):
     session = AsyncMock()
     row = attachment()
     session.scalars.return_value = [row]
     session.scalar.return_value = None
-    target = public_object("/attachments/home.test/1/clean/hash/original", config())
+    target = public_object(path, config())
     assert await object_readable(session, config(), target)
     # The same live object and URL must stop working as soon as review commits.
     session.scalar.return_value = 42

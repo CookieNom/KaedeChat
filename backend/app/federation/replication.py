@@ -559,6 +559,15 @@ def sanitized_remote_variants(raw: object, *, max_bytes: int) -> dict[str, Any]:
         raise ValueError("attachment variants are invalid")
     rendered: dict[str, Any] = {}
     for name, metadata in raw.items():
+        if name == "h264":
+            # Optional hints must never make the original message undeliverable.
+            from app.federation.video import playback_metadata
+
+            if isinstance(metadata, dict) and metadata.get("content_type") == "video/mp4":
+                copy = playback_metadata(metadata.get("size"), max_bytes)
+                if copy:
+                    rendered[name] = copy
+            continue
         if name not in REMOTE_MEDIA_VARIANTS:
             continue
         if not isinstance(metadata, dict) or len(metadata) > 16:
@@ -858,6 +867,8 @@ async def replicate_message_attachments(
                 existing.message_domain,
             ) != (message.id, message.origin_domain):
                 raise ValueError("attachment is already bound to another message")
+            if origin != settings.domain and "h264" in variants and "h264" not in existing.variants:
+                existing.variants = {**existing.variants, "h264": variants["h264"]}
             existing.message_id = message.id
             existing.message_domain = message.origin_domain
         rendered.append(existing)

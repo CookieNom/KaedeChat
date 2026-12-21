@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync, tick } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import MediaViewer from './MediaViewer.svelte';
 import VideoPlayer from './VideoPlayer.svelte';
 import type { Attachment } from '$lib/chat/types';
@@ -163,6 +164,105 @@ describe('media viewer zoom', () => {
     expect(target.querySelector('[role="status"]')).toBeNull();
     expect(video.controls).toBe(true);
     expect(video.classList.contains('is-loading')).toBe(false);
+  });
+
+  it('switches a playing MOV to the published MP4 and downloads the selected quality', async () => {
+    const original = {
+      id: '1',
+      origin_domain: 'chat.example',
+      filename: 'clip.mov',
+      content_type: 'video/quicktime',
+      size: 7500000,
+      scan_status: 'clean',
+      variants: {}
+    } as Attachment;
+    const active = new SvelteMap([['clip', original]]);
+    component = mount(MediaViewer, {
+      target: document.body,
+      props: {
+        get attachment() {
+          return active.get('clip')!;
+        },
+        onClose() {}
+      }
+    });
+    flushSync();
+    const video = document.querySelector('video')!;
+    const download = document.querySelector<HTMLButtonElement>('button[aria-label="Download"]')!;
+    expect(video.getAttribute('src')).toBe('/media/1/original');
+    expect(document.querySelector('select')).toBeNull();
+    Object.defineProperties(video, { paused: { value: false }, videoWidth: { value: 720 } });
+    video.currentTime = 2.3;
+    const play = vi.spyOn(video, 'play').mockResolvedValue();
+    active.set('clip', {
+      ...original,
+      variants: { h264: { content_type: 'video/mp4', size: 1300000 } }
+    });
+    flushSync();
+    expect(video.getAttribute('src')).toBe('/media/chat.example/1/h264');
+    video.currentTime = 0;
+    video.dispatchEvent(new Event('loadedmetadata'));
+    expect(video.currentTime).toBe(2.3);
+    expect(play).toHaveBeenCalledOnce();
+    const selector = document.querySelector('select')!;
+    expect(selector.value).toBe('standard');
+    download.click();
+    await tick();
+    expect(downloadAuthenticatedMedia).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: '/media/chat.example/1/h264', contentType: 'video/mp4' }),
+      'clip.mp4'
+    );
+    selector.value = 'source';
+    selector.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    expect(video.getAttribute('src')).toBe('/media/1/original');
+    download.click();
+    await tick();
+    expect(downloadAuthenticatedMedia).toHaveBeenLastCalledWith(
+      expect.objectContaining({ path: '/media/1/original', contentType: 'video/quicktime' }),
+      'clip.mov'
+    );
+    selector.value = 'standard';
+    selector.dispatchEvent(new Event('change', { bubbles: true }));
+    flushSync();
+    video.dispatchEvent(new Event('error'));
+    flushSync();
+    expect(video.getAttribute('src')).toBe('/media/1/original');
+    expect(selector.value).toBe('source');
+  });
+
+  it('reuses the local MOV for desktop fallback when only audio loads', async () => {
+    const path = '/media/chat.example/5/original';
+    const size = 7600000;
+    vi.stubGlobal('__TAURI__', { core: { invoke: vi.fn() } });
+    const canPlay = vi.spyOn(HTMLMediaElement.prototype, 'canPlayType').mockReturnValue('');
+    vi.mocked(openHevc).mockClear().mockResolvedValueOnce(null);
+    vi.mocked(authenticatedMedia).mockImplementationOnce((node) => {
+      node.setAttribute('src', 'blob:original');
+      return { destroy() {} } as ReturnType<typeof authenticatedMedia>;
+    });
+    try {
+      component = mount(VideoPlayer, {
+        target: document.body,
+        props: { authenticated: { path, size, contentType: 'video/quicktime' } }
+      });
+      flushSync();
+      const video = document.querySelector('video')!;
+      expect(video.getAttribute('src')).toBe('blob:original');
+      expect(openHevc).not.toHaveBeenCalled();
+      Object.defineProperty(video, 'videoWidth', { value: 0 });
+      video.dispatchEvent(new Event('loadedmetadata'));
+      await vi.waitFor(() =>
+        expect(openHevc).toHaveBeenCalledExactlyOnceWith(
+          'blob:original',
+          size,
+          expect.any(AbortSignal)
+        )
+      );
+    } finally {
+      canPlay.mockRestore();
+      vi.unstubAllGlobals();
+    }
   });
 
   it.each(['error', 'loadedmetadata'])(

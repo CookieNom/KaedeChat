@@ -6,12 +6,13 @@ import binascii
 import hashlib
 import hmac
 import json
+import re
 import zlib
 from collections.abc import Callable, Coroutine
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from typing import Any, cast
-from urllib.parse import urljoin, urlsplit, urlunsplit
+from urllib.parse import parse_qs, urlencode, urljoin, urlsplit, urlunsplit
 
 import anyio
 import httpx
@@ -33,7 +34,7 @@ from app.federation.network import (
 router = APIRouter(prefix="/api/v1/link-previews", tags=["link previews"])
 
 MAX_URL_LENGTH = 2048
-MAX_HTML_BYTES = 512 * 1024
+MAX_HTML_BYTES = 1024 * 1024
 MAX_OEMBED_BYTES = 64 * 1024
 MAX_MEDIA_BYTES = 15 * 1024 * 1024
 MAX_CACHED_MEDIA_BYTES = 1024 * 1024
@@ -627,8 +628,41 @@ async def _format_preview_response(
     return result
 
 
+def _youtube_oembed_url(url: str) -> str | None:
+    parsed = urlsplit(url)
+    path = parsed.path.removesuffix("/")
+    if parsed.hostname == "youtu.be":
+        video_id = path.removeprefix("/")
+    elif parsed.hostname in {
+        "youtube.com",
+        "www.youtube.com",
+        "m.youtube.com",
+        "music.youtube.com",
+    }:
+        if path == "/watch":
+            video_id = parse_qs(parsed.query).get("v", [""])[0]
+        elif path.startswith(("/shorts/", "/live/", "/embed/")):
+            video_id = path.split("/", 2)[2]
+        else:
+            return None
+    else:
+        return None
+    if not re.fullmatch(r"[A-Za-z0-9_-]{11}", video_id):
+        return None
+    watch_url = f"https://www.youtube.com/watch?v={video_id}"
+    return "https://www.youtube.com/oembed?" + urlencode({"url": watch_url, "format": "json"})
+
+
 async def _resolve_and_cache_preview(redis: Redis, url: str) -> dict[str, object] | None:
     cache_key = _preview_cache_key(url)
+    # YouTube can put all preview tags beyond the bounded HTML prefix.
+    if oembed_url := _youtube_oembed_url(url):
+        youtube = await fetch_oembed_metadata(oembed_url, url)
+        if youtube.get("title") or youtube.get("media_source"):
+            preview: dict[str, object] = {"url": url, **youtube}
+            await redis.set(cache_key, json.dumps(preview), ex=PREVIEW_CACHE_SECONDS)
+            return preview
+
     try:
         fetched = await fetch_preview_target(url)
     except (FederationNetworkError, httpx.HTTPError, ValueError):

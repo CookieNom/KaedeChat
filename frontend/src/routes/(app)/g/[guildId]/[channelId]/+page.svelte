@@ -2,6 +2,8 @@
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
   let reportTarget = $state<{ ref: string; name: string } | null>(null);
   let reportedRef = $state('');
+  let postMenu = $state<ReportMenu>();
+  import ReportMenu from '$lib/components/ReportMenu.svelte';
   let saveNotice = $state('');
   import { guildLandingPath, rememberGuildChannel } from '$lib/navigation/guild-landing';
   import { presenceControl } from '$lib/stores/presence.svelte';
@@ -6503,7 +6505,10 @@
     name={reportTarget.name}
     target={{ type: 'forum_post', ref: reportTarget.ref }}
     onClose={(submitted) => {
-      if (submitted && reportTarget) reportedRef = reportTarget.ref;
+      if (submitted && reportTarget) {
+        reportedRef = reportTarget.ref;
+        saveNotice = $t('report_submitted');
+      }
       reportTarget = null;
     }}
   />
@@ -7412,7 +7417,25 @@
           class="thread-conversation"
         >
           {#if guild && channel && isThreadChannel(channel)}
+            {@const reportPost = () => {
+              reportTarget = { ref: entityKey(channel), name: channel.name ?? '' };
+            }}
+            {#if forumParent}
+              <ReportMenu
+                bind:this={postMenu}
+                contextOnly
+                label={$t('forum_post_menu', { name: channel.name ?? $t('ui_post_a5554622') })}
+                action={reportedRef === entityKey(channel)
+                  ? $t('report_submitted')
+                  : $t('report_forum_post')}
+                disabled={reportedRef === entityKey(channel)}
+                onReport={reportPost}
+              />
+            {/if}
             <ThreadHeader
+              onPostContextMenu={(event) => postMenu?.open(event)}
+              reported={reportedRef === entityKey(channel)}
+              onReport={reportPost}
               {guild}
               thread={channel}
               parent={parentChannel}
@@ -7477,23 +7500,15 @@
             {/snippet}
             {#snippet threadStarterHeader()}
               {#if forumParent && channel && isThreadChannel(channel)}
-                <section class="forum-post-intro" aria-labelledby="forum-post-title">
+                <section
+                  oncontextmenu={(event) => postMenu?.open(event)}
+                  class="forum-post-intro"
+                  aria-labelledby="forum-post-title"
+                >
                   <span class="forum-post-intro-mark" aria-hidden="true">
                     <Icon name="message" size={30} />
                   </span>
                   <h1 id="forum-post-title">{channel.name}</h1>
-                  {#if reportedRef === entityKey(channel)}
-                    <span role="status">{$t('report_submitted')}</span>
-                  {:else}
-                    <button
-                      class="secondary-button"
-                      type="button"
-                      style="justify-self:start"
-                      onclick={() =>
-                        (reportTarget = { ref: entityKey(channel), name: channel.name ?? '' })}
-                      >{$t('report_forum_post')}</button
-                    >
-                  {/if}
                   {#if forumAppliedTags.length}
                     <div class="forum-post-tag-list" aria-label={$t('ui_post_tags_cfa09b7e')}>
                       {#each forumAppliedTags as tag (tag.id)}

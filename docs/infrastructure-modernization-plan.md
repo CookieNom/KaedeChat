@@ -1,6 +1,6 @@
 # Infrastructure modernization plan
 
-**Proposed design, revised 2026-12-19.** This plan describes future work.
+**Proposed design, revised 2026-12-21.** This plan describes future work.
 The [operator guide](operator.md) covers the running system. The original
 research dates from 2026-10-27. Treat version numbers as candidates until
 the release tests pass.
@@ -26,7 +26,8 @@ is a future extension of Production.
 - Require successful upgrade, recovery and migration drills before release.
   The [release criteria](#12-single-region-release) apply to the whole system.
 
-[Profiles](#2-profiles-and-ownership) · [Providers](#3-infrastructure-providers) ·
+[Profiles](#2-profiles-and-ownership) · [Worker pools](#worker-pools-and-scanners) ·
+[Providers](#3-infrastructure-providers) ·
 [Platform](#4-provisioning-and-kubernetes-platform) · [Rollouts](#5-shared-deployment-engine) ·
 [Existing instances](#migrating-existing-instances) ·
 [Compose](#6-community-with-docker-compose) · [Tilt](#7-development-and-tilt) ·
@@ -43,6 +44,7 @@ nginx and Certbot outside the cluster.
 |---|---|
 | Manifests | [stack.py](../deploy/kubernetes/stack.py) renders a Kubernetes `List` for production and Tilt. [Third-party images](../deploy/kubernetes/stack.py#L23-L34) use tags. |
 | Configuration | [Role mapping](../deploy/kubernetes/stack.py#L179-L197) combines [key lists](../deploy/kubernetes/environment-keys.json), aliases and derived values. Preflight receives the entire environment. |
+| Background work | One [worker Deployment](../deploy/kubernetes/stack.py#L425-L458) serves a shared Taskiq stream. Each process also starts a [video poller](../backend/app/tasks.py#L273-L278) when encoding is enabled. ClamAV already runs separately. |
 | Edge and voice | [Caddy](../deploy/Caddyfile) trusts a header from [host nginx](../deploy/nginx/kaede.conf.example). The renderer [rewrites routes and builds loopback bridges](../deploy/kubernetes/stack.py#L494-L553). [LiveKit](../deploy/kubernetes/stack.py#L591-L643) uses host networking and host TURN certificates. |
 | Storage | PostgreSQL runs in a `postgres:16.14-alpine` StatefulSet. All claims share a class and size, typically on one node with `local-path`. [Backups are manual](operator.md#backup-and-restore-boundary). |
 | Images | [manage.py](../deploy/kubernetes/manage.py#L153-L202) builds, imports into K3s or pushes to a registry. Image tags include a digest of the environment. The [frontend build](../frontend/Dockerfile#L41-L62) embeds media origins, addressing, bucket, landing and legal settings. |
@@ -67,6 +69,7 @@ while the original can still act for that identity.
 |---|---|---|---|
 | Purpose | Self-hosting on one server | Local development and federation tests | Single-region service on one or several nodes |
 | Runtime | Docker Compose | K3s in k3d with Tilt | Kubernetes, managed K3s or an existing cluster |
+| Workers | One combined pool | Combined by default, split for testing | Configurable pools with independent placement and scaling |
 | Images | Signed releases by digest | Local builds with hot reload | Signed releases by digest |
 | PostgreSQL | Official PostgreSQL container | One CloudNativePG instance | CloudNativePG (CNPG), one instance or three for HA |
 | Objects | Garage or external S3 | Fixture Garage | Garage or external S3 |
@@ -124,6 +127,128 @@ Keep infrastructure inputs and deployment-only fields separate.
 - Share signed `release.json` metadata and Caddy application routes. Keep TLS,
   trusted proxies, network policy, RBAC, storage and scheduling specific to
   the runtime.
+
+### Worker pools and scanners
+
+Ship configurable worker pools in the first single-region release. A **role**
+defines the work a process can do. A **pool** groups roles into one Kubernetes
+Deployment using the shared backend image. Operators name the pools and can
+move any role into its own pool without rebuilding the image.
+
+Default to one combined pool on small installations. Preserve the current
+layout when [adopting existing instances](#migrating-existing-instances).
+For new multi-node installations, recommend separate media and video pools
+so encoding jobs cannot occupy the workers handling chat. Offer a dedicated
+PhotoDNA service when matching is enabled. Keep one scheduler per instance
+across all layouts.
+
+#### Worker roles
+
+Map each [Taskiq task](../backend/app/tasks.py) to one role in the service
+catalog. The table also includes work that currently runs inside another
+task or in a background loop.
+
+| Role | Responsibility |
+|---|---|
+| `chat` | Profiles, presence updates, mentions, polls, message projections, threads, scheduled events and announcements |
+| `maintenance` | Account cleanup, moderation expiry, cache warming, database partitions and general retention |
+| `federation` | Peer delivery, outbox retries, history and guild sync, profile refresh and playback notifications |
+| `bots` | Bot interaction dispatch, expiry, lease recovery and tracker dispatch |
+| `voice` | Room cleanup, replication and stage lifecycle |
+| `push` | Mobile notification fanout, relay outbox and enabled provider delivery |
+| `email` | Email outbox and retries |
+| `search` | Index updates, backfill and reconciliation with Meilisearch |
+| `media` | Uploads, scan coordination, video posters, retries, blob deduplication and backfill, object and cache cleanup |
+| `image` | Image renditions, thumbnails and sticker transformations |
+| `animation` | Deferred multi-frame image processing |
+| `background-removal` | Optional ONNX sticker processing with the rembg model |
+| `video` | FFmpeg playback encoding from the PostgreSQL queue |
+| `safety` | Evidence retries, confirmed removals and evidence retention |
+
+Keep [RTC webhooks, voice coordination and extension callbacks](../backend/app/main.py#L142-L157)
+in the API and [presence cleanup](../backend/app/gateway.py#L890-L894) in the
+gateway. Assigning the `voice` role only moves its queued tasks.
+
+#### Example Production configuration
+
+This proposed `kaede.yaml` excerpt assumes all optional roles are enabled.
+To combine encoding with other media work, add `video` to `media.roles` and
+remove the `encoders` pool. Scanner placement is independent.
+
+```yaml
+workers:
+  general:
+    roles: [chat, maintenance, bots, voice, email, search]
+    replicas: 2
+  media:
+    roles: [media, image, animation, background-removal]
+    replicas: 2
+  encoders:
+    roles: [video]
+    replicas: 2
+  federation:
+    roles: [federation]
+    replicas: 2
+  notifications:
+    roles: [push]
+    replicas: 1
+  safety:
+    roles: [safety]
+    replicas: 1
+
+scanners:
+  clamav:
+    replicas: 1
+  photodna:
+    mode: dedicated
+    replicas: 1
+```
+
+- With no `workers` override, assign every enabled role to one pool. For
+  explicit layouts, reject unknown roles, duplicate or missing assignments,
+  empty pools and replica counts below one. Show the resolved assignments
+  in `kaedectl plan`. Flag new roles during upgrades.
+- Configure replicas, process concurrency, CPU, memory, temporary storage
+  requests and limits, node selectors and tolerations per pool. Verify node
+  capacity and required mounts, including model access on every eligible
+  node. Size scratch space per [concurrent encode](operator.md#video-playback-copies).
+- Derive startup checks, Secrets, mounts and NetworkPolicies from the union
+  of a pool's roles. Show the access added by grouping roles. Isolate roles
+  that must not share credentials. On relay hosts, mount provider keys only
+  in the container running `push`.
+
+#### Routing and media processing
+
+- Give each Taskiq role a stable Dragonfly stream with a single consumer
+  group. A pool consumes its assigned streams. Route direct sends, retries,
+  sweeps and scheduled work through the same catalog. The [broker](../backend/app/core/task_worker.py)
+  deletes acknowledged entries, so independent groups cannot safely share
+  one stream. Preserve pending work on cancellation and reclaim it on restart.
+- Only processes assigned `video` poll the [PostgreSQL queue](../backend/app/media/video_queue.py).
+  Keep `KAEDE_MEDIA_VIDEO_ENCODE_SLOTS` consistent across producers and
+  consumers as the instance-wide cap. Zero also disables enqueueing. Preserve
+  claim expiry, stale-result checks and completion notifications.
+- Extract the [inline image transformations](../backend/app/media/jobs.py#L488-L511)
+  into retryable stages. Pass immutable object references and the digest of
+  the scanned bytes. Never reread a writable staging key for a detached
+  transform. Recheck deletion, moderation and digest revocation before
+  publishing results. Preserve shared blob references during retries.
+
+#### Scanner placement
+
+Keep [ClamAV](../deploy/kubernetes/stack.py#L336-L343) as a private service
+on TCP 3310 with its own resources and signature storage. Scan eligible
+plaintext on both [local uploads](../backend/app/media/jobs.py#L359-L403)
+and [federated fetches](../backend/app/api/media.py#L2423-L2487). Check
+readiness and signature freshness independently of worker health.
+
+Support embedded PhotoDNA for combined installations. In dedicated mode,
+route both callers through an authenticated internal service. Mount the
+licensed SDK read-only and supply the subscription key only to scanner
+pods. Run SDK preflight there. Preserve [still-image and animation limits](../backend/app/media/photodna.py#L411-L463)
+across replicas. Only hashes go to the provider. Keep case handling and
+evidence storage with Kaede. If a required verdict is unavailable, keep
+uploads inaccessible for retry and block remote delivery.
 
 ## 3. Infrastructure providers
 
@@ -318,13 +443,13 @@ the database revision before resuming.
    `storage-init`. Bootstrap a new identity only on a fresh install.
    Online upgrades retain the [advisory lock, timeouts and live head checks](../backend/migrations/env.py#L55-L81)
    and omit bootstrap writes.
-5. Roll out workers before API producers, then gateway, a single scheduler,
-   edge and frontend. Wait for readiness at each step. Check discovery and
-   the edge through the maintenance bypass before reopening traffic. Record
-   success in `kaede-release` or equivalent local release metadata. Keep
-   previous images and configuration revisions available for recovery.
-   Exercise login, message delivery and uploads with test accounts in
-   release rehearsals.
+5. Verify scanners and roll out all worker pools before API producers, then
+   gateway, a single scheduler, edge and frontend. Wait for readiness at
+   each step. Check discovery and the edge through the maintenance bypass
+   before reopening traffic. Record success in `kaede-release` or equivalent
+   local release metadata. Keep previous images and configuration revisions
+   available for recovery. Exercise login, message delivery and uploads with
+   test accounts in release rehearsals.
 
 | Path | Preconditions and recovery |
 |---|---|
@@ -337,6 +462,25 @@ If new writes have been accepted since the backup, identify and reconcile
 them before any restore cutover. `rollback` applies the same compatibility
 checks as automatic recovery. It must refuse an unsafe rollback even with
 `--yes`.
+
+### Changing worker pools
+
+1. Preview [role assignments](#worker-pools-and-scanners), placement,
+   resource changes and credential access. Use the service catalog and
+   workload labels to find every pool during rollout, backup and recovery.
+2. When leaving the legacy shared stream, start the new consumers before
+   switching producers, including the scheduler and workers that publish
+   follow-up tasks. Keep a compatible consumer for the old stream until
+   queued, pending and retried work has drained. Require maintenance if
+   old and new handlers cannot coexist safely.
+3. For later splits or merges, start the destination consumers on the
+   existing role streams, verify readiness, then stop new claims on the
+   retiring replicas. Finish active jobs or let their leases expire for
+   retry. Moving a role leaves its backlog in place. Remove obsolete
+   workloads and access only after verifying delivery.
+4. On failure, restore the previous compatible assignment. Keep consumers
+   for any streams that still hold work. Verify that retries cannot repeat
+   external effects and that only one scheduler is active.
 
 ### Migrating existing instances
 
@@ -377,14 +521,16 @@ workflow. Until it ships, follow the [current operator guide](operator.md).
    configuration and release history. Retain the [`kaede` field manager](../deploy/kubernetes/manage.py#L95-L106)
    and existing Secret references. Require unchanged workloads and volume
    bindings, healthy services and an empty `kaedectl plan` against the
-   imported release. Skip Pulumi, schema migrations and cluster changes.
+   imported release. Preserve the combined worker, current queue and scanner
+   placement. Skip Pulumi, schema migrations and cluster changes.
 5. **Move to signed releases.** Match the deployed revision and migration
    history to a supported upgrade path. Identify any intermediate releases
    and [release-specific prerequisites](operator.md#release-specific-migrations)
    before scheduling downtime. Run the first `kaedectl upgrade` manually
    using the [rollout procedure](#rollout-and-failure-handling). Schedule
-   [CNPG import](#postgresql-and-object-storage) and any edge or network
-   changes as separate operations with their own recovery points.
+   [worker pool changes](#changing-worker-pools), [CNPG import](#postgresql-and-object-storage)
+   and any edge or network changes as separate operations with their own
+   recovery points.
 
 #### Move a legacy Compose installation
 
@@ -487,6 +633,7 @@ flowchart LR
   W --> DF
   S[Scheduler] --> DF
   W --> CL[ClamAV]
+  API --> CL
 ```
 
 - Keep database, broker, scanner, bundled search and Garage ports private.
@@ -772,10 +919,10 @@ archive. The [existing backup boundary](operator.md#backup-and-restore-boundary)
 applies to the whole instance.
 
 1. For a consistent set, enter maintenance, block new requests and uploads,
-   drain or expire outstanding presigned writes, stop API, gateway, workers
-   and scheduler, and verify all writers have stopped. A scheduled online
-   alternative must demonstrate the same cross-store consistency. Show any
-   required interruption when scheduling.
+   drain or expire outstanding presigned writes, stop the scheduler, API,
+   gateway and every worker pool, and verify all writers have stopped.
+   A scheduled online alternative must demonstrate the same cross-store
+   consistency. Show any required interruption when scheduling.
 2. Capture a custom-format `pg_dump`, Dragonfly snapshot, S3 API copy or
    recoverable version inventory of the attachment, derived and remote-cache
    buckets, release identity, configuration and credentials. Include the
@@ -831,6 +978,8 @@ setup, unattended use and optional infrastructure projects.
   Export root material only through a protected recovery procedure.
 - `doctor` checks DNS, reachability, certificates, disk, clock skew, actual
   readiness, schema head, backup age, queue health and voice connectivity.
+  Report ready replicas per pool, backlog and oldest pending job per role,
+  active video slots and scanner health. Resolve `logs <role>` to its pool.
   Explain a failed check and name the next command. Support bundles exclude
   credentials, private media and signed URLs.
 
@@ -857,7 +1006,7 @@ everything else. Keep `deploy --build` and local K3s imports for forks.
 
 ## 12. Single-region release
 
-Run these seven workstreams in parallel against one release candidate.
+Run these eight workstreams in parallel against one release candidate.
 Agree first on the service catalog, signed release format, capability
 records and backup format. Use fixtures until real artifacts are available.
 Integrate and test them together before publication.
@@ -865,6 +1014,7 @@ Integrate and test them together before publication.
 | Workstream | Deliverable and acceptance criteria |
 |---|---|
 | Application portability | Prove equivalent production, dev and federation renders before changing behavior. Pass role isolation tests and run one image on two differently configured instances. Preserve Tilt hot reload and all acceptance targets. |
+| Worker pools | Verify every task has a route. [Split and merge pools](#changing-worker-pools) with pending work, interrupt the handover and check retries, scheduling, role access and rollback. Saturate encoders while measuring chat latency. Test scanner outages on local uploads and remote fetches, and revocation during delayed processing. |
 | Release engineering | Build both architectures, verify signatures and attestations on a clean host, test tampering and retention, and keep desktop updates functional. |
 | Deployment engine | Install via prompts and unattended input. Test import, concurrent invocations, interruption, failed migrations, safe rollback and unsafe rollback refusal on Compose and Kubernetes. |
 | Infrastructure | Exercise all section 3 targets. Test fresh provisioning, readiness, a second unchanged plan, upgrade and teardown of disposable resources. Test on real infrastructure before declaring support. Keep paid runs opt-in. |

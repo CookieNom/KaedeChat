@@ -392,7 +392,14 @@ def render(
             }
         if role == "worker":
             volumes["models"] = persistent("rembg-models", "/models/rembg")
-            env["REMBG_HOME"] = "/models/rembg"
+            env.update(
+                REMBG_HOME="/models/rembg",
+                VIPS_CONCURRENCY="2",
+                OPENBLAS_NUM_THREADS="1",
+                OMP_NUM_THREADS="1",
+                MKL_NUM_THREADS="1",
+                MALLOC_ARENA_MAX="2",
+            )
         ports = [8000] if role == "api" else [8001] if role == "gateway" else []
         if ports:
             module = "app.main:app" if role == "api" else "app.gateway:app"
@@ -429,9 +436,13 @@ def render(
                     "taskiq scheduler app.scheduler:scheduler",
                     "/workspace/app",
                 ]
-            if role == "worker" and development:
-                command += ["--workers", "1"]
-                if reload:
+            if role == "worker":
+                command += [
+                    "--workers", "1" if development else "2",
+                    "--max-async-tasks", "8",
+                    "--max-prefetch", "2",
+                ]
+                if development and reload:
                     command += ["--reload"]
         obj = add(
             role,
@@ -453,6 +464,11 @@ def render(
             # A briefly started process must not evict healthy old replicas.
             obj["spec"]["minReadySeconds"] = 10
         container = obj["spec"]["template"]["spec"]["containers"][0]
+        if role == "worker" and not development:
+            container["resources"] = {
+                "requests": {"cpu": "500m", "memory": "1Gi"},
+                "limits": {"cpu": "4", "memory": "4Gi"},
+            }
         if ports:
             container["readinessProbe"] = {
                 "httpGet": {"path": "/health/ready", "port": ports[0]},

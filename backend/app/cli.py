@@ -420,6 +420,24 @@ def notify_update() -> None:
     typer.echo(f"Delivered {asyncio.run(run())} update notices")
 
 
+@cli.command("deduplicate-media")
+def deduplicate_media(limit: Annotated[int, typer.Option(min=1, max=10000)] = 100) -> None:
+    """Migrate a batch of existing duplicate local uploads into shared storage."""
+    from app.media.blobs import backfill
+    from app.media.storage import S3Storage
+
+    async def run() -> int:
+        settings = get_settings()
+        engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+        try:
+            async with factory() as session:
+                return await backfill(session, settings, S3Storage(settings), limit=limit)
+        finally:
+            await engine.dispose()
+
+    typer.echo(f"Migrated {asyncio.run(run())} attachments")
+
+
 def main() -> None:
     cli()
 

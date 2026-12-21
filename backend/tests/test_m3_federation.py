@@ -1410,11 +1410,20 @@ def test_remote_attachment_variants_are_fixed_and_sanitized() -> None:
                 "animated": True,
                 "duration_ms": 900,
             },
+            "h264": {"content_type": "video/mp4", "size": 512, "object_key": "untrusted"},
             "future_unrecognized_variant": {"arbitrary": "data"},
         },
         max_bytes=2048,
     )
-    assert set(variants) == {"thumbnail_128"}
+    assert set(variants) == {"thumbnail_128", "h264"}
+    assert variants["h264"] == {"content_type": "video/mp4", "size": 512}
+    for size in (False, -1, "20", 2049):
+        assert (
+            sanitized_remote_variants(
+                {"h264": {"content_type": "video/mp4", "size": size}}, max_bytes=2048
+            )
+            == {}
+        )
     assert "object_key" not in variants["thumbnail_128"]
     assert variants["thumbnail_128"]["animated"] is True
     assert variants["thumbnail_128"]["duration_ms"] == 900

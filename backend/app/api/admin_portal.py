@@ -92,6 +92,7 @@ from app.federation.security import (
     authenticate_federation,
     enforce_federation_route_rate_limit,
 )
+from app.media.blobs import storage_stats
 from app.media.digest_revocation import DIGEST_REVOCATION_STATUSES, valid_content_digest
 from app.media.processing import IMAGE_TYPES
 from app.media.schemas import AssetCommitRequest, UploadTicketRequest
@@ -790,6 +791,7 @@ async def administration_identity(
 async def administration_overview(
     principal: Annotated[AdminPrincipal, Depends(require_admin)],
     session: Annotated[AsyncSession, Depends(get_session)],
+    settings: Annotated[Settings, Depends(get_settings)],
 ) -> dict[str, int]:
     principal.require("admin.read")
     counts: dict[str, int] = {}
@@ -812,6 +814,7 @@ async def administration_overview(
                 *regular_report_conditions(),
             )
         counts[name] = int(await session.scalar(statement) or 0)
+    counts.update(await storage_stats(session, settings.domain))
     return counts
 
 

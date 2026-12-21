@@ -15,6 +15,7 @@ import 'package:kaede_mobile/src/domain/thread_permissions.dart';
 import 'package:kaede_mobile/src/e2ee/client.dart';
 import 'package:kaede_mobile/src/e2ee/media.dart';
 import 'package:kaede_mobile/src/features/chat/attachment_spoiler.dart';
+import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
@@ -864,6 +865,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
   final _selectedTags = <String>{};
   final _attachments = <_ForumAttachment>[];
   _ForumAttachment? _uploading;
+  var _pasting = false;
   var _busy = false;
   String? _error;
   String? _encryptedDraftKey;
@@ -897,27 +899,60 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
   void dispose() {
     _title.dispose();
     _message.dispose();
+    for (final attachment in _attachments) {
+      unawaited(attachment.deleteIfTemporary());
+    }
     super.dispose();
   }
 
-  Future<void> _pickFiles() async {
-    final before = _channel;
-    if (before == null ||
-        !canCreateForumPostNow(before, hasAttachments: true)) {
-      return;
+  bool get _canAddAttachment {
+    final channel = _channel;
+    return !_busy &&
+        _encryptedReservation == null &&
+        _attachments.length < 10 &&
+        channel != null &&
+        canCreateForumPostNow(channel, hasAttachments: true);
+  }
+
+  Future<void> _pasteImage() async {
+    if (_pasting || !_canAddAttachment) return;
+    setState(() {
+      _pasting = true;
+      _error = null;
+    });
+    try {
+      final file = await pasteClipboardImage();
+      final name = "image.${file.path.split('.').last}";
+      final attachment = _ForumAttachment(
+        name: name,
+        file: file,
+        contentType: _contentType(name),
+        temporary: true,
+      );
+      if (!mounted || !_canAddAttachment) {
+        await attachment.deleteIfTemporary();
+        return;
+      }
+      setState(() => _attachments.add(attachment));
+    } on Exception {
+      if (mounted) {
+        setState(() =>
+            _error = L10n.of(context).ui_could_not_add_that_file_0b187501);
+      }
+    } finally {
+      if (mounted) setState(() => _pasting = false);
     }
+  }
+
+  Future<void> _pickFiles() async {
+    if (_pasting || !_canAddAttachment) return;
     final result = await pickAttachments(
       context,
       allowMultiple: true,
       withData: false,
       withReadStream: false,
     );
-    if (result == null || !mounted) return;
-    final current = _channel;
-    if (current == null ||
-        !canCreateForumPostNow(current, hasAttachments: true)) {
-      return;
-    }
+    if (result == null || !mounted || !_canAddAttachment) return;
     final additions = <_ForumAttachment>[];
     for (final selected in result.files.take(10 - _attachments.length)) {
       if (selected.path case final path?) {
@@ -932,7 +967,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
   }
 
   Future<void> _post() async {
-    if (_busy) return;
+    if (_busy || _pasting) return;
     final forum = _channel;
     if (forum == null ||
         !canCreateForumPostNow(
@@ -1191,6 +1226,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
                       valueListenable: _message,
                       builder: (context, _, __) => ActionButton(
                         onPressed: _busy ||
+                                _pasting ||
                                 !canSubmitForumPost(
                                   title: _title.text,
                                   content: _message.text,
@@ -1254,6 +1290,12 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
               TextField(
                 key: ValueKey('forum-post-message'),
                 controller: _message,
+                contextMenuBuilder: (context, field) => composerContextMenu(
+                  context,
+                  field,
+                  onPasteImage:
+                      !_pasting && _canAddAttachment ? _pasteImage : null,
+                ),
                 minLines: 5,
                 maxLines: 12,
                 maxLength: 2000,
@@ -1338,8 +1380,10 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
                       tooltip: L10n.of(context).ui_remove_attachment_2d603512,
                       onPressed: _busy
                           ? null
-                          : () =>
-                              setState(() => _attachments.remove(attachment)),
+                          : () {
+                              setState(() => _attachments.remove(attachment));
+                              unawaited(attachment.deleteIfTemporary());
+                            },
                       icon: Icon(Icons.close_rounded),
                     ),
                   ),
@@ -1348,8 +1392,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
                 SizedBox(height: 10),
                 ActionButton(
                   kind: ActionButtonKind.outlined,
-                  onPressed:
-                      _busy || _attachments.length >= 10 ? null : _pickFiles,
+                  onPressed: _pasting || !_canAddAttachment ? null : _pickFiles,
                   icon: Icon(Icons.add_photo_alternate_outlined),
                   label: Text(L10n.of(context).ui_add_files_dd45c7bb),
                 ),
@@ -1371,11 +1414,17 @@ final class _ForumAttachment {
     required this.name,
     required this.file,
     required this.contentType,
+    this.temporary = false,
   });
 
   String name;
   final File file;
   final String contentType;
+  final bool temporary;
+
+  Future<void> deleteIfTemporary() async {
+    if (temporary && await file.exists()) await file.delete();
+  }
 }
 
 String _contentType(String filename) {

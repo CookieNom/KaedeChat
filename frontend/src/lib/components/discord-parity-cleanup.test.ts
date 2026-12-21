@@ -166,6 +166,7 @@ describe('Discord parity interactions', () => {
 
   it('closes forum posts and dismisses the post actions menu', async () => {
     const lock = vi.fn();
+    const report = vi.fn();
     const thread = {
       ...parent,
       id: '3',
@@ -191,6 +192,7 @@ describe('Discord parity interactions', () => {
         onInvitable: vi.fn(),
         onArchive: vi.fn(),
         onLock: lock,
+        onReport: report,
         onMemberChange: vi.fn(),
         onPin: vi.fn(),
         onTagsChange: vi.fn(),
@@ -218,6 +220,13 @@ describe('Discord parity interactions', () => {
     summary.click();
     button('Reopen Post').click();
     expect(lock.mock.calls).toEqual([[true], [false]]);
+    expect(menu.open).toBe(false);
+    component.$set({ canManage: false });
+    await tick();
+    summary.click();
+    expect(menu.open).toBe(true);
+    button('Report Post').click();
+    expect(report).toHaveBeenCalledOnce();
     expect(menu.open).toBe(false);
   });
 

@@ -21,6 +21,7 @@ from app.db.models import (
     RemoteMediaCache,
     RemoteMediaTombstone,
 )
+from app.media.blobs import shared
 from app.safety.models import ChildSafetyCase, ChildSafetyEvidence
 
 router = APIRouter(prefix="/api/v1/safety", include_in_schema=False)
@@ -43,11 +44,20 @@ def public_object(path: str, settings: Settings) -> tuple[str, str, int, str]:
         settings.media_remote_cache_bucket,
     } or domain in {"evidence", "scanning", "reviewed"}:
         raise ValueError("private object")
+    key = "/".join(parts[1:])
+    if domain == settings.domain and shared(key):
+        expected = (
+            settings.media_attachments_bucket
+            if parts[-1] == "original"
+            else settings.media_derived_bucket
+        )
+        if bucket != expected:
+            raise ValueError("incorrect blob bucket")
+        return bucket, key, 0, domain
     ref = EntityRef(f"{identifier}@{domain}")
     attachment_id, canonical_domain = ref.resolve(settings.domain)
     if str(attachment_id) != identifier or canonical_domain != domain:
         raise ValueError("noncanonical object")
-    key = "/".join(parts[1:])
     if "staging" in parts[3:] or "evidence" in parts[3:]:
         raise ValueError("private object")
     return bucket, key, attachment_id, domain
@@ -81,7 +91,7 @@ async def object_readable(
     session: AsyncSession, settings: Settings, target: tuple[str, str, int, str]
 ) -> bool:
     bucket, key, attachment_id, domain = target
-    refs = {f"{attachment_id}@{domain}"}
+    refs = {f"{attachment_id}@{domain}"} if attachment_id else set()
     parts = key.split("/")
     if bucket == settings.media_remote_cache_bucket and len(parts) == 4:
         if (
@@ -113,15 +123,27 @@ async def object_readable(
         # Authority history may intentionally have no local replica. An existing
         # replica's withdrawal still overrides an otherwise valid cache capability.
         return not await safety_blocked(session, refs)
+    if shared(key):
+        parts = [domain, "blobs", parts[-1]]
     if bucket == settings.media_derived_bucket and len(parts) == 3 and parts[2].endswith(".webp"):
         matches = Attachment.variants.contains({parts[2][:-5]: {"object_key": key}})
+    elif bucket == settings.media_derived_bucket and parts[2:] == ["h264.mp4"]:
+        matches = and_(
+            Attachment.variants.contains({"h264": {"object_key": key}}),
+            Attachment.encryption_mode == "plaintext",
+            Attachment.scan_status == "clean",
+        )
     elif bucket == settings.media_attachments_bucket:
         matches = Attachment.object_key == key
     else:
         return False
     # Shared/crossposted objects may outlive their original row. Look up the
     # actual object across all owners, rather than assuming its path is its owner.
-    attachments = list(await session.scalars(select(Attachment).where(matches)))
+    attachments = list(
+        await session.scalars(
+            select(Attachment).where(matches, Attachment.origin_domain == settings.domain)
+        )
+    )
     if not attachments:
         return False
     refs.update(f"{attachment.id}@{attachment.origin_domain}" for attachment in attachments)

@@ -329,13 +329,13 @@ export function attachmentMediaPath(
 export function dmHistoryAttachmentMediaPath(
   originDomain: string,
   attachmentId: string,
-  variant: 'original' | 'thumbnail_128' | 'thumbnail_512' | 'thumbnail_1024' | 'poster',
+  variant: 'original' | 'thumbnail_128' | 'thumbnail_512' | 'thumbnail_1024' | 'poster' | 'h264',
   value: string | null | undefined
 ): string | null {
   if (!isSafeSameOriginMediaPath(value)) return null;
   const parsed = new URL(value, 'https://kaede.invalid');
   const match =
-    /^\/api\/v1\/dms\/([^/]+)\/history-media\/([^/]+)\/([^/]+)\/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster)$/u.exec(
+    /^\/api\/v1\/dms\/([^/]+)\/history-media\/([^/]+)\/([^/]+)\/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$/u.exec(
       parsed.pathname
     );
   if (!match || match[4] !== variant || parsed.hash) return null;

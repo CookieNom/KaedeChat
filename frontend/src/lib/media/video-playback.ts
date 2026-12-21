@@ -34,8 +34,10 @@ export function playbackWithFallback(backends: Playback[], signal: AbortSignal):
       for (let index = preferred; ; index++) {
         signal.throwIfAborted();
         try {
-          for await (const sample of backends[index].samples(last ?? at)) {
-            if (last !== undefined && sample.timestamp <= last) {
+          // Exclude only the overlap when restarting with another backend.
+          const resumeAfter: number | undefined = last;
+          for await (const sample of backends[index].samples(resumeAfter ?? at)) {
+            if (resumeAfter !== undefined && sample.timestamp <= resumeAfter) {
               sample.close();
               continue;
             }
@@ -72,24 +74,24 @@ export class VideoPacing {
   private start?: number;
   private busy = 0;
   private headroom = 0;
-  private samples = 0;
   observe(ptsUs: number, elapsedMs: number) {
     if (this.start === undefined || ptsUs < this.start) {
       this.start = ptsUs;
       this.busy = 0;
       return;
     }
-    this.samples++;
     this.busy += elapsedMs;
     const span = (ptsUs - this.start) / 1000;
-    if (span < 300) return;
+    // React during preroll, then average over longer windows to avoid
+    // switching quality on an isolated slow frame.
+    if (span < (this.tier === 0 ? 150 : 400)) return;
     const load = this.busy / span;
     this.headroom = load < 0.38 ? this.headroom + span : 0;
     const previous = this.tier;
-    // Tier one keeps full resolution and limits output to about 30 fps.
-    // Lower-rate sources need the spatial reduction of tier two instead.
-    if (load > 0.95) {
-      const skipFirst = !this.tier && (load > 1.6 || (this.samples * 1000) / span < 40);
+    // Tiers change resolution only. Under severe pressure bypass the
+    // first resize, preserving every picture at the original cadence.
+    if (load > 0.98) {
+      const skipFirst = !this.tier && load > 1.5;
       this.tier = Math.min(3, this.tier + (skipFirst ? 2 : 1));
     } else if (this.headroom >= 2500) {
       this.tier = Math.max(0, this.tier - 1);
@@ -97,8 +99,29 @@ export class VideoPacing {
     }
     // A resize can rebuild FFmpeg's HDR lookup table. Exclude that one-time
     // setup from the next window or every switch can trigger another.
-    this.samples = 0;
     this.start = previous === this.tier ? ptsUs : undefined;
     this.busy = 0;
+  }
+}
+
+// AudioContext advances in chunks. Comparing every picture directly with
+// that quantized clock can alternate short and long holds on a steady display.
+// Advance on display timestamps, following sustained audio drift gradually.
+export class PresentationClock {
+  private previous?: number;
+  private time = 0;
+
+  sample(displayMs: number, audioTime: number) {
+    const delta = (displayMs - (this.previous ?? displayMs)) / 1000;
+    this.previous = displayMs;
+    const predicted = this.time + delta;
+    const drift = audioTime - predicted;
+    if (delta <= 0 || delta > 0.1 || Math.abs(drift) > 0.05) {
+      this.time = audioTime;
+    } else {
+      const correction = Math.max(0, Math.abs(drift) - 0.008);
+      this.time = predicted + Math.sign(drift) * Math.min(correction, delta * 0.025);
+    }
+    return this.time;
   }
 }

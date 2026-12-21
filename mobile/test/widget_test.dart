@@ -2382,6 +2382,43 @@ void main() {
     });
   });
 
+  test(
+      'only clean, ordinary video attachments can use the cached H.264 variant',
+      () {
+    final original = <String, Object?>{
+      'id': '79044282979201024',
+      'origin_domain': 'kaede.chat',
+      'content_type': 'video/quicktime',
+      'filename': 'test.mov',
+      'scan_status': 'clean',
+      'size': 5000,
+      'variants': {
+        'h264': {'size': 1600, 'content_type': 'video/mp4'}
+      },
+    };
+    final clip =
+        KaedeAttachment.fromJson(KaedeAttachment.fromJson(original).toJson());
+    expect(clip.hasOptimizedVideo, isTrue);
+    expect(clip.optimizedFilename, 'test.mp4');
+    expect(clip.filename, 'test.mov');
+    final path = attachmentMediaPath(clip.ref, optimizedVideo: true);
+    expect(path, '/media/kaede.chat/79044282979201024/h264');
+    expect(
+        shouldAttachKaedeAuthorization(
+            Uri.https('kaede.chat', path), Domain('kaede.chat')),
+        isTrue);
+    for (final changed in [
+      {'scan_status': 'encrypted'},
+      {'history_media_url': 'private'},
+      {'private_media_url': 'private'},
+      {'variants': null}
+    ]) {
+      expect(
+          KaedeAttachment.fromJson({...original, ...changed}).hasOptimizedVideo,
+          isFalse);
+    }
+  });
+
   test('attachment media URL includes the composite home reference', () {
     expect(
       attachmentMediaPath(EntityRef.parse('79044282979201024@kaede.chat')),
@@ -2396,6 +2433,23 @@ void main() {
     );
     const expired =
         '/api/v1/dms/43@home.example/history-media/50@kaede.chat/79044282979201024@kaede.chat/original?expires=1&token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO';
+    final playback = expired.replaceFirst('/original?', '/h264?');
+    expect(
+      attachmentMediaPath(
+        EntityRef.parse('79044282979201024@kaede.chat'),
+        optimizedVideo: true,
+        historyMediaUrl: playback,
+      ),
+      playback,
+    );
+    expect(
+      dmHistoryAttachmentMediaPath(
+        EntityRef.parse('79044282979201024@kaede.chat'),
+        'h264',
+        expired,
+      ),
+      isNull,
+    );
     expect(
       attachmentMediaPath(
         EntityRef.parse('79044282979201024@kaede.chat'),

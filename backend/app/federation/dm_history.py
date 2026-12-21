@@ -393,6 +393,18 @@ def _validated_attachment(
             message_ref=message_ref,
             attachment_ref=attachment_ref,
         )
+        if (
+            "h264" in variants
+            and encryption_mode == "plaintext"
+            and content_type.startswith("video/")
+        ):
+            rendered["history_h264_url"] = history_media_path(
+                settings,
+                conversation_ref=conversation_ref,
+                message_ref=message_ref,
+                attachment_ref=attachment_ref,
+                variant="h264",
+            )
     return rendered
 
 

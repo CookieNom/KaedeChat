@@ -1,7 +1,12 @@
 import type { VideoSample } from 'mediabunny';
 import { afterEach, expect, it, vi } from 'vitest';
 import { softwareFrame } from './video-decoders';
-import { playbackWithFallback, supportsHardware, VideoPacing } from './video-playback';
+import {
+  playbackWithFallback,
+  supportsHardware,
+  PresentationClock,
+  VideoPacing
+} from './video-playback';
 
 afterEach(() => vi.unstubAllGlobals());
 
@@ -104,22 +109,38 @@ it('responds to sustained transfer pressure and waits for stable headroom before
   const deliver = (count: number, duration: number, cost: number) => {
     for (let i = 0; i < count; i++) pacing.observe((pts += duration), cost);
   };
-  deliver(18, 16667, 20);
+  deliver(9, 16667, 20);
   expect(pacing.tier).toBe(1);
   // Reconfiguring the scaler is expensive once, not on each picture.
-  deliver(1, 33334, 750);
-  deliver(9, 33334, 18);
+  deliver(1, 16667, 750);
+  deliver(24, 16667, 12);
   expect(pacing.tier).toBe(1);
-  deliver(9, 33334, 40);
+  deliver(24, 16667, 19);
   expect(pacing.tier).toBe(2);
-  deliver(16, 50000, 12);
+  deliver(16, 33334, 10);
   expect(pacing.tier).toBe(2);
-  deliver(40, 50000, 12);
+  deliver(72, 33334, 10);
   expect(pacing.tier).toBe(1);
 });
 
-it('reduces resolution directly when an overloaded source is already below 30 fps', () => {
+it.each([
+  [50, 1],
+  [80, 2]
+])('selects a smaller output for 24 fps frames taking %i ms', (cost, tier) => {
   const pacing = new VideoPacing();
-  for (let i = 0; i < 10; i++) pacing.observe(i * 41667, 50);
-  expect(pacing.tier).toBe(2);
+  for (let i = 0; i < 10; i++) pacing.observe(i * 41667, cost);
+  expect(pacing.tier).toBe(tier);
 });
+
+it.each([30, 60])(
+  'presents %i fps evenly despite audio clock jitter and relocks after a stall',
+  (fps) => {
+    const clock = new PresentationClock();
+    const frames = Array.from({ length: 120 }, (_, i) => {
+      const audio = i / 60 + (i % 2 ? -0.003 : 0.003);
+      return Math.floor(clock.sample((i * 1000) / 60, audio) * fps);
+    });
+    expect(frames).toEqual(frames.map((_, i) => Math.floor((i * fps) / 60)));
+    expect(clock.sample(5000, 2.3)).toBe(2.3);
+  }
+);

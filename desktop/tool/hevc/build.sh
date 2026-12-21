@@ -77,6 +77,10 @@ if [[ ${1:-} == --wasm ]]; then
   exit 0
 fi
 
+# The native sidecar rebuilds scaling graphs as playback adapts. Keep one
+# HDR transform across size changes within its single decoder session.
+patch -d ffmpeg -p1 < "$source_dir/native-lut.patch"
+
 target=$(rustc -vV | tr -d '\r' | awk '/^host:/{print $2}')
 out="$root/desktop/tauri/src-tauri/kaede-hevc-$target"
 libs=(-lm -lpthread)

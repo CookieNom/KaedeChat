@@ -3364,6 +3364,42 @@ class Attachment(Base, FederatedIdMixin, TimestampMixin):
     )
 
 
+class MediaBlob(Base):
+    __tablename__ = "media_blobs"
+    object_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    # NULL permanently retires this generation before a retryable S3 delete.
+    fingerprint: Mapped[str | None] = mapped_column(String(64), unique=True)
+    variant: Mapped[str] = mapped_column(String(32))
+    size: Mapped[int] = mapped_column(BigInteger)
+    check_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class VideoEncode(Base):
+    __tablename__ = "video_encodes"
+    attachment_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    origin_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH), primary_key=True)
+    attempts: Mapped[int] = mapped_column(SmallInteger, server_default="0")
+    # Future values lease work to a single worker. NULL parks a permanent
+    # failure so opening the same attachment cannot trigger an encode loop.
+    run_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), server_default=func.now()
+    )
+    __table_args__ = (
+        ForeignKeyConstraint(
+            ["attachment_id", "origin_domain"],
+            ["attachments.id", "attachments.origin_domain"],
+            ondelete="CASCADE",
+        ),
+        Index(
+            "ix_video_encodes_due",
+            "origin_domain",
+            "run_at",
+            "attachment_id",
+            postgresql_where=text("run_at IS NOT NULL"),
+        ),
+    )
+
+
 class Reaction(Base):
     __tablename__ = "reactions"
     message_id: Mapped[int] = mapped_column(BigInteger)

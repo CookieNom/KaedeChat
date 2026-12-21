@@ -5,7 +5,12 @@
   import { assetUrl } from '$lib/media/assets';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import type { UserSummary } from '$lib/chat/types';
-  import { userDisplayName, isSystemUser, isApplicationUser } from '$lib/chat/users';
+  import {
+    userDisplayName,
+    isSystemUser,
+    SYSTEM_AVATAR_URL,
+    isApplicationUser
+  } from '$lib/chat/users';
   import { statusClock, statusText } from '$lib/chat/status';
   import { t } from '$lib/ui/locale';
   import BioField from './BioField.svelte';
@@ -41,7 +46,11 @@
   let form = $state<HTMLFormElement>();
   let brokenAvatarSrc = $state<string | null>(null);
   const avatarSrc = $derived(
-    user.avatar_hash ? assetUrl(user.avatar_hash, 'thumbnail_128', user) : ''
+    isSystemUser(user)
+      ? SYSTEM_AVATAR_URL
+      : user.avatar_hash
+        ? assetUrl(user.avatar_hash, 'thumbnail_128', user)
+        : ''
   );
   const status = $derived(statusText(user, $statusClock));
   const bubble = $derived(field === 'custom_status' ? draft.trim() : status);
@@ -284,6 +293,9 @@
     font-size: 1.6rem;
     color: white;
     font-weight: 800;
+  }
+  .face:has(> img) {
+    background: transparent;
   }
   .face img {
     width: 100%;

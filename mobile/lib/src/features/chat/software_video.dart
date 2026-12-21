@@ -6,9 +6,21 @@ import 'package:kaede_mobile/src/api/privacy_metadata.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:media_kit_video/media_kit_video.dart';
 
+typedef PlaybackSnapshot = ({Duration position, bool playing});
+
 /// Only opens a verified attachment on disk, including for encrypted messages.
 class SoftwareVideo extends StatefulWidget {
-  const SoftwareVideo({super.key, required this.file, required this.error});
+  const SoftwareVideo({
+    super.key,
+    required this.file,
+    required this.error,
+    this.resume,
+    this.onReady,
+    this.onError,
+  });
+  final PlaybackSnapshot? resume;
+  final VoidCallback? onError;
+  final void Function(PlaybackSnapshot Function())? onReady;
   final File file;
   final Widget error;
 
@@ -60,6 +72,7 @@ class _SoftwareVideoState extends State<SoftwareVideo> {
         'audio-file-auto': 'no',
         'cover-art-auto': 'no',
         'ordered-chapters': 'no',
+        'framedrop': 'no',
       }.entries) {
         if (!mounted || _failed) return;
         await native.setProperty(option.key, option.value);
@@ -84,6 +97,14 @@ class _SoftwareVideoState extends State<SoftwareVideo> {
       final controller = VideoController(player);
       setState(() => _controller = controller);
       await player.open(Media(widget.file.uri.toString()), play: false);
+      if (!mounted || _failed) return;
+      widget.onReady?.call(() =>
+          (position: player.state.position, playing: player.state.playing));
+      final resume = widget.resume;
+      if (resume != null) {
+        await player.seek(resume.position);
+        if (mounted && !_failed && resume.playing) await player.play();
+      }
     } on Object {
       _fail();
     }
@@ -93,6 +114,7 @@ class _SoftwareVideoState extends State<SoftwareVideo> {
     if (!mounted || _failed) return;
     _release();
     setState(() => _failed = true);
+    widget.onError?.call();
   }
 
   void _release() {

@@ -4,6 +4,7 @@
   import { canonicalReactionEmoji } from '$lib/chat/reactions';
   import { entityRef } from '$lib/chat/refs';
   import type { GuildMemberSummary, UserSummary } from '$lib/chat/types';
+  import { assetUrl } from '$lib/media/assets';
   import type { SaveComments, TrackerComment, TrackerField } from '$lib/task-tracker/types';
   import EmojiPicker from './EmojiPicker.svelte';
   import Markdown from './Markdown.svelte';
@@ -38,8 +39,11 @@
   let pending = $state(false);
   const text = $derived(editing === null ? thread.draft : editText);
   const blocked = $derived(disabled || pending);
+  function resolveUser(ref: string) {
+    return ref === me ? currentUser : people.find((u) => entityRef(u) === ref);
+  }
   function author(ref: string) {
-    const user = ref === me ? currentUser : people.find((u) => entityRef(u) === ref);
+    const user = resolveUser(ref);
     return user?.display_name || user?.username || ref;
   }
   function write(value: string) {
@@ -102,12 +106,23 @@
 <section aria-label={field.name}>
   <strong>{field.name} ({thread.saved.length})</strong>
   {#each thread.saved as comment, i (i)}
+    {@const user = resolveUser(comment.actor)}
+    {@const name = author(comment.actor)}
     <article>
       <header>
-        <span class="avatar" aria-hidden="true"
-          >{author(comment.actor).slice(0, 1).toUpperCase()}</span
-        >
-        <strong title={comment.actor}>{author(comment.actor)}</strong>
+        <span class="avatar" aria-hidden="true">
+          {name.slice(0, 1).toUpperCase()}
+          {#if user?.avatar_hash}
+            {#key user.avatar_hash}
+              <img
+                src={assetUrl(user.avatar_hash, 'thumbnail_128', user)}
+                alt=""
+                onerror={(event) => event.currentTarget.setAttribute('hidden', '')}
+              />
+            {/key}
+          {/if}
+        </span>
+        <strong title={comment.actor}>{name}</strong>
         <small>{new Date(comment.at).toLocaleString()}{comment.edited_at ? ' · edited' : ''}</small>
       </header>
       <Markdown content={comment.text} mentionUsers={people} />
@@ -276,6 +291,8 @@
     gap: 0.6rem;
   }
   .avatar {
+    position: relative;
+    overflow: hidden;
     color: var(--text);
     display: grid;
     place-items: center;
@@ -284,6 +301,17 @@
     border-radius: 50%;
     background: var(--surface-subtle);
     font-weight: 700;
+  }
+  .avatar img {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    background: var(--surface-subtle);
+  }
+  .avatar img:global([hidden]) {
+    display: none;
   }
   small {
     color: var(--text-muted);

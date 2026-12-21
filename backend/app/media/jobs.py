@@ -19,6 +19,7 @@ from app.db.models import (
     RemoteMediaOrphan,
     RemoteMediaTombstone,
 )
+from app.media import blobs
 from app.media.digest_revocation import (
     DIGEST_REVOCATION_STATUSES,
     try_lock_asset_digest,
@@ -56,6 +57,7 @@ from app.media.service import (
     original_object_key,
 )
 from app.media.storage import S3Storage, StorageError
+from app.media.video_queue import queue_video
 
 log = structlog.get_logger()
 _IMAGE_RENDER_LIMITER = anyio.CapacityLimiter(1)
@@ -69,6 +71,12 @@ STAGING_UPLOAD_COMPLETION_GRACE_SECONDS = 16 * 60
 
 class TerminalCommitPreparationError(Exception):
     """Prevent a failed terminal outbox write from becoming a media retry state."""
+
+
+async def delete_private_object(storage: S3Storage, bucket: str, key: str) -> None:
+    # Only the registry sweep may reclaim shared objects during ordinary cleanup.
+    if not blobs.shared(key):
+        await storage.delete(bucket, key)
 
 
 async def delete_terminal_attachment_objects(
@@ -91,7 +99,7 @@ async def delete_terminal_attachment_objects(
     complete = True
     for bucket, key in objects:
         try:
-            await storage.delete(bucket, key)
+            await delete_private_object(storage, bucket, key)
         except StorageError:
             complete = False
             log.exception(
@@ -313,7 +321,7 @@ async def process_attachment_record(
             attachment.scan_status = "encrypted"
             await session.commit()
             try:
-                await storage.delete(settings.media_attachments_bucket, staging_key)
+                await delete_private_object(storage, settings.media_attachments_bucket, staging_key)
             except StorageError:
                 log.exception(
                     "encrypted_media_staging_delete_failed",
@@ -503,13 +511,23 @@ async def process_attachment_record(
             derivatives = [await video_poster(data, detected)]
         rendered_variants: dict[str, object] = {}
         for derivative in derivatives:
-            key = derived_object_key(origin_domain, attachment_id, derivative.name)
-            await storage.put(
-                settings.media_derived_bucket,
-                key,
-                derivative.content,
-                derivative.content_type,
-            )
+            if blobs.eligible(attachment, settings):
+                key = await blobs.store_blob(
+                    session,
+                    settings,
+                    storage,
+                    attachment,
+                    derivative.name,
+                    derivative.content,
+                    derivative.content_type,
+                    content_digest(derivative.content),
+                    len(derivative.content),
+                )
+            else:
+                key = derived_object_key(origin_domain, attachment_id, derivative.name)
+                await storage.put(
+                    settings.media_derived_bucket, key, derivative.content, derivative.content_type
+                )
             rendered_variants[derivative.name] = {
                 "object_key": key,
                 "content_type": derivative.content_type,
@@ -529,16 +547,26 @@ async def process_attachment_record(
         # and other compatible providers. Copy the exact in-memory bytes that
         # passed validation to a key the client never received, then atomically
         # point the database at that immutable object.
-        final_key = clean_object_key(origin_domain, attachment_id, digest)
-        await storage.put(
-            settings.media_attachments_bucket,
-            final_key,
-            data,
-            detected,
-        )
+        if blobs.eligible(attachment, settings):
+            final_key = await blobs.store_blob(
+                session,
+                settings,
+                storage,
+                attachment,
+                "original",
+                data,
+                detected,
+                digest,
+                len(data),
+            )
+        else:
+            final_key = clean_object_key(origin_domain, attachment_id, digest)
+            await storage.put(settings.media_attachments_bucket, final_key, data, detected)
         attachment.variants = rendered_variants
         attachment.object_key = final_key
         attachment.scan_status = "clean"
+        if detected in VIDEO_TYPES:
+            await queue_video(session, settings, attachment)
         await update_report_evidence_status(session, attachment, "clean")
         if attachment.report_id is not None:
             from app.safety.models import ChildSafetyCase, ChildSafetyReport
@@ -566,7 +594,7 @@ async def process_attachment_record(
         if attachment.deleted_at is not None:
             await delete_terminal_attachment_objects(storage, settings, attachment)
         try:
-            await storage.delete(settings.media_attachments_bucket, staging_key)
+            await delete_private_object(storage, settings.media_attachments_bucket, staging_key)
         except StorageError:
             # The staging credential expires independently. A leaked staging
             # object is never served and the retention sweep can remove it.
@@ -616,7 +644,9 @@ async def sweep_orphan_uploads(
                 attachment.id,
             )
         try:
-            await storage.delete(settings.media_attachments_bucket, attachment.object_key)
+            await delete_private_object(
+                storage, settings.media_attachments_bucket, attachment.object_key
+            )
         except StorageError:
             log.exception("media_orphan_delete_failed", attachment_id=str(attachment.id))
             # Commit expired/deleted state and quota release even when storage
@@ -695,7 +725,7 @@ async def sweep_staging_objects(
         if staging_key is None:
             continue
         try:
-            await storage.delete(settings.media_attachments_bucket, staging_key)
+            await delete_private_object(storage, settings.media_attachments_bucket, staging_key)
         except StorageError:
             attachment.updated_at = swept_at
             log.exception(
@@ -935,7 +965,7 @@ async def purge_local_attachment(
             objects.add((settings.media_derived_bucket, raw["object_key"]))
     if not retained_by_announcement:
         for bucket, key in sorted(objects):
-            await storage.delete(bucket, key)
+            await delete_private_object(storage, bucket, key)
     if not already_deleted:
         await discard_attachment(session, settings, attachment)
     # Clear only strictly after the fixed post-expiry completion grace. At the
@@ -978,10 +1008,14 @@ async def retention_sweep(session: AsyncSession, settings: Settings) -> int:
     removed = 0
     for attachment in rows:
         try:
-            await storage.delete(settings.media_attachments_bucket, attachment.object_key)
+            await delete_private_object(
+                storage, settings.media_attachments_bucket, attachment.object_key
+            )
             for raw in attachment.variants.values():
                 if isinstance(raw, dict) and isinstance(raw.get("object_key"), str):
-                    await storage.delete(settings.media_derived_bucket, raw["object_key"])
+                    await delete_private_object(
+                        storage, settings.media_derived_bucket, raw["object_key"]
+                    )
         except StorageError:
             continue
         await discard_attachment(session, settings, attachment)

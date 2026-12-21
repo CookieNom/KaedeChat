@@ -1,4 +1,6 @@
 <script lang="ts">
+  import ReportMenu from './ReportMenu.svelte';
+  let reportMenu = $state<ReportMenu>();
   import type { CustomEmojiOption } from '$lib/chat/emojis';
   import type { SaveComments } from '$lib/task-tracker/types';
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
@@ -314,7 +316,7 @@
     aria-labelledby="task-dialog-title"
     aria-busy={busy || uploading}
   >
-    <header>
+    <header role="group" oncontextmenu={(event) => reportMenu?.open(event)}>
       <div>
         <span>{task ? task.key : $t('ui_new_task_3e992276')}</span>
         <h2 id="task-dialog-title">
@@ -327,6 +329,15 @@
                 : $t('ui_create_task_6f541e1b')}
         </h2>
       </div>
+      {#if task && !confirmDelete && reportedRef !== entityKey(task)}
+        <ReportMenu
+          bind:this={reportMenu}
+          label={$t('tracker_task_menu', { name: task.key })}
+          action={$t('report_task')}
+          disabled={busy || uploading}
+          onReport={() => (reportTarget = { ref: entityKey(task), name: task.title })}
+        />
+      {/if}
       <button
         type="button"
         disabled={busy || uploading}
@@ -454,19 +465,8 @@
 
       <footer class="wide-field">
         <div>
-          {#if task && !confirmDelete}
-            {#if reportedRef === entityKey(task)}
-              <span role="status">{$t('report_submitted')}</span>
-            {:else}
-              <button
-                class="secondary-button"
-                type="button"
-                disabled={busy || uploading}
-                style="justify-self:start"
-                onclick={() => (reportTarget = { ref: entityKey(task), name: task.title })}
-                >{$t('report_task')}</button
-              >
-            {/if}
+          {#if task && reportedRef === entityKey(task)}
+            <span role="status">{$t('report_submitted')}</span>
           {/if}
           {#if task && canDelete && !readOnly && !assignmentOnly && onDelete}
             {#if confirmDelete}
@@ -573,12 +573,15 @@
     top: 0;
     display: flex;
     align-items: center;
-    justify-content: space-between;
-    gap: 1rem;
+    gap: 0.4rem;
     border-bottom: 1px solid var(--line-soft);
     padding: 1rem 1.1rem;
     background: color-mix(in srgb, var(--surface-raised) 96%, transparent);
     backdrop-filter: blur(12px);
+  }
+
+  header > div {
+    margin-right: auto;
   }
 
   header span {
