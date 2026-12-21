@@ -8,6 +8,7 @@
     | 'chevron-down'
     | 'chevron-right'
     | 'clock'
+    | 'code'
     | 'copy'
     | 'download'
     | 'edit'
@@ -109,6 +110,8 @@
   {:else if name === 'edit'}
     <path d="M12 20h9" />
     <path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L8 18l-4 1 1-4Z" />
+  {:else if name === 'code'}
+    <path d="m8 6-6 6 6 6m8-12 6 6-6 6" />
   {:else if name === 'eye'}
     <path d="M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7-10-7-10-7Z" />
     <circle cx="12" cy="12" r="3" />

@@ -80,6 +80,10 @@ def native_fingerprint(target):
 def triple():
     system = {'Windows': 'win', 'Darwin': 'mac', 'Linux': 'linux'}[platform.system()]
     arch = {'AMD64': 'x64', 'x86_64': 'x64', 'arm64': 'arm64', 'aarch64': 'arm64'}[platform.machine()]
+    if os.environ.get('KAEDE_CROSS_MAC_INTEL') == '1':
+        if (system, arch) != ('mac', 'arm64'):
+            raise SystemExit('Intel cross-compilation requires an Apple Silicon host')
+        return 'mac-x64'
     return f'{system}-{arch}'
 
 

@@ -2,6 +2,10 @@ name: Mobile WebRTC
 
 on:
   workflow_call:
+    outputs:
+      cache_hit:
+        description: Whether the exact native package was restored
+        value: ${{ jobs.build.outputs.cache_hit }}
     inputs:
       platform:
         required: true
@@ -19,6 +23,8 @@ permissions:
 
 jobs:
   build:
+    outputs:
+      cache_hit: ${{ steps.native.outputs.cache-hit }}
     runs-on: ${{ inputs.platform == 'ios' && 'nomac' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     steps:

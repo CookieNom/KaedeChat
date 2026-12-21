@@ -1,0 +1,117 @@
+name: Desktop build input
+description: Restore a pinned decoder or RPM builder, or build it from source.
+inputs:
+  kind:
+    description: decoder or rpm
+    default: decoder
+  publish:
+    description: Publish a new input from main
+    default: "false"
+  token:
+    description: GitHub token for Actions metadata and GHCR
+    required: true
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        INPUT_KIND: ${{ inputs.kind }}
+        PUBLISH: ${{ inputs.publish }}
+      run: python .github/scripts/desktop_input.py
+    - id: restore
+      if: steps.plan.outputs.digest != ''
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        REF: ${{ steps.plan.outputs.registry }}@${{ steps.plan.outputs.digest }}
+        BINARY: ${{ steps.plan.outputs.binary }}
+        KIND: ${{ inputs.kind }}
+        DOCKER_CONFIG: ${{ runner.temp }}/desktop-pull
+      run: |
+        trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
+        if [[ "$KIND" == rpm ]]; then
+          if ! printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin ||
+             ! docker pull "$REF"; then
+            echo "::warning::RPM builder unavailable. Building from source."
+            exit 0
+          fi
+          docker tag "$REF" kaede-rpm-builder
+        else
+          if ! printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin ||
+             ! oras pull "$REF" -o "$RUNNER_TEMP/decoder"; then
+            echo "::warning::Decoder unavailable. Building from source."
+            exit 0
+          fi
+          dest=desktop/tauri/src-tauri
+          install -m755 "$RUNNER_TEMP/decoder/$BINARY" "$dest/$BINARY"
+          cp frontend/static/video-decoder-LICENSE.txt "$dest/FFmpeg-LICENSE.txt"
+          python desktop/tool/hevc/check.py "$dest/$BINARY"
+        fi
+        echo "hit=true" >> "$GITHUB_OUTPUT"
+    - name: Build RPM toolchain and decoder
+      if: inputs.kind == 'rpm' && steps.restore.outputs.hit != 'true'
+      shell: bash
+      run: |
+        docker build --pull --tag kaede-rpm-builder \
+          --build-context hevc=desktop/tool/hevc --build-context assets=frontend/static \
+          --build-arg RUST_VERSION="$RUST_VERSION" \
+          --build-arg TAURI_CLI_VERSION="$TAURI_CLI_VERSION" desktop/rpm
+    - name: Compile decoder
+      if: inputs.kind == 'decoder' && steps.restore.outputs.hit != 'true' && runner.os != 'Windows'
+      shell: bash
+      run: |
+        if [[ "$RUNNER_OS" == macOS && $(uname -m) == x86_64 ]] && ! command -v nasm; then brew install nasm; fi
+        bash desktop/tool/hevc/build.sh
+    - name: Compile Windows decoder
+      if: inputs.kind == 'decoder' && steps.restore.outputs.hit != 'true' && runner.os == 'Windows'
+      shell: pwsh
+      run: |
+        $env:CHERE_INVOKING = "1"
+        # A core upgrade closes the MSYS2 shell. Only accept that specific exit
+        # before resuming the full upgrade and installing tools in a fresh shell.
+        C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --noconfirm" |
+          Tee-Object -Variable upgradeLog
+        if ($LASTEXITCODE) {
+          $restart = $upgradeLog -match 'To complete this update all MSYS2 processes including this terminal will be closed'
+          if ($LASTEXITCODE -ne 1 -or !$restart) { exit $LASTEXITCODE }
+        }
+        C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --needed --noconfirm make diffutils patch mingw-w64-x86_64-gcc nasm mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf"
+        if ($LASTEXITCODE) { exit $LASTEXITCODE }
+        $env:MSYSTEM = "MINGW64"
+        $env:MSYS2_PATH_TYPE = "inherit"
+        $env:CC = "gcc"
+        C:\msys64\usr\bin\bash.exe -lc "bash desktop/tool/hevc/build.sh"
+    - name: Publish immutable input
+      id: push
+      if: inputs.publish == 'true' && github.ref == 'refs/heads/main'
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.token }}
+        KIND: ${{ inputs.kind }}
+        BINARY: ${{ steps.plan.outputs.binary }}
+        REF: ${{ steps.plan.outputs.registry }}:${{ steps.plan.outputs.key }}-${{ github.run_id }}-${{ github.run_attempt }}
+        DOCKER_CONFIG: ${{ runner.temp }}/desktop-push
+      run: |
+        trap 'rm -f "$DOCKER_CONFIG/config.json"' EXIT
+        if [[ "$KIND" == rpm ]]; then
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag kaede-rpm-builder "$REF"
+          docker push "$REF" | tee "$RUNNER_TEMP/push.log"
+          digest=$(awk '/digest: sha256:/ {print $3}' "$RUNNER_TEMP/push.log")
+        else
+          printf '%s' "$GH_TOKEN" | oras login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          cd desktop/tauri/src-tauri
+          oras push "$REF" "$BINARY:application/octet-stream" --export-manifest "$RUNNER_TEMP/manifest.json" \
+            --annotation "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          digest=$(python -c 'import hashlib,sys; print("sha256:" + hashlib.file_digest(open(sys.argv[1],"rb"),"sha256").hexdigest())' "$RUNNER_TEMP/manifest.json")
+        fi
+        [[ "$digest" =~ ^sha256:[a-f0-9]{64}$ ]]
+        echo "digest=${digest#sha256:}" >> "$GITHUB_OUTPUT"
+        echo "${REF%:*}@$digest" > "$RUNNER_TEMP/input.txt"
+    - uses: ./.github/actions/upload-artifact
+      if: steps.push.outputs.digest != ''
+      with:
+        name: input-${{ steps.plan.outputs.key }}-${{ steps.push.outputs.digest }}
+        path: ${{ runner.temp }}/input.txt

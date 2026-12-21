@@ -7,6 +7,8 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		ACED00020000000000000001 /* translucent.heic in Resources */ = {isa = PBXBuildFile; fileRef = ACED00010000000000000001 /* translucent.heic */; };
+		ACED00020000000000000000 /* rotated.heic in Resources */ = {isa = PBXBuildFile; fileRef = ACED00010000000000000000 /* rotated.heic */; };
 		BC0000010000000000000009 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = BC0000110000000000000009 /* PrivacyInfo.xcprivacy */; };
 		1498D2341E8E89220040F4C2 /* GeneratedPluginRegistrant.m in Sources */ = {isa = PBXBuildFile; fileRef = 1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */; };
 		331C808B294A63AB00263BE5 /* RunnerTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 331C807B294A618700263BE5 /* RunnerTests.swift */; };
@@ -81,6 +83,8 @@
 /* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
+		ACED00010000000000000001 /* translucent.heic */ = {isa = PBXFileReference; lastKnownFileType = file; name = translucent.heic; path = "../../backend/tests/fixtures/translucent.heic"; sourceTree = SOURCE_ROOT; };
+		ACED00010000000000000000 /* rotated.heic */ = {isa = PBXFileReference; lastKnownFileType = file; name = rotated.heic; path = "../../backend/tests/fixtures/rotated.heic"; sourceTree = SOURCE_ROOT; };
 		BC0000110000000000000009 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		1498D2321E8E86230040F4C2 /* GeneratedPluginRegistrant.h */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.c.h; path = GeneratedPluginRegistrant.h; sourceTree = "<group>"; };
 		1498D2331E8E89220040F4C2 /* GeneratedPluginRegistrant.m */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.objc; path = GeneratedPluginRegistrant.m; sourceTree = "<group>"; };
@@ -163,6 +167,8 @@
 			isa = PBXGroup;
 			children = (
 				331C807B294A618700263BE5 /* RunnerTests.swift */,
+				ACED00010000000000000001 /* translucent.heic */,
+				ACED00010000000000000000 /* rotated.heic */,
 			);
 			path = RunnerTests;
 			sourceTree = "<group>";
@@ -405,6 +411,8 @@
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				ACED00020000000000000001 /* translucent.heic in Resources */,
+				ACED00020000000000000000 /* rotated.heic in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

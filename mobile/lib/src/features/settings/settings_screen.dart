@@ -978,6 +978,7 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
                 mode: LaunchMode.externalApplication),
             child: Text(L10n.of(context).language_contribute),
           ),
+          _spoilerSettings(),
           SettingsSwitchRow(
             title: 'Always play animated guild icons',
             subtitle: 'When off, animated guild icons stay still in the rail.',
@@ -2197,6 +2198,44 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
     } finally {
       if (mounted) setState(() => _saving = false);
     }
+  }
+
+  Widget _spoilerSettings() {
+    final labels = L10n.of(context);
+    final options = {
+      'click': labels.spoilerClick,
+      'moderated': labels.spoilerModerated,
+      'always': labels.spoilerAlways
+    };
+    final selected = _notification('show_spoilers', false)
+        ? 'always'
+        : _notification('show_moderated_spoilers', false)
+            ? 'moderated'
+            : 'click';
+    return SettingsChoiceRow(
+        title: labels.spoilerVisibility,
+        value: selected,
+        display: options[selected]!,
+        leading: const _LeadingIcon(Icons.visibility_outlined),
+        onSelected: _saving
+            ? null
+            : (value) async {
+                final chosen = await showSettingsChoiceSheet(context,
+                    title: labels.spoilerVisibility,
+                    choices: [
+                      for (final entry in options.entries)
+                        SettingsChoice(entry.key, entry.value)
+                    ],
+                    selected: value);
+                if (chosen == null || chosen == value || !mounted) return;
+                final current = _settings['notification_settings'];
+                await _saveSetting('notification_settings', <String, Object?>{
+                  if (current is Map<Object?, Object?>)
+                    ...Map<String, Object?>.from(current),
+                  'show_spoilers': chosen == 'always',
+                  'show_moderated_spoilers': chosen == 'moderated',
+                });
+              });
   }
 
   bool _notification(String key, bool fallback) {

@@ -17,6 +17,8 @@ import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/guild_navigation.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/chat/channel_view.dart';
+import 'package:kaede_mobile/src/features/chat/message_formatting.dart';
+import 'package:kaede_mobile/src/features/chat/message_references.dart';
 import 'package:kaede_mobile/src/features/chat/message_search_screen.dart';
 import 'package:kaede_mobile/src/features/home/mobile_shell.dart';
 import 'package:kaede_mobile/src/features/voice/channel_voice_roster.dart';
@@ -1390,6 +1392,100 @@ void main() {
           roles: roles,
         );
 
+    test('distinguishes chat emphasis, subtext and quote boundaries', () {
+      final document = md.Document(
+        inlineSyntaxes: [MessageUnderlineSyntax()],
+        blockSyntaxes: [
+          MessageSubtextSyntax(Colors.grey),
+          MessageQuoteSyntax(),
+        ],
+      );
+      final blocks = document.parseLines([
+        '*one* _two_ **three** __four__ `__five__`',
+        '-# note',
+        '> quoted',
+        'plain',
+        '>>> rest',
+        'last',
+      ]).cast<md.Element>();
+      expect(blocks.map((block) => block.tag), [
+        'p',
+        'p',
+        'blockquote',
+        'p',
+        'blockquote',
+      ]);
+      expect(blocks.first.children!.whereType<md.Element>().map((e) => e.tag), [
+        'em',
+        'em',
+        'strong',
+        'u',
+        'code',
+      ]);
+      expect((blocks[1].children!.single as md.Element).tag, 'small');
+      expect(blocks.last.textContent, contains('last'));
+    });
+
+    test('selection formatting preserves bold when toggling italics', () {
+      const value = TextEditingValue(
+        text: '**word**',
+        selection: TextSelection(baseOffset: 2, extentOffset: 6),
+      );
+      final combined = formatMessageSelection(value, '*');
+      expect(combined.text, '***word***');
+      expect(formatMessageSelection(combined, '*'), value);
+    });
+
+    test('formats a relative timestamp without altering an inline code example',
+        () {
+      final doc = md.Document(
+          inlineSyntaxes: [MessageReferenceSyntax()],
+          extensionSet: chatExtensions);
+      final nodes = doc.parseInline('<t:1618953630:R> `<t:1618953630:R>`');
+      expect(nodes.whereType<md.Element>().map((e) => e.tag),
+          ['kaede-reference', 'code']);
+      expect(relativeMessageTime(-3600, 'en'), '1 hour ago');
+      expect(relativeMessageTime(3600, 'ja'), '1時間後');
+    });
+
+    test('spoiler commands protect every block, leaving fenced examples intact',
+        () {
+      expect(
+          coverSpoilerLines(expandSpoilerCommand('/spoiler first\n\n# second')),
+          '||first||\n\n||# second||');
+      const example = '```\n||one\ntwo||\n```';
+      expect(coverSpoilerLines(example), example);
+    });
+
+    testWidgets('live formatting retains source offsets and IME composition',
+        (tester) async {
+      final controller = MessageEditingController(text: '**bold** __word__');
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: TextField(controller: controller))));
+      final context = tester.element(find.byType(TextField));
+      final span = controller.buildTextSpan(
+          context: context, style: const TextStyle(), withComposing: true);
+      expect(span.toPlainText(), controller.text);
+      expect(
+          span.children!
+              .whereType<TextSpan>()
+              .firstWhere((s) => s.text == 'word')
+              .style
+              ?.decoration,
+          TextDecoration.underline);
+      controller.value = controller.value
+          .copyWith(composing: const TextRange(start: 2, end: 6));
+      expect(
+          controller
+              .buildTextSpan(
+                  context: context,
+                  style: const TextStyle(),
+                  withComposing: true)
+              .toPlainText(),
+          controller.text);
+    });
+
     test('parses practical web tokens as dedicated inline elements', () {
       final document = md.Document(
         inlineSyntaxes: <md.InlineSyntax>[MessageTokenSyntax()],
@@ -1565,6 +1661,21 @@ void main() {
 
       expect(find.text('@Local Maple'), findsOneWidget);
       expect(find.text('@Remote Maple'), findsNothing);
+    });
+
+    testWidgets('a trailing fenced block displays highlighted code',
+        (tester) async {
+      await tester.pumpWidget(const MaterialApp(
+        home: Scaffold(
+          body: KaedeMessageMarkdown(
+            content: 'Example\n```dart\nfinal answer = 42;\n```',
+            state: MobileState(),
+          ),
+        ),
+      ));
+
+      expect(find.textContaining('final answer = 42;', findRichText: true),
+          findsOneWidget);
     });
 
     testWidgets('spoilers stay concealed until explicitly revealed',

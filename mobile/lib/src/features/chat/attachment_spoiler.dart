@@ -108,6 +108,15 @@ Future<bool?> showAttachmentSpoilerEditor(
 
 /// The media widget is built only after an explicit reveal, preventing both
 /// accessibility leaks and hidden autoplay/downloads.
+class SpoilerVisibility extends InheritedWidget {
+  const SpoilerVisibility(
+      {required this.reveal, required super.child, super.key});
+  final bool reveal;
+  @override
+  bool updateShouldNotify(SpoilerVisibility oldWidget) =>
+      reveal != oldWidget.reveal;
+}
+
 class AttachmentSpoiler extends StatefulWidget {
   const AttachmentSpoiler(
       {super.key,
@@ -130,7 +139,12 @@ class _AttachmentSpoilerState extends State<AttachmentSpoiler> {
   @override
   Widget build(BuildContext context) {
     final token = '${widget.identity}:${widget.filename}';
-    if (!isAttachmentSpoiler(widget.filename) || _revealed == token) {
+    if (!isAttachmentSpoiler(widget.filename) ||
+        _revealed == token ||
+        context
+                .dependOnInheritedWidgetOfExactType<SpoilerVisibility>()
+                ?.reveal ==
+            true) {
       return widget.builder(context);
     }
     return SizedBox(

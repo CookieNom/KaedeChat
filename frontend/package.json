@@ -46,6 +46,7 @@
     "emojibase-data": "17.0.0",
     "gifuct-js": "2.1.2",
     "heic-to": "1.6.7",
+    "highlight.js": "11.11.1",
     "intl-messageformat": "^11.2.15",
     "livekit-client": "2.24.1",
     "marked": "18.0.6",

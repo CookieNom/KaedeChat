@@ -100,15 +100,15 @@ describe('ForumView popovers', () => {
       const value = emoji.textContent;
       flushSync(() => emoji.click());
       expect(target.querySelector('textarea')!.value).toBe(value);
-      expect(target.querySelector('[popover]')).toBeNull();
+      expect(target.querySelector('[popover="auto"]')).toBeNull();
       flushSync(() => trigger.click());
       flushSync(() =>
         target
-          .querySelector('[popover]')!
+          .querySelector('[popover="auto"]')!
           .dispatchEvent(Object.assign(new Event('toggle'), { newState: 'closed' }))
       );
       expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(target.querySelector('[popover]')).toBeNull();
+      expect(target.querySelector('[popover="auto"]')).toBeNull();
     } finally {
       HTMLElement.prototype.showPopover = original;
     }

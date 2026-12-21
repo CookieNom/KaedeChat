@@ -1,4 +1,7 @@
 <script lang="ts">
+  import { draftFormatting } from '$lib/chat/draft';
+  import { visibleMessageText, expandSpoilerCommand } from '$lib/chat/chatSyntax';
+  import FormattingMenu from './FormattingMenu.svelte';
   import Toast from './Toast.svelte';
   let reportNotice = $state('');
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
@@ -165,7 +168,11 @@
       !uploadReady
     )
       return;
-    await onCreate({ name: title.trim(), content: message.trim(), appliedTagIds: postTags });
+    await onCreate({
+      name: title.trim(),
+      content: expandSpoilerCommand(message.trim()),
+      appliedTagIds: postTags
+    });
     if (error) return;
     title = '';
     message = '';
@@ -198,7 +205,7 @@
         ? (starter.decrypted_content ?? '')
         : ''
       : (starter?.content ?? '');
-    return content.replace(/\s+/g, ' ').trim();
+    return visibleMessageText(content, '•••').replace(/\s+/g, ' ').trim();
   }
 
   function postTagsFor(post: Channel) {
@@ -462,13 +469,17 @@
             placeholder={$t('ui_title_7e8cd205')}
             aria-label={$t('ui_post_title_c45dcb7f')}
           />
-          <textarea
-            bind:this={messageInput}
-            bind:value={message}
-            maxlength={FORUM_POST_CONTENT_MAX_LENGTH}
-            rows="5"
-            placeholder={$t('ui_enter_a_message_4d0244c7')}
-            aria-label={$t('ui_post_message_f5290c63')}></textarea>
+          <div class="draft-field forum-draft">
+            <textarea
+              use:draftFormatting={message}
+              bind:this={messageInput}
+              bind:value={message}
+              maxlength={FORUM_POST_CONTENT_MAX_LENGTH}
+              rows="5"
+              placeholder={$t('ui_enter_a_message_4d0244c7')}
+              aria-label={$t('ui_post_message_f5290c63')}></textarea>
+          </div>
+          <FormattingMenu input={messageInput} />
         </div>
         <input
           bind:this={fileInput}

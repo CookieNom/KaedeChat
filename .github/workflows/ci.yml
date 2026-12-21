@@ -6,6 +6,10 @@ on:
   pull_request:
   workflow_dispatch:
   workflow_call:
+    inputs:
+      reuse_main:
+        type: boolean
+        default: false
     outputs:
       android_e2ee_sha256:
         description: Digest of the Android encryption libraries used by CI
@@ -69,6 +73,7 @@ jobs:
           ruby .github/scripts/test-podfile.rb
 
   backend:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -155,6 +160,7 @@ jobs:
     timeout-minutes: 25
     outputs:
       sha256: ${{ steps.package.outputs.sha256 }}
+      cache_hit: ${{ steps.native.outputs.cache-hit }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - name: Restore Android encryption libraries
@@ -205,7 +211,12 @@ jobs:
         if: always() && steps.native.outputs.cache-hit != 'true'
         run: bash .github/scripts/enforce-cache-budgets.sh cargo
 
+  # Fresh native binaries must pass the unsigned builds even with matching main CI.
   mobile:
+    if: >-
+      !inputs.reuse_main ||
+      needs.mobile-webrtc-android.outputs.cache_hit != 'true' ||
+      needs.mobile-e2ee-android.outputs.cache_hit != 'true'
     needs: [mobile-check, mobile-webrtc-android, mobile-e2ee-android]
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -276,6 +287,7 @@ jobs:
         run: bash .github/scripts/enforce-cache-budgets.sh mobile
 
   mobile-ios:
+    if: ${{ !inputs.reuse_main || needs.mobile-webrtc-ios.outputs.cache_hit != 'true' }}
     needs: [mobile-check, mobile-webrtc-ios]
     runs-on: xcode-27
     timeout-minutes: 60
@@ -333,6 +345,7 @@ jobs:
           git diff --exit-code -- pubspec.lock ios/Podfile.lock
 
   frontend:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -362,6 +375,7 @@ jobs:
       - run: pnpm audit --audit-level=moderate
 
   desktop-portable:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     permissions:
       contents: read
@@ -410,6 +424,7 @@ jobs:
         run: bash .github/scripts/enforce-cache-budgets.sh cargo
 
   desktop-native:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     permissions:
       contents: read
@@ -498,6 +513,7 @@ jobs:
         run: bash .github/scripts/enforce-cache-budgets.sh cargo
 
   migrations:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -568,6 +584,7 @@ jobs:
       - run: uv run alembic check
 
   kubernetes:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 10
@@ -588,6 +605,7 @@ jobs:
       - run: make auto-update-check
 
   identity:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -598,6 +616,7 @@ jobs:
         timeout-minutes: 20
 
   chat:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -607,6 +626,7 @@ jobs:
       - run: make chat-check
 
   media:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 25
@@ -616,6 +636,7 @@ jobs:
       - run: make media-check
 
   voice:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -625,6 +646,7 @@ jobs:
       - run: make voice-check
 
   release:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -634,6 +656,7 @@ jobs:
       - run: make release-check
 
   federation:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 20
@@ -643,6 +666,7 @@ jobs:
       - run: make federation-check
 
   federation-tls:
+    if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
     timeout-minutes: 25

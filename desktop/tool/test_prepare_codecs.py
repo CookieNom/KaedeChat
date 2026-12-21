@@ -79,6 +79,17 @@ int main() {
             )
             self.assertIn(f'COMMAND_DIR={scripts}\\', result.stdout)
 
+    def test_intel_experiment_selects_intel_webrtc_only_on_apple_silicon(self):
+        with patch.object(codecs.platform, 'system', return_value='Darwin'), \
+                patch.object(codecs.platform, 'machine', return_value='arm64'), \
+                patch.dict(os.environ, KAEDE_CROSS_MAC_INTEL='0'):
+            self.assertEqual(codecs.triple(), 'mac-arm64')
+            os.environ['KAEDE_CROSS_MAC_INTEL'] = '1'
+            self.assertEqual(codecs.triple(), 'mac-x64')
+            with patch.object(codecs.platform, 'system', return_value='Linux'):
+                with self.assertRaises(SystemExit):
+                    codecs.triple()
+
     def test_native_fingerprint_tracks_only_inputs_to_that_target(self):
         with tempfile.TemporaryDirectory() as temp:
             sdk_patch = Path(temp) / 'sdk.patch'

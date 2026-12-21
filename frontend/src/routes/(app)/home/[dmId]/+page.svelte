@@ -34,6 +34,10 @@
     type EmojiOption
   } from '$lib/chat/emojis';
   import { stickerItem, stickerOptions, type StickerOption } from '$lib/chat/stickers';
+  import { messageActions, type MessageActions } from '$lib/chat/messageActions';
+  import { expandSpoilerCommand } from '$lib/chat/chatSyntax';
+  import { draftFormatting } from '$lib/chat/draft';
+  import FormattingMenu from '$lib/components/FormattingMenu.svelte';
   import { autosizeTextarea } from '$lib/ui/autosize';
   import { dmTitle, groupDmSubtitle, isGroupDm, ownsGroupDm } from '$lib/chat/direct-messages';
   import { leaveGroupDm } from '$lib/chat/group-dm';
@@ -202,7 +206,7 @@
   import { chatEntities as entities } from '$lib/stores/entities.svelte';
   import VoiceDock from '$lib/voice/VoiceDock.svelte';
   import InCallSettings from '../../settings/InCallSettings.svelte';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
   const dmId = $derived(page.params.dmId ?? '');
@@ -1834,7 +1838,11 @@
   async function send(retry?: PendingMessageSend) {
     if (!retry && count.overLimit) return;
     if (systemConversation || encryptionPaused || busy || !channelReady || !channel) return;
-    const text = content.trim();
+    if (!retry && /^\/spoiler$/i.test(content.trim())) {
+      error = $t('spoilerEmpty');
+      return;
+    }
+    const text = expandSpoilerCommand(content.trim());
     if (editingMessage && !retry) {
       if (!text) return;
       const editing = editingMessage;
@@ -2971,6 +2979,24 @@
     });
   }
 
+  setContext<MessageActions>(messageActions, {
+    get commands() {
+      return !busy &&
+        !editingMessage &&
+        !content.trim() &&
+        !selectedApplicationCommand &&
+        channelReady
+        ? systemConversation
+          ? []
+          : applicationCommands
+        : [];
+    },
+    start(command, values) {
+      if (!this.commands.includes(command)) return;
+      selectApplicationCommand(command);
+      commandOptionValues = values;
+    }
+  });
   function selectApplicationCommand(command: ApplicationCommand) {
     selectedApplicationCommand = command;
     commandOptionValues = {};
@@ -3935,28 +3961,32 @@
               onCancel={cancelCommandComposer}
             />
           {:else}
-            <textarea
-              use:autosizeTextarea={{ value: content, maxHeight: 180 }}
-              bind:this={composerInput}
-              bind:value={content}
-              oninput={composerChanged}
-              onselect={syncComposerCursor}
-              onclick={syncComposerCursor}
-              onkeyup={syncComposerCursor}
-              onkeydown={composerKeydown}
-              onpaste={composerPaste}
-              disabled={!channelReady || !channel}
-              role="combobox"
-              aria-autocomplete="list"
-              aria-expanded={completionOpen}
-              aria-controls={completionOpen ? 'dm-message-suggestions' : undefined}
-              aria-activedescendant={completionOpen
-                ? `dm-message-suggestions-option-${completionActive}`
-                : undefined}
-              aria-label={$t('ui_direct_message_cd3e1605')}
-              placeholder={`Message ${conversationTitle}`}
-              aria-invalid={count.overLimit}
-              rows="1"></textarea>
+            <div class="draft-field">
+              <textarea
+                use:draftFormatting={content}
+                use:autosizeTextarea={{ value: content, maxHeight: 180 }}
+                bind:this={composerInput}
+                bind:value={content}
+                oninput={composerChanged}
+                onselect={syncComposerCursor}
+                onclick={syncComposerCursor}
+                onkeyup={syncComposerCursor}
+                onkeydown={composerKeydown}
+                onpaste={composerPaste}
+                disabled={!channelReady || !channel}
+                role="combobox"
+                aria-autocomplete="list"
+                aria-expanded={completionOpen}
+                aria-controls={completionOpen ? 'dm-message-suggestions' : undefined}
+                aria-activedescendant={completionOpen
+                  ? `dm-message-suggestions-option-${completionActive}`
+                  : undefined}
+                aria-label={$t('ui_direct_message_cd3e1605')}
+                placeholder={`Message ${conversationTitle}`}
+                aria-invalid={count.overLimit}
+                rows="1"></textarea>
+            </div>
+            <FormattingMenu input={composerInput} />
           {/if}
           {#if (gifPickerEnabled || gifConfigurationError) && !editingMessage && !selectedApplicationCommand}
             <button

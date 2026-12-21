@@ -126,7 +126,7 @@ Iterable<Widget> messageInviteCards(KaedeMessage message,
           extensionSet: _inviteMarkdown,
           inlineSyntaxes: [MessageSpoilerSyntax()],
           encodeHtml: false,
-        ).parse(content))
+        ).parse(content.replaceAll(messageSpoilerRegExp, ' ')))
           .join('\n')
       : content.replaceAll(messageSpoilerRegExp, ' ');
   for (final reference in messageInviteReferences(visible)) {

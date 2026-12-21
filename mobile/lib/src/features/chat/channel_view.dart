@@ -47,6 +47,9 @@ import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/chat/dm_encryption_consent.dart';
 import 'package:kaede_mobile/src/features/chat/invite_card.dart';
 import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
+import 'package:kaede_mobile/src/features/chat/message_code.dart';
+import 'package:kaede_mobile/src/features/chat/message_formatting.dart';
+import 'package:kaede_mobile/src/features/chat/message_references.dart';
 import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
 import 'package:kaede_mobile/src/features/chat/software_video.dart';
 import 'package:kaede_mobile/src/features/chat/spotify_preview.dart';
@@ -54,6 +57,7 @@ import 'package:kaede_mobile/src/features/chat/swipe_to_reply.dart';
 import 'package:kaede_mobile/src/features/chat/voice_message_recorder.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart'
     show GuildMemberProfileSection;
+import 'package:kaede_mobile/src/features/guild/onboarding_screen.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/attachment_picker.dart';
 import 'package:kaede_mobile/src/features/shared/developer_mode.dart';
@@ -914,6 +918,12 @@ int _messageMarkdownRevision(String content, MobileState state) {
   return Object.hashAll(values);
 }
 
+bool _revealSpoilers(MobileState state) =>
+    state.notificationSettings['show_spoilers'] == true ||
+    (state.notificationSettings['show_moderated_spoilers'] == true &&
+        state.activeGuild != null &&
+        state.activeChannel?.allows(Permission.manageMessages) == true);
+
 final class KaedeMessageMarkdown extends StatelessWidget {
   const KaedeMessageMarkdown({
     required this.content,
@@ -964,20 +974,42 @@ final class KaedeMessageMarkdown extends StatelessWidget {
         .trim();
     final emojiOnly = isEmojiOnlyMessage(data);
     return MarkdownBody(
-      key:
-          ValueKey((_messageMarkdownRevision(data, state), allowExternalMedia)),
-      data: data,
+      key: ValueKey((
+        _messageMarkdownRevision(data, state),
+        allowExternalMedia,
+        _revealSpoilers(state),
+        state.activeChannel?.ref,
+        data.contains('</')
+            ? context
+                .findAncestorStateOfType<_ChannelViewState>()
+                ?._applicationCommands
+            : null,
+        data.contains('#') ? state.activeGuild?.version : null
+      )),
+      data: coverSpoilerLines(data),
+      extensionSet: chatExtensions,
       sizedImageBuilder: allowExternalMedia
           ? null
           : (image) => Text(image.alt?.isNotEmpty == true
               ? image.alt!
               : image.uri.toString()),
+      blockSyntaxes: [
+        MessageSubtextSyntax(context.kaede.muted),
+        MessageQuoteSyntax(),
+        ChatLiteralLine(),
+      ],
       inlineSyntaxes: <md.InlineSyntax>[
+        MessageUnderlineSyntax(),
+        MessageReferenceSyntax(),
         MessageSpoilerSyntax(),
         MessageTokenSyntax(),
       ],
       builders: <String, MarkdownElementBuilder>{
-        'kaede-spoiler': _SpoilerBuilder(),
+        'pre': MessageCodeBuilder(),
+        'kaede-reference': MessageReferenceBuilder((context, raw) => context
+            .findAncestorStateOfType<_ChannelViewState>()
+            ?._messageAction(raw)),
+        'kaede-spoiler': _SpoilerBuilder(state),
         'kaede-user-mention': _MessageTokenBuilder(
           state: state,
           kind: _MessageTokenKind.user,
@@ -1102,7 +1134,7 @@ final class ChannelView extends ConsumerStatefulWidget {
 final class _ChannelViewState extends ConsumerState<ChannelView>
     with WidgetsBindingObserver {
   late final MobileController _controller;
-  final _composer = TextEditingController();
+  final _composer = MessageEditingController();
   final _composerFocus = FocusNode();
   final _scroll = ScrollController();
   final _historyViewportKey = GlobalKey();
@@ -1963,7 +1995,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     } finally {
       profiled?.finish();
     }
-    return content;
+    return SpoilerVisibility(reveal: _revealSpoilers(state), child: content);
   }
 
   String _formatUnreadTime(BuildContext context, DateTime value) {
@@ -2052,6 +2084,105 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         .toList(growable: false);
   }
 
+  MessageAction? _messageAction(String raw) {
+    final state = ref.read(mobileControllerProvider);
+    final guild = state.activeGuild;
+    final channel = state.activeChannel;
+    if (channel == null) return null;
+    if (raw.startsWith('#') && guild != null) {
+      final id = raw.substring(1);
+      final matches = guild.channels
+          .where((c) =>
+              c.type != ChannelType.category &&
+              c.allows(Permission.viewChannel) &&
+              (id == c.ref.wire ||
+                  id == c.ref.id.value.toString() ||
+                  id.toLowerCase() == c.name?.toLowerCase()))
+          .toList();
+      if (matches.length != 1) return null;
+      final target = matches.single;
+      return (
+        label: '#${target.name}',
+        run: () => unawaited(_controller.selectChannel(target))
+      );
+    }
+    if (raw.startsWith('id:') && guild != null) {
+      final labels = L10n.of(context);
+      if (raw == 'id:browse') {
+        return (
+          label: labels.chatBrowse,
+          run: () => unawaited(_browseChannels(guild))
+        );
+      }
+      if (raw != 'id:guide' && raw != 'id:customize') return null;
+      final guide = raw == 'id:guide';
+      return (
+        label: guide ? labels.chatGuide : labels.chatCustomize,
+        run: () {
+          unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+              builder: (_) => OnboardingScreen(
+                  guild: guild,
+                  destination: guide
+                      ? OnboardingDestination.guide
+                      : OnboardingDestination.customize))));
+        }
+      );
+    }
+    if (!raw.startsWith('/') || channel.archived) return null;
+    final parts = raw.substring(1).split(':');
+    final path = parts.first.split(' ');
+    final matches = _applicationCommands
+        .where((c) =>
+            c.id == parts.last &&
+            c.name == path.first &&
+            c.type == 'chat_input' &&
+            mobileApplicationCommandAllowedByChannelPermissions(
+                c,
+                canUseApplicationCommands(channel),
+                _canSendUserContextCommands(channel)))
+        .toList();
+    if (matches.length != 1) return null;
+    final command = matches.single;
+    final values = <String, Object?>{};
+    final parents = <String>[];
+    for (final part in path.skip(1)) {
+      if (command.optionAt([...parents, part].join('.'))?.isContainer != true) {
+        return null;
+      }
+      values[mobileCommandContainerKey(parents)] = part;
+      parents.add(part);
+    }
+    return (
+      label: '/${parts.first}',
+      run: () {
+        if (!_sending && _applicationCommands.contains(command)) {
+          unawaited(
+              _openApplicationCommandComposer(command, initialValues: values));
+        }
+      }
+    );
+  }
+
+  Future<void> _browseChannels(KaedeGuild guild) async {
+    final selected = await showModalBottomSheet<KaedeChannel>(
+        context: context,
+        useSafeArea: true,
+        builder: (context) => ListView(shrinkWrap: true, children: [
+              ListTile(title: Text(L10n.of(context).chatBrowse)),
+              for (final c in guild.channels)
+                if (c.type != ChannelType.category &&
+                    c.allows(Permission.viewChannel))
+                  ListTile(
+                      title: Text('#${c.name}'),
+                      onTap: () => Navigator.pop(context, c)),
+            ]));
+    if (mounted &&
+        selected != null &&
+        ref.read(mobileControllerProvider).activeGuild?.ref == guild.ref) {
+      await _controller.selectChannel(selected);
+    }
+  }
+
   void _insertCommand(MobileApplicationCommand command) {
     final displayName =
         command.displayName(Localizations.localeOf(context).toLanguageTag());
@@ -2129,9 +2260,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
   }
 
-  Future<void> _openApplicationCommandComposer(
-    MobileApplicationCommand command,
-  ) async {
+  Future<void> _openApplicationCommandComposer(MobileApplicationCommand command,
+      {CommandComposerValues initialValues = const {}}) async {
     final state = ref.read(mobileControllerProvider);
     final channel = state.activeChannel;
     if (channel == null || channel.ref != _composerChannel) return;
@@ -2219,6 +2349,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       useSafeArea: true,
       backgroundColor: context.kaede.panel,
       builder: (sheetContext) => _ApplicationCommandSheet(
+        initialValues: initialValues,
         command: command,
         users: userChoices,
         channels: channels,
@@ -3485,7 +3616,12 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     if (channel == null || _composerChannel != channel.ref) return;
     if (_slowModeRemaining(channel) > Duration.zero) return;
     unawaited(HapticFeedback.lightImpact());
-    var content = _composer.text;
+    if (_composer.text.trim().toLowerCase() == '/spoiler') {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(SnackBar(content: Text(L10n.of(context).spoilerEmpty)));
+      return;
+    }
+    var content = expandSpoilerCommand(_composer.text);
     final reply = _reply;
     final notifyReply = _notifyReply;
     final pendingUploads = List<_PendingUpload>.of(_uploads);
@@ -5375,7 +5511,10 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           break;
         case 'edit':
           final edited = await _editDialog(message.content ?? '');
-          if (edited != null) await controller.replaceMessage(message, edited);
+          if (edited != null) {
+            await controller.replaceMessage(
+                message, expandSpoilerCommand(edited));
+          }
           break;
         case 'delete':
           await controller.removeMessage(message);
@@ -5404,13 +5543,19 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
   }
 
   Future<String?> _editDialog(String original) {
-    final input = TextEditingController(text: original);
+    final input = MessageEditingController(text: original);
     return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).ui_edit_message_bfeb2eea),
         content: TextField(
-            controller: input, autofocus: true, minLines: 2, maxLines: 8),
+          controller: input,
+          autofocus: true,
+          minLines: 2,
+          maxLines: 8,
+          contextMenuBuilder: (context, field) =>
+              composerContextMenu(context, field, onPasteImage: null),
+        ),
         actions: [
           ActionButton(
               kind: ActionButtonKind.text,
@@ -11348,6 +11493,8 @@ String stableMediaCacheKey(Uri uri) {
 }
 
 final class _SpoilerBuilder extends MarkdownElementBuilder {
+  _SpoilerBuilder(this.state);
+  final MobileState state;
   @override
   Widget? visitElementAfterWithContext(
     BuildContext context,
@@ -11356,14 +11503,17 @@ final class _SpoilerBuilder extends MarkdownElementBuilder {
     TextStyle? parentStyle,
   ) =>
       _SpoilerText(
+        state: state,
         text: element.textContent,
         style: parentStyle ?? preferredStyle ?? TextStyle(),
       );
 }
 
 final class _SpoilerText extends StatefulWidget {
-  const _SpoilerText({required this.text, required this.style});
+  const _SpoilerText(
+      {required this.state, required this.text, required this.style});
 
+  final MobileState state;
   final String text;
   final TextStyle style;
 
@@ -11372,7 +11522,7 @@ final class _SpoilerText extends StatefulWidget {
 }
 
 final class _SpoilerTextState extends State<_SpoilerText> {
-  var _revealed = false;
+  late bool _revealed = _revealSpoilers(widget.state);
 
   @override
   Widget build(BuildContext context) => Semantics(
@@ -11400,12 +11550,18 @@ final class _SpoilerTextState extends State<_SpoilerText> {
                       : context.kaede.borderStrong,
                 ),
               ),
-              child: Text(
-                widget.text,
-                style: widget.style.copyWith(
-                  color: _revealed ? context.kaede.text : Colors.transparent,
-                ),
-              ),
+              child: _revealed
+                  ? KaedeMessageMarkdown(
+                      content: widget.text,
+                      state: widget.state,
+                      allowExternalMedia: false)
+                  : Text(
+                      widget.text,
+                      style: widget.style.copyWith(
+                        color:
+                            _revealed ? context.kaede.text : Colors.transparent,
+                      ),
+                    ),
             ),
           ),
         ),
@@ -11461,6 +11617,18 @@ final class _MessageTokenBuilder extends MarkdownElementBuilder {
     } else if (kind == _MessageTokenKind.channel) {
       foreground = context.kaede.text;
       background = context.kaede.selected;
+    }
+    final action = kind == _MessageTokenKind.channel
+        ? context
+            .findAncestorStateOfType<_ChannelViewState>()
+            ?._messageAction(token)
+        : null;
+    if (action != null) {
+      return InkWell(
+          onTap: action.run,
+          child: Text(action.label,
+              style: style.copyWith(
+                  color: context.kaede.coral, fontWeight: FontWeight.w600)));
     }
     return Container(
       padding: EdgeInsets.symmetric(horizontal: 3, vertical: 1),
@@ -12711,6 +12879,7 @@ final class _MentionSuggestions extends StatelessWidget {
 
 final class _ApplicationCommandSheet extends StatefulWidget {
   const _ApplicationCommandSheet({
+    required this.initialValues,
     required this.command,
     required this.users,
     required this.channels,
@@ -12721,6 +12890,7 @@ final class _ApplicationCommandSheet extends StatefulWidget {
     required this.onSubmit,
   });
 
+  final CommandComposerValues initialValues;
   final MobileApplicationCommand command;
   final List<_CommandEntityChoice> users;
   final List<_CommandChannelChoice> channels;
@@ -12743,7 +12913,7 @@ final class _ApplicationCommandSheet extends StatefulWidget {
 
 final class _ApplicationCommandSheetState
     extends State<_ApplicationCommandSheet> {
-  CommandComposerValues _values = <String, Object?>{};
+  late CommandComposerValues _values = {...widget.initialValues};
   late List<_CommandAttachmentChoice> _attachments = widget.attachments;
   final _controllers = <String, TextEditingController>{};
   final _suggestions = <String, List<MobileApplicationCommandChoice>>{};

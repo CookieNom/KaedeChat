@@ -37,17 +37,6 @@ enforce_cargo_download_budget() {
   fi
 }
 
-enforce_tauri_cli_budget() {
-  local paths=(
-    "$HOME/.cargo/bin/cargo-tauri"
-    "$HOME/.cargo/bin/cargo-tauri.exe"
-  )
-  if (( $(cache_size_kib "${paths[@]}") > 131072 )); then
-    echo "Tauri CLI cache exceeded 128 MiB; skipping it for this run."
-    rm -rf "${paths[@]}"
-  fi
-}
-
 enforce_mobile_budgets() {
   local flutter_cache="$RUNNER_TEMP/flutter/bin/cache"
   if (( $(cache_size_kib "$flutter_cache") > 2359296 )); then
@@ -80,16 +69,12 @@ case "${1:-}" in
   cargo)
     enforce_cargo_download_budget
     ;;
-  desktop-release)
-    enforce_cargo_download_budget
-    enforce_tauri_cli_budget
-    ;;
   mobile)
     enforce_cargo_download_budget
     enforce_mobile_budgets
     ;;
   *)
-    echo "usage: $0 {cargo|desktop-release|mobile}" >&2
+    echo "usage: $0 {cargo|mobile}" >&2
     exit 2
     ;;
 esac

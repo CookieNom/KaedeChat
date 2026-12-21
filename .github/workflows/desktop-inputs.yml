@@ -1,0 +1,62 @@
+name: Publish desktop build inputs
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "17 4 * * 1"
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/desktop-inputs.yml
+      - .github/actions/desktop-input/**
+      - .github/scripts/desktop_input.py
+      - desktop/install-clang.sh
+      - desktop/rpm/**
+      - desktop/tool/hevc/**
+      - frontend/static/video-decoder-LICENSE.txt
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  RUST_VERSION: "1.97.1"
+  TAURI_CLI_VERSION: "2.11.4"
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: ubuntu-24.04, kind: rpm }
+          - { os: ubuntu-24.04, kind: decoder }
+          - { os: windows-2025, kind: decoder }
+          - { os: macos-26, kind: decoder }
+          - { os: macos-15-intel, kind: decoder }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with: { persist-credentials: false }
+      - uses: ./.github/actions/setup-python
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        if: matrix.kind == 'decoder'
+        with: { version: "1.4.0" }
+      - name: Install decoder dependencies
+        if: matrix.kind == 'decoder' && runner.os == 'Linux'
+        run: |
+          sudo bash .github/scripts/update-runner-apt.sh
+          sudo apt-get install -y libva-dev nasm pkg-config patch
+          sudo sh desktop/install-clang.sh
+          echo "CC=clang-21" >> "$GITHUB_ENV"
+          echo "CXX=clang++-21" >> "$GITHUB_ENV"
+      - if: matrix.kind == 'decoder'
+        shell: bash
+        run: bash .github/scripts/retry-network.sh rustup toolchain install "$RUST_VERSION" --profile minimal
+      - uses: ./.github/actions/desktop-input
+        with:
+          kind: ${{ matrix.kind }}
+          publish: "true"
+          token: ${{ github.token }}

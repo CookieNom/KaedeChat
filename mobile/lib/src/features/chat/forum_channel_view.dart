@@ -18,6 +18,7 @@ import 'package:kaede_mobile/src/features/chat/attachment_spoiler.dart';
 import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
+import 'package:kaede_mobile/src/features/chat/message_formatting.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/attachment_picker.dart';
 import 'package:kaede_mobile/src/features/shared/content_report.dart';
@@ -645,7 +646,8 @@ final class _ForumPostCard extends StatelessWidget {
       for (final tag in forum.availableTags)
         if (post.appliedTagIds.contains(tag.id)) tag,
     ];
-    final content = starter?.content?.trim() ?? '';
+    final content =
+        starter?.content?.replaceAll(messageSpoilerRegExp, '•••').trim() ?? '';
     final date = post.createdAt;
     return Material(
       color: context.kaede.panel,
@@ -861,7 +863,7 @@ final class _NewForumPostSheet extends ConsumerStatefulWidget {
 
 final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
   final _title = TextEditingController();
-  final _message = TextEditingController();
+  final _message = MessageEditingController();
   final _selectedTags = <String>{};
   final _attachments = <_ForumAttachment>[];
   _ForumAttachment? _uploading;
@@ -979,7 +981,7 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
       return;
     }
     final title = _title.text.trim();
-    var message = _message.text.trim();
+    var message = expandSpoilerCommand(_message.text.trim());
     if (!canSubmitForumPost(
       title: title,
       content: message,

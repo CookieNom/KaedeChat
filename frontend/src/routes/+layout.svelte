@@ -2,6 +2,7 @@
   import '../styles.css';
   import '@fontsource-variable/bricolage-grotesque/index.css';
   import '@fontsource-variable/inter/index.css';
+  import '@fontsource-variable/inter/wght-italic.css';
   import '@fontsource-variable/jetbrains-mono/index.css';
   import { page } from '$app/state';
   import { afterNavigate, goto } from '$app/navigation';

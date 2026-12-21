@@ -37,7 +37,7 @@ Git errors fail preflight instead of quietly skipping builds.
 
 | Changed files | Release builds |
 | --- | --- |
-| `frontend/`, shipping `desktop/` code, `.github/actions/prepare-desktop-codecs/`, or `docs/av1-e2ee/native-interop.patch` | All desktop platforms together |
+| `frontend/`, shipping `desktop/` code, `.github/actions/prepare-desktop-codecs/`, `.github/actions/desktop-input/`, or `docs/av1-e2ee/native-interop.patch` | All desktop platforms together |
 | `mobile/android/` | Android |
 | `mobile/ios/` | iOS, when `IOS_RELEASE_ENABLED=true` |
 | Shared `mobile/` files, including Dart, assets, pubspec, and tools | Android and enabled iOS |
@@ -86,11 +86,12 @@ create tags.
 
 ## Before tagging
 
-Every tag first passes the release metadata check and the same reusable CI
-workflow used for main and pull requests. Signed builds start only after CI
-succeeds. CI also checks the Podfile checksum and pinned Rust toolchain, lints
-workflow syntax, and compiles an unsigned iOS release with the release Xcode
-SDK. Dependency installation keeps the committed Cargo, Dart, and Pod locks.
+Release CI can reuse checks from a successful main push at the exact tagged
+commit. An unfinished, failed, or unverifiable run
+triggers full CI. Every tag still checks stamped release inputs, audits
+dependencies, validates mobile sources and prepares native artifacts in the
+release run. Rebuilt mobile libraries also trigger the corresponding unsigned
+build. Signed builds wait for release CI to succeed.
 
 Desktop builds resolve each architecture's WebRTC archive from
 `desktop/tool/webrtc_packages.json`. Keep every GHCR package tag referenced by
@@ -119,14 +120,33 @@ distribution. Release testing must cover:
 - camera/screen permissions, sleep/resume, device unplug, and a federated
   remote guild.
 
+## Desktop build inputs
+
+The **Publish desktop build inputs** workflow builds unsigned decoders and
+the AlmaLinux builder on main when inputs change and weekly. Run it manually
+on main to refresh packages after a runner image or toolchain update. Allow
+the repository to write its GHCR packages and keep the workflow artifacts
+that record their digests. Releases use matching digests from successful main
+runs and build locally on the runner if an input is unavailable.
+
+When changing the Tauri CLI version, update the version in the release,
+input publisher and experiment workflows, the archive checksums in
+`.github/scripts/install-tauri.sh` and the Linux checksum in
+`desktop/rpm/Dockerfile`. Keep the Rust versions in those workflows aligned.
+
+Use **Desktop build experiments** in Actions to compare uncached, cold and
+warm builds with `sccache` or try an unsigned Intel app on Apple Silicon
+with `intel-on-arm`. The latter needs Rosetta for decoder playback checks.
+Neither experiment publishes packages or replaces native release checks.
+
 ## Platform builds
 
 Both macOS architectures build whenever desktop is selected (there's no
 `APPLE_RELEASE_ENABLED` variable), and each must produce a nonempty DMG before
 the release can publish.
 
-The RPM job builds its builder image from `desktop/rpm/Dockerfile` on AlmaLinux
-10 and compiles against that RHEL-compatible ABI. It publishes
+The RPM job uses the AlmaLinux 10 image defined in `desktop/rpm/Dockerfile`
+and compiles against that RHEL-compatible ABI. It publishes
 `Kaede-Chat-<tag>-linux-x86_64.rpm` with its SHA-256 checksum, and publication
 waits on a clean AlmaLinux install and shared-library check. RPM users need
 RHEL 10, AlmaLinux 10, or Rocky Linux 10 with EPEL and CodeReady Builder (CRB)

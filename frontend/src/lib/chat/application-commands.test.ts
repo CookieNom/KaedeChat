@@ -1,3 +1,4 @@
+import { resolveReference } from './messageActions';
 import { describe, expect, it } from 'vitest';
 import {
   commandAttachmentOptionIds,
@@ -426,4 +427,18 @@ describe('application commands', () => {
       ])
     ).toThrow(/capability lineage/u);
   });
+});
+
+it('opens only a unique matching command and never dispatches a mention automatically', () => {
+  const selected: string[] = [];
+  const actions = { commands, start: (command: ApplicationCommand) => selected.push(command.id) };
+  expect(resolveReference('/other:1', actions)).toBeUndefined();
+  expect(resolveReference('/poll unknown:1', actions)).toBeUndefined();
+  expect(
+    resolveReference('/poll:1', { ...actions, commands: [...commands, commands[0]] })
+  ).toBeUndefined();
+  const action = resolveReference('/poll:1', actions);
+  expect(selected).toEqual([]);
+  action?.run();
+  expect(selected).toEqual(['1']);
 });

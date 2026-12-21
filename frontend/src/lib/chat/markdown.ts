@@ -1,5 +1,6 @@
 import DOMPurify from 'dompurify';
-import { marked } from 'marked';
+import { Marked } from 'marked';
+import { chatSpoilers, visibleMessageText, refreshTimestamps } from './chatSyntax';
 import { entityRef } from './refs';
 import { customEmojiUrl } from './emojis';
 import type { Role, UserSummary } from './types';
@@ -24,7 +25,7 @@ export function splitSpoilers(value: string): string[] {
 /** Eligible link destinations and visible text, without rendering any remote assets. */
 export function visibleInviteContent(content: string): string {
   if (!content.includes('/invite/') && !content.includes('/install/')) return '';
-  const fragment = sanitizedMessageTemplate(content.replace(SPOILER, ' ')).content;
+  const fragment = sanitizedMessageTemplate(visibleMessageText(content)).content;
   for (const element of fragment.querySelectorAll('pre, code, script, style, template')) {
     element.remove();
   }
@@ -238,13 +239,113 @@ function replaceLegacyMentionLinks(
   }
 }
 
+const chatMarkdown = new Marked({
+  breaks: true,
+  gfm: true,
+  tokenizer: {
+    table() {
+      return undefined;
+    },
+    lheading() {
+      return undefined;
+    },
+    hr() {
+      return undefined;
+    },
+    blockquote() {
+      return undefined;
+    },
+    del(src) {
+      return src.startsWith('~~') ? false : undefined;
+    },
+    heading(src) {
+      return /^#{1,3} /.test(src) ? false : undefined;
+    },
+    list(src) {
+      return /^ *[-*] +\[[ xX]\]/.test(src) ? undefined : false;
+    }
+  },
+  renderer: {
+    code({ lang, text }) {
+      const language = lang?.split(/\s/)[0] ?? '';
+      const title = /^[a-z0-9_+#.-]{1,32}$/i.test(language) ? ` title="${language}"` : '';
+      return `<pre><code${title}>${text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')}\n</code></pre>\n`;
+    },
+    strong({ raw, tokens }) {
+      if (!raw.startsWith('__')) return false;
+      return `<u>${this.parser.parseInline(tokens)}</u>`;
+    }
+  },
+  extensions: [
+    {
+      name: 'chatReference',
+      level: 'inline',
+      start: (src) => src.indexOf('<'),
+      tokenizer(src) {
+        const raw =
+          /^<(?:t:-?\d{1,12}(?::[tTdDfFsSR])?|#\d{1,19}(?:@[a-z0-9.-]+)?|\/[\p{L}\p{N}_-]+(?: [\p{L}\p{N}_-]+){0,2}:\d{1,19}|id:(?:customize|browse|guide|linked-roles(?::\d{1,19})?))>/u.exec(
+            src
+          )?.[0];
+        if (raw) return { type: 'chatReference', raw };
+      },
+      renderer(token) {
+        return `<kbd>${token.raw.slice(1, -1)}</kbd>`;
+      }
+    },
+    {
+      name: 'subtext',
+      level: 'block',
+      start: (src) => src.search(/^-#[ \t]+/m),
+      tokenizer(src) {
+        const match = /^-#[ \t]+([^\n]+)(?:\n|$)/.exec(src);
+        if (match) return { type: 'subtext', raw: match[0], tokens: this.lexer.inline(match[1]) };
+      },
+      renderer(token) {
+        return `<p><small>${this.parser.parseInline(token.tokens!)}</small></p>\n`;
+      }
+    },
+    {
+      name: 'chatQuote',
+      level: 'block',
+      tokenizer(src) {
+        // Only >>> continues through unprefixed lines.
+        const rest = /^>>>[ \t]+/.exec(src);
+        const raw = rest ? src : /^(?:>[ \t][^\n]*(?:\n|$))+/.exec(src)?.[0];
+        if (!raw) return;
+        const body = rest ? src.slice(rest[0].length) : raw.replace(/^>[ \t]/gm, '');
+        return { type: 'chatQuote', raw, tokens: this.lexer.blockTokens(body) };
+      },
+      renderer(token) {
+        return `<blockquote>${this.parser.parse(token.tokens!)}</blockquote>\n`;
+      }
+    },
+    {
+      name: 'spoiler',
+      level: 'inline',
+      start: (src) => src.indexOf('||'),
+      tokenizer(src) {
+        const match = /^\|\|([^|][\s\S]*?)\|\|/.exec(src);
+        if (match)
+          return { type: 'spoiler', raw: match[0], tokens: this.lexer.inlineTokens(match[1]) };
+      },
+      renderer(token) {
+        return `<mark>${this.parser.parseInline(token.tokens!)}</mark>`;
+      }
+    }
+  ]
+});
+
 function sanitizedMessageTemplate(content: string): HTMLTemplateElement {
-  const parsed = marked.parse(content, { async: false, breaks: true, gfm: true });
+  const parsed = chatMarkdown.parse(chatSpoilers(content), { async: false });
   const sanitized = DOMPurify.sanitize(parsed, {
     ALLOWED_TAGS: [
       'p',
       'br',
       'strong',
+      'u',
+      'small',
+      'mark',
+      'kbd',
       'em',
       'del',
       'code',
@@ -312,48 +413,62 @@ export function renderMessageMarkdown(
 ): string {
   const template = sanitizedMessageTemplate(content);
   replaceLegacyMentionLinks(template.content, users, localDomain, roles);
+  for (const code of template.content.querySelectorAll<HTMLElement>('pre code[title]')) {
+    if (/^[a-z0-9_+#.-]{1,32}$/i.test(code.title)) code.dataset.language = code.title.toLowerCase();
+    code.removeAttribute('title');
+  }
+  for (const token of template.content.querySelectorAll('kbd')) {
+    const raw = token.textContent ?? '';
+    if (/^t:-?\d{1,12}(?::[tTdDfFsSR])?$/.test(raw)) {
+      const [, seconds, style = 'f'] = raw.split(':');
+      const time = document.createElement('time');
+      time.setAttribute('datetime', new Date(Number(seconds) * 1000).toISOString());
+      time.dataset.style = style;
+      token.replaceWith(time);
+    } else if (/^(?:[#/]|id:)/.test(raw)) {
+      token.className = 'chat-reference';
+      token.dataset.reference = raw;
+      token.textContent = '<' + raw + '>';
+    }
+  }
+  refreshTimestamps(template.content);
   const walker = document.createTreeWalker(template.content, NodeFilter.SHOW_TEXT);
   const nodes: Text[] = [];
   while (walker.nextNode()) nodes.push(walker.currentNode as Text);
   for (const node of nodes) {
-    if (node.parentElement?.closest('code, pre, a, .chat-token')) continue;
-    const spoilerParts = splitSpoilers(node.data);
-    const hasSpoiler = spoilerParts.some((part) => part.startsWith('||') && part.endsWith('||'));
-    const hasToken = tokenizeText(node.data).some((part) => part.kind !== 'text');
-    if (!hasSpoiler && !hasToken) continue;
+    if (node.parentElement?.closest('code, pre, a, kbd, time, .chat-token')) continue;
+    const parts = tokenizeText(node.data);
+    if (parts.every((part) => part.kind === 'text')) continue;
     const fragment = document.createDocumentFragment();
-    for (const spoilerPart of spoilerParts) {
-      if (spoilerPart.startsWith('||') && spoilerPart.endsWith('||')) {
-        const spoiler = document.createElement('span');
-        spoiler.className = 'chat-spoiler';
-        spoiler.tabIndex = 0;
-        spoiler.setAttribute('role', 'button');
-        spoiler.setAttribute('aria-label', 'Reveal spoiler');
-        spoiler.textContent = spoilerPart.slice(2, -2);
-        fragment.append(spoiler);
-        continue;
-      }
-      for (const part of tokenizeText(spoilerPart)) {
-        if (part.kind === 'text') fragment.append(document.createTextNode(part.text));
-        else {
-          if (part.kind === 'mention') {
-            fragment.append(
-              part.text.startsWith('<@&')
-                ? roleMentionSpan(part.text, roles)
-                : mentionSpan(part.text, users, localDomain)
-            );
-          } else if (part.kind === 'emoji' && part.text.startsWith('<')) {
-            fragment.append(customEmojiImage(part.text) ?? document.createTextNode(part.text));
-          } else {
-            const span = document.createElement('span');
-            span.className = `chat-token chat-token-${part.kind}`;
-            span.textContent = part.text;
-            fragment.append(span);
-          }
+    for (const part of parts) {
+      if (part.kind === 'text') fragment.append(document.createTextNode(part.text));
+      else {
+        if (part.kind === 'mention') {
+          fragment.append(
+            part.text.startsWith('<@&')
+              ? roleMentionSpan(part.text, roles)
+              : mentionSpan(part.text, users, localDomain)
+          );
+        } else if (part.kind === 'emoji' && part.text.startsWith('<')) {
+          fragment.append(customEmojiImage(part.text) ?? document.createTextNode(part.text));
+        } else {
+          const span = document.createElement('span');
+          span.className = `chat-token chat-token-${part.kind}`;
+          span.textContent = part.text;
+          fragment.append(span);
         }
       }
     }
     node.replaceWith(fragment);
+  }
+  for (const mark of template.content.querySelectorAll('mark')) {
+    const spoiler = document.createElement('span');
+    spoiler.className = 'chat-spoiler';
+    spoiler.tabIndex = 0;
+    spoiler.setAttribute('role', 'button');
+    spoiler.setAttribute('aria-label', 'Reveal spoiler');
+    spoiler.append(...mark.childNodes);
+    mark.replaceWith(spoiler);
   }
   for (const anchor of template.content.querySelectorAll('a')) {
     anchor.setAttribute('rel', 'noopener noreferrer nofollow');

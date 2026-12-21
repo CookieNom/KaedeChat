@@ -145,6 +145,24 @@
   }
   const configDirty = $derived(JSON.stringify(config) !== JSON.stringify(response?.config));
 
+  export function pageAvailable(destination: string) {
+    return Boolean(
+      response?.config.enabled &&
+      !loading &&
+      (destination === 'guide' || (destination === 'customize' && returning))
+    );
+  }
+  export function openPage(destination: string) {
+    if (!response?.config.enabled) return;
+    void show(
+      false,
+      destination === 'customize' && returning
+        ? 1 + (config.rules.length ? 1 : 0)
+        : returning
+          ? steps.length - 1
+          : 0
+    );
+  }
   export function hasChanges() {
     return admin && !!response?.can_manage && !loading && configDirty;
   }

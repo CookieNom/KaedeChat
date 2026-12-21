@@ -105,6 +105,7 @@ fi
             "desktop/Cargo.lock": set(selector.CLIENTS),
             "desktop/Cargo.toml": set(selector.CLIENTS),
             "desktop/rust-toolchain.toml": set(selector.CLIENTS),
+            ".github/actions/desktop-input/action.yml": {"desktop"},
             ".github/workflows/desktop-release.yml": set(selector.CLIENTS),
             ".github/scripts/select-client-releases.py": set(selector.CLIENTS),
             "desktop/docs/releasing.md": set(),

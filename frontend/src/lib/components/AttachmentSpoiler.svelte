@@ -1,12 +1,21 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
 
+  import { animatedMedia } from '$lib/ui/animated-media.svelte';
+  import { messageActions, type MessageActions } from '$lib/chat/messageActions';
+  import { getContext } from 'svelte';
+  const actions = getContext<MessageActions | undefined>(messageActions);
   import type { Snippet } from 'svelte';
   import { isAttachmentSpoiler } from '$lib/media/spoilers';
   let { filename, identity, children }: { filename: string; identity: string; children: Snippet } =
     $props();
-  let revealed = $state('');
   const token = $derived(`${identity}:${filename}`);
+  let revealed = $derived(
+    animatedMedia.spoilers === 'always' ||
+      (animatedMedia.spoilers === 'moderated' && actions?.canModerate)
+      ? token
+      : ''
+  );
 </script>
 
 {#if isAttachmentSpoiler(filename) && revealed !== token}

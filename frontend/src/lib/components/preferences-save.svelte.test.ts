@@ -228,6 +228,7 @@ it('preserves appearance and privacy drafts across sections and saves them toget
   expect(saved.age_restricted_dm_commands_enabled).toBe(true);
   expect(get(desktopThemes).selected).toBe('cyberpunk-midnight.theme.css');
 
+  choose('#appearance select[name="spoiler-visibility"]', 'moderated');
   toggle('#appearance input[name="always_play_animated_guild_icons"]');
   toggle('#appearance input[name="always_play_animated_avatars"]');
   expect(save()?.disabled).toBe(false);
@@ -235,6 +236,8 @@ it('preserves appearance and privacy drafts across sections and saves them toget
   await vi.waitFor(() => expect(save()).toBeNull());
   expect(saved.notification_settings).toMatchObject({
     always_play_animated_guild_icons: true,
+    show_moderated_spoilers: true,
+    show_spoilers: false,
     always_play_animated_avatars: true
   });
 });

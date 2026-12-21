@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:kaede_mobile/src/features/chat/message_formatting.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 
 const _clipboard = MethodChannel('chat.kaede.mobile/clipboard');
@@ -19,9 +20,15 @@ Widget composerContextMenu(
   required VoidCallback? onPasteImage,
 }) {
   Widget menu({VoidCallback? paste}) {
+    final value = field.textEditingValue;
+    final selected = value.selection.isValid &&
+        value.selection.textInside(value.text).trim().isNotEmpty;
+    final labels = L10n.of(context);
     // UIKit can omit custom actions in an empty field and show only Scan Text.
     // Keep the native menu for ordinary editing.
-    if (paste == null && SystemContextMenu.isSupportedByField(field)) {
+    if (!selected &&
+        paste == null &&
+        SystemContextMenu.isSupportedByField(field)) {
       return SystemContextMenu.editableText(editableTextState: field);
     }
     return AdaptiveTextSelectionToolbar.buttonItems(
@@ -29,8 +36,30 @@ Widget composerContextMenu(
       buttonItems: [
         if (paste != null)
           ContextMenuButtonItem(
-              label: L10n.of(context).pasteImage, onPressed: paste),
+            label: L10n.of(context).pasteImage,
+            onPressed: paste,
+          ),
         ...field.contextMenuButtonItems,
+        if (selected)
+          for (final (marker, label) in [
+            ('**', labels.formatBold),
+            ('*', labels.formatItalic),
+            ('__', labels.formatUnderline),
+            ('~~', labels.formatStrike),
+            ('>', labels.formatQuote),
+            ('`', labels.formatCode),
+            ('||', labels.formatSpoiler),
+          ])
+            ContextMenuButtonItem(
+              label: label,
+              onPressed: () {
+                field.hideToolbar();
+                field.userUpdateTextEditingValue(
+                  formatMessageSelection(field.textEditingValue, marker),
+                  SelectionChangedCause.toolbar,
+                );
+              },
+            ),
       ],
     );
   }

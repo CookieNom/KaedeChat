@@ -41,7 +41,11 @@
     browserNotifications,
     browserNotificationsFromSettings
   } from '$lib/notifications/browser.svelte';
-  import { animatedMedia, animatedMediaFromSettings } from '$lib/ui/animated-media.svelte';
+  import {
+    spoilerMode,
+    animatedMedia,
+    animatedMediaFromSettings
+  } from '$lib/ui/animated-media.svelte';
   import { developerMode, developerModeFromSettings } from '$lib/ui/developer-mode.svelte';
   import {
     applyTtsPreferences,
@@ -154,6 +158,7 @@
   );
   let developerModeDraft = $state(false);
   let alwaysPlayGuildIconsDraft = $state(false);
+  let spoilerDraft = $state('click');
   let alwaysPlayAvatarsDraft = $state(false);
   let opusDtxDraft = $state(true);
   let savedOpusDtx = $state(true);
@@ -180,6 +185,7 @@
     return (
       developerModeDraft !== developerModeFromSettings(savedSettings.notification_settings) ||
       alwaysPlayGuildIconsDraft !== savedAnimated.alwaysPlayGuildIcons ||
+      spoilerDraft !== spoilerMode(savedSettings.notification_settings) ||
       alwaysPlayAvatarsDraft !== savedAnimated.alwaysPlayAvatars ||
       browserNotificationsDraft !==
         browserNotificationsFromSettings(savedSettings.notification_settings) ||
@@ -296,6 +302,7 @@
         const loadedAnimated = animatedMediaFromSettings(loadedSettings.notification_settings);
         alwaysPlayGuildIconsDraft = loadedAnimated.alwaysPlayGuildIcons;
         alwaysPlayAvatarsDraft = loadedAnimated.alwaysPlayAvatars;
+        spoilerDraft = spoilerMode(loadedSettings.notification_settings);
         animatedMedia.apply(loadedSettings.notification_settings);
         browserNotificationsDraft = browserNotificationsFromSettings(
           loadedSettings.notification_settings
@@ -418,6 +425,8 @@
             developer_mode: developerModeDraft,
             always_play_animated_guild_icons: alwaysPlayGuildIconsDraft,
             always_play_animated_avatars: alwaysPlayAvatarsDraft,
+            show_spoilers: spoilerDraft === 'always',
+            show_moderated_spoilers: spoilerDraft === 'moderated',
             browser_notifications: browserNotificationsDraft,
             call_ringtone: ringtoneDraft,
             tts_enabled: ttsEnabledDraft,
@@ -463,6 +472,7 @@
           const savedAnimated = animatedMediaFromSettings(updated.notification_settings);
           alwaysPlayGuildIconsDraft = savedAnimated.alwaysPlayGuildIcons;
           alwaysPlayAvatarsDraft = savedAnimated.alwaysPlayAvatars;
+          spoilerDraft = spoilerMode(savedSettings.notification_settings);
           animatedMedia.apply(updated.notification_settings);
           browserNotificationsDraft = browserNotificationsFromSettings(
             updated.notification_settings
@@ -615,6 +625,7 @@
       const savedAnimated = animatedMediaFromSettings(savedSettings.notification_settings);
       alwaysPlayGuildIconsDraft = savedAnimated.alwaysPlayGuildIcons;
       alwaysPlayAvatarsDraft = savedAnimated.alwaysPlayAvatars;
+      spoilerDraft = spoilerMode(savedSettings.notification_settings);
       browserNotificationsDraft = browserNotificationsFromSettings(
         savedSettings.notification_settings
       );
@@ -1266,6 +1277,14 @@
             <a href="https://weblate.kaede.chat/" target="_blank" rel="noreferrer"
               >{$t('language_contribute')}</a
             >
+          </label>
+          <label class="form-field">
+            <span>{$t('spoilerVisibility')}</span>
+            <select name="spoiler-visibility" bind:value={spoilerDraft} disabled={busy}>
+              <option value="click">{$t('spoilerClick')}</option>
+              <option value="moderated">{$t('spoilerModerated')}</option>
+              <option value="always">{$t('spoilerAlways')}</option>
+            </select>
           </label>
           <label class="toggle-row">
             <span>

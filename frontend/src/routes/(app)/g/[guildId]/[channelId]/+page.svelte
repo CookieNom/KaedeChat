@@ -35,6 +35,10 @@
     type EmojiOption
   } from '$lib/chat/emojis';
   import { stickerItem, stickerOptions, type StickerOption } from '$lib/chat/stickers';
+  import { messageActions, type MessageActions } from '$lib/chat/messageActions';
+  import { expandSpoilerCommand } from '$lib/chat/chatSyntax';
+  import { draftFormatting } from '$lib/chat/draft';
+  import FormattingMenu from '$lib/components/FormattingMenu.svelte';
   import { autosizeTextarea } from '$lib/ui/autosize';
   import {
     channelCompletions,
@@ -289,7 +293,7 @@
     type VoiceOccupant,
     type VoiceStateUpdate
   } from '$lib/voice/occupancy';
-  import { onMount, tick, untrack } from 'svelte';
+  import { onMount, setContext, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
   let nativeThreadOptions = $derived([
@@ -756,6 +760,7 @@
     }
   }
 
+  let onboardingPanel = $state<GuildOnboarding>();
   let onboardingChannels = $state<string[] | null>(null);
   let showAllOnboardingChannels = $state(false);
   const channelGroups = $derived(
@@ -5180,7 +5185,11 @@
 
   async function send(retry?: PendingMessageSend) {
     if (!retry && count.overLimit) return;
-    const text = content.trim();
+    if (!retry && /^\/spoiler$/i.test(content.trim())) {
+      error = $t('spoilerEmpty');
+      return;
+    }
+    const text = expandSpoilerCommand(content.trim());
     if (editingMessage && !retry) {
       if (channel?.archived) {
         error = $t('ui_archived_threads_cannot_be_edited_c4b03cbd');
@@ -6206,6 +6215,46 @@
     });
   }
 
+  setContext<MessageActions>(messageActions, {
+    get commands() {
+      return !busy &&
+        !editingMessage &&
+        !nativeThreadComposer &&
+        !channel?.archived &&
+        !content.trim() &&
+        !selectedApplicationCommand &&
+        channelReady
+        ? usableApplicationCommands
+        : [];
+    },
+    start(command, values) {
+      if (!this.commands.includes(command)) return;
+      selectApplicationCommand(command);
+      commandOptionValues = values;
+    },
+    get channels() {
+      return (guild?.channels ?? []).filter((c) =>
+        channelHasPermission(c, Permission.VIEW_CHANNEL)
+      );
+    },
+    get canModerate() {
+      return Boolean(channel && channelHasPermission(channel, Permission.MANAGE_MESSAGES));
+    },
+    openChannel(target) {
+      if (guild) window.location.assign(guildChannelPath(guild, target));
+    },
+    pageAvailable(destination) {
+      return destination === 'browse' || onboardingPanel?.pageAvailable(destination) === true;
+    },
+    navigate(destination) {
+      if (destination === 'browse') {
+        showAllOnboardingChannels = true;
+        if (window.matchMedia('(max-width:740px)').matches) void openMobileNavigation();
+        else
+          void tick().then(() => document.querySelector<HTMLElement>('.channel-tree a')?.focus());
+      } else onboardingPanel?.openPage(destination);
+    }
+  });
   function selectApplicationCommand(command: ApplicationCommand) {
     if (
       !applicationCommandAllowedByChannelPermissions(
@@ -6858,6 +6907,7 @@
       oncontextmenu={(event) => showChannelMenu(event, null)}
     >
       {#if guild}<GuildOnboarding
+          bind:this={onboardingPanel}
           {guild}
           onChannels={(values) => (onboardingChannels = values)}
           onComplete={() => recoverCurrentRoute()}
@@ -7847,32 +7897,36 @@
                 {:else if selectedApplicationCommand}
                   {@render applicationCommandFields(selectedApplicationCommand)}
                 {:else}
-                  <textarea
-                    use:autosizeTextarea={{ value: content, maxHeight: 180 }}
-                    bind:this={composerInput}
-                    bind:value={content}
-                    oninput={composerChanged}
-                    onselect={syncComposerCursor}
-                    onclick={syncComposerCursor}
-                    onkeyup={syncComposerCursor}
-                    onkeydown={composerKeydown}
-                    onpaste={composerPaste}
-                    disabled={!channelReady || !channel}
-                    role="combobox"
-                    aria-autocomplete="list"
-                    aria-expanded={completionOpen}
-                    aria-controls={completionOpen ? 'guild-message-suggestions' : undefined}
-                    aria-activedescendant={completionOpen
-                      ? `guild-message-suggestions-option-${completionActive}`
-                      : undefined}
-                    aria-label={`Message ${channel?.name ?? 'channel'}`}
-                    placeholder={canSendMessages
-                      ? `Message #${channel?.name ?? 'channel'}`
-                      : usableApplicationCommands.length
-                        ? $t('ui_use_to_choose_an_app_command_e83ca31e')
-                        : $t('ui_use_thread_to_create_a_thread_3987e965')}
-                    aria-invalid={count.overLimit}
-                    rows="1"></textarea>
+                  <div class="draft-field">
+                    <textarea
+                      use:draftFormatting={content}
+                      use:autosizeTextarea={{ value: content, maxHeight: 180 }}
+                      bind:this={composerInput}
+                      bind:value={content}
+                      oninput={composerChanged}
+                      onselect={syncComposerCursor}
+                      onclick={syncComposerCursor}
+                      onkeyup={syncComposerCursor}
+                      onkeydown={composerKeydown}
+                      onpaste={composerPaste}
+                      disabled={!channelReady || !channel}
+                      role="combobox"
+                      aria-autocomplete="list"
+                      aria-expanded={completionOpen}
+                      aria-controls={completionOpen ? 'guild-message-suggestions' : undefined}
+                      aria-activedescendant={completionOpen
+                        ? `guild-message-suggestions-option-${completionActive}`
+                        : undefined}
+                      aria-label={`Message ${channel?.name ?? 'channel'}`}
+                      placeholder={canSendMessages
+                        ? `Message #${channel?.name ?? 'channel'}`
+                        : usableApplicationCommands.length
+                          ? $t('ui_use_to_choose_an_app_command_e83ca31e')
+                          : $t('ui_use_thread_to_create_a_thread_3987e965')}
+                      aria-invalid={count.overLimit}
+                      rows="1"></textarea>
+                  </div>
+                  <FormattingMenu input={composerInput} />
                 {/if}
                 {#if (gifPickerEnabled || gifConfigurationError) && !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
                   <button

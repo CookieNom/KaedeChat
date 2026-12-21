@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import { visibleMessageText } from '$lib/chat/chatSyntax';
   import { hasReplyReference, isMentionRecipient, isPingedReply } from '$lib/chat/mentions';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { verifiedMessageContent } from '$lib/chat/reconcile';
@@ -373,7 +374,10 @@
     if (reference.e2ee && reference.e2ee_verified !== true) {
       return 'Encrypted message unavailable';
     }
-    return (reference.e2ee ? reference.decrypted_content : reference.content) || 'Attachment';
+    return visibleMessageText(
+      (reference.e2ee ? reference.decrypted_content : reference.content) || 'Attachment',
+      '•••'
+    );
   }
   const stageSystemText = $derived(
     stageSystemMessageText(message.message_type, authorName(), renderedContent)
@@ -475,7 +479,9 @@
   );
 
   // Automatic previews may only use plaintext. Encrypted invitations are recognized locally.
-  const previewableContent = $derived(presentedMessage.e2ee ? null : renderedContent);
+  const previewableContent = $derived(
+    presentedMessage.e2ee || !renderedContent ? null : visibleMessageText(renderedContent)
+  );
   const inviteContent = $derived(
     presentedMessage.e2ee && renderedContent && !(presentedMessage.flags & 4)
       ? visibleInviteContent(renderedContent)

@@ -48,7 +48,7 @@ def affected_clients(path):
                     "desktop/crates/kaede-e2ee/", "desktop/crates/kaede-e2ee-ffi/")):
         return set(CLIENTS)
     if path == "docs/av1-e2ee/native-interop.patch" or path.startswith((
-            "desktop/", "frontend/", ".github/actions/prepare-desktop-codecs/")):
+            "desktop/", "frontend/", ".github/actions/desktop-input/", ".github/actions/prepare-desktop-codecs/")):
         return {"desktop"}
     if path.startswith("mobile/android/"):
         return {"android"}

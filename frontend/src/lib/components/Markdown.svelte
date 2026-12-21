@@ -1,5 +1,9 @@
 <script lang="ts">
-  import { t } from '$lib/ui/locale';
+  import { getContext } from 'svelte';
+  import { messageActions, resolveReference, type MessageActions } from '$lib/chat/messageActions';
+  import { animatedMedia } from '$lib/ui/animated-media.svelte';
+  import { refreshTimestamps } from '$lib/chat/chatSyntax';
+  import { t, activeLocale, preferredLocale } from '$lib/ui/locale';
 
   import { renderMessageMarkdown } from '$lib/chat/markdown';
   import type { Role, UserSummary } from '$lib/chat/types';
@@ -10,11 +14,72 @@
     mentionUsers = [],
     mentionRoles = []
   }: { content: string; mentionUsers?: UserSummary[]; mentionRoles?: Role[] } = $props();
+  const actions = getContext<MessageActions | undefined>(messageActions);
   const localDomain = typeof window === 'undefined' ? '' : window.location.hostname;
   const rendered = $derived(
     renderMessageMarkdown(content, mentionUsers, localDomain, mentionRoles)
   );
   let container = $state<HTMLDivElement | null>(null);
+
+  $effect(() => {
+    const root = container;
+    if (!root || !rendered) return;
+    const locale = $activeLocale && preferredLocale();
+    refreshTimestamps(root, locale);
+    if (root.querySelector('pre code[data-language]')) {
+      void import('$lib/chat/highlight')
+        .then(({ highlightCode }) => {
+          if (root.isConnected) highlightCode(root);
+        })
+        .catch(() => {
+          /* Offline clients retain plain code. */
+        });
+    }
+    if (root.querySelector('time[data-style="R"]')) {
+      const timer = setInterval(() => refreshTimestamps(root, locale), 10000);
+      return () => clearInterval(timer);
+    }
+  });
+
+  $effect(() => {
+    if (!container || !rendered) return;
+    const reveal =
+      animatedMedia.spoilers === 'always' ||
+      (animatedMedia.spoilers === 'moderated' && actions?.canModerate === true);
+    for (const el of container.querySelectorAll<HTMLElement>('.chat-spoiler')) {
+      el.classList.toggle('revealed', reveal);
+      el.setAttribute('aria-label', reveal ? 'Hide spoiler' : 'Reveal spoiler');
+    }
+  });
+
+  $effect(() => {
+    if (!container || !rendered || !actions) return;
+    for (const el of container.querySelectorAll<HTMLElement>(
+      '.chat-token-channel, .chat-reference'
+    )) {
+      const raw = el.dataset.reference ?? el.textContent ?? '';
+      const action = resolveReference(raw, actions);
+      const pages: Record<string, string> = {
+        'id:browse': $t('chatBrowse'),
+        'id:guide': $t('chatGuide'),
+        'id:customize': $t('chatCustomize')
+      };
+      const page =
+        actions.navigate && Object.hasOwn(pages, raw) && actions.pageAvailable?.(raw.slice(3))
+          ? pages[raw]
+          : undefined;
+      if ((action || page) && !el.closest('a')) {
+        el.setAttribute('role', 'button');
+        el.tabIndex = 0;
+        el.textContent = action?.label ?? page ?? raw;
+        el.dataset.reference = raw;
+      } else if (el.dataset.reference) {
+        el.removeAttribute('role');
+        el.removeAttribute('tabindex');
+        el.textContent = el.tagName === 'KBD' ? '<' + raw + '>' : raw;
+      }
+    }
+  });
 
   $effect(() => {
     const currentRendered = rendered;
@@ -36,9 +101,22 @@
   function activate(target: EventTarget | null) {
     if (!(target instanceof Element)) return;
     const spoiler = target.closest<HTMLElement>('.chat-spoiler');
-    if (spoiler) {
+    if (
+      spoiler &&
+      !(
+        spoiler.classList.contains('revealed') &&
+        target.closest('a, .chat-token-mention, [data-reference]')
+      )
+    ) {
       const revealed = spoiler.classList.toggle('revealed');
       spoiler.setAttribute('aria-label', revealed ? 'Hide spoiler' : 'Reveal spoiler');
+      return;
+    }
+    const reference = target.closest<HTMLElement>('[data-reference][role=button]')?.dataset
+      .reference;
+    if (reference && actions) {
+      if (reference.startsWith('id:')) actions.navigate?.(reference.slice(3));
+      else resolveReference(reference, actions)?.run();
       return;
     }
     const mention = target.closest<HTMLElement>('[data-user-handle], [data-user-ref]');
@@ -54,7 +132,13 @@
   function keydown(event: KeyboardEvent) {
     if (event.key !== 'Enter' && event.key !== ' ') return;
     if (!(event.target instanceof Element)) return;
-    if (!event.target.closest('.chat-spoiler, [data-user-handle], [data-user-ref]')) return;
+    if (event.target.closest('a')) return;
+    if (
+      !event.target.closest(
+        '.chat-spoiler, [data-reference][role=button], [data-user-handle], [data-user-ref]'
+      )
+    )
+      return;
     event.preventDefault();
     activate(event.target);
   }

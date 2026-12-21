@@ -173,3 +173,66 @@ describe('message markdown tokenization', () => {
     expect(tooMany.querySelectorAll('.chat-custom-emoji-jumbo')).toHaveLength(0);
   });
 });
+
+describe('chat formatting', () => {
+  it('distinguishes italic, bold, underline and strike, including combined styles', () => {
+    const html = renderMessageMarkdown('*one* _two_ **three** __four__ ~~five~~ __***six***__');
+    expect(html).toContain(
+      '<em>one</em> <em>two</em> <strong>three</strong> <u>four</u> <del>five</del>'
+    );
+    expect(html).toContain('<u><em><strong>six</strong></em></u>');
+  });
+
+  it('limits subtext and single quotes to their lines and continues >>> through blank lines', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderMessageMarkdown('intro\n-# *note*\n> first\nplain\n>>> rest\n\nlast');
+    expect(root.querySelector('small em')?.textContent).toBe('note');
+    expect([...root.querySelectorAll('blockquote')].map((q) => q.textContent?.trim())).toEqual([
+      'first',
+      'rest\nlast'
+    ]);
+  });
+
+  it('keeps formatted spoilers together and leaves code and escapes literal', () => {
+    const root = document.createElement('div');
+    root.innerHTML = renderMessageMarkdown(
+      '||**hidden** [link](https://example.org)|| \x60__literal__\x60 \\*plain\\*\n\x60\x60\x60\n-# text\n>>> example\n\x60\x60\x60'
+    );
+    expect(root.querySelector('.chat-spoiler strong')?.textContent).toBe('hidden');
+    expect(root.querySelector('.chat-spoiler a')?.textContent).toBe('link');
+    expect(root.querySelector('code')?.textContent).toBe('__literal__');
+    expect(root.querySelector('pre')?.textContent).toContain('-# text\n>>> example');
+    expect(root.querySelector('em, u, small, blockquote')).toBeNull();
+  });
+});
+
+it('keeps paragraph and header boundaries covered while leaving code literal', () => {
+  const root = document.createElement('div');
+  root.innerHTML = renderMessageMarkdown(
+    '||first\n\n# second\n> third||\n\n```js\n||unchanged||\n```'
+  );
+  expect([...root.querySelectorAll('.chat-spoiler')].map((s) => s.textContent)).toEqual([
+    'first',
+    '# second',
+    '> third'
+  ]);
+  expect(root.querySelector('pre code[data-language=js]')?.textContent?.trim()).toBe(
+    '||unchanged||'
+  );
+});
+
+it('renders chat headings, references and timestamps without interpreting tokens in code', () => {
+  const root = document.createElement('div');
+  root.innerHTML = renderMessageMarkdown(
+    'intro\n# Big\n## Medium\n### Small\n#### plain\n>nospace\n~single~\n<#123> </poll start:25> <t:1618953630:R> `<t:1618953630>`'
+  );
+  expect([...root.querySelectorAll('h1,h2,h3')].map((h) => h.textContent)).toEqual([
+    'Big',
+    'Medium',
+    'Small'
+  ]);
+  expect(root.querySelector('h4,blockquote,del')).toBeNull();
+  expect(root.querySelectorAll('[data-reference]')).toHaveLength(2);
+  expect(root.querySelectorAll('time')).toHaveLength(1);
+  expect(root.querySelector('code')?.textContent).toBe('<t:1618953630>');
+});

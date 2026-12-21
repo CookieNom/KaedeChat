@@ -25,6 +25,9 @@ env:
 
 jobs:
   preflight:
+    permissions:
+      actions: read
+      contents: read
     name: Validate tag and select changed clients
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -32,6 +35,7 @@ jobs:
       desktop: ${{ steps.changes.outputs.desktop }}
       android: ${{ steps.changes.outputs.android }}
       ios: ${{ steps.changes.outputs.ios }}
+      reuse: ${{ steps.main.outputs.reuse }}
       desktop_base: ${{ steps.changes.outputs.desktop_base }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
@@ -40,6 +44,11 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with: { python-version: "3.13.15" }
       - run: python .github/scripts/check-release-inputs.py --stamp --tag "$GITHUB_REF_NAME"
+      - name: Check main CI for this exact commit
+        id: main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python .github/scripts/release_ci.py
       - name: Compare each client with its last published build
         id: changes
         env:
@@ -57,12 +66,15 @@ jobs:
       contents: read
       packages: read
     uses: ./.github/workflows/ci.yml
+    with:
+      reuse_main: ${{ needs.preflight.outputs.reuse == 'true' }}
 
   desktop-linux:
     needs: [preflight, ci]
     permissions:
       contents: read
       packages: read
+      actions: read
     if: needs.preflight.outputs.desktop == 'true'
     name: Linux desktop
     runs-on: ubuntu-24.04
@@ -72,6 +84,9 @@ jobs:
       - uses: ./.github/actions/prepare-desktop-codecs
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with: { python-version: "3.13.15" }
+      - id: dependencies
+        shell: bash
+        run: echo "lock=${{ hashFiles('desktop/Cargo.lock') }}" >> "$GITHUB_OUTPUT"
       - name: Set client versions from release tag
         shell: bash
         run: python .github/scripts/check-release-inputs.py --stamp --tag "$GITHUB_REF_NAME"
@@ -97,6 +112,9 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install pinned Rust toolchain
         run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Install verified Tauri CLI
+        shell: bash
+        run: bash .github/scripts/install-tauri.sh
       - name: Cache Cargo downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -104,34 +122,15 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
+          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ steps.dependencies.outputs.lock }}
           enableCrossOsArchive: true
-      - name: Build bundled attachment decoder
-        shell: bash
-        run: bash desktop/tool/hevc/build.sh
+      - uses: ./.github/actions/desktop-input
+        with:
+          token: ${{ github.token }}
       - name: Build embedded frontend
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend build
-      - name: Cache pinned Tauri CLI
-        id: tauri-cli-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-tauri
-            ~/.cargo/bin/cargo-tauri.exe
-          key: cargo-tauri-cli-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}-tauri-${{ env.TAURI_CLI_VERSION }}
-      - name: Install pinned Tauri CLI
-        if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" cargo +"$RUST_VERSION" install tauri-cli --version "$TAURI_CLI_VERSION" --locked
-      - name: Verify pinned Tauri CLI
-        run: |
-          version_output="$(cargo +"$RUST_VERSION" tauri --version)"
-          printf '%s\n' "$version_output"
-          case "$version_output" in
-            *"$TAURI_CLI_VERSION"*) ;;
-            *) echo "unexpected Tauri CLI version" >&2; exit 1 ;;
-          esac
       - name: Build Linux packages
         working-directory: desktop/tauri
         env:
@@ -173,15 +172,17 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7
-      - name: Enforce desktop cache size budgets
+      - name: Enforce Cargo cache size budget
         if: always()
-        run: bash .github/scripts/enforce-cache-budgets.sh desktop-release
+        shell: bash
+        run: bash .github/scripts/enforce-cache-budgets.sh cargo
 
   desktop-rpm:
     needs: [preflight, ci]
     permissions:
       contents: read
       packages: read
+      actions: read
     if: needs.preflight.outputs.desktop == 'true'
     name: RHEL 10 desktop RPM
     runs-on: ubuntu-24.04
@@ -206,15 +207,15 @@ jobs:
         run: |
           pnpm --dir frontend install --frozen-lockfile
           pnpm --dir frontend build
-      - name: Build RHEL-compatible builder image
-        run: |
-          docker build --tag kaede-rpm-builder \
-            --build-arg RUST_VERSION="$RUST_VERSION" \
-            --build-arg TAURI_CLI_VERSION="$TAURI_CLI_VERSION" desktop/rpm
+      - uses: ./.github/actions/desktop-input
+        with:
+          kind: rpm
+          token: ${{ github.token }}
       - name: Build RPM on AlmaLinux 10
         run: |
           docker run --rm --volume "$GITHUB_WORKSPACE:/workspace" --workdir /workspace \
-            kaede-rpm-builder bash desktop/tool/hevc/build.sh
+            kaede-rpm-builder bash -ec 'cp /opt/decoder/* desktop/tauri/src-tauri/
+              python3 desktop/tool/hevc/check.py desktop/tauri/src-tauri/kaede-hevc-x86_64-unknown-linux-gnu'
           docker run --rm --volume "$GITHUB_WORKSPACE:/workspace" \
             --env LK_CUSTOM_WEBRTC=/workspace/desktop/native/webrtc \
             --env CUDA_HOME=/workspace/desktop/native/cuda \
@@ -259,6 +260,7 @@ jobs:
     permissions:
       contents: read
       packages: read
+      actions: read
     if: needs.preflight.outputs.desktop == 'true'
     name: Windows desktop
     runs-on: windows-2025
@@ -270,6 +272,9 @@ jobs:
       - uses: ./.github/actions/prepare-desktop-codecs
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with: { python-version: "3.13.15" }
+      - id: dependencies
+        shell: bash
+        run: echo "lock=${{ hashFiles('desktop/Cargo.lock') }}" >> "$GITHUB_OUTPUT"
       - name: Set client versions from release tag
         shell: bash
         run: python .github/scripts/check-release-inputs.py --stamp --tag "$GITHUB_REF_NAME"
@@ -285,6 +290,9 @@ jobs:
       - name: Install pinned Rust toolchain
         shell: bash
         run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Install verified Tauri CLI
+        shell: bash
+        run: bash .github/scripts/install-tauri.sh
       - name: Cache Cargo downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -292,26 +300,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
+          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ steps.dependencies.outputs.lock }}
           enableCrossOsArchive: true
-      - name: Build bundled attachment decoder
-        shell: pwsh
-        run: |
-          $env:CHERE_INVOKING = "1"
-          # A core upgrade closes the MSYS2 shell. Only accept that specific exit
-          # before resuming the full upgrade and installing tools in a fresh shell.
-          C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --noconfirm" |
-            Tee-Object -Variable upgradeLog
-          if ($LASTEXITCODE) {
-            $restart = $upgradeLog -match 'To complete this update all MSYS2 processes including this terminal will be closed'
-            if ($LASTEXITCODE -ne 1 -or !$restart) { exit $LASTEXITCODE }
-          }
-          C:\msys64\usr\bin\bash.exe -lc "bash .github/scripts/retry-network.sh pacman -Syu --needed --noconfirm make diffutils patch mingw-w64-x86_64-gcc nasm mingw-w64-x86_64-meson mingw-w64-x86_64-ninja mingw-w64-x86_64-pkgconf"
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $env:MSYSTEM = "MINGW64"
-          $env:MSYS2_PATH_TYPE = "inherit"
-          $env:CC = "gcc"
-          C:\msys64\usr\bin\bash.exe -lc "bash desktop/tool/hevc/build.sh"
+      - uses: ./.github/actions/desktop-input
+        with:
+          token: ${{ github.token }}
       - name: Build embedded frontend
         shell: bash
         run: |
@@ -351,27 +344,6 @@ jobs:
             }
           } | ConvertTo-Json -Depth 4
           Set-Content desktop/tauri/src-tauri/tauri.windows.conf.json $config -Encoding utf8
-      - name: Cache pinned Tauri CLI
-        id: tauri-cli-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-tauri
-            ~/.cargo/bin/cargo-tauri.exe
-          key: cargo-tauri-cli-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}-tauri-${{ env.TAURI_CLI_VERSION }}
-      - name: Install pinned Tauri CLI
-        if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
-        shell: bash
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" cargo +"$RUST_VERSION" install tauri-cli --version "$TAURI_CLI_VERSION" --locked
-      - name: Verify pinned Tauri CLI
-        shell: bash
-        run: |
-          version_output="$(cargo +"$RUST_VERSION" tauri --version)"
-          printf '%s\n' "$version_output"
-          case "$version_output" in
-            *"$TAURI_CLI_VERSION"*) ;;
-            *) echo "unexpected Tauri CLI version" >&2; exit 1 ;;
-          esac
       - name: Build signed Windows installer
         shell: bash
         working-directory: desktop/tauri
@@ -408,16 +380,17 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7
-      - name: Enforce desktop cache size budgets
+      - name: Enforce Cargo cache size budget
         if: always()
         shell: bash
-        run: bash .github/scripts/enforce-cache-budgets.sh desktop-release
+        run: bash .github/scripts/enforce-cache-budgets.sh cargo
 
   desktop-macos:
     needs: [preflight, ci]
     permissions:
       contents: read
       packages: read
+      actions: read
     if: needs.preflight.outputs.desktop == 'true'
     name: macOS desktop (${{ matrix.arch }})
     strategy:
@@ -436,6 +409,9 @@ jobs:
       - uses: ./.github/actions/prepare-desktop-codecs
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with: { python-version: "3.13.15" }
+      - id: dependencies
+        shell: bash
+        run: echo "lock=${{ hashFiles('desktop/Cargo.lock') }}" >> "$GITHUB_OUTPUT"
       - name: Set client versions from release tag
         shell: bash
         run: python .github/scripts/check-release-inputs.py --stamp --tag "$GITHUB_REF_NAME"
@@ -450,6 +426,9 @@ jobs:
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install pinned Rust toolchain
         run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+      - name: Install verified Tauri CLI
+        shell: bash
+        run: bash .github/scripts/install-tauri.sh
       - name: Cache Cargo downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
@@ -457,13 +436,11 @@ jobs:
             ~/.cargo/registry/cache
             ~/.cargo/registry/index
             ~/.cargo/git/db
-          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ hashFiles('desktop/Cargo.lock') }}
+          key: cargo-download-v1-rust-${{ env.RUST_VERSION }}-${{ steps.dependencies.outputs.lock }}
           enableCrossOsArchive: true
-      - name: Build bundled attachment decoder
-        shell: bash
-        run: |
-          if [[ $(uname -m) == x86_64 ]] && ! command -v nasm; then brew install nasm; fi
-          bash desktop/tool/hevc/build.sh
+      - uses: ./.github/actions/desktop-input
+        with:
+          token: ${{ github.token }}
       - name: Build embedded frontend
         run: |
           pnpm --dir frontend install --frozen-lockfile
@@ -488,25 +465,6 @@ jobs:
           security list-keychains -d user -s "$keychain" login.keychain-db
           security set-key-partition-list -S apple-tool:,apple: \
             -k "$KEYCHAIN_PASSWORD" "$keychain"
-      - name: Cache pinned Tauri CLI
-        id: tauri-cli-cache
-        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
-        with:
-          path: |
-            ~/.cargo/bin/cargo-tauri
-            ~/.cargo/bin/cargo-tauri.exe
-          key: cargo-tauri-cli-v1-${{ runner.os }}-${{ runner.arch }}-rust-${{ env.RUST_VERSION }}-tauri-${{ env.TAURI_CLI_VERSION }}
-      - name: Install pinned Tauri CLI
-        if: steps.tauri-cli-cache.outputs.cache-hit != 'true'
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" cargo +"$RUST_VERSION" install tauri-cli --version "$TAURI_CLI_VERSION" --locked
-      - name: Verify pinned Tauri CLI
-        run: |
-          version_output="$(cargo +"$RUST_VERSION" tauri --version)"
-          printf '%s\n' "$version_output"
-          case "$version_output" in
-            *"$TAURI_CLI_VERSION"*) ;;
-            *) echo "unexpected Tauri CLI version" >&2; exit 1 ;;
-          esac
       - name: Build, sign, and notarize macOS packages
         working-directory: desktop/tauri
         env:
@@ -581,9 +539,10 @@ jobs:
           path: release-assets/*
           if-no-files-found: error
           retention-days: 7
-      - name: Enforce desktop cache size budgets
+      - name: Enforce Cargo cache size budget
         if: always()
-        run: bash .github/scripts/enforce-cache-budgets.sh desktop-release
+        shell: bash
+        run: bash .github/scripts/enforce-cache-budgets.sh cargo
 
   android:
     needs: [preflight, ci]

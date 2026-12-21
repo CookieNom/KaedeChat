@@ -474,3 +474,22 @@ it('shows only verified plaintext in encrypted pins', async () => {
   expect(document.body.textContent).toContain('secret');
   expect(document.body.textContent).not.toContain('forged');
 });
+
+it('does not request link previews or invite cards from plaintext spoilers', async () => {
+  component = createClassComponent({
+    component: MessageRow,
+    target: document.body,
+    props: {
+      message: {
+        ...message,
+        embeds: [],
+        components: [],
+        content: '||https://hidden.example/path\n\nhttps://hidden.example/invite/Ab12Cd34||'
+      }
+    }
+  });
+  flushSync();
+  await tick();
+  expect(document.querySelectorAll('.chat-spoiler')).toHaveLength(2);
+  expect(calls.api).not.toHaveBeenCalled();
+});

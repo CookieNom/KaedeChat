@@ -7121,6 +7121,11 @@ fieldset.native-device-grid > small {
   margin: 0.18rem 0;
 }
 
+.message-markdown small {
+  color: var(--text-muted);
+  font-size: 0.8em;
+}
+
 .message-markdown a {
   color: var(--accent-text);
   font-weight: 600;
@@ -7149,6 +7154,29 @@ fieldset.native-device-grid > small {
   background: transparent;
 }
 
+.message-markdown pre:has(code.hljs) {
+  background: #0d1117;
+}
+.message-markdown pre code.hljs {
+  padding: 0;
+}
+.message-markdown time,
+.message-markdown [data-reference][role='button'] {
+  background: var(--surface-selected);
+  border-radius: 4px;
+  padding: 0.05rem 0.22rem;
+  font: inherit;
+}
+.message-markdown kbd.chat-reference {
+  font: inherit;
+}
+.message-markdown [data-reference][role='button'] {
+  color: var(--accent-text);
+  cursor: pointer;
+}
+.message-markdown [data-reference][role='button']:hover {
+  text-decoration: underline;
+}
 .message-markdown blockquote {
   margin: 0.4rem 0;
   border-left: 3px solid var(--accent);
@@ -7982,6 +8010,10 @@ fieldset.native-device-grid > small {
   background: color-mix(in srgb, var(--text) 86%, var(--surface-inverse));
   cursor: pointer;
   user-select: none;
+}
+
+.chat-spoiler:not(.revealed) * {
+  visibility: hidden;
 }
 
 .chat-spoiler:hover,
@@ -11409,4 +11441,92 @@ body.media-viewer-open {
   .authenticated-workspace {
     --app-utility-height: 44px;
   }
+}
+
+.draft-field {
+  position: relative;
+  min-width: 0;
+}
+.draft-field textarea {
+  display: block;
+}
+.draft-preview {
+  display: none;
+}
+@media (forced-colors: none) {
+  .draft-field textarea.styled-draft:not(.composing) {
+    color: transparent;
+    caret-color: var(--text);
+  }
+  .draft-field textarea.styled-draft:not(.composing)::selection {
+    background: color-mix(in srgb, var(--accent) 28%, transparent);
+    color: transparent;
+  }
+  .forum-draft .styled-draft:not(.composing) + .draft-preview {
+    padding: 0.2rem 0 0;
+    line-height: 1.45;
+  }
+  .styled-draft:not(.composing) + .draft-preview {
+    display: block;
+    position: absolute;
+    inset: 0;
+    color: var(--text);
+    line-height: 1.5;
+    padding: 0.65rem 0.55rem;
+    white-space: pre-wrap;
+    overflow-wrap: break-word;
+    overflow: hidden;
+    pointer-events: none;
+    user-select: none;
+  }
+}
+.draft-preview .draft-marker {
+  visibility: hidden;
+}
+.draft-preview .bold .draft-marker {
+  text-shadow: none;
+}
+.draft-preview .bold {
+  text-shadow:
+    0.55px 0 currentColor,
+    -0.35px 0 currentColor;
+}
+.draft-preview .underline {
+  text-decoration: underline;
+}
+.draft-preview .strike {
+  text-decoration: line-through;
+}
+.draft-preview .muted {
+  color: var(--text-muted);
+}
+.draft-preview :is(.code, .spoiler) {
+  background: var(--surface-selected);
+  border-radius: 3px;
+}
+
+/* Reserve the same small caret stops for paired delimiters in both layers. */
+@font-face {
+  font-family: 'Draft punctuation';
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  size-adjust: 50%;
+  unicode-range: U+002A, U+005F, U+0060, U+007C, U+007E;
+}
+@media (forced-colors: none) {
+  .draft-field .styled-draft:not(.composing),
+  .styled-draft:not(.composing) + .draft-preview {
+    font-family: 'Draft punctuation', 'Inter Variable', Inter, sans-serif;
+  }
+}
+
+/* Synthetic slant keeps advances identical to the editable layer. */
+@font-face {
+  font-family: 'Draft slant';
+  src: url('@fontsource-variable/inter/files/inter-latin-wght-normal.woff2') format('woff2');
+  font-weight: 100 900;
+}
+.draft-preview .italic {
+  font-style: italic;
+  font-family: 'Draft punctuation', 'Draft slant', 'Inter Variable', sans-serif;
+  font-synthesis: style;
 }

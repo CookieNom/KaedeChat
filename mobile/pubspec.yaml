@@ -38,6 +38,7 @@ dependencies:
     path: vendor/livekit_client
   local_auth: ^2.3.0
   markdown: ^7.3.1
+  re_highlight: 0.0.3
   media_kit: ^1.2.6
   media_kit_video: ^2.0.0
   media_kit_libs_video: ^1.0.0

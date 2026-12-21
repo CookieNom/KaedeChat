@@ -110,24 +110,28 @@ import CryptoKit
     result(nil)
   }
 
-  private static func copyPastedImage(_ sourceURL: URL) -> String? {
+  static func copyPastedImage(_ sourceURL: URL) -> String? {
     let options = [kCGImageSourceShouldCache: false] as CFDictionary
     guard let size = try? sourceURL.resourceValues(forKeys: [.fileSizeKey]).fileSize,
           size > 0, size <= 100 * 1024 * 1024,
           let source = CGImageSourceCreateWithURL(sourceURL as CFURL, options),
-          let sourceType = CGImageSourceGetType(source),
-          let properties = CGImageSourceCopyPropertiesAtIndex(source, 0, options)
+          let sourceType = CGImageSourceGetType(source) else { return nil }
+    let type = sourceType as String
+    let isHEIF = type == "public.heic" || type == "public.heif"
+    let index = isHEIF ? CGImageSourceGetPrimaryImageIndex(source) : 0
+    guard let properties = CGImageSourceCopyPropertiesAtIndex(source, index, options)
             as? [CFString: Any],
           let width = properties[kCGImagePropertyPixelWidth] as? Int,
           let height = properties[kCGImagePropertyPixelHeight] as? Int,
           width > 0, height > 0, width <= 100_000_000 / height else { return nil }
-    let type = sourceType as String
+    // A Photos paste can include a HEIF collection. Upload just its primary
+    // still, preserving transparency when present.
     let formats = ["com.compuserve.gif": "gif", "public.png": "png", "public.jpeg": "jpg",
-                   "org.webmproject.webp": "webp", "public.heic": "heic",
-                   "public.heif": "heif", "public.avif": "avif"]
+                   "org.webmproject.webp": "webp", "public.avif": "avif"]
+    let useJPEG = isHEIF && (properties[kCGImagePropertyHasAlpha] as? Bool != true)
     let file = FileManager.default.temporaryDirectory
       .appendingPathComponent("kaede-upload-" + UUID().uuidString)
-      .appendingPathExtension(formats[type] ?? "png")
+      .appendingPathExtension(formats[type] ?? (useJPEG ? "jpg" : "png"))
     do {
       if formats[type] != nil {
         try FileManager.default.copyItem(at: sourceURL, to: file)
@@ -138,9 +142,13 @@ import CryptoKit
           kCGImageSourceCreateThumbnailWithTransform: true,
           kCGImageSourceThumbnailMaxPixelSize: 4096,
         ]
-        guard let image = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbnailOptions as CFDictionary),
-              let png = UIImage(cgImage: image).pngData() else { return nil }
-        try png.write(to: file, options: .atomic)
+        guard let image = CGImageSourceCreateThumbnailAtIndex(
+          source, index, thumbnailOptions as CFDictionary
+        ) else { return nil }
+        let still = UIImage(cgImage: image)
+        guard let data = useJPEG ? still.jpegData(compressionQuality: 0.95) : still.pngData()
+        else { return nil }
+        try data.write(to: file, options: .atomic)
       }
       return file.path
     } catch {

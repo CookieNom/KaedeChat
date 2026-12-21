@@ -82,6 +82,15 @@ fi
 patch -d ffmpeg -p1 < "$source_dir/native-lut.patch"
 
 target=$(rustc -vV | tr -d '\r' | awk '/^host:/{print $2}')
+if [[ ${KAEDE_CROSS_MAC_INTEL:-} == 1 ]]; then
+  [[ $target == aarch64-apple-darwin ]]
+  target=x86_64-apple-darwin
+  meson_options+=(--cross-file "$source_dir/macos-intel.ini")
+  options+=(--target-os=darwin --arch=x86_64 --enable-cross-compile --pkg-config=pkg-config)
+  printf '%s\n' '#!/bin/sh' 'exec clang -arch x86_64 "$@"' > "$work/intel-cc"
+  chmod +x "$work/intel-cc"
+  export CC="$work/intel-cc"
+fi
 out="$root/desktop/tauri/src-tauri/kaede-hevc-$target"
 libs=(-lm -lpthread)
 # Only the native decoder links platform APIs. NVDEC loads the driver at runtime.
