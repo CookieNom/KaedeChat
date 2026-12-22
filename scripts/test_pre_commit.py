@@ -137,7 +137,7 @@ sys.exit(1 if "BAD" in Path("file with spaces.py").read_text() else 0)
         self.write("backend/.venv/bin/ruff", "#!/bin/sh\nexit 0\n", executable=True)
         (self.root / "frontend/node_modules").mkdir(parents=True)
         for component, tool, lockfile, arguments in (
-            ("backend", "uv", "uv.lock", ["run", "--locked", "pip-audit", "--skip-editable"]),
+            ("backend", "uv", "uv.lock", ["run", "--locked", "python", "-m", "scripts.audit_dependencies"]),
             ("frontend", "pnpm", "pnpm-lock.yaml", ["audit", "--audit-level=moderate"]),
         ):
             with self.subTest(component=component):

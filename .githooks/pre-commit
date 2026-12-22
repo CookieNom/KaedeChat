@@ -110,7 +110,7 @@ def main():
             run(str(ruff), "format", "--check", ".", cwd=snapshot / "backend")
             uv = require("uv", "Install uv and run: cd backend && uv sync --locked")
             run(
-                uv, "run", "--locked", "pip-audit", "--skip-editable",
+                uv, "run", "--locked", "python", "-m", "scripts.audit_dependencies",
                 cwd=snapshot / "backend",
             )
         if frontend:

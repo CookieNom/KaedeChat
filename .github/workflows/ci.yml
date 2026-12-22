@@ -111,7 +111,8 @@ jobs:
         env:
           PYTHONPATH: ../sdk/python
         run: uv run pytest -q -o asyncio_mode=auto ../sdk/python/tests
-      - run: uv run pip-audit --skip-editable
+      - name: Audit backend dependencies
+        run: uv run --locked python -m scripts.audit_dependencies
       - name: Verify generated protocol constants
         run: uv run python -m scripts.generate_protocol && git diff --exit-code -- ../frontend/src/lib/generated ../desktop/crates/kaede-protocol/src/generated.rs ../mobile/lib/src/protocol/generated.dart ../deploy/validate_deploy_env.py ../setup.sh
 

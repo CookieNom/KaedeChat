@@ -74,9 +74,9 @@ have first. The hook checks a temporary copy of the staged files and leaves
 unstaged edits alone. Depending on what changed, it runs:
 
 - Dart formatting, Rust formatting, workflow syntax, and release metadata checks.
-- Backend Ruff lint and formatting, plus `uv run --locked pip-audit
-  --skip-editable`, which installs the staged locked dependencies in the
-  temporary copy using uv's cache.
+- Backend Ruff lint and formatting, plus `uv run --locked python -m
+  scripts.audit_dependencies`, which runs pip-audit against the staged
+  dependencies with the [reviewed exception](../EXCEPTIONS.md).
 - Frontend Oxlint, ESLint, and Oxfmt, plus `pnpm audit --audit-level=moderate`.
 
 The audits need network access and block the commit on vulnerabilities or

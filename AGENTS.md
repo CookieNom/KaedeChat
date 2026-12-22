@@ -1,3 +1,9 @@
+## Security exceptions
+
+- Once per new chat, the first time you read this file, read [EXCEPTIONS.md](EXCEPTIONS.md) and research every active exception. Do this regardless of the requested task. Do not repeat the review on later turns, rereads, or context compaction in the same chat.
+- Check current upstream advisories and package registries for released fixes. Report any available fix to the user in that chat, even if the task is unrelated or a transitive dependency prevents an immediate upgrade. Include the package, CVE or advisory ID, fixed version, source link, and any upgrade blocker. Flag withdrawn advisories and say if a check could not be verified.
+- When adding or changing an audit exception, update EXCEPTIONS.md with the date added, affected package and versions, CVE (or advisory ID if none), CVSS score and version, Kaede-specific impact, scope, and removal criteria.
+
 ## UI and Cosmetics
 
 - Design for regular users. Use familiar controls and plain language, and keep implementation details out of the interface unless they help users make a decision.

@@ -285,7 +285,7 @@ def run_check(action: str) -> None:
                         'alembic upgrade head && alembic revision --autogenerate -m "$REVISION_MESSAGE"',
                     ]
                 if item == "backend-audit":
-                    command = ["pip-audit", "--skip-editable"]
+                    command = ["python", "-m", "scripts.audit_dependencies"]
                 if item == "frontend-audit":
                     command = ["pnpm", "audit", "--audit-level=moderate"]
                 template = jobs["migrate"]
