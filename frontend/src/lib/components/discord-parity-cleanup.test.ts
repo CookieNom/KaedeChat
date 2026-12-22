@@ -5,6 +5,7 @@ import { createClassComponent } from 'svelte/legacy';
 import ThreadsPanel from './ThreadsPanel.svelte';
 import ThreadHeader from './ThreadHeader.svelte';
 import MessageRow from './MessageRow.svelte';
+import { chatEntities } from '$lib/stores/entities.svelte';
 import { rememberReaction } from '$lib/chat/reactions';
 import type { Channel, Guild, Message } from '$lib/chat/types';
 
@@ -46,6 +47,76 @@ const button = (label: string) =>
   )!;
 
 describe('Discord parity interactions', () => {
+  it('marks a tagged reply for its recipient and clears the selection when cancelled', () => {
+    const author = {
+      id: '8',
+      origin_domain: 'chat.example',
+      username: 'Cookie',
+      display_name: null,
+      avatar_hash: null,
+      handle: 'Cookie@chat.example'
+    };
+    const message = {
+      id: '3',
+      origin_domain: 'chat.example',
+      channel_id: '2',
+      channel_domain: 'chat.example',
+      content: 'Hi',
+      flags: 0,
+      message_type: 19,
+      created_at: '2026-01-01T00:00:00Z',
+      author_id: '7',
+      author_domain: 'chat.example',
+      author: { ...author, id: '7', username: 'Avo' },
+      attachments: [],
+      embeds: [],
+      components: [],
+      sticker_items: [],
+      reactions: [],
+      referenced_message: {
+        id: '1',
+        author,
+        author_id: author.id,
+        author_domain: author.origin_domain,
+        content: 'Hello'
+      },
+      mention_user_refs: [author],
+      direct_mention_user_refs: [author]
+    } as unknown as Message;
+    const previous = chatEntities.currentUser;
+    try {
+      chatEntities.currentUser = author;
+      component = createClassComponent({
+        component: MessageRow,
+        target: document.body,
+        props: { message, replyTarget: true }
+      });
+      flushSync();
+      const row = document.querySelector('.message-row')!;
+      expect(row.classList.contains('reply-target')).toBe(true);
+      component.$set({ replyTarget: false });
+      flushSync();
+      expect(row.classList.contains('reply-target')).toBe(false);
+      expect(row.classList.contains('mentioned')).toBe(true);
+      expect(row.querySelector('.message-reply-reference strong')?.textContent).toBe('@Cookie');
+      component.$set({
+        message: { ...message, mention_user_refs: [], direct_mention_user_refs: [] }
+      });
+      flushSync();
+      expect(row.classList.contains('mentioned')).toBe(false);
+      expect(row.querySelector('.message-reply-reference strong')?.textContent).toBe('Cookie');
+
+      component.$set({
+        message: { ...message, direct_mention_user_refs: [], mention_everyone: true }
+      });
+      flushSync();
+      expect(row.classList.contains('mentioned')).toBe(false);
+      expect(row.querySelector('.message-reply-reference strong')?.textContent).toBe('Cookie');
+    } finally {
+      chatEntities.currentUser = previous;
+    }
+  });
+
   it.each([
     { kind: 'ordinary', flags: 0, poll: undefined, canEdit: true, canDelete: true, edit: true },
     { kind: 'voice', flags: 1 << 13, poll: undefined, canEdit: true, canDelete: true, edit: false },

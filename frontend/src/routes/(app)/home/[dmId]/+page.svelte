@@ -25,6 +25,7 @@
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { loadAuthConfiguration } from '$lib/auth/config';
   import EphemeralInteractionTray from '$lib/components/EphemeralInteractionTray.svelte';
+  import { uploadedGifs } from '$lib/chat/uploaded-gifs.svelte';
   import type { GifResult } from '$lib/chat/gifs';
   import {
     customEmojiToken,
@@ -237,6 +238,7 @@
     if (activeDraftKey && !editingMessage) writeDraft(activeDraftKey, content);
   });
   let gifPickerEnabled = $state(false);
+  const gifPickerAvailable = $derived(gifPickerEnabled || uploadedGifs.items.length > 0);
   let e2eeActivationEnabled = $state(false);
   let gifTrigger = $state<HTMLButtonElement>();
   let gifPickerOpen = $state(false);
@@ -271,6 +273,7 @@
     typing = label;
   });
   let replyingMessage = $state<Message | null>(null);
+  let replyNotify = $state(true);
   let pinnedMessages = $state<Message[]>([]);
   let pinsOpen = $state(false);
   let pinsLoading = $state(false);
@@ -2018,6 +2021,7 @@
     } else {
       repliedUserRef =
         replyingMessage &&
+        replyNotify &&
         (replyingMessage.author_id !== currentUser?.id ||
           replyingMessage.author_domain !== currentUser?.origin_domain)
           ? `${replyingMessage.author_id}@${replyingMessage.author_domain}`
@@ -2738,6 +2742,7 @@
   function startReply(message: Message) {
     if (editingMessage) finishEditing();
     replyingMessage = message;
+    replyNotify = true;
     void tick().then(() => composerInput?.focus());
   }
 
@@ -3778,6 +3783,8 @@
                   onMarkUnread={markMessageUnread}
                   onMarkRead={currentReadState?.unread ? markVisibleConversationRead : undefined}
                   {markingRead}
+                  replyTarget={replyingMessage !== null &&
+                    entityKey(replyingMessage) === entityKey(item.message)}
                   message={item.message}
                   compact={item.compact}
                   mentionUsers={entities.users.values}
@@ -3855,6 +3862,12 @@
               <strong>{userDisplayName(replyingMessage.author)}</strong>
             </span>
             <div class="reply-banner-actions">
+              {#if replyingMessage.author_id !== currentUser?.id || replyingMessage.author_domain !== currentUser?.origin_domain}
+                <label class="reply-notify-toggle">
+                  <input type="checkbox" bind:checked={replyNotify} />
+                  {$t('ui_notify_author_ef5cb6ae')}
+                </label>
+              {/if}
               <button
                 type="button"
                 onclick={cancelReply}
@@ -3988,17 +4001,17 @@
             </div>
             <FormattingMenu input={composerInput} />
           {/if}
-          {#if (gifPickerEnabled || gifConfigurationError) && !editingMessage && !selectedApplicationCommand}
+          {#if (gifPickerAvailable || gifConfigurationError) && !editingMessage && !selectedApplicationCommand}
             <button
               bind:this={gifTrigger}
               class="gif-button"
               class:active={gifPickerOpen}
               type="button"
-              disabled={busy || !channelReady || !channel || !gifPickerEnabled}
-              aria-label={gifPickerEnabled
+              disabled={busy || !channelReady || !channel || !gifPickerAvailable}
+              aria-label={gifPickerAvailable
                 ? $t('ui_choose_a_gif_261f5249')
                 : $t('ui_gif_availability_could_not_be_checked_5290ae44')}
-              title={gifPickerEnabled ? $t('ui_choose_a_gif_261f5249') : gifConfigurationError}
+              title={gifPickerAvailable ? $t('ui_choose_a_gif_261f5249') : gifConfigurationError}
               aria-expanded={gifPickerOpen}
               onclick={() => {
                 gifPickerOpen = !gifPickerOpen;
@@ -4062,6 +4075,14 @@
         {#if gifPickerOpen}
           <GifPicker
             trigger={gifTrigger}
+            browseEnabled={gifPickerEnabled}
+            attachDisabled={busy ||
+              !channelReady ||
+              !channel ||
+              !!editingMessage ||
+              !!selectedApplicationCommand ||
+              uploads.length >= 10}
+            onAttach={(file) => void queueFiles([file])}
             onSelect={chooseGif}
             onClose={() => (gifPickerOpen = false)}
           />

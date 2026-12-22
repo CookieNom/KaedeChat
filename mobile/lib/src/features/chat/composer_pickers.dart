@@ -148,6 +148,11 @@ final class ComposerStickerSelection extends ComposerMediaSelection {
   final ComposerSticker sticker;
 }
 
+final class ComposerUploadSelection extends ComposerMediaSelection {
+  ComposerUploadSelection(this.file);
+  final KaedeAttachment file;
+}
+
 final class ComposerGifSelection extends ComposerMediaSelection {
   ComposerGifSelection(this.gif);
 
@@ -603,6 +608,55 @@ final class ComposerGif {
       };
 }
 
+bool canFavoriteGifUpload(KaedeAttachment file) =>
+    file.contentType == 'image/gif' &&
+    file.scanStatus == 'clean' &&
+    file.encryptedManifest == null &&
+    file.historyMediaUrl == null &&
+    file.privateMediaUrl == null;
+
+String _uploadKey(EntityRef user) => 'kaede.uploaded-gifs.v1.${user.wire}';
+
+Future<List<KaedeAttachment>> loadGifUploads(EntityRef user) async {
+  final prefs = await SharedPreferences.getInstance();
+  final files = <KaedeAttachment>[];
+  for (final row in prefs.getStringList(_uploadKey(user)) ?? const <String>[]) {
+    try {
+      final file =
+          KaedeAttachment.fromJson(jsonDecode(row) as Map<String, Object?>);
+      if (canFavoriteGifUpload(file)) files.add(file);
+    } on Object {
+      // Skip malformed entries independently.
+    }
+  }
+  return files;
+}
+
+Future<List<KaedeAttachment>> toggleGifUpload(
+    EntityRef user, KaedeAttachment file) async {
+  final files = await loadGifUploads(user);
+  final index = files.indexWhere((item) => item.ref == file.ref);
+  if (index >= 0) {
+    files.removeAt(index);
+  } else if (canFavoriteGifUpload(file)) {
+    files.insert(0, file);
+    if (files.length > 100) files.removeLast();
+  }
+  final prefs = await SharedPreferences.getInstance();
+  await prefs.setStringList(_uploadKey(user), [
+    for (final item in files)
+      jsonEncode({
+        'id': item.ref.id.value,
+        'origin_domain': item.ref.domain.value,
+        'filename': item.filename,
+        'size': item.size,
+        'content_type': item.contentType,
+        'scan_status': item.scanStatus,
+      })
+  ]);
+  return files;
+}
+
 const composerGifFavoritesKey = 'kaede.gif-favorites.v1';
 
 Future<List<ComposerGif>> loadComposerGifFavorites() async {
@@ -920,6 +974,7 @@ Future<ComposerSticker?> showComposerStickerPicker(
 Future<ComposerMediaSelection?> showComposerMediaPicker(
   BuildContext context, {
   required KaedeRepository repository,
+  EntityRef? uploadUser,
   required KaedeChannel channel,
   required Map<String, List<String>> categories,
   required bool gifsAllowed,
@@ -932,6 +987,8 @@ Future<ComposerMediaSelection?> showComposerMediaPicker(
       showDragHandle: true,
       builder: (context) => ComposerMediaPicker(
         gifLoader: repository.gifs,
+        uploadUser: uploadUser,
+        repository: repository,
         emojiLoader: repository.emojis,
         stickerLoader: repository.stickers,
         channel: channel,
@@ -947,6 +1004,8 @@ final class ComposerMediaPicker extends StatefulWidget {
   const ComposerMediaPicker({
     super.key,
     required this.gifLoader,
+    this.uploadUser,
+    this.repository,
     required this.emojiLoader,
     required this.stickerLoader,
     required this.channel,
@@ -955,6 +1014,8 @@ final class ComposerMediaPicker extends StatefulWidget {
     this.recent = const <String>[],
   });
 
+  final EntityRef? uploadUser;
+  final KaedeRepository? repository;
   final ComposerGifLoader gifLoader;
   final ComposerEmojiLoader emojiLoader;
   final ComposerStickerLoader stickerLoader;
@@ -1018,6 +1079,8 @@ final class _ComposerMediaPickerState extends State<ComposerMediaPicker> {
                   if (widget.gifsAllowed)
                     ComposerGifPicker(
                       loader: widget.gifLoader,
+                      uploadUser: widget.uploadUser,
+                      repository: widget.repository,
                       embedded: true,
                       onSelected: (gif) => Navigator.pop(
                         context,
@@ -1664,10 +1727,14 @@ final class ComposerGifPicker extends StatefulWidget {
   const ComposerGifPicker({
     super.key,
     required this.loader,
+    this.uploadUser,
+    this.repository,
     this.embedded = false,
     this.onSelected,
   });
 
+  final EntityRef? uploadUser;
+  final KaedeRepository? repository;
   final ComposerGifLoader loader;
   final bool embedded;
   final ValueChanged<ComposerGif>? onSelected;
@@ -1680,6 +1747,9 @@ final class _ComposerGifPickerState extends State<ComposerGifPicker> {
   final _search = TextEditingController();
   final _scroll = ScrollController();
   final _items = <ComposerGif>[];
+  List<KaedeAttachment> _uploads = const [];
+  final _previews = <EntityRef, Future<List<int>>>{};
+  bool _removing = false;
   List<ComposerGif> _favorites = const [];
   Timer? _debounce;
   Object? _error;
@@ -1706,7 +1776,14 @@ final class _ComposerGifPickerState extends State<ComposerGifPicker> {
 
   Future<void> _loadFavorites() async {
     final favorites = await loadComposerGifFavorites();
-    if (mounted) setState(() => _favorites = favorites);
+    final user = widget.repository == null ? null : widget.uploadUser;
+    final uploads =
+        user == null ? const <KaedeAttachment>[] : await loadGifUploads(user);
+    if (mounted)
+      setState(() {
+        _favorites = favorites;
+        _uploads = uploads;
+      });
   }
 
   Future<void> _toggleFavorite(ComposerGif gif) async {
@@ -1833,14 +1910,72 @@ final class _ComposerGifPickerState extends State<ComposerGifPicker> {
     return _KeyboardSafePickerSheet(maxHeight: 620, child: content);
   }
 
+  Widget _uploadedGif(KaedeAttachment file) {
+    final ref = file.ref;
+    final preview = _previews.putIfAbsent(
+        ref,
+        () => widget.repository!.mediaBytes(
+            ref, '/media/${ref.domain.value}/${ref.id.value}/thumbnail_512'));
+    return ClipRRect(
+      key: ValueKey(ref),
+      borderRadius: BorderRadius.circular(12),
+      child: Stack(fit: StackFit.expand, children: [
+        Tooltip(
+            message: file.filename,
+            child: InkWell(
+              onTap: () =>
+                  Navigator.pop(context, ComposerUploadSelection(file)),
+              child: FutureBuilder<List<int>>(
+                  future: preview,
+                  builder: (context, snapshot) {
+                    if (snapshot.hasError) {
+                      return Icon(Icons.broken_image_outlined);
+                    }
+                    final bytes = snapshot.data;
+                    if (bytes == null) {
+                      return Center(
+                          child: CircularProgressIndicator(strokeWidth: 2));
+                    }
+                    return Image.memory(Uint8List.fromList(bytes),
+                        fit: BoxFit.cover);
+                  }),
+            )),
+        Positioned(
+            right: 5,
+            top: 5,
+            child: IconButton.filledTonal(
+              tooltip: L10n.of(context).ui_remove_from_favorites_c23fbb86,
+              icon: Icon(Icons.star_rounded),
+              onPressed: _removing
+                  ? null
+                  : () async {
+                      setState(() => _removing = true);
+                      try {
+                        final uploads =
+                            await toggleGifUpload(widget.uploadUser!, file);
+                        if (mounted) setState(() => _uploads = uploads);
+                      } finally {
+                        if (mounted) setState(() => _removing = false);
+                      }
+                    },
+            )),
+      ]),
+    );
+  }
+
   Widget _buildResults() {
-    if (_loading && _items.isEmpty && _favorites.isEmpty) {
+    final query = _search.text.trim().toLowerCase();
+    final uploads = _uploads
+        .where((file) => file.filename.toLowerCase().contains(query))
+        .toList();
+    if (_loading && _items.isEmpty && _favorites.isEmpty && uploads.isEmpty) {
       return _PickerStatus(
         icon: CircularProgressIndicator(strokeWidth: 2),
         message: L10n.of(context).ui_loading_gifs_4743aa06,
       );
     }
-    if (_error case final error? when _items.isEmpty && _favorites.isEmpty) {
+    if (_error case final error?
+        when _items.isEmpty && _favorites.isEmpty && uploads.isEmpty) {
       return _PickerError(
         message: userFacingError(error,
             summary: L10n.of(context).ui_could_not_load_gifs_455c0ad0),
@@ -1848,7 +1983,7 @@ final class _ComposerGifPickerState extends State<ComposerGifPicker> {
       );
     }
     final visible = _visibleItems;
-    if (visible.isEmpty) {
+    if (visible.isEmpty && uploads.isEmpty) {
       return _PickerStatus(
         icon: Icon(Icons.gif_box_outlined),
         message: L10n.of(context).ui_no_gifs_found_try_another_search_ad99352d,
@@ -1869,9 +2004,10 @@ final class _ComposerGifPickerState extends State<ComposerGifPicker> {
                 crossAxisSpacing: 8,
                 childAspectRatio: 1.18,
               ),
-              itemCount: visible.length,
+              itemCount: uploads.length + visible.length,
               itemBuilder: (context, index) {
-                final gif = visible[index];
+                if (index < uploads.length) return _uploadedGif(uploads[index]);
+                final gif = visible[index - uploads.length];
                 return Semantics(
                   button: true,
                   label: L10n.of(context)

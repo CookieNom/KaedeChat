@@ -2030,6 +2030,7 @@
   "ui_could_not_decrypt_this_forwarded_file_on_this_41b65606": "このデバイスで転送されたファイルを復号できませんでした。",
   "ui_gif_picker_sections_eea2a71e": "GIF選択の項目",
   "ui_close_gif_picker_4883e82e": "GIFの選択を閉じる",
+  "ui_gif_attach_disabled": "ここにはこれ以上ファイルを添付できません。",
   "ui_search_klipy_90f8c85f": "KLIPYを検索",
   "ui_loading_gifs_81089b1e": "GIFを読み込み中…",
   "ui_no_gifs_found_0f57a370": "GIFが見つかりません。",

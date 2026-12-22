@@ -13,7 +13,7 @@
 
 <script lang="ts">
   import { visibleMessageText } from '$lib/chat/chatSyntax';
-  import { hasReplyReference, isMentionRecipient, isPingedReply } from '$lib/chat/mentions';
+  import { classifyMessageMention, hasReplyReference } from '$lib/chat/mentions';
   import { chatEntities } from '$lib/stores/entities.svelte';
   import { verifiedMessageContent } from '$lib/chat/reconcile';
   import { protectMessage } from '$lib/chat/content-safety.svelte';
@@ -59,6 +59,7 @@
     isPublishedAnnouncement,
     MESSAGE_FLAG_IS_CROSSPOST
   } from '$lib/chat/announcements';
+  import { canFavoriteUpload, uploadedGifs } from '$lib/chat/uploaded-gifs.svelte';
   import { gifFavoriteForUrl, isGifFavorite, klipyGifUrl, toggleGifFavorite } from '$lib/chat/gifs';
   import { previewableLink } from '$lib/chat/links';
   import {
@@ -109,6 +110,7 @@
   let {
     message,
     compact = false,
+    replyTarget = false,
     canEdit = false,
     canDelete = false,
     presence = 'offline',
@@ -164,6 +166,7 @@
   }: {
     message: Message;
     compact?: boolean;
+    replyTarget?: boolean;
     canEdit?: boolean;
     canDelete?: boolean;
     presence?: PresenceStatus;
@@ -385,14 +388,14 @@
   const channelFollowSystemText = $derived(
     channelFollowSystemMessageText(message, knownChannels, authorName())
   );
-  const pingedReply = $derived(isPingedReply(message, chatEntities.currentUser));
+  const mentioned = $derived(classifyMessageMention(message, chatEntities.currentUser).isDirect);
   const hasMessageReference = $derived(hasReplyReference(message));
   const replyAuthorMentioned = $derived(
     resolvedReference &&
-      isMentionRecipient(message, {
+      classifyMessageMention(message, {
         id: resolvedReference.author_id,
         origin_domain: resolvedReference.author_domain
-      })
+      }).isDirect
   );
   const interactionAttribution = $derived(interactionAttributionText(message));
 
@@ -754,6 +757,24 @@
     }
   }
 
+  const menuUpload = $derived(
+    contextAttachment &&
+      !contextAttachment.manifest &&
+      canFavoriteUpload(contextAttachment.attachment)
+      ? contextAttachment.attachment
+      : null
+  );
+
+  function favoriteUpload(event: MouseEvent, attachment: Attachment) {
+    event.stopPropagation();
+    uploadedGifs.toggle({
+      id: attachment.id,
+      origin_domain: attachment.origin_domain,
+      title: attachment.filename
+    });
+    if (contextAttachment) closeMenu(true);
+  }
+
   function favoriteGif(event: MouseEvent) {
     event.stopPropagation();
     if (!gifUrl) return;
@@ -1036,7 +1057,8 @@
       message.delivery_status === 'retrying'}
     class:failed={message.failed || message.delivery_status === 'failed'}
     class:compact
-    class:pinged-reply={pingedReply}
+    class:mentioned
+    class:reply-target={replyTarget}
     class:group-system-notice={groupSystemNotice}
     class:menu-open={menuOpen}
     class:confirming-delete={confirmingDelete && deleteAvailable && !reactionPickerOpen}
@@ -1056,7 +1078,7 @@
     }}
   >
     <span class="visually-hidden" role="status" aria-live="polite">{feedback}</span>
-    {#if pingedReply}
+    {#if mentioned && hasMessageReference}
       <span class="visually-hidden">{$t('reply_mentioned_you')}</span>
     {/if}
     {#if menuAvailable}
@@ -1286,9 +1308,20 @@
           disabled={!onJumpToReference}
           onclick={jumpToReference}
         >
-          <span aria-hidden="true">↪</span>
           {#if resolvedReference}
-            <strong
+            {#if resolvedReference.author?.avatar_hash}
+              <img
+                src={assetUrl(
+                  resolvedReference.author.avatar_hash,
+                  'thumbnail_128',
+                  resolvedReference.author.origin_domain
+                )}
+                alt=""
+                width="16"
+                height="16"
+              />
+            {/if}
+            <strong class:tagged={replyAuthorMentioned}
               >{replyAuthorMentioned ? '@' : ''}{resolvedReference.author
                 ? userDisplayName(resolvedReference.author)
                 : $t('ui_unknown_author_d5edd2d1')}</strong
@@ -1661,33 +1694,49 @@
                       </div>
                     {:else}
                       {#key `${attachmentKey(attachment)}:${mediaAttempts[attachmentKey(attachment)] ?? 0}`}
-                        <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- authenticated media is served by the API, not a Svelte route -->
-                        <button
-                          class="attachment-preview-button"
-                          type="button"
-                          aria-label={`Open ${attachment.filename}`}
-                          onclick={() => (mediaViewer = attachment)}
-                        >
-                          <img
-                            use:authenticatedMedia={{
-                              path: attachmentMediaPath(
-                                attachment.origin_domain,
-                                attachment.id,
-                                'thumbnail_512',
-                                attachment.history_media_url
-                              ),
-                              contentType: attachment.content_type
-                            }}
-                            onerror={(event) => markMediaFailed(attachment, event)}
-                            alt={attachment.filename}
-                            width={attachment.width && attachment.height
-                              ? attachment.width
-                              : undefined}
-                            height={attachment.width && attachment.height
-                              ? attachment.height
-                              : undefined}
-                          />
-                        </button>
+                        {@const favoriteAllowed = canFavoriteUpload(attachment)}
+                        <div class:klipy-gif-wrap={favoriteAllowed}>
+                          <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- authenticated media is served by the API, not a Svelte route -->
+                          <button
+                            class="attachment-preview-button"
+                            type="button"
+                            aria-label={`Open ${attachment.filename}`}
+                            onclick={() => (mediaViewer = attachment)}
+                          >
+                            <img
+                              use:authenticatedMedia={{
+                                path: attachmentMediaPath(
+                                  attachment.origin_domain,
+                                  attachment.id,
+                                  'thumbnail_512',
+                                  attachment.history_media_url
+                                ),
+                                contentType: attachment.content_type
+                              }}
+                              onerror={(event) => markMediaFailed(attachment, event)}
+                              alt={attachment.filename}
+                              width={attachment.width && attachment.height
+                                ? attachment.width
+                                : undefined}
+                              height={attachment.width && attachment.height
+                                ? attachment.height
+                                : undefined}
+                            />
+                          </button>
+                          {#if favoriteAllowed}
+                            {@const saved = uploadedGifs.has(attachment)}
+                            <button
+                              type="button"
+                              class="sent-gif-favorite"
+                              class:active={saved}
+                              aria-pressed={saved}
+                              aria-label={saved
+                                ? $t('ui_remove_gif_from_favorites_5a9d9b81')
+                                : $t('ui_add_gif_to_favorites_11db6fd4')}
+                              onclick={(event) => favoriteUpload(event, attachment)}>★</button
+                            >
+                          {/if}
+                        </div>
                       {/key}
                     {/if}
                   {:else if attachment.content_type.startsWith('video/')}
@@ -2114,15 +2163,22 @@
                 >
               </button>
             {/if}
-            {#if gifUrl}
-              <button type="button" role="menuitem" tabindex="-1" onclick={favoriteGif}>
+            {#if menuUpload || (!contextAttachment && gifUrl)}
+              {@const saved = menuUpload ? uploadedGifs.has(menuUpload) : gifFavorited}
+              <button
+                type="button"
+                role="menuitem"
+                tabindex="-1"
+                onclick={(event) =>
+                  menuUpload ? favoriteUpload(event, menuUpload) : favoriteGif(event)}
+              >
                 <svg viewBox="0 0 24 24" aria-hidden="true">
                   <path
                     d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9L12 3Z"
                   />
                 </svg>
                 <span
-                  >{gifFavorited
+                  >{saved
                     ? $t('ui_remove_from_gif_favorites_8c58e715')
                     : $t('ui_add_to_gif_favorites_302aa406')}</span
                 >

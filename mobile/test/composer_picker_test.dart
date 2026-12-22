@@ -11,8 +11,27 @@ import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/shared/settings_ui.dart';
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 void main() {
+  test(
+      'uploaded GIF favorites are account specific and preserve the source instance',
+      () async {
+    SharedPreferences.setMockInitialValues({});
+    final user = EntityRef.parse('10@chat.example');
+    final gif = KaedeAttachment(
+        ref: EntityRef.parse('42@remote.example'),
+        filename: 'wave.gif',
+        contentType: 'image/gif',
+        size: 6,
+        scanStatus: 'clean');
+    await toggleGifUpload(user, gif);
+    expect(await loadGifUploads(EntityRef.parse('11@chat.example')), isEmpty);
+    expect((await loadGifUploads(user)).single.ref, gif.ref);
+    await toggleGifUpload(user, gif);
+    expect(await loadGifUploads(user), isEmpty);
+  });
+
   group('composer insertion', () {
     test('replaces the active selection and restores the cursor', () {
       const current = TextEditingValue(

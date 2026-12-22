@@ -26,6 +26,7 @@
   import { loadAuthConfiguration } from '$lib/auth/config';
   import { canViewGuildAuditLog } from '$lib/chat/audit';
   import { isQualifiedGuildOwner } from '$lib/chat/guild-admin';
+  import { uploadedGifs } from '$lib/chat/uploaded-gifs.svelte';
   import type { GifResult } from '$lib/chat/gifs';
   import {
     customEmojiToken,
@@ -380,6 +381,7 @@
   let forwardingMessage = $state<Message | null>(null);
   let publishingMessageRef = $state<string | null>(null);
   let gifPickerEnabled = $state(false);
+  const gifPickerAvailable = $derived(gifPickerEnabled || uploadedGifs.items.length > 0);
   let gifTrigger = $state<HTMLButtonElement>();
   let gifPickerOpen = $state(false);
   let messageSearchOpen = $state(false);
@@ -7585,6 +7587,8 @@
                     onMarkUnread={markMessageUnread}
                     onMarkRead={currentReadState?.unread ? markVisibleConversationRead : undefined}
                     {markingRead}
+                    replyTarget={replyingMessage !== null &&
+                      entityKey(replyingMessage) === entityKey(threadTimelineStarter)}
                     message={threadTimelineStarter}
                     authorColor={threadTimelineStarter.author
                       ? memberRoleColor(
@@ -7677,6 +7681,8 @@
                         ? markVisibleConversationRead
                         : undefined}
                       {markingRead}
+                      replyTarget={replyingMessage !== null &&
+                        entityKey(replyingMessage) === entityKey(item.message)}
                       message={item.message}
                       compact={item.compact}
                       authorColor={item.message.author
@@ -7928,7 +7934,7 @@
                   </div>
                   <FormattingMenu input={composerInput} />
                 {/if}
-                {#if (gifPickerEnabled || gifConfigurationError) && !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
+                {#if (gifPickerAvailable || gifConfigurationError) && !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
                   <button
                     bind:this={gifTrigger}
                     class="gif-button"
@@ -7938,11 +7944,11 @@
                       !channelReady ||
                       !channel ||
                       !canSendMessages ||
-                      !gifPickerEnabled}
-                    aria-label={gifPickerEnabled
+                      !gifPickerAvailable}
+                    aria-label={gifPickerAvailable
                       ? $t('ui_choose_a_gif_261f5249')
                       : $t('ui_gif_availability_could_not_be_checked_5290ae44')}
-                    title={gifPickerEnabled
+                    title={gifPickerAvailable
                       ? $t('ui_choose_a_gif_261f5249')
                       : gifConfigurationError}
                     aria-expanded={gifPickerOpen}
@@ -8034,6 +8040,15 @@
               {#if gifPickerOpen}
                 <GifPicker
                   trigger={gifTrigger}
+                  browseEnabled={gifPickerEnabled}
+                  attachDisabled={busy ||
+                    !channelReady ||
+                    !channel ||
+                    !!editingMessage ||
+                    !!selectedApplicationCommand ||
+                    !canAttachFiles ||
+                    uploads.length >= 10}
+                  onAttach={(file) => void queueFiles([file])}
                   onSelect={chooseGif}
                   onClose={() => (gifPickerOpen = false)}
                 />

@@ -6596,13 +6596,22 @@ fieldset.native-device-grid > small {
   background: var(--surface-subtle);
 }
 
-.message-row.pinged-reply {
+.message-row.mentioned {
   background: color-mix(in srgb, var(--warning) 11%, transparent);
   box-shadow: inset 3px 0 var(--warning);
 }
 
-.message-row.pinged-reply:is(:hover, :focus-within) {
+.message-row.mentioned:is(:hover, :focus-within) {
   background: color-mix(in srgb, var(--warning) 17%, transparent);
+}
+
+.message-row.reply-target {
+  background: color-mix(in srgb, #5865f2 15%, transparent);
+  box-shadow: inset 3px 0 #5865f2;
+}
+
+.message-row.reply-target:is(:hover, :focus-within) {
+  background: color-mix(in srgb, #5865f2 21%, transparent);
 }
 
 .message-row.menu-open.confirming-delete {
@@ -8068,7 +8077,13 @@ fieldset.native-device-grid > small {
   color: var(--text);
 }
 
+.message-row:not(.compact):has(.message-reply-reference) .message-avatar {
+  margin-top: 1.25rem;
+}
+
 .message-reply-reference {
+  min-height: 1rem;
+  position: relative;
   display: flex;
   width: min(100%, 42rem);
   min-width: 0;
@@ -8107,8 +8122,33 @@ fieldset.native-device-grid > small {
   white-space: nowrap;
 }
 
+.message-reply-reference::before {
+  content: '';
+  position: absolute;
+  right: calc(100% + 0.35rem);
+  top: 50%;
+  width: calc(var(--message-avatar-width) / 2 + var(--message-gap) - 0.35rem);
+  height: 0.55rem;
+  border: solid var(--text-muted);
+  border-width: 2px 0 0 2px;
+  border-top-left-radius: 6px;
+}
+
+.message-reply-reference img {
+  border-radius: 50%;
+}
+
+.message-reply-reference strong.tagged,
+.reply-banner strong {
+  color: var(--accent-text);
+}
+
 .message-reply-reference strong {
   flex: 0 0 auto;
+  max-width: 60%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--text-soft);
 }
 
@@ -8746,6 +8786,14 @@ fieldset.native-device-grid > small {
 .sent-gif-favorite:focus-visible,
 .sent-gif-favorite.active {
   opacity: 1;
+}
+
+@media (hover: none) {
+  .sent-gif-favorite {
+    opacity: 1;
+    width: 40px;
+    height: 40px;
+  }
 }
 
 .sent-gif-favorite.active {

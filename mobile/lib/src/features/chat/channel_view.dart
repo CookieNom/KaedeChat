@@ -40,6 +40,8 @@ import 'package:kaede_mobile/src/domain/thread_permissions.dart';
 import 'package:kaede_mobile/src/domain/voice_messages.dart';
 import 'package:kaede_mobile/src/e2ee/client.dart';
 import 'package:kaede_mobile/src/e2ee/media.dart';
+import 'package:kaede_mobile/src/platform/notification_policy.dart'
+    show isDirectUserMention;
 import 'package:kaede_mobile/src/features/chat/application_launcher.dart';
 import 'package:kaede_mobile/src/features/chat/attachment_spoiler.dart';
 import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
@@ -1753,9 +1755,19 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                             void reply() => setState(() {
                                   _reply = message;
                                   _notifyReply =
-                                      message.authorRef != state.user?.ref &&
-                                          channel.type != ChannelType.dm;
+                                      message.authorRef != state.user?.ref;
                                 });
+                            final viewer = state.user?.ref;
+                            final selected = _reply?.ref == message.ref;
+                            final mentioned = viewer != null &&
+                                message.authorRef != viewer &&
+                                message.mentionUserRefs.contains(viewer) &&
+                                isDirectUserMention(message, viewer);
+                            final highlight = selected
+                                ? const Color(0xFF5865F2)
+                                : mentioned
+                                    ? context.kaede.warning
+                                    : null;
                             final tile = _MessageTile(
                               state: state,
                               message: message,
@@ -1845,10 +1857,22 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                                     AnimatedContainer(
                                       duration: Duration(milliseconds: 240),
                                       curve: Curves.easeOut,
-                                      color: _highlightedMessage == message.ref
-                                          ? context.kaede.coral
-                                              .withValues(alpha: .13)
-                                          : Colors.transparent,
+                                      decoration: BoxDecoration(
+                                        color: highlight?.withValues(
+                                                alpha: .14) ??
+                                            (_highlightedMessage == message.ref
+                                                ? context.kaede.coral
+                                                    .withValues(alpha: .13)
+                                                : Colors.transparent),
+                                      ),
+                                      foregroundDecoration: highlight == null
+                                          ? null
+                                          : BoxDecoration(
+                                              border: Border(
+                                                  left: BorderSide(
+                                                      color: highlight,
+                                                      width: 3)),
+                                            ),
                                       child: SwipeToReply(
                                         enabled: !detached &&
                                             canSend &&
@@ -1957,7 +1981,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                 uploads: _uploads,
                 sending: _sending || _addingAttachment,
                 onPasteImage: composerReady && _canAddAttachment(channel.ref)
-                    ? (content) => _pasteImage(channel.ref, content)
+                    ? (content) => _addImage(channel.ref, content)
                     : null,
                 slowModeRemaining: _slowModeRemaining(channel),
                 compact: MediaQuery.sizeOf(context).width <= 360,
@@ -1965,8 +1989,9 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                 // command execution; the launcher receives no runnable
                 // commands in that case and still exposes reviewed apps.
                 appsEnabled: state.user != null,
-                onNotifyChanged: (value) =>
-                    setState(() => _notifyReply = value),
+                onNotifyChanged: _reply?.authorRef == state.user?.ref
+                    ? null
+                    : (value) => setState(() => _notifyReply = value),
                 onCancelReply: () => setState(() => _reply = null),
                 onEditUpload: _editUploadSpoiler,
                 onRemoveUpload: (item) {
@@ -3099,7 +3124,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
     switch (action) {
       case ComposerAction.pasteImage:
-        await _pasteImage(channel.ref, null);
+        await _addImage(channel.ref, null);
         break;
       case ComposerAction.photos:
       case ComposerAction.camera:
@@ -3127,6 +3152,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           channel: channel,
           categories: defaultComposerEmojiCategories,
           recent: recent,
+          uploadUser: _canAddAttachment(channel.ref) ? state.user?.ref : null,
           gifsAllowed: composerAllowsGifs(channel),
         );
         if (!mounted || selection == null) return;
@@ -3139,6 +3165,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
             _insertComposerText(value);
           case ComposerStickerSelection(:final sticker):
             await _sendSticker(channel, sticker);
+          case ComposerUploadSelection(:final file):
+            await _addImage(channel.ref, null, gif: file);
           case ComposerGifSelection(:final gif):
             await _sendGif(channel, gif);
         }
@@ -3332,15 +3360,20 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     return channel != null && channel.ref == target && _canAttach(channel);
   }
 
-  Future<void> _pasteImage(
-    EntityRef target,
-    KeyboardInsertedContent? content,
-  ) async {
+  Future<void> _addImage(EntityRef target, KeyboardInsertedContent? content,
+      {KaedeAttachment? gif}) async {
     if (_addingAttachment || !_canAddAttachment(target)) return;
     setState(() => _addingAttachment = true);
     File? source;
     try {
-      if (content == null) {
+      if (gif != null) {
+        final repository =
+            ref.read(mobileControllerProvider.notifier).repository;
+        final directory = await getTemporaryDirectory();
+        source = File(
+            '${directory.path}/kaede-upload-${DateTime.now().microsecondsSinceEpoch}.gif');
+        await repository.downloadAttachment(gif, source);
+      } else if (content == null) {
         source = await pasteClipboardImage();
       } else {
         // Android keyboards grant access for the duration of insertion only.
@@ -3358,13 +3391,13 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       final path = source.path;
       final size = await source.length();
       if (!_canAddAttachment(target)) return;
-      final name = 'image.${path.split('.').last}';
+      final name = gif?.filename ?? 'image.${path.split('.').last}';
       final upload = _PendingUpload(
         commandKey: path.split('/').last,
         name: name,
         file: source,
         size: size,
-        contentType: _contentType(name),
+        contentType: gif?.contentType ?? _contentType(name),
         temporary: true,
       );
       setState(() => _uploads.add(upload));
@@ -4969,13 +5002,22 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         message.authorRef == me &&
         mobileState.activeModerationStatus == null;
     final recent = canReact ? await _recentReactions(me) : const <String>[];
-    final sentGif =
-        channelFollowNotice ? null : composerGifFromMessage(message.content);
-    final gifFavorite = sentGif == null
-        ? false
-        : (await loadComposerGifFavorites()).any((item) =>
-            item.id == sentGif.id ||
-            item.url.toString() == sentGif.url.toString());
+    final upload = attachment != null &&
+            attachmentManifest == null &&
+            me != null &&
+            canFavoriteGifUpload(attachment)
+        ? attachment
+        : null;
+    final sentGif = channelFollowNotice || attachment != null
+        ? null
+        : composerGifFromMessage(message.content);
+    final gifFavorite = upload != null
+        ? (await loadGifUploads(me!)).any((file) => file.ref == upload.ref)
+        : sentGif == null
+            ? false
+            : (await loadComposerGifFavorites()).any((item) =>
+                item.id == sentGif.id ||
+                item.url.toString() == sentGif.url.toString());
     final contextCommands = !channelFollowNotice
         ? mobileMessageContextCommands(_applicationCommands.where(
             (command) => mobileApplicationCommandAllowedByChannelPermissions(
@@ -5116,7 +5158,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                   ),
                   onTap: () => Navigator.pop(context, 'publish'),
                 ),
-              if (sentGif != null)
+              if (sentGif != null || upload != null)
                 ListTile(
                   leading: Icon(gifFavorite
                       ? Icons.star_rounded
@@ -5267,8 +5309,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           }
           setState(() {
             _reply = message;
-            _notifyReply =
-                message.authorRef != me && channel.type != ChannelType.dm;
+            _notifyReply = message.authorRef != me;
           });
           break;
         case 'copy':
@@ -5405,8 +5446,12 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           if (emoji != null) await _toggleReaction(message, emoji);
           break;
         case 'gif-favorite':
-          if (sentGif != null) {
-            await toggleComposerGifFavorite(sentGif);
+          if (upload != null || sentGif != null) {
+            if (upload != null) {
+              await toggleGifUpload(me!, upload);
+            } else {
+              await toggleComposerGifFavorite(sentGif!);
+            }
             if (mounted) {
               ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                 content: Text(gifFavorite
@@ -7028,7 +7073,7 @@ final class _ReplyingBar extends StatelessWidget {
   final String author;
   final String preview;
   final bool notify;
-  final ValueChanged<bool> onNotifyChanged;
+  final ValueChanged<bool>? onNotifyChanged;
   final VoidCallback onClose;
 
   @override
@@ -7078,37 +7123,38 @@ final class _ReplyingBar extends StatelessWidget {
                 ],
               ),
             ),
-            Tooltip(
-              message: notify
-                  ? L10n.of(context).ui_the_author_will_be_notified_a8f4335e
-                  : L10n.of(context)
-                      .ui_reply_without_notifying_the_author_1d3e78c2,
-              child: ActionButton(
-                kind: ActionButtonKind.text,
-                onPressed: () => onNotifyChanged(!notify),
-                icon: Icon(
-                  notify
-                      ? Icons.alternate_email_rounded
-                      : Icons.notifications_off_rounded,
-                  size: 15,
-                ),
-                label: Text(notify
-                    ? L10n.of(context).ui_on_80e4b050
-                    : L10n.of(context).ui_off_2e1505ea),
-                style: TextButton.styleFrom(
-                  minimumSize: Size(0, 34),
-                  visualDensity: VisualDensity.compact,
-                  padding: EdgeInsets.symmetric(horizontal: 8),
-                  foregroundColor:
-                      notify ? context.kaede.coralText : context.kaede.muted,
-                  textStyle: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w800,
-                    letterSpacing: .6,
+            if (onNotifyChanged != null)
+              Tooltip(
+                message: notify
+                    ? L10n.of(context).ui_the_author_will_be_notified_a8f4335e
+                    : L10n.of(context)
+                        .ui_reply_without_notifying_the_author_1d3e78c2,
+                child: ActionButton(
+                  kind: ActionButtonKind.text,
+                  onPressed: () => onNotifyChanged!(!notify),
+                  icon: Icon(
+                    notify
+                        ? Icons.alternate_email_rounded
+                        : Icons.notifications_off_rounded,
+                    size: 15,
+                  ),
+                  label: Text(notify
+                      ? L10n.of(context).ui_on_80e4b050
+                      : L10n.of(context).ui_off_2e1505ea),
+                  style: TextButton.styleFrom(
+                    minimumSize: Size(0, 34),
+                    visualDensity: VisualDensity.compact,
+                    padding: EdgeInsets.symmetric(horizontal: 8),
+                    foregroundColor:
+                        notify ? context.kaede.coralText : context.kaede.muted,
+                    textStyle: TextStyle(
+                      fontSize: 11,
+                      fontWeight: FontWeight.w800,
+                      letterSpacing: .6,
+                    ),
                   ),
                 ),
               ),
-            ),
             ActionButton(
               kind: ActionButtonKind.icon,
               onPressed: onClose,
@@ -7731,6 +7777,10 @@ final class _MessageTile extends StatelessWidget {
                 children: [
                   if (message.reference != null)
                     _ReplyReference(
+                      tagged: referenced != null &&
+                          message.mentionUserRefs
+                              .contains(referenced!.authorRef) &&
+                          isDirectUserMention(message, referenced!.authorRef),
                       referenced: state.isMessageBlocked(referenced)
                           ? null
                           : referenced,
@@ -11002,7 +11052,10 @@ final class _SystemMessageRow extends StatelessWidget {
 
 /// The quoted message above a reply.
 final class _ReplyReference extends StatelessWidget {
-  const _ReplyReference({required this.referenced, required this.onTap});
+  const _ReplyReference(
+      {required this.referenced, required this.onTap, required this.tagged});
+
+  final bool tagged;
 
   final KaedeMessage? referenced;
   final VoidCallback? onTap;
@@ -11026,14 +11079,21 @@ final class _ReplyReference extends StatelessWidget {
               UserAvatar(user: author, radius: 8),
               SizedBox(width: 5),
             ],
-            Text(
-              author?.name ?? 'Original message',
+            Flexible(
+                child: Text(
+              author == null
+                  ? 'Original message'
+                  : '${tagged ? '@' : ''}${author.name}',
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
               style: TextStyle(
                 fontWeight: FontWeight.w600,
                 fontSize: 12.5,
-                color: context.kaede.textSoft,
+                color: tagged && author != null
+                    ? context.kaede.coralText
+                    : context.kaede.textSoft,
               ),
-            ),
+            )),
             SizedBox(width: 6),
             Expanded(
               child: Text(
@@ -13742,7 +13802,7 @@ final class _Composer extends StatelessWidget {
   /// sheet so the text field keeps a usable width.
   final bool compact;
   final bool appsEnabled;
-  final ValueChanged<bool> onNotifyChanged;
+  final ValueChanged<bool>? onNotifyChanged;
   final VoidCallback onCancelReply;
   final ValueChanged<_PendingUpload> onRemoveUpload;
   final ValueChanged<_PendingUpload> onEditUpload;
