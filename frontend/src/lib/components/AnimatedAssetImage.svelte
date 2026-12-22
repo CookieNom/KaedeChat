@@ -10,13 +10,15 @@
   }: {
     src: string;
     alt?: string;
-    kind: 'guild-icon' | 'avatar';
+    kind: 'guild-icon' | 'avatar' | 'member-avatar';
     hovered?: boolean;
     class?: string;
   } = $props();
 
   const alwaysPlay = $derived(
-    kind === 'guild-icon' ? animatedMedia.alwaysPlayGuildIcons : animatedMedia.alwaysPlayAvatars
+    kind === 'guild-icon'
+      ? animatedMedia.alwaysPlayGuildIcons
+      : kind === 'avatar' && animatedMedia.alwaysPlayAvatars
   );
   const playing = $derived(alwaysPlay || hovered);
 

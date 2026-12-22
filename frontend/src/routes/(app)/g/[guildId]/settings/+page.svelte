@@ -1,4 +1,6 @@
 <script lang="ts">
+  import AnimatedAssetImage from '$lib/components/AnimatedAssetImage.svelte';
+  let hoveredPermissionMember = $state<string | null>(null);
   import { guildLandingPath } from '$lib/navigation/guild-landing';
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import GuildWelcome from '$lib/components/GuildWelcome.svelte';
@@ -5695,6 +5697,13 @@
                                   `member:${entityRef(member.user)}`}
                                 type="button"
                                 disabled={busy || !canManageOverwriteMember(member)}
+                                onpointerenter={(event) => {
+                                  if (event.pointerType !== 'touch')
+                                    hoveredPermissionMember = entityKey(member.user);
+                                }}
+                                onpointerleave={() => {
+                                  hoveredPermissionMember = null;
+                                }}
                                 aria-pressed={overwriteTarget ===
                                   `member:${entityRef(member.user)}`}
                                 onclick={() =>
@@ -5702,13 +5711,14 @@
                               >
                                 <span class="permission-target-avatar">
                                   {#if member.user.avatar_hash}
-                                    <img
+                                    <AnimatedAssetImage
                                       src={assetUrl(
                                         member.user.avatar_hash,
                                         'thumbnail_128',
                                         member.user
                                       )}
-                                      alt=""
+                                      kind="member-avatar"
+                                      hovered={hoveredPermissionMember === entityKey(member.user)}
                                     />
                                   {:else}
                                     {(member.nickname ?? userDisplayName(member.user))

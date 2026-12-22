@@ -1,4 +1,6 @@
 <script lang="ts">
+  import AnimatedAssetImage from '$lib/components/AnimatedAssetImage.svelte';
+  let hoveredVoiceMember = $state<string | null>(null);
   import ContentReportDialog from '$lib/components/ContentReportDialog.svelte';
   let reportTarget = $state<{ ref: string; name: string } | null>(null);
   let reportedRef = $state('');
@@ -6647,12 +6649,19 @@
               oncontextmenu={(event) =>
                 openVoiceMemberMenu(event, occupant, voiceMember.user, target)}
               onclick={(event) => openProfile(voiceMember.user, event)}
+              onpointerenter={(event) => {
+                if (event.pointerType !== 'touch') hoveredVoiceMember = occupant.identity;
+              }}
+              onpointerleave={() => {
+                hoveredVoiceMember = null;
+              }}
             >
               <span class="voice-member-avatar">
                 {#if voiceMember.user.avatar_hash}
-                  <img
+                  <AnimatedAssetImage
                     src={assetUrl(voiceMember.user.avatar_hash, 'thumbnail_128', voiceMember.user)}
-                    alt=""
+                    kind="member-avatar"
+                    hovered={hoveredVoiceMember === occupant.identity}
                   />
                 {:else}
                   {(voiceMember.nickname ?? userDisplayName(voiceMember.user))

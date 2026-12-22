@@ -1,4 +1,6 @@
 <script lang="ts">
+  import AnimatedAssetImage from '$lib/components/AnimatedAssetImage.svelte';
+  let hoveredMember = $state<string | null>(null);
   import { t } from '$lib/ui/locale';
 
   import { onMount, onDestroy, untrack, type Snippet } from 'svelte';
@@ -297,11 +299,18 @@
               /></td
             >
             <td
+              onpointerenter={(event) => {
+                if (event.pointerType !== 'touch') hoveredMember = ref;
+              }}
+              onpointerleave={() => {
+                hoveredMember = null;
+              }}
               ><div class="identity">
                 <span class="member-avatar" aria-hidden="true"
-                  >{#if member.user.avatar_hash}<img
+                  >{#if member.user.avatar_hash}<AnimatedAssetImage
                       src={assetUrl(member.user.avatar_hash, 'thumbnail_128', member.user)}
-                      alt=""
+                      kind="member-avatar"
+                      hovered={hoveredMember === ref}
                     />{:else}{memberDisplayName(member).slice(0, 1).toUpperCase()}{/if}</span
                 >
                 <div>
@@ -613,7 +622,8 @@
     place-items: center;
     font-weight: 700;
   }
-  .member-avatar img {
+  .member-avatar :global(img),
+  .member-avatar :global(canvas) {
     width: 100%;
     height: 100%;
     object-fit: cover;
@@ -747,8 +757,8 @@
   }
   @media (max-width: 700px) {
     .search {
-      flex: 1;
-      min-width: 180px;
+      flex: 1 1 270px;
+      min-width: 0;
     }
     .search input {
       width: 100%;

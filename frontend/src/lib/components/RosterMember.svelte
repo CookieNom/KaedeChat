@@ -50,7 +50,7 @@
       {#if user.avatar_hash}
         <AnimatedAssetImage
           src={assetUrl(user.avatar_hash, 'thumbnail_128', user)}
-          kind="avatar"
+          kind="member-avatar"
           {hovered}
         />
       {:else}

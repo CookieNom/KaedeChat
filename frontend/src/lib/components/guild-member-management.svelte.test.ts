@@ -144,3 +144,19 @@ it('loads successive cursor pages and leaves failed loads retryable without a re
   flushSync(() => button('Retry loading').click());
   await vi.waitFor(() => expect(loadMore).toHaveBeenCalledTimes(3));
 });
+
+it('plays member avatars only during non-touch hover', () => {
+  const member = members[0];
+  render({ members: [{ ...member, user: { ...member.user, avatar_hash: 'a'.repeat(64) } }] });
+  const identity = document.querySelector('.identity')!.closest('td')!;
+  const pointer = (type: string, pointerType: string) =>
+    flushSync(() => identity.dispatchEvent(new PointerEvent(type, { pointerType })));
+
+  expect(identity.querySelector('img')).toBeNull();
+  pointer('pointerenter', 'touch');
+  expect(identity.querySelector('img')).toBeNull();
+  pointer('pointerenter', 'mouse');
+  expect(identity.querySelector('img')).toBeTruthy();
+  pointer('pointerleave', 'mouse');
+  expect(identity.querySelector('img')).toBeNull();
+});

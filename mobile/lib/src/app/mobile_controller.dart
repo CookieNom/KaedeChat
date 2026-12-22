@@ -533,6 +533,7 @@ final class MobileState {
     this.selectedChannel,
     this.messageStore = const <EntityRef, List<KaedeMessage>>{},
     this.drafts = const <EntityRef, String>{},
+    this.channelsWithHistoryErrors = const <EntityRef>{},
     this.loadingChannels = const <EntityRef>{},
     this.channelsWithOlderMessages = const <EntityRef>{},
     this.channelsWithNewerMessages = const <EntityRef>{},
@@ -566,6 +567,7 @@ final class MobileState {
     this.messageJump,
     this.incomingCall,
     this.pendingCallJoin,
+    this.callUnavailable = false,
     this.friendsRequested = false,
     this.gatewayHealth = const GatewayHealth(
       GatewayConnectionPhase.offline,
@@ -591,6 +593,7 @@ final class MobileState {
   final EntityRef? selectedChannel;
   final Map<EntityRef, List<KaedeMessage>> messageStore;
   final Map<EntityRef, String> drafts;
+  final Set<EntityRef> channelsWithHistoryErrors;
   final Set<EntityRef> loadingChannels;
   final Set<EntityRef> channelsWithOlderMessages;
   final Set<EntityRef> channelsWithNewerMessages;
@@ -623,6 +626,7 @@ final class MobileState {
   final MessageJumpRequest? messageJump;
   final IncomingCall? incomingCall;
   final IncomingCall? pendingCallJoin;
+  final bool callUnavailable;
   final bool friendsRequested;
   final GatewayHealth gatewayHealth;
   final Map<DegradedFeature, String> degradedWarnings;
@@ -734,6 +738,7 @@ final class MobileState {
     bool clearChannel = false,
     Map<EntityRef, List<KaedeMessage>>? messageStore,
     Map<EntityRef, String>? drafts,
+    Set<EntityRef>? channelsWithHistoryErrors,
     Set<EntityRef>? loadingChannels,
     Set<EntityRef>? channelsWithOlderMessages,
     Set<EntityRef>? channelsWithNewerMessages,
@@ -770,6 +775,7 @@ final class MobileState {
     bool clearIncomingCall = false,
     IncomingCall? pendingCallJoin,
     bool clearPendingCallJoin = false,
+    bool? callUnavailable,
     bool? friendsRequested,
     GatewayHealth? gatewayHealth,
     Map<DegradedFeature, String>? degradedWarnings,
@@ -796,6 +802,8 @@ final class MobileState {
             clearChannel ? null : selectedChannel ?? this.selectedChannel,
         messageStore: messageStore ?? this.messageStore,
         drafts: drafts ?? this.drafts,
+        channelsWithHistoryErrors:
+            channelsWithHistoryErrors ?? this.channelsWithHistoryErrors,
         loadingChannels: loadingChannels ?? this.loadingChannels,
         channelsWithOlderMessages:
             channelsWithOlderMessages ?? this.channelsWithOlderMessages,
@@ -838,6 +846,7 @@ final class MobileState {
         incomingCall:
             clearIncomingCall ? null : incomingCall ?? this.incomingCall,
         friendsRequested: friendsRequested ?? this.friendsRequested,
+        callUnavailable: callUnavailable ?? this.callUnavailable,
         pendingCallJoin: clearPendingCallJoin
             ? null
             : pendingCallJoin ?? this.pendingCallJoin,
@@ -919,6 +928,9 @@ MobileState purgeDeletedGuildProjection(
       Map<EntityRef, String>.of(current.drafts)
         ..removeWhere((channel, _) => channels.contains(channel)),
     ),
+    channelsWithHistoryErrors: Set.unmodifiable(current
+        .channelsWithHistoryErrors
+        .where((channel) => !channels.contains(channel))),
     loadingChannels: Set.unmodifiable(
       current.loadingChannels.where((channel) => !channels.contains(channel)),
     ),
@@ -1944,6 +1956,7 @@ final class MobileController extends StateNotifier<MobileState> {
       EntityRef channel, EntityRef message) async {
     if (_manualUnreadPaused.contains(channel) ||
         !_isChannelVisible(channel) ||
+        state.channelsWithHistoryErrors.contains(channel) ||
         state.loadingChannels.contains(channel)) {
       return;
     }
@@ -2199,46 +2212,58 @@ final class MobileController extends StateNotifier<MobileState> {
       repository.dms(),
     ]);
     if (generation != _sessionLoadGeneration) return;
-    final liveRelationships = await _optional<List<Map<String, Object?>>?>(
-      repository.relationships,
-      null,
-    );
+    // Native Answer waits for session readiness. Load independent preferences
+    // together so a cold start doesn't spend the ring window on serial requests.
+    final (
+      liveRelationships,
+      authConfiguration,
+      settingsLoad,
+      guildNavigationLoad,
+      guildSettingsLoad,
+      guildPrivacyLoad,
+      readStatesLoad
+    ) = await (
+      _optional<List<Map<String, Object?>>?>(
+        repository.relationships,
+        null,
+      ),
+      _optional(
+        () => repository.authConfig(resolved.instance),
+        const <String, Object?>{},
+      ),
+      _optionalWithWarning(
+        repository.settings,
+        const <String, Object?>{},
+        summary:
+            'Account settings could not be loaded. Some preferences may show defaults.',
+      ),
+      _optionalWithWarning(
+        repository.guildNavigation,
+        const GuildNavigation(),
+        summary:
+            'Your guild order could not be loaded. Kaede is showing the default order until sync recovers.',
+      ),
+      _optionalWithWarning(
+        repository.guildNotificationSettingsList,
+        const <Map<String, Object?>>[],
+        summary:
+            'Guild notification preferences could not be loaded. Mention-only defaults may be shown.',
+      ),
+      _optionalWithWarning(
+        repository.guildPrivacySettingsList,
+        const <Map<String, Object?>>[],
+        summary:
+            'Guild privacy preferences could not be loaded. Account defaults may be shown.',
+      ),
+      _optionalWithWarning(
+        repository.readStates,
+        const <Map<String, Object?>>[],
+        summary:
+            'Unread markers could not be loaded. Counts may be incomplete until sync recovers.',
+      ),
+    ).wait;
     final relationships = liveRelationships ??
         await database.snapshots(resolved.accountKey, 'relationships');
-    final authConfiguration = await _optional(
-      () => repository.authConfig(resolved.instance),
-      const <String, Object?>{},
-    );
-    final settingsLoad = await _optionalWithWarning(
-      repository.settings,
-      const <String, Object?>{},
-      summary:
-          'Account settings could not be loaded. Some preferences may show defaults.',
-    );
-    final guildNavigationLoad = await _optionalWithWarning(
-      repository.guildNavigation,
-      const GuildNavigation(),
-      summary:
-          'Your guild order could not be loaded. Kaede is showing the default order until sync recovers.',
-    );
-    final guildSettingsLoad = await _optionalWithWarning(
-      repository.guildNotificationSettingsList,
-      const <Map<String, Object?>>[],
-      summary:
-          'Guild notification preferences could not be loaded. Mention-only defaults may be shown.',
-    );
-    final guildPrivacyLoad = await _optionalWithWarning(
-      repository.guildPrivacySettingsList,
-      const <Map<String, Object?>>[],
-      summary:
-          'Guild privacy preferences could not be loaded. Account defaults may be shown.',
-    );
-    final readStatesLoad = await _optionalWithWarning(
-      repository.readStates,
-      const <Map<String, Object?>>[],
-      summary:
-          'Unread markers could not be loaded. Counts may be incomplete until sync recovers.',
-    );
     if (generation != _sessionLoadGeneration) return;
     final settings = settingsLoad.value;
     final parsedUserSettings = UserSettings.fromJson(settings);
@@ -2354,16 +2379,17 @@ final class MobileController extends StateNotifier<MobileState> {
       }
     }
     _dirtyCacheGroups.addAll(_allCacheGroups);
-    await _cacheLists();
-    await _startSessionServices(resolved.accountKey, generation);
+    await _startSessionServices(resolved.accountKey, generation,
+        cacheLists: true);
   }
 
-  Future<void> _startSessionServices(
-    String accountKey,
-    int generation,
-  ) async {
+  Future<void> _startSessionServices(String accountKey, int generation,
+      {bool cacheLists = false}) async {
     if (!_sessionReadyIsCurrent(accountKey, generation)) return;
     await _startSystemCalls(accountKey, generation);
+    if (cacheLists && _sessionReadyIsCurrent(accountKey, generation)) {
+      await _cacheLists();
+    }
     if (!_sessionReadyIsCurrent(accountKey, generation)) return;
     await _gatewaySubscription?.cancel();
     await _gatewayHealthSubscription?.cancel();
@@ -3957,6 +3983,10 @@ final class MobileController extends StateNotifier<MobileState> {
         offline: false,
         channelsWithOlderMessages: Set.unmodifiable(withOlder),
         channelsWithNewerMessages: Set.unmodifiable(withNewer),
+        channelsWithHistoryErrors: Set.unmodifiable({
+          ...state.channelsWithHistoryErrors.where((ref) => ref != channelRef),
+          if (authorityHistoryUnavailable) channelRef,
+        }),
         error: authorityHistoryUnavailable
             ? 'Older messages are temporarily unavailable from this conversation’s home instance. Recent cached messages remain visible; retry in a moment.'
             : null,
@@ -4007,6 +4037,8 @@ final class MobileController extends StateNotifier<MobileState> {
         }
         state = state.copyWith(
           offline: offline,
+          channelsWithHistoryErrors: Set.unmodifiable(
+              {...state.channelsWithHistoryErrors, channelRef}),
           error: offline && restored
               ? 'Offline — showing saved messages.'
               : encryptionStep == null
@@ -7605,6 +7637,7 @@ final class MobileController extends StateNotifier<MobileState> {
       state = state.copyWith(
         clearIncomingCall: state.incomingCall?.call == incoming.call,
         pendingCallJoin: incoming,
+        callUnavailable: false,
         clearError: true,
       );
       await systemCalls.setActive(incoming.call.wire);
@@ -7615,9 +7648,18 @@ final class MobileController extends StateNotifier<MobileState> {
       }
       _acceptedLocalCall = null;
       await systemCalls.end(incoming.call.wire);
+      if (!_sessionIsCurrent(account, generation)) return;
+      final unavailable = error is KaedeException &&
+          (error.code == 'CALL_INVALID_TRANSITION' ||
+              error.code == 'CALL_NOT_FOUND' ||
+              (error.code == 'CALL_REJECTED' &&
+                  (error.status == 404 || error.status == 409)));
       state = state.copyWith(
         clearIncomingCall: state.incomingCall?.call == incoming.call,
-        error: userFacingError(error, summary: 'Could not answer the call.'),
+        callUnavailable: unavailable,
+        error: unavailable
+            ? null
+            : userFacingError(error, summary: 'Could not answer the call.'),
       );
     }
   }
@@ -7704,6 +7746,9 @@ final class MobileController extends StateNotifier<MobileState> {
     }
     if (active != null) await leaveNativeCall?.call(active);
   }
+
+  void dismissCallUnavailable() =>
+      state = state.copyWith(callUnavailable: false);
 
   void clearPendingCallJoin() =>
       state = state.copyWith(clearPendingCallJoin: true);
@@ -8565,6 +8610,8 @@ final class MobileController extends StateNotifier<MobileState> {
       channelsWithOlderMessages: Set.unmodifiable(older),
       channelsWithNewerMessages: Set.unmodifiable(
           state.channelsWithNewerMessages.where((ref) => ref != channel)),
+      channelsWithHistoryErrors: Set.unmodifiable(
+          state.channelsWithHistoryErrors.where((ref) => ref != channel)),
       loadingChannels: Set.unmodifiable(loading),
       clearMessageJump: state.selectedChannel == channel,
     );

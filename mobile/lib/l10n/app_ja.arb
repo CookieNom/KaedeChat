@@ -1,4 +1,5 @@
 {
+  "callUnavailable": "この通話にはもう応答できません。",
   "spoilerVisibility": "ネタバレの表示",
   "spoilerClick": "クリック時",
   "spoilerModerated": "管理するチャンネルで表示",

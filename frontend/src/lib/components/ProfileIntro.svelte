@@ -295,7 +295,7 @@
     font-weight: 800;
   }
   .face:has(> img) {
-    background: transparent;
+    background: var(--surface-raised);
   }
   .face img {
     width: 100%;

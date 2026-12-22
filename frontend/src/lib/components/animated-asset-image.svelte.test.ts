@@ -73,6 +73,17 @@ describe('animated media preferences and playback', () => {
     expect(document.querySelector('img')?.getAttribute('data-animated-state')).toBe('playing');
   });
 
+  it('keeps member lists paused when chat avatars autoplay', () => {
+    animatedMedia.apply({ always_play_animated_avatars: true });
+    component = mount(AnimatedAssetImage, {
+      target: document.body,
+      props: { src: '/avatar.gif', kind: 'member-avatar' }
+    });
+    flushSync();
+    expect(document.querySelector('img')).toBeNull();
+    expect(document.querySelector('canvas')?.getAttribute('data-animated-state')).toBe('paused');
+  });
+
   it('keeps guild icon and avatar always-play settings independent', () => {
     animatedMedia.apply({
       always_play_animated_guild_icons: true,

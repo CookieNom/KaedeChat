@@ -2,6 +2,7 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { flushSync, mount, unmount } from 'svelte';
 import GifPicker from './GifPicker.svelte';
+import MessageRow from './MessageRow.svelte';
 import { api } from '$lib/api/client';
 
 vi.mock('$lib/api/client', async (original) => ({
@@ -96,7 +97,6 @@ it('queues a saved upload as a file without provider search and isolates favorit
   };
   chatEntities.currentUser = user;
   const gif = { id: '42', origin_domain: 'remote.example', title: 'wave.gif' };
-  const { default: MessageRow } = await import('./MessageRow.svelte');
   const attachment = {
     id: gif.id,
     origin_domain: gif.origin_domain,

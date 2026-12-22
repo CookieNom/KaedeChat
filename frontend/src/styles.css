@@ -9630,7 +9630,7 @@ body.media-viewer-open {
   font-size: 0.55rem;
   font-weight: 800;
 }
-.voice-member-avatar img {
+.voice-member-avatar :is(img, canvas) {
   width: 100%;
   height: 100%;
   border-radius: inherit;
@@ -9869,7 +9869,7 @@ body.media-viewer-open {
   font-weight: 800;
 }
 
-.permission-target-avatar img {
+.permission-target-avatar :is(img, canvas) {
   width: 100%;
   height: 100%;
   clip-path: circle(50%);

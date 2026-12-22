@@ -4418,7 +4418,7 @@
                 {#if member.avatar_hash}
                   <AnimatedAssetImage
                     src={assetUrl(member.avatar_hash, 'thumbnail_128', member)}
-                    kind="avatar"
+                    kind="member-avatar"
                     hovered={hoveredGroupMemberKey === memberKey}
                   />
                 {:else}{member.username.slice(0, 1).toUpperCase()}{/if}

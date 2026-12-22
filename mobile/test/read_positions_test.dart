@@ -517,6 +517,26 @@ void main() {
     expect(controller.state.visitReadPosition, messageRef(20));
   });
 
+  test('failed history blocks visible reads until a successful reload',
+      () async {
+    var status = 200;
+    final (controller, log, _) = await fixture(historyStatus: () => status);
+    await controller.selectDm(controller.state.dms.single);
+    controller.setConversationPaneVisible(true);
+    status = 500;
+    await controller.loadMessages();
+    final latest = controller.state.messages.last.ref;
+    controller.state =
+        controller.state.copyWith(error: 'Could not update the call.');
+    await controller.acknowledgeVisibleMessage(channelRef, latest);
+    expect(log.where((r) => r.path.endsWith('/ack')), isEmpty);
+
+    status = 200;
+    await controller.loadMessages();
+    await controller.acknowledgeVisibleMessage(channelRef, messageRef(200));
+    expect(controller.state.readPositions[channelRef], messageRef(200));
+  });
+
   testWidgets('mobile history renders its saved divider and both jump controls',
       (tester) async {
     final previousRecorder = RecordPlatform.instance;
@@ -533,7 +553,7 @@ void main() {
       return result;
     });
     final controller = result!.$1;
-    // Keep acknowledgements disabled here; controller tests exercise their network path.
+    // Keep automatic reads disabled until the manual controls have been exercised.
     await tester.pumpWidget(ProviderScope(
       overrides: [mobileControllerProvider.overrideWith((ref) => controller)],
       child: MaterialApp(
@@ -607,6 +627,22 @@ void main() {
     controller.state = controller.state.copyWith(unreadCounts: {});
     await tester.pumpAndSettle();
     expect(find.byKey(const ValueKey('unread-history-bar')), findsNothing);
+    // A call failure can persist while the latest messages are on screen.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    controller.setConversationPaneVisible(true);
+    controller.state = controller.state.copyWith(
+      error: 'Could not update the call.',
+      readPositions: {channelRef: messageRef(20)},
+      unreadCounts: {channelRef: 180},
+    );
+    final acknowledgements = result.$2.where((r) => r.path.endsWith('/ack'));
+    final beforeCallError = acknowledgements.length;
+    await tester.pumpAndSettle();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pumpAndSettle();
+    expect(acknowledgements.length, beforeCallError + 1);
+    expect(controller.state.readPositions[channelRef], messageRef(200));
+    expect(controller.state.unreadCounts[channelRef] ?? 0, 0);
     await tester.pumpWidget(const SizedBox.shrink());
     // SQLite runs on another isolate. Drain callbacks on the widget clock
     // before the fixture closes the database.

@@ -1211,7 +1211,6 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       final state = ref.read(mobileControllerProvider);
       if (state.loadingMessages ||
           state.offline ||
-          state.error != null ||
           state.messageJump != null ||
           state.selectedChannel != _renderedChannel) {
         return;

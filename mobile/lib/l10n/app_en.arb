@@ -1,4 +1,5 @@
 {
+  "callUnavailable": "This call is no longer available.",
   "spoilerVisibility": "Show spoilers",
   "spoilerClick": "On click",
   "spoilerModerated": "In channels I moderate",

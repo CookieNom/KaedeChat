@@ -418,6 +418,23 @@ final class _MobileShellState extends ConsumerState<MobileShell>
       shoppingLinks.reset(account);
       WidgetsBinding.instance.addPostFrameCallback((_) => _openShopping());
     }, fireImmediately: true);
+    ref.listenManual(
+      mobileControllerProvider.select((state) => state.callUnavailable),
+      (_, unavailable) {
+        if (!unavailable) return;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (!mounted || !ref.read(mobileControllerProvider).callUnavailable) {
+            return;
+          }
+          ref.read(mobileControllerProvider.notifier).dismissCallUnavailable();
+          ScaffoldMessenger.of(context).showSnackBar(
+            SnackBar(content: Text(L10n.of(context).callUnavailable)),
+          );
+        });
+        WidgetsBinding.instance.ensureVisualUpdate();
+      },
+      fireImmediately: true,
+    );
     ref.listenManual<IncomingCall?>(
       mobileControllerProvider.select((state) => state.pendingCallJoin),
       (_, call) {

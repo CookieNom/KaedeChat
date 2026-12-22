@@ -132,6 +132,20 @@ void main() {
     final http = Dio()
       ..interceptors.add(InterceptorsWrapper(onRequest: (options, handler) {
         requests.add(options);
+        if (options.path.endsWith('/72@chat.example')) {
+          handler.reject(DioException.badResponse(
+            statusCode: 409,
+            requestOptions: options,
+            response: Response<Map<String, Object?>>(
+              requestOptions: options,
+              statusCode: 409,
+              data: const {
+                'detail': {'code': 'CALL_INVALID_TRANSITION'}
+              },
+            ),
+          ));
+          return;
+        }
         handler.resolve(Response(requestOptions: options, statusCode: 204));
       }));
     FlutterSecureStorage.setMockInitialValues({});
@@ -214,6 +228,24 @@ void main() {
     expect(left, isEmpty);
     controller.applyCallUpdate(outgoing, ended: true);
     expect(left, [EntityRef.parse('71@chat.example')]);
+
+    // The caller hung up while Android was launching the app.
+    final expired = IncomingCall(
+      call: EntityRef.parse('72@chat.example'),
+      channel: incoming.channel,
+      caller: incoming.caller,
+      callerName: incoming.callerName,
+    );
+    controller.state =
+        MobileState(phase: SessionPhase.ready, incomingCall: expired);
+    await controller.answerIncomingCall();
+    expect(controller.currentState.callUnavailable, isTrue);
+    expect(controller.currentState.error, isNull);
+    expect(controller.currentState.pendingCallJoin, isNull);
+    expect(controller.currentState.incomingCall, isNull);
+    expect(controller.isLocallyAccepted(expired.call), isFalse);
+    expect(native.last.method, 'end');
+    expect(native.last.arguments, {'callId': expired.call.wire});
   });
 
   test(
