@@ -2,9 +2,9 @@
 
 The SDK uses standard `pyproject.toml` metadata (PEP 621), Hatchling's PEP 517
 build backend, an SPDX MIT license, and a PEP 561 `py.typed` marker. `uv.lock`
-pins development tools only; package users get the runtime ranges from the
-distribution metadata. The MIT license here covers only the Python SDK, not the
-rest of the repository.
+pins the development and CI environment; package users get the runtime ranges
+from the distribution metadata. The MIT license here covers only the Python SDK,
+not the rest of the repository.
 
 ## Validate a release
 
@@ -24,8 +24,10 @@ done
 ```
 
 The first command checks the committed lockfile before the version bump, as CI
-does. `--no-deps` keeps the locked development environment while each archive
-is installed, and the import check confirms that `py.typed` shipped.
+does. If an `sdk-v*` tag is already at or past the bumped version, set a higher
+one with `uv version --project sdk/python X.Y.Z` instead. `--no-deps` keeps the
+locked development environment while each archive is installed, and the import
+check confirms that `py.typed` shipped.
 
 Start with an empty `sdk/python/dist` directory so old versions can't be
 uploaded by mistake. Inspect both archives. They should contain the SDK,
@@ -84,7 +86,8 @@ PyPI API token for `kaede-bot`. While that secret exists, the publish job uses
 the token with Trusted Publishing turned off. Remove it to switch to OIDC once
 the trusted publisher is configured on PyPI.
 
-To release, push a tag with the next SDK version, for example `sdk-v1.0.1`. The
+To release, push a `sdk-vX.Y.Z` tag with a version higher than the latest
+existing `sdk-v*` tag. The committed version can lag behind the tags. The
 workflow builds and tests, then hands the artifacts to a separate publish job.
 Only that job has `id-token: write`. Without `UV_PUBLISH_TOKEN`, it runs
 `uv publish --trusted-publishing always`, which needs short-lived OIDC
@@ -95,7 +98,7 @@ already uploaded by hand.
 After publication, verify from outside the checkout:
 
 ```sh
-uv run --no-project --with kaede-bot==1.0.1 --refresh-package kaede-bot \
+uv run --no-project --with kaede-bot==X.Y.Z --refresh-package kaede-bot \
   python -I -c 'import kaede_bot; from importlib.metadata import version; print(version("kaede-bot"))'
 ```
 

@@ -39,6 +39,7 @@ covers:
     "guild-history-sync/2",
     "member-self-moderation/1",
     "message-search/1",
+    "media-h264/1",
     "profile-by-ref/1",
     "request-nonce/1"
   ]
@@ -81,6 +82,11 @@ permission-schema entry is an optional extension:
 - `bot-direct-auth/1` and `guild-soundboard/1` identify the direct bot
   authentication and soundboard extensions described later in this document.
   Presence and report forwarding need no separate capability.
+- `media-h264/1` advertises H.264 video renditions. A media origin sends
+  `POST /media/{attachment_id}/playback?size=<bytes>` to a peer that lists it,
+  once the rendition of a video that peer can see is ready. The route returns
+  HTTP 204. The rendition is served as the `h264` media variant, and an
+  `original` response carries its size in `X-Kaede-H264-Size`.
 - `dm-history-page/1` advertises signed, participant-authorized, bounded DM
   history paging. A non-authoritative home MUST NOT evict older remote-authored
   cache rows until the conversation authority advertises this capability. Media
@@ -458,7 +464,7 @@ exact names:
 | `message.send_rejected` | The guild home rejects a previously queued proxy write. |
 | `guild.announcement.follow.accepted`, `guild.announcement.follow.finalized`, `guild.announcement.follow.rejected`, `guild.announcement.follow.revoked`, `guild.announcement.follow.updated` | The source or target guild authority advances a cross-authority announcement-follow saga (section 6.1). Latest-state projections. |
 | `announcement.crosspost.sync` | The source guild authority queues a crosspost copy edit or deletion against the immutable delivery receipt of one follow. |
-| `guild.media.delete.request` | A guild home asks an attachment's origin to delete origin-owned media from a deleted message after that origin has left the guild. It is a minimal removal-only control addressed directly to the attachment home. |
+| `guild.media.delete.request` | A guild home asks an attachment's origin to delete origin-owned media from a deleted message after that origin has left the guild. It is a minimal removal-only control addressed directly to the attachment home. Its `context` is empty, and its `content` is exactly `guild`, `message`, `attachment`, `deleted_at`, and `_deletion_generation`. |
 | `media.delete` | The attachment origin invalidates every cached variant of one origin-owned attachment. |
 
 The guild-mutation rows above, `guild.member.add`, `guild.message.create`,
@@ -854,8 +860,8 @@ retry. The receiver closes the socket with:
 | `1000` | The 55-minute link lifetime elapsed. |
 | `4400` | `kaede-fed.1` was not offered, or a frame is not valid JSON or a valid `events` frame. |
 | `4401` | Upgrade authentication failed. |
-| `4409` | A frame exceeds 1 MiB. |
-| `4429` | The origin already holds four links, or a frame or byte budget is exhausted. |
+| `4409` | A frame exceeds 1 MiB. A frame over the byte budget closes with `4429` first. |
+| `4429` | The origin already holds four links, or a frame, byte, or event budget is exhausted. |
 
 Each connection allows a burst of 30 frames refilled at 10 per second, and 2 MiB
 refilled at 512 KiB per second. Across all of an origin's links the receiver also
@@ -889,10 +895,11 @@ capacity equals the per-minute refill:
 | `dm-history-page`, `dm-history-media-authorize` | 3,000 each | `GET /dms/{id}/messages`, `GET /media/{a}/{v}/authorize` |
 | `dm-message-operation`, `dm-forward-resolve` | 3,000, 1,200 | DM message operations and forward resolution |
 | `media-get` | 1,200 | `GET /media/{attachment}/{variant}` |
+| `media-playback` | 120 | `POST /media/{attachment}/playback` |
 | `presence` | 300 | `POST /presence` |
 | `typing-publish`, `typing-relay` | 600, 1,200 | Typing routes |
 | `invite-resolve`, `guild-join`, `guild-leave` | 30, 10, 20 | Invite resolution, join, and leave |
-| `guild-snapshot-start`, `guild-snapshot-page` | 10, 300 | Snapshot without and with a continuation cursor |
+| `guild-snapshot-start`, `guild-snapshot-page` | 10, 300 | Snapshot without and with a continuation cursor. Each guild and snapshot generation is also limited to 4 starts and 120 pages |
 | `guild-events`, `guild-tracker-snapshot` | 300 each | Gap fill and tracker snapshots |
 | `member-self-moderation` | 1,200 | Timeout status lookup |
 | `guild-history-create`, `-manifest`, `-page`, `-delta`, `-complete` | 10, 60, 300, 120, 30 | History export routes |
@@ -1576,10 +1583,10 @@ validated origin and fixed paths. Federation HTTP clients reject redirects;
 operators must publish the final canonical endpoint directly.
 
 The media path accepts only `original`, `thumbnail_128`, `thumbnail_512`,
-`thumbnail_1024`, or `poster`. The authenticated peer receives bytes only when it
-has a DM participant on that origin or at least one guild member with visibility
-for the attachment's channel. Origins expose only locally owned, clean,
-message-bound media.
+`thumbnail_1024`, `poster`, or `h264`. The authenticated peer receives bytes
+only when it has a DM participant on that origin or at least one guild member
+with visibility for the attachment's channel. Origins expose only locally
+owned, clean, message-bound media.
 
 The media routes accept optional query parameters. `conversation_id`,
 `conversation_domain`, `message_id`, and `message_domain` are all present or all
@@ -1681,7 +1688,10 @@ category is `csam`; those reports stay with the reporter's home. A successful
 forward leaves the local copy in `awaiting_remote` and records the authority and
 remote report ID.
 
-The authority accepts only `message` targets. Both the reporter and the source
+The authority accepts `message`, `task`, and `forum_post` targets. A `task` or
+`forum_post` report carries no `message_ref` or disclosed content, and the
+authority rebuilds the evidence itself. The message rules below apply to
+`message` reports. Both the reporter and the source
 report MUST belong to the signing origin. The reporter MUST be an existing human
 account, and the message MUST be undeleted and in a channel the authority owns.
 `target_ref` MUST equal the message's composite reference, and any focused
@@ -1831,14 +1841,14 @@ keep the existing wire format.
 
 Signed `POST /calls` bodies carry `call_id`, `channel_id`, `channel_domain`,
 `authority_domain`, `actor_id`, `actor_domain`, `action` (`create`, `accept`,
-`decline`, or `end`), `created_at`, optional `state_version`, and boolean `ring`. An
-`action` of `ring` is rejected. Actor domain must equal the authenticated origin,
-except that a group `create` may be signed by the conversation authority; the
-receiver rechecks DM participation. Rooms are `d.<channel_id>.<call_id>` on the
-deterministic conversation authority. A participating home accepts a direct
-`create` projected by the authority, and an authority accepts a direct proposal
-from the caller's home. Silent group calls use the signed create RPC with the
-group version and `ring: false`.
+`decline`, `leave`, or `end`), `created_at`, optional `state_version`, and
+boolean `ring`. An `action` of `ring` is rejected. Actor domain must equal the
+authenticated origin, except that a group `create` may be signed by the
+conversation authority; the receiver rechecks DM participation. Rooms are
+`d.<channel_id>.<call_id>` on the deterministic conversation authority. A
+participating home accepts a direct `create` projected by the authority, and an
+authority accepts a direct proposal from the caller's home. Silent group calls
+use the signed create RPC with the group version and `ring: false`.
 
 For `POST /calls/state`, an authority sends either an active call with
 `accepted_by` naming the participant who answered, or a terminal call using the
@@ -1937,7 +1947,7 @@ the batch's HTTP status.
 | `KAED_FED_GUILD_MANAGEMENT_CALLER_MISMATCH`, `KAED_FED_APPLICATION_MANAGEMENT_CALLER_MISMATCH`, `KAED_FED_DEVELOPER_MANAGEMENT_CALLER_MISMATCH` | HTTP 403 | The signed actor or requesting instance does not match the authenticated caller. |
 | `KAED_FED_DEVELOPER_MANAGEMENT_TEAM_MISMATCH`, `KAED_FED_DEVELOPER_MANAGEMENT_MEMBER_MISMATCH` | HTTP 403 | The request names a team or member that does not match the route or current membership. |
 | `KAED_FED_GUILD_MANAGEMENT_OPERATION_UNSUPPORTED`, `KAED_FED_APPLICATION_MANAGEMENT_OPERATION_UNSUPPORTED`, `KAED_FED_DEVELOPER_MANAGEMENT_OPERATION_UNSUPPORTED` | HTTP 400 | The operation is outside the receiver's closed operation set. |
-| `KAED_FED_BAD_REQUEST` | HTTP 400 | An application-management request names an unsupported resource. |
+| `KAED_FED_BAD_REQUEST` | HTTP 400 | A management or soundboard request is malformed or names an unsupported operation. Some guild-management cases use HTTP 422. |
 | `KAED_FED_AUDIT_LOG_REQUEST_EXPIRED` | HTTP 401 | An audit-log request is outside its issue/deadline window. |
 | `KAED_FED_AUDIT_LOG_REQUEST_REPLAYED` | HTTP 409 | An audit-log request ID was already consumed. |
 | `KAED_FED_AUDIT_LOG_REQUESTER_MISMATCH` | HTTP 403 | The signed requester does not belong to the signing origin. |
@@ -1951,7 +1961,9 @@ the batch's HTTP status.
 | `KAED_FED_SEARCH_UNSUPPORTED` | HTTP 404 | Search is disabled at this authority. |
 | `KAED_FED_SEARCH_ACTOR_INVALID` | HTTP 403 | The search `actor_ref` does not belong to the signing origin. |
 | `KAED_FED_SEARCH_UNAVAILABLE` | HTTP 503 | The authority's search backend is unavailable. |
-| `KAED_FED_REPORT_TARGET_INVALID` | HTTP 422 | A forwarded report does not target a message. |
+| `KAED_FED_REPORT_TARGET_INVALID` | HTTP 422 | A forwarded report has an unsupported target type or category, or fields that don't fit its type. |
+| `KAED_FED_REPORT_CONFLICT` | HTTP 409 | A replayed `source_report_ref` carries a different reporter, target, or category. |
+| `KAED_FED_REPORT_TARGET_NOT_FOUND` | HTTP 404 | The reported task or forum post is not in a guild this instance owns. |
 | `KAED_FED_REPORTER_ORIGIN_MISMATCH` | HTTP 403 | The reporter or source report does not belong to the signing origin. |
 | `KAED_FED_REPORTER_NOT_FOUND` | HTTP 404 | The reporter is not a known remote human account of the signing origin. |
 | `KAED_FED_REPORT_MESSAGE_NOT_FOUND` | HTTP 404 | The reported message is missing, deleted, or not in a channel this instance owns. |

@@ -97,13 +97,18 @@ class OsvAuditTest(unittest.TestCase):
         self.assertIn("2 non-ignored vulnerability group(s) above CVSS 6.0", output)
 
     def test_scoped_ignore_only_matches_reviewed_versions_advisory_and_lockfile(self):
-        ignored = osv_audit.load_ignored_packages()
+        ignored = {"npm": {"picomatch": {
+            "versions": ["4.0.5", "4.0.7"],
+            "advisories": ["GHSA-example"],
+            "paths": ["frontend/pnpm-lock.yaml"],
+            "reason": "Test scoped rule",
+        }}}
         for version, advisory, source, expected in (
-            ("4.0.5", "GHSA-fc5q-39xc-vjpf", "frontend/pnpm-lock.yaml", 0),
-            ("4.0.7", "GHSA-fc5q-39xc-vjpf", "/workspace/frontend/pnpm-lock.yaml", 0),
-            ("4.0.8", "GHSA-fc5q-39xc-vjpf", "frontend/pnpm-lock.yaml", 1),
+            ("4.0.5", "GHSA-example", "frontend/pnpm-lock.yaml", 0),
+            ("4.0.7", "GHSA-example", "/workspace/frontend/pnpm-lock.yaml", 0),
+            ("4.0.8", "GHSA-example", "frontend/pnpm-lock.yaml", 1),
             ("4.0.7", "GHSA-other-advisory", "frontend/pnpm-lock.yaml", 1),
-            ("4.0.7", "GHSA-fc5q-39xc-vjpf", "backend/pnpm-lock.yaml", 1),
+            ("4.0.7", "GHSA-example", "backend/pnpm-lock.yaml", 1),
         ):
             with self.subTest(version=version, advisory=advisory, source=source):
                 data = report("8.7")

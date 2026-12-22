@@ -9,31 +9,34 @@ reliably:
 - global push to talk, voice activity, and local speech processing
 - notifications, camera capture, screen capture, and safe object uploads
 
-The previous Slint client lives in `legacy-slint/`. The normal Make targets and
-release workflow don't build it.
+The previous Slint client is archived in `legacy-slint/`, and the normal Make
+targets and release workflow don't build it. [parity.toml](parity.toml) is that
+client's old feature inventory, not a list of what the backend supports today.
+Its design and packaging notes are in Git history; don't use them to configure
+a current release.
 
 ## Development
 
 You'll need Node 22, pnpm 10.34, Rust 1.97.1, the Tauri CLI, and the native
 libraries for your platform (see [Linux](#linux) for the longest list).
 
-Desktop builds use Kaede's HEVC-enabled WebRTC package from GitHub Container
-Registry (GHCR). Install Python 3.12 or newer and put ORAS CLI 1.4.0 on your
-`PATH`. Public packages allow anonymous pulls. For a private package, run
-`oras login ghcr.io --username YOUR_USERNAME` and enter a token with
-`read:packages` access at the password prompt.
+Desktop builds link against Kaede's own WebRTC package, which adds HEVC and is
+hosted on GitHub Container Registry (GHCR). To download it you'll need Python
+3.12 or newer and ORAS CLI 1.4.0 on your `PATH`. Public packages don't need a
+login. For a private one, run `oras login ghcr.io --username YOUR_USERNAME` and
+paste a token with `read:packages` access when it asks for a password.
 
-From the repository root, install the pinned package for your OS and architecture
-and prepare the matching LiveKit SDK and platform headers.
+From the repository root, pull the package for your OS and architecture, then
+prepare the matching LiveKit SDK and platform headers:
 
 ```sh
 python desktop/tool/webrtc_registry.py pull
 python desktop/tool/prepare_codecs.py --cuda --artifact desktop/native/webrtc
 ```
 
-The archive goes in `desktop/native/webrtc`. Export the printed
-`LK_CUSTOM_WEBRTC` path and, on Windows and Linux, `CUDA_HOME` before running
-Cargo or the desktop Make targets.
+The archive lands in `desktop/native/webrtc`. Before you run Cargo or the
+desktop Make targets, export the `LK_CUSTOM_WEBRTC` path the script prints.
+Windows and Linux also need the printed `CUDA_HOME`.
 
 ```sh
 pnpm --dir frontend install --frozen-lockfile
@@ -47,24 +50,32 @@ runs a full `tauri build`, which produces bundles and updater artifacts as well
 as the binary. Published installers come from the desktop release workflow and
 must pass the signing and notarization steps in [releasing](docs/releasing.md).
 
-Published installers bundle a video attachment decoder. It tries NVDEC on
-Windows and Linux, D3D11VA on Windows, VA-API on Linux and VideoToolbox on
-macOS. Unsupported streams can retry in software.
-To include it in a local installer, run `bash desktop/tool/hevc/build.sh` from
-the repository root before `make desktop-build`. This downloads pinned FFmpeg and
-dav1d sources plus NVIDIA codec headers on Windows and Linux, then tests the helper.
-The Make target detects the helper and uses
-`src-tauri/tauri.decoder.conf.json` for packaging.
-It needs a C compiler, Make, curl, patch, pkg-config and Python with venv. Install NASM
-for x86 acceleration. On Windows use MSYS2 MinGW64 with Meson and Ninja.
-On Linux install the libva development package and ship the libva and libva-drm
-runtime libraries. Without the helper the client can still use WebCodecs and
-WebAssembly.
+### Video attachment decoder
 
-To check the actual HEVC output on a GPU-equipped host, run
-`python3 desktop/tool/hevc/check.py <helper-path> cuda` for NVDEC. Use
-`d3d11`, `vaapi`, or `videotoolbox_vld` for other device frame types.
-Omit the last argument to allow CPU fallback.
+Published installers include a helper that decodes video attachments. It uses
+NVDEC on Windows and Linux, D3D11VA on Windows, VA-API on Linux, and
+VideoToolbox on macOS, and can retry in software if the hardware can't handle
+a stream. A build without the helper still works, falling back to WebCodecs
+and WebAssembly.
+
+To include it in a local installer, run `bash desktop/tool/hevc/build.sh` from
+the repository root before `make desktop-build`. The script downloads pinned
+FFmpeg and dav1d sources (plus NVIDIA codec headers on Windows and Linux),
+builds the helper, and tests it. The Make target then picks it up and packages
+with `src-tauri/tauri.decoder.conf.json`.
+
+You'll need a C compiler, Make, curl, patch, pkg-config, and Python with venv.
+Some platforms need more:
+
+- x86: NASM, for the optimized assembly.
+- Windows: MSYS2 MinGW64 with Meson and Ninja.
+- Linux: the libva development package. Ship the libva and libva-drm runtime
+  libraries with your build.
+
+To test real HEVC output on a machine with a GPU, run `python3
+desktop/tool/hevc/check.py <helper-path> cuda` for NVDEC. For other hardware,
+replace `cuda` with `d3d11`, `vaapi`, or `videotoolbox_vld`. Leave the last
+argument off to allow CPU fallback.
 
 ## Platform support
 
@@ -82,34 +93,44 @@ can't open a device.
 Releases ship a signed per-user NSIS installer. [Releasing](docs/releasing.md)
 covers where it installs, the Start menu option, and the taskbar-pin prompt.
 
-If the chat window stops responding, Kaede can offer to restart in a native
-Windows dialog. Restarting ends an active call and can discard unsent edits.
-To investigate recurring flashes or freezes, enable local logging under
-**Settings → Diagnostics & Crash Logs**. After an incident, choose **Create
-Diagnostic Package**. The package includes WebView2 process failures, window
-size and display-scaling events, and updater activity recorded while logging was on.
+#### Troubleshooting on Windows
 
-For an attachment warning, open the affected message with logging enabled, then
-create a package. Search the logs for `attachment.rejected` (server rejection),
-`attachment.processing_failed` (processing unavailable), `attachment.load_failed`
-(client load error), or `attachment.empty_message` (nothing to display). Use
-`message_id` to match server records. The client doesn't receive the exact
-reason for a rejection.
+If the chat window freezes, Kaede can offer to restart from a native Windows
+dialog. Restarting ends any active call and can lose unsent edits. For flashes
+or freezes that keep coming back, turn on local logging under **Settings →
+Diagnostics & Logs**, wait for it to happen again, and choose **Create
+Diagnostic Package**. The package covers whatever was recorded while logging
+was on: WebView2 process failures, window size and display-scaling events, and
+updater activity.
 
-Kaede uses CPAL for the microphone and speakers. By default, WebRTC skips its
-own Windows audio device scan, which can delay the first call after a restart.
-To capture startup timings, quit Kaede from the tray and run this in PowerShell
-before joining the first call.
+If an attachment shows a warning, open that message with logging on and create
+a package. Then search the logs for one of these events:
+
+| Event | Meaning |
+| --- | --- |
+| `attachment.rejected` | The server rejected the file |
+| `attachment.processing_failed` | Processing was unavailable |
+| `attachment.load_failed` | The client couldn't load it |
+| `attachment.empty_message` | There was nothing to display |
+
+The client never learns exactly why a file was rejected. Use the `message_id`
+to find the matching server records.
+
+Joining the first call after a restart can be slow if WebRTC scans Windows
+audio devices, so Kaede skips that scan and uses CPAL for the microphone and
+speakers. To measure startup, quit Kaede from the tray and run this in
+PowerShell before you join a call:
 
 ```powershell
 $env:KAEDE_VOICE_TIMINGS='1'; $log="$env:TEMP\kaede-voice-$(Get-Date -Format yyyyMMdd-HHmmss)"; Start-Process "$env:LOCALAPPDATA\Kaede Chat\kaede-tauri.exe" -RedirectStandardOutput "$log.out.txt" -RedirectStandardError "$log.err.txt"
 ```
 
-After joining, run `Select-String -Path "$log.err.txt" -Pattern 'kaede voice startup'`.
-For comparison, set `$env:KAEDE_VOICE_SYNTHETIC_ONLY='0'` before running
-the command on a separate restart to include WebRTC's Windows audio module.
-Check audio in both directions with the same devices. Quit Kaede from the
-tray and launch it from Start to restore the defaults.
+After joining, run `Select-String -Path "$log.err.txt" -Pattern 'kaede voice
+startup'`. To compare against WebRTC's own Windows audio module, do a separate
+restart and set `$env:KAEDE_VOICE_SYNTHETIC_ONLY='0'` before running the same
+command. Use the same devices both times and check audio in each direction.
+When you're done, quit from the tray and open Kaede from Start to go back to
+the defaults.
 
 ### macOS
 
@@ -126,7 +147,8 @@ integration, and portal-compatible screen capture are supported.
 
 Building needs WebKitGTK 4.1, GTK 3, Ayatana AppIndicator, ALSA, PulseAudio
 client headers (`libpulse-dev`), XCB headers (`libxcb1-dev`), udev, D-Bus,
-OpenSSL, and Clang 21 or newer for libwebrtc's bundled libc++. On Debian or
+OpenSSL, libva (`libva-dev`, without which hardware video codecs are left out),
+and Clang 21 or newer for libwebrtc's bundled libc++. On Debian or
 Ubuntu, run `sudo sh desktop/install-clang.sh` from the repository root, then
 build with `CC=clang-21 CXX=clang++-21`. The tooling image and Linux CI jobs set
 this up for you.
@@ -286,9 +308,10 @@ bearer credentials.
 
 The main content security policy blocks objects, arbitrary scripts, and remote
 `connect-src`. Frames are allowed only from YouTube's privacy domain and
-Spotify. Images and media may load over HTTPS, and API traffic goes through Rust
-commands. Tauri capabilities grant the `core:default` set, window-title changes,
-notifications, and the app's command handler.
+Spotify. Images and media may load over HTTPS, and API traffic goes through
+Rust commands. Tauri capabilities grant the `core:default` set, window-title,
+fullscreen and background-colour changes, notifications, and the app's command
+handler.
 
 Turnstile runs in a separate short-lived helper window restricted to the home
 instance's challenge page and Cloudflare's challenge host. Each request uses an

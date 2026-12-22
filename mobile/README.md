@@ -54,6 +54,10 @@ Linux (`ios` on macOS). CI and release builds use the same artifacts. See the
 [native codec build notes](../docs/av1-e2ee/README.md#mobile-native-artifacts)
 for extraction and prerequisites.
 
+Both platforms also compile a Rust encryption library. That needs Python 3 and
+Rust, at the version pinned in `desktop/rust-toolchain.toml`. Android builds
+compile it automatically and also need the Android NDK.
+
 Android builds need JDK 21 to read the patched WebRTC library's Java classes.
 Point `JAVA_HOME` at your JDK 21, select it for Flutter, and build an
 unsigned debug APK:
@@ -64,9 +68,10 @@ flutter build apk --debug
 ```
 
 iOS builds need macOS, the matching Xcode release, an Apple developer team,
-and a provisioning profile:
+and a provisioning profile. Build the encryption library first:
 
 ```sh
+./tool/build_e2ee_native.sh --ios
 flutter build ios --release
 ```
 
@@ -171,7 +176,8 @@ orientations. Native media and background behavior need real hardware.
 - Complete registration, verification, recovery, MFA, email change, session
   revocation, E2EE backup/restore, and app-lock timeout.
 - Test push opt-in/out, DND, disabled previews, cold launch, expired sessions,
-  revoked access, and generic E2EE notifications. See [iOS release setup](../docs/ios-release.md).
+  revoked access, and generic E2EE notifications. Run the
+  [iPhone notification and call checks](#iphone-notifications-and-calls) too.
 - Keep a voice call active for at least ten minutes while locked/backgrounded.
   Test Wi-Fi/cellular transitions, Bluetooth changes, interruptions, and camera.
   Confirm remote participants and the resumed UI agree about room membership.
@@ -179,6 +185,22 @@ orientations. Native media and background behavior need real hardware.
   and reconnect. Android needs MediaProjection foreground-service ordering;
   iOS needs signed ReplayKit/App Group validation. See
   [media quality](../docs/screen-sharing-quality.md#release-validation).
+
+### iPhone notifications and calls
+
+PushKit, CallKit, and APNs only work on a physical iPhone. Install a TestFlight
+build, enable notifications, and check that:
+
+1. A direct message received while Kaede is terminated shows sender/message
+   details and opens the correct conversation.
+2. Mentions, guild-message preferences, DND, deleted/read messages, and preview
+   privacy match Android, apart from iOS's generic alert for a suppressed wake.
+3. A call received while Kaede is terminated opens CallKit immediately.
+4. Answer joins the correct call with working two-way audio; decline and remote
+   hang-up dismiss CallKit.
+5. All of this also works on Wi-Fi, on cellular, and with the phone locked.
+
+### Differences from desktop
 
 Mobile uses sheets and OS controls instead of desktop hover menus, tray,
 autostart, and updater settings. Developer Portal and Instance Administration

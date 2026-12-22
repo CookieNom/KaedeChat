@@ -43,7 +43,7 @@ validate answers without writing anything.
 The wizard never obtains or installs certificates. It records the paths of
 existing certificate and key files for host nginx and LiveKit TURN. Defaults
 follow Certbot's `/etc/letsencrypt/live/<domain>/` layout; any absolute path
-works.
+made of letters, digits, `.`, `_`, `-`, and `/` works.
 
 ### Storage
 
@@ -63,8 +63,8 @@ recover accounts first. The wizard asks you to confirm this separately.
 KLIPY needs a provider API key, which stays on the backend; browsers search
 through Kaede. Turnstile needs the widget's site key and private secret. The
 wizard stores the secret as `TURNSTILE_SECRET` and never prints private
-values. Tokens are bound to the instance hostname and the `kaede-register`
-or `kaede-login` action.
+values. Tokens are bound to the instance hostname and the `kaede-register`,
+`kaede-login`, or `kaede-support` action.
 
 ### Mobile push
 
@@ -142,14 +142,18 @@ A rerun preserves existing durable secrets that aren't placeholders,
 especially `KAEDE_SECRET_KEY`, which encrypts stored instance signing
 material. It refuses to change an established instance domain.
 
-- Quota tuning is kept when you choose either keep option. The only automatic
-  change targets exact defaults written by older setup versions:
+- Quota tuning is kept when you choose either keep option. Exact defaults
+  written by older setup versions are updated:
   retained-history messages go from 250,000 to 2,000,000 and the remote-media
-  cache from 20 GiB to 100 GiB. Other values you set are left alone.
+  cache from 20 GiB to 100 GiB. Setup also raises the in-flight upload limits
+  if one maximum-size attachment wouldn't fit, rounds custom attachment and
+  per-user quota sizes down to whole MiB, and resets
+  `KAEDE_MEDIA_S3_INIT_TIMEOUT_SECONDS` to 120.
 - Settings setup doesn't ask about, such as `KAEDE_LANDING_PAGE` and the
   `KAEDE_LEGAL_*` fields, are copied into the new `.env` unchanged.
 - Push delivery defaults to your existing choice.
-- Credentials and endpoints for a feature you turn off are dropped.
+- Credentials and endpoints for a feature you turn off are dropped, except the
+  search master key.
 
 Writes are staged, sensitive files are private, output symlinks and hard
 links are rejected, and `flock` prevents concurrent runs when available.

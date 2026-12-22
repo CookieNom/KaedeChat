@@ -32,8 +32,13 @@ KAEDE_PUSH_RELAY_SERVICE_ENABLED=false
 KAEDE_PUSH_ENABLED=false
 ```
 
+The URL and origin differ because `push.kaede.chat` carries the traffic while
+`kaede.chat` signs it. To stop sending wakes, set
+`KAEDE_PUSH_RELAY_ENABLED=false`.
+
 Don't set any provider credentials on an ordinary home. Only the official relay
-operator adds these, and only on relay workers:
+operator adds these, and only on relay workers. They must never reach API
+processes, clients, logs, or other homes:
 
 ```dotenv
 KAEDE_PUSH_RELAY_SERVICE_ENABLED=true
@@ -43,6 +48,10 @@ KAEDE_PUSH_RELAY_APNS_KEY_ID=<Apple key ID>
 KAEDE_PUSH_RELAY_APNS_TEAM_ID=<Apple team ID>
 KAEDE_PUSH_RELAY_APNS_TOPIC=chat.kaede.mobile.voip
 ```
+
+The official relay uses APNs key ID `FC89Z6BV36` and team ID `6Q44L7WH4U`.
+After setting these, deploy the code, apply the database migrations, and
+restart the API, worker, and scheduler services.
 
 FCM delivers ordinary Android and iOS notifications. APNs VoIP wakes start
 PushKit and CallKit for incoming iOS calls. The deployment derives the API's
@@ -151,16 +160,16 @@ signed-home revocation. If both are lost, the subscription still expires.
 ## Wake delivery
 
 After committing an eligible message, the recipient home writes a content-free
-wake to a durable outbox. The wake holds random request, delivery, route, event,
-and subscription values, an expiry, and an HMAC. It has no user, sender, guild,
-channel, message, or attachment field. A `priority` of `urgent` marks calls
-(see [Privacy](#privacy) for who can tell).
+wake to a durable outbox. The wake sent to the relay holds opaque request,
+delivery, route, event, and subscription values, an expiry, and an HMAC. It has
+no user, sender, guild, channel, message, or attachment field. A `priority` of
+`urgent` marks calls (see [Privacy](#privacy) for who can tell).
 
 The home signs the request with its normal Kaede federation key. The relay
 binds the subscription to that signing origin, commits the wake to its durable
 provider queue, and only then returns `202`. Requests are idempotent by home
-origin and request ID. Both queues retry with bounded backoff until the
-ten-minute wake expires.
+origin and request ID. The home retries after a short delay, and the relay
+backs off, until the ten-minute wake expires.
 
 The relay forwards a version 2 data payload containing only:
 
@@ -181,11 +190,12 @@ expiry, and the HMAC (in constant time) before contacting the home. The wake
 can only redeem its single-use, ten-minute event token. Extensions never get the
 login session.
 
-Before returning display details, the home rechecks device ownership, current
+Before returning message details, the home rechecks device ownership, current
 room access, blocks, read state, DND, guild settings, message deletion, and
 self-authorship. On iOS, ordinary APNs alerts carry a generic private fallback
 that the Notification Service Extension replaces with these details. VoIP wakes
-are accepted only for urgent call deliveries and go straight to CallKit.
+are accepted only for urgent call deliveries and go straight to CallKit. A VoIP
+wake that fails authentication is reported to CallKit and ended at once.
 
 A wake can be already used, expired, suppressed, malformed, or unauthenticated.
 On Android these are silent, and a generic local notification appears only for
@@ -213,9 +223,8 @@ idempotency. Retention jobs purge expired subscriptions and queued wakes.
 
 E2EE doesn't change the relay path, because the relay only carries an opaque
 wake. When the home can't safely produce plaintext, it returns the generic text
-`New encrypted message` with no sender profile. The device may replace that
-with a local preview after fetching the ciphertext and decrypting it with its
-own keys.
+`New encrypted message` with no sender profile. While the app is running, it may
+show a local preview after decrypting the message with its own keys.
 
 The encrypted envelope may include recipient mention references for
 notification routing. Participating homes can see them, but they never reach

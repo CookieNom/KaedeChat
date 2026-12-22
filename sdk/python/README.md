@@ -11,8 +11,9 @@ python -m pip install 'kaede-bot[voice]'
 
 For a uv project, use `uv add kaede-bot` (or `uv add 'kaede-bot[voice]'`).
 Encoded audio playback also needs the `ffmpeg` executable on your PATH.
-For encrypted calls with Kaede clients, Linux x86_64 workers can opt in to
-the matching native LiveKit library. [Encrypted bot voice setup](https://github.com/CookieNom/KaedeChat/blob/main/docs/bot-api-quickstart.md#encrypted-bot-voice)
+Encrypted calls with Kaede clients need a matching native LiveKit library,
+available for Linux x86_64; see [encrypted bot
+voice](https://github.com/CookieNom/KaedeChat/blob/main/docs/bot-api-quickstart.md#encrypted-bot-voice).
 
 ## First bot
 
@@ -31,8 +32,9 @@ Keep the worker directory private, persistent, and writable for replay cursors.
 For self-hosted storage on a private network, configure its exact HTTPS origin
 for the API target that issues its media tickets. For example, pass
 `private_media_origins={"https://chat.example": ["https://storage.internal"]}`
-to `kaede_bot.Client`. The standard `media.<authority>` host also supports
-private addresses for the bot's application home and explicitly configured targets.
+to `kaede_bot.Client` (this setting needs a release newer than 1.0.1). The
+standard `media.<authority>` host also supports private addresses for the bot's
+application home and explicitly configured targets.
 
 ## Examples and reference
 

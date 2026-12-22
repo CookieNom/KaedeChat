@@ -54,11 +54,10 @@ loopback-only high port. The setup wizard can render the host nginx
 configuration.
 
 The edge sends REST, media authorization, federation, and well-known requests
-to the API, and `/gateway` to gateway replicas. Everything else goes to an
-atomically switched SPA release. The previous release is kept so loaded pages
-can still fetch their hashed chunks during a rollout. `/livekit` returns 404
-unless `KAEDE_VOICE_ENABLED=true`, in which case the edge proxies it to the
-host-networked LiveKit service.
+to the API, and `/gateway` to gateway replicas. Everything else goes to the
+frontend service, which serves the current SPA build and is replaced by a
+rolling update. `/livekit` returns 404 unless `KAEDE_VOICE_ENABLED=true`, in
+which case the edge proxies it to the host-networked LiveKit service.
 
 Garage objects are reachable only through presigned requests on
 `media.<domain>`. Before a read reaches Garage, the edge asks the API to
@@ -66,8 +65,8 @@ recheck the object against current safety state. It returns 404 for any
 `evidence/` path and marks reads `private, no-store`. External S3 mode
 redirects to signed URLs at the provider's HTTPS origin, so those reads skip
 the edge check. Kubernetes NetworkPolicy keeps PostgreSQL and
-password-protected Dragonfly private and limits outbound traffic to the
-services that need it.
+password-protected Dragonfly private by allowing inbound connections
+only from the services that need them.
 
 The SPA carries a SvelteKit-generated hash CSP for its inline bootstrap. The
 edge adds header-only protections such as `frame-ancestors` but no second
@@ -76,16 +75,15 @@ inline script in the built fallback and rejects CSP drift.
 
 ### Worker ID leases
 
-API processes lease worker IDs from Dragonfly instead of using a static ID.
-A compare-and-expire Lua script renews the process-specific lease on every
-mint and on each heartbeat. A newly unclaimed slot waits in a non-minting
-quarantine for one full 60-second lease lifetime, so a Dragonfly flush can't
-put old and new generators on the same slot. The cost is a cold start of about
-60 seconds and one Dragonfly round trip per mint. A process that loses its
-lease, or can't prove it, stops minting. The production health check uses
-readiness with a quarantine-aware start period, and Caddy waits for it.
-Dragonfly snapshotting keeps a total session loss from causing an identify
-stampede.
+API processes lease worker IDs from Dragonfly instead of using a static ID. A
+compare-and-expire Lua script renews the process-specific lease on every mint
+and on each heartbeat. A newly unclaimed slot waits in a non-minting quarantine
+for one full 60-second lease lifetime, so a Dragonfly flush can't put old and
+new generators on the same slot. The cost is a cold start of about 60 seconds
+and one Dragonfly round trip per mint. A process that loses its lease, or can't
+prove it, stops minting. Kubernetes sends traffic to an API pod only once its
+readiness check passes. Dragonfly snapshotting keeps a total session loss from
+causing an identify stampede.
 
 ### Process secrets
 
@@ -231,13 +229,14 @@ channel, in pages of 50. Message writes queue batched unread and mention
 projections. Permission cache keys use the guild generation and member
 version, and message creation doesn't invalidate them.
 
-Native clients set `heartbeat_auth: true` in the data of Identify and Resume.
-When an access token expires or rotates, the gateway pauses delivery and sends
-a heartbeat acknowledgement with `d.renew_token` set to true. Within 15 seconds
-the client replies with a heartbeat carrying its latest access token in the
-top-level `token` field. The replacement must match the original user, domain,
-and active login session. Sign-out still closes the connection immediately.
-Cookie clients and older clients reconnect to authenticate again.
+Native clients can renew an access token without reconnecting. They opt in by
+setting `heartbeat_auth: true` in the data of Identify and Resume. When the
+token expires or rotates, the gateway pauses delivery and sends a heartbeat
+acknowledgement with `d.renew_token` set to true. The client then has 15
+seconds to send a heartbeat with its latest access token in the top-level
+`token` field. That token must belong to the same user, domain, and active
+login session. Signing out still closes the connection immediately, and cookie
+clients and older clients authenticate again by reconnecting.
 
 Human gateway sessions resume from shared per-topic streams. Each connection
 has a bounded queue, and overflow invalidates the session rather than dropping

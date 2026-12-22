@@ -115,9 +115,11 @@ async def encode_video(source: Path, target: Path, content_type: str) -> dict[st
         "force_original_aspect_ratio=decrease:force_divisible_by=2"
     )
     if stream.get("color_transfer") in ("arib-std-b67", "smpte2084"):
+        # FFmpeg 7.1 desaturation can lift even neutral linear RGB highlights
+        # above SDR white. Let Hable compress them without mixing in luma.
         filters += (
             ",zscale=t=linear:npl=100,format=gbrpf32le,zscale=p=bt709,"
-            "tonemap=tonemap=hable:desat=2,zscale=t=bt709:m=bt709:r=tv"
+            "tonemap=tonemap=hable:desat=0,zscale=t=bt709:m=bt709:r=tv"
         )
     limit = min(MAX_OUTPUT, max(8 * MIB, (await anyio.Path(source).stat()).st_size * 3))
     await _run(

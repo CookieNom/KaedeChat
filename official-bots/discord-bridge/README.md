@@ -193,7 +193,10 @@ An activated application with an enrolled worker can start before it's
 installed in any Kaede server. It picks up installations automatically.
 
 In a Kaede server where the application is installed, type **`/bridge-pair`**.
-The command shows the Kaede server reference. Ask a Discord member with **Manage Channels** permission to send `!kaede-pair ID@domain` in the intended Discord channel using that reference. Run `/bridge-pair` again within three minutes. Each approval connects one channel.
+The command shows your Kaede server's reference. Ask someone with **Manage
+Channels** permission on Discord to send `!kaede-pair ID@domain`, using that
+reference, in the channel you want to bridge. Then run `/bridge-pair` again
+within three minutes. Each approval connects one channel.
 
 Setup happens in **one KaedeChat message** that only you can see. Each choice
 moves that message to the next step:

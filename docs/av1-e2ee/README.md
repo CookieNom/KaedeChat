@@ -63,34 +63,32 @@ bitrate controls. The custom WebRTC archive must match those sources and enable
 `rtc_use_h265`. `LK_CUSTOM_WEBRTC` selects it, and a mismatched or incomplete
 archive fails verification.
 
-Desktop CI and release jobs pull the pinned package for Linux x64, Windows
-x64, macOS ARM64, or macOS Intel. The GHCR tag is
-`ghcr.io/cookienom/kaede-webrtc:<target>-<fingerprint>`.
-`desktop/tool/webrtc_packages.json` pins each target's native input fingerprint
-and package digest. Cargo builds the SDK bindings and application against that
-archive. Windows and Linux use pinned CUDA headers and load NVIDIA driver
-libraries at runtime. [Desktop setup for a local pull](../../desktop/README.md#development)
+Desktop CI and release jobs pull a pinned package for Linux x64, Windows x64,
+macOS ARM64, or macOS Intel, tagged
+`ghcr.io/cookienom/kaede-webrtc:<target>-<fingerprint>`. The fingerprint
+covers that target's native inputs. `desktop/tool/webrtc_packages.json` pins
+it together with the package digest, and Cargo builds the SDK bindings and the
+app against the archive. On Windows and Linux the CUDA headers are pinned too,
+while the NVIDIA driver libraries load at runtime. To pull a package yourself,
+see [desktop setup](../../desktop/README.md#development).
 
 ### Publishing a desktop WebRTC update
 
 1. Push the changed native sources, pins, or build recipe to a trusted branch
-   in the release repository. Update paired SDK and WebRTC pins together when
-   their ABI changes.
-2. In GitHub Actions, run **Publish desktop WebRTC** on that branch, or use
-   `gh workflow run desktop-webrtc.yml --ref BRANCH`. Each target reuses its
-   matching package or builds and publishes the archive for its new fingerprint.
-3. Copy each changed target's entry from the job summary into
-   `desktop/tool/webrtc_packages.json`, commit the pins on the branch, and wait
-   for desktop CI to pass before merging. Keep package tags used by release
-   pins available in GHCR.
+   in the release repository. If the ABI changed, update the SDK and WebRTC
+   pins together.
+2. Run **Publish desktop WebRTC** on that branch from GitHub Actions, or with
+   `gh workflow run desktop-webrtc.yml --ref BRANCH`. Targets whose inputs
+   haven't changed reuse their existing package; the rest are built and
+   published.
+3. The job summary has an entry for each target. Copy the changed ones into
+   `desktop/tool/webrtc_packages.json`, commit them, and wait for desktop CI to
+   pass before merging.
 
-Run the publisher on the migration branch before merging the initial pins.
-It verifies and publishes the four existing archives from commit `324b41e`,
-so this first publication needs no native compilation.
-[Source build 45883142594](https://github.com/CookieNom/KaedeChat/actions/runs/45883142594)
+Don't delete package tags from GHCR while a release still pins them.
 
-For an explicitly requested local source build on the target OS, use an empty
-work directory.
+If you specifically need a local source build, run it on the target OS with an
+empty work directory:
 
 ```sh
 python3 desktop/tool/prepare_codecs.py --cuda
@@ -98,9 +96,11 @@ python3 desktop/tool/build_webrtc.py --work-dir /absolute/empty/build-directory
 python3 desktop/tool/prepare_codecs.py --cuda --artifact desktop/native/webrtc
 ```
 
-Use the printed `LK_CUSTOM_WEBRTC` and, on Windows and Linux, `CUDA_HOME` paths
-for the desktop build. Check codec advertisement and hardware probes on the
-target hardware. [Hardware video paths](../../desktop/README.md#hardware-video)
+Build the desktop app with the `LK_CUSTOM_WEBRTC` path it prints, plus
+`CUDA_HOME` on Windows and Linux. Then check codec advertisement and the
+hardware probes on a machine with the target hardware; [hardware
+video](../../desktop/README.md#hardware-video) lists what each platform should
+use.
 
 ## RTP interoperability
 
@@ -170,9 +170,10 @@ python3 mobile/tool/build_webrtc.py android --work-dir /tmp/kaede-webrtc-android
 python3 mobile/tool/build_webrtc.py ios --work-dir /tmp/kaede-webrtc-ios
 ```
 
-Or extract this revision's `kaede-webrtc-android` or `kaede-webrtc-ios` artifact
-into `mobile/native/webrtc`. Rebuild after changing source pins or patches. The
-manifests record both pins and the patch hash.
+Or download this revision's `kaede-webrtc-android` or `kaede-webrtc-ios`
+artifact and extract the tar inside it into `mobile/native/webrtc`. Rebuild
+after changing source pins or patches. The manifests record both pins and the
+patch hash.
 
 ## Release validation
 

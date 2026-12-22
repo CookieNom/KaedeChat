@@ -116,13 +116,19 @@ are reported without failing. `make audit` runs this scan before the Python and
 JavaScript audits in disposable k3d clusters. The scan doesn't cover iOS
 CocoaPods, Android native dependencies, SDKs, or container OS packages.
 
-To ignore a package, add its exact name and a nonempty reason under its OSV
-ecosystem in [.github/osv-ignored-packages.json](../.github/osv-ignored-packages.json),
-following the existing `crates.io` / `glib` entry. An exception covers every
-version and advisory for that package. Its findings still show as `IGNORED`
-with score, advisory IDs, and reason, but don't fail the job. Remove the entry
-to resume enforcement, or use `{}` for no ignores. Invalid configuration and
-scanner errors still fail the job.
+To ignore a finding, add the package's exact name under its OSV ecosystem in
+[.github/osv-ignored-packages.json](../.github/osv-ignored-packages.json).
+There are two forms:
+
+- A plain reason string, like `crates.io` / `glib`, ignores every version and
+  advisory for that package.
+- An object, like `npm` / `picomatch`, ignores only the listed `versions`,
+  `advisories`, and lockfile `paths`. It needs a `reason` too.
+
+Record every exception in [EXCEPTIONS.md](../EXCEPTIONS.md). Ignored findings
+still show as `IGNORED` with their score, advisory IDs, and reason, but don't
+fail the job. Remove the entry to enforce it again, or use `{}` for no
+ignores. Invalid configuration and scanner errors always fail.
 
 Lockfile tooling runs as the invoking UID/GID. Native client build
 requirements are in the [desktop](../desktop/README.md) and

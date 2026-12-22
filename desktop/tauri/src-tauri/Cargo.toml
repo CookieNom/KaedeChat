@@ -33,7 +33,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 sys-locale = "0.3"
-tauri = { version = "2", features = ["tray-icon"] }
+tauri = { version = "2.13.1", features = ["tray-icon"] }
 tauri-plugin-autostart = "2"
 tauri-plugin-global-shortcut = "2"
 tauri-plugin-notification = "2"

@@ -29,13 +29,15 @@ LiveKit publication.
 
 These are ceilings, not reservations. WebRTC sends less for static content or
 under congestion, trimming resolution or frame rate according to the encoder
-priority. Native desktop capture keeps the aspect ratio and uses the even
-dimensions I420 encoders need.
+priority. Native desktop keeps resolution this way only for Data saver; its 30
+FPS presets reduce resolution and frame rate together. Native desktop capture
+keeps the aspect ratio and uses the even dimensions I420 encoders need.
 
-The desktop app scales incoming video to fit the viewing window in physical
-pixels. All remote cameras and shares in that window share a drawing budget
-equivalent to one 1080p stream at 30 FPS. A full-screen 4K share can retain
-its detail at about 7.5 FPS. Resizing the window changes local playback only.
+On the receiving side, the desktop app scales video to fit the window it's
+shown in, measured in physical pixels. Everything in that window shares a
+drawing budget equal to one 1080p stream at 30 FPS, so a full-screen 4K share
+stays sharp but draws at about 7.5 FPS. Resizing the window affects only your
+own playback.
 
 ### Microphone audio
 
@@ -128,7 +130,7 @@ app group. The extension sends JPEG frames over flutter-webrtc's private
 app-group socket and drops new frames while one is pending, so memory stays
 bounded. App Store signing must enable the App Group for both
 `chat.kaede.mobile` and `chat.kaede.mobile.BroadcastExtension`
-(see [iOS release setup](ios-release.md)).
+(see [iOS releases](../desktop/docs/releasing.md#ios-releases)).
 
 The system broadcast picker and red recording indicator have the final say.
 The extension ignores ReplayKit audio, because call audio already goes through
@@ -136,12 +138,14 @@ the normal LiveKit microphone track.
 
 ## Call video visibility
 
-Switching apps during a call opens picture in picture when the OS allows it
-and **Automatic picture in picture** is on (the default, saved per device).
-On Android 8 or later, this requires video. On iOS 15 or later, a shared screen
-you're watching takes priority. Switch to **People** to follow the speaker's
-camera or avatar. When you're alone, you see your own avatar. A green ring
-around an avatar indicates who's speaking. Ending the call closes the window.
+On mobile, switching apps during a call opens picture in picture if the OS
+allows it. **Automatic picture in picture** controls this. It's on by default
+and saved per device. Ending the call closes the window.
+
+- Android 8 or later: opens only when there's video.
+- iOS 15 or later: shows the screen share you're watching first. Switch to
+  **People** to follow the speaker's camera or avatar instead. A green ring
+  marks whoever is speaking, and if you're alone you see your own avatar.
 
 Desktop has an always-on-top **Picture in picture** window and a **Pop out video**
 window. Closing either returns the video inline in the same call and encryption
@@ -202,9 +206,9 @@ A second track costs another encoder and more upload, so both run only when:
 - there's no encoder pressure, and
 - the uplink isn't constrained.
 
-Phones also skip dual-cast on cellular data or in low-power mode. When every
-viewer takes the premium track, the compatible stream is dropped or paused
-(desktop uses LiveKit dynacast).
+The mobile app also skips dual-cast on cellular data or in low-power mode. When
+every viewer takes the premium track, the compatible stream is dropped or
+paused (desktop uses LiveKit dynacast).
 
 A viewer without codec hints counts as VP8-only after eight seconds.
 Unchanged hints repeat every four seconds. While hints are pending, the

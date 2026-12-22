@@ -16,7 +16,7 @@ Tauri desktop, and Flutter mobile clients share the same server APIs.
 | --- | --- |
 | Host a Kaede instance | [Server setup below](#setup) |
 | Build a bot and add features | [Bot SDK guide](docs/bot-api-quickstart.md) |
-| Deploy the Discord bridge | [Bridge setup](official-bots/discord-bridge/README.md) |
+| Run an official bot | [Discord bridge](official-bots/discord-bridge/README.md) · [Jellyfin movie nights](official-bots/jellyfin/README.md) |
 | Maintain an existing server | [Operator guide](docs/operator.md) |
 | Build a desktop or mobile client | [Desktop](desktop/README.md) · [Mobile](mobile/README.md) |
 | Understand the APIs and design | [Documentation index](docs/README.md) |
@@ -416,7 +416,8 @@ make auto-update-run
 ```
 
 Additive migrations and application changes roll out online. Other schema or
-infrastructure changes stop the updater before anything changes; after a
+infrastructure changes stop the updater before the running services
+change; after a
 verified backup, deploy them with:
 
 ```sh

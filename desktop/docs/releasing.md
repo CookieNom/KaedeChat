@@ -28,12 +28,12 @@ use the `webrtc-android.tar` and `webrtc-ios.tar` archives from the same CI run.
 
 Preflight compares the tagged commit against each client's highest-version
 prior published release on the current Git history that has that client's
-required assets.
-Desktop, Android, and iOS each have their own baseline, so skipping an app in
-one tag doesn't hide its changes from the next. Drafts, prereleases, failed
-builds, and the current tag don't count as baselines. A client with no prior
-build builds once. The Actions summary shows each baseline and decision. API or
-Git errors fail preflight instead of quietly skipping builds.
+required assets. Desktop, Android, and iOS each have their own baseline, so
+skipping an app in one tag doesn't hide its changes from the next. Drafts,
+prereleases, failed builds, and the current tag don't count as baselines. A
+client with no prior build builds once. The Actions summary shows each
+baseline and decision. API or Git errors fail preflight instead of quietly
+skipping builds.
 
 | Changed files | Release builds |
 | --- | --- |
@@ -48,8 +48,9 @@ Git errors fail preflight instead of quietly skipping builds.
 
 Matching errs on the side of building: the shared lockfile,
 `desktop-release.yml`, and `.github/scripts/` rebuild every consumer. Other CI
-files outside the table don't select a client. CI still runs for every tag. If nothing is selected
-(after applying the iOS flag), no GitHub Release or store upload is created.
+files outside the table don't select a client. CI still runs for every tag. If
+nothing is selected (after applying the iOS flag), no GitHub Release or store
+upload is created.
 
 Unchanged apps keep their downloads under their earlier release tags. A
 mobile-only release carries the previous desktop `latest.json` forward
@@ -86,19 +87,23 @@ create tags.
 
 ## Before tagging
 
-Release CI can reuse checks from a successful main push at the exact tagged
-commit. An unfinished, failed, or unverifiable run
-triggers full CI. Every tag still checks stamped release inputs, audits
-dependencies, validates mobile sources and prepares native artifacts in the
-release run. Rebuilt mobile libraries also trigger the corresponding unsigned
-build. Signed builds wait for release CI to succeed.
+Push your code to main and let its CI finish before you tag. If that run
+passed on the exact commit you tag, release CI reuses its checks. If the run
+is unfinished, failed, or can't be verified, the full CI runs again.
 
-Desktop builds resolve each architecture's WebRTC archive from
-`desktop/tool/webrtc_packages.json`. Keep every GHCR package tag referenced by
-a supported client release so its build can be reproduced. Publish and pin
-changed native inputs before merging them. [Codec publishing instructions](../../docs/av1-e2ee/README.md#publishing-a-desktop-webrtc-update)
+Some work happens for every tag regardless: checking the stamped release
+inputs, auditing dependencies, validating mobile sources, and preparing native
+artifacts. If the mobile libraries had to be rebuilt, the matching unsigned
+build runs too. Signed builds start only after release CI succeeds.
 
-Push the code to main and wait for its CI to pass. Then run:
+Desktop builds look up each architecture's WebRTC archive in
+`desktop/tool/webrtc_packages.json`. If you changed native inputs, [publish
+and pin the new
+packages](../../docs/av1-e2ee/README.md#publishing-a-desktop-webrtc-update)
+before merging. Keep every GHCR package tag that a supported release refers
+to, or that release can't be rebuilt.
+
+Before you tag, run:
 
 ```sh
 python3 .github/scripts/check-release-inputs.py
@@ -122,22 +127,29 @@ distribution. Release testing must cover:
 
 ## Desktop build inputs
 
-The **Publish desktop build inputs** workflow builds unsigned decoders and
-the AlmaLinux builder on main when inputs change and weekly. Run it manually
-on main to refresh packages after a runner image or toolchain update. Allow
-the repository to write its GHCR packages and keep the workflow artifacts
-that record their digests. Releases use matching digests from successful main
-runs and build locally on the runner if an input is unavailable.
+Releases reuse two prebuilt inputs: the unsigned video decoders and the
+AlmaLinux builder image. The **Publish desktop build inputs** workflow builds
+them on main every week and whenever their sources change. After a runner
+image or toolchain update, run it by hand on main to refresh them.
 
-When changing the Tauri CLI version, update the version in the release,
-input publisher and experiment workflows, the archive checksums in
-`.github/scripts/install-tauri.sh` and the Linux checksum in
-`desktop/rpm/Dockerfile`. Keep the Rust versions in those workflows aligned.
+The repository needs permission to write its GHCR packages. Keep the workflow
+artifacts, because they record the package digests. A release uses the digests
+from successful main runs, and builds an input on the runner if it isn't
+available.
 
-Use **Desktop build experiments** in Actions to compare uncached, cold and
-warm builds with `sccache` or try an unsigned Intel app on Apple Silicon
-with `intel-on-arm`. The latter needs Rosetta for decoder playback checks.
-Neither experiment publishes packages or replaces native release checks.
+To change the Tauri CLI version, update all of these:
+
+- the version in the release, input publisher, and experiment workflows
+- the version check and archive checksums in `.github/scripts/install-tauri.sh`
+- the Linux checksum in `desktop/rpm/Dockerfile`
+
+Keep the Rust versions in those workflows the same as each other.
+
+**Desktop build experiments** in Actions is for trying out faster builds. It
+compares uncached, cold, and warm builds with `sccache`, or builds an unsigned
+Intel app on Apple Silicon with `intel-on-arm` (the decoder playback checks
+need Rosetta). It never publishes packages, and it doesn't replace the native
+release checks.
 
 ## Platform builds
 
@@ -178,7 +190,7 @@ Encode binary certificate and keystore files with standard base64 and store only
 the encoded value. Missing signing material fails its build before the GitHub
 Release is created.
 
-On Linux, produce single-line secret values with:
+On Linux, produce single-line secret values with `base64 -w0 FILE`:
 
 ```sh
 base64 -w0 windows-signing.pfx
@@ -208,11 +220,11 @@ Skips for unchanged clients or disabled iOS are fine. Failures, cancellations,
 and unexpected skips block publication and store uploads.
 
 A store rejection fails only that delivery job (for Play, `google-play`),
-since the GitHub Release is already out. Use **Re-run failed jobs** to retry delivery from the existing
-signed artifacts (kept for seven days) without recompiling. Rerunning the
-workflow for the same tag replaces that tag's assets instead of creating a
-second release. Source or workflow fixes need a new tag, because rerunning an
-old tag still uses its original commit.
+since the GitHub Release is already out. Use **Re-run failed jobs** to retry
+delivery from the existing signed artifacts (kept for seven days) without
+recompiling. Rerunning the workflow for the same tag replaces that tag's
+assets instead of creating a second release. Source or workflow fixes need a
+new tag, because rerunning an old tag still uses its original commit.
 
 ### Google Play open testing
 
@@ -245,6 +257,101 @@ code. If you need a new binary or version code, use a new tag. Don't reupload
 an AAB that was already accepted.
 
 Never commit or bundle service-account credentials.
+
+## iOS releases
+
+The repository is configured for Apple team `6Q44L7WH4U`, App Store Connect app
+`6808771548`, and these identifiers:
+
+- `chat.kaede.mobile`
+- `chat.kaede.mobile.BroadcastExtension`
+- `chat.kaede.mobile.NotificationService`
+- `group.chat.kaede.mobile`
+
+You don't need a Mac to ship a release. GitHub's macOS runner archives, signs,
+and uploads the build. You do need a physical iPhone for the [notification and
+call checks](../../mobile/README.md#iphone-notifications-and-calls).
+
+### iOS signing
+
+In Apple Developer, create one **Apple Distribution** certificate. Then create
+an **App Store Connect** provisioning profile for each of the three App IDs
+(the first three identifiers above) and download the `.mobileprovision` files.
+Manual signing expects these exact profile names:
+
+- `Kaede Chat App Store`
+- `Kaede Broadcast Extension App Store`
+- `Kaede Notification Service App Store`
+
+The main app profile needs Push Notifications, the app group, Associated
+Domains, and Data Protection. Both extension profiles need the same app group.
+
+Export the distribution certificate and its private key together as a
+password-protected `.p12` file. Keep the `.p12`, password, profiles, and keys
+out of the repository.
+
+In the GitHub repository, open **Settings → Secrets and variables → Actions**
+and add these secrets. Encode each file as one line of base64, as shown under
+[release secrets](#release-secrets):
+
+- `IOS_DISTRIBUTION_CERTIFICATE_BASE64`
+- `IOS_DISTRIBUTION_CERTIFICATE_PASSWORD`
+- `IOS_APP_PROFILE_BASE64`
+- `IOS_BROADCAST_PROFILE_BASE64`
+- `IOS_NOTIFICATION_PROFILE_BASE64`
+- `IOS_GOOGLE_SERVICE_INFO_PLIST_BASE64`
+
+Finally, set the Actions variable `IOS_RELEASE_ENABLED` to `true`. From then
+on, tagged releases that select iOS build a signed IPA for the official
+`push.kaede.chat` relay and attach it to the release.
+
+### iOS builds
+
+Unsigned iOS CI runs on [NoMac](https://nomac.app/docs/ci) using the `nomac`
+label, which needs CI credit but no Apple account connection. Signed builds and
+TestFlight uploads stay on GitHub's `xcode-27` runners.
+
+Both need the iOS 27 SDK or later, in line with [Apple's April 2027 submission
+requirements](https://developer.apple.com/app-store/submitting/), and the
+release checks that the signed IPA records the selected SDK. The app itself
+runs on iOS 15 or later.
+
+App and extension versions come from the numeric tag (`v0.1.38` becomes
+`0.1.38`). The build number is `GITHUB_RUN_NUMBER.GITHUB_RUN_ATTEMPT`, so
+retries get a new one. The IPA and checksum are kept as Actions artifacts even
+if Apple rejects the upload, and a retry reuses that signed IPA.
+
+Native mobile builds use the toolchain in `desktop/rust-toolchain.toml`. Keep
+it in step with the release workflow's `RUST_VERSION` and installed targets.
+
+To refresh `mobile/ios/Podfile.lock` locally, use CocoaPods 1.16.2 and `gem
+install json --version 2.10.2 --no-document`. Before running CocoaPods, set
+`export RUBYOPT="-r$PWD/.github/scripts/cocoapods-json.rb"` from the
+repository root. The lockfile's podspec checksums depend on how JSON is
+formatted, and CI uses the same pinned serializer.
+
+### TestFlight upload
+
+TestFlight upload is optional. To turn it on, set the Actions variable
+`IOS_TESTFLIGHT_UPLOAD_ENABLED=true`. It uses the three `APP_STORE_CONNECT_*`
+[release secrets](#release-secrets), which desktop notarization needs even
+when iOS is off. The key must be allowed to upload builds and to manage builds
+and their encryption settings. It's separate from the APNs key; don't reuse it
+for push delivery. Relay APNs settings are in [mobile push
+delivery](../../docs/mobile-push.md#home-configuration).
+
+The job waits up to 30 minutes for Apple to process the IPA. It then marks the
+build as using no non-exempt encryption through the App Store Connect API,
+based on these answers:
+
+- **standard third-party encryption**
+- **no proprietary encryption**
+- **not distributed in France**
+
+Review these answers in `.github/scripts/upload-testflight.py` before changing
+the app's cryptography or distributing in France. If processing or the
+encryption update fails, rerun the failed job. It picks up the existing matching
+build.
 
 ## Updater key
 

@@ -210,3 +210,43 @@ async def test_encode_produces_fast_start_mp4_with_every_frame(tmp_path):
         "nb_frames": "15",
         "pix_fmt": "yuv420p",
     }
+
+
+async def test_hlg_highlights_retain_detail_in_sdr(tmp_path):
+    import asyncio
+    import shutil
+
+    if not shutil.which("ffmpeg") or not shutil.which("prlimit"):
+        pytest.skip("Requires worker image")
+
+    async def ffmpeg(*args):
+        process = await asyncio.create_subprocess_exec(
+            "ffmpeg", "-v", "error", *args, stdout=asyncio.subprocess.PIPE
+        )
+        data, _ = await process.communicate()
+        assert process.returncode == 0
+        return data
+
+    source = tmp_path / "hlg.mov"
+    output = tmp_path / "playback.mp4"
+    # Neutral 10-bit HLG patches at 75%, 87.5% and reference display peak.
+    await ffmpeg(
+        "-f",
+        "lavfi",
+        "-i",
+        "nullsrc=s=96x64,format=yuv420p10le,geq=721+109.5*floor(X/32):512:512,"
+        "setparams=range=tv:color_primaries=bt2020:colorspace=bt2020nc:color_trc=arib-std-b67",
+        "-frames:v",
+        "1",
+        "-c:v",
+        "libx264",
+        "-crf",
+        "0",
+        str(source),
+    )
+    await video_queue.encode_video(source, output, "video/quicktime")
+    frame = await ffmpeg("-i", str(output), "-pix_fmt", "yuv420p", "-f", "rawvideo", "-")
+    diffuse, bright, peak = frame[16:96:32]
+    assert 160 < diffuse < 200
+    assert diffuse + 10 < bright < peak - 10
+    assert 230 <= peak <= 237

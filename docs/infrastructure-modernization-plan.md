@@ -1,30 +1,34 @@
 # Infrastructure modernization plan
 
-**Proposed design, revised 2026-12-21.** This plan describes future work.
-The [operator guide](operator.md) covers the running system. The original
-research dates from 2026-10-27. Treat version numbers as candidates until
-the release tests pass.
+**Proposed design, revised 2026-12-21.** This plan describes future work. For
+the system as it runs today, see the [operator guide](operator.md). The
+original research dates from 2026-10-27, so treat version numbers as
+candidates until the release tests pass.
 
-**Ship all single-region capabilities in one release.** A self-hoster can
-run `kaedectl init` and `kaedectl deploy` on a Docker host. A production
-operator can bring a cluster or have Kaede provision one. Developers keep
-`make dev` and Tilt. [Multi-region operation](#13-multi-region-production-future)
-is a future extension of Production.
+The goal is **one release that covers everything a single region needs**. A
+self-hoster should be able to run `kaedectl init` and `kaedectl deploy` on a
+Docker host. A production operator can bring a cluster or have Kaede provision
+one, and developers keep `make dev` and Tilt. [Multi-region
+operation](#13-multi-region-production-future) comes later, as an extension of
+Production.
 
-- Ship Community, Development and Production together. Production supports
-  one node and high availability (HA) within a region.
-- Give `kaede_deploy` sole responsibility for application releases. Reuse
-  the Python renderer and the upgrade safeguards in `manage.py`. Limit
-  Pulumi to two optional projects for provisioning and cluster services.
-- Give Compose one plaintext `.env` with mode `0600`. Generate secrets at
-  setup, pass each service only its own values and encrypt backups.
-- Publish signed, instance-independent images and a Python `kaedectl`.
-  Use the same configuration rules, release metadata and recovery procedures
-  across installations.
-- Support optional services in the first release. Install them only when
-  selected, and reuse suitable services on existing clusters.
-- Require successful upgrade, recovery and migration drills before release.
-  The [release criteria](#12-single-region-release) apply to the whole system.
+The main decisions are:
+
+- Community, Development and Production ship together. Production supports one
+  node or high availability (HA) within a region.
+- `kaede_deploy` alone is responsible for application releases. It reuses the
+  Python renderer and the upgrade safeguards in `manage.py`. Pulumi is limited
+  to two optional projects, for provisioning and cluster services.
+- Compose gets one plaintext `.env` with mode `0600`. Setup generates the
+  secrets, each service receives only its own values, and backups are
+  encrypted.
+- Images are signed and not tied to an instance, and `kaedectl` is written in
+  Python. Every kind of installation shares the same configuration rules,
+  release metadata and recovery procedures.
+- Optional services are supported from the first release, but installed only
+  when selected. On an existing cluster, suitable services are reused.
+- Nothing ships until upgrade, recovery and migration drills succeed. The
+  [release criteria](#12-single-region-release) apply to the whole system.
 
 [Profiles](#2-profiles-and-ownership) · [Worker pools](#worker-pools-and-scanners) ·
 [Providers](#3-infrastructure-providers) ·
@@ -36,16 +40,16 @@ is a future extension of Production.
 
 ## 1. Current state
 
-Production already runs on Kubernetes. Commit `d837614` removed the old
-Compose deployment. The current tools use Python and kubectl, with host
-nginx and Certbot outside the cluster.
+Production already runs on Kubernetes; commit `d837614` removed the old Compose
+deployment. Today's tools use Python and kubectl, with host nginx and Certbot
+outside the cluster.
 
 | Area | Existing behavior to account for |
 |---|---|
 | Manifests | [stack.py](../deploy/kubernetes/stack.py) renders a Kubernetes `List` for production and Tilt. [Third-party images](../deploy/kubernetes/stack.py#L23-L34) use tags. |
 | Configuration | [Role mapping](../deploy/kubernetes/stack.py#L179-L197) combines [key lists](../deploy/kubernetes/environment-keys.json), aliases and derived values. Preflight receives the entire environment. |
 | Background work | One [worker Deployment](../deploy/kubernetes/stack.py#L425-L458) serves a shared Taskiq stream. Each process also starts a [video poller](../backend/app/tasks.py#L273-L278) when encoding is enabled. ClamAV already runs separately. |
-| Edge and voice | [Caddy](../deploy/Caddyfile) trusts a header from [host nginx](../deploy/nginx/kaede.conf.example). The renderer [rewrites routes and builds loopback bridges](../deploy/kubernetes/stack.py#L494-L553). [LiveKit](../deploy/kubernetes/stack.py#L591-L643) uses host networking and host TURN certificates. |
+| Edge and voice | [Caddy](../deploy/Caddyfile) trusts a header from [host nginx](../deploy/nginx/kaede.conf.example). The renderer [rewrites routes and builds loopback bridges](../deploy/kubernetes/stack.py#L510-L594). [LiveKit](../deploy/kubernetes/stack.py#L596-L658) uses host networking and host TURN certificates. |
 | Storage | PostgreSQL runs in a `postgres:16.14-alpine` StatefulSet. All claims share a class and size, typically on one node with `local-path`. [Backups are manual](operator.md#backup-and-restore-boundary). |
 | Images | [manage.py](../deploy/kubernetes/manage.py#L153-L202) builds, imports into K3s or pushes to a registry. Image tags include a digest of the environment. The [frontend build](../frontend/Dockerfile#L41-L62) embeds media origins, addressing, bucket, landing and legal settings. |
 | Setup | [setup.sh](../setup.sh) needs a terminal and a ready cluster. It writes `.env`, `.kaede-kubernetes.json` and optional nginx configuration. It [preserves unrecognized settings](../setup.sh#L1509-L1527) and removes selected credentials for disabled features. |
@@ -54,14 +58,15 @@ nginx and Certbot outside the cluster.
 
 [Current deployments](../deploy/kubernetes/manage.py#L241-L450) verify the
 cluster UID, classify migrations, require maintenance for infrastructure
-changes, run ordered jobs and roll back compatible application failures.
-Keep these guarantees while extracting the shared engine.
+changes, run jobs in order and roll back compatible application failures. The
+shared engine has to keep all of these guarantees.
 
-Two constraints apply even to a one-node install. Dragonfly holds Taskiq
-streams, access grants, gateway sessions and [worker-ID leases](../backend/app/core/snowflake.py).
-Also, the database contains a federation identity protected by
-`KAEDE_SECRET_KEY`. A restored copy must stay isolated from public peers
-while the original can still act for that identity.
+Two constraints apply even to a one-node install. First, Dragonfly holds
+Taskiq streams, access grants, gateway sessions and [worker-ID
+leases](../backend/app/core/snowflake.py). Second, the database contains a
+federation identity protected by `KAEDE_SECRET_KEY`. While the original
+instance can still act for that identity, a restored copy must stay isolated
+from public peers.
 
 ## 2. Profiles and ownership
 
@@ -94,59 +99,64 @@ flowchart TB
 ```
 
 **Each resource has one owner.** Provisioning creates hosts, networks or
-managed clusters. The platform installs cluster-wide operators, controllers,
-storage drivers and selected shared services. `kaede_deploy` manages the
-instance namespace, application resources, CNPG `Cluster` and backup
-declarations, routes, jobs, application credentials and release history.
-Controllers reconcile the children of those declarations. When Infisical
-sync is enabled, its operator alone writes the corresponding Secrets.
+managed clusters. The platform project installs whatever is cluster-wide:
+operators, controllers, storage drivers and selected shared services.
+`kaede_deploy` manages the instance namespace, which includes application
+resources, the CNPG `Cluster` and backup declarations, routes, jobs,
+application credentials and release history. Controllers then reconcile the
+children of those declarations. If Infisical sync is enabled, only its
+operator writes the corresponding Secrets.
 
-Compose, Tilt and application operations on a prepared cluster work without
-a Pulumi installation, state backend or cloud account. A platform change gets
-its own explicit preview and approval. An application upgrade cannot change
-the CNI, recreate nodes or destroy provider resources.
+Compose, Tilt and application operations on a prepared cluster all work
+without a Pulumi installation, state backend or cloud account. Platform
+changes get their own preview and approval, so an application upgrade can
+never change the CNI, recreate nodes or destroy provider resources.
 
 ### Shared configuration
 
-Use [Settings and StorageSettings](../backend/app/core/settings.py#L100-L265)
-as the source for application fields. Export versioned field metadata at
-build time so the installer need not import the backend or its dependencies.
-Keep infrastructure inputs and deployment-only fields separate.
+[Settings and StorageSettings](../backend/app/core/settings.py#L102-L534) are
+the source for application fields. Versioned metadata about those fields is
+exported at build time, so the installer doesn't have to import the backend or
+its dependencies. Infrastructure inputs and deployment-only fields stay
+separate.
 
 - A typed service catalog describes each image, command, port, health check,
-  mount, writer status and environment mapping. Record the input key,
-  destination name, derivation and sensitivity for each role. Generate
-  `environment-keys.json` during the transition.
+  mount, writer status and environment mapping. For each role it records the
+  input key, the name inside the container, how the value is derived and how
+  sensitive it is. `environment-keys.json` is generated from it during the
+  transition.
 - For example, only the gateway's own `KAEDE_GATEWAY_SECRET_KEY` becomes
-  `KAEDE_SECRET_KEY` inside that container. Derive the API's VoIP availability
-  flag without sending it the worker's APNs key. The scheduler receives the
-  broker URL and log level. Preserve [the existing isolation tests](../deploy/tests/test_kubernetes.py#L303-L319).
-- CI rejects unmapped settings and compares actual role environments, mounts,
-  commands, health checks and images on both runtimes with synthetic inputs.
-  Keep the Compose topology hand-written and generate Kubernetes objects.
-- Share signed `release.json` metadata and Caddy application routes. Keep TLS,
-  trusted proxies, network policy, RBAC, storage and scheduling specific to
-  the runtime.
+  `KAEDE_SECRET_KEY` inside that container. The API learns whether VoIP is
+  available without ever receiving the worker's APNs key, and the scheduler
+  gets just the broker URL and log level. [The existing isolation
+  tests](../deploy/tests/test_kubernetes.py#L299-L400) must keep passing.
+- CI rejects unmapped settings. Using synthetic inputs, it compares the actual
+  role environments, mounts, commands, health checks and images on both
+  runtimes. The Compose topology stays hand-written, while Kubernetes objects
+  are generated.
+- Both runtimes share signed `release.json` metadata and the Caddy application
+  routes. TLS, trusted proxies, network policy, RBAC, storage and scheduling
+  remain specific to each.
 
 ### Worker pools and scanners
 
-Ship configurable worker pools in the first single-region release. A **role**
-defines the work a process can do. A **pool** groups roles into one Kubernetes
-Deployment using the shared backend image. Operators name the pools and can
+Worker pools are part of the first single-region release. A **role** is a kind
+of work a process can do. A **pool** groups roles into one Kubernetes
+Deployment, using the shared backend image. Operators name the pools and can
 move any role into its own pool without rebuilding the image.
 
-Default to one combined pool on small installations. Preserve the current
-layout when [adopting existing instances](#migrating-existing-instances).
-For new multi-node installations, recommend separate media and video pools
-so encoding jobs cannot occupy the workers handling chat. Offer a dedicated
-PhotoDNA service when matching is enabled. Keep one scheduler per instance
-across all layouts.
+Small installations default to one combined pool, and [adopted
+instances](#migrating-existing-instances) keep their current layout. For new
+multi-node installations, setup recommends separate media and video pools so
+that encoding jobs can't tie up the workers handling chat. When image matching
+is enabled, a dedicated PhotoDNA service is offered too. Every layout has
+exactly one scheduler per instance.
 
 #### Worker roles
 
-Map each [Taskiq task](../backend/app/tasks.py) to one role in the service
-catalog. The table also includes work that currently runs inside another
-task or in a background loop.
+Each [Taskiq task](../backend/app/tasks.py) maps to one role in the service
+catalog. The table also covers work that currently runs inside another task or
+in a background loop.
 
 | Role | Responsibility |
 |---|---|
@@ -165,15 +175,17 @@ task or in a background loop.
 | `video` | FFmpeg playback encoding from the PostgreSQL queue |
 | `safety` | Evidence retries, confirmed removals and evidence retention |
 
-Keep [RTC webhooks, voice coordination and extension callbacks](../backend/app/main.py#L142-L157)
-in the API and [presence cleanup](../backend/app/gateway.py#L890-L894) in the
-gateway. Assigning the `voice` role only moves its queued tasks.
+[RTC webhooks, voice coordination and extension
+callbacks](../backend/app/main.py#L142-L157) stay in the API, and [presence
+cleanup](../backend/app/gateway.py#L890-L894) stays in the gateway. Assigning
+the `voice` role moves only its queued tasks.
 
 #### Example Production configuration
 
-This proposed `kaede.yaml` excerpt assumes all optional roles are enabled.
-To combine encoding with other media work, add `video` to `media.roles` and
-remove the `encoders` pool. Scanner placement is independent.
+This excerpt from a proposed `kaede.yaml` assumes all optional roles are
+enabled. To combine encoding with other media work, add `video` to
+`media.roles` and remove the `encoders` pool. Scanners are placed
+independently of the pools.
 
 ```yaml
 workers:
@@ -204,58 +216,65 @@ scanners:
     replicas: 1
 ```
 
-- With no `workers` override, assign every enabled role to one pool. For
-  explicit layouts, reject unknown roles, duplicate or missing assignments,
-  empty pools and replica counts below one. Show the resolved assignments
-  in `kaedectl plan`. Flag new roles during upgrades.
-- Configure replicas, process concurrency, CPU, memory, temporary storage
-  requests and limits, node selectors and tolerations per pool. Verify node
-  capacity and required mounts, including model access on every eligible
-  node. Size scratch space per [concurrent encode](operator.md#video-playback-copies).
-- Derive startup checks, Secrets, mounts and NetworkPolicies from the union
-  of a pool's roles. Show the access added by grouping roles. Isolate roles
-  that must not share credentials. On relay hosts, mount provider keys only
-  in the container running `push`.
+- Without a `workers` override, every enabled role goes into one pool.
+  Explicit layouts are validated: unknown roles, duplicate or missing
+  assignments, empty pools and replica counts below one are all rejected.
+  `kaedectl plan` shows the resolved assignments, and upgrades flag any new
+  roles.
+- Each pool has its own replicas, process concurrency, CPU, memory, temporary
+  storage requests and limits, node selectors and tolerations. Planning
+  verifies node capacity and required mounts, including access to the model on
+  every eligible node. Scratch space should be sized per [concurrent
+  encode](operator.md#video-playback-copies).
+- A pool's startup checks, Secrets, mounts and NetworkPolicies are the union
+  of what its roles need. Grouping roles therefore widens access, and the plan
+  shows by how much. Isolate roles that must not share credentials. On relay
+  hosts, provider keys are mounted only in the container running `push`.
 
 #### Routing and media processing
 
-- Give each Taskiq role a stable Dragonfly stream with a single consumer
-  group. A pool consumes its assigned streams. Route direct sends, retries,
-  sweeps and scheduled work through the same catalog. The [broker](../backend/app/core/task_worker.py)
-  deletes acknowledged entries, so independent groups cannot safely share
-  one stream. Preserve pending work on cancellation and reclaim it on restart.
-- Only processes assigned `video` poll the [PostgreSQL queue](../backend/app/media/video_queue.py).
-  Keep `KAEDE_MEDIA_VIDEO_ENCODE_SLOTS` consistent across producers and
-  consumers as the instance-wide cap. Zero also disables enqueueing. Preserve
-  claim expiry, stale-result checks and completion notifications.
-- Extract the [inline image transformations](../backend/app/media/jobs.py#L488-L511)
-  into retryable stages. Pass immutable object references and the digest of
-  the scanned bytes. Never reread a writable staging key for a detached
-  transform. Recheck deletion, moderation and digest revocation before
-  publishing results. Preserve shared blob references during retries.
+- Each Taskiq role gets a stable Dragonfly stream with a single consumer
+  group, and a pool consumes the streams assigned to it. Direct sends,
+  retries, sweeps and scheduled work all route through the same catalog.
+  Independent groups can't safely share a stream, because the
+  [broker](../backend/app/core/task_worker.py) deletes acknowledged entries.
+  Pending work must survive cancellation and be reclaimed on restart.
+- Only processes assigned `video` poll the
+  [PostgreSQL queue](../backend/app/media/video_queue.py).
+  `KAEDE_MEDIA_VIDEO_ENCODE_SLOTS` is the instance-wide cap, so producers and
+  consumers need the same value; zero also disables enqueueing. Claim expiry,
+  stale-result checks and completion notifications work as they do now.
+- The [inline image transformations](../backend/app/media/jobs.py#L488-L511)
+  move into retryable stages. Each stage receives immutable object references
+  and the digest of the scanned bytes. A detached transform must never reread
+  a writable staging key. Before publishing a result, it rechecks deletion,
+  moderation and digest revocation. Retries preserve shared blob references.
 
 #### Scanner placement
 
-Keep [ClamAV](../deploy/kubernetes/stack.py#L336-L343) as a private service
-on TCP 3310 with its own resources and signature storage. Scan eligible
-plaintext on both [local uploads](../backend/app/media/jobs.py#L359-L403)
-and [federated fetches](../backend/app/api/media.py#L2423-L2487). Check
-readiness and signature freshness independently of worker health.
+[ClamAV](../deploy/kubernetes/stack.py#L336-L343) stays a private service on
+TCP 3310 with its own resources and signature storage. It scans eligible
+plaintext from both [local uploads](../backend/app/media/jobs.py#L359-L403)
+and [federated fetches](../backend/app/api/media.py#L2423-L2487). Its
+readiness and signature freshness are checked separately from worker health.
 
-Support embedded PhotoDNA for combined installations. In dedicated mode,
-route both callers through an authenticated internal service. Mount the
-licensed SDK read-only and supply the subscription key only to scanner
-pods. Run SDK preflight there. Preserve [still-image and animation limits](../backend/app/media/photodna.py#L411-L463)
-across replicas. Only hashes go to the provider. Keep case handling and
-evidence storage with Kaede. If a required verdict is unavailable, keep
-uploads inaccessible for retry and block remote delivery.
+PhotoDNA can run embedded in combined installations or as a dedicated service.
+In dedicated mode, both callers go through an authenticated internal service,
+and only the scanner pods get the subscription key and the licensed SDK,
+mounted read-only. SDK preflight runs there as well. The [still-image and
+animation limits](../backend/app/media/photodna.py#L411-L463) must hold across
+replicas.
+
+In either mode, only hashes go to the provider, and case handling and evidence
+storage stay with Kaede. If a required verdict is unavailable, uploads stay
+inaccessible until a retry succeeds, and remote delivery is blocked.
 
 ## 3. Infrastructure providers
 
-Deliver all six entry points with the single-region release. Reuse the
-same SSH bootstrap for host inventories and provisioned VMs. A provider
-adapter ends at a node inventory or a Kubernetes connection. The application
-renderer has no cloud-specific branches.
+All six entry points arrive with the single-region release. Host inventories
+and provisioned VMs share the same SSH bootstrap. A provider adapter's job
+ends once it has produced a node inventory or a Kubernetes connection, which
+keeps cloud-specific branches out of the application renderer.
 
 | Target | Provisioning | Network and storage checks |
 |---|---|---|
@@ -266,17 +285,23 @@ renderer has no cloud-specific branches.
 | OpenStack including OVHcloud Public Cloud | `pulumi-openstack` with a tested cloud-specific configuration. | Probe Octavia, floating IPs, UDP reachability and Cinder support per deployment. |
 | AWS | `pulumi-aws` for infrastructure, `pulumi-eks` for managed clusters. | Verify [NLB listeners](https://docs.aws.amazon.com/elasticloadbalancing/latest/network/load-balancer-listeners.html), EBS CSI, zones and media egress cost. |
 
-Pin provider packages and plugins together using the [Pulumi Registry](https://www.pulumi.com/registry/).
-Show billable resources and likely [bandwidth charges](https://aws.amazon.com/ec2/pricing/on-demand/)
-in the provisioning plan. Other clouds, including Google Cloud, Azure and
-DigitalOcean, can use the existing cluster or host path. A dedicated adapter
-needs a tested provision, upgrade and teardown path. Check provider-specific
-limits such as [DigitalOcean UDP payload sizes](https://docs.digitalocean.com/products/networking/load-balancers/details/limits/).
+Provider packages and plugins are pinned together using the [Pulumi
+Registry](https://www.pulumi.com/registry/). The provisioning plan shows
+billable resources and likely [bandwidth
+charges](https://aws.amazon.com/ec2/pricing/on-demand/).
+
+Other clouds, including Google Cloud, Azure and DigitalOcean, can use the
+existing cluster or host path. Each has its own limits to check, such as
+[DigitalOcean UDP payload
+sizes](https://docs.digitalocean.com/products/networking/load-balancers/details/limits/).
+A cloud gets a dedicated adapter only once its provision, upgrade and teardown
+path is tested.
 
 ### Capability checks
 
-Separate desired configuration from observed capabilities. Use versioned
-Pydantic records at the boundary between provisioning and deployment.
+What an operator asks for and what a cluster can actually do are recorded
+separately. Versioned Pydantic records carry the observed capabilities from
+provisioning to deployment.
 
 | Record | Required fields |
 |---|---|
@@ -286,21 +311,25 @@ Pydantic records at the boundary between provisioning and deployment.
 | Networking | Pod and service CIDRs, IP families, CNI, kube-proxy mode, effective NetworkPolicy, reachable load-balancer and media addresses, client IP preservation |
 | Platform | Gateway classes and API versions where needed, certificate issuers, CNPG and backup plugin versions, registry mirror and enabled services |
 
-Use read-only discovery first. Identify active tests separately, including
-temporary Services that may incur charges. Remove test resources on failure.
-Distinguish unsupported, unknown and verified capabilities. Block a requested
-feature if its prerequisites cannot be verified. Explain how to fix it.
-For example, three database pods on a single host cannot satisfy HA.
+Discovery is read-only to begin with. Active tests are identified separately,
+because some create temporary Services that may cost money, and their
+resources are removed if a test fails.
+
+Results distinguish unsupported, unknown and verified capabilities. If the
+prerequisites for a requested feature can't be verified, the feature is
+blocked with an explanation of how to fix it. Three database pods on a single
+host, for example, don't count as HA.
 
 ## 4. Provisioning and Kubernetes platform
 
 ### Two optional Pulumi projects
 
-Use Python `ComponentResource` classes and the [Automation API](https://www.pulumi.com/docs/iac/concepts/automation-api/)
-with packaged `LocalWorkspace` projects. Keep these dependencies separate
-from the base CLI. Use the same programs for `pulumi preview` and installer
-previews. Resolve stack outputs before validating the inventory. Pass
-credential references separately from printable capability reports.
+Both projects use Python `ComponentResource` classes and the [Automation
+API](https://www.pulumi.com/docs/iac/concepts/automation-api/) with packaged
+`LocalWorkspace` projects. Their dependencies stay out of the base CLI, and
+the same programs back both `pulumi preview` and the installer's previews.
+Stack outputs are resolved before the inventory is validated. Credential
+references travel separately from capability reports, which may be printed.
 
 1. **Provisioning** creates provider resources and exports an inventory or
    managed cluster connection. Operators with existing hosts supply the
@@ -310,43 +339,51 @@ credential references separately from printable capability reports.
    components. Check ownership, custom resource definitions (CRDs) and
    controller versions before installing anything.
 
-On new managed K3s clusters configure [Cilium](https://docs.cilium.io/en/stable/installation/k3s/)
-at first boot with `flannel-backend: none`, `disable-network-policy` and
-`disable-kube-proxy` for kube-proxy replacement. Disable bundled Traefik and
-ServiceLB when the managed gateway and load balancer take over. Enable
-Secrets encryption at rest and the embedded registry mirror where useful.
-Bring up networking before the storage, gateway and database controllers.
-Wait for API discovery, webhooks and controllers to be ready. Pin chart
-versions and test installations, upgrade hooks and CRD changes.
+New managed K3s clusters get
+[Cilium](https://docs.cilium.io/en/stable/installation/k3s/) at first boot,
+with `flannel-backend: none`, `disable-network-policy`, and
+`disable-kube-proxy` for kube-proxy replacement. The bundled Traefik and
+ServiceLB are disabled when the managed gateway and load balancer take over.
+Secrets encryption at rest is enabled, as is the embedded registry mirror
+where it's useful.
 
-Preserve a working CNI and ingress on existing clusters. Moving from
-Flannel to Cilium requires a separately rehearsed cluster migration and
-cutover. A routine Kaede install must never attempt it.
+Networking has to come up before the storage, gateway and database
+controllers, and later steps wait for API discovery, webhooks and controllers
+to be ready. Chart versions are pinned, and installations, upgrade hooks and
+CRD changes are tested.
+
+An existing cluster keeps its working CNI and ingress. Moving from Flannel to
+Cilium is a cluster migration with its own rehearsal and cutover, and a
+routine Kaede install must never attempt it.
 
 ### Bootstrap and infrastructure recovery
 
-- Pin [SSH host keys](https://www.pulumi.com/registry/packages/command/api-docs/remote/command/)
-  and transfer credentials into `0600` files. Keep tokens out of cloud-init,
+- Pin [SSH host
+  keys](https://www.pulumi.com/registry/packages/command/api-docs/remote/command/)
+  and transfer credentials into `0600` files. Tokens stay out of cloud-init,
   provider user data, command arguments and logs.
-- With the default self-signed CA, bootstrap the first K3s server with a
-  generated short token or let K3s create it. Retrieve the secure token
-  containing the CA hash for subsequent servers. Use a distinct agent
-  credential and short-lived [bootstrap tokens](https://docs.k3s.io/cli/token)
-  for joining agents.
+- With the default self-signed CA, the first K3s server starts with a
+  generated short token, or K3s creates one. Subsequent servers use the secure
+  token, which contains the CA hash. Agents join with a different credential
+  and short-lived [bootstrap tokens](https://docs.k3s.io/cli/token).
 - For HA, spread the embedded etcd quorum across three independent server
-  nodes or verify the managed control plane's recovery procedure. Back up
-  [the matching server token and datastore](https://docs.k3s.io/datastore/backup-restore)
-  together. Use off-cluster etcd snapshots or the SQLite backup procedure
-  as appropriate. Rehearse rebuilding onto clean hosts.
-- Store [Pulumi state](https://www.pulumi.com/docs/iac/concepts/state-and-backends/)
-  outside the managed cluster. Use versioned external S3-compatible storage,
-  a backed-up local backend for one administrator or Pulumi Cloud. Protect
-  infrastructure secrets with a passphrase kept separately or a cloud KMS.
-  Ensure the operator can recover state and the decryption key after host loss.
-- Protect persistent resources against deletion and replacement. Inspect
-  updates and deletes as well as replacements, including effects on volumes
-  and network access. App maintenance permission never authorizes platform
-  destruction. After interruption, check who still holds the lock, reconcile
+  nodes, or verify the managed control plane's recovery procedure. Back up
+  [the matching server token and
+  datastore](https://docs.k3s.io/datastore/backup-restore) together, using
+  off-cluster etcd snapshots or the SQLite procedure as appropriate. Rehearse
+  rebuilding onto clean hosts.
+- Keep [Pulumi
+  state](https://www.pulumi.com/docs/iac/concepts/state-and-backends/) outside
+  the managed cluster: in versioned external S3-compatible storage, in a
+  backed-up local backend for a single administrator, or in Pulumi Cloud.
+  Protect infrastructure secrets with a separately stored passphrase or a
+  cloud KMS. The operator must be able to recover both the state and its
+  decryption key after losing the host.
+- Persistent resources are protected against deletion and
+  replacement. Previews inspect updates and deletes as well as replacements,
+  including their effect on volumes and network access. Permission for app
+  maintenance never authorizes platform destruction.
+- After an interruption, check who still holds the lock, reconcile the
   observed state and require a fresh preview before continuing.
 
 ### What gets installed
@@ -363,27 +400,29 @@ cutover. A routine Kaede install must never attempt it.
 
 ### Optional Infisical integration
 
-Use an existing Infisical service or deploy it in its own namespace with a
-separate CNPG database and a supported Redis-compatible store. Follow the
-[HA reference architecture](https://infisical.com/docs/self-hosting/reference-architectures/on-prem-k8s-ha)
-when HA is selected. Budget and back up this service independently of Kaede.
-Check licensing for the requested features before provisioning.
+Kaede can use an existing Infisical service, or deploy one in its own
+namespace with a separate CNPG database and a supported Redis-compatible
+store. An HA setup follows the [HA reference
+architecture](https://infisical.com/docs/self-hosting/reference-architectures/on-prem-k8s-ha).
+Either way it's budgeted and backed up independently of Kaede, and licensing
+for the requested features is checked before provisioning.
 
-Sync one `InfisicalStaticSecret` per role using Infisical's operator.
-Verify key selection on the pinned version or isolate keys by folder.
-Wait for the expected secret revision before rolling affected pods. Test
-rotation, failed sync, restart during an outage and a controlled handover to
-native Secrets. Never let two controllers write the same Secret.
+Infisical's operator syncs one `InfisicalStaticSecret` per role. Key selection
+must be verified on the pinned version; otherwise, isolate keys by folder.
+Affected pods roll only after the expected secret revision arrives. Two
+controllers must never write the same Secret. Tests cover rotation, failed
+sync, restart during an outage and a controlled handover to native Secrets.
 
-Store `ENCRYPTION_KEY` and `AUTH_SECRET` outside Infisical and export a
-protected offline copy. Rehearse recovery from the independent database
-backup and keys. Community needs no secrets service, even after a reboot.
+`ENCRYPTION_KEY` and `AUTH_SECRET` live outside Infisical, with a protected
+offline copy. Recovery from the independent database backup and those keys has
+to be rehearsed. Community needs no secrets service at all, even after a
+reboot.
 
 ## 5. Shared deployment engine
 
-Keep the Python package under `deploy/` with `deploy/pyproject.toml` and a
-locked uv environment. Package templates and configuration assets so a
-release works outside a Git checkout.
+The Python package stays under `deploy/`, with `deploy/pyproject.toml` and a
+locked uv environment. Templates and configuration assets are packaged with
+it, so a release works outside a Git checkout.
 
 ```text
 deploy/
@@ -410,20 +449,23 @@ deploy/
 
 ### Planning and ownership
 
-`kaedectl plan` shows the application diff, migration classification,
-affected services, backup requirements and expected interruption. Separate
-any requested infrastructure previews. Compare live resources with the
-last successful release and target, including deletions and in-place
-updates. Preserve the [maintenance boundary](../deploy/kubernetes/manage.py#L205-L217)
-for StatefulSets, claims, bridges, LiveKit and other persistent or disruptive
-changes. Never prune volumes or delete the namespace during an upgrade.
+`kaedectl plan` shows the application diff, migration classification, affected
+services, backup requirements and expected interruption. Any requested
+infrastructure previews appear separately. The diff compares live resources
+with both the last successful release and the target, including deletions and
+in-place updates.
 
-Keep a lock across each operation, including manual, timer and legacy entry
-points. Use a host lock for Compose and a renewable cluster lease for
-Kubernetes so two management hosts cannot deploy concurrently. Stop changes
-if ownership is lost. Record progress and release identifiers separately
-from the last successful release. After interruption, verify live state and
-the database revision before resuming.
+StatefulSets, claims, bridges, LiveKit and other persistent or disruptive
+changes stay behind the existing [maintenance
+boundary](../deploy/kubernetes/manage.py#L205-L217). An upgrade never prunes
+volumes or deletes the namespace.
+
+Every operation holds a lock, whether it was started by hand, by a timer or
+through a legacy entry point. Compose uses a host lock. Kubernetes uses a
+renewable cluster lease, so two management hosts can't deploy at once, and
+changes stop if ownership is lost. Progress is recorded separately from the
+last successful release. After an interruption, live state and the database
+revision are verified before resuming.
 
 ### Rollout and failure handling
 
@@ -534,85 +576,99 @@ workflow. Until it ships, follow the [current operator guide](operator.md).
 
 #### Move a legacy Compose installation
 
-Use the [existing inspection and export procedure](operator.md#migrate-an-existing-compose-instance)
-with the exact project name. The export stops the source. Its `backup.json`,
-`operator.env`, database dump and volume archives are unencrypted. Protect
-the staging directory, back up external S3 separately and verify checksums
-and component versions. The current [legacy restore](../deploy/kubernetes/legacy.py#L175-L214)
-requires a fresh Kubernetes namespace and matching images. Complete the
-documented `make deploy` and verify `kaede-release` before adopting that
-namespace. For a Community destination, the new importer must convert the
-export in isolation to the portable format before restoring into empty
-Compose volumes. Preserve the original `.env` with mode `0600`. Keep the
-source stopped during cutover.
+Use the [existing inspection and export
+procedure](operator.md#migrate-an-existing-compose-instance) with the exact
+project name. The export stops the source. It produces `backup.json`,
+`operator.env`, a database dump and volume archives, none of which are
+encrypted, so protect the staging directory. Back up external S3 separately,
+and verify checksums and component versions.
+
+What happens next depends on the destination:
+
+- **Kubernetes.** The current [legacy
+  restore](../deploy/kubernetes/legacy.py#L175-L214) requires a fresh
+  namespace and matching images. Complete the documented `make deploy` and
+  verify `kaede-release` before adopting that namespace.
+- **Community.** The new importer must convert the export to the portable
+  format in isolation, before anything is restored into empty Compose volumes.
+
+Either way, preserve the original `.env` with mode `0600` and keep the source
+stopped during cutover.
 
 #### Verify the handover and recover from failure
 
-For a move, keep the target private and block external delivery. Run
-`kaedectl status` and `kaedectl doctor`. Verify the original domain and
+During a move, the target stays private and external delivery is blocked. Run
+`kaedectl status` and `kaedectl doctor`, then verify the original domain and
 signing key, owner login, message history, attachments, queued work, gateway
-reconnection and enabled voice features. Open traffic only after these
-checks pass and the source cannot resume writes or contact peers. Verify
-backup scheduling. Restore the previous update policy on the target alone,
-including notification-only or fully disabled operation.
+reconnection and enabled voice features. Open traffic only after these checks
+pass and the source can no longer resume writes or contact peers. Verify
+backup scheduling as well. The previous update policy is restored on the
+target alone, including notification-only or fully disabled operation.
 
 If adoption fails before the first upgrade, verify that the live state is
-unchanged, release the lock and return management to `manage.py`. Restore
-the original update policy only after disabling any new updater.
-For a failed move, restart the unchanged source only after isolating the
-target and confirming it accepted no new writes. After new writes or an
-incompatible schema change, keep writers stopped and follow the
-[recovery procedure](#portable-encrypted-recovery-set). Reconcile changes
-before switching back. Retain the old volumes until recovery is proven.
+unchanged, release the lock and return management to `manage.py`. Disable any
+new updater before restoring the original update policy.
+
+If a move fails, the unchanged source can restart only after the target is
+isolated and confirmed to have accepted no new writes. After new writes or an
+incompatible schema change, keep writers stopped, follow the [recovery
+procedure](#portable-encrypted-recovery-set) and reconcile changes before
+switching back. Retain the old volumes until recovery is proven.
 
 ## 6. Community with Docker Compose
 
-A fresh Linux host needs Docker with Compose and `kaedectl`. The supported
+All a fresh Linux host needs is Docker with Compose, and `kaedectl`. The
 installation uses signed release assets, persistent volumes and automatic
-container restarts. No local checkout, Kubernetes, Pulumi or secrets
-service is required.
+container restarts, with no local checkout, Kubernetes, Pulumi or secrets
+service.
 
 ```sh
 kaedectl init
 kaedectl deploy
 ```
 
-`init` collects the domain, storage, email and optional features, checks
-DNS, ports and disk, and creates configuration. `deploy` verifies and pulls
-the selected release, follows the [rollout procedure](#rollout-and-failure-handling)
-and prints the owner-account command after readiness. Rerunning either
-command must be safe.
+`init` asks for the domain, storage, email and optional features, checks DNS,
+ports and disk, and writes the configuration. `deploy` verifies and pulls the
+selected release, follows the [rollout
+procedure](#rollout-and-failure-handling) and, once everything is ready,
+prints the command that creates the owner account. Both commands must be safe
+to rerun.
 
 ### One operator file
 
-**`.env` is the only operator-maintained Compose configuration file.** It
-contains ordinary settings and secrets in plaintext. Mode `0600` limits
-file access. Administrators of the host or Docker daemon can read runtime
-credentials. Rebooting the host requires no decryption prompt.
+**`.env` is the only Compose configuration file an operator maintains.** It
+holds ordinary settings and secrets in plaintext, so rebooting the host needs
+no decryption prompt. Mode `0600` limits file access, but administrators of
+the host or the Docker daemon can still read runtime credentials.
 
-- Generate independent random credentials on first setup, including the
-  application, gateway and safety evidence keys. Derive matching database
-  and broker URLs. Preserve established values on reruns. If a durable key
-  is missing on an existing install, stop and recover it.
-- Parse the file as data using the [existing literal rules](../deploy/validate_deploy_env.py#L135-L177).
-  Refuse duplicate names, unsafe ownership or permissions, symlinks and
-  hard links. Lock, stage with mode `0600`, validate and atomically replace.
-  Preserve unknown settings without exposing them to containers. Keep the
-  file out of source control, image builds, logs and support bundles.
-- Pass a sanitized environment to Compose with [implicit file loading disabled](https://docs.docker.com/compose/how-tos/environment-variables/envvars/#compose_disable_env_file).
-  Populate explicit per-service `environment` mappings from validated values.
-  Avoid blanket `env_file` imports, whole-file mounts and persistent copies
-  per role. The preflight job gets only its declared validation inputs.
-  Adapt [preflight checks](../backend/app/cli.py#L38-L155) to the actual
-  proxy and certificate arrangement.
-- Test [Compose interpolation](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
-  with dollar signs, quotes, spaces, hashes, equals signs, JSON, empty values
-  and conflicting shell variables. Inspect synthetic credentials inside
-  each service. Never print resolved secrets in configuration diffs.
-- Encrypt every backup archive, including the original `.env`. At backup
-  setup accept an existing public key or guide the operator through key
-  generation and offline export. Save only the public key in `.env`.
-  Scheduled backups and normal restarts never need the recovery private key.
+- First setup generates independent random credentials, including the
+  application, gateway and safety evidence keys, and derives matching database
+  and broker URLs. Reruns preserve established values. If a durable key is
+  missing on an existing install, setup stops so it can be recovered.
+- The file is parsed as data, using the [existing literal
+  rules](../deploy/validate_deploy_env.py#L135-L177). Duplicate names, unsafe
+  ownership or permissions, symlinks and hard links are refused. Writes are
+  locked, staged with mode `0600`, validated and swapped in atomically.
+  Unknown settings are preserved but never exposed to containers. The file
+  stays out of source control, image builds, logs and support bundles.
+- Compose runs with a sanitized environment and [implicit file loading
+  disabled](https://docs.docker.com/compose/how-tos/environment-variables/envvars/#compose_disable_env_file).
+  Validated values fill an explicit `environment` mapping for each service,
+  with no blanket `env_file` imports, whole-file mounts or persistent per-role
+  copies. The preflight job gets only its declared inputs, and the [preflight
+  checks](../backend/app/cli.py#L38-L155) are adapted to the actual proxy and
+  certificate arrangement.
+- [Compose
+  interpolation](https://docs.docker.com/compose/how-tos/environment-variables/variable-interpolation/)
+  is tested with dollar signs, quotes, spaces, hashes, equals signs, JSON,
+  empty values and conflicting shell variables. Synthetic credentials are
+  inspected inside each service. Configuration diffs never print resolved
+  secrets.
+- Every backup archive is encrypted, including its copy of the original
+  `.env`. Backup setup accepts an existing public key or walks the operator
+  through generating one and exporting the private key offline. Only the
+  public key is saved in `.env`, and scheduled backups and normal restarts
+  never need the private key.
 
 ### Services and networking
 
@@ -636,89 +692,102 @@ flowchart LR
   API --> CL
 ```
 
-- Keep database, broker, scanner, bundled search and Garage ports private.
-  Grant outbound connectivity to the roles that need it, including ACME,
-  scanner updates, external storage, federation, email and push. Test that
-  unrelated services cannot reach private data endpoints.
-- Use the official Debian PostgreSQL image. Offer Garage or external S3,
-  Meilisearch, LiveKit and monitoring through the selected configuration.
-  Validate required host mounts for [PhotoDNA](operator.md#installing-the-sdk)
-  and vendor extensions when enabled.
-- Caddy takes ports 80 and 443 with ACME or binds to loopback behind an
-  existing trusted proxy. Meet the edge requirements in section 9. Host
-  networking for LiveKit requires explicit control-plane connectivity from
-  the containers and restricted public media ports. Deliver just the TURN
-  certificate and key read-only. Test issuance, renewal and controlled reload.
-- Use one-shot `preflight`, `migrate` and `storage-init` services. Recreate
-  only affected containers on configuration changes. Include at least the
-  [60-second lease quarantine](../backend/app/core/snowflake.py#L75-L104)
-  in API and worker startup budgets. Measure actual interruption for
-  single-replica upgrades and WebSocket reconnections.
-- Schedule encrypted backups via `kaedectl backup schedule`. Restore and
-  Compose-to-Kubernetes migration use the same recovery format in section 10.
-  Preserve [legacy Compose export](operator.md#migrate-an-existing-compose-instance)
-  for installations predating the Kubernetes conversion.
+- Database, broker, scanner, bundled search and Garage ports are never public.
+  Roles get outbound access only if they need it, for ACME, scanner updates,
+  external storage, federation, email and push. Tests confirm that unrelated
+  services can't reach private data endpoints.
+- PostgreSQL uses the official Debian image. Garage or external S3,
+  Meilisearch, LiveKit and monitoring come from the selected configuration.
+  Host mounts for [PhotoDNA](operator.md#installing-the-sdk) and vendor
+  extensions are validated when those are enabled.
+- Caddy either takes ports 80 and 443 with ACME, or binds to loopback behind
+  an existing trusted proxy. It must meet the edge requirements in section 9.
+  LiveKit's host networking needs explicit control-plane connectivity from the
+  containers and restricted public media ports. It receives just the TURN
+  certificate and key, read-only. Issuance, renewal and controlled reload are
+  tested.
+- `preflight`, `migrate` and `storage-init` are one-shot services, and a
+  configuration change recreates only the affected containers. API and worker
+  startup budgets include at least the [60-second lease
+  quarantine](../backend/app/core/snowflake.py#L75-L104). The actual
+  interruption for single-replica upgrades and WebSocket reconnections is
+  measured.
+- `kaedectl backup schedule` schedules encrypted backups. Restore and
+  Compose-to-Kubernetes migration use the same recovery format, described in
+  section 10. The [legacy Compose
+  export](operator.md#migrate-an-existing-compose-instance) stays available
+  for installations that predate the Kubernetes conversion.
 
 ## 7. Development and Tilt
 
-Keep `make dev`, `make dev-federation`, `make dev-down` and the existing
-acceptance targets working throughout. Retain per-checkout k3d names,
-loopback ports, custom CIDRs, Flannel and the optional alpha/beta pair.
-Stopping the cluster must preserve its data.
+Day-to-day development shouldn't change. `make dev`, `make dev-federation`,
+`make dev-down` and the existing acceptance targets keep working throughout,
+as do per-checkout k3d names, loopback ports, custom CIDRs, Flannel and the
+optional alpha/beta pair. Stopping the cluster must preserve its data.
 
-- Keep Tilt `custom_build`, `skips_local_docker`, `live_update` syncs,
+- Tilt keeps `custom_build`, `skips_local_docker`, `live_update` syncs,
   `fall_back_on` lists and the uvicorn, Taskiq and watchfiles reload paths.
-  Install pinned uv alongside kubectl, k3d and Tilt with `make tools`.
-  Run `uv run --project deploy deploy/kubernetes/dev.py` from the Tiltfile.
-- Install CNPG once per dev cluster and use one `Cluster` per namespace
-  with `enablePDB: false`. Gate migrations on database readiness. Test
-  `k8s_kind('Cluster', pod_readiness='wait')` against the pinned versions.
-  Offer `kaedectl dev migrate-db` for a verified dump and import, keeping
-  the old StatefulSet and data available during the transition.
-- Keep the normal loop independent of Pulumi, published Kaede images,
-  monitoring, Infisical and the production backup plugin. Exercise managed
-  networking and gateway options in dedicated parity runs. Validate required
-  bpffs mounts on the pinned k3d version before offering `CNI=cilium`.
-- Run `tilt ci` on a fresh cluster, verify frontend and backend live updates,
-  and retain the [disposable acceptance checks](development.md#acceptance-checks).
+  `make tools` installs a pinned uv alongside kubectl, k3d and Tilt, and the
+  Tiltfile runs `uv run --project deploy deploy/kubernetes/dev.py`.
+- CNPG is installed once per dev cluster, with one `Cluster` per namespace and
+  `enablePDB: false`. Migrations wait for the database to be ready.
+  `k8s_kind('Cluster', pod_readiness='wait')` needs testing against the pinned
+  versions. `kaedectl dev migrate-db` performs a verified dump and import,
+  keeping the old StatefulSet and data available during the transition.
+- The normal loop doesn't depend on Pulumi, published Kaede images,
+  monitoring, Infisical or the production backup plugin. Managed networking
+  and gateway options are exercised in dedicated parity runs. Before
+  `CNI=cilium` is offered, the required bpffs mounts must be validated on the
+  pinned k3d version.
+- To accept the change, run `tilt ci` on a fresh cluster, verify frontend and
+  backend live updates, and keep the [disposable acceptance
+  checks](development.md#acceptance-checks) passing.
 
 ## 8. Release images and distribution
 
 ### Instance-independent builds
 
-1. Move the landing variant, legal fields, browser media and upload origins,
-   attachment bucket and addressing style into validated runtime settings.
-   Share validation with [validate_deploy_env.py](../deploy/validate_deploy_env.py).
-   Provide an explicit allowlist of public values through a same-origin API.
-   Never serialize the settings object. Avoid serving a cached configuration
-   for a different host. Test one image against two different instances.
-2. Keep SvelteKit's hash-based script policy and an explicit `connect-src`
-   in [vite.config.ts](../frontend/vite.config.ts#L29-L62). Removing it
-   activates the [default-src fallback](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src).
-   An additional [edge policy can only restrict access further](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy#multiple_content_security_policies).
-   Preserve HTTPS and WSS for federation and validate exact upload origins
-   at runtime. Handle local HTTP development origins in the dev profile.
-   Update [verify-csp.mjs](../frontend/scripts/verify-csp.mjs) and
-   [media-csp.mjs](../frontend/scripts/media-csp.mjs). Test uploads, remote
-   media, voice and Turnstile in a browser through each edge.
-3. Use version tags and deploy by digest. Configuration changes trigger
-   only the affected services through versioned Secrets, ConfigMaps or
-   Compose environment changes. Remove the environment hash from image
-   names. Explicitly set [KAEDE_SOFTWARE_VERSION](../backend/Dockerfile#L39-L40)
+1. The landing variant, legal fields, browser media and upload origins,
+   attachment bucket and addressing style move out of the build and into
+   validated runtime settings, sharing validation with
+   [validate_deploy_env.py](../deploy/validate_deploy_env.py). A same-origin
+   API serves an explicit allowlist of public values. The settings object
+   itself must never be serialized, and a cached configuration must never be
+   served for a different host. One image is tested against two different
+   instances.
+2. SvelteKit's hash-based script policy and an explicit `connect-src` stay in
+   [vite.config.ts](../frontend/vite.config.ts#L29-L62). Removing
+   `connect-src` would activate the [default-src
+   fallback](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy/connect-src),
+   and an additional [edge policy can only restrict access
+   further](https://developer.mozilla.org/en-US/docs/Web/HTTP/Reference/Headers/Content-Security-Policy#multiple_content_security_policies).
+   Federation still needs HTTPS and WSS, so exact upload origins are validated
+   at runtime, and local HTTP origins are handled in the dev profile.
+   [verify-csp.mjs](../frontend/scripts/verify-csp.mjs) and
+   [media-csp.mjs](../frontend/scripts/media-csp.mjs) need updating. Uploads,
+   remote media, voice and Turnstile are tested in a browser through each
+   edge.
+3. Images carry version tags but deploy by digest, and the environment hash
+   disappears from image names. A configuration change reaches only the
+   affected services, through versioned Secrets, ConfigMaps or Compose
+   environment changes.
+   [KAEDE_SOFTWARE_VERSION](../backend/Dockerfile#L39-L40) is set explicitly
    to the server release version.
 
-The API approach renders custom legal text client-side. If crawlers must see
-it on first load, test startup HTML templating with the same script hashes
-and public field allowlist before changing the default.
+With the API approach, custom legal text is rendered client-side. If crawlers
+need to see it on first load, test startup HTML templating with the same
+script hashes and public field allowlist before changing the default.
 
 ### Publishing and verification
 
-Run `server-release.yml` on protected `server-vX.Y.Z` tags. Publish GitHub
-releases with [`--latest=false`](https://cli.github.com/manual/gh_release_create),
-as the [SDK workflow](../.github/workflows/sdk-publish.yml#L102-L105) does.
-Keep a separate signed server channel index. Verify that a server-only
-release leaves the [desktop updater URL](../desktop/tauri/src-tauri/tauri.conf.json#L63-L66)
-serving the current client manifest.
+`server-release.yml` runs on protected `server-vX.Y.Z` tags. It publishes
+GitHub releases with
+[`--latest=false`](https://cli.github.com/manual/gh_release_create), as the
+[SDK workflow](../.github/workflows/sdk-publish.yml#L102-L105) does, and
+server releases have their own signed channel index. A server-only release
+must leave the [desktop updater
+URL](../desktop/tauri/src-tauri/tauri.conf.json#L63-L66) serving the current
+client manifest.
 
 | Step | Required result |
 |---|---|
@@ -729,31 +798,33 @@ serving the current client manifest.
 | Sign | Use short-lived publishing credentials and keyless cosign signatures bound to the repository, workflow and release ref. Verify artifacts against an independently distributed trust policy before use. |
 | Publish | Sign `release.json`, CLI binaries, deployment assets and checksums. Include source revision, image digests, minimum installer and upgrade versions, migration paths, hashes and ordered parents. Update the signed channel index only after verification. |
 
-Make release images public by default. Private registries use scoped pull
-credentials. Preserve every supported release, its platform manifests,
-signatures, attestations and rollback dependencies. Isolate disposable
-development builds so that age-based cleanup cannot remove referenced
-objects. Test retention on a copy before enabling deletion.
+Release images are public by default; private registries use scoped pull
+credentials. Every supported release is preserved along with its platform
+manifests, signatures, attestations and rollback dependencies. Disposable
+development builds are kept apart, so that age-based cleanup can't remove
+something a release refers to. Retention is tested on a copy before deletion
+is enabled.
 
-Reject untrusted signatures, revoked digests, incompatible paths and stale
-channel updates. Rehearse withdrawal of a compromised release and replacement
-from a known good source. Verify signed artifacts on a clean host, including
-the exact cosign bundle format against the pinned Kyverno
-`ImageValidatingPolicy` in audit and enforcement modes.
+Untrusted signatures, revoked digests, incompatible paths and stale channel
+updates are all rejected. Rehearse withdrawing a compromised release and
+replacing it from a known good source. Signed artifacts are verified on a
+clean host, including the exact cosign bundle format against the pinned
+Kyverno `ImageValidatingPolicy` in audit and enforcement modes.
 
 ### Image distribution
 
-- Use [embedded Spegel](https://docs.k3s.io/installation/registry-mirror)
-  on managed multi-node K3s. Set `embedded-registry: true` and configure
-  `registries.yaml` mirrors on all nodes. Restrict peer TCP 5001 and 6443
-  to the cluster and management paths as appropriate. Enable sharing for
-  private images only within the intended trust boundary.
-- Use the cluster's existing registry or cache elsewhere. No additional
-  registry server is installed. Community uses the local Docker image store.
-- `kaedectl images export` and `images import` transfer an offline bundle of
-  pinned images, release assets and verification material. Test a registry
-  outage with both a warm cache and a new node. Report missing digests
-  before stopping a healthy service.
+- Managed multi-node K3s uses [embedded
+  Spegel](https://docs.k3s.io/installation/registry-mirror). Set
+  `embedded-registry: true` and configure `registries.yaml` mirrors on all
+  nodes. Restrict peer TCP 5001 and 6443 to the cluster and management paths
+  as appropriate, and share private images only within the intended trust
+  boundary.
+- Other clusters use their existing registry or cache, and Community uses the
+  local Docker image store. Kaede doesn't install another registry server.
+- `kaedectl images export` and `images import` support offline installs. They
+  transfer a bundle of pinned images, release assets and verification
+  material. A registry outage is tested with both a warm cache and a new node.
+  Missing digests are reported before a healthy service is stopped.
 
 ## 9. Single-region networking
 
@@ -772,27 +843,32 @@ flowchart LR
 
 ### One supported path per environment
 
-- **Community.** Public Caddy terminates TLS and serves shared routes.
-  It must provide the controls below, including pre-authentication limits.
-  Verify the selected build's capabilities. If a single proxy cannot pass
-  the tests, retain a tested front proxy and internal Caddy until it can.
-- **Existing Production.** Keep host nginx and internal Caddy during adoption,
-  or validate the cluster's existing ingress against the same tests.
-- **New managed Production.** Start with Envoy Gateway for TLS, connection
-  and request limits, then internal Caddy for application routing and media
-  authorization. Use cert-manager and pin compatible Gateway API CRDs. Leave
-  Cilium's Gateway controller disabled here. Evaluate a single edge against
-  the same tests. Consolidate only when all controls pass and remove the
-  redundant controller from the managed installation.
+- **Community.** Public Caddy terminates TLS and serves the shared routes. It
+  must provide every control below, including pre-authentication limits, so
+  the selected build's capabilities need verifying. If a single proxy can't
+  pass the tests, a tested front proxy and internal Caddy stay in place until
+  it can.
+- **Existing Production.** Host nginx and internal Caddy stay during adoption.
+  Alternatively, validate the cluster's existing ingress against the same
+  tests.
+- **New managed Production.** Envoy Gateway handles TLS, connection and
+  request limits. Behind it, internal Caddy handles application routing and
+  media authorization. This setup uses cert-manager and pinned, compatible
+  Gateway API CRDs, with Cilium's Gateway controller disabled. A single edge
+  can be evaluated against the same tests. Consolidate only when all controls
+  pass, and then remove the redundant controller from the managed
+  installation.
 
-Use a provider load balancer when available. On bare metal or Proxmox,
-use [Cilium LB IPAM](https://docs.cilium.io/en/stable/network/lb-ipam/)
-with BGP where available or [L2 announcements](https://docs.cilium.io/en/stable/network/l2-announcements/)
-on suitable networks. L2 announcements conflict with
-`externalTrafficPolicy: Local`. Test `Cluster` with client IP preservation
-across nodes. If the topology loses client addresses, choose a verified
-alternative such as BGP with `Local` or a trusted load balancer with PROXY
-protocol. Reject an unsafe combination.
+Use a provider load balancer when there is one. On bare metal or Proxmox, use
+[Cilium LB IPAM](https://docs.cilium.io/en/stable/network/lb-ipam/) with BGP
+where available, or [L2
+announcements](https://docs.cilium.io/en/stable/network/l2-announcements/) on
+suitable networks.
+
+L2 announcements conflict with `externalTrafficPolicy: Local`, so test
+`Cluster` with client IP preservation across nodes. If the topology loses
+client addresses, choose a verified alternative, such as BGP with `Local` or a
+trusted load balancer with PROXY protocol. An unsafe combination is rejected.
 
 ### Edge acceptance tests
 
@@ -806,18 +882,20 @@ protocol. Reject an unsafe combination.
 | Connections | Test WebSocket idle and stream timeouts against heartbeats. Drain existing connections on rollout. Check resume with retained sessions and fresh identification after state loss. |
 | Voice | Use [host networking](https://docs.livekit.io/transport/self-hosting/kubernetes/) on media nodes with reachable advertised IPs. Send signaling through the web edge and TCP/UDP media directly. Test TURN/TLS, renewal and restart, real media flow and restrictive client networks. |
 
-A multi-node [LiveKit deployment](https://docs.livekit.io/transport/self-hosting/distributed/)
-needs shared Redis-compatible state and each room must fit on one node.
-Verify compatibility and isolation before considering Dragonfly for this
-role. Measure call interruption during media node loss independently of API
-readiness.
+A multi-node [LiveKit
+deployment](https://docs.livekit.io/transport/self-hosting/distributed/) needs
+shared Redis-compatible state, and each room must fit on one node. Dragonfly
+is an option for that state only once its compatibility and isolation are
+verified. Call interruption during media node loss is measured separately from
+API readiness.
 
 ### Address allocation
 
-Validate proposed ranges against existing node, LAN, provider, VPN, pod
-and service networks before bootstrap. For new networks, these examples use
-region number `n` from 1 to 9. Reserve a dedicated, routable load-balancer
-pool outside pod and service CIDRs. Existing clusters retain their ranges.
+Before bootstrap, proposed ranges are checked against existing node, LAN,
+provider, VPN, pod and service networks. Existing clusters keep the ranges
+they have. For new networks, the examples below use region number `n` from 1
+to 9, with a dedicated, routable load-balancer pool outside the pod and
+service CIDRs.
 
 | Range | Production example for region 1 | Rule | Development |
 |---|---|---|---|
@@ -825,24 +903,25 @@ pool outside pod and service CIDRs. Existing clusters retain their ranges.
 | Services | `10.201.0.0/16` | Second octet `200 + n` | `10.53.0.0/16` |
 | Private load balancers | `10.240.1.0/24` | Third octet `n` in `10.240.0.0/16` | None |
 
-When selecting dual-stack at cluster creation, configure both CIDRs and the
-CNI consistently. Allocate a random ULA /48 per installation with a /56 per
-region for private IPv6. Publish AAAA only after testing public reachability.
-Reserve a unique Cilium cluster ID per region if used.
+Dual-stack has to be chosen at cluster creation, with both CIDRs and the CNI
+configured consistently. Private IPv6 uses a random ULA /48 per installation
+and a /56 per region. Publish AAAA records only after testing public
+reachability. If Cilium is used, reserve a unique cluster ID per region.
 
 ## 10. Data availability and recovery
 
-Define the maximum tolerable data loss (RPO) and time to restore usable
-service (RTO) for each supported topology. Agree on targets before testing
-and publish measured results with the hardware, data size and workload.
-Include reconnects and pending work in the measurements. A database
-promotion alone does not establish service recovery.
+Each supported topology needs two targets: the most data it can afford to lose
+(RPO) and how long restoring usable service may take (RTO). Agree on them
+before testing, then publish the measured results with the hardware, data size
+and workload. Measurements include reconnects and pending work, because a
+promoted database doesn't by itself mean the service has recovered.
 
 ### PostgreSQL and object storage
 
-Keep PostgreSQL 16 through the migration. Test the chosen CNPG, Barman,
-cert-manager and Kubernetes versions together. Schedule a separate major
-upgrade after validating [the upgrade path](https://cloudnative-pg.io/docs/1.30/postgres_upgrades/).
+PostgreSQL stays at version 16 through the migration. The chosen CNPG, Barman,
+cert-manager and Kubernetes versions are tested together. A major upgrade is
+scheduled separately, after validating [the upgrade
+path](https://cloudnative-pg.io/docs/1.30/postgres_upgrades/).
 
 | Profile | Database and objects | Recovery |
 |---|---|---|
@@ -851,53 +930,57 @@ upgrade after validating [the upgrade path](https://cloudnative-pg.io/docs/1.30/
 | Production on one node | One CNPG instance, Garage or external S3 | Off-host base backups, WAL archive and object versions. Rebuild the node or restore elsewhere. |
 | Production with HA | Three CNPG instances spread across failure domains, three-node Garage with replication factor three or resilient external storage | Test database promotion, object quorum, replacement of lost replicas and whole-service recovery after node loss. |
 
-- For HA, test [synchronous replication](https://cloudnative-pg.io/docs/1.30/replication/)
-  with `method: any`, `number: 1` and `dataDurability: required`.
-  Writes may block without an eligible standby. Acknowledgement by one
-  standby cannot guarantee that the surviving promotion candidate is current.
-  Test [failover quorum](https://cloudnative-pg.io/docs/1.30/failover/#failover-quorum-quorum-based-failover)
-  and refuse unsafe promotion during partitions. Measure detection,
+- For HA, test [synchronous
+  replication](https://cloudnative-pg.io/docs/1.30/replication/) with `method:
+  any`, `number: 1` and `dataDurability: required`. Writes may block without
+  an eligible standby, and acknowledgement by one standby doesn't guarantee
+  that the surviving promotion candidate is current. Test [failover
+  quorum](https://cloudnative-pg.io/docs/1.30/failover/#failover-quorum-quorum-based-failover)
+  too, and refuse unsafe promotion during partitions. Measure detection,
   shutdown, promotion and application reconnection under load.
-- Connect migrations directly to the `-rw` Service. If connection pressure
-  warrants PgBouncer, start in session mode and test asyncpg prepared
+- Migrations connect directly to the `-rw` Service. If connection
+  pressure warrants PgBouncer, start in session mode and test asyncpg prepared
   statements and [advisory locks](../backend/app/db/partitions.py#L58).
-- Select class and size per volume. Use `local-path` for single-node or dev
-  with free-space alerts. For HA select tested node-local LVM or ZFS with
-  database replication, or a provider CSI driver. Avoid introducing Ceph or
-  Longhorn. Verify capacity limits, expansion, snapshots and actual placement.
-  Replicas on the same physical host share its failure risk. Keep backups in
-  a separate failure domain.
-- Migrate the current Alpine StatefulSet by [logical import](https://cloudnative-pg.io/docs/1.31/database_import/)
-  with `initdb.import` and `type: microservice` or a rehearsed dump and
+- Class and size are chosen per volume. `local-path` suits single-node and dev
+  installs, with free-space alerts. For HA, use tested node-local LVM or ZFS
+  with database replication, or a provider CSI driver, and avoid introducing
+  Ceph or Longhorn. Verify capacity limits, expansion, snapshots and actual
+  placement. Replicas on the same physical host share its failure risk, and
+  backups belong in a separate failure domain.
+- The Alpine StatefulSet moves by [logical
+  import](https://cloudnative-pg.io/docs/1.31/database_import/) with
+  `initdb.import` and `type: microservice`, or by a rehearsed dump and
   restore. Allow for musl/glibc collation differences. Verify extensions,
-  indexes, row counts, sequences and schema head. Measure the outage on a
-  realistic copy. Retain the original volume offline. Switching back after
-  writes begin requires reconciliation.
-- Rehearse recovery from corruption into a new cluster at a chosen time.
-  Reconcile attachment references against object versions at that time.
-  Keep independent copies even with replication and snapshots.
+  indexes, row counts, sequences and schema head, and measure the outage on a
+  realistic copy. Keep the original volume offline. Once writes begin,
+  switching back requires reconciliation.
+- Rehearse recovery from corruption into a new cluster at a chosen time, and
+  reconcile attachment references against object versions from that time.
+  Replication and snapshots don't replace independent copies.
 
 ### Dragonfly and application recovery
 
-Spread HA edge, frontend, API, gateway and worker replicas across nodes.
-Reserve enough capacity to run after losing one node. Verify that only one
-scheduler can enqueue periodic work during rescheduling. Check scanner
-availability, search reindexing and voice recovery separately. Identify
-which features remain unavailable when a dependency fails.
+In an HA installation, edge, frontend, API, gateway and worker replicas are
+spread across nodes, with enough spare capacity to run after losing one. While
+the scheduler is being rescheduled, only one may enqueue periodic work.
+Scanner availability, search reindexing and voice recovery are checked
+separately, and the results should say which features stay unavailable when a
+dependency fails.
 
-[Today's single Dragonfly replica](../deploy/kubernetes/stack.py#L291-L306)
-is a failure point for all writers. Keep snapshots for Community and
-single-node Production. For HA, require a replicated service with a stable
-endpoint and verified isolation of the old primary. Evaluate an existing
-service or the [Dragonfly operator](https://github.com/dragonflydb/dragonfly-operator)
-only for this topology. Reject HA if two independent stores can issue active
-leases during a partition.
+[Today's single Dragonfly replica](../deploy/kubernetes/stack.py#L291-L306) is
+a failure point for all writers. Community and single-node Production keep
+using snapshots. HA requires a replicated service with a stable endpoint and
+verified isolation of the old primary. An existing service or the [Dragonfly
+operator](https://github.com/dragonflydb/dragonfly-operator) should be
+evaluated only for this topology. If two independent stores can issue active
+leases during a partition, the setup isn't HA and must be rejected.
 
-1. On uncertain renewal, the [worker lease](../backend/app/core/snowflake.py#L150-L193)
-   stays lost. Stop affected consumers and restart or safely reacquire leases
-   in the [API](../backend/app/main.py#L125-L150) and [workers](../backend/app/tasks.py#L240-L260).
-   Preserve the full quarantine. A successful ping or liveness probe alone
-   cannot restore readiness.
+1. On uncertain renewal, the
+   [worker lease](../backend/app/core/snowflake.py#L150-L193) stays lost. Stop
+   affected consumers and restart or safely reacquire leases in the
+   [API](../backend/app/main.py#L125-L150) and
+   [workers](../backend/app/tasks.py#L247-L278). Preserve the full quarantine.
+   A successful ping or liveness probe alone cannot restore readiness.
 2. Inventory each Taskiq task's durable source, retry and deduplication rules.
    Add reconciliation for work that cannot be lost. Exercise pending,
    published and partially completed tasks, including email, media scans,
@@ -913,10 +996,10 @@ leases during a partition.
 
 ### Portable encrypted recovery set
 
-Use a versioned archive for scheduled backups, maintenance and moving from
-Community to Production. Continuous PostgreSQL backup complements this
-archive. The [existing backup boundary](operator.md#backup-and-restore-boundary)
-applies to the whole instance.
+Scheduled backups, maintenance and moves from Community to Production all use
+the same versioned archive. Continuous PostgreSQL backup complements it. The
+[existing backup boundary](operator.md#backup-and-restore-boundary) applies to
+the whole instance.
 
 1. For a consistent set, enter maintenance, block new requests and uploads,
    drain or expire outstanding presigned writes, stop the scheduler, API,
@@ -948,10 +1031,11 @@ applies to the whole instance.
 
 ## 11. Installer and updates
 
-Use Python, Typer and Rich with line-based prompts, hidden secret entry
-and plain output suitable for SSH, scripts and screen readers. Keep prompts
-separate from validated commands. Share the models between interactive
-setup, unattended use and optional infrastructure projects.
+The installer uses Python, Typer and Rich. Prompts are line-based with hidden
+secret entry, and plain output works over SSH, in scripts and with screen
+readers. Prompts stay separate from the validated commands underneath, so
+interactive setup, unattended use and the optional infrastructure projects all
+share the same models.
 
 | Area | Proposed commands |
 |---|---|
@@ -964,52 +1048,58 @@ setup, unattended use and optional infrastructure projects.
 | Migration | `migrate from-setup`, `migrate compose-to-kubernetes`, `dev migrate-db` |
 | Distribution | `images export`, `images import`, `upgrade --auto` |
 
-- Community uses one `.env`. Production uses versioned `kaede.yaml` for
-  non-secret topology and references to credentials. Import existing files
-  without losing operator settings or silently changing an established
-  domain. Retain the compatibility environment during migration.
-- `--config` selects an input file. `--non-interactive` reports all missing
-  fields together. `--yes` confirms an otherwise valid plan. `--output json`
-  and distinct exit codes identify validation, preflight, failed rollouts,
-  successful rollback and manual recovery. Redact sensitive data in every
-  output mode, including `--debug`.
-- Allow rotation only for keys with a tested transition. Preserve
-  `KAEDE_SECRET_KEY` and `KAEDE_SAFETY_EVIDENCE_KEY` through upgrades.
-  Export root material only through a protected recovery procedure.
+- Community uses one `.env`. Production uses a versioned `kaede.yaml` for
+  non-secret topology and references to credentials. Importing existing files
+  must not lose operator settings or silently change an established domain.
+  The compatibility environment is kept during migration.
+- `--config` selects an input file, `--non-interactive` reports all missing
+  fields together, and `--yes` confirms an otherwise valid plan. `--output
+  json` and distinct exit codes tell apart validation, preflight, failed
+  rollouts, successful rollback and manual recovery. Every output mode redacts
+  sensitive data, including `--debug`.
+- Only keys with a tested transition can be rotated. `KAEDE_SECRET_KEY` and
+  `KAEDE_SAFETY_EVIDENCE_KEY` are preserved through upgrades. Root material
+  can be exported only through a protected recovery procedure.
 - `doctor` checks DNS, reachability, certificates, disk, clock skew, actual
-  readiness, schema head, backup age, queue health and voice connectivity.
-  Report ready replicas per pool, backlog and oldest pending job per role,
-  active video slots and scanner health. Resolve `logs <role>` to its pool.
-  Explain a failed check and name the next command. Support bundles exclude
-  credentials, private media and signed URLs.
+  readiness, schema head, backup age, queue health and voice connectivity. It
+  also reports ready replicas per pool, backlog and oldest pending job per
+  role, active video slots and scanner health. A failed check comes with an
+  explanation and the next command to run. `logs <role>` finds the right pool
+  by itself. Support bundles exclude credentials, private media and signed
+  URLs.
 
 ### Packaging and update channels
 
-Distribute signed [PyApp](https://ofek.dev/pyapp/latest/config/installation/)
-binaries for Linux amd64 and arm64, macOS and Windows management clients,
-plus `uv tool install kaedectl`. Provide a pinned bootstrap script that
-verifies the CLI before execution. Bundle the interpreter, locked base
-dependencies and runtime assets. Measure download size and clean first-run
-time. Test outside Git with empty caches and networking disabled before
-claiming offline startup. Document Docker, kubectl and optional Pulumi
-tool requirements separately. Fetch verified provider tools only for
-infrastructure operations.
+`kaedectl` is distributed as signed
+[PyApp](https://ofek.dev/pyapp/latest/config/installation/) binaries for Linux
+amd64 and arm64, with macOS and Windows management clients, and through `uv
+tool install kaedectl`. A pinned bootstrap script verifies the CLI before
+running it. The binaries bundle the interpreter, locked base dependencies and
+runtime assets.
 
-Replace Git fast-forwards with the signed release channel. Preserve
-[notification-only operation](operator.md#scheduling-and-notices), intervals,
-jitter, backup hooks and one local notice per revision. Inspect signed
-metadata without running candidate code. Keep the source hash for
-[notice deduplication](../backend/app/admin/update_notices.py#L16-L22) and
-show the version and correct operator commands separately. `upgrade --auto`
-applies compatible releases only. Send maintenance or review notices for
-everything else. Keep `deploy --build` and local K3s imports for forks.
+Measure the download size and the first run on a clean machine. Before
+claiming offline startup, test outside Git with empty caches and networking
+disabled. Docker, kubectl and optional Pulumi requirements are documented
+separately, and verified provider tools are fetched only for infrastructure
+operations.
+
+A signed release channel replaces Git fast-forwards. [Notification-only
+operation](operator.md#scheduling-and-notices), intervals, jitter, backup
+hooks and one local notice per revision all carry over. Signed metadata is
+inspected without running candidate code. The source hash is kept for [notice
+deduplication](../backend/app/admin/system_notices.py#L128-L140), while the
+version and the correct operator commands are shown separately. `upgrade
+--auto` applies compatible releases only, and everything else produces a
+maintenance or review notice. Forks can keep using `deploy --build` and local
+K3s imports.
 
 ## 12. Single-region release
 
-Run these eight workstreams in parallel against one release candidate.
-Agree first on the service catalog, signed release format, capability
-records and backup format. Use fixtures until real artifacts are available.
-Integrate and test them together before publication.
+These eight workstreams run in parallel against one release candidate. The
+service catalog, signed release format, capability records and backup format
+have to be agreed first. Until real artifacts exist, each workstream uses
+fixtures. Everything is then integrated and tested together before
+publication.
 
 | Workstream | Deliverable and acceptance criteria |
 |---|---|
@@ -1024,35 +1114,38 @@ Integrate and test them together before publication.
 
 ### Release decisions and evidence
 
-- Record minimum and recommended CPU, memory, disk and bandwidth per
-  topology. Use representative concurrent clients, message rates, uploads
-  and calls. Report latency, resource headroom, reconnect time and upgrade
-  interruption with the measured load. Account for optional services.
-- Resolve the edge implementation, HA broker isolation and task recovery
-  rules from the tests in sections 9 and 10. Publish a supported combination
-  matrix for provider, storage, networking, add-ons and versions. Block
-  unsupported combinations during planning.
+- Record minimum and recommended CPU, memory, disk and bandwidth per topology,
+  using representative concurrent clients, message rates, uploads and calls.
+  Report latency, resource headroom, reconnect time and upgrade interruption
+  with the measured load, and account for optional services.
+- The tests in sections 9 and 10 settle the edge implementation, HA broker
+  isolation and task recovery rules. Publish the supported combinations of
+  provider, storage, networking, add-ons and versions, and block unsupported
+  ones during planning.
 - Review the threat model and recovery instructions alongside each feature.
-  Exercise compromised signing credentials, registry loss, lost host,
-  corrupt storage, leaked or missing secrets and interrupted upgrades.
-  Require an offline root-key recovery drill. Loss of all copies of a
+  Exercise compromised signing credentials, registry loss, a lost host,
+  corrupt storage, leaked or missing secrets and interrupted upgrades. An
+  offline root-key recovery drill is required, because losing every copy of a
   required decryption key can make data permanently unreadable.
 - Update the README, operator, setup, development and architecture guides
-  with the corresponding workflows before release. Document limits and
-  recovery steps for each profile. Keep the old scripts and Make wrappers
-  for a deprecation cycle. Retire them after verified migration coverage and
-  a documented fallback. Multi-region work has no bearing on retirement.
+  before release, with limits and recovery steps for each profile. The old
+  scripts and Make wrappers stay for a deprecation cycle. They're retired
+  after verified migration coverage and a documented fallback, regardless of
+  multi-region work.
 
 ## 13. Multi-region Production (future)
 
-Start this work when a second region has a defined recovery goal and an
-operator who can run a failover drill. Keep one independent cluster per
-region, **one region accepting writes** and warm standbys. Application
-requests travel to the active region. Distant users still pay that round trip.
-Regional voice can be evaluated separately. No first-release installation
-needs the cross-region services below. Future `kaedectl region add`,
-`region status` and `region promote` commands should reuse the same platform
-and deployment engine per region. Keep them out of the initial CLI.
+This work starts when a second region has a defined recovery goal and an
+operator who can run a failover drill. The design keeps one independent
+cluster per region, with **one region accepting writes** and the others as
+warm standbys. Application requests always travel to the active region, so
+distant users still pay for that round trip. Regional voice can be evaluated
+separately.
+
+Nothing in the first release needs the cross-region services below. Future
+`kaedectl region add`, `region status` and `region promote` commands should
+reuse the same platform and deployment engine per region, but they stay out of
+the initial CLI.
 
 ```mermaid
 flowchart TB
@@ -1077,36 +1170,40 @@ flowchart TB
 
 ### Private links and traffic steering
 
-Use an existing private link where available. For independent providers,
-test [NetBird site-to-site networks](https://docs.netbird.io/use-cases/remote-access/site-to-site)
-with two routing peers per region. Advertise only the private load-balancer
-pools from section 9. Route database replication, optional Garage
-RPC, secret-store replication, voice control, webhooks and metrics through
-explicit rules. Masquerading hides the original address, so authenticate
-replication with TLS client certificates. Pods need no NetBird client.
+Use an existing private link where there is one. For independent providers,
+test [NetBird site-to-site
+networks](https://docs.netbird.io/use-cases/remote-access/site-to-site) with
+two routing peers per region, advertising only the private load-balancer pools
+from section 9. Pods need no NetBird client. Database replication, optional
+Garage RPC, secret-store replication, voice control, webhooks and metrics each
+get an explicit rule. Masquerading hides the original address, so replication
+authenticates with TLS client certificates.
 
 Test peer loss in both directions, route priorities, large transfers and TCP
-MSS clamping at the measured tunnel MTU. Compare hosted and self-hosted
-management, including current licensing for redundant management servers.
-Test existing tunnels, fresh handshakes and route changes during a management
-outage. Revisit Cluster Mesh only if direct node reachability is available.
+MSS clamping at the measured tunnel MTU. Then take management offline and test
+existing tunnels, fresh handshakes and route changes. Compare hosted and
+self-hosted management, including current licensing for redundant management
+servers. Cluster Mesh is worth revisiting only if direct node reachability is
+available.
 
-Start with an operator-controlled DNS change at the current provider. For
+DNS can start as an operator-controlled change at the current provider. For
 more routing control, evaluate two or more PowerDNS authoritative servers in
-separate failure domains. Limit `chat.example.com` answers to the active
-region. Health checks may choose among its addresses. They must never promote
-a standby, even when all addresses fail. Test the all-down response.
-Update the active record through the DNS provider API only as part of the
+separate failure domains. `chat.example.com` should only ever resolve to the
+active region. Health checks may choose among that region's addresses, but
+they must never promote a standby, even when all addresses fail. Test what
+happens when everything is down.
+
+The active record is updated through the DNS provider API only as part of the
 controlled switch below. Include media and enabled push hostnames in the
-cutover and check every authoritative server.
+cutover, and check every authoritative server.
 
 - With [PowerDNS Lua records](https://doc.powerdns.com/authoritative/lua-records/index.html),
   enable Lua only for trusted zones. DNSSEC for these dynamic records
   requires live signing. Rehearse key rotation, delegation and fallback to
   static records with a valid chain.
 - Probe each ingress directly with the production host and TLS name. Route
-  `/health/ready` explicitly to the [API](../backend/app/main.py#L354)
-  before the [SPA fallback](../deploy/Caddyfile#L60). Require the expected
+  `/health/ready` explicitly to the [API](../backend/app/main.py#L366-L382)
+  before the [SPA fallback](../deploy/Caddyfile#L60-L62). Require the expected
   readiness response. Test a failed API while the frontend still serves HTML.
 - Try `ifurlup` for ingress and `ifportup` for voice signaling alongside
   real media probes. Test 30–60 second TTLs across authoritative servers,
@@ -1116,33 +1213,37 @@ cutover and check every authoritative server.
 
 ### State and recovery limits
 
-Use [CloudNativePG replica clusters](https://cloudnative-pg.io/docs/1.31/replica_cluster/)
-with a distributed `spec.replica` topology. Start with three database
-instances in the active region and one to three per standby. Match roles
-and credentials, test streaming and recovery from the WAL archive, and
-give each region a separate archive destination. Verify backup access
-after losing the source region. Replicas can copy corruption, so retain
-independent backups and rehearse point-in-time recovery.
+PostgreSQL uses [CloudNativePG replica
+clusters](https://cloudnative-pg.io/docs/1.31/replica_cluster/) with a
+distributed `spec.replica` topology. Start with three database instances in
+the active region and one to three per standby. Match roles and credentials,
+test streaming and recovery from the WAL archive, and give each region a
+separate archive destination. Backups must be reachable after losing the
+source region. Replicas can copy corruption, so independent backups and
+rehearsed point-in-time recovery are still needed.
 
-Before choosing the storage design, compare external S3 replication with
-Garage spread across regions. Measure write latency, quorum after region
-loss, replication lag and delete propagation. Check database references
-against recoverable object versions, including private media. For Infisical,
-test restoring its own database and offline root keys into an inactive
-standby. Check licensing before using [Infisical multi-region replication](https://infisical.com/docs/self-hosting/guides/replication).
+For objects, compare external S3 replication with Garage spread across regions
+before choosing a design. Measure write latency, quorum after region loss,
+replication lag and delete propagation, and check database references against
+recoverable object versions, including private media. For Infisical, test
+restoring its own database and offline root keys into an inactive standby.
+Check licensing before using [Infisical multi-region
+replication](https://infisical.com/docs/self-hosting/guides/replication).
 
-Set recovery time and allowable data loss separately for PostgreSQL, objects,
-secrets and queued work. Apply section 10's Dragonfly recovery checks. Verify
-worker leases, pending jobs and duplicate handling before resuming delivery.
-Database lag alone cannot establish how much application data might be lost.
+Recovery time and allowable data loss are set separately for PostgreSQL,
+objects, secrets and queued work. Database lag alone can't tell you how much
+application data might be lost. Section 10's Dragonfly recovery checks apply
+here too: verify worker leases, pending jobs and duplicate handling before
+resuming delivery.
 
 ### Switching regions
 
-Keep promotion manual. Serialize deployments and promotions across management
-hosts. Record the active region, last completed step and evidence outside
-both clusters. A link failure should raise an alert and leave the writer
-unchanged. Kaede has one federation identity, so a second live sender can
-affect peers even while the old region is absent from public DNS.
+Promotion stays manual. Kaede has one federation identity, so a second live
+sender can affect peers even while the old region is absent from public DNS. A
+link failure should therefore raise an alert and leave the writer unchanged.
+Deployments and promotions are serialized across management hosts, and the
+active region, last completed step and evidence are recorded outside both
+clusters.
 
 **Planned switchover**
 
@@ -1169,32 +1270,40 @@ affect peers even while the old region is absent from public DNS.
 
 **Returning to service and failback**
 
-Start the target in maintenance mode, verify one writable database and one
-authorized sender, then test logins, a write, attachment access, worker
-processing and gateway reconnection through the target edge. With cold
-Dragonfly, test fresh identification and full state synchronization.
-Switch DNS and open traffic only after these checks pass. Keep former
-writers and outbound delivery disabled at the old site. After disaster
-promotion, rebuild it as a replica before reconnecting it.
-Once the new region has accepted writes, use a fresh planned switchover
-to move back. Rehearse failure mid-promotion, stale clients, an isolated
-writer returning and failback with a federation peer checking for duplicates.
+Start the target in maintenance mode and verify that there's one writable
+database and one authorized sender. Through the target edge, test logins, a
+write, attachment access, worker processing and gateway reconnection. If
+Dragonfly is cold, also test fresh identification and full state
+synchronization. Only after all of this passes, switch DNS and open traffic.
+
+Keep former writers and outbound delivery disabled at the old site. After a
+disaster promotion, rebuild it as a replica before reconnecting it. Once the
+new region has accepted writes, moving back takes a fresh planned switchover.
+Rehearse failure mid-promotion, stale clients, an isolated writer returning,
+and failback with a federation peer checking for duplicates.
 
 ### Regional voice
 
-Kaede already supports [regional Cinnamon endpoints](administration-and-developer-portals.md#voice-and-video-rtc).
-For built-in voice, compare independent LiveKit deployments with regional
-Redis and `lk-<region>` names against [LiveKit's distributed routing](https://docs.livekit.io/transport/self-hosting/distributed/).
-Size each room for one node. Verify signaling, TURN and media paths across
-regions before assuming any media relay or latency benefit. Built-in
-[production settings](../backend/app/core/settings.py#L1206-L1216) and
-[federation validation](../backend/app/voice/service.py#L173-L204) currently
-require the authority host. Define how to authenticate regional endpoints
-and reject arbitrary URLs before issuing grants for these names.
+Kaede already supports [regional Cinnamon
+endpoints](administration-and-developer-portals.md#voice-and-video-rtc). For
+built-in voice there are two options to compare: independent LiveKit
+deployments with regional Redis and `lk-<region>` names, or [LiveKit's
+distributed
+routing](https://docs.livekit.io/transport/self-hosting/distributed/). Each
+room must be sized for one node. Don't assume any media relay or latency
+benefit until signaling, TURN and media paths have been verified across
+regions.
 
-[Room placement](../backend/app/voice/livekit.py#L151) persists the endpoint
-and credentials. Rejoining can fail when the saved endpoint is unreachable.
-Define how to isolate an old room, reassign it once, issue fresh tokens and
-ignore late webhooks. Test concurrent rejoins, moderation, encrypted calls
-and recovery after losing a voice region. Measure heartbeat detection, DNS
-refresh, backoff and full reconnects on web, desktop and mobile clients.
+The built-in [production
+settings](../backend/app/core/settings.py#L1206-L1216) and [federation
+validation](../backend/app/voice/service.py#L173-L204) currently require the
+authority host. Before issuing grants for regional names, define how to
+authenticate regional endpoints and reject arbitrary URLs.
+
+[Room placement](../backend/app/voice/livekit.py#L205-L221) persists the endpoint
+and credentials, so rejoining can fail when the saved endpoint is unreachable.
+The design has to say how to isolate an old room, reassign it once, issue
+fresh tokens and ignore late webhooks. Test concurrent rejoins, moderation,
+encrypted calls and recovery after losing a voice region. Measure heartbeat
+detection, DNS refresh, backoff and full reconnects on web, desktop and mobile
+clients.

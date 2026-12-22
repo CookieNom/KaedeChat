@@ -84,10 +84,10 @@ Vault format 2 encrypts a monotonic sequence and its parent-chain commitment
 inside the portable state, and binds the same sequence into the AES-GCM
 authenticated data. The server keeps only an append-only 32-byte digest per
 envelope revision. Clients extend those digests with the domain-separated chain
-`R_n = SHA256(R_(n-1) || u64BE(n) || D_n)` and require the latest decrypted
-state to authenticate the exact computed `R_(n-1)`. That detects a
-higher-numbered stale fork, a lower revision, a changed digest at the same
-revision, and a relabeled sequence.
+`R_n = SHA256("kaede-account-vault-chain-v2\0" || R_(n-1) || u64BE(n) || D_n)`
+and require the latest decrypted state to authenticate the exact computed
+`R_(n-1)`. That detects a higher-numbered stale fork, a lower revision, a
+changed digest at the same revision, and a relabeled sequence.
 
 Each native client stores its last confirmed revision, digest, and chain root
 in platform-protected storage under a hashed account label. This checkpoint
@@ -153,11 +153,12 @@ existing activation permissions. Every participant's instance must advertise
 
 ### Turning encryption off in a DM
 
-This works only for DMs and group DMs where everyone is on the same instance.
-Open encryption settings from the conversation header on web, or conversation
-settings on mobile, and choose **Request to turn off encryption**. Every
-current participant must agree within 24 hours. A membership change cancels
-the request, and any active call must end first.
+This works only for DMs and group DMs where everyone is on the same instance
+and no bot is in the conversation. Open encryption settings from the
+conversation header on web, or conversation settings on mobile, and choose
+**Request to turn off encryption**. Every current participant must agree within
+24 hours. A membership change cancels the request, and any active call must end
+first.
 
 The conversation still appears once in the inbox. A dated divider marks where
 server-readable messages begin. Earlier messages stay in their original MLS
@@ -355,14 +356,14 @@ display. A future preview must encrypt its bytes separately and describe the
 relationship only inside the manifest.
 
 Servers authorize, quota, store, federate, cache, and delete ciphertext. They
-don't MIME-sniff, decode, derive previews, or claim to malware-scan it. Clients
-don't yet label encrypted files as unscanned or warn before opening risky
-ones, so only open attachments from sources you trust. Automatic link previews
-are off for decrypted text. Your device can recognize a guild or application
-invitation and show its home domain. Opening its preview shares the invite
-reference with your server, which can contact the invitation's home server.
-For a federated guild invitation, that server can also receive your account ID.
-Joining a guild or installing an application takes a separate action.
+don't MIME-sniff, decode, derive previews, or claim to malware-scan it.
+Clients don't yet label encrypted files as unscanned or warn before opening
+risky ones, so only open attachments from sources you trust. Automatic link
+previews are off for decrypted text. Your device can still recognize a guild
+or application invitation and show its home domain. If you open its preview,
+your server receives the invite reference and may contact the invitation's
+home server. For a federated guild invitation, that server can also receive
+your account ID. Previewing never joins the guild or installs the application.
 
 ## Voice and video
 

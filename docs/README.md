@@ -17,10 +17,11 @@ Choose a guide by what you want to do. First-time server setup lives in the
 | Configure/test calls and screen sharing | [Media quality and call routing](screen-sharing-quality.md) |
 | Configure mobile notification delivery | [Mobile push](mobile-push.md) |
 | Run a local development cluster and checks | [Development guide](development.md) |
-| Build and release native clients | [Desktop](../desktop/README.md) · [Mobile](../mobile/README.md) · [iOS signing](ios-release.md) |
+| Build and release native clients | [Desktop](../desktop/README.md) · [Mobile](../mobile/README.md) · [Client releases](../desktop/docs/releasing.md) |
 | Translate the interface | [Localization guide](localization/README.md) |
 | Publish the Python SDK | [SDK release guide](../sdk/python/RELEASING.md) |
-| Deploy an existing bridge bot | [Discord bridge](../official-bots/discord-bridge/README.md) |
+| Bridge channels with Discord | [Discord bridge](../official-bots/discord-bridge/README.md) |
+| Watch Jellyfin movies and TV together in a call | [Jellyfin movie nights](../official-bots/jellyfin/README.md) |
 
 [AV1 encryption notes](av1-e2ee/README.md) accompany an experimental test harness.
 They are not deployment instructions or a claim of production interoperability.

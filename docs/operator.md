@@ -185,21 +185,10 @@ not download models at runtime.
 ### Mobile push
 
 Closed-app notifications go through the public Kaede relay by default
-(`KAEDE_PUSH_RELAY_ENABLED=true`), with no Firebase credential needed. Set it
-to `false` to stop sending wakes. The relay URL and logical origin are pinned
-separately because `push.kaede.chat` serves transport for the `kaede.chat`
-signing authority. Your home keeps only opaque subscriptions and wake
-secrets.
-
-Only the relay operator sets `KAEDE_PUSH_RELAY_SERVICE_ENABLED=true`,
-`KAEDE_PUSH_RELAY_FCM_SERVICE_ACCOUNT_B64`, and, for iOS calling,
-`KAEDE_PUSH_RELAY_APNS_KEY_B64`, `KAEDE_PUSH_RELAY_APNS_KEY_ID`,
-`KAEDE_PUSH_RELAY_APNS_TEAM_ID`, and `KAEDE_PUSH_RELAY_APNS_TOPIC`. These must
-reach relay workers only, never API processes, clients, logs, or other homes.
-
-`KAEDE_PUSH_ENABLED` enables direct FCM for a separately signed custom app; it
-doesn't notify the official app. See [mobile push delivery](mobile-push.md)
-for the data flow, privacy, E2EE behavior, and custom builds.
+(`KAEDE_PUSH_RELAY_ENABLED=true`). You don't need a Firebase credential, and
+your home keeps only opaque subscriptions and wake secrets. Set it to `false`
+to stop sending wakes. See [mobile push delivery](mobile-push.md) for the full
+settings, custom apps, relay operation, and what each party can see.
 
 ### Verified mobile links
 
@@ -225,7 +214,8 @@ Set the same `KAEDE_EDGE_SECRET` in `.env` and in the nginx
 
 Each role gets its own Secret rather than the whole `.env`:
 
-- The internal edge gets only the domain and the two edge credentials.
+- The internal edge gets only the domain, the two edge credentials, and two
+  voice routing settings.
 - API and worker processes get LiveKit credentials, but no Garage admin or
   host-edge secrets.
 - The preflight Job gets the complete configuration.
@@ -271,11 +261,12 @@ Configure CORS in the provider's bucket settings:
 Never make a bucket public. Kaede rejects redirects and, in production, HTTP
 endpoints. The endpoint must be reachable from pods, not just the host
 (`host.k3d.internal` works from k3d, but browsers need a public URL).
-Virtual-hosted addressing needs bucket and host names without dots. B2 needs
-an S3-compatible application key and uses path-style URLs like
+Virtual-hosted addressing needs bucket names without dots and a DNS endpoint.
+B2 needs an S3-compatible application key and uses path-style URLs like
 `https://s3.<region>.backblazeb2.com/<bucket>`. See
 [AWS S3 request addressing](https://docs.aws.amazon.com/AmazonS3/latest/userguide/VirtualHosting.html)
-and [Backblaze's S3-compatible API](https://www.backblaze.com/apidocs/introduction-to-the-s3-compatible-api).
+and
+[Backblaze's S3-compatible API](https://www.backblaze.com/apidocs/introduction-to-the-s3-compatible-api).
 
 `storage-init` checks all three buckets before the API and workers start and
 fails on bad credentials, missing buckets, or an unreachable provider.
@@ -287,31 +278,36 @@ it needs that rule.
 
 ### Attachment deduplication
 
-Apply the database migration and upgrade the API, media gate and all workers
-together. Stop old workers before accepting uploads. Older cleanup jobs can
-delete a shared object while other attachments still need it.
+When the same file is uploaded to messages more than once, Kaede stores a
+single copy of it and its renditions. This applies to clean, unencrypted
+uploads on your own instance. Encrypted files, report evidence, public assets,
+and remote caches are never shared. Every upload is still scanned and still
+counts toward its owner's quota.
 
-Kaede automatically shares identical clean local message uploads and matching
-renditions. Each upload still counts toward its owner's quota and goes through
-scanning. Encrypted files, report evidence, public assets and remote caches
-stay separate. Keep the scheduler running. Unreferenced objects have a
-15-minute grace period after retirement, and failed deletions are retried.
+**Upgrading to this feature:** apply the database migration and upgrade the
+API, media gate, and all workers together. Stop the old workers before you
+accept uploads again, because their cleanup jobs can delete a shared object
+that other attachments still need.
 
-Every five minutes the scheduler checks up to 2,000 local attachment records
-and attempts to migrate up to 20 existing duplicates. Each migration verifies
-the original, copies the file and matching renditions into shared storage,
-then queues the old keys for cleanup. Allow temporary extra space and provider
-read charges. After a full pass, the scheduler waits six hours before checking
-again for skipped or failed files.
+Keep the scheduler running, since it handles cleanup and migrates older
+duplicates. An object nobody references is deleted after a 15-minute grace
+period, and failed deletions are retried. Every five minutes the scheduler
+checks up to 2,000 local attachment records and tries to migrate up to 20
+duplicates. For each one it verifies the original, copies the file and its
+renditions into shared storage, and queues the old keys for cleanup. That
+takes some extra space for a while and may incur read charges from your
+provider. After a full pass it waits six hours before looking again for
+skipped or failed files.
 
-To speed up migration during low traffic, run an additional batch:
+To get through a backlog faster, run an extra batch when traffic is low:
 
 ```sh
 make exec SERVICE=api COMMAND='kaede deduplicate-media --limit 100'
 ```
 
-The administration overview counts active managed files and renditions,
-excluding crosspost copies, pending cleanup and provider version history.
+The totals in the administration overview include active managed files and
+renditions. They leave out crosspost copies, pending cleanup, and old versions
+kept by the provider.
 
 ### Changing storage backends
 
@@ -336,24 +332,28 @@ five-minute timeout limits; the main host stays at 2 MiB. If you raise
 
 ### Video playback copies
 
-The Taskiq worker converts scanned, unencrypted chat videos to H.264/AAC MP4
-in the private derived bucket. Keep FFmpeg with libx264 and zscale, nice,
-prlimit and writable temporary storage available to workers. The supplied
-backend image includes these tools. Clients can play and save the original
-while conversion runs. Older videos enter the queue on authorized access.
+Workers convert unencrypted chat videos to H.264/AAC MP4 after they've been
+scanned, and store the result in the private derived bucket. People can play
+and save the original while that runs. Older videos are queued the next time
+someone with access opens them. Encrypted videos are never converted.
 
-Each worker process handles one video at a time. Set
-`KAEDE_MEDIA_VIDEO_ENCODE_SLOTS` consistently across workers to cap concurrent
-jobs per instance (default 2, maximum 16, 0 pauses conversion). Allow up to
-356 MiB of temporary disk per active encode. Videos above 256 MiB, 4096×2304
-pixels or 20 minutes, and jobs exceeding resource limits retain source playback.
-Check worker logs for `video_encode_failed` and `video_queue_poll_failed`.
+Workers need FFmpeg with libx264 and zscale, nice, and prlimit, all of which
+the supplied backend image includes. They also need writable temporary
+storage.
 
-Only the attachment origin encodes video. Peers advertising `media-h264/1`
-receive signed availability notices and fetch playback copies on demand
-through the authenticated remote media cache. Original downloads also carry
-availability information to recover missed notices. Older peers can continue
-serving originals during rolling upgrades. Encrypted files stay source-only.
+Each worker process converts one video at a time.
+`KAEDE_MEDIA_VIDEO_ENCODE_SLOTS` caps how many run at once across the instance
+(default 2, maximum 16; 0 pauses conversion), so set the same value on every
+worker. Allow up to 356 MiB of temporary disk per active encode. Videos over
+256 MiB, 4096×2304 pixels, or 20 minutes keep playing from the original, as do
+any that hit a resource limit. If conversions aren't appearing, look for
+`video_encode_failed` and `video_queue_poll_failed` in the worker logs.
+
+With federation, only the instance where a video was uploaded converts it.
+Peers that advertise `media-h264/1` get a signed notice when the copy is ready
+and fetch it on demand through the authenticated remote media cache. Downloads
+of the original carry the same information, in case a notice was missed. Older
+peers keep serving originals, so conversion doesn't hold up a rolling upgrade.
 
 ## Upload quotas
 
@@ -411,26 +411,29 @@ hash goes to Microsoft. Ordinary E2EE attachments can't be checked, because
 the server has only ciphertext. A decrypted copy that a recipient discloses in
 a report is checked like an upload.
 
-- Images over 256 frames or 25 million total decoded pixels are rejected
-  without a provider call. This is a policy rejection, not a match, and isn't
-  retried.
+- Animations over 900 frames, 30 seconds, or 4 million pixels per frame, and
+  still images over 100 million pixels, are rejected without a provider call.
+  This is a policy rejection, not a match, and isn't retried. Large stills are
+  downscaled to 25 million pixels for hashing.
 - Images under 50 pixels in either dimension are rejected. Small eligible
   images are upscaled to 160 pixels for hashing only.
 - Provider statuses `3206` and `3208` mark the file `rejected` and delete it.
 - Other generator or provider errors fail closed and retry.
 
-Only one native decode runs at a time across the API and worker, enforced by
-`flock` on the SDK directory.
+Across the API and workers, up to four stills or short animations (64 frames or
+fewer) and one longer animation are hashed at once by default, coordinated
+through Dragonfly.
 
 ### Matches and evidence
 
 A match blocks delivery. The exact bytes are encrypted into the attachments
 bucket under `evidence/`, and a case opens under **Administration → Child
 safety** with the provider tracking ID, match flags, account details, and
-message references. Perceptual hashes aren't kept. Ordinary copies are
-removed only after evidence is preserved. Staff confirm removal or dismiss
-the case, which releases the content. Reporter-supplied evidence is marked
-unverified and doesn't prove the alleged sender uploaded those bytes. A match on it doesn't hide the original until staff confirm.
+message references. Perceptual hashes aren't kept. Ordinary copies are removed
+only after evidence is preserved. Staff confirm removal or dismiss the case,
+which releases the content. Reporter-supplied evidence is marked unverified
+and doesn't prove the alleged sender uploaded those bytes. A match on it
+doesn't hide the original until staff confirm.
 
 If object storage is down, the evidence is held encrypted in the database
 until the worker can copy and verify it. Back up the database, the evidence
@@ -470,13 +473,11 @@ provider firewall is enough; UFW isn't required.
 
 ### Local production image imports
 
-By default Docker builds images and a root-owned helper loads them into K3s's
-containerd. Install it as in
-[README step 4](../README.md#4-download-kaede-and-enable-local-image-imports).
-It takes no arguments, reads an image archive from stdin into the `k8s.io`
-namespace, and is the only sudo operation deployments and updates use. Review
-changes before reinstalling it. For several nodes or a remote cluster, use a
-registry and, if needed, an image-pull Secret.
+By default Docker builds the images and a root-owned helper loads them into
+K3s's containerd. [README step
+4](../README.md#4-download-kaede-and-enable-local-image-imports) covers
+installing it and why it needs sudo. For several nodes or a remote cluster,
+use a registry and, if needed, an image-pull Secret.
 
 ## Validate and start
 
@@ -491,11 +492,11 @@ different data.
 
 A deployment runs preflight, then the migration Job (which creates and
 bootstraps the schema on first run) before any new writer starts, then
-`storage-init`, then readiness-gated API, gateway, frontend, and edge. A
-preflight or storage-init failure stops before any new application starts.
-Application rollouts leave the loopback bridges and stateful services
-running. The topology targets a single node with local-path volumes; watch
-free disk yourself.
+`storage-init`, then readiness-gated worker, API, gateway, scheduler, edge, and
+frontend. A preflight or storage-init failure stops before any new application
+starts. Application rollouts leave the loopback bridges and stateful services
+running. The topology targets a single node with local-path volumes; watch free
+disk yourself.
 
 ## Backup and restore boundary
 
@@ -598,10 +599,10 @@ get a grace period, then reconnect. Single-node hardware, storage upgrades,
 and LiveKit replacement still cause downtime.
 
 The deployed commit is recorded only once all workloads are ready; the first
-run after enabling records the current commit. A failed compatible rollout
-restores the previous Deployment specs. Check `make status`,
-`make logs SERVICE=api`, and Job logs before retrying. Schema changes are
-never rolled back automatically.
+run after enabling redeploys the current commit, then records it. A failed
+compatible rollout restores the previous Deployment specs. Check `make status`,
+`make logs SERVICE=api`, and Job logs before retrying. Schema changes are never
+rolled back automatically.
 
 #### Online migrations
 
@@ -834,14 +835,14 @@ remote profiles and namespaces per run, after
 | `KAEDE_FEDERATION_DM_REPLICA_CACHE_MESSAGES_PER_CONVERSATION` | 250,000 |
 | `KAEDE_FEDERATION_DM_REPLICA_CACHE_BYTES_PER_CONVERSATION` | 2 GiB |
 
-The `MAX` values are hard backstops; keep per-origin values below the
-authority totals so one peer can't use everyone's capacity. Replicas normally
-keep only a rolling cache of the newest remote-authored messages, up to the
-cache targets, which must not exceed the per-conversation maximums. Local
-messages, pins, the newest message, and pending notifications are never
-evicted. Older pages load on demand from the conversation authority, with a
-Retry option if it's offline. A DM message can have at most 100 distinct
-reactions.
+The `MAX` values are hard backstops; keep per-origin values below the authority
+totals so one peer can't use everyone's capacity. Replicas normally keep only a
+rolling cache of the newest remote-authored messages, up to the cache targets,
+which must not exceed the per-conversation maximums. Local messages, pins, the
+newest message, and pending notifications are never evicted. Older pages load
+on demand from the conversation authority, with a Retry option if it's offline.
+A DM message can have at most 100 reactions in total, counting each person's
+reaction separately.
 
 #### Remote-guild replicas
 

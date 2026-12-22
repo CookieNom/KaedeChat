@@ -221,44 +221,25 @@ target can't invent or advance its authority revision.
 
 ## App Directory discovery
 
-Applications can opt in to the reviewed App Directory. A listing needs a
-published public profile, a category, one to five tags, HTTPS policy and
-support links, and an active install template. A listing that offers user
-installation also needs an active global user-install command.
+Applications can opt in to the reviewed App Directory. Listing requirements,
+review, the product page, and the App Launcher are described under
+[App Directory](administration-and-developer-portals.md#app-directory). This
+section covers what matters to API clients.
 
-Profiles can add up to five named HTTPS links, supported Discord locales, and
-localized descriptions keyed by those locales. The media carousel holds at most
-five entries, each an owned store image or an allowlisted YouTube video ID.
+A listing is never an installation grant; installing still goes through the
+portable invite and consent flow. Reviewers approve one public revision, and
+changing the public profile, install settings, or store media sends it back for
+review.
 
-Instance reviewers approve one public revision and can add it to curated
-collections. Changing the public profile, install settings, or store media sends
-the listing back for review. A listing is never an installation grant;
-installing still goes through the portable invite and consent flow.
-
-The Directory is a desktop and browser surface, opened from a server-rail
-right-click, the server menu, or Server Settings. A product page shows the
-verified origin and listing details, up to five popular global slash commands,
-up to three reviewed similar apps, the install choices, and **Copy link**.
-
-Team members can open a private preview before approval. It returns the draft
-with incomplete fields left null, plus an ordered readiness checklist, and
-never fills in placeholder content. Remote applications serve the preview
-through the management RPC, so drafts never reach the public Directory routes
-or non-members.
+The private preview returns incomplete fields as null, along with an ordered
+readiness checklist. Remote applications serve it through the management RPC,
+so drafts never reach the public Directory routes or anyone outside the team.
 
 Federated search targets one exact domain. The local instance sends a signed,
 rate-limited request to that application home and rejects any result whose
 identity, origin, filters, ordering, cursor, media, or install claims don't
 match the request. Developer target rules and instance silence/suspension rules
 apply before results are listed.
-
-The chat-bar **App Launcher** sits right of the composer on web and desktop and
-left of it on mobile. It combines recents, installed commands, reviewed
-collections, and catalog search. Its instance selector defaults to the user's
-home and can target one federated Directory authority, and responses are
-rebound to the selected origin before display. Apps without commands open the
-consent review for their active install template. Bot
-profiles use the same lookup for **Add App** and never show friendship actions.
 
 ## Portable invite links
 
@@ -427,7 +408,7 @@ Supported scopes:
 
 Supported intents follow Discord's current families, plus a few Kaede additions:
 
-- Guild-side: guild, moderation, expression, integration, webhook, invite,
+- Guild-side: guild, member, moderation, expression, integration, webhook, invite,
   voice, presence, message, reaction, typing, scheduled-event, AutoMod, and poll.
 - Direct-message: message, reaction, typing, and poll.
 - Kaede-specific: `interactions` and `guild_tasks`. The older `voice_states`,
@@ -801,6 +782,9 @@ descriptions, localization data, option counts, nesting, and total size.
 | `GET` | `/api/v1/applications/{app}/guilds/{guild}/commands/permissions` | List a guild's command permission overrides |
 | `GET/PUT` | `/api/v1/applications/{app}/guilds/{guild}/commands/{command}/permissions` | Read or replace one command's overrides in a guild |
 | `POST` | `/api/v1/bots/interactions/{interaction}/callback` | Send the one initial callback |
+| `POST` | `/api/v1/bots/interactions/{interaction}/defer` | Defer the initial response |
+| `POST` | `/api/v1/bots/interactions/{interaction}/attachments` | Upload a response attachment |
+| `GET` | `/api/v1/bots/interactions/{interaction}/attachments/{attachment}[/{variant}]` | Download an interaction attachment or a variant |
 | `GET/PATCH/DELETE` | `/api/v1/bots/interactions/{interaction}/responses/@original` | Read or mutate the original response |
 | `POST` | `/api/v1/bots/interactions/{interaction}/followups` | Create a follow-up |
 | `GET/PATCH/DELETE` | `/api/v1/bots/interactions/{interaction}/followups/{response_id}` | Read or mutate one follow-up by durable ID |

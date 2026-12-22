@@ -6,11 +6,12 @@ its generated localization classes.
 
 ## Language behavior
 
-**Settings → Language** changes the interface immediately and saves the
-choice to the account. Users can pick a language or System default, which is
-stored as `system` and resolved separately on each device. Existing accounts
-stay on English until they choose otherwise. Missing translations fall back to
-English.
+On web and desktop, choose a language under
+**Settings → Appearance → Language** and save. Mobile applies the choice
+immediately. Both save it to the account. Users can pick a language or System
+default, which is stored as `system` and resolved separately on each device.
+Existing accounts stay on English until they choose otherwise. Missing
+translations fall back to English.
 
 The desktop shell reads OS language preferences through `sys-locale`, the
 browser uses `navigator.languages`, and Flutter uses platform locales. When the

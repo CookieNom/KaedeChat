@@ -5,7 +5,9 @@ Kaede has two management areas, available on the web and in the desktop app:
 - `/administration` is for instance owners and the staff they delegate.
 - `/developers` is open to every active local human account.
 
-On mobile, the same areas live under User Settings. The mobile Instance
+Most of both areas is also on mobile under User Settings. Instance
+statistics, App Directory listing and review, and extension panes are web and
+desktop only. The mobile Instance
 Administration screens show only the sections your role can use.
 
 ## Instance Administration
@@ -169,18 +171,21 @@ metadata.
 
 ### Reports and Trust & Safety
 
-Use the message, task or forum post menu to report content. In **My Reports**
-(`/reports`), follow the status of a report or select **Report other content**
-to report a user, bot, application, server, instance or invite by link, address or ID.
+To report something, open the menu on a message, task or forum post. **My
+Reports** (`/reports`) shows the status of your reports, and **Report other
+content** there covers everything else: a user, bot, application, server,
+instance or invite, identified by link, address or ID.
 
-Task reports include the saved title and description. Identify any relevant
-custom field or file in the details. Files and download links are excluded. Forum reports include
-the title and available plaintext opening text. Report the individual message
-to include an encrypted body, reply or message attachment. For child-safety
-reports, the server also links the opening message and preserves available
-attachments for restricted review.
+What the case includes depends on what you report:
 
-Available report categories include
+- **Tasks:** the saved title and description. Files and download links are left
+  out, so mention any custom field or file that matters in the details.
+- **Forum posts:** the title and the opening text, if it's available in
+  plaintext. To include an encrypted body, a reply or an attachment, report
+  that message itself. For child-safety reports, the server also links the
+  opening message and preserves available attachments for restricted review.
+
+The report categories are:
 
 - child sexual abuse material (CSAM)
 - spam
@@ -188,7 +193,7 @@ Available report categories include
 - hate
 - revenge porn
 - unsolicited sexual content
-- Extreme Violence/Gore
+- extreme violence or gore
 - glorifying or encouraging self-harm
 - impersonation
 - privacy
@@ -199,9 +204,9 @@ Available report categories include
 When a message is reported, the server rechecks the reporter's channel access.
 It then copies the message content, author reference, channel reference and
 message timestamp into the case, so later edits or deletion can't erase the
-review record. The reporter can request the saved message text from My Reports
-when the source is available and unrestricted. The surrounding context,
-other evidence, assignee and internal resolution remain private.
+review record. Reporters can ask for the saved text from My Reports while the
+source is still available and unrestricted. They can't see the surrounding
+context, other evidence, the assignee or the internal resolution.
 
 An E2EE message can be reported only after the reporter's client decrypts that
 specific message and the reporter confirms the selective disclosure. The case
@@ -215,12 +220,14 @@ to that instance, and the local copy is marked `awaiting_remote`. If the
 remote instance is unavailable or rejects it, the report isn't saved and the
 reporter sees an error.
 
-For tasks and forum posts on a remote server, the guild's host checks the
-reporter's access and retrieves its own copy of the content. The home
-instance retries once after a temporary delivery failure. If the host
-doesn't support these reports or delivery remains unconfirmed, the home
-instance keeps the report for local review (`delivery=local_only`). CSAM reports are never forwarded.
-They always stay with the reporter's home instance for child-safety review.
+Tasks and forum posts on a remote server work a little differently. The guild's
+host checks the reporter's access and pulls its own copy of the content. If
+delivery fails temporarily, the home instance retries once. If the host doesn't
+support these reports, or delivery is never confirmed, the home instance keeps
+the report for local review (`delivery=local_only`).
+
+CSAM reports are never forwarded. They stay with the reporter's home instance
+for child-safety review.
 
 The Trust & Safety queue belongs to the instance; guild moderators don't
 receive it. Authorized staff can triage, review, request more information,
@@ -417,16 +424,16 @@ you choose. Results come back a page at a time. The app's home instance applies
 the developer's target policy and the requesting instance's block status, and
 silenced or suspended instances can't browse its catalog.
 
-The **App Launcher** sits to the right of the composer on web and desktop, and
-to the left of it on mobile. It shows your recent apps for the signed-in
-account, commands from current installations, reviewed collections, and a
-search of the selected instance's whole catalog. The optional **Directory
-instance** control defaults to your home instance but accepts one federated
-domain; malformed domains, and results from any other instance, are rejected.
-An app with no command in the current channel opens its install review instead
-of showing an empty row. A bot's chat or member profile also shows **Add App**,
-using its active template even when the app isn't publicly listed. Bots never
-show friend controls.
+On web and desktop, type `/` to use an app's commands. On mobile, the
+**App Launcher** sits to the left of the composer. It shows your recent apps
+for the signed-in account, commands from current installations, reviewed
+collections, and a search of the selected instance's whole catalog. The
+optional **Directory instance** control defaults to your home instance but
+accepts one federated domain; malformed domains, and results from any other
+instance, are rejected. An app with no command in the current channel opens its
+install review instead of showing an empty row. A bot's chat or member profile
+also shows **Add App**, using its active template even when the app isn't
+publicly listed. Bots never show friend controls.
 
 ### Guild installation
 
@@ -476,36 +483,13 @@ receives room keys becomes a recipient and may keep anything the bot decrypts.
 
 ### Developer API
 
-| Method | Path | Purpose |
-| --- | --- | --- |
-| `GET/POST` | `/api/v1/developer-teams` | List or create teams |
-| `GET/POST` | `/api/v1/developer-teams/{team}/members` | List or add members |
-| `PATCH/DELETE` | `/api/v1/developer-teams/{team}/members/{user}` | Change or remove a member |
-| `GET/POST` | `/api/v1/applications` | List or create applications |
-| `GET/PATCH` | `/api/v1/applications/{app}` | Read or change an application |
-| `GET` | `/api/v1/applications/{app}/directory-preview` | Read the private product preview and readiness status |
-| `GET/POST` | `/api/v1/applications/{app}/credentials` | List or create control credentials |
-| `DELETE` | `/api/v1/applications/{app}/credentials/{credential}` | Revoke a credential |
-| `GET/POST` | `/api/v1/applications/{app}/workers` | List or enroll workers |
-| `DELETE` | `/api/v1/applications/{app}/workers/{worker}` | Revoke a worker |
-| `GET/PUT` | `/api/v1/applications/{app}/commands` | Read or replace global commands |
-| `GET/PUT` | `/api/v1/applications/{app}/guilds/{guild}/commands` | Read or replace one guild's commands |
-| `GET/POST` | `/api/v1/applications/{app}/install-templates` | List or create invite links |
-| `GET` | `/api/v1/applications/{app}/installations` | List installations |
-| `GET` | `/api/v1/applications/{app}/instance-rules` | List exact-domain policy rules |
-| `PUT/DELETE` | `/api/v1/applications/{app}/instance-rules/{domain}` | Set or remove an exact-domain rule |
-| `GET/POST` | `/api/v1/applications/{app}/assets` | List or commit application assets |
-| `POST` | `/api/v1/applications/{app}/assets/tickets` | Reserve an application asset upload |
-| `GET/PATCH/DELETE` | `/api/v1/applications/{app}/assets/{asset}` | Read, update, or remove an asset |
-| `GET/POST` | `/api/v1/applications/{app}/emojis` | List or commit application emoji |
-| `POST` | `/api/v1/applications/{app}/emojis/tickets` | Reserve an application emoji upload |
-| `GET/PATCH/DELETE` | `/api/v1/applications/{app}/emojis/{emoji}` | Read, update, or remove app emoji |
-| `GET` | `/api/v1/application-directory` | Search a local or selected remote catalog |
-| `GET` | `/api/v1/application-directory/bot-profiles/{bot}` | Resolve a bot profile's authority-owned Add App action |
-| `GET` | `/api/v1/application-directory/{app}` | Read a reviewed application product page |
-| `POST` | `/api/v1/bot-control/applications/{app}/workers` | Enroll using a control token |
-| `PUT` | `/api/v1/bot-control/applications/{app}/commands` | Sync global commands using a control token |
-| `PUT` | `/api/v1/bot-control/applications/{app}/guilds/{guild}/commands` | Sync one guild's commands using a control token |
+The routes behind the portal are listed in the bot API reference: [developer
+management](bots-and-automations.md#developer-management) covers teams,
+applications, credentials, workers, assets and the App Directory, [worker
+authentication](bots-and-automations.md#worker-authentication) covers control
+tokens, and [command and response
+routes](bots-and-automations.md#command-and-response-routes) covers command
+sets.
 
 See [Bot API quickstart](bot-api-quickstart.md) for the Python SDK and
 [Bot and automation API](bots-and-automations.md) for runtime routes, Gateway
@@ -517,8 +501,29 @@ migrations run through the deployment's `migrate` service. See the
 
 ### Installing vendor extensions
 
-Install trusted packages under `vendor/extensions/<name>/extension.py`. Git ignores the root `vendor/` directory. Back up and distribute these packages separately. For Kubernetes set `KAEDE_VENDOR_DIR` to the absolute directory containing the packages on each API node, then redeploy and restart the API. Packages execute with the API process's permissions. Install them through your deployment process.
+Extensions add their own panes to the Administration dashboard and can supply
+link rules to clients. An extension runs with the API process's permissions,
+so install only packages you trust, as part of your normal deployment process.
 
-Each entry point exports an `app.vendor.Extension`. Its title and description identify a dashboard pane. Declare text or checkbox fields with a unique key and label. The validator accepts the edited list of records and returns normalized records or raises `ValueError` with a message for the administrator. Configuration is versioned per instance. For task buttons supply an `admin_router` and matching `actions` pairs of route name and label. Buttons POST to the package's named subroute. The connector enforces the extensions management capability on every route. Link packages can return exact-host HTTPS rules from `link_rules(records, platform)`. Client-visible rules must contain only public values.
+Put each package at `vendor/extensions/<name>/extension.py`. Git ignores the
+root `vendor/` directory, so back up and distribute packages separately. On
+Kubernetes, set `KAEDE_VENDOR_DIR` to the absolute directory that holds them
+on each API node, then redeploy and restart the API.
 
-The shopping link extension runs on official Kaede servers and is distributed separately. Without a link extension, clients open original URLs and hide shopping settings.
+Each entry point exports an `app.vendor.Extension`, which has:
+
+- a title and description that identify the dashboard pane;
+- text or checkbox fields, each with a unique key and a label;
+- a validator, which receives the edited list of records and returns normalized
+  records, or raises `ValueError` with a message for the administrator;
+- optionally, an `admin_router` and matching `actions` (pairs of route name and
+  label) for task buttons. A button POSTs to the package's named subroute.
+
+Configuration is versioned per instance, and every route requires the
+extensions management capability. Link packages can also return exact-host
+HTTPS rules from `link_rules(records, platform)`. Clients can see those rules,
+so keep anything private out of them.
+
+The shopping link extension runs on official Kaede servers and is distributed
+separately. Without a link extension, clients open original URLs and hide the
+shopping settings.

@@ -253,7 +253,7 @@ still apply. The full scope list is under
 | Files | `attachments.write`, `attachments.read` | None for REST |
 | Polls | `polls.write`, `polls.read` | `guild_message_polls` |
 | Members and roles | `members.read`, `roles.read`, `roles.manage` | `guild_members` (also required for `guild.members()` over REST) |
-| Channels and threads | `channels.read`, `channels.manage`, `messages.send` as needed | `guilds` |
+| Channels and threads | `channels.read`, `channels.manage`, `messages.send` as needed; `members.read` to list thread members | `guilds`; `guild_members` to list thread members |
 | Tasks | `tasks.read`, `tasks.write`; `tasks.manage` for board/lane management | `guild_tasks` |
 | Outbound DMs | `dm.send` plus each operation's scope | `direct_messages` |
 | Voice/video | `voice.connect`, plus `voice.listen`, `voice.speak`, `voice.stream` as used; `voice.states.read` for `voice_occupancy()` | `voice_states` for occupancy changes |
@@ -947,7 +947,9 @@ status = await bot.e2ee_participation(
 )
 ```
 
-Use `generate_bot()`, not `generate()`, for a bot device. The bot credential
+Use `generate_bot()`, not `generate()`, for a bot device. It isn't in
+`kaede-bot` 1.0.1, so until a newer release, [install the SDK from this
+checkout](#1-install-the-sdk). The bot credential
 and `kbe_` device ID come from the identity key, which the provider creates.
 The registration helpers register the credential that `bot_mls_credential()`
 derives from that key, so the provider's own MLS credential has to match it.
@@ -968,10 +970,10 @@ reports the current status.
 
 ## Encrypted bot voice
 
-For encrypted calls, use the opt-in voice
-transport for Opus audio and VP8 video. The prebuilt library targets Ubuntu
-24.04 on x86_64. Install the SDK and its matching LiveKit Python binding in
-the bot's environment, then download the library from the same SDK release.
+Encrypted calls use a separate, opt-in voice transport that carries Opus audio
+and VP8 video. The prebuilt library is for Ubuntu 24.04 on x86_64. Install the
+SDK and its matching LiveKit Python binding in the bot's environment, then
+download the library from the same SDK release:
 
 ```sh
 python -m pip install 'kaede-bot[voice]' 'livekit==1.1.18'
@@ -988,10 +990,11 @@ mkdir -p kaede-voice
 ) && export LIVEKIT_LIB_PATH="$PWD/kaede-voice/liblivekit_ffi.so"
 ```
 
-Set `LIVEKIT_LIB_PATH` in the worker's environment **before starting
-Python**, because LiveKit loads one native library per process. The opt-in
-transport checks that the loaded library supports Kaede's frame keys. An
-encrypted join also needs an approved bot device and its verified MLS context.
+Set `LIVEKIT_LIB_PATH` in the worker's environment **before starting Python**.
+LiveKit loads one native library per process, so changing it later has no
+effect. The transport checks that the loaded library supports Kaede's frame
+keys. To join an encrypted call, you also need an approved bot device and its
+verified MLS context.
 
 ```python
 group_id = verified_voice_group_id  # Exactly 32 bytes from verified room state.
@@ -1049,8 +1052,8 @@ resumes from the cursors saved in the worker directory; see
 | --- | --- |
 | Edit, time out, or kick members | `moderation.members` |
 | Manage bans | `moderation.bans` |
-| Delete others' messages, bulk delete | `moderation.messages` |
-| Change pins, remove others' reactions | `messages.manage` |
+| Delete others' messages, bulk delete, clear one emoji or all reactions | `moderation.messages` |
+| Change pins, remove another member's reaction | `messages.manage` |
 | Mute, deafen, disconnect, or move in voice | `voice.moderate` |
 
 Each action also needs the matching guild permission and respects role

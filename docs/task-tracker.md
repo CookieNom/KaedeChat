@@ -91,22 +91,29 @@ assignment rules, so adding or removing someone else needs
 `ASSIGN_TRACKER_TASKS`. Custom assignments don't grant edit rights, and
 removing a member from the guild clears them.
 
-Add **Comments** to let task editors post Markdown, use custom emoji, quote
-a reply, or react to a comment. Select **Preview** to check formatting. On
-web, choose **Post comment** or press Ctrl/Command+Enter on an existing task.
-On mobile or when creating a task, save the task to apply changes.
+A **Comments** field gives a task its own discussion. Anyone who can edit the
+task can post Markdown and custom emoji, quote a reply, or react, and
+**Preview** shows the formatting first. On web, **Post comment** or
+Ctrl/Command+Enter posts to an existing task right away. On mobile, and while
+creating a task, comments are posted when you save.
 
-Only authors can edit their comments. Each person can add or remove their
-own reactions. Comments are limited to 2,000 characters each and share the
-task's custom value limit. API clients append a string to the returned list
-to post, change their own comment's `text` to edit, or toggle their user
-reference in `reactions` under a canonical emoji key. Preserve the rest of
-the list and send it back with the other custom values.
+Only the author can edit a comment, and people can add or remove only their own
+reactions. A comment can be up to 2,000 characters and counts toward the task's
+custom value limit.
 
-Task reports preserve field names and values as they were when filed. Later
-edits or deletions leave that snapshot unchanged. Reports include saved comments, the most recent editor of each tracked
-field, who added current attachments, and up to 100 recent changes. Attribution
-starts when tracking is deployed. Reports omit attachment URLs.
+API clients read the comment list, change it, and send the whole list back with
+the task's other custom values:
+
+- To post, append a string to the list.
+- To edit, change the `text` of your own comment.
+- To react, toggle your user reference in `reactions` under a canonical emoji
+  key.
+
+A task report keeps the field names and values as they were when it was filed,
+even if someone edits or deletes them later. It includes saved comments, the
+last editor of each tracked field, who added the current attachments, and up
+to 100 recent changes, but no attachment URLs. Edits made before this tracking
+was deployed have no attribution.
 
 Each attachment field takes up to ten uploaded files or external links, with
 image and video previews. Uploads use the normal quotas and scanning. While a
@@ -126,7 +133,7 @@ permission overwrites. Application scopes never replace these checks.
 | Permission | Capability |
 | --- | --- |
 | `VIEW_CHANNEL` | Read the board and receive its events |
-| `CREATE_TRACKER_TASKS` | Create tasks |
+| `CREATE_TRACKER_TASKS` | Create tasks, and reorder any task within its lane |
 | `EDIT_OWN_TRACKER_TASKS` | Edit, move, or remove a task the actor created or is assigned to |
 | `MANAGE_TRACKER_TASKS` | Edit, move, or remove any task |
 | `ASSIGN_TRACKER_TASKS` | Assign or unassign other guild members |
