@@ -53,8 +53,10 @@ tagged releases that select iOS build a signed IPA for the official
 [Client releases](../desktop/docs/releasing.md) explains which changes select
 iOS and how failed store uploads are retried.
 
-The unsigned CI build and signed release use GitHub's `xcode-27` runner.
-Both require the iOS 27 SDK or later, and the release checks that the signed
+Unsigned iOS CI runs on [NoMac](https://nomac.app/docs/ci) using the `nomac`
+label. It needs CI credit but no Apple account connection. Signed builds and
+TestFlight uploads stay on GitHub's `xcode-27` runners.
+Both builds require the iOS 27 SDK or later. The release checks that the signed
 IPA records the selected SDK. Kaede supports devices running iOS 15 or later.
 This meets [Apple's April 2027 submission requirements](https://developer.apple.com/app-store/submitting/).
 

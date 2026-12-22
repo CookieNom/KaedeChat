@@ -290,7 +290,7 @@ jobs:
   mobile-ios:
     if: ${{ !inputs.reuse_main || needs.mobile-webrtc-ios.outputs.cache_hit != 'true' }}
     needs: [mobile-check, mobile-webrtc-ios]
-    runs-on: xcode-27
+    runs-on: nomac
     timeout-minutes: 60
     env:
       COCOAPODS_VERSION: "1.16.2"
@@ -320,7 +320,7 @@ jobs:
           echo "RUBYOPT=-r$GITHUB_WORKSPACE/.github/scripts/cocoapods-json.rb" >> "$GITHUB_ENV"
           echo "$gem_home/bin" >> "$GITHUB_PATH"
       - name: Install pinned Rust toolchain
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-rust.sh"
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           name: kaede-webrtc-ios
@@ -464,15 +464,7 @@ jobs:
       - run: pnpm --dir frontend build
       - name: Install pinned Rust toolchain
         shell: bash
-        run: |
-          if ! command -v rustup >/dev/null 2>&1; then
-            export PATH="$HOME/.cargo/bin:$PATH"
-            if ! command -v rustup >/dev/null 2>&1; then
-              bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" sh -c 'curl --proto "=https" --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none --profile minimal'
-            fi
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-          fi
-          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+        run: bash "$GITHUB_WORKSPACE/.github/scripts/install-rust.sh"
       - name: Cache Cargo downloads
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
