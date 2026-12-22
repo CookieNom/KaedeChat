@@ -1,5 +1,6 @@
 """Exercise release selection with real Git history and publication conditions."""
 
+import hashlib
 import importlib.util
 import itertools
 import json
@@ -11,6 +12,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import zipfile
 
 
 SPEC = importlib.util.spec_from_file_location(
@@ -28,6 +30,30 @@ def release(tag, clients=selector.CLIENTS, **kwargs):
 
 
 class ClientReleaseTests(unittest.TestCase):
+    @unittest.skipIf(os.name == "nt", "requires a POSIX executable")
+    def test_tauri_install_on_clean_mac_runner(self):
+        installer = WORKFLOW.parents[1] / "scripts/install-tauri.sh"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            archive = root / "cli.zip"
+            with zipfile.ZipFile(archive, "w") as bundle:
+                bundle.writestr("cargo-tauri", '#!/bin/sh\necho "tauri-cli $TAURI_CLI_VERSION"\n')
+            digest = hashlib.sha256(archive.read_bytes()).hexdigest()
+            script = re.sub(r"digest=[0-9a-f]{64}", f"digest={digest}", installer.read_text())
+            version = re.search(r'TAURI_CLI_VERSION: "([^"]+)"', WORKFLOW.read_text())[1]
+            env = os.environ | {"HOME": str(root), "GITHUB_PATH": str(root / "paths"),
+                                "TAURI_CLI_VERSION": version, "RUST_VERSION": "fixture", "TEST_PYTHON": sys.executable}
+            env.pop("CARGO_HOME", None)
+            stubs = """
+                python() { "$TEST_PYTHON" "$@"; }
+                rustc() { echo 'host: aarch64-apple-darwin'; }
+                curl() { cp "$HOME/cli.zip" "${!#}"; }
+                cargo() { cargo-tauri --version; }
+            """
+            subprocess.run(["bash", "-c", stubs + script], env=env, check=True)
+            path = (root / "paths").read_text().strip()
+            self.assertTrue(os.access(Path(path) / "cargo-tauri", os.X_OK))
+
     def test_desktop_manifest_requires_all_platforms(self):
         block = WORKFLOW.read_text().split("      - name: Create signed desktop update manifest\n")[1]
         script = textwrap.dedent(block.split("        run: |\n")[1].split("      - name:")[0])

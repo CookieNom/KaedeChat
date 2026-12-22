@@ -22,7 +22,8 @@ work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 url="https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v$TAURI_CLI_VERSION/cargo-tauri-$target.$extension"
 curl --proto '=https' -fsSL --retry 4 "$url" -o "$work/archive"
-python - "$work/archive" "$digest" "$binary" "$HOME/.cargo/bin" <<'PY'
+bin_dir="${CARGO_HOME:-$HOME/.cargo}/bin"
+python - "$work/archive" "$digest" "$binary" "$bin_dir" <<'PY'
 import hashlib
 from pathlib import Path
 import sys
@@ -40,12 +41,18 @@ else:
     with tarfile.open(archive) as package:
         data = package.extractfile(binary).read()
 path = Path(directory) / binary
+path.parent.mkdir(parents=True, exist_ok=True)
 path.write_bytes(data)
 path.chmod(0o755)
 PY
+# Hosted Macs can provide rustup without a user Cargo bin directory on PATH.
+export PATH="$(cd "$bin_dir" && pwd):$PATH"
 version=$(cargo +"$RUST_VERSION" tauri --version | tr -d '\r')
 echo "$version"
 [[ $version == "tauri-cli $TAURI_CLI_VERSION" || $version == "tauri $TAURI_CLI_VERSION" ]]
+if [[ -n ${GITHUB_PATH:-} ]]; then
+  python -c 'import pathlib, sys; print(pathlib.Path(sys.argv[1]).resolve())' "$bin_dir" >> "$GITHUB_PATH"
+fi
 
 if [[ $target == x86_64-unknown-linux-gnu ]]; then
   # Tauri 2.11.4 otherwise bundles the root-owned AppImage launcher as 0770.
