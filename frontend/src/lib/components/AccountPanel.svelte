@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PresenceSymbol from './PresenceSymbol.svelte';
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import ProfileIntro from '$lib/components/ProfileIntro.svelte';
   import { statusText, statusClock } from '$lib/chat/status';
@@ -40,7 +41,6 @@
   $effect(() => {
     if (schedulesDialog && !schedulesDialog.open) schedulesDialog.showModal();
   });
-  let preference = $state<PresencePreference>('online');
   let busy = $state(false);
   let loading = $state(false);
   let error = $state('');
@@ -57,7 +57,15 @@
       ? profile
       : user
   );
-  const effectivePreference = $derived(presenceControl.state?.effective_status ?? preference);
+  const effectivePreference = $derived(presenceControl.state?.effective_status ?? presence);
+  const presenceLabel = $derived(
+    {
+      online: $t('ui_online_0d21bd52'),
+      idle: $t('ui_idle_ab0171ca'),
+      dnd: $t('ui_do_not_disturb_fe39f3cd'),
+      invisible: $t('ui_invisible_4ee447c5')
+    }[effectivePreference]
+  );
 
   async function opened(event: Event) {
     open = (event as ToggleEvent).newState === 'open';
@@ -68,7 +76,6 @@
     bottom = Math.min(window.innerHeight - 100, window.innerHeight - (bounds?.top ?? 80) + 10);
     error = '';
     notice = '';
-    preference = presence;
     loading = true;
     profile = user;
     try {
@@ -81,7 +88,6 @@
       ]);
       if (current !== generation) return;
       profile = loaded;
-      preference = settings.presence_preference;
       if (settings.presence_state) {
         presenceControl.apply(settings.presence_state);
       } else {
@@ -111,7 +117,6 @@
         body: JSON.stringify(payload)
       });
       const resolved = updated?.presence_state?.effective_status ?? value;
-      preference = resolved;
       if (updated?.presence_state) {
         presenceControl.apply(updated.presence_state);
       } else {
@@ -139,7 +144,6 @@
         method: 'PATCH',
         body: JSON.stringify({ presence_reset_override: true })
       });
-      preference = updated.presence_preference;
       if (updated.presence_state) {
         presenceControl.apply(updated.presence_state);
       } else {
@@ -184,14 +188,21 @@
   popovertarget={id}
   aria-expanded={open}
   aria-label={$t('account_open_menu')}
+  aria-describedby={user ? `${id}-presence` : undefined}
   disabled={!user}
 >
-  <span class="avatar avatar-small">
+  <span class="avatar avatar-small presence-avatar">
     {#if displayed?.avatar_hash}<img
         src={assetUrl(displayed.avatar_hash, 'thumbnail_128', displayed)}
         alt=""
       />
     {:else}{displayed?.username.slice(0, 1).toUpperCase() ?? 'K'}{/if}
+    {#if user}
+      <span class="account-presence" title={presenceLabel}>
+        <span id={`${id}-presence`} class="visually-hidden">{presenceLabel}</span>
+        <PresenceSymbol status={effectivePreference} />
+      </span>
+    {/if}
   </span>
   <span class="identity"
     ><strong>{displayed?.display_name ?? displayed?.username ?? 'Your account'}</strong><small
@@ -303,7 +314,6 @@
     <PresenceSchedulesPanel
       compact
       onSaved={(nextState) => {
-        preference = nextState.effective_status;
         onPresenceChange?.(nextState.effective_status);
       }}
     />
@@ -312,6 +322,7 @@
 
 <style>
   .account-trigger {
+    --presence-cutout: var(--surface-subtle);
     grid-column: 1;
     display: flex;
     align-items: center;
@@ -326,7 +337,17 @@
     cursor: pointer;
   }
   .account-trigger:hover {
+    --presence-cutout: var(--surface-hover);
     background: var(--surface-hover);
+  }
+  .account-presence {
+    position: absolute;
+    right: -2px;
+    bottom: -2px;
+    display: grid;
+    padding: 2px;
+    border-radius: 50%;
+    background: var(--presence-cutout);
   }
   .identity {
     display: grid;

@@ -125,8 +125,7 @@
   let selectedSection = $state<FriendsSection | null>(null);
   const pendingCount = $derived(incomingRequests.length + outgoingRequests.length);
   const friendsSection = $derived(
-    (selectedSection === 'pending' && !pendingCount) ||
-      (selectedSection === 'blocked' && !blockedUsers.length)
+    selectedSection === 'pending' && !pendingCount
       ? 'friends'
       : (selectedSection ??
           (incomingRequests.length || (!friends.length && outgoingRequests.length)
@@ -1273,15 +1272,13 @@
               <span class="unread-badge">{pendingCount}</span>
             </button>
           {/if}
-          {#if blockedUsers.length}
-            <button
-              type="button"
-              aria-pressed={friendsSection === 'blocked'}
-              onclick={() => (selectedSection = 'blocked')}
-            >
-              {$t('profile_blocked')}
-            </button>
-          {/if}
+          <button
+            type="button"
+            aria-pressed={friendsSection === 'blocked'}
+            onclick={() => (selectedSection = 'blocked')}
+          >
+            <Icon name="shield" size={16} />{$t('profile_blocked')}
+          </button>
           <button
             class="primary-button"
             type="button"
@@ -1631,17 +1628,25 @@
               {/each}
             </div>
           </section>
-        {:else if friendsSection === 'blocked'}
+        {:else if friendsSection === 'blocked' && !loading && (!error || blockedUsers.length)}
           <section class="home-section relationship-section">
             <div class="home-section-heading">
               <h2>{$t('ui_blocked_users_f8173cd6')}</h2>
               <span>{blockedUsers.length}</span>
             </div>
-            <div class="relationship-list">
-              {#each blockedUsers as relationship (entityKey(relationship.user))}
-                {@render relationshipRow(relationship)}
-              {/each}
-            </div>
+            {#if blockedUsers.length}
+              <div class="relationship-list">
+                {#each blockedUsers as relationship (entityKey(relationship.user))}
+                  {@render relationshipRow(relationship)}
+                {/each}
+              </div>
+            {:else}
+              <div class="empty-state compact-empty">
+                <span><Icon name="shield" /></span>
+                <h3>{$t('friends_no_blocked')}</h3>
+                <p>{$t('friends_blocked_hint')}</p>
+              </div>
+            {/if}
           </section>
         {/if}
       {/if}

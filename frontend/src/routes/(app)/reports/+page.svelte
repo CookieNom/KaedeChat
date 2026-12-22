@@ -14,6 +14,7 @@
     id: string;
     target_type: string;
     target_ref: string;
+    subject_handle?: string;
     category: string;
     description: string | null;
     status: string;
@@ -98,6 +99,8 @@
     <div class="reports">
       {#each reports as report (report.id)}
         {@const preview = previews[report.id]}
+        {@const subject =
+          report.subject_handle ?? (report.target_type === 'user' ? report.target_ref : null)}
         <article>
           <div class="body">
             <div class="title">
@@ -110,6 +113,11 @@
                 {$t('reports_' + report.status)}
               </span>
             </div>
+            {#if subject}
+              <p class="subject">
+                {$t('ui_reported_user_b4f2b206')} <bdi>{subject}</bdi>
+              </p>
+            {/if}
             <div class="meta">
               <span title={report.target_ref}>{$t('reports_' + report.target_type)}</span>
               <time datetime={report.created_at}>
@@ -327,6 +335,15 @@
   .resolved {
     color: var(--pine);
     background: var(--pine-soft);
+  }
+  .subject {
+    margin-top: 0.5rem;
+    color: var(--text-soft);
+    font-size: 0.91rem;
+  }
+  .subject bdi {
+    color: var(--text);
+    font-weight: 600;
   }
   .meta {
     gap: 0.35rem;

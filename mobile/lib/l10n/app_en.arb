@@ -1292,6 +1292,7 @@
   "reports_show_message": "Show reported content",
   "reports_hide_message": "Hide reported content",
   "reports_message_error": "Could not load the reported content.",
+  "reports_reported_user": "Reported user",
   "reports_your_note": "Your note",
   "@ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"
@@ -9339,6 +9340,14 @@
         "type": "String"
       }
     }
+  },
+  "friendsNoBlocked": "No blocked users",
+  "@friendsNoBlocked": {
+    "description": "Empty blocked list heading"
+  },
+  "friendsBlockedHint": "People you block will appear here. You can unblock them at any time.",
+  "@friendsBlockedHint": {
+    "description": "Empty blocked list description"
   },
   "ui_blocked_e378ac53": "Blocked",
   "@ui_blocked_e378ac53": {

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PresenceSymbol from './PresenceSymbol.svelte';
   import { t } from '$lib/ui/locale';
   import { tick } from 'svelte';
   import {
@@ -196,7 +197,7 @@
     aria-expanded={open}
     onclick={toggle}
   >
-    <i class={`presence-symbol presence-${value}`} aria-hidden="true"></i>
+    <PresenceSymbol status={value} />
     <span class="trigger-copy">
       <span class="trigger-label">{selected.label}</span>
       {#if triggerSubtext}
@@ -235,7 +236,7 @@
           >
             <Icon name="arrow-left" size={14} />
           </button>
-          <i class={`presence-symbol presence-${flyoutStatusMeta.value}`} aria-hidden="true"></i>
+          <PresenceSymbol status={flyoutStatusMeta.value} />
           <strong>{flyoutStatusMeta.label}</strong>
         </div>
         {#each PRESENCE_DURATION_OPTIONS as option (option.label)}
@@ -271,7 +272,7 @@
               aria-current={value === status.value ? 'true' : undefined}
               onclick={() => choose(status.value)}
             >
-              <i class={`presence-symbol presence-${status.value}`} aria-hidden="true"></i>
+              <PresenceSymbol status={status.value} />
               <span><strong>{status.label}</strong><small>{status.description}</small></span>
               {#if value === status.value}
                 <svg class="presence-check" viewBox="0 0 16 16" aria-hidden="true">
@@ -478,55 +479,6 @@
     stroke: currentColor;
     stroke-width: 1.9;
     opacity: 0.75;
-  }
-
-  .presence-symbol {
-    position: relative;
-    display: inline-block;
-    width: 12px;
-    height: 12px;
-    flex: 0 0 auto;
-    border-radius: 50%;
-    background: #747f8d;
-  }
-
-  .presence-online {
-    background: #3ba55d;
-  }
-
-  .presence-idle {
-    background: #f0a61b;
-  }
-
-  .presence-idle::after {
-    position: absolute;
-    top: -2px;
-    left: -2px;
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--presence-cutout, var(--surface-raised));
-    content: '';
-  }
-
-  .presence-dnd {
-    background: #ed4245;
-  }
-
-  .presence-dnd::after {
-    position: absolute;
-    top: 4.75px;
-    left: 2.5px;
-    width: 7px;
-    height: 2.5px;
-    border-radius: 2px;
-    background: var(--presence-cutout, var(--surface-raised));
-    content: '';
-  }
-
-  .presence-invisible {
-    box-shadow: inset 0 0 0 2.75px #747f8d;
-    background: transparent;
   }
 
   .presence-picker-menu {

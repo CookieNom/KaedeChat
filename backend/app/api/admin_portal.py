@@ -542,25 +542,31 @@ def report_payload(
     }
 
 
-def report_identity_refs(report: AbuseReport, local_domain: str) -> set[tuple[int, str]]:
-    refs: set[tuple[int, str]] = set()
-    if report.reporter_id is not None and report.reporter_domain is not None:
-        refs.add((report.reporter_id, report.reporter_domain))
+def report_subject_key(report: AbuseReport, local_domain: str) -> tuple[int, str] | None:
     subject_ref = report_subject_ref(report)
     if subject_ref is not None:
         with suppress(ValueError):
-            refs.add(EntityRef(subject_ref).resolve(local_domain))
-    return refs
+            return EntityRef(subject_ref).resolve(local_domain)
+    return None
 
 
 async def report_identity_lookup(
     session: AsyncSession,
     reports: list[AbuseReport],
     local_domain: str,
+    *,
+    include_reporters: bool = True,
 ) -> dict[tuple[int, str], User]:
     refs: set[tuple[int, str]] = set()
     for report in reports:
-        refs.update(report_identity_refs(report, local_domain))
+        if (
+            include_reporters
+            and report.reporter_id is not None
+            and report.reporter_domain is not None
+        ):
+            refs.add((report.reporter_id, report.reporter_domain))
+        if subject := report_subject_key(report, local_domain):
+            refs.add(subject)
     if not refs:
         return {}
     users = list(
@@ -579,11 +585,8 @@ def report_payload_with_lookup(
         if report.reporter_id is not None and report.reporter_domain is not None
         else None
     )
-    subject_ref = report_subject_ref(report)
-    subject_user: User | None = None
-    if subject_ref is not None:
-        with suppress(ValueError):
-            subject_user = users.get(EntityRef(subject_ref).resolve(local_domain))
+    subject = report_subject_key(report, local_domain)
+    subject_user = users.get(subject) if subject else None
     return report_payload(report, reporter_user=reporter_user, subject_user=subject_user)
 
 
@@ -2081,10 +2084,17 @@ async def my_reports(
         )
     )
     visible = await reporter_previews(session, reports, settings.domain)
-    return [
-        {**reporter_report_payload(report), "has_message": report.id in visible}
-        for report in reports
-    ]
+    users = await report_identity_lookup(session, reports, settings.domain, include_reporters=False)
+    summaries = []
+    for report in reports:
+        summary = reporter_report_payload(report)
+        summary["has_message"] = report.id in visible
+        subject = report_subject_key(report, settings.domain)
+        user = users.get(subject) if subject else None
+        if user and user.profile_resolved and user.deleted_at is None:
+            summary["subject_handle"] = f"{user.username}@{user.origin_domain}"
+        summaries.append(summary)
+    return summaries
 
 
 @router.get("/reports/@me/{report_id}/message")

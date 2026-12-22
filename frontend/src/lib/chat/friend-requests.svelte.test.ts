@@ -225,3 +225,33 @@ it('renders friend request avatars, preserves handles, and opens a live-hydrated
   expect(document.querySelector('.relationship-list')?.textContent).toContain('Maple');
   expect(document.querySelector('.relationship-list')?.textContent).not.toContain('Cedar');
 });
+
+it('keeps the blocked list open after unblocking the last person', async () => {
+  api.mockImplementation(async (path: string) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/relationships') {
+      return [
+        { type: 'blocked', user: { ...outgoingTarget, avatar_hash: null } },
+        { type: 'friend', user: incomingSender }
+      ];
+    }
+    return [];
+  });
+  component = mount(HomeRoute, { target: document.body });
+  await vi.waitFor(() => expect(document.querySelector('.relationship-row')).toBeTruthy());
+  const blocked = Array.from(
+    document.querySelectorAll<HTMLButtonElement>('.friends-tabs button')
+  ).find((button) => button.textContent?.trim() === 'Blocked')!;
+  blocked.click();
+  flushSync();
+  const list = document.querySelector('.relationship-list')!;
+  expect(list.textContent).toContain('cedar@chat.example');
+  expect(list.textContent).not.toContain('Maple');
+  Array.from(list.querySelectorAll('button'))
+    .find((button) => button.textContent?.trim() === 'Unblock')!
+    .click();
+  await vi.waitFor(() =>
+    expect(document.querySelector('.empty-state')?.textContent).toContain('No blocked users')
+  );
+  expect(blocked.getAttribute('aria-pressed')).toBe('true');
+});

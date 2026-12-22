@@ -596,6 +596,51 @@ async def test_create_message_report_bundles_attachment_metadata(
 
 
 @pytest.mark.asyncio
+async def test_my_reports_shows_only_resolved_subject_handles() -> None:
+    now = datetime.now(UTC)
+    reports = [
+        AbuseReport(
+            id=index,
+            target_type=kind,
+            target_ref=target,
+            evidence=evidence,
+            created_at=now,
+            updated_at=now,
+        )
+        for index, (kind, target, evidence) in enumerate(
+            [
+                ("user", "8", {}),
+                ("message", "31@home.test", {"author_ref": "8@remote.test"}),
+                ("attachment", "32@home.test", {"uploader_ref": "8@home.test"}),
+                ("forum_post", "33@home.test", {"author_ref": "9@remote.test"}),
+                ("task", "34@home.test", {"creator_ref": "8@home.test"}),
+            ]
+        )
+    ]
+    session = AsyncMock()
+    session.scalars.side_effect = [
+        reports,
+        [
+            User(id=8, origin_domain="home.test", username="alice", profile_resolved=True),
+            User(id=8, origin_domain="remote.test", username="bob", profile_resolved=True),
+            User(id=9, origin_domain="remote.test", username="history_9", profile_resolved=False),
+        ],
+    ]
+    auth = cast(Any, SimpleNamespace(user=SimpleNamespace(id=7, origin_domain="home.test")))
+    summaries = await admin_portal.my_reports(
+        auth, session, cast(Any, SimpleNamespace(domain="home.test"))
+    )
+    assert [item.get("subject_handle") for item in summaries] == [
+        "alice@home.test",
+        "bob@remote.test",
+        "alice@home.test",
+        None,
+        None,
+    ]
+    assert all("evidence" not in item for item in summaries)
+
+
+@pytest.mark.asyncio
 async def test_only_reporter_can_request_saved_message_text() -> None:
     report = AbuseReport(
         id=12,

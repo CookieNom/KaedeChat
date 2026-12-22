@@ -138,6 +138,20 @@ final class _ReportCard extends StatelessWidget {
                     _StatusPill('${report['status'] ?? 'submitted'}'),
                   ],
                 ),
+                if (report['subject_handle'] case final String handle) ...[
+                  const SizedBox(height: 8),
+                  Text.rich(TextSpan(
+                    text: '${strings.reports_reported_user} ',
+                    style: TextStyle(color: colors.textSoft),
+                    children: [
+                      TextSpan(
+                        text: handle,
+                        style: TextStyle(
+                            color: colors.text, fontWeight: FontWeight.w600),
+                      ),
+                    ],
+                  )),
+                ],
                 if (created != null) ...[
                   SizedBox(height: 6),
                   Text(
@@ -150,7 +164,9 @@ final class _ReportCard extends StatelessWidget {
                   Text(strings.reports_local_only,
                       style: TextStyle(color: colors.muted, fontSize: 13)),
                 ],
-                if (report['target_type'] != 'message')
+                if (report['target_type'] != 'message' &&
+                    !(report['target_type'] == 'user' &&
+                        report['subject_handle'] != null))
                   Text(
                       "${reportTypeLabel(strings, report['target_type'].toString())} · ${report['target_ref']}",
                       style: TextStyle(color: colors.muted, fontSize: 13)),

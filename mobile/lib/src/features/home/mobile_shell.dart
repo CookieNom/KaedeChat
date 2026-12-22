@@ -8004,6 +8004,7 @@ final class _FriendsPage extends ConsumerStatefulWidget {
 
 final class _FriendsPageState extends ConsumerState<_FriendsPage> {
   late Future<void> _load;
+  bool _showBlocked = false;
 
   @override
   void initState() {
@@ -8037,7 +8038,13 @@ final class _FriendsPageState extends ConsumerState<_FriendsPage> {
     for (final relationship in state.relationships) {
       sections['${relationship['type']}']?.add(relationship);
     }
-    final empty = sections.values.every((items) => items.isEmpty);
+    final blocked = sections['blocked']!;
+    final empty = _showBlocked
+        ? blocked.isEmpty
+        : sections['friend']!.isEmpty &&
+            sections['pending_in']!.isEmpty &&
+            sections['pending_out']!.isEmpty;
+    final strings = L10n.of(context);
     return FutureBuilder<void>(
       future: _load,
       builder: (context, snapshot) => RefreshIndicator(
@@ -8046,24 +8053,45 @@ final class _FriendsPageState extends ConsumerState<_FriendsPage> {
           physics: const AlwaysScrollableScrollPhysics(),
           padding: EdgeInsets.fromLTRB(14, 12, 14, 32),
           children: [
-            ActionButton(
-              onPressed: () => _textAction(
-                  context,
-                  'Add a friend',
-                  'Username or username@server',
-                  ref.read(mobileControllerProvider.notifier).requestFriend),
-              icon: Icon(Icons.person_add_alt_1_rounded),
-              label: Text(L10n.of(context).ui_add_friend_6a7bbb34),
+            SegmentedButton<bool>(
+              showSelectedIcon: false,
+              segments: [
+                ButtonSegment(
+                  value: false,
+                  icon: Icon(Icons.people_outline_rounded),
+                  label: Text(strings.ui_friends_63cc7b7a),
+                ),
+                ButtonSegment(
+                  value: true,
+                  icon: Icon(Icons.shield_outlined),
+                  label: Text(strings.ui_blocked_e378ac53),
+                ),
+              ],
+              selected: {_showBlocked},
+              onSelectionChanged: (selection) =>
+                  setState(() => _showBlocked = selection.single),
             ),
-            SizedBox(height: 6),
-            Padding(
-              padding: EdgeInsets.symmetric(horizontal: 4),
-              child: Text(
-                L10n.of(context)
-                    .ui_friends_live_on_their_own_home_server_use_the_ac7f516d,
-                style: TextStyle(color: context.kaede.muted, fontSize: 12.5),
+            if (!_showBlocked) ...[
+              SizedBox(height: 12),
+              ActionButton(
+                onPressed: () => _textAction(
+                    context,
+                    'Add a friend',
+                    'Username or username@server',
+                    ref.read(mobileControllerProvider.notifier).requestFriend),
+                icon: Icon(Icons.person_add_alt_1_rounded),
+                label: Text(L10n.of(context).ui_add_friend_6a7bbb34),
               ),
-            ),
+              SizedBox(height: 6),
+              Padding(
+                padding: EdgeInsets.symmetric(horizontal: 4),
+                child: Text(
+                  L10n.of(context)
+                      .ui_friends_live_on_their_own_home_server_use_the_ac7f516d,
+                  style: TextStyle(color: context.kaede.muted, fontSize: 12.5),
+                ),
+              ),
+            ],
             if (snapshot.hasError &&
                 snapshot.connectionState == ConnectionState.done)
               _MemberListError(
@@ -8078,37 +8106,45 @@ final class _FriendsPageState extends ConsumerState<_FriendsPage> {
             else if (empty)
               Padding(
                 padding: EdgeInsets.only(top: 40),
-                child: _EmptyNavigation(
-                  icon: Icons.people_outline_rounded,
-                  title: L10n.of(context).ui_no_friends_yet_07ad5fe9,
-                  body: 'Send a request to start a conversation.',
+                child: _showBlocked
+                    ? _EmptyNavigation(
+                        icon: Icons.shield_outlined,
+                        title: strings.friendsNoBlocked,
+                        body: strings.friendsBlockedHint,
+                      )
+                    : _EmptyNavigation(
+                        icon: Icons.people_outline_rounded,
+                        title: L10n.of(context).ui_no_friends_yet_07ad5fe9,
+                        body: 'Send a request to start a conversation.',
+                      ),
+              ),
+            if (_showBlocked && blocked.isNotEmpty)
+              _RelationshipSection(
+                title: '${strings.ui_blocked_e378ac53} (${blocked.length})',
+                relationships: blocked,
+                onOpenChat: widget.onOpenChat,
+              ),
+            if (!_showBlocked) ...[
+              if (sections['pending_in']!.isNotEmpty)
+                _RelationshipSection(
+                  title: L10n.of(context).ui_incoming_requests_8955d605,
+                  relationships: sections['pending_in']!,
+                  onOpenChat: widget.onOpenChat,
                 ),
-              ),
-            if (sections['pending_in']!.isNotEmpty)
-              _RelationshipSection(
-                title: L10n.of(context).ui_incoming_requests_8955d605,
-                relationships: sections['pending_in']!,
-                onOpenChat: widget.onOpenChat,
-              ),
-            if (sections['pending_out']!.isNotEmpty)
-              _RelationshipSection(
-                title: L10n.of(context).ui_sent_requests_cfdb71db,
-                relationships: sections['pending_out']!,
-                onOpenChat: widget.onOpenChat,
-              ),
-            if (sections['friend']!.isNotEmpty)
-              _RelationshipSection(
-                title: L10n.of(context).ui_friends_value0_af4de1cd(
-                    (sections['friend']!.length).toString()),
-                relationships: sections['friend']!,
-                onOpenChat: widget.onOpenChat,
-              ),
-            if (sections['blocked']!.isNotEmpty)
-              _RelationshipSection(
-                title: L10n.of(context).ui_blocked_e378ac53,
-                relationships: sections['blocked']!,
-                onOpenChat: widget.onOpenChat,
-              ),
+              if (sections['pending_out']!.isNotEmpty)
+                _RelationshipSection(
+                  title: L10n.of(context).ui_sent_requests_cfdb71db,
+                  relationships: sections['pending_out']!,
+                  onOpenChat: widget.onOpenChat,
+                ),
+              if (sections['friend']!.isNotEmpty)
+                _RelationshipSection(
+                  title: L10n.of(context).ui_friends_value0_af4de1cd(
+                      (sections['friend']!.length).toString()),
+                  relationships: sections['friend']!,
+                  onOpenChat: widget.onOpenChat,
+                ),
+            ],
           ],
         ),
       ),

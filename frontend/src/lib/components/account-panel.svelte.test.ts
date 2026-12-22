@@ -35,14 +35,23 @@ it('edits and clears status, persists presence, and exposes profile/account acti
     if (path.endsWith('/settings')) return { presence_preference: 'idle' };
     return init ? { ...user, ...JSON.parse(String(init.body)) } : user;
   });
-  const component = mount(AccountPanel, { target: document.body, props: { user } });
+  const component = mount(AccountPanel, {
+    target: document.body,
+    props: { user, presence: 'dnd' }
+  });
   try {
     flushSync();
+    const trigger = document.querySelector('.account-trigger')!;
+    expect(document.getElementById(trigger.getAttribute('aria-describedby')!)?.textContent).toBe(
+      'Do Not Disturb'
+    );
+    expect(trigger.querySelector('.presence-dnd')).not.toBeNull();
     const panel = document.querySelector('[popover]')!;
     panel.dispatchEvent(Object.assign(new Event('toggle'), { newState: 'open' }));
     await vi.waitFor(() =>
       expect(document.querySelector('.presence-picker-trigger')?.textContent).toContain('Idle')
     );
+    expect(trigger.querySelector('.presence-idle')).not.toBeNull();
     expect(panel.querySelector('a[href="/accounts"]')).not.toBeNull();
     expect(panel.querySelector('.actions a[href="/settings#profile"]')?.textContent?.trim()).toBe(
       'Edit Profile / Change Avatar'
@@ -110,6 +119,7 @@ it('edits and clears status, persists presence, and exposes profile/account acti
     ).find((button) => button.textContent?.includes('Invisible'))!;
     invisible.click();
     await vi.waitFor(() => expect(rememberPresence).toHaveBeenCalledWith('invisible'));
+    expect(trigger.querySelector('.presence-invisible')).not.toBeNull();
     expect(api).toHaveBeenCalledWith('/users/@me/settings', {
       method: 'PATCH',
       body: JSON.stringify({ presence_preference: 'invisible' })

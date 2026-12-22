@@ -3563,7 +3563,7 @@ progress {
   color: var(--text-soft);
 }
 
-.friends-tabs button:not(.primary-button):is(:hover, [aria-pressed='true']) {
+.friends-tabs button[aria-pressed='false']:not(.primary-button):hover {
   background: var(--surface-hover);
   color: var(--text);
 }
@@ -3572,7 +3572,7 @@ progress {
   margin-left: auto;
 }
 
-.friends-tabs .primary-button[aria-pressed='true'] {
+.friends-tabs button[aria-pressed='true'] {
   color: var(--accent-text);
   background: var(--accent-soft);
 }
@@ -3695,6 +3695,19 @@ progress {
 .home-requests-copy small {
   color: var(--text-muted);
   font-size: 0.72rem;
+}
+
+.relationship-section .home-section-heading {
+  align-items: center;
+  justify-content: flex-start;
+  gap: 0.6rem;
+}
+
+.relationship-section .home-section-heading > span {
+  padding: 0.2rem 0.5rem;
+  border-radius: 999px;
+  background: var(--surface-hover);
+  color: var(--text-soft);
 }
 
 .relationship-list,

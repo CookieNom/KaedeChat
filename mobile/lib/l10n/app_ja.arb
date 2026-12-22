@@ -473,6 +473,8 @@
   "ui_leave_voice_dc19c17a": "ボイスチャンネルから退出",
   "ui_copy_link_23f990dc": "リンクをコピー",
   "ui_add_friend_6a7bbb34": "フレンドを追加",
+  "friendsNoBlocked": "ブロックしたユーザーはいません",
+  "friendsBlockedHint": "ブロックしたユーザーはここに表示されます。いつでもブロックを解除できます。",
   "ui_blocked_e378ac53": "ブロック中",
   "ui_accept_50b26149": "承認",
   "ui_unblock_987c7d5f": "ブロックを解除",
@@ -4733,6 +4735,7 @@
   "reports_show_message": "通報した内容を表示",
   "reports_hide_message": "通報した内容を隠す",
   "reports_message_error": "通報した内容を読み込めませんでした。",
+  "reports_reported_user": "報告されたユーザー",
   "reports_your_note": "あなたのメモ",
   "@ui_reports_go_to_your_home_instance_s_trust_safe_c190412f": {
     "description": "Interface text in lib/src/features/settings/reports_screen.dart"
