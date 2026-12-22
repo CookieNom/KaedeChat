@@ -40,8 +40,6 @@ import 'package:kaede_mobile/src/domain/thread_permissions.dart';
 import 'package:kaede_mobile/src/domain/voice_messages.dart';
 import 'package:kaede_mobile/src/e2ee/client.dart';
 import 'package:kaede_mobile/src/e2ee/media.dart';
-import 'package:kaede_mobile/src/platform/notification_policy.dart'
-    show isDirectUserMention;
 import 'package:kaede_mobile/src/features/chat/application_launcher.dart';
 import 'package:kaede_mobile/src/features/chat/attachment_spoiler.dart';
 import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
@@ -68,6 +66,8 @@ import 'package:kaede_mobile/src/features/tracker/tracker_channel_view.dart';
 import 'package:kaede_mobile/src/features/voice/voice_room.dart';
 import 'package:kaede_mobile/src/l10n/language_controller.dart';
 import 'package:kaede_mobile/src/l10n/report_categories.dart';
+import 'package:kaede_mobile/src/platform/notification_policy.dart'
+    show isDirectUserMention;
 import 'package:kaede_mobile/src/protocol/generated.dart';
 import 'package:kaede_mobile/src/storage/local_database.dart';
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';

@@ -1779,11 +1779,12 @@ final class _ComposerGifPickerState extends State<ComposerGifPicker> {
     final user = widget.repository == null ? null : widget.uploadUser;
     final uploads =
         user == null ? const <KaedeAttachment>[] : await loadGifUploads(user);
-    if (mounted)
+    if (mounted) {
       setState(() {
         _favorites = favorites;
         _uploads = uploads;
       });
+    }
   }
 
   Future<void> _toggleFavorite(ComposerGif gif) async {
