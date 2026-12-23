@@ -1,0 +1,111 @@
+package main
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/netip"
+	"strconv"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
+	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+)
+
+// Use Pulumi's wire tokens for the pinned provider schemas. Only the selected
+// provider plugin needs to be present on the operator host.
+type resource struct{ p.CustomResourceState }
+type awsProvider struct{ p.ProviderResourceState }
+type managedCluster struct {
+	p.ResourceState
+	Connection p.StringOutput `pulumi:"kubeconfigJson"`
+}
+
+func register(ctx *p.Context, plugin, token, name string, inputs p.Map) (*resource, error) {
+	var res resource
+	err := ctx.RegisterResource(token, name, inputs, &res, p.Version(infra.Plugins[plugin]), p.Protect(true))
+	return &res, err
+}
+func provision(ctx *p.Context, r infra.Request) error {
+	switch r.Provider {
+	case "aws":
+		var provider awsProvider
+		if err := ctx.RegisterResource("pulumi:providers:aws", "region", p.Map{"region": p.String(r.Region)}, &provider, p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
+			return err
+		}
+		var cluster managedCluster
+		count := 2
+		if r.HA {
+			count = 3
+		}
+		inputs := p.Map{"name": p.String(r.Stack), "vpcId": p.String(r.Network), "privateSubnetIds": p.ToStringArray(r.Subnets), "instanceType": p.String(r.Size), "minSize": p.Int(count), "desiredCapacity": p.Int(count), "maxSize": p.Int(count + 1), "endpointPrivateAccess": p.Bool(true), "endpointPublicAccess": p.Bool(false), "nodeRootVolumeEncrypted": p.Bool(true), "deletionProtection": p.Bool(true)}
+		if err := ctx.RegisterRemoteComponentResource("eks:index:Cluster", r.Stack, inputs, &cluster, p.Version(infra.Plugins["eks"]), p.Providers(&provider), p.Protect(true), p.AdditionalSecretOutputs([]string{"kubeconfig", "kubeconfigJson"})); err != nil {
+			return err
+		}
+		ctx.Export("connection", p.ToSecret(cluster.Connection))
+		return nil
+	}
+	var subnet *resource
+	if r.Provider == "hcloud" {
+		network, err := register(ctx, "hcloud", "hcloud:index/network:Network", r.Stack, p.Map{"ipRange": p.String(r.Network), "name": p.String(r.Stack), "deleteProtection": p.Bool(true)})
+		if err != nil {
+			return err
+		}
+		subnet, err = register(ctx, "hcloud", "hcloud:index/networkSubnet:NetworkSubnet", r.Stack+"-nodes", p.Map{"networkId": network.ID().ApplyT(func(id p.ID) (int, error) { return strconv.Atoi(string(id)) }), "networkZone": p.String(r.Region), "type": p.String("cloud"), "ipRange": p.String(r.Subnets[0])})
+		if err != nil {
+			return err
+		}
+	}
+	ids := p.Map{}
+	for _, n := range r.Resources {
+		name := r.Stack + "-" + n.Name
+		args := p.Map{"name": p.String(name)}
+		var token string
+		switch r.Provider {
+		case "proxmoxve":
+			token = "proxmoxve:index/vmLegacy:VmLegacy"
+			template, _ := strconv.Atoi(r.Image)
+			args["clone"] = p.Map{"vmId": p.Int(template), "full": p.Bool(true), "nodeName": p.String(r.Region)}
+			args["nodeName"] = p.String(n.Zone)
+			args["networkDevices"] = p.Array{p.Map{"bridge": p.String(r.Network), "firewall": p.Bool(true)}}
+			bits := netip.MustParsePrefix(r.Subnets[0]).Bits()
+			args["initialization"] = p.Map{"userAccount": p.Map{"username": p.String(n.User), "keys": p.StringArray{p.String(r.SSHKey)}}, "ipConfigs": p.Array{p.Map{"ipv4": p.Map{"address": p.String(fmt.Sprintf("%s/%d", n.Addresses[0], bits)), "gateway": p.String(r.Gateway)}}}}
+			args["protection"] = p.Bool(true)
+		case "openstack":
+			token = "openstack:compute/instance:Instance"
+			args["imageId"] = p.String(r.Image)
+			args["region"] = p.String(r.Region)
+			args["flavorId"] = p.String(r.Size)
+			args["availabilityZone"] = p.String(n.Zone)
+			args["keyPair"] = p.String(r.SSHKey)
+			args["securityGroups"] = p.StringArray{p.String(r.Firewall)}
+			args["networks"] = p.Array{p.Map{"uuid": p.String(r.Network), "fixedIpV4": p.String(n.Addresses[0])}}
+		case "hcloud":
+			token = "hcloud:index/server:Server"
+			firewall, _ := strconv.Atoi(r.Firewall)
+			args["location"] = p.String(n.Zone)
+			args["serverType"] = p.String(r.Size)
+			args["image"] = p.String(r.Image)
+			args["sshKeys"] = p.StringArray{p.String(r.SSHKey)}
+			args["networks"] = p.Array{p.Map{"subnetId": subnet.ID(), "ip": p.String(n.Addresses[0]), "aliasIps": p.StringArray{}}}
+			args["firewallIds"] = p.IntArray{p.Int(firewall)}
+			args["deleteProtection"] = p.Bool(true)
+			args["rebuildProtection"] = p.Bool(true)
+		default:
+			return errors.New("unknown provisioning adapter")
+		}
+		node, err := register(ctx, r.Provider, token, name, args)
+		if err != nil {
+			return err
+		}
+		ids[n.Name] = node.ID()
+	}
+	ctx.Export("instances", ids)
+	// Do not mark newly allocated addresses or host keys verified. An independent
+	// inventory check is required before proceeding to SSH bootstrap.
+	raw, err := json.Marshal(r.Resources)
+	if err != nil {
+		return err
+	}
+	ctx.Export("inventory", p.String(raw))
+	return nil
+}

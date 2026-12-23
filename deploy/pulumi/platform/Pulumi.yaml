@@ -1,0 +1,5 @@
+name: kaede-platform
+runtime:
+  name: go
+  options:
+    binary: ../kaedectl-infra

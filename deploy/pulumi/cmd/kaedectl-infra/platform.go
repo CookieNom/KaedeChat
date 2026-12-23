@@ -1,0 +1,118 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
+	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+)
+
+type command struct {
+	p.CustomResourceState
+	Stdout p.StringOutput `pulumi:"stdout"`
+}
+
+// The SSH agent stays on the operator's host. Secrets returned by K3s are
+// encrypted in state and transported to the next command exclusively on stdin.
+func remote(ctx *p.Context, node infra.Node, name, script string, stdin p.Input, after p.Resource) (*command, error) {
+	args := p.Map{
+		"connection": p.Map{"host": p.String(node.Addresses[0]), "hostKey": p.String(node.HostKey), "user": p.String(node.User)},
+		"create":     p.String("sudo -n sh -eu -c '" + strings.ReplaceAll(script, "'", "'\\''") + "'"),
+		"logging":    p.String("none"), "addPreviousOutputInEnv": p.Bool(false),
+	}
+	if stdin != nil {
+		args["stdin"] = p.ToSecret(stdin)
+	}
+	opts := []p.ResourceOption{p.Version(infra.Plugins["command"]), p.Protect(true), p.AdditionalSecretOutputs([]string{"stdout", "stderr"})}
+	if after != nil {
+		opts = append(opts, p.DependsOn([]p.Resource{after}))
+	}
+	var cmd command
+	err := ctx.RegisterResource("command:remote:Command", name, args, &cmd, opts...)
+	return &cmd, err
+}
+
+func bootstrap(r infra.Request, node infra.Node, primary string) string {
+	first := node.Addresses[0] == primary
+	server := slices.Contains(node.Roles, "server")
+	unit := "k3s-agent"
+	var config strings.Builder
+	fmt.Fprintf(&config, "node-name: %s\nnode-ip: %s\n", node.Name, node.Addresses[0])
+	if server {
+		unit = "k3s"
+		fmt.Fprintf(&config, "cluster-cidr: %s\nservice-cidr: %s\n", r.PodCIDR, r.ServiceCIDR)
+		config.WriteString("flannel-backend: none\ndisable-network-policy: true\ndisable-kube-proxy: true\ndisable: [traefik, servicelb]\nsecrets-encryption: true\n")
+		if first && r.HA {
+			config.WriteString("cluster-init: true\n")
+		}
+	}
+	if slices.Contains(node.Roles, "media") {
+		config.WriteString("node-label: [kaede.media=true]\n")
+	}
+	script := fmt.Sprintf(`umask 077
+test ! -e /etc/rancher/k3s/config.yaml
+test ! -e /var/lib/rancher/k3s
+echo "%s  /usr/local/bin/k3s" | sha256sum -c - >/dev/null
+install -d -m 0700 /etc/rancher/k3s
+`, r.K3sSHA256)
+	if !first {
+		fmt.Fprintf(&config, "server: https://%s:6443\ntoken-file: /etc/rancher/k3s/join\n", primary)
+		script += `cat > /etc/rancher/k3s/join
+chmod 0600 /etc/rancher/k3s/join
+grep -q '^K10[0-9a-f]\{64\}::' /etc/rancher/k3s/join
+`
+	} else {
+		script += fmt.Sprintf("echo \"%s  /opt/kaede/cilium.tgz\" | sha256sum -c - >/dev/null\n", r.CiliumSHA256)
+	}
+	script += "cat > /etc/rancher/k3s/config.yaml <<'CONFIG'\n" + config.String() + "CONFIG\n"
+	script += "systemctl enable --now " + unit + " >/dev/null\n"
+	if first {
+		script += fmt.Sprintf(`export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+helm install cilium /opt/kaede/cilium.tgz --namespace kube-system --set kubeProxyReplacement=true --set k8sServiceHost=%s --set k8sServicePort=6443 --set ipam.mode=kubernetes --wait --timeout=10m >/dev/null
+/usr/local/bin/k3s kubectl wait node/%s --for=condition=Ready --timeout=5m >/dev/null
+`, primary, node.Name)
+	}
+	return script
+}
+func platform(ctx *p.Context, in infra.Input) error {
+	var servers, agents []infra.Node
+	for _, node := range in.Observed.Inventory {
+		if slices.Contains(node.Roles, "server") {
+			servers = append(servers, node)
+		} else {
+			agents = append(agents, node)
+		}
+	}
+	if len(servers) == 0 {
+		return errors.New("missing primary server")
+	}
+	first := servers[0]
+	primary := first.Addresses[0]
+	previous, err := remote(ctx, first, "bootstrap-"+first.Name, bootstrap(in.Request, first, primary), nil, nil)
+	if err != nil {
+		return err
+	}
+	for _, node := range append(servers[1:], agents...) {
+		tokenCommand := "cat /var/lib/rancher/k3s/server/token"
+		if !slices.Contains(node.Roles, "server") {
+			tokenCommand = "/usr/local/bin/k3s token create --ttl 20m"
+		}
+		token, err := remote(ctx, first, "issue-"+node.Name, tokenCommand, nil, previous)
+		if err != nil {
+			return err
+		}
+		joined, err := remote(ctx, node, "join-"+node.Name, bootstrap(in.Request, node, primary), token.Stdout, token)
+		if err != nil {
+			return err
+		}
+		previous, err = remote(ctx, first, "verify-"+node.Name, "/usr/local/bin/k3s kubectl wait node/"+node.Name+" --for=condition=Ready --timeout=5m", nil, joined)
+		if err != nil {
+			return err
+		}
+	}
+	ctx.Export("endpoint", p.String("https://"+primary+":6443"))
+	return nil
+}

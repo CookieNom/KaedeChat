@@ -1,0 +1,104 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"sync"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
+	res "github.com/pulumi/pulumi/sdk/v3/go/common/resource"
+	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
+)
+
+type monitor struct {
+	mu        sync.Mutex
+	resources []p.MockResourceArgs
+}
+
+func (m *monitor) Call(_ p.MockCallArgs) (res.PropertyMap, error) { return nil, invalid }
+func (m *monitor) NewResource(a p.MockResourceArgs) (string, res.PropertyMap, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.resources = append(m.resources, a)
+	out := a.Inputs.Copy()
+	if a.TypeToken == "command:remote:Command" {
+		out["stdout"] = res.MakeSecret(res.NewStringProperty("DO_NOT_PRINT"))
+	}
+	if a.TypeToken == "eks:index:Cluster" {
+		out["kubeconfigJson"] = res.MakeSecret(res.NewStringProperty("DO_NOT_PRINT"))
+	}
+	return "123", out, nil
+}
+
+func TestProvisionAdapters(t *testing.T) {
+	for _, id := range []string{"aws", "proxmoxve", "openstack", "hcloud"} {
+		t.Run(id, func(t *testing.T) {
+			m := new(monitor)
+			r := infra.Request{Stack: "kaede-test", Provider: id, Region: "default", Image: "125", Subnets: []string{"10.3.1.0/24"}, Network: "10.3.0.0/16", Gateway: "10.3.1.1", Firewall: "15", Resources: []infra.Node{{Name: "server", Addresses: []string{"10.3.1.10"}}}}
+			err := p.RunErr(func(ctx *p.Context) error { return provision(ctx, r) }, p.WithMocks("kaede-provision", r.Stack, m))
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := map[string]int{"aws": 2, "hcloud": 3, "proxmoxve": 1, "openstack": 1}[id]
+			if len(m.resources) != expected {
+				t.Fatalf("got %d resources", len(m.resources))
+			}
+			for _, a := range m.resources {
+				if !a.RegisterRPC.GetProtect() || a.RegisterRPC.GetVersion() == "" {
+					t.Fatal("resource unprotected or plugin not pinned")
+				}
+				if _, ok := a.Inputs["userData"]; ok {
+					t.Fatal("provider received bootstrap data")
+				}
+			}
+		})
+	}
+}
+
+func TestBootstrap(t *testing.T) {
+	m := new(monitor)
+	in := infra.Input{Request: infra.Request{Stack: "kaede-test", PodCIDR: "10.8.0.0/16", ServiceCIDR: "10.9.0.0/16"}, Observed: infra.Evidence{Inventory: []infra.Node{{Name: "first", Addresses: []string{"10.0.1.2"}, Roles: []string{"server"}, HostKey: "host-public-key"}, {Name: "media", Addresses: []string{"10.0.1.3"}, Roles: []string{"media"}, HostKey: "second-host-key"}}}}
+	err := p.RunErr(func(ctx *p.Context) error { return platform(ctx, in) }, p.WithMocks("kaede-platform", "kaede-test", m))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(m.resources) != 4 {
+		t.Fatalf("expected init, issue, join and verify, got %d", len(m.resources))
+	}
+	for _, a := range m.resources {
+		script := a.Inputs["create"].StringValue()
+		if strings.Contains(script, "DO_NOT_PRINT") || a.Inputs["logging"].StringValue() != "none" || a.Inputs["connection"].ObjectValue()["hostKey"].StringValue() == "" {
+			t.Fatal("unsafe bootstrap")
+		}
+		if a.Name == "join-media" && !a.Inputs["stdin"].IsSecret() {
+			t.Fatal("agent join credential must be secret")
+		}
+		if a.Name == "bootstrap-first" && (!strings.Contains(script, "flannel-backend: none") || !strings.Contains(script, "secrets-encryption: true") || !strings.Contains(script, "helm install cilium")) {
+			t.Fatal("incomplete K3s configuration")
+		}
+	}
+}
+
+func TestPlanPolicy(t *testing.T) {
+	plan := func(action string, protect bool) []byte {
+		data, _ := json.Marshal(map[string]any{"resourcePlans": map[string]any{"test": map[string]any{"goal": map[string]any{"type": "aws:ec2/instance:Instance", "protect": protect}, "steps": []string{action}}}})
+		return data
+	}
+	original, err := reviewPlan(plan("create", true), "input", "backend", "1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := reviewPlan(plan("create", true), "newinput", "backend", "1")
+	if err != nil || original == changed {
+		t.Fatal("approval not bound to request")
+	}
+	for _, op := range []string{"update", "replace", "delete", "delete-replaced", "import", "refresh"} {
+		if _, err = reviewPlan(plan(op, true), "input", "backend", "1"); err == nil {
+			t.Fatalf("unsafe %s accepted", op)
+		}
+	}
+	if _, err = reviewPlan(plan("create", false), "input", "backend", "1"); err == nil {
+		t.Fatal("unprotected resource accepted")
+	}
+}

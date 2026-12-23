@@ -1,0 +1,162 @@
+package infra
+
+import (
+	"context"
+	"crypto/ed25519"
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
+	"golang.org/x/crypto/ssh"
+)
+
+func host(t *testing.T, i int) Node {
+	t.Helper()
+	pub, _, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, err := ssh.NewPublicKey(pub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return Node{Name: fmt.Sprintf("node-%d", i), Zone: fmt.Sprintf("zone-%d", i), Addresses: []string{fmt.Sprintf("10.3.1.%d", 10+i)}, User: "operator", Disks: []string{"/dev/nvme0n1"}, HostKey: strings.TrimSpace(string(ssh.MarshalAuthorizedKey(key))), Roles: []string{"server"}}
+}
+
+func setup(t *testing.T, id, stage string) Input {
+	t.Helper()
+	p, ok := Lookup(id)
+	if !ok {
+		t.Fatal(id)
+	}
+	r := Request{Version: 1, Provider: id, Stack: "chat-lab", Stage: stage, Region: "eu", Image: "101", Size: "small", Network: "internal", Firewall: "123", SSHKey: "provision", PodCIDR: "10.42.0.0/16", ServiceCIDR: "10.43.0.0/16", K3sSHA256: strings.Repeat("1", 64), CiliumSHA256: strings.Repeat("2", 64)}
+	e := Evidence{Version: 1, Provider: id, Target: r.Stack, Checks: map[string]Status{}}
+	for _, k := range append(append([]string{}, p.Checks...), "clean_hosts", "k3s_binary", "cilium", "recovery") {
+		e.Checks[k] = Verified
+	}
+	if stage == "provision" {
+		r.Resources = []Node{host(t, 0)}
+	} else if stage == "platform" {
+		e.Inventory = []Node{host(t, 0)}
+	}
+	switch id {
+	case "proxmoxve":
+		r.Subnets = []string{"10.3.1.0/24"}
+		r.Gateway = "10.3.1.1"
+		r.SSHKey = host(t, 4).HostKey
+	case "aws":
+		r.Subnets = []string{"subnet-1", "subnet-2"}
+		r.Network = "vpc-demo"
+		r.Resources = nil
+	case "hcloud":
+		r.Network = "10.3.0.0/16"
+		r.Subnets = []string{"10.3.1.0/24"}
+	}
+	return Input{Request: r, Observed: e}
+}
+
+func TestProviderRecords(t *testing.T) {
+	for _, id := range []string{"proxmoxve", "hcloud", "openstack", "aws", "bare-metal"} {
+		t.Run(id, func(t *testing.T) {
+			stage := "provision"
+			if id == "bare-metal" {
+				stage = "platform"
+			}
+			input := setup(t, id, stage)
+			plan, err := input.Review()
+			if err != nil || len(plan.Blockers) != 0 {
+				t.Fatalf("unexpected preflight failure %v, %v", err, plan.Blockers)
+			}
+			if id != "bare-metal" && plan.Charges == "" {
+				t.Error("missing cost warning")
+			}
+			input.Request.Voice = true
+			plan, err = input.Review()
+			if err != nil || plan.Checks["udp"] != Unknown || len(plan.Blockers) == 0 {
+				t.Fatal("unverified voice allowed")
+			}
+			input.Observed.Checks["udp"] = Unsupported
+			plan, err = input.Review()
+			if err != nil || plan.Checks["udp"] != Unsupported || len(plan.Blockers) == 0 {
+				t.Fatal("unsupported UDP allowed")
+			}
+			input.Observed.Version++
+			if _, err = input.Review(); err == nil {
+				t.Fatal("incompatible observation accepted")
+			}
+		})
+	}
+}
+func TestHostPinAndFailureDomains(t *testing.T) {
+	in := setup(t, "bare-metal", "platform")
+	in.Request.HA = true
+	in.Observed.Inventory = append(in.Observed.Inventory, host(t, 1), host(t, 2))
+	result, err := in.Review()
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ := json.Marshal(result)
+	n := &in.Observed.Inventory[2]
+	if strings.Contains(string(raw), n.HostKey) || strings.Contains(string(raw), n.Addresses[0]) {
+		t.Fatal("exposed raw inventory in printable report")
+	}
+	for _, field := range []struct {
+		key   *string
+		value string
+	}{{&n.Zone, "zone-1"}, {&n.HostKey, ""}, {&n.HostKey, in.Observed.Inventory[0].HostKey}, {&n.HostKey, n.HostKey + " comment"}, {&n.Addresses[0], "10.42.1.2"}, {&n.Addresses[0], "127.0.0.1"}, {&n.Disks[0], "/dev/../root"}, {&in.Request.ServiceCIDR, "10.42.3.0/24"}, {&in.Request.K3sSHA256, "unknown"}} {
+		saved := *field.key
+		*field.key = field.value
+		if _, err = in.Review(); err == nil {
+			t.Fatal("unsafe inventory accepted")
+		}
+		*field.key = saved
+	}
+}
+func TestExistingCluster(t *testing.T) {
+	in := setup(t, "kubernetes", "inspect")
+	r, e := &in.Request, &in.Observed
+	r.ClusterUID, r.Namespace, r.StorageClass = "uid", "kaede", "ssd"
+	e.Cluster = &Cluster{Context: "private", UID: "uid", Namespace: "kaede", Version: "1.34", Permissions: []string{"list"}, Nodes: 3, Domains: []string{"rack"}}
+	e.Network = &Network{Pods: []string{r.PodCIDR}, Services: []string{r.ServiceCIDR}, Families: []string{"IPv4"}, CNI: "original", Proxy: "iptables", Policy: Verified, ClientIP: Verified, LoadBalancers: []string{"10.2.2.2"}}
+	e.Platform = &Platform{RegistryMirror: Unknown, Gateways: []string{"existing"}, APIs: []string{"v1"}, Issuers: []string{"issuer"}, CNPG: "1", BackupPlugin: "1"}
+	e.Storage = []Storage{{Class: "ssd", Locality: "zone", Enforcement: Verified, Expansion: Unsupported, Snapshots: Unknown}}
+	plan, err := in.Review()
+	if err != nil || len(plan.Blockers) > 0 {
+		t.Fatalf("unexpected blockers %v, %v", err, plan.Blockers)
+	}
+	r.HA = true
+	if _, err = in.Review(); err == nil {
+		t.Fatal("accepted false HA")
+	}
+	r.HA = false
+	e.Cluster.UID = "other"
+	if _, err = in.Review(); err == nil {
+		t.Fatal("accepted cluster mismatch")
+	}
+	e.Cluster.UID = "uid"
+	r.Stage = "platform"
+	if _, err = in.Review(); err == nil {
+		t.Fatal("accepted K3s bootstrap on existing cluster")
+	}
+}
+func TestRejectUnverifiedHelper(t *testing.T) {
+	for _, data := range []string{`{"request":{},"Request":{}}`, `{"request":{"provider":"aws","provider":"hcloud"}}`, `{"provider_token":"fake"}`, `{} {}`} {
+		if err := Decode([]byte(data), new(Input)); err == nil {
+			t.Fatal("ambiguous input accepted")
+		}
+	}
+	run := Run{Input: setup(t, "bare-metal", "platform"), Release: "1.0.0"}
+	bundle := t.TempDir()
+	for filename := range Assets(run.Input.Request) {
+		if err := os.WriteFile(filepath.Join(bundle, filename), []byte("invalid"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Execute(context.Background(), bundle, &release.Manifest{Version: run.Release}, run); err == nil || !strings.Contains(err.Error(), "unverified") {
+		t.Fatalf("unsigned program reached execution %v", err)
+	}
+}

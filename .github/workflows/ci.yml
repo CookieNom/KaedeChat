@@ -30,6 +30,23 @@ env:
   RUST_VERSION: "1.97.1"
 
 jobs:
+  infrastructure-helper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: deploy/pulumi
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: go mod verify
+      - run: go test -mod=readonly -count=1 ./...
+      - run: go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl-infra" ./cmd/kaedectl-infra
+      - name: Ensure core installer stays independent of Pulumi
+        working-directory: deploy
+        run: |
+          go list -deps ./cmd/kaedectl > "$RUNNER_TEMP/installer-deps"
+          if grep -q 'github.com/pulumi/' "$RUNNER_TEMP/installer-deps"; then exit 1; fi
+
   dependency-audit:
     runs-on: ubuntu-24.04
     timeout-minutes: 10

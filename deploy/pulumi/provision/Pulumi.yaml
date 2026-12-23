@@ -1,0 +1,5 @@
+name: kaede-provision
+runtime:
+  name: go
+  options:
+    binary: ../kaedectl-infra
