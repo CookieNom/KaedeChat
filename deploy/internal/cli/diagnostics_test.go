@@ -1,0 +1,110 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+)
+
+func TestLogRoleSelection(t *testing.T) {
+	cfg := &config.Config{}
+	if got, err := serviceForRole(cfg, "federation"); err != nil || got != "worker" {
+		t.Fatal("legacy role not routed")
+	}
+	cfg.Workers = map[string]config.Pool{
+		"heavy": {Roles: []string{"video", "image"}},
+		"light": {Roles: []string{"media", "chat"}},
+	}
+	for role, want := range map[string]string{"video": "worker-heavy", "chat": "worker-light", "api": "api", "photodna": "worker-light"} {
+		if got, err := serviceForRole(cfg, role); err != nil || got != want {
+			t.Errorf("role %s selected %s, expected %s", role, got, want)
+		}
+	}
+	for _, role := range []string{"--all", "../docker", "voice", "worker"} {
+		if _, err := serviceForRole(cfg, role); err == nil {
+			t.Errorf("invalid or unassigned role %s accepted", role)
+		}
+	}
+}
+
+func TestSummaryDoesNotRelayLogFields(t *testing.T) {
+	const stamp = "2026-12-23T01:02:03.456Z "
+	for _, test := range []struct {
+		body, event string
+		status, ms  int
+	}{
+		{`{"event":"request_completed","level":"info","status_code":403,"duration_ms":32.8,"url":"https://media.example/x?sig=PRIVATE","headers":"Bearer PRIVATE"}`, "request_completed", 403, 32},
+		{`[INFO ][worker-0] task_finished task=media.process id=PRIVATE failed=True duration_s=0.028 pid=9`, "media.task_failed", 0, 28},
+		{`{"event":"PRIVATE","level":"PRIVATE","status_code":999,"duration_ms":-1}`, "unclassified", 0, 0},
+		{`Traceback: PostgreSQL URL contains PRIVATE`, "unclassified", 0, 0},
+	} {
+		got, ok := logSummary([]byte(stamp + test.body))
+		out, _ := json.Marshal(got)
+		if !ok || got.Event != test.event || got.Status != test.status || got.DurationMS != test.ms || bytes.Contains(out, []byte("PRIVATE")) {
+			t.Error("log entry did not preserve only operational fields")
+		}
+	}
+	if _, ok := logSummary([]byte("PRIVATE")); ok {
+		t.Error("accepted arbitrary output without a timestamp")
+	}
+}
+
+type supportFixture struct{}
+
+func (supportFixture) Ready(context.Context) bool { return true }
+func (supportFixture) LogTail(context.Context, string, int) ([]byte, error) {
+	panic("support bundle requested raw logs")
+}
+func (supportFixture) Probe(_ context.Context, name string) (json.RawMessage, error) {
+	switch name {
+	case "worker-status":
+		return json.RawMessage(`{"ready":false,"error":"PRIVATE","streams":{"PRIVATE":[]}}`), errors.New("PRIVATE")
+	case "scanner-status":
+		return json.RawMessage(`{"ready":true,"signatures":"PRIVATE"}`), nil
+	case "replica-usage":
+		return json.RawMessage(`{"replicas":{"rows":12,"bytes":4096,"affected_guilds":[{"domain":"PRIVATE"}]},"remote_media":{"cached_bytes":512,"url":"https://private.example/blob?signature=PRIVATE"}}`), nil
+	}
+	panic("unsupported probe")
+}
+
+func TestSupportBundleAllowlist(t *testing.T) {
+	report := supportHealth(context.Background(), supportFixture{})
+	data, err := json.Marshal(report)
+	if err != nil || bytes.Contains(data, []byte("PRIVATE")) || report.Fresh != nil || report.Workers == nil || *report.Workers || report.Paused == nil || *report.Paused != 1 || report.CacheBytes == nil || *report.CacheBytes != 512 {
+		t.Fatal("untrusted health data must be reduced to counts and booleans")
+	}
+}
+
+func TestSupportBundleOffline(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kaede.yaml")
+	var output bytes.Buffer
+	run := func(args ...string) int {
+		output.Reset()
+		return Run(append([]string{"--config", path, "--output", "json"}, args...), &output, &output)
+	}
+	if run("init", "--yes", "--domain", "private.example") != 0 {
+		t.Fatal("could not initialize fixture")
+	}
+	s, err := config.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run("support-bundle") != 0 || !json.Valid(output.Bytes()) || strings.Contains(output.String(), "private.example") || strings.Contains(output.String(), dir) || !strings.Contains(output.String(), `"deployed":false`) {
+		t.Fatal("unsafe or incomplete support summary")
+	}
+	for _, secret := range s.Secrets {
+		if len(secret) > 8 && strings.Contains(output.String(), string(secret)) {
+			t.Fatal("credential in summary")
+		}
+	}
+	if run("support-bundle", "--live") == 0 || run("logs", "video") == 0 {
+		t.Fatal("attempted to contact an unrecorded deployment")
+	}
+}
