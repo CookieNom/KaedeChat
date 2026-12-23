@@ -104,6 +104,9 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check .
       - run: uv run mypy app scripts
+      - name: Check generated credentials against the backend for both profiles
+        working-directory: deploy
+        run: KAEDECTL_TEST_PYTHON="$GITHUB_WORKSPACE/backend/.venv/bin/python" go test -count=1 -run '^TestBackendPreflight$' ./internal/cli
       - run: uv run pytest --cov=app
         env:
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
