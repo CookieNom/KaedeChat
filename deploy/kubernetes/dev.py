@@ -242,6 +242,7 @@ def main() -> None:
     parser.add_argument("--federation", action="store_true")
     parser.add_argument("--service", choices=["backend", "frontend"])
     parser.add_argument("--env-file", type=Path)
+    parser.add_argument("--cnpg", action="store_true")
     parser.add_argument("--foreground", action="store_true")
     args = parser.parse_args()
     name = cluster_name(args.federation)
@@ -309,6 +310,12 @@ def main() -> None:
                 print("Tilt is already running in the background.")
                 return
             env = dict(os.environ, KUBECONFIG=str(target))
+            prepare = [str(ROOT / ".kaede-tools/bin/kaedectl"), "dev", "prepare-db"]
+            if args.federation:
+                prepare.append("--federation")
+            if args.cnpg:
+                prepare += ["--cnpg", "--yes"]
+            retained = subprocess.check_output(prepare, env=env, cwd=ROOT, text=True).strip()
             command = [
                 shutil.which("tilt") or "tilt",
                 "up",
@@ -320,6 +327,10 @@ def main() -> None:
                 "--",
                 "--federation=" + str(args.federation).lower(),
             ]
+            if args.cnpg:
+                command += ["--cnpg=true"]
+            if retained:
+                command += ["--retain-postgres=" + retained]
             if args.env_file:
                 command += ["--env-file=" + str(args.env_file.resolve())]
             if args.foreground:
@@ -338,6 +349,8 @@ def main() -> None:
                         "PATH=" + env["PATH"],
                         "--setenv",
                         "KUBECONFIG=" + str(target),
+                        *(["--setenv", "DEV_HTTP_PORT=" + env["DEV_HTTP_PORT"]]
+                          if "DEV_HTTP_PORT" in env else []),
                         *command,
                     ]
                 )

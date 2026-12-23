@@ -20,12 +20,23 @@ from stack import (
     config_volume,
     data_access_policy,
     read_env_file,
-    render,
     resource,
     workload,
 )
 
 COMMANDS = json.loads((Path(__file__).parent / "checks.json").read_text())
+
+
+def acceptance_items(values: dict, namespace: str, backend: str) -> list[dict]:
+    # Keep fixture values out of argv and logs. Render with the same Go
+    # engine as Tilt, omitting development NodePorts and reload processes.
+    request = json.dumps(dict(values=values, namespace=namespace, backend=backend))
+    output = run(
+        [str(ROOT / ".kaede-tools/bin/kaedectl"), "dev", "render", "--acceptance"],
+        data=request,
+        capture=True,
+    )
+    return json.loads(output)["items"]
 
 
 def test_job(
@@ -181,13 +192,7 @@ def run_check(action: str) -> None:
                 federation(cfg, backend, action.endswith("tls-check"), Path(temporary))
                 return
             values = read_env_file(ROOT / "deploy/.env.schema")
-            objects = render(
-                values,
-                cfg["namespace"],
-                development=True,
-                backend=backend,
-                reload=False,
-            )["items"]
+            objects = acceptance_items(values, cfg["namespace"], backend)
             apply(
                 cfg,
                 [
@@ -470,9 +475,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
                 {f"{peer}.localhost": f"https://{peer}.localhost"}
             )
             values["KAEDE_FEDERATION_CA_FILE"] = "/tls/ca.crt"
-        objects = render(
-            values, namespace, development=True, backend=backend, reload=False
-        )["items"]
+        objects = acceptance_items(values, namespace, backend)
         apply(
             cfg,
             [

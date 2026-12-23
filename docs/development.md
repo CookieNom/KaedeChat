@@ -3,7 +3,9 @@
 ## Local cluster
 
 Use a separate checkout for development. You need Docker with Buildx, Git,
-Make, Python 3.11+, and a Linux systemd user session for background Tilt. You
+Make, Python 3.11+, Go 1.22+ with toolchain downloads enabled or Go 1.26.12,
+and a Linux systemd user session for background Tilt. Source builds use
+Go 1.26.12. `make dev` builds this checkout's `kaedectl` automatically. You
 don't need host K3s or the production setup wizard. From that checkout, run:
 
 ```sh
@@ -27,6 +29,7 @@ service, so builds continue after the command returns; it doesn't start at
 boot. To run in the foreground instead:
 
 ```sh
+make kaedectl-dev
 PATH="$PWD/.kaede-tools/bin:$PATH" python3 deploy/kubernetes/dev.py up --foreground --env-file .env
 ```
 
@@ -49,6 +52,46 @@ into your host trust store. The k3d API and HTTP publications bind loopback,
 k3d passes the `KubeletInUserNamespace` flag to its node, and dev pod and
 service CIDRs don't overlap the host K3s defaults. Host nginx stays outside
 both clusters.
+
+## Optional development CloudNativePG
+
+Development continues to use the PostgreSQL StatefulSet by default while
+live Tilt qualification is pending. For a fresh isolated checkout run
+`make tools CNPG=1` and `make dev CNPG=1` to use the pinned CloudNativePG
+1.31.0 controller with a single PostgreSQL 16 instance per namespace.
+Keep passing `CNPG=1` on startup. The controller stays in the dev cluster
+when stopped. Use `make dev-federation CNPG=1` for the separate pair.
+
+For existing **development** data, keep an independent backup first.
+Stop Tilt, restart just the node and verify the generated context before
+scaling down writers. Run these commands from the checkout root.
+
+```sh
+make tools CNPG=1
+make dev-down
+make dev-cluster
+export PATH="$PWD/.kaede-tools/bin:$PATH" KUBECONFIG="$PWD/.kaede-dev-kubeconfig"
+kaedectl dev metadata
+kubectl config current-context
+# Continue only if the contexts match.
+kubectl -n kaede-dev scale deployment api gateway worker scheduler --replicas=0
+kaedectl dev migrate-db --namespace kaede-dev --env-file .env --yes
+make dev CNPG=1
+```
+
+For the pair use `make dev-federation-down` and
+`python3 deploy/kubernetes/dev.py cluster --federation` with the tools on
+PATH. Select `.kaede-federation-kubeconfig`, add `--federation` to both
+`kaedectl dev` calls, and repeat the scale and migration steps for
+`kaede-alpha` and `kaede-beta` before restarting the pair.
+
+The migration requires idle clients and a new target. It verifies the
+temporary dump, restores in a single transaction, compares public table
+counts and the Alembic version and records both resource UIDs. Keep the old
+StatefulSet and volume. Tilt scales the old database to zero after migration.
+On interruption inspect both targets before resuming. Avoid deleting either
+database. To check Tilt resource dependencies without starting a cluster,
+run `python3 deploy/tests/tilt_graph.py` after `make tools kaedectl-dev`.
 
 ## Reclaiming disk space
 

@@ -45,6 +45,7 @@ def fetch(url: str) -> bytes:
 
 def main() -> None:
     parser = argparse.ArgumentParser()
+    parser.add_argument("--cnpg", action="store_true", help="Prepare the optional dev CNPG controller")
     parser.add_argument("--skip-tilt", action="store_true", help="Install only kubectl and k3d")
     args = parser.parse_args()
     system = platform.system().lower()
@@ -109,6 +110,17 @@ def main() -> None:
         temporary.chmod(0o755)
         os.replace(temporary, binary)
         marker.write_text(VERSIONS[name])
+    if args.cnpg:
+        manifest = directory.parent / "cnpg-1.31.0.yaml"
+        expected = "8c21ba315125dc9b32f7c7e91dd25afd417b13865d5d4b1fd924b3387a404520"
+        if not manifest.is_file() or hashlib.sha256(manifest.read_bytes()).hexdigest() != expected:
+            data = fetch(
+                "https://github.com/cloudnative-pg/cloudnative-pg/releases/"
+                "download/v1.31.0/cnpg-1.31.0.yaml"
+            )
+            if hashlib.sha256(data).hexdigest() != expected:
+                raise SystemExit("Checksum mismatch for CNPG controller")
+            manifest.write_bytes(data)
     print(f"Tools installed in {directory}")
 
 

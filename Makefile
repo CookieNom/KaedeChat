@@ -7,7 +7,7 @@ CONFIG_GUARD := test ! -e .kaede-setup.in-progress || { echo 'setup transaction 
 KUBE := python3 deploy/kubernetes/manage.py
 KUBE_ARGS := --env-file "$(ENV_FILE)" $(if $(KUBE_CONFIG),--config "$(KUBE_CONFIG)",)
 
-.PHONY: dev-logs dev-federation-logs dev-prune dev-federation-prune
+.PHONY: kaedectl-dev dev-logs dev-federation-logs dev-prune dev-federation-prune
 .PHONY: help setup tools deploy status logs exec dev dev-cluster dev-down dev-federation dev-federation-down kubernetes-check env-check legacy-down
 .PHONY: hooks lock generate search-rebuild auto-update-enable auto-update-disable auto-update-status auto-update-run auto-update-check update-notices
 .PHONY: check test audit osv-audit migration migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check nginx-check
@@ -18,6 +18,7 @@ help:
 	@echo "deploy                Build/import images and deploy (MAINTENANCE=1 permits incompatible migrations)"
 	@echo "status / logs         Show production status / logs (SERVICE=api)"
 	@echo "exec                  Run a production command (SERVICE=worker COMMAND='...')"
+	@echo "kaedectl-dev          Build the pinned development CLI for Tilt and acceptance checks"
 	@echo "dev / dev-down        Start Tilt in background / stop Tilt and cluster, retaining data"
 	@echo "dev-prune             Remove unused images from this checkout's running dev node"
 	@echo "dev-federation-prune  Remove unused images from the alpha/beta dev node"
@@ -41,8 +42,13 @@ help:
 hooks:
 	git config --local core.hooksPath .githooks
 
+DEV_CNPG := $(if $(filter 1 true yes,$(CNPG)),--cnpg,)
+kaedectl-dev:
+	mkdir -p .kaede-tools/bin
+	cd deploy && CGO_ENABLED=0 GOTOOLCHAIN=go1.26.12 go build -trimpath -mod=readonly -o ../.kaede-tools/bin/kaedectl ./cmd/kaedectl
+
 tools:
-	python3 deploy/kubernetes/install-tools.py
+	python3 deploy/kubernetes/install-tools.py $(DEV_CNPG)
 
 setup:
 	./setup.sh $(SETUP_ARGS)
@@ -100,15 +106,15 @@ osv-audit:
 		--lockfile=frontend/pnpm-lock.yaml --lockfile=desktop/Cargo.lock \
 		--lockfile=mobile/pubspec.lock
 
-check test audit migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check:
+check test audit migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check: kaedectl-dev
 	python3 deploy/kubernetes/check.py $@
 
-migration:
+migration: kaedectl-dev
 	@test -n "$(m)" || { echo 'usage: make migration m="describe the change"' >&2; exit 2; }
 	REVISION_MESSAGE="$(m)" python3 deploy/kubernetes/check.py migration
 
-dev:
-	python3 deploy/kubernetes/dev.py up --env-file "$(ENV_FILE)"
+dev: kaedectl-dev
+	python3 deploy/kubernetes/dev.py up --env-file "$(ENV_FILE)" $(DEV_CNPG)
 
 dev-logs:
 	python3 deploy/kubernetes/dev.py logs
@@ -116,8 +122,8 @@ dev-logs:
 dev-federation-logs:
 	python3 deploy/kubernetes/dev.py logs --federation
 
-dev-cluster:
-	python3 deploy/kubernetes/dev.py cluster --env-file "$(ENV_FILE)"
+dev-cluster: kaedectl-dev
+	python3 deploy/kubernetes/dev.py cluster --env-file "$(ENV_FILE)" $(DEV_CNPG)
 
 dev-prune:
 	python3 deploy/kubernetes/dev.py prune
@@ -128,8 +134,8 @@ dev-federation-prune:
 dev-down:
 	python3 deploy/kubernetes/dev.py down
 
-dev-federation:
-	python3 deploy/kubernetes/dev.py up --federation
+dev-federation: kaedectl-dev
+	python3 deploy/kubernetes/dev.py up --federation $(DEV_CNPG)
 
 dev-federation-down:
 	python3 deploy/kubernetes/dev.py down --federation

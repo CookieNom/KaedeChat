@@ -54,6 +54,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.AddCommand(o.provider(), o.infra())
 	root.AddCommand(o.secrets())
 	root.AddCommand(o.images())
+	root.AddCommand(o.dev())
 	root.AddCommand(o.logs(), o.support())
 	if cmd, err := root.ExecuteC(); err != nil {
 		code := 2
