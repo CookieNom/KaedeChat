@@ -533,6 +533,55 @@ the exact credential without an added newline. Skip the two KLIPY commands to
 leave GIF search off. Rerun `kaedectl plan` with the selected release after an
 edit. A deployment is still pending until it succeeds.
 
+### Service keys and optional Infisical sync
+
+On Windows, use a local volume with protected owner-only ACLs. The installer
+creates its own private files. Private inputs must have a protected DACL with
+one explicit allow entry for the current user, no inherited access and no
+hard links, junctions or alternate streams.
+
+Use `kaedectl secrets rotate KEY --dry-run` to see affected services.
+For provider integrations add `--file PATH` with the new private value.
+For generated proxy, gateway, LiveKit, search or scanner credentials, leave
+off `--file`. Repeat without `--dry-run` and with `--yes`, acknowledging
+coordinated restarts with `--maintenance` where requested. This stages a
+revision only. Update the external edge if applicable and deploy during the
+reviewed window. Verify access before retiring previous credentials. Use
+`secrets generate KEY` only for a missing optional service credential. Never
+replace application or evidence keys with fresh random values on an existing
+instance. These keys protect stored data.
+
+With a saved backup recipient, `kaedectl secrets export-root --destination
+NEW.age --yes` encrypts the application, gateway and safety keys. Protect
+the matching private recovery identity offline. A complete database and
+media backup is still needed for restoration.
+
+For Production, configure an independently recovered Infisical service
+and a pinned operator with the v1beta1 API. Keep Infisical's own encryption
+and authentication keys outside that service. The sync workflow currently
+compares operator-managed Secrets with the protected local revision before
+deployment. Keep the local revision for verification and recovery.
+
+1. Create an `InfisicalAuth` reference in the application namespace. Run
+   `kaedectl secrets roles --output json` to list role names and filenames.
+   Provision each folder independently with only those keys and the exact
+   expected bytes. Use the managed writer URL for a CNPG target.
+2. In a separate JSON mapping set `version` to 1, `cluster_uid`, `namespace`,
+   `auth`, `project_id`, `environment`, `folder` such as `/kaede`,
+   `operator_namespace`, `operator_name` and `operator_version`. Set
+   `revisions` to an object mapping every role to its own immutable revision
+   identifier. The provider path is `FOLDER/ROLE/REVISION`.
+3. Run `kaedectl secrets sync --infisical MAP.json --cluster TARGET.json
+   --release release.json --server-version X.Y.Z`, including the same
+   `--platform` option used by the deployment. Add `--yes` to create missing
+   sync resources. Recheck without `--yes` until every role is ready. The
+   command never writes to provider folders or takes over existing Secrets.
+4. Pass the same mapping to planning and deployment. For rotation, stage new
+   folders and change only their revision IDs. An outage leaves already
+   synchronized Secrets available. Pending or mismatched targets block new
+   workloads. During handover, keep both old and new destinations until the
+   new workloads are healthy. Never give both controllers the same destination.
+
 ### Optional infrastructure helper
 
 Use `kaedectl provider list --output json` for the target IDs and checks.

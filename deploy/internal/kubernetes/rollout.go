@@ -162,6 +162,9 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 		}
 	}
 	return c.WithLease(ctx, func(op context.Context) error {
+		if err := c.verifyBindings(op, ""); err != nil {
+			return err
+		}
 		previous, err := c.Release(op)
 		if err != nil {
 			return err
@@ -226,6 +229,11 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			return a.Name < b.Name
 		})
 		for _, r := range order {
+			if r.Kind == "Job" || r.Kind == "Deployment" {
+				if err := c.verifyBindings(op, r.Name); err != nil {
+					return err
+				}
+			}
 			if err := c.write(op, "apply", desired[r]); err != nil {
 				return err
 			}

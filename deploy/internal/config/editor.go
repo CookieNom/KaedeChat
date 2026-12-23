@@ -215,6 +215,12 @@ func ChangedServices(a, b *Snapshot) []string {
 			if role == "gateway" && key == "KAEDE_SECRET_KEY" {
 				key = "KAEDE_GATEWAY_SECRET_KEY"
 			}
+			if key == "KAEDE_VOICE_API_KEY" && a.Config.Credentials["LIVEKIT_API_KEY"] != "" {
+				key = "LIVEKIT_API_KEY"
+			}
+			if key == "KAEDE_VOICE_API_SECRET" && a.Config.Credentials["LIVEKIT_API_SECRET"] != "" {
+				key = "LIVEKIT_API_SECRET"
+			}
 			if a.Config.Settings[key] != b.Config.Settings[key] || a.Secrets[a.Config.Credentials[key]] != b.Secrets[b.Config.Credentials[key]] {
 				names = append(names, role)
 				break

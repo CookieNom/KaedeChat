@@ -65,7 +65,7 @@ func (o *options) deploy() *cobra.Command {
 				}
 				return o.report(cmd, s, "Deployed")
 			}
-			if f.cluster != "" || f.namespace != "" || f.platform != "" {
+			if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
 				return errors.New("Kubernetes options cannot apply to Community")
 			}
 			project, err := compose.Stage(s, compose.Options{ConfigPath: o.path, Images: images, SubnetPool: f.subnets, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: f.local != ""})

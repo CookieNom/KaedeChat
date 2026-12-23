@@ -34,6 +34,7 @@ func (f *targetFlags) bind(cmd *cobra.Command) {
 	flags.StringVar(&f.manifest, "release", "", "path to release.json and its adjacent signature bundle")
 	flags.StringVar(&f.version, "server-version", "", "expected server version (X.Y.Z)")
 	flags.StringVar(&f.local, "local-images", "", "explicit unsigned image map for local rehearsals")
+	flags.StringVar(&f.infisical, "infisical", "", "pinned Production Infisical operator and role revisions JSON")
 	flags.StringVar(&f.platform, "platform", "", "explicit Production platform assessment and topology JSON")
 	flags.StringVar(&f.cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
 	flags.StringVar(&f.namespace, "namespace", "", "Kubernetes namespace for offline planning")
@@ -100,7 +101,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if d, e := config.ReadDeployment(o.path, false); e != nil {
 		return plan, e
 	} else if adoption.Adopted(d) {
-		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.platform != "" || d.Revision != s.Revision || s.Modified() {
+		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.platform != "" || f.infisical != "" || d.Revision != s.Revision || s.Modified() {
 			return plan, errors.New("use --cluster alone to verify the unchanged adopted release before its first signed upgrade")
 		}
 		c, e := kubernetes.OpenTarget(ctx, f.cluster)
@@ -119,7 +120,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	plan.Revision = s.Revision
 	plan.Verified = f.local == ""
 	if plan.Profile == "community" {
-		if f.cluster != "" || f.namespace != "" || f.platform != "" {
+		if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
 			return plan, errors.New("Kubernetes options cannot apply to Community")
 		}
 		p, err := compose.Plan(s, compose.Options{ConfigPath: o.path, SubnetPool: f.subnets, Images: images, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: !plan.Verified})
@@ -245,11 +246,25 @@ func (f targetFlags) kubernetes(ctx context.Context, s *config.Snapshot, images 
 	if err != nil {
 		return nil, nil, err
 	}
-	if f.platform != "" {
-		items, err := selected.Configure(s, list, images)
-		return client, items, err
-	}
 	items := list["items"].([]kubernetes.Object)
-
+	if f.platform != "" {
+		items, err = selected.Configure(s, list, images)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
+	if f.infisical != "" {
+		if client == nil || s.Config.Profile != "production" {
+			return nil, nil, errors.New("Infisical requires a pinned Production --cluster for sync verification")
+		}
+		spec, err := kubernetes.LoadInfisical(f.infisical)
+		if err != nil {
+			return nil, nil, err
+		}
+		items, err = client.BindInfisical(ctx, spec, items)
+		if err != nil {
+			return nil, nil, err
+		}
+	}
 	return client, items, nil
 }

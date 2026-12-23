@@ -51,6 +51,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.AddCommand(o.deploy(), o.status(), o.doctor())
 	root.AddCommand(o.backup(), o.restore(), o.migrate())
 	root.AddCommand(o.provider(), o.infra())
+	root.AddCommand(o.secrets())
 	if err := root.Execute(); err != nil {
 		if o.output == "json" {
 			_ = json.NewEncoder(stdout).Encode(map[string]string{"error": err.Error()})
