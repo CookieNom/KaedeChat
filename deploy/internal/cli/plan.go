@@ -22,7 +22,7 @@ import (
 var installerVersion = "0.0.0"
 
 type targetFlags struct {
-	subnets                                                                    string
+	subnets, trustedRoot, mirrors                                              string
 	manifest, version, local, cluster, namespace, gateway, platform, infisical string
 	publicTLS                                                                  bool
 	port                                                                       int
@@ -30,6 +30,8 @@ type targetFlags struct {
 
 func (f *targetFlags) bind(cmd *cobra.Command) {
 	flags := cmd.Flags()
+	flags.StringVar(&f.trustedRoot, "trusted-root", "", "independent Sigstore trusted root JSON for disconnected verification")
+	flags.StringVar(&f.mirrors, "mirrors", "", "operator-provided image repositories by release role (JSON)")
 	flags.StringVar(&f.subnets, "subnet-pool", "", "private IPv4 range for dedicated Compose networks")
 	flags.StringVar(&f.manifest, "release", "", "path to release.json and its adjacent signature bundle")
 	flags.StringVar(&f.version, "server-version", "", "expected server version (X.Y.Z)")
@@ -45,7 +47,7 @@ func (f *targetFlags) bind(cmd *cobra.Command) {
 
 func (f targetFlags) images(ctx context.Context) (map[string]string, error) {
 	if f.local != "" {
-		if f.manifest != "" || f.version != "" || f.publicTLS {
+		if f.manifest != "" || f.version != "" || f.trustedRoot != "" || f.mirrors != "" || f.publicTLS {
 			return nil, errors.New("local rehearsal cannot select a signed release or public TLS")
 		}
 		data, err := os.ReadFile(f.local)
@@ -69,7 +71,7 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 	if f.manifest == "" || f.version == "" {
 		return nil, errors.New("select --release and --server-version or a local rehearsal with --local-images")
 	}
-	m, err := release.Verify(ctx, f.manifest, f.version, release.Policy{Installer: installerVersion})
+	m, err := release.Verify(ctx, f.manifest, f.version, release.Policy{Installer: installerVersion, TrustedRoot: f.trustedRoot})
 	if err != nil {
 		return nil, err
 	}
@@ -80,7 +82,7 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 	if err = m.VerifyAsset("kaede.schema.json", schema); err != nil {
 		return nil, err
 	}
-	return m, nil
+	return m, release.Remap(f.mirrors, m)
 }
 
 type overview struct {
@@ -101,7 +103,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if d, e := config.ReadDeployment(o.path, false); e != nil {
 		return plan, e
 	} else if adoption.Adopted(d) {
-		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.platform != "" || f.infisical != "" || d.Revision != s.Revision || s.Modified() {
+		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.trustedRoot != "" || f.mirrors != "" || f.platform != "" || f.infisical != "" || d.Revision != s.Revision || s.Modified() {
 			return plan, errors.New("use --cluster alone to verify the unchanged adopted release before its first signed upgrade")
 		}
 		c, e := kubernetes.OpenTarget(ctx, f.cluster)

@@ -41,7 +41,7 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 	if old.Name != p.Name || old.Name != before.Project || old.Digest != before.Digest || !slices.Equal(old.Services, p.Services) || before.Revision != after.Revision {
 		return errors.New("source release or topology does not match the installed Community project")
 	}
-	if err := p.run(ctx, "pull", "--profile", "jobs", "pull"); err != nil {
+	if err := p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
 		return err
 	}
 	if err := p.Check(ctx); err != nil {

@@ -38,8 +38,9 @@ type Manifest struct {
 }
 
 type Policy struct {
-	Installer string
-	Revoked   map[string]bool
+	Installer   string
+	TrustedRoot string
+	Revoked     map[string]bool
 }
 
 var stable = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
@@ -107,11 +108,16 @@ func Verify(ctx context.Context, path, version string, policy Policy) (*Manifest
 	if !stable.MatchString(version) {
 		return nil, errors.New("expected a stable server version")
 	}
-	channel, err := signedBytes(ctx, filepath.Join(filepath.Dir(path), "channel.json"), version)
+	if policy.TrustedRoot != "" {
+		if err := Independent(policy.TrustedRoot, filepath.Dir(path)); err != nil {
+			return nil, err
+		}
+	}
+	channel, err := signedBytes(ctx, filepath.Join(filepath.Dir(path), "channel.json"), version, policy.TrustedRoot)
 	if err != nil {
 		return nil, err
 	}
-	raw, err := signedBytes(ctx, path, version)
+	raw, err := signedBytes(ctx, path, version, policy.TrustedRoot)
 	if err != nil {
 		return nil, err
 	}
@@ -161,7 +167,7 @@ func checkChannel(channel, raw []byte, version string, policy Policy) (*Manifest
 	return m, nil
 }
 
-func signedBytes(ctx context.Context, path, version string) ([]byte, error) {
+func signedBytes(ctx context.Context, path, version, root string) ([]byte, error) {
 	raw, err := limitedFile(path, 8<<20)
 	if err != nil {
 		return nil, err
@@ -182,14 +188,30 @@ func signedBytes(ctx context.Context, path, version string) ([]byte, error) {
 	if err = os.WriteFile(blob+".bundle", bundle, 0600); err != nil {
 		return nil, err
 	}
+	if err = VerifyFile(ctx, blob, blob+".bundle", version, root); err != nil {
+		return nil, err
+	}
+	return raw, nil
+}
+
+// VerifyFile checks a detached asset signature under the same workflow and
+// tag as the signed channel. Use a private copy when consuming metadata.
+func VerifyFile(ctx context.Context, blob, bundle, version, root string) error {
+	if !stable.MatchString(version) {
+		return errors.New("invalid release version")
+	}
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
 	identity := "https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@refs/tags/server-v" + version
-	cmd := exec.CommandContext(ctx, "cosign", "verify-blob", "--bundle", blob+".bundle", "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", blob)
-	if err = cmd.Run(); err != nil {
-		return nil, errors.New("release signature verification failed, check cosign and the expected server version")
+	args := []string{"verify-blob", "--bundle", bundle, "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"}
+	if root != "" {
+		args = append(args, "--trusted-root", root)
 	}
-	return raw, nil
+	cmd := exec.CommandContext(ctx, "cosign", append(args, blob)...)
+	if err := cmd.Run(); err != nil {
+		return errors.New("release signature verification failed, check cosign and the expected server version")
+	}
+	return nil
 }
 
 func limitedFile(path string, limit int64) ([]byte, error) {

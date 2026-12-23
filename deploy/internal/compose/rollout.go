@@ -118,7 +118,7 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 		return err
 	}
 	if !local {
-		if err = p.run(ctx, "pull", "--profile", "jobs", "pull"); err != nil {
+		if err = p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
 			return err
 		}
 	}

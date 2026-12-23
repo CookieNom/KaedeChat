@@ -34,7 +34,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if pending, e := config.ReadDeployment(o.path, true); e != nil || pending != nil {
 				return errors.New("reconcile the interrupted operation before changing versions")
 			}
-			policy := release.Policy{Installer: installerVersion}
+			policy := release.Policy{Installer: installerVersion, TrustedRoot: f.trustedRoot}
 			old, err := release.Verify(ctx, from, d.Version, policy)
 			if err != nil {
 				return err
@@ -44,6 +44,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				return err
 			}
 			if err = release.Transition(old, next, rollback); err != nil {
+				return err
+			}
+			if err = release.Remap(f.mirrors, old, next); err != nil {
 				return err
 			}
 			schema, err := config.Schema()
