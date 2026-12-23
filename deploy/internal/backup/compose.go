@@ -295,9 +295,8 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				revision, digest = record.Release["revision"], record.Release["inventory"]
 			}
 			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, prepare, func(op context.Context) error {
-				if err := capture(cluster{client, op}); err != nil {
-					return err
-				}
+				return capture(cluster{client, op})
+			}, func(op context.Context) error {
 				if handoff != nil {
 					return handoff(op, receipt)
 				}

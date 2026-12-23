@@ -164,7 +164,7 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 	return nil
 }
 
-func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work func(context.Context) error) error {
+func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
 	return c.WithLease(ctx, func(op context.Context) error {
 		release, err := c.Release(op)
 		if err != nil || release["revision"] != revision || release["inventory"] != digest || revision == "" {
@@ -228,6 +228,13 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		}
 		if err = c.withHelper(op, job, work); err != nil {
 			return err
+		}
+		// The helper shares the API label for network access. Its foreground
+		// deletion must complete before any Service or probe selects API pods.
+		if handoff != nil {
+			if err = handoff(op); err != nil {
+				return err
+			}
 		}
 		if !stay {
 			for i := len(writers) - 1; i >= 0; i-- {
