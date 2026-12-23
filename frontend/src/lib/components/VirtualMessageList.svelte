@@ -9,6 +9,8 @@
     empty,
     header,
     historyStart,
+    earlierWarning,
+    laterWarning,
     hasEarlier = false,
     loadingEarlier = false,
     hasLater = false,
@@ -36,6 +38,8 @@
     header?: Snippet;
     /** Optional explanation shown at the oldest retained history boundary. */
     historyStart?: Snippet;
+    earlierWarning?: string;
+    laterWarning?: string;
     hasEarlier?: boolean;
     loadingEarlier?: boolean;
     hasLater?: boolean;
@@ -307,6 +311,7 @@
     aria-busy={loadingEarlier || loadingLater || jumpingHistory}
   >
     <div bind:this={contentElement} class="virtual-message-content">
+      {#if earlierWarning}<p class="history-warning" role="alert">{earlierWarning}</p>{/if}
       {#if hasEarlier}
         <button class="history-button" disabled={loadingEarlier} onclick={loadEarlierAnchored}>
           {loadingEarlier ? $t('ui_loading_ba3bbbe1') : $t('ui_load_earlier_messages_33fd46b9')}
@@ -321,6 +326,7 @@
           {@render renderItem(item, index)}
         </div>
       {/each}
+      {#if laterWarning}<p class="history-warning" role="alert">{laterWarning}</p>{/if}
       {#if hasLater}
         <button class="history-button" disabled={loadingLater} onclick={onLoadLater}>
           {loadingLater ? $t('ui_loading_ba3bbbe1') : $t('ui_load_newer_messages_dc294d6b')}
@@ -334,3 +340,15 @@
     </button>
   {/if}
 </div>
+
+<style>
+  .history-warning {
+    align-self: center;
+    max-width: 36rem;
+    margin: 0.5rem 0 0.8rem;
+    color: var(--text-soft);
+    text-align: center;
+    line-height: 1.5;
+    font-size: 0.875rem;
+  }
+</style>

@@ -453,6 +453,8 @@
   let pinsError = $state('');
   let hasEarlier = $state(true);
   let historyGap = $state(false);
+  let laterHistoryGap = $state(false);
+  const historyUnavailable = apiErrorMessage('FEDERATED_GUILD_HISTORY_UNAVAILABLE', 503, {});
   let loadingEarlier = $state(false);
   let hasLater = $state(false);
   let loadingLater = $state(false);
@@ -3767,6 +3769,7 @@
       lastTypingAt = 0;
       hasEarlier = true;
       historyGap = false;
+      laterHistoryGap = false;
       pendingSends.clear();
       readAcknowledgements.reset();
       ensureMemberSubscription(targetGuild);
@@ -3998,7 +4001,8 @@
         ('unavailable' in loadedHistory && loadedHistory.unavailable === true) ||
         boundary.unavailable;
       hasEarlier = historyAccessible && (unavailable || boundary.hasEarlier);
-      showHistoryGap(historyAccessible && unavailable);
+      historyGap = historyAccessible && unavailable;
+      laterHistoryGap = false;
       hasLater = loadedHistory.hasLater;
       if (historyAccessible && loadedChannel && isForumChannel(loadedChannel)) {
         forumLoading = true;
@@ -4194,13 +4198,6 @@
     );
   }
 
-  function showHistoryGap(unavailable: boolean) {
-    historyGap = unavailable;
-    const message = apiErrorMessage('FEDERATED_GUILD_HISTORY_UNAVAILABLE', 503, {});
-    if (unavailable) error = message;
-    else if (error === message) error = '';
-  }
-
   async function loadEarlier() {
     const generation = loadGeneration;
     const targetChannel = channelId;
@@ -4232,9 +4229,13 @@
       for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages));
       hasEarlier = boundary.hasEarlier && messages.length < 1_000;
-      showHistoryGap(boundary.unavailable);
+      historyGap = boundary.unavailable;
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
+      if (caught instanceof ApiError && caught.code === 'FEDERATED_GUILD_HISTORY_UNAVAILABLE') {
+        historyGap = true;
+        return;
+      }
       error = userErrorMessage(caught, $t('ui_could_not_load_earlier_messages_try_again_7d0ea620'));
     } finally {
       finishCounts(messages);
@@ -4264,9 +4265,13 @@
       for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
       hasLater = unavailable || newer.length === 50;
-      showHistoryGap(unavailable);
+      laterHistoryGap = unavailable;
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
+      if (caught instanceof ApiError && caught.code === 'FEDERATED_GUILD_HISTORY_UNAVAILABLE') {
+        laterHistoryGap = true;
+        return;
+      }
       error = userErrorMessage(caught, $t('ui_could_not_load_newer_messages_try_again_e1bc8d7b'));
     } finally {
       finishCounts(messages);
@@ -6568,13 +6573,20 @@
       timelineAtBottom = false;
       const boundary = guildHistoryBoundary(history, Boolean(reference));
       hasEarlier = boundary.hasEarlier;
-      showHistoryGap(boundary.unavailable);
+      historyGap = boundary.unavailable;
+      laterHistoryGap = false;
       hasLater = page.hasLater;
       setMessages(history.sort(compareMessages));
       historyRevision += 1;
     } catch (caught) {
-      if (generation === loadGeneration)
-        error = userErrorMessage(caught, 'Could not load message history. Try again.');
+      if (generation !== loadGeneration) return;
+      if (
+        historyGap &&
+        caught instanceof ApiError &&
+        caught.code === 'FEDERATED_GUILD_HISTORY_UNAVAILABLE'
+      )
+        return;
+      error = userErrorMessage(caught, 'Could not load message history. Try again.');
     } finally {
       finishCounts(messages);
       if (generation === loadGeneration) jumpingHistory = false;
@@ -7718,6 +7730,8 @@
                 items={timeline}
                 empty={emptyTimeline}
                 header={threadStarterHeader}
+                earlierWarning={historyGap ? historyUnavailable : undefined}
+                laterWarning={laterHistoryGap ? historyUnavailable : undefined}
                 {hasEarlier}
                 loadingEarlier={loadingEarlier || jumpingHistory}
                 {hasLater}

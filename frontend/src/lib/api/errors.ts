@@ -347,7 +347,7 @@ const ERROR_MESSAGES: Record<string, string> = {
   FEDERATED_DM_HISTORY_TRUNCATED:
     'This instance keeps recent messages here and loads older messages from their home instance as you scroll.',
   FEDERATED_GUILD_HISTORY_UNAVAILABLE:
-    'Some messages are unavailable from the guild’s home instance. Try loading them again later.',
+    'Some messages are unavailable from the guild’s home instance. Try again later.',
   FEDERATED_DM_HISTORY_UNAVAILABLE:
     'Older messages could not be loaded from their home instance right now. Your recent messages are still available; try again in a moment.',
   FEDERATED_MODERATION_STATUS_INVALID:
