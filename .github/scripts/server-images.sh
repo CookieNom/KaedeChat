@@ -8,7 +8,7 @@ platform_check() {
 }
 case "$1" in
   native)
-    arch=$(go env GOARCH)
+    case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 2 ;; esac
     mkdir -p refs
     for role in frontend backend; do
       name="ghcr.io/cookienom/kaedechat/$role"
@@ -21,7 +21,13 @@ case "$1" in
       docker pull "$pin"
       if [[ "$role" == backend ]]; then
         docker run --rm --network none "$pin" ffmpeg -version
-        docker run --rm --network none "$pin" python -c 'import pyvips, rembg, onnxruntime; assert pyvips.version(0) and onnxruntime.get_available_providers()'
+        docker run --rm --network none "$pin" python -c '
+import os, sys, pyvips, rembg, onnxruntime
+assert os.environ["KAEDE_SOFTWARE_VERSION"] == sys.argv[1]
+assert pyvips.Image.black(4, 4).pngsave_buffer().startswith(b"\x89PNG")
+assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
+assert callable(rembg.remove)
+' "${GITHUB_REF_NAME#server-v}"
       else
         docker run --rm --network none "$pin" caddy validate --config /etc/caddy/Caddyfile
       fi
@@ -38,18 +44,12 @@ case "$1" in
       [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
       pin="$name@$digest"
       platform_check "$pin"
+      echo "$role=$digest" >> "$GITHUB_OUTPUT"
       cosign sign --yes "$pin"
       cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
       printf '%s %s\n' "$role" "$pin" >> image-pins
     done
-    while read -r role ref; do
-      digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
-      [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-      [[ "$ref" == *@"$digest" ]]
-      pin="${ref%@*}@$digest"
-      platform_check "$pin"
-      printf '%s %s\n' "$role" "$pin" >> image-pins
-    done < <(jq -r 'to_entries[]|[.key,.value]|@tsv' deploy/server-images.json)
+    python3 .github/scripts/server_mirrors.py >> image-pins
     jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add' image-pins > images.json
     ;;
   *) exit 2 ;;

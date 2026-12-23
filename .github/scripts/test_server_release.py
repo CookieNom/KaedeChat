@@ -1,0 +1,109 @@
+import hashlib
+import importlib.util
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+
+import server_infra
+import server_mirrors
+
+spec = importlib.util.spec_from_file_location(
+    "server_release", Path(__file__).with_name("server-release.py")
+)
+server = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(server)
+
+
+class ServerReleaseTests(unittest.TestCase):
+    def test_only_explicitly_approved_digests_and_licenses_can_be_mirrored(self):
+        pins = {"server": "repo:1@sha256:" + "a" * 64}
+        grant = {"source": pins["server"], "license": "Example"}
+        rules = {"approved_licenses": [], "images": {"server": grant}}
+        with self.assertRaises(ValueError):
+            server_mirrors.policy(pins, rules)
+        rules["approved_licenses"] = ["Example"]
+        self.assertEqual(server_mirrors.policy(pins, rules), rules["images"])
+        grant["source"] += "0"
+        with self.assertRaises(ValueError):
+            server_mirrors.policy(pins, rules)
+
+    def test_missing_or_changed_platform_blocks_staging(self):
+        entries = [
+            {
+                "platform": {"os": "linux", "architecture": cpu},
+                "digest": "sha256:" + digit * 64,
+            }
+            for cpu, digit in [("amd64", "a"), ("arm64", "b")]
+        ]
+
+        def check(images, corrupt=False):
+            raw = json.dumps({"manifests": images}).encode()
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            return server_mirrors.platforms(raw, "changed" if corrupt else digest)
+
+        self.assertEqual(set(check(entries)), {"amd64", "arm64"})
+        for case in [entries[:1], entries + entries]:
+            with self.assertRaises(ValueError):
+                check(case)
+        with self.assertRaises(ValueError):
+            check(entries, corrupt=True)
+
+    def test_signed_inputs_bind_baseline_channel_and_infrastructure(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            assets = root / "assets"
+            assets.mkdir()
+            pins = json.loads(server_infra.PINS.read_text())
+            for target in server_infra.TARGETS:
+                for name in server_infra.expected(target, pins) | {
+                    f"pulumi-sources-{target}.json"
+                }:
+                    (assets / name).write_bytes(b"test")
+            for name in (
+                "linux-amd64",
+                "linux-arm64",
+                "darwin-amd64",
+                "darwin-arm64",
+                "windows-amd64.exe",
+            ):
+                (assets / ("kaedectl-" + name)).write_bytes(b"test")
+            for name in ("kaede.schema.json", "image-sources.json"):
+                (assets / name).write_text("{}")
+            images = root / "images.json"
+            base = json.loads((server.ROOT / "deploy/server-images.json").read_text())
+            for role in ("frontend", "backend"):
+                base[role] = "test/" + role + "@sha256:" + "e" * 64
+            images.write_text(json.dumps(base))
+            previous = root / "server-v1.2.3/migrations.json"
+            previous.parent.mkdir()
+            previous.write_text(
+                server.safety.manifest(server.safety.sources(server.ROOT)), newline=""
+            )
+            args = SimpleNamespace(
+                tag="server-v1.2.4",
+                source="a" * 40,
+                assets=assets,
+                images=images,
+                baseline=[previous],
+            )
+            helper = assets / "kaedectl-infra-linux-arm64"
+            helper.unlink()
+            with self.assertRaisesRegex(ValueError, "infrastructure"):
+                server.assemble(args)
+            helper.write_bytes(b"test")
+            server.assemble(args)
+            manifest = assets / "release.json"
+            release = json.loads(manifest.read_text())
+            channel = json.loads((assets / "channel.json").read_text())
+            self.assertEqual(channel["manifest_sha256"], server.digest(manifest))
+            self.assertEqual(release["queue_protocol"], 1)
+            self.assertEqual(release["minimum_upgrade"], "1.2.3")
+            self.assertEqual(
+                release["paths"][0]["baseline_sha256"], server.digest(previous)
+            )
+            self.assertEqual(
+                release["paths"][0]["target_sha256"], release["migration_sha256"]
+            )
+            self.assertEqual(release["artifacts"][helper.name], server.digest(helper))

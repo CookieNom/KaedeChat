@@ -32,6 +32,9 @@ jobs:
           test "$newest" = "$GITHUB_REF_NAME"
   checks:
     needs: guard
+    permissions:
+      contents: read
+      packages: read
     uses: ./.github/workflows/ci.yml
   native:
     needs: guard
@@ -72,6 +75,9 @@ jobs:
             go mod verify
             go test -mod=readonly ./...
             go build -mod=readonly -trimpath -o "../../assets/kaedectl-infra-$TARGET" ./cmd/kaedectl-infra
+            cd ../..
+            python3 .github/scripts/server_infra.py assets "$TARGET" "$RUNNER_TEMP/archives"
+            PULUMI_HOME="$RUNNER_TEMP/pulumi" PULUMI_SKIP_UPDATE_CHECK=true assets/pulumi-v*-"$TARGET" version
           fi
       - uses: ./.github/actions/upload-artifact
         with:
@@ -97,13 +103,25 @@ jobs:
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: ${{ steps.images.outputs.backend }}
+          format: json
+          output: backend-scan.json
+          list-all-pkgs: true
           severity: HIGH,CRITICAL
           exit-code: "1"
       - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
           image-ref: ${{ steps.images.outputs.frontend }}
+          format: json
+          output: frontend-scan.json
+          list-all-pkgs: true
           severity: HIGH,CRITICAL
           exit-code: "1"
+      - name: Confirm OS and language packages were scanned
+        run: |
+          for role in backend frontend; do
+            jq -e '.Results as $results | all(["os-pkgs", "lang-pkgs"][]; . as $class |
+              any($results[]; .Class == $class and (.Packages | length) > 0))' "$role-scan.json"
+          done
       - uses: ./.github/actions/upload-artifact
         with:
           name: server-refs-${{ matrix.runner }}
@@ -135,11 +153,16 @@ jobs:
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
       - name: Assemble and verify the signed release before publishing
+        id: assemble
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')" = "$GITHUB_REF_NAME"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          if ! command -v skopeo >/dev/null; then
+            sudo bash .github/scripts/update-runner-apt.sh
+            sudo apt-get install -y skopeo
+          fi
           bash .github/scripts/server-images.sh index
           args=()
           while read -r tag; do
@@ -160,10 +183,22 @@ jobs:
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-checksums: assets/SHA256SUMS
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ghcr.io/cookienom/kaedechat/backend
+          subject-digest: ${{ steps.assemble.outputs.backend }}
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ghcr.io/cookienom/kaedechat/frontend
+          subject-digest: ${{ steps.assemble.outputs.frontend }}
+          push-to-registry: true
       - name: Publish without moving the desktop updater
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          git fetch --tags origin
+          test "$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')" = "$GITHUB_REF_NAME"
           prior=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)
           gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --draft --latest=false --generate-notes
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false

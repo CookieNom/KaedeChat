@@ -7,6 +7,8 @@ import re
 import sys
 from pathlib import Path
 
+import server_infra
+
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 from app.core import migration_safety as safety  # noqa: E402
@@ -39,6 +41,13 @@ def assemble(args):
     for platform in ("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64.exe"):
         if not (out / ("kaedectl-" + platform)).is_file():
             raise ValueError("missing native installer for " + platform)
+    pins = json.loads(server_infra.PINS.read_text())
+    for target in server_infra.TARGETS:
+        required = server_infra.expected(target, pins) | {f"pulumi-sources-{target}.json"}
+        if not all((out / name).is_file() for name in required):
+            raise ValueError("missing infrastructure tools for " + target)
+    if not (out / "image-sources.json").is_file():
+        raise ValueError("missing upstream image records")
     files = safety.sources(ROOT)
     current = safety.manifest(files)
     (out / "migrations.json").write_text(current)

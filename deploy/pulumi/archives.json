@@ -1,0 +1,50 @@
+{
+  "pulumi-aws": {
+    "version": "7.58.0",
+    "repository": "pulumi/pulumi-aws",
+    "linux-amd64": "c423797907048e0ef424116421f73a25760c059ca502bb92198c395a5d8214d1",
+    "linux-arm64": "51a556018c9007c18d0fa5d70be067c0b40618a7fbdc857c0090e70ceae381cd"
+  },
+  "pulumi-command": {
+    "version": "1.3.0",
+    "repository": "pulumi/pulumi-command",
+    "linux-amd64": "f866ea8bf091d23630771ab64981d7e983a0f0b5c228407450662c3b04b28561",
+    "linux-arm64": "60462f9c1fac23422688ade3a60d928d8f372ffb6543b7ff4723dd871dfbdaf2"
+  },
+  "pulumi-eks": {
+    "version": "4.6.0",
+    "repository": "pulumi/pulumi-eks",
+    "linux-amd64": "cc5fd0404e0ca28630df3721628cb4df4ba6db655e1f7e3f35053295d66fbc7a",
+    "linux-arm64": "2df6dfc864a74870082f0fe24029a2f4563f830378d3eecbdc5d9ca5b9d7b6be"
+  },
+  "pulumi-hcloud": {
+    "version": "1.44.0",
+    "repository": "pulumi/pulumi-hcloud",
+    "linux-amd64": "9e2d0ea9f769bc5074e14f6021abbbcbaffe03a0a16c0efaeb0ac661050f0725",
+    "linux-arm64": "8ec1d3f90d18228cce9905d97fbacda692b01a8ea8ab4349ea508def31bad75b"
+  },
+  "pulumi-kubernetes": {
+    "version": "4.35.2",
+    "repository": "pulumi/pulumi-kubernetes",
+    "linux-amd64": "fa06ad21ba94f8dfafa03365d981737bd21f1005ae7c8b36809dfccf686989a1",
+    "linux-arm64": "e802a8b5e94d9582b0bc2bbbd2cc905925a1216238e6389594901c27f373a230"
+  },
+  "pulumi-openstack": {
+    "version": "5.6.0",
+    "repository": "pulumi/pulumi-openstack",
+    "linux-amd64": "edd432703e28656ed26d3c262fd3459a87d7a3f3d0b045a08acfe36e89be49c7",
+    "linux-arm64": "d8c7f0bc6eeea62b508f057f7547b56bc8511e4bccf7408b8a1891df7005fb02"
+  },
+  "pulumi-proxmoxve": {
+    "version": "8.8.1",
+    "repository": "muhlba91/pulumi-proxmoxve",
+    "linux-amd64": "0387a46a205d28bc94503859d5d5deb7d191ab014fd96521daa9c1745a29128f",
+    "linux-arm64": "41b5e6ccbecc1565297d2f18b8a44173089b8407fcbb25fbe4f1d52767cfea15"
+  },
+  "pulumi": {
+    "version": "3.283.0",
+    "repository": "pulumi/pulumi",
+    "linux-arm64": "d1dd36430d08b408d4564651e412d0ba81b57c1ebc9db2dbffb89d6fab6e609c",
+    "linux-amd64": "4b7eb35ecf9491ef3bb8f61a2c84f28ebdef07b8a04c53140f4550e364039125"
+  }
+}

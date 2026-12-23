@@ -38,7 +38,7 @@ var Providers = []Provider{
 	{"proxmoxve", "Proxmox VE", []string{"proxmoxve", "command"}, []string{"clone", "cloud_init", "snippets", "ssh", "routing", "firewall", "disks"}, "VM CPU, disk and bandwidth"},
 	{"hcloud", "Hetzner Cloud", []string{"hcloud", "command"}, []string{"cloud_lb", "node_ips", "hcloud_csi", "ssh"}, "Servers, network, volumes, load balancer and outbound bandwidth"},
 	{"openstack", "OpenStack and OVHcloud", []string{"openstack", "command"}, []string{"octavia", "floating_ips", "cinder", "ssh"}, "Instances, floating IPs, Cinder, Octavia and outbound bandwidth"},
-	{"aws", "AWS EKS", []string{"aws", "eks"}, []string{"nlb", "ebs_csi", "zones", "media_egress"}, "EKS control plane, node groups, EBS, NLB, cross-zone and outbound media traffic"},
+	{"aws", "AWS EKS", []string{"aws", "eks", "kubernetes"}, []string{"nlb", "ebs_csi", "zones", "media_egress"}, "EKS control plane, node groups, EBS, NLB, cross-zone and outbound media traffic"},
 }
 
 func Lookup(id string) (Provider, bool) {

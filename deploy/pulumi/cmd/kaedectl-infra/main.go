@@ -25,6 +25,25 @@ import (
 )
 
 func main() {
+	// Let the packaging job prove that the signed helper's actual, embedded
+	// projects and plugin selection match the separately staged executables.
+	if len(os.Args) == 2 && os.Args[1] == "--assets" {
+		if len(projects.Provision) == 0 || len(projects.Platform) == 0 {
+			os.Exit(1)
+		}
+		assets := map[string]bool{}
+		for _, provider := range infra.Providers {
+			for _, stage := range []string{"provision", "platform"} {
+				for name := range infra.Assets(infra.Request{Provider: provider.ID, Stage: stage}) {
+					assets[name] = true
+				}
+			}
+		}
+		if json.NewEncoder(os.Stdout).Encode(assets) != nil {
+			os.Exit(1)
+		}
+		return
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	if execute(ctx) != nil {

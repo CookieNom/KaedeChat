@@ -628,6 +628,25 @@ Keep those flags for upgrades, rollback and update checks. A failed
 transfer can leave a partial cache. Resolve the reported error and
 repeat the import before changing any workloads.
 
+### Preparing server release assets
+
+Release maintainers pin upstream image indexes in
+`deploy/server-images.json`. The protected server workflow verifies both
+Linux architectures and records their source digests in
+`image-sources.json`. Keep `deploy/server-mirrors.json` empty of approvals
+until redistribution is approved. To authorize a copy, add the exact
+license identifier to `approved_licenses` and an entry under `images`
+keyed by role with `license` and `source`. The source must match the entire
+pinned reference. Review every digest change before renewing the approval.
+Copies go to `ghcr.io/cookienom/kaedechat-upstream` and preserve the
+original index digest.
+
+Update Linux Pulumi executable versions and archive checksums in
+`deploy/pulumi/archives.json` together with `deploy/internal/infra/records.go`.
+The native release jobs compare the helper's required files with both sets
+of pins and package the provider licenses and archive provenance separately
+from the core CLI.
+
 ### Optional infrastructure helper
 
 Use `kaedectl provider list --output json` for the target IDs and checks.
