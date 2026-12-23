@@ -26,6 +26,10 @@ func (o *options) deploy() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			before, oldSettings, err := o.previousSettings(f, s)
+			if err != nil {
+				return err
+			}
 			if s.Config.Profile != "community" {
 				client, items, err := f.kubernetes(cmd.Context(), s, images)
 				if err != nil {
@@ -43,6 +47,12 @@ func (o *options) deploy() *cobra.Command {
 					version = "local"
 				}
 				d := config.Deployment{Revision: s.Revision, Version: version, Profile: s.Config.Profile, Digest: digest, Phase: "kubernetes", Project: client.Identity()}
+				if oldSettings != nil {
+					if err = o.applySettings(cmd.Context(), client, f, images, oldSettings, items, *before, d); err != nil {
+						return err
+					}
+					return o.report(cmd, s, "Deployed")
+				}
 				for _, pending := range []bool{false, true} {
 					old, err := config.ReadDeployment(o.path, pending)
 					if err != nil {
@@ -68,7 +78,7 @@ func (o *options) deploy() *cobra.Command {
 			if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
 				return errors.New("Kubernetes options cannot apply to Community")
 			}
-			project, err := compose.Stage(s, compose.Options{ConfigPath: o.path, Images: images, SubnetPool: f.subnets, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: f.local != ""})
+			project, err := compose.Stage(s, f.community(o.path, images))
 			if err != nil {
 				return err
 			}
@@ -77,6 +87,19 @@ func (o *options) deploy() *cobra.Command {
 				version = "local"
 			}
 			d := config.Deployment{Revision: s.Revision, Profile: s.Config.Profile, Version: version, Digest: project.Digest, Project: project.Name}
+			if oldSettings != nil {
+				previous, e := compose.Stage(oldSettings, f.community(o.path, images))
+				if e != nil {
+					return e
+				}
+				if previous.Digest != before.Digest || previous.Name != before.Project {
+					return errors.New("previous Compose release mismatch")
+				}
+				if err = project.Reconfigure(cmd.Context(), *previous, d); err != nil {
+					return err
+				}
+				return o.report(cmd, s, "Deployed")
+			}
 			if err = project.Install(cmd.Context(), o.path, d, f.local != ""); err != nil {
 				return err
 			}

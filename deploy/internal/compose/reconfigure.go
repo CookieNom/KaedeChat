@@ -1,0 +1,219 @@
+package compose
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"go.yaml.in/yaml/v3"
+)
+
+func staged(path string, d config.Deployment) (*Project, error) {
+	path, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	root := filepath.Join(filepath.Dir(path), ".kaede", "releases")
+	dir := filepath.Join(root, d.Revision+"-"+d.Digest)
+	if privateDir(root) != nil || privateDir(dir) != nil {
+		return nil, errors.New("unsafe Compose release directory")
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for _, e := range entries {
+		data, err := readFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, errors.New("unsafe staged Compose asset")
+		}
+		files[e.Name()] = data
+	}
+	if filesDigest(files, false) != d.Digest {
+		return nil, errors.New("staged Compose assets changed")
+	}
+	p := &Project{Name: d.Project, File: filepath.Join(dir, "compose.yaml"), YAML: files["compose.yaml"], Digest: d.Digest, configPath: path, revisionID: d.Revision, auxiliaryDigest: filesDigest(files, true)}
+	m, err := p.model()
+	if err != nil {
+		return nil, err
+	}
+	p.Services = keys(m.Services)
+	return p, nil
+}
+
+type model struct {
+	Services       map[string]object `yaml:"services"`
+	Secrets        map[string]object `yaml:"secrets"`
+	Infrastructure object            `yaml:",inline"`
+}
+
+func (p *Project) model() (model, error) {
+	var result model
+	if yaml.Unmarshal(p.YAML, &result) != nil || result.Services["api"] == nil {
+		return result, errors.New("invalid staged Compose model")
+	}
+	for name, secret := range result.Secrets {
+		if secret["file"] != "../../revisions/"+p.revisionID+"/secrets/"+name {
+			return result, errors.New("unexpected credential mount source")
+		}
+	}
+	return result, nil
+}
+
+// PreviewChanges ignores changed revision paths for unchanged secret bytes.
+// Jobs are validated but never restarted as part of an application edit.
+func (p *Project) PreviewChanges(previous Project) ([]string, error) {
+	if p.Name == "" || p.Name != previous.Name || p.configPath != previous.configPath {
+		return nil, errors.New("settings must target the installed Compose project")
+	}
+	if !slices.Equal(p.Services, previous.Services) || p.auxiliaryDigest != previous.auxiliaryDigest {
+		return nil, config.ErrMaintenance
+	}
+	a, err := previous.model()
+	if err != nil {
+		return nil, err
+	}
+	b, err := p.model()
+	if err != nil {
+		return nil, err
+	}
+	if !reflect.DeepEqual(a.Infrastructure, b.Infrastructure) {
+		return nil, config.ErrMaintenance
+	}
+	old, err := config.SavedRevision(p.configPath, previous.revisionID)
+	if err != nil {
+		return nil, err
+	}
+	next, err := config.SavedRevision(p.configPath, p.revisionID)
+	if err != nil {
+		return nil, err
+	}
+	if err = config.CompatibleSettings(old, next); err != nil {
+		return nil, err
+	}
+	changed := []string{}
+	for _, name := range p.Services {
+		prior, desired := a.Services[name], b.Services[name]
+		if prior["image"] != desired["image"] {
+			return nil, errors.New("use upgrade to change service images")
+		}
+		for _, key := range []string{"volumes", "networks", "ports", "network_mode", "user", "extra_hosts"} {
+			if !reflect.DeepEqual(prior[key], desired[key]) {
+				return nil, fmt.Errorf("%s: %w", name, config.ErrMaintenance)
+			}
+		}
+		modified := !reflect.DeepEqual(prior, desired)
+		refs, _ := desired["secrets"].([]any)
+		for _, v := range refs {
+			ref, ok := v.(string)
+			if !ok || next.Secrets[ref] == "" {
+				return nil, errors.New("unresolved credential mount")
+			}
+			modified = modified || old.Secrets[ref] != next.Secrets[ref]
+		}
+		if !modified {
+			continue
+		}
+		switch name {
+		case "preflight", "migrate", "storage-init":
+			continue
+		case "api", "scheduler", "gateway", "photodna", "worker":
+		default:
+			if !strings.HasPrefix(name, "worker-") {
+				return nil, fmt.Errorf("%s: %w", name, config.ErrMaintenance)
+			}
+		}
+		changed = append(changed, name)
+	}
+	return changed, nil
+}
+
+func (p *Project) applySettings(ctx context.Context, changed []string) error {
+	var workers []string
+	for _, name := range changed {
+		if name == "worker" || strings.HasPrefix(name, "worker-") {
+			workers = append(workers, name)
+		}
+	}
+	for _, group := range [][]string{{"photodna"}, workers, {"api"}, {"gateway"}, {"scheduler"}} {
+		args := []string{"up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "300"}
+		count := len(args)
+		for _, name := range group {
+			if slices.Contains(changed, name) {
+				args = append(args, name)
+			}
+		}
+		if len(args) == count {
+			continue
+		}
+		if err := p.run(ctx, "settings rollout", args...); err != nil {
+			return err
+		}
+		if len(workers) > 0 && group[0] == workers[0] {
+			if err := p.requireHealthy(ctx); err != nil {
+				return err
+			}
+		}
+	}
+	if !p.Ready(ctx) {
+		return errors.New("API did not become ready after settings rollout")
+	}
+	return p.requireHealthy(ctx)
+}
+
+// Reconfigure runs under config.WithSnapshot. Reopen both content-addressed
+// releases immediately before use so an edited plan cannot reach Docker.
+func (p *Project) Reconfigure(ctx context.Context, previous Project, record config.Deployment) error {
+	path := p.configPath
+	before, err := config.ReadDeployment(path, false)
+	if err != nil || before == nil || before.Project != previous.Name || before.Digest != previous.Digest || before.Revision != previous.revisionID || before.Version != record.Version || record.Digest != p.Digest || record.Project != p.Name || record.Revision != p.revisionID || record.Phase != "" {
+		return errors.New("select unchanged installed release and saved settings")
+	}
+	pending, err := config.ReadDeployment(path, true)
+	if err != nil || pending != nil {
+		return errors.New("resolve interrupted operation before applying settings")
+	}
+	old, err := Installed(path, *before)
+	if err != nil {
+		return err
+	}
+	target, err := Installed(path, record)
+	if err != nil {
+		return err
+	}
+	changed, err := target.PreviewChanges(*old)
+	if err != nil {
+		return err
+	}
+	if err = target.Check(ctx); err != nil {
+		return err
+	}
+	if !old.Ready(ctx) {
+		return errors.New("source API unavailable")
+	}
+	if err = old.requireHealthy(ctx); err != nil {
+		return err
+	}
+	if len(changed) == 0 {
+		return record.Record(path)
+	}
+	record.Phase = "settings"
+	if err = record.Record(path); err != nil {
+		return err
+	}
+	if err = target.applySettings(ctx, changed); err != nil {
+		if recovery := old.applySettings(ctx, changed); recovery != nil {
+			return errors.Join(err, fmt.Errorf("previous settings recovery failed: %w", recovery))
+		}
+		return errors.Join(fmt.Errorf("%w, previous settings restored", err), before.Record(path))
+	}
+	record.Phase = ""
+	return record.Record(path)
+}

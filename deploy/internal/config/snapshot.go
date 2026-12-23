@@ -276,6 +276,22 @@ func openLocked(path string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	return readRevision(root, path, current)
+}
+
+// SavedRevision reads the exact settings and secrets used by an installed
+// release, independently of the operator's pending edits.
+func SavedRevision(path, id string) (*Snapshot, error) {
+	root := filepath.Join(filepath.Dir(path), ".kaede")
+	for _, dir := range []string{root, filepath.Join(root, "revisions")} {
+		if err := check(dir, true); err != nil {
+			return nil, err
+		}
+	}
+	return readRevision(root, "", []byte(id))
+}
+
+func readRevision(root, path string, current []byte) (*Snapshot, error) {
 	if !revision.Match(current) {
 		return nil, errors.New("invalid saved revision")
 	}
@@ -293,9 +309,12 @@ func openLocked(path string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
-	data, err := private(path)
-	if err != nil {
-		return nil, err
+	data := stored
+	if path != "" {
+		data, err = private(path)
+		if err != nil {
+			return nil, err
+		}
 	}
 	c, err := Parse(data)
 	if err != nil {

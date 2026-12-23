@@ -1,0 +1,194 @@
+//go:build unix
+
+package compose
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+)
+
+func deployment(p *Project) config.Deployment {
+	return config.Deployment{Project: p.Name, Revision: p.revisionID, Digest: p.Digest, Profile: "community", Version: "1.0.0"}
+}
+
+func TestInstalledValidatesCompanionFiles(t *testing.T) {
+	s, opt := fixture(t)
+	p, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deployment(p)
+	if _, err = Installed(opt.ConfigPath, d); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(filepath.Dir(p.File), "dragonfly.env"), []byte("changed"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Installed(opt.ConfigPath, d); err == nil {
+		t.Fatal("modified companion file accepted")
+	}
+}
+
+func TestReconfigureRejectsUnsafeChanges(t *testing.T) {
+	s, opt := fixture(t)
+	old, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, edit := range []string{"edge", "subnets", "image", "credential"} {
+		t.Run(edit, func(t *testing.T) {
+			options := opt
+			switch edit {
+			case "edge":
+				options.EdgePort = 19999
+			case "subnets":
+				options.SubnetPool = "10.227.16.0/20"
+			case "image":
+				options.Images = map[string]string{}
+				for k, v := range opt.Images {
+					options.Images[k] = v
+				}
+				options.Images["backend"] = "backend@sha256:" + strings.Repeat("b", 64)
+			case "credential":
+				if err := s.SetSecret("KAEDE_GATEWAY_SECRET_KEY", strings.Repeat("b", 43)+"="); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Save(opt.ConfigPath); err != nil {
+					t.Fatal(err)
+				}
+			}
+			next, err := Plan(s, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = next.PreviewChanges(*old); err == nil {
+				t.Fatal("unsafe change accepted")
+			}
+		})
+	}
+}
+
+func TestReconfigureRollsBackOnlyEditedServices(t *testing.T) {
+	s, opt := fixture(t)
+	old, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := deployment(old)
+	if err = before.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Config.Set("settings.KAEDE_LEGAL_CONTACT_EMAIL", "ops@chat.example.org"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := next.PreviewChanges(*old)
+	if err != nil || !slices.Equal(changes, []string{"api"}) {
+		t.Fatalf("unexpected changes %v %v", changes, err)
+	}
+	// Replace Docker completely. Fail only when the candidate would take over.
+	dir := t.TempDir()
+	log := filepath.Join(dir, "calls")
+	fail := filepath.Join(dir, "fail")
+	if err = os.WriteFile(fail, nil, 0600); err != nil {
+		t.Fatal(err)
+	}
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+ *--force-recreate*)
+   echo "$*" >> "%s"
+   case "$*" in *%s*) if test -f "%s"; then exit 1; fi ;; esac
+ ;;
+ *) echo '{}' ;;
+esac
+`, log, next.Digest, fail)
+	if err = os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	apply := func() error {
+		return config.WithSnapshot(opt.ConfigPath, func(*config.Snapshot) error {
+			return next.Reconfigure(context.Background(), *old, deployment(next))
+		})
+	}
+	if err = apply(); err == nil || !strings.Contains(err.Error(), "previous settings restored") {
+		t.Fatal("missing rollback", err)
+	}
+	if current, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || current == nil || *current != before {
+		t.Fatal("lost previous settings", e)
+	}
+	if err = os.Remove(fail); err != nil {
+		t.Fatal(err)
+	}
+	if err = apply(); err != nil {
+		t.Fatal(err)
+	}
+	current, err := config.ReadDeployment(opt.ConfigPath, false)
+	if err != nil || current == nil || *current != deployment(next) {
+		t.Fatal("did not record applied revision", err)
+	}
+	data, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 3 {
+		t.Fatal("unexpected rollouts", len(lines))
+	}
+	for i, digest := range []string{next.Digest, old.Digest, next.Digest} {
+		if !strings.HasSuffix(lines[i], " 300 api") || !strings.Contains(lines[i], digest) {
+			t.Fatal("wrong revision or services", i)
+		}
+	}
+}
+
+func TestPreviewRotatedApplicationCredential(t *testing.T) {
+	s, opt := fixture(t)
+	var prev *Project
+	for _, key := range []string{"first-token", "replacement-token"} {
+		if err := s.SetSecret("KAEDE_KLIPY_API_KEY", key); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Save(opt.ConfigPath); err != nil {
+			t.Fatal(err)
+		}
+		next, err := Prepare(s, opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if prev != nil {
+			changed, err := next.PreviewChanges(*prev)
+			if err != nil || !slices.Equal(changed, []string{"api"}) {
+				t.Fatalf("rotation incorrectly scoped: %v %v", changed, err)
+			}
+		}
+		prev = next
+	}
+	if err := s.Config.Set("settings.KAEDE_MEDIA_DERIVED_BUCKET", "different-bucket"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	p, err := Plan(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = p.PreviewChanges(*prev); !errors.Is(err, config.ErrMaintenance) {
+		t.Fatal("storage changes require maintenance", err)
+	}
+}

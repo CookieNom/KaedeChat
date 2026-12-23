@@ -60,7 +60,7 @@ func (c *Client) migrationReport(ctx context.Context, image string, baseline []b
 	pod := Object{"restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false,
 		"containers": []Object{{"name": "analysis", "image": image, "command": []string{"python", "-c",
 			"import json,sys; from pathlib import Path; from app.core.migration_safety import migration_plan; print(json.dumps(migration_plan(sys.argv[1], Path('migrations'))))", string(baseline)},
-			"securityContext": Object{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "readOnlyRootFilesystem": true, "capabilities": Object{"drop": []string{"ALL"}}}}}}
+			"securityContext": Object{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "runAsUser": 10001, "readOnlyRootFilesystem": true, "capabilities": Object{"drop": []string{"ALL"}}}}}}
 	if preflight != nil {
 		source := preflight["spec"].(Object)["template"].(Object)["spec"].(Object)
 		if pulls, ok := source["imagePullSecrets"]; ok {
@@ -85,48 +85,43 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 	if err != nil {
 		return err
 	}
-	if len(old) != len(next) {
-		return errors.New("topology changes require maintenance")
+	settings := before.Version == after.Version && before.Revision != after.Revision
+	updates, inputs, err := applicationChanges(old, next, settings)
+	if err != nil {
+		return err
 	}
-	var updates []Resource
-	for r, item := range next {
-		if old[r] == nil {
-			return errors.New("resource replacement requires maintenance")
-		}
-		if reflect.DeepEqual(old[r], item) || r.Kind == "Job" {
-			continue
-		}
-		if r.Kind != "Deployment" || r.disruptive() {
-			return fmt.Errorf("%s/%s requires maintenance", r.Kind, r.Name)
-		}
-		updates = append(updates, r)
-	}
-	sort.Slice(updates, func(i, j int) bool {
-		if priority(updates[i]) != priority(updates[j]) {
-			return priority(updates[i]) < priority(updates[j])
-		}
-		return updates[i].Name < updates[j].Name
-	})
 	return c.WithLease(ctx, func(op context.Context) error {
 		if err := c.verifyBindings(op, ""); err != nil {
 			return err
 		}
 		record, err := c.Release(op)
-		if err != nil || record["inventory"] != before.Digest || record["version"] != before.Version || record["revision"] != before.Revision || record["migration_manifest"] != string(baseline) {
+		if err != nil || record["inventory"] != before.Digest || record["version"] != before.Version || record["revision"] != before.Revision || record["migration_manifest"] == "" || (!settings && record["migration_manifest"] != string(baseline)) {
 			return errors.New("release record changed or does not match migration baseline")
 		}
 		changes, err := c.Preview(op, Workloads(previous), Workloads(previous))
 		if err != nil || len(changes) != 0 || !c.Ready(op) {
 			return errors.New("source is unhealthy or drifted")
 		}
-		if _, err = c.Preview(op, Workloads(previous), Workloads(desired)); err != nil {
+		changes, err = c.Preview(op, Workloads(previous), Workloads(desired))
+		if err != nil {
 			return err
+		}
+		for _, change := range changes {
+			if change.Drift || change.Action == "ownership-conflict" {
+				return errors.New("target drift or existing unmanaged resource")
+			}
+		}
+		// Only create new versioned inputs. Keep old revisions for rollback.
+		for _, r := range inputs {
+			if err = c.write(op, "create", next[r]); err != nil {
+				return err
+			}
 		}
 		preflight := next[Resource{"Job", "preflight"}]
 		if _, err = c.oneOff(op, "preflight", preflight); err != nil {
 			return err
 		}
-		if !rollback {
+		if !rollback && !settings {
 			report, err := c.migrationReport(op, target.Images["backend"], baseline, preflight)
 			if err != nil {
 				return err
@@ -179,13 +174,18 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		if err = c.completeRecord(op, desired, result); err != nil {
 			return recoverApp(updates, err)
 		}
-		if fmt.Sprintf("%x", sha256.Sum256([]byte(result["migration_manifest"]))) != target.MigrationSHA256 {
+		expected := target.MigrationSHA256
+		if settings {
+			expected = fmt.Sprintf("%x", sha256.Sum256([]byte(record["migration_manifest"])))
+		}
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(result["migration_manifest"]))) != expected {
 			return recoverApp(updates, errors.New("running schema differs from signed release"))
 		}
-		for _, name := range []string{"worker-status", "scanner-status"} {
-			if _, err = c.Probe(op, name); err != nil {
-				return recoverApp(updates, err)
-			}
+		if !c.Ready(op) {
+			return recoverApp(updates, errors.New("application readiness failed"))
+		}
+		if err = c.applicationReady(op, next[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
+			return recoverApp(updates, err)
 		}
 		if err = c.write(op, "apply", c.record("kaede-release", result)); err != nil {
 			return err
@@ -193,4 +193,36 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		after.Phase = ""
 		return journal(op, after)
 	})
+}
+
+func applicationChanges(old, next map[Resource]Object, settings bool) (updates, inputs []Resource, err error) {
+	versioned := func(r Resource) bool { return settings && (r.Kind == "ConfigMap" || r.Kind == "Secret") }
+	for r := range old {
+		if next[r] == nil && !versioned(r) {
+			return nil, nil, errors.New("resource removal requires maintenance")
+		}
+	}
+	for r, item := range next {
+		if old[r] == nil {
+			if !versioned(r) {
+				return nil, nil, errors.New("resource addition requires maintenance")
+			}
+			inputs = append(inputs, r)
+			continue
+		}
+		if reflect.DeepEqual(old[r], item) || r.Kind == "Job" {
+			continue
+		}
+		if r.Kind != "Deployment" || r.disruptive() {
+			return nil, nil, fmt.Errorf("%s/%s requires maintenance", r.Kind, r.Name)
+		}
+		updates = append(updates, r)
+	}
+	sort.Slice(updates, func(i, j int) bool {
+		if priority(updates[i]) != priority(updates[j]) {
+			return priority(updates[i]) < priority(updates[j])
+		}
+		return updates[i].Name < updates[j].Name
+	})
+	return updates, inputs, nil
 }

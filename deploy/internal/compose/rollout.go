@@ -22,11 +22,7 @@ func Installed(path string, d config.Deployment) (*Project, error) {
 	if err != nil || string(id) != d.Project {
 		return nil, errors.New("project identity changed")
 	}
-	file := filepath.Join(root, "releases", d.Revision+"-"+d.Digest, "compose.yaml")
-	if _, err = readFile(file); err != nil {
-		return nil, err
-	}
-	return &Project{Name: d.Project, File: file, Digest: d.Digest}, nil
+	return staged(path, d)
 }
 
 func (p *Project) run(ctx context.Context, phase string, args ...string) error {

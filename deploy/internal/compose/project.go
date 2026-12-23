@@ -33,9 +33,10 @@ type Options struct {
 	AllowLocalImages bool
 }
 type Project struct {
-	Name, File, Digest string
-	Services           []string
-	YAML               []byte
+	Name, File, Digest                      string
+	Services                                []string
+	YAML                                    []byte
+	configPath, revisionID, auxiliaryDigest string
 }
 type object = map[string]any
 type settings = map[string]string
@@ -113,6 +114,20 @@ func (b *builder) secret(svc object, ref string) string {
 	}
 	return "/run/secrets/" + ref
 }
+
+// Include vendor environment files and generated configs in staging
+// integrity. Only the Compose model is expected to vary for online edits.
+func filesDigest(files map[string][]byte, auxiliaryOnly bool) string {
+	h := sha256.New()
+	for _, k := range keys(files) {
+		if auxiliaryOnly && k == "compose.yaml" {
+			continue
+		}
+		fmt.Fprintf(h, "%s:%x\n", k, sha256.Sum256(files[k]))
+	}
+	return hex.EncodeToString(h.Sum(nil))
+}
+
 func keys[V any](m map[string]V) []string {
 	var result []string
 	for k := range m {
@@ -181,12 +196,8 @@ func build(s *config.Snapshot, opt Options) (*Project, *builder, error) {
 		return nil, nil, err
 	}
 	b.files["compose.yaml"] = out
-	h := sha256.New()
-	for _, k := range keys(b.files) {
-		fmt.Fprintf(h, "%s:%x\n", k, sha256.Sum256(b.files[k]))
-	}
-	digest := hex.EncodeToString(h.Sum(nil))
-	p := &Project{File: filepath.Join(root, "releases", s.Revision+"-"+digest, "compose.yaml"), Digest: digest, Services: keys(b.services), YAML: out}
+	digest := filesDigest(b.files, false)
+	p := &Project{configPath: path, revisionID: s.Revision, auxiliaryDigest: filesDigest(b.files, true), File: filepath.Join(root, "releases", s.Revision+"-"+digest, "compose.yaml"), Digest: digest, Services: keys(b.services), YAML: out}
 	id := filepath.Join(root, "state", "project")
 	if existing, err := readFile(id); err == nil {
 		if !projectName.Match(existing) {

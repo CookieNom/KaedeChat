@@ -118,6 +118,10 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if err != nil {
 		return plan, err
 	}
+	before, oldSettings, err := o.previousSettings(f, s)
+	if err != nil {
+		return plan, err
+	}
 	plan.Profile = s.Config.Profile
 	plan.Revision = s.Revision
 	plan.Verified = f.local == ""
@@ -125,9 +129,25 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
 			return plan, errors.New("Kubernetes options cannot apply to Community")
 		}
-		p, err := compose.Plan(s, compose.Options{ConfigPath: o.path, SubnetPool: f.subnets, Images: images, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: !plan.Verified})
+		p, err := compose.Plan(s, f.community(o.path, images))
 		if err != nil {
 			return plan, err
+		}
+		if oldSettings != nil {
+			previous, e := compose.Plan(oldSettings, f.community(o.path, images))
+			if e != nil {
+				return plan, e
+			}
+			if previous.Digest != before.Digest || previous.Name != before.Project {
+				return plan, errors.New("previous Compose release mismatch")
+			}
+			roles, e := p.PreviewChanges(*previous)
+			if e != nil {
+				return plan, e
+			}
+			for _, name := range roles {
+				plan.Changes = append(plan.Changes, kubernetes.Change{Resource: kubernetes.Resource{Kind: "Service", Name: name}, Action: "recreate"})
+			}
 		}
 		plan.Services = p.Services
 		return plan, nil
@@ -149,7 +169,17 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			return plan, err
 		}
 		var saved []kubernetes.Object
-		if installed != nil {
+		if oldSettings != nil {
+			if installed["inventory"] != before.Digest || installed["revision"] != before.Revision || installed["version"] != before.Version {
+				return plan, errors.New("cluster release differs from local deployment")
+			}
+			previous, e := f.previousInventory(ctx, oldSettings, images, before)
+			if e != nil {
+				return plan, e
+			}
+			saved = kubernetes.Workloads(previous)
+			items = kubernetes.Workloads(items)
+		} else if installed != nil {
 			digest, err := kubernetes.Fingerprint(items)
 			if err != nil || installed["inventory"] != digest {
 				return plan, errors.New("existing release requires a verified previous inventory before upgrade")

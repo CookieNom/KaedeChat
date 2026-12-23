@@ -1,0 +1,48 @@
+package config
+
+import (
+	"errors"
+	"fmt"
+	"reflect"
+	"slices"
+)
+
+var ErrMaintenance = errors.New("settings change requires a separate maintenance operation")
+
+func credential(s *Snapshot, key string) string { return s.Secrets[s.Config.Credentials[key]] }
+
+// CompatibleSettings checks identity, persistence, task routing and shared
+// credentials before either renderer permits an online application change.
+func CompatibleSettings(old, next *Snapshot) error {
+	a, b := old.Config, next.Config
+	if a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || b.Profile != a.Profile || a.PublicTLS != b.PublicTLS || !reflect.DeepEqual(a.Scanners, b.Scanners) || len(a.Workers) != len(b.Workers) {
+		return ErrMaintenance
+	}
+	for pool, v := range a.Workers {
+		w, ok := b.Workers[pool]
+		if !ok || !slices.Equal(v.Roles, w.Roles) {
+			return errors.New("drain worker roles before changing pool assignments")
+		}
+	}
+	for _, key := range []string{
+		"KAEDE_MEDIA_STORAGE_BACKEND", "KAEDE_MEDIA_S3_ENDPOINT", "KAEDE_MEDIA_S3_REGION",
+		"KAEDE_MEDIA_ATTACHMENTS_BUCKET", "KAEDE_MEDIA_DERIVED_BUCKET", "KAEDE_MEDIA_REMOTE_CACHE_BUCKET",
+		"KAEDE_SEARCH_URL", "KAEDE_SEARCH_INDEX_PREFIX", "KAEDE_TASK_ROUTES", "KAEDE_TASK_ENABLED_ROLES",
+		"KAEDE_WORKER_DRAIN_LEGACY", "KAEDE_WORKER_ROLES", "KAEDE_NAMESPACE",
+	} {
+		if a.Settings[key] != b.Settings[key] {
+			return fmt.Errorf("%s: %w", key, ErrMaintenance)
+		}
+	}
+	for _, key := range []string{
+		"KAEDE_SECRET_KEY", "KAEDE_GATEWAY_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "KAEDE_PROXY_SECRET",
+		"KAEDE_EDGE_SECRET", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD",
+		"KAEDE_MEDIA_S3_ACCESS_KEY", "KAEDE_MEDIA_S3_SECRET_KEY", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN",
+		"KAEDE_PHOTODNA_SCANNER_TOKEN", "KAEDE_SEARCH_MASTER_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD",
+	} {
+		if credential(old, key) != credential(next, key) {
+			return fmt.Errorf("%s: %w", key, ErrMaintenance)
+		}
+	}
+	return nil
+}
