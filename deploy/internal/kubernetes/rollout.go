@@ -188,7 +188,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 					}
 				}
 			}
-			return c.applicationReady(op)
+			return c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil)
 		}
 		var progress struct{ Data map[string]string }
 		found, err := c.get(op, "configmap", "kaede-operation", &progress)
@@ -231,7 +231,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 		checked := false
 		for _, r := range order {
 			if !checked && priority(r) >= 13 {
-				if err := c.applicationReady(op); err != nil {
+				if err := c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
 					return err
 				}
 				checked = true
@@ -252,7 +252,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 		}
 		if !checked {
-			if err := c.applicationReady(op); err != nil {
+			if err := c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
 				return err
 			}
 		}
@@ -308,10 +308,14 @@ func (c *Client) completeRecord(ctx context.Context, items []Object, record map[
 
 // A listening scanner port does not prove the API can reach it. Exercise the
 // application network path and worker heartbeats before exposing the edge.
-func (c *Client) applicationReady(ctx context.Context) error {
+func (c *Client) applicationReady(ctx context.Context, monitor bool) error {
 	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	for _, name := range []string{"worker-status", "scanner-status"} {
+	checks := []string{"worker-status", "scanner-status"}
+	if monitor {
+		checks = append(checks, "monitoring-status")
+	}
+	for _, name := range checks {
 		for {
 			if _, err := c.Probe(wait, name); err == nil {
 				break

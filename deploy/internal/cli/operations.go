@@ -170,10 +170,14 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		ready := p.Ready(cmd.Context())
 		state.Ready = &ready
 		if !ready {
-			state.Issues = append(state.Issues, "API unavailable. Check Docker and the api service logs.")
+			state.Issues = append(state.Issues, "API unavailable. Check the deployment and API logs.")
 		}
 		if diagnose && ready {
-			for _, key := range []string{"replica-usage", "worker-status", "scanner-status"} {
+			checks := []string{"replica-usage", "worker-status", "scanner-status"}
+			if !state.Pending && s.Config.Settings["KAEDE_OBSERVABILITY_ENABLED"] == "true" {
+				checks = append(checks, "monitoring-status")
+			}
+			for _, key := range checks {
 				data, err := p.Probe(cmd.Context(), key)
 				if data != nil {
 					state.Checks[key] = data
@@ -199,7 +203,7 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	if state.Ready != nil && *state.Ready {
 		cmd.Println("API ready.")
 	}
-	for _, k := range []string{"backup", "replica-usage", "worker-status", "scanner-status"} {
+	for _, k := range []string{"backup", "replica-usage", "worker-status", "scanner-status", "monitoring-status"} {
 		if v := state.Checks[k]; v != nil {
 			formatted, err := json.MarshalIndent(v, "", "  ")
 			if err != nil {

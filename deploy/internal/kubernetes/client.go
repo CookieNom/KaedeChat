@@ -134,7 +134,7 @@ func (c *Client) Ready(ctx context.Context) bool {
 
 func (c *Client) Probe(ctx context.Context, name string) (json.RawMessage, error) {
 	switch name {
-	case "replica-usage", "worker-status", "scanner-status":
+	case "replica-usage", "worker-status", "scanner-status", "monitoring-status":
 	default:
 		return nil, errors.New("unknown diagnostic")
 	}

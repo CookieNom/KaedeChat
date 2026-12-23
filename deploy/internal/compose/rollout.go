@@ -47,7 +47,7 @@ func (p *Project) Check(ctx context.Context) error {
 
 func (p *Project) Probe(ctx context.Context, command string) (json.RawMessage, error) {
 	switch command {
-	case "replica-usage", "worker-status", "scanner-status":
+	case "replica-usage", "worker-status", "scanner-status", "monitoring-status":
 	default:
 		return nil, errors.New("unknown diagnostic")
 	}
@@ -181,7 +181,11 @@ func (p *Project) Ready(ctx context.Context) bool {
 func (p *Project) requireHealthy(ctx context.Context) error {
 	op, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
-	for _, check := range []string{"worker-status", "scanner-status"} {
+	checks := []string{"worker-status", "scanner-status"}
+	if slices.Contains(p.Services, "prometheus") {
+		checks = append(checks, "monitoring-status")
+	}
+	for _, check := range checks {
 		reloaded := false
 		for {
 			data, err := p.Probe(op, check)

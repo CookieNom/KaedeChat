@@ -127,7 +127,7 @@ func (b *builder) app(name, role string, pool config.Pool) {
 				svc["ports"] = []string{fmt.Sprintf("127.0.0.1:%d:8000", b.integer("KAEDE_API_HOST_PORT", 18082))}
 			}
 			if b.monitoring() {
-				networks = append(networks, "metrics")
+				networks = append(networks, "metrics", "monitoring")
 			}
 			if vals["KAEDE_VENDOR_DIR"] != "" {
 				b.hostPath(svc, "KAEDE_VENDOR_DIR", "/opt/kaede/extensions", true)

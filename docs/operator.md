@@ -1487,9 +1487,24 @@ alert rules, and Loki. Grafana is reachable on a loopback bridge at
 `KAEDE_GRAFANA_HOST_PORT` (default `18084`) and needs a unique
 `GRAFANA_ADMIN_PASSWORD` of at least 20 characters.
 
-The stack doesn't mount the Docker socket, which would expose unrelated host
-containers, and Loki has no host log collector; connect a reviewed collector
-if you need centralized logs.
+Use this bundle or equivalent external monitoring for Production.
+On Kubernetes, use a private port forward to the Grafana Service.
+Run `kaedectl doctor` with the deployed revision and, for Kubernetes,
+`--cluster TARGET.json`. The monitoring check verifies Prometheus scrapes,
+alert evaluation, Grafana database connectivity and Loki readiness.
+
+Set `settings.KAEDE_REQUEST_LOGS_ENABLED` to `true` for API request
+summaries in bundled Loki. Query `{service_name="kaede-api"}`. This
+requires no Docker socket or host log access. Treat bundled Loki storage
+as temporary. To send server spans to an independent OTLP/HTTP collector
+set `settings.KAEDE_OTLP_TRACES_ENDPOINT` to its HTTPS URL ending in
+`/v1/traces`. Omit credentials and query parameters. Only enable exports
+to a trusted receiver. Both features default to off.
+
+Exports contain the method, route template, HTTP status, timing and fresh
+random IDs. Requests continue when a receiver is down. Each API process
+buffers up to 512 summaries in memory and drops failed batches. Investigate
+`KaedeTelemetryLoss` by checking receiver health and connectivity.
 
 Metrics cover API health, gateway sessions, federation delivery, task runs,
 and the federation quotas above. Bundled alerts fire at 80% of configured

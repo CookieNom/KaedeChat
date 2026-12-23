@@ -644,6 +644,27 @@ class Settings(PhotoDNASettings):
     # Observability and retention
     audit_retention_days: int = Field(default=90, ge=90)
     metrics_enabled: bool = True
+    request_logs_enabled: bool = False
+    otlp_traces_endpoint: str = ""
+
+    @field_validator("otlp_traces_endpoint")
+    @classmethod
+    def validate_collector(cls, value: str) -> str:
+        if not value:
+            return value
+        url = urlsplit(value)
+        if (
+            url.scheme != "https"
+            or not valid_url_host(url.hostname)
+            or url.username is not None
+            or url.path != "/v1/traces"
+            or url.query
+            or url.fragment
+            or url.port == 0
+            or any(ch.isspace() for ch in value)
+        ):
+            raise ValueError("Use an HTTPS collector at /v1/traces without credentials")
+        return value
 
     @field_validator("push_relay_voip_available", mode="before")
     @classmethod

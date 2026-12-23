@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net/url"
 	"regexp"
 	"strconv"
 	"strings"
@@ -290,6 +291,20 @@ func (c *Config) Validate() error {
 	case "community", "production", "development":
 	default:
 		return errors.New("invalid profile")
+	}
+	if endpoint := c.Settings["KAEDE_OTLP_TRACES_ENDPOINT"]; endpoint != "" {
+		u, err := url.Parse(endpoint)
+		if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.User != nil || u.Path != "/v1/traces" || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" {
+			return errors.New("use an HTTPS collector at /v1/traces without credentials")
+		}
+		if p := u.Port(); p != "" {
+			if port, e := strconv.Atoi(p); e != nil || port <= 0 || port > 65535 {
+				return errors.New("invalid OTLP collector port")
+			}
+		}
+	}
+	if c.Settings["KAEDE_REQUEST_LOGS_ENABLED"] == "true" && c.Settings["KAEDE_OBSERVABILITY_ENABLED"] != "true" {
+		return errors.New("request logs require bundled monitoring")
 	}
 	if ns := c.Settings["KAEDE_NAMESPACE"]; ns != "" && !namespaceLabel.MatchString(ns) {
 		return errors.New("invalid Kubernetes namespace")

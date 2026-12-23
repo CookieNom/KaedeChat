@@ -23,6 +23,7 @@ def test_api_and_gateway_register_all_routes() -> None:
 
         import httpx
 
+        from app.core.telemetry import Telemetry
         from app.gateway import app as gateway
         from app.main import app
 
@@ -206,11 +207,16 @@ def test_api_and_gateway_register_all_routes() -> None:
         gateway.openapi()
 
         async def check_http_contract():
+            app.state.telemetry = Telemetry(True, "")
             transport = httpx.ASGITransport(app=app)
             async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
                 missing = await client.get(
-                    "/not-found", headers={"X-Kaede-Trace-Id": "smoke-trace"}
+                    "/not-found?token=not-for-export", headers={"X-Kaede-Trace-Id": "smoke-trace"}
                 )
+                event = app.state.telemetry.queue.get_nowait()
+                assert event.route == "unmatched"
+                assert "not-for-export" not in repr(event)
+                assert "smoke-trace" not in repr(event)
                 assert missing.json() == {
                     "code": "HTTP_404",
                     "message": missing.json()["message"],

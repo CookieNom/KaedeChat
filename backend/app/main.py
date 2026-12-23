@@ -98,6 +98,7 @@ from app.core.logging import configure_logging
 from app.core.metrics import render_metrics
 from app.core.settings import get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
+from app.core.telemetry import Telemetry
 from app.db.schema_compatibility import assert_schema_compatible
 from app.db.session import create_engine_and_sessionmaker
 from app.federation.delivery import FederationOutboxCapacityExceeded
@@ -131,7 +132,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     snowflake: SnowflakeGenerator | None = None
     voice_task: asyncio.Task[None] | None = None
     webhook_task: asyncio.Task[None] | None = None
-    vendor_tasks: list[asyncio.Task[None]] = []
+    background_tasks: list[asyncio.Task[None]] = []
+    app.state.telemetry = None
     try:
         await assert_schema_compatible(engine)
         snowflake = SnowflakeGenerator(await WorkerLease.acquire_with_retry(redis))
@@ -152,17 +154,22 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             )
         for key, extension in extensions.items():
             if extension.worker is not None:
-                vendor_tasks.append(
+                background_tasks.append(
                     asyncio.create_task(
                         extension.worker(sessionmaker, settings.domain), name=f"vendor-{key}"
                     )
                 )
+        if settings.request_logs_enabled or settings.otlp_traces_endpoint:
+            telemetry = Telemetry(settings.request_logs_enabled, settings.otlp_traces_endpoint)
+            app.state.telemetry = telemetry
+            background_tasks.append(asyncio.create_task(telemetry.run(), name="api-telemetry"))
         log.info("service_started", service="api", domain=settings.domain)
         yield
     finally:
-        for task in vendor_tasks:
+        app.state.telemetry = None
+        for task in background_tasks:
             task.cancel()
-        await asyncio.gather(*vendor_tasks, return_exceptions=True)
+        await asyncio.gather(*background_tasks, return_exceptions=True)
         if webhook_task is not None:
             webhook_task.cancel()
             await asyncio.gather(webhook_task, return_exceptions=True)
@@ -307,6 +314,7 @@ async def trace_request(
     request: Request, call_next: Callable[[Request], Awaitable[Response]]
 ) -> Response:
     started_at = time.monotonic()
+    status_code = 500
     trace_id = safe_trace_id(request.headers.get("X-Kaede-Trace-Id"))
     request.state.trace_id = trace_id
     structlog.contextvars.bind_contextvars(trace_id=trace_id)
@@ -347,6 +355,7 @@ async def trace_request(
                 response = await call_next(request)
         else:
             response = await call_next(request)
+        status_code = response.status_code
         response.headers["X-Kaede-Trace-Id"] = trace_id
         apply_response_cache_policy(request.url.path, response)
         route = request.scope.get("route")
@@ -361,6 +370,10 @@ async def trace_request(
         return response
     finally:
         structlog.contextvars.clear_contextvars()
+        telemetry = getattr(request.app.state, "telemetry", None)
+        if telemetry is not None:
+            template = getattr(request.scope.get("route"), "path", "unmatched")
+            telemetry.record(request.method, template, status_code, time.monotonic() - started_at)
 
 
 @app.get("/health/live", include_in_schema=False)
@@ -391,7 +404,9 @@ async def ready(request: Request) -> JSONResponse:
 async def metrics(request: Request) -> PlainTextResponse:
     if not settings.metrics_enabled:
         return PlainTextResponse("Metrics are disabled on this server.\n", status_code=404)
+    telemetry = getattr(request.app.state, "telemetry", None)
+    data = await render_metrics(request.app.state.redis, request.app.state.sessionmaker)
     return PlainTextResponse(
-        await render_metrics(request.app.state.redis, request.app.state.sessionmaker),
+        data + (telemetry.metrics() if telemetry else ""),
         media_type="text/plain; version=0.0.4",
     )

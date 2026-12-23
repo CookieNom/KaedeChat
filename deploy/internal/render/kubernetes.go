@@ -108,6 +108,9 @@ func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, er
 		required = append(required, "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN", "KAEDE_MEDIA_S3_ACCESS_KEY", "KAEDE_MEDIA_S3_SECRET_KEY")
 	}
 	if r.monitoring {
+		if snapshot != nil {
+			values["KAEDE_METRICS_ENABLED"] = "true"
+		}
 		required = append(required, "GRAFANA_ADMIN_PASSWORD")
 	}
 	if values["KAEDE_SEARCH_ENABLED"] == "true" {
@@ -136,6 +139,11 @@ func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, er
 		r.livekit()
 	}
 	if r.monitoring {
+		if snapshot != nil {
+			r.policy("prometheus", 9090, []string{"grafana", "api"}, "", "")
+			r.policy("loki", 3100, []string{"grafana", "api"}, "", "")
+			r.policy("grafana", 3000, []string{"api", "grafana-bridge"}, "", "")
+		}
 		r.observability()
 	}
 	r.storageAndPolicies()

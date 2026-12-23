@@ -1,0 +1,74 @@
+from __future__ import annotations
+
+import json
+
+import httpx
+import pytest
+
+from app.core.settings import Settings
+from app.core.telemetry import Telemetry, monitoring_status
+
+
+async def test_bounded_request_export_during_partial_outage() -> None:
+    deliveries: dict[str, bytes] = {}
+
+    def receiver(request: httpx.Request) -> httpx.Response:
+        deliveries[request.url.host] = request.content
+        if request.url.host == "loki":
+            raise httpx.ReadTimeout("private collector error")
+        return httpx.Response(200)
+
+    telemetry = Telemetry(True, "https://collector.test/v1/traces")
+    for _ in range(520):
+        telemetry.record("header-secret", "/webhooks/{path_token}", 403, 0.01)
+    assert telemetry.dropped == 8
+    async with httpx.AsyncClient(transport=httpx.MockTransport(receiver)) as client:
+        await telemetry.flush(client)
+    assert telemetry.queue.qsize() == 448
+    assert telemetry.failed == 1
+    assert not any(b"header-secret" in value for value in deliveries.values())
+    stream = json.loads(deliveries["loki"])["streams"][0]
+    event = json.loads(stream["values"][0][1])
+    span = json.loads(deliveries["collector.test"])["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
+    assert event["trace_id"] == span["traceId"]
+    assert span["name"] == "_OTHER /webhooks/{path_token}"
+    assert int(span["endTimeUnixNano"]) - int(span["startTimeUnixNano"]) == 10_000_000
+    assert "private" not in telemetry.metrics()
+
+
+def test_trace_export_endpoint_rejects_credentials() -> None:
+    for value in (
+        "http://public.invalid/v1/traces",
+        "https://foo:password@collector.test/v1/traces",
+        "https://collector.test/v1/traces?api_key=secret",
+    ):
+        with pytest.raises(ValueError):
+            Settings.validate_collector(value)
+
+
+async def test_readiness_requires_live_scrapes_and_evaluated_alerts() -> None:
+    healthy = True
+
+    def service(request: httpx.Request) -> httpx.Response:
+        if request.url.host == "loki":
+            return httpx.Response(200, text="ready\n")
+        if request.url.host == "grafana":
+            return httpx.Response(200, json={"database": "ok"})
+        if request.url.path.endswith("/query"):
+            return httpx.Response(
+                200, json={"status": "success", "data": {"result": [{"value": [0, "1"]}]}}
+            )
+        rules = [
+            {"name": "KaedeAPIDown", "health": "ok"},
+            {"name": "KaedeTelemetryLoss", "health": "ok" if healthy else "private-error"},
+        ]
+        return httpx.Response(
+            200, json={"status": "success", "data": {"groups": [{"rules": rules}]}}
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
+        assert (await monitoring_status(client))["ready"]
+        healthy = False
+        report = await monitoring_status(client)
+        assert not report["alerts"] and not report["ready"]
+        assert "private" not in str(report)

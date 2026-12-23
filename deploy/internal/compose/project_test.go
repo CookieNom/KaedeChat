@@ -100,7 +100,7 @@ func TestComposeConfig(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
-				for _, key := range []string{"KAEDE_VOICE_ENABLED", "KAEDE_OBSERVABILITY_ENABLED", "KAEDE_SEARCH_ENABLED"} {
+				for _, key := range []string{"KAEDE_VOICE_ENABLED", "KAEDE_OBSERVABILITY_ENABLED", "KAEDE_REQUEST_LOGS_ENABLED", "KAEDE_SEARCH_ENABLED"} {
 					if err := s.Config.Set("settings."+key, "true"); err != nil {
 						t.Fatal(err)
 					}
@@ -172,6 +172,9 @@ func TestComposeConfig(t *testing.T) {
 				if len(svc.Ports) > 0 && name != "caddy" && name != "tls" && name != "api" && name != "grafana" {
 					t.Fatalf("%s published private port", name)
 				}
+			}
+			if mode == "full" && (result.Services["api"].Environment["KAEDE_REQUEST_LOGS_ENABLED"] != "true" || result.Services["worker"].Environment["KAEDE_REQUEST_LOGS_ENABLED"] != "") {
+				t.Fatal("request logging must be scoped to API")
 			}
 			if result.Services["api"].Environment["KAEDE_DOMAIN"] != s.Config.Domain {
 				t.Fatal("environment override")

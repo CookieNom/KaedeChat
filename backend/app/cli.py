@@ -274,6 +274,23 @@ def worker_health(
         raise typer.Exit(code=1)
 
 
+@cli.command("monitoring-status")
+def monitoring_health() -> None:
+    """Check the private monitoring services and alert evaluation."""
+    import httpx
+
+    from app.core.telemetry import monitoring_status
+
+    async def run() -> dict[str, bool]:
+        async with httpx.AsyncClient(trust_env=False, timeout=3) as client:
+            return await monitoring_status(client)
+
+    report = asyncio.run(run())
+    typer.echo(json.dumps(report, sort_keys=True))
+    if not report["ready"]:
+        raise typer.Exit(code=1)
+
+
 @cli.command("scanner-status")
 def scanner_health(max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] = 48) -> None:
     """Check the private ClamAV daemon and UTC signature database timestamp."""

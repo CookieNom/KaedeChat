@@ -75,3 +75,10 @@ groups:
         for: 15m
         labels: { severity: warning }
         annotations: { summary: "Queued videos have exceeded encoder slots for 15 minutes" }
+      - alert: KaedeTelemetryLoss
+        expr: >-
+          increase(kaede_telemetry_dropped_total[5m]) > 0
+          or increase(kaede_telemetry_failed_batches_total[5m]) > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "API telemetry is dropping requests or cannot reach the collector" }

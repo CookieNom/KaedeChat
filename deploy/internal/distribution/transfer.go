@@ -231,7 +231,7 @@ func (l *layout) load(ctx context.Context, tag, pin string) error {
 	err = l.archive(w, tag)
 	w.Close()
 	if cmd.Wait() != nil || err != nil {
-		return errors.New("Docker could not load OCI archive")
+		return errors.New("Docker could not load the OCI archive, use the containerd image store or a registry mirror")
 	}
 	if exec.CommandContext(ctx, "docker", "image", "inspect", pin).Run() != nil {
 		return errors.New("Docker did not retain the signed digest, use the containerd image store or a registry mirror")
