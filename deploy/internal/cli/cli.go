@@ -16,6 +16,7 @@ import (
 type options struct {
 	path, output        string
 	nonInteractive, yes bool
+	plain, dry          bool
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -35,6 +36,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 			return nil
 		},
 	}
+	root.Args = cobra.NoArgs
+	root.RunE = o.home
 	root.SetArgs(args)
 	root.SetOut(stdout)
 	root.SetErr(stderr)
@@ -43,7 +46,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.PersistentFlags().StringVar(&o.output, "output", "text", "text or json")
 	root.PersistentFlags().BoolVar(&o.nonInteractive, "non-interactive", false, "never prompt")
 	root.PersistentFlags().BoolVar(&o.yes, "yes", false, "confirm validated changes")
-	root.AddCommand(o.initialize(), o.configuration(), o.plan())
+	root.PersistentFlags().BoolVar(&o.plain, "plain", false, "use line prompts without terminal controls")
+	root.AddCommand(o.initialize(), o.configuration(), o.plan(), o.configure())
+	root.AddCommand(o.deploy(), o.status(), o.doctor())
 	if err := root.Execute(); err != nil {
 		if o.output == "json" {
 			_ = json.NewEncoder(stdout).Encode(map[string]string{"error": err.Error()})
@@ -67,8 +72,11 @@ func (o *options) report(cmd *cobra.Command, s *config.Snapshot, action string) 
 }
 
 func (o *options) save(cmd *cobra.Command, s *config.Snapshot) error {
-	if err := s.Config.Validate(); err != nil {
+	if err := s.ValidateFeatures(); err != nil {
 		return err
+	}
+	if o.dry {
+		return o.showSettings(cmd, s)
 	}
 	if !o.yes {
 		return errors.New("review the installation path and pass --yes to save")
@@ -83,6 +91,9 @@ func (o *options) initialize() *cobra.Command {
 	var profile, domain string
 	cmd := &cobra.Command{Use: "init", Short: "Create a new installation without deploying", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
+			if ui := o.ui(cmd); ui != nil && (!o.yes || domain == "") {
+				return o.start(cmd, ui, profile, domain)
+			}
 			if domain == "" {
 				return errors.New("provide the instance domain with --domain")
 			}
@@ -92,6 +103,7 @@ func (o *options) initialize() *cobra.Command {
 			}
 			return o.save(cmd, s)
 		}}
+	cmd.Flags().BoolVar(&o.dry, "dry-run", false, "review without saving")
 	cmd.Flags().StringVar(&profile, "profile", "community", "community or production")
 	cmd.Flags().StringVar(&domain, "domain", "", "public instance domain")
 	return cmd
@@ -116,10 +128,14 @@ func (o *options) configuration() *cobra.Command {
 			return o.save(cmd, s)
 		}}
 	imp.Flags().StringVar(&profile, "profile", "", "community or production")
-	parent.AddCommand(imp, &cobra.Command{Use: "validate", Short: "Check configuration and credential references", Args: cobra.NoArgs,
+	parent.PersistentFlags().BoolVar(&o.dry, "dry-run", false, "preview edits without saving")
+	parent.AddCommand(imp, o.show(), o.secret(), &cobra.Command{Use: "validate", Short: "Check configuration and credential references", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			s, err := config.Open(o.path)
 			if err != nil {
+				return err
+			}
+			if err = s.ValidateFeatures(); err != nil {
 				return err
 			}
 			return o.report(cmd, s, "Validated")

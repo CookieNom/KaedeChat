@@ -18,6 +18,8 @@ import (
 
 type Config struct {
 	Profile, Domain       string
+	PublicTLS             bool
+	ClusterUID            string
 	Settings, Credentials map[string]string
 	Workers               map[string]Pool
 	Scanners              map[string]Scanner
@@ -35,6 +37,8 @@ type Pool struct {
 type field struct{ kind, key string }
 
 var fields = map[string]field{
+	"network.cluster_uid":                    {"string", ""},
+	"network.public_tls":                     {"boolean", ""},
 	"version":                                {"integer", ""},
 	"profile":                                {"string", ""},
 	"domain":                                 {"string", "KAEDE_DOMAIN"},
@@ -47,7 +51,7 @@ var fields = map[string]field{
 	"federation.history.bulk_import":         {"boolean", "KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED"},
 }
 var paths = map[string]string{}
-var groups = map[string]bool{"settings": true, "credentials": true, "federation": true, "federation.replicas": true, "federation.remote_media": true, "federation.history": true}
+var groups = map[string]bool{"network": true, "settings": true, "credentials": true, "federation": true, "federation.replicas": true, "federation.remote_media": true, "federation.history": true}
 
 func init() {
 	for p, f := range fields {
@@ -75,6 +79,8 @@ var decimal = regexp.MustCompile(`^(0|[1-9][0-9]*)$`)
 var number = regexp.MustCompile(`^(0|[1-9][0-9]*)(\.[0-9]+)?$`)
 var size = regexp.MustCompile(`^(0|[1-9][0-9]*)(B|KiB|MiB|GiB|TiB|KB|MB|GB|TB)$`)
 var units = map[string]int64{"B": 1, "KiB": 1 << 10, "MiB": 1 << 20, "GiB": 1 << 30, "TiB": 1 << 40, "KB": 1000, "MB": 1e6, "GB": 1e9, "TB": 1e12}
+var clusterUID = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9-]{0,127}$`)
+var namespaceLabel = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var domain = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?(\.[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?)*$`)
 var userinfo = regexp.MustCompile(`://[^/?#\s]*@`)
 
@@ -200,6 +206,10 @@ func (c *Config) walk(n *yaml.Node, prefix string) error {
 			}
 		case "profile":
 			c.Profile = s
+		case "network.cluster_uid":
+			c.ClusterUID = s
+		case "network.public_tls":
+			c.PublicTLS = s == "true"
 		case "domain":
 			c.Settings[f.key] = s
 			c.Domain = s
@@ -272,6 +282,18 @@ func (c *Config) Validate() error {
 	case "community", "production", "development":
 	default:
 		return errors.New("invalid profile")
+	}
+	if ns := c.Settings["KAEDE_NAMESPACE"]; ns != "" && !namespaceLabel.MatchString(ns) {
+		return errors.New("invalid Kubernetes namespace")
+	}
+	if mode := c.Settings["KAEDE_FEDERATION_MODE"]; mode != "" && mode != "open" && mode != "allowlist" {
+		return errors.New("invalid federation mode")
+	}
+	if c.ClusterUID != "" && (c.Profile != "production" || !clusterUID.MatchString(c.ClusterUID) || c.Settings["KAEDE_NAMESPACE"] == "") {
+		return errors.New("cluster pin requires a production namespace and valid cluster UID")
+	}
+	if c.PublicTLS && c.Profile != "community" {
+		return errors.New("public TLS is only available for Community")
 	}
 	if len(c.Domain) > 253 || !domain.MatchString(c.Domain) {
 		return errors.New("invalid domain")
@@ -356,31 +378,7 @@ func put(doc *yaml.Node, path string, val *yaml.Node) {
 	*n = *val
 }
 func (c *Config) Set(path, raw string) error {
-	if f, ok := fields[path]; !ok || f.kind == "secret" || path == "domain" || path == "profile" || path == "version" {
-		return errors.New("unknown or protected field")
-	}
-	val, err := decode([]byte(raw))
-	if err != nil {
-		return err
-	}
-	data, err := c.YAML()
-	if err != nil {
-		return err
-	}
-	doc, err := decode(data)
-	if err != nil {
-		return err
-	}
-	put(doc, path, val)
-	data, err = encode(doc)
-	if err != nil {
-		return err
-	}
-	updated, err := Parse(data)
-	if err == nil {
-		*c = *updated
-	}
-	return err
+	return c.SetFields(map[string]string{path: raw})
 }
 func encode(doc *yaml.Node) ([]byte, error) {
 	var buf bytes.Buffer

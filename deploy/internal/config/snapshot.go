@@ -34,8 +34,9 @@ func random(n int) (string, error) {
 }
 func New(profile, domain string) (*Snapshot, error) {
 	values := map[string]string{
-		"KAEDE_EMAIL_BACKEND": "disabled",
-		"KAEDE_DOMAIN":        domain, "KAEDE_APP_URL": "https://" + domain,
+		"KAEDE_EMAIL_BACKEND":      "disabled",
+		"KAEDE_PUSH_RELAY_ENABLED": "false",
+		"KAEDE_DOMAIN":             domain, "KAEDE_APP_URL": "https://" + domain,
 		"KAEDE_ENVIRONMENT": "production", "KAEDE_MEDIA_STORAGE_BACKEND": "garage",
 		"KAEDE_MEDIA_S3_REGION": "kaede", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900", "KAEDE_MEDIA_S3_ADDRESSING_STYLE": "path", "KAEDE_MEDIA_S3_CREATE_BUCKETS": "true", "KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media." + domain,
 	}
@@ -306,6 +307,9 @@ func openLocked(path string) (*Snapshot, error) {
 	if err != nil {
 		return nil, err
 	}
+	if c.ClusterUID != previous.ClusterUID || (c.ClusterUID != "" && c.Settings["KAEDE_NAMESPACE"] != previous.Settings["KAEDE_NAMESPACE"]) {
+		return nil, errors.New("cluster identity changes require a migration")
+	}
 	if c.Domain != previous.Domain || c.Profile != previous.Profile {
 		return nil, errors.New("domain and profile changes require a migration")
 	}
@@ -352,6 +356,8 @@ func atomic(path string, data []byte) error {
 	return os.Rename(f.Name(), path)
 }
 
+var ErrChanged = errors.New("installation changed, reopen before saving")
+
 func (s *Snapshot) Save(path string) error {
 	if _, err := s.Environment(); err != nil {
 		return err
@@ -396,8 +402,8 @@ func (s *Snapshot) Save(path string) error {
 		if err != nil {
 			return err
 		}
-		if previous.Revision != s.Revision || previous.original != s.original || previous.Config.Domain != s.Config.Domain || previous.Config.Profile != s.Config.Profile {
-			return errors.New("installation changed, reopen before saving")
+		if previous.Revision != s.Revision || previous.original != s.original || previous.Config.Domain != s.Config.Domain || previous.Config.Profile != s.Config.Profile || previous.Config.ClusterUID != s.Config.ClusterUID || (s.Config.ClusterUID != "" && previous.Config.Settings["KAEDE_NAMESPACE"] != s.Config.Settings["KAEDE_NAMESPACE"]) {
+			return ErrChanged
 		}
 		saved, err := private(filepath.Join(root, "revisions", s.Revision, "kaede.yaml"))
 		if err != nil {

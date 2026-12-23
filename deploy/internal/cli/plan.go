@@ -21,6 +21,7 @@ import (
 var installerVersion = "0.0.0"
 
 type targetFlags struct {
+	subnets                                               string
 	manifest, version, local, cluster, namespace, gateway string
 	publicTLS                                             bool
 	port                                                  int
@@ -28,6 +29,7 @@ type targetFlags struct {
 
 func (f *targetFlags) bind(cmd *cobra.Command) {
 	flags := cmd.Flags()
+	flags.StringVar(&f.subnets, "subnet-pool", "", "private IPv4 range for dedicated Compose networks")
 	flags.StringVar(&f.manifest, "release", "", "path to release.json and its adjacent signature bundle")
 	flags.StringVar(&f.version, "server-version", "", "expected server version (X.Y.Z)")
 	flags.StringVar(&f.local, "local-images", "", "explicit unsigned image map for local rehearsals")
@@ -85,6 +87,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if err != nil {
 		return plan, err
 	}
+	f.publicTLS = f.publicTLS || s.Config.PublicTLS
 	images, err := f.images(ctx)
 	if err != nil {
 		return plan, err
@@ -96,14 +99,14 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		if f.cluster != "" || f.namespace != "" {
 			return plan, errors.New("Kubernetes options cannot apply to Community")
 		}
-		p, err := compose.Plan(s, compose.Options{ConfigPath: o.path, Images: images, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: !plan.Verified})
+		p, err := compose.Plan(s, compose.Options{ConfigPath: o.path, SubnetPool: f.subnets, Images: images, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: !plan.Verified})
 		if err != nil {
 			return plan, err
 		}
 		plan.Services = p.Services
 		return plan, nil
 	}
-	if f.port != 0 || f.publicTLS || f.gateway != "" {
+	if f.subnets != "" || f.port != 0 || f.publicTLS || f.gateway != "" {
 		return plan, errors.New("Community edge options cannot apply to Kubernetes")
 	}
 	var client *kubernetes.Client
@@ -115,6 +118,9 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		var t kubernetes.Target
 		if json.Unmarshal(raw, &t) != nil || f.namespace != "" && f.namespace != t.Namespace {
 			return plan, errors.New("invalid or mismatched Kubernetes target")
+		}
+		if s.Config.ClusterUID != "" && (t.ClusterUID != s.Config.ClusterUID || t.Namespace != s.Config.Settings["KAEDE_NAMESPACE"]) {
+			return plan, errors.New("cluster or namespace differs from the saved installation")
 		}
 		if !filepath.IsAbs(t.Kubeconfig) && t.Kubeconfig != "" {
 			t.Kubeconfig = filepath.Join(filepath.Dir(f.cluster), t.Kubeconfig)
