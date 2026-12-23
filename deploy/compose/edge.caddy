@@ -1,0 +1,16 @@
+{
+    admin off
+    persist_config off
+}
+
+HOSTS {
+    reverse_proxy limits:8080 {
+        header_up -Forwarded
+        header_up -X-Real-IP
+        header_up -X-Kaede-Proxy-Secret
+        header_up -X-Kaede-Media-Gate-Secret
+        header_up X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
+        header_up X-Forwarded-For {remote_host}
+        header_up X-Forwarded-Proto https
+    }
+}

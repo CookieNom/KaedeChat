@@ -1,0 +1,176 @@
+//go:build unix
+
+package compose
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+)
+
+func fixture(t *testing.T) (*config.Snapshot, Options) {
+	t.Helper()
+	root := filepath.Join(t.TempDir(), "test install")
+	if err := os.Mkdir(root, 0700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := config.New("community", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	opt := Options{ConfigPath: filepath.Join(root, "kaede.yaml"), Images: settings{}}
+	for _, image := range strings.Fields("postgres garage caddy backend frontend dragonfly clamav meilisearch nginx livekit grafana prometheus loki") {
+		opt.Images[image] = image + "@sha256:" + strings.Repeat("a", 64)
+	}
+	if err = s.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	return s, opt
+}
+
+func TestPrepare(t *testing.T) {
+	s, opt := fixture(t)
+	p, err := Plan(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Name != "" {
+		t.Fatal("planning created project identity")
+	}
+	if _, err := os.Stat(p.File); !os.IsNotExist(err) {
+		t.Fatal("planning wrote assets")
+	}
+	q, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if q.Name == "" || q.Digest != p.Digest || !bytes.Equal(p.YAML, q.YAML) {
+		t.Fatal("project changed during preparation")
+	}
+	for _, value := range s.Secrets {
+		if bytes.Contains(p.YAML, []byte(value)) {
+			t.Fatal("credential exposed")
+		}
+	}
+	if err = os.Rename(filepath.Dir(opt.ConfigPath), filepath.Dir(opt.ConfigPath)+"-moved"); err != nil {
+		t.Fatal(err)
+	}
+	opt.ConfigPath = filepath.Dir(opt.ConfigPath) + "-moved/kaede.yaml"
+	after, err := Prepare(s, opt)
+	if err != nil || after.Name != q.Name || after.Digest != q.Digest {
+		t.Fatal("identity changed after moving checkout", err)
+	}
+	other, options := fixture(t)
+	clone, err := Prepare(other, options)
+	if err != nil || clone.Name == q.Name {
+		t.Fatal("same named checkouts shared volumes", err)
+	}
+	if err = os.WriteFile(after.File, []byte("corrupt"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Prepare(s, opt); err == nil {
+		t.Fatal("staged mutation went unnoticed")
+	}
+	opt.Images["postgres"] = "postgres:latest"
+	if _, err = Plan(s, opt); err == nil {
+		t.Fatal("unverified image accepted")
+	}
+}
+
+func TestComposeConfig(t *testing.T) {
+	if _, err := exec.LookPath("docker"); err != nil {
+		t.Skip("requires Docker Compose")
+	}
+	for _, mode := range []string{"minimal", "external", "full"} {
+		t.Run(mode, func(t *testing.T) {
+			s, opt := fixture(t)
+			if mode == "full" {
+				opt.PublicTLS = true
+				opt.DockerGateway = "172.17.0.1"
+				for _, key := range []string{"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD", "KAEDE_SEARCH_MASTER_KEY"} {
+					if err := s.SetSecret(key, "only-a-test-"+key); err != nil {
+						t.Fatal(err)
+					}
+				}
+				for _, key := range []string{"KAEDE_VOICE_ENABLED", "KAEDE_OBSERVABILITY_ENABLED", "KAEDE_SEARCH_ENABLED"} {
+					if err := s.Config.Set("settings."+key, "true"); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if mode == "external" {
+				if err := s.Config.Set("settings.KAEDE_MEDIA_STORAGE_BACKEND", "s3"); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Config.Set("settings.KAEDE_MEDIA_S3_ENDPOINT", "https://s3.example.org"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			literal := "a=b # $HOME ${KAEDE_DOMAIN} $$ \"quotes\""
+			if err := s.Config.Set("settings.KAEDE_EMAIL_FROM_ADDRESS", "'"+literal+"'"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Save(opt.ConfigPath); err != nil {
+				t.Fatal(err)
+			}
+			t.Setenv("KAEDE_DOMAIN", "shell.example.org")
+			t.Setenv("COMPOSE_FILE", "wrong.yaml")
+			p, err := Prepare(s, opt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = os.WriteFile(filepath.Join(filepath.Dir(p.File), ".env"), []byte("KAEDE_DOMAIN=nearby.example.org\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+			defer cancel()
+			cmd := p.Command(ctx, "--profile", "jobs", "config", "--format", "json", "--no-env-resolution")
+			var stderr bytes.Buffer
+			cmd.Stderr = &stderr
+			out, err := cmd.Output()
+			if err != nil {
+				t.Fatal(err, stderr.String())
+			}
+			var result struct {
+				Name     string
+				Services map[string]struct {
+					Ports       []any
+					Environment settings
+					Secrets     []object
+				}
+			}
+			if err = json.Unmarshal(out, &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.Name != p.Name {
+				t.Fatal("project identity changed")
+			}
+			for name, svc := range result.Services {
+				if len(svc.Ports) > 0 && name != "caddy" && name != "tls" && name != "api" && name != "grafana" {
+					t.Fatalf("%s published private port", name)
+				}
+			}
+			if result.Services["api"].Environment["KAEDE_DOMAIN"] != s.Config.Domain {
+				t.Fatal("environment override")
+			}
+			// Compose re-escapes dollars when serializing its canonical model.
+			if result.Services["worker"].Environment["KAEDE_EMAIL_FROM_ADDRESS"] != escape(literal) {
+				t.Fatalf("lost literal: %q", result.Services["worker"].Environment["KAEDE_EMAIL_FROM_ADDRESS"])
+			}
+			if _, ok := result.Services["garage"]; ok == (mode == "external") {
+				t.Fatal("Garage selection")
+			}
+			if result.Services["gateway"].Environment["KAEDE_SECRET_KEY_FILE"] != "/run/secrets/gateway_key" {
+				t.Fatal("gateway credential isolation")
+			}
+		})
+	}
+}

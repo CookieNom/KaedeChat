@@ -1,0 +1,55 @@
+# Community baseline. The renderer adds optional services and role-specific
+# credentials, networks, probes, commands and release images.
+services:
+  postgres:
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: kaede
+      POSTGRES_USER: kaede
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes: ["postgres-data:/var/lib/postgresql/data"]
+    healthcheck:
+      test: [CMD, pg_isready, -U, kaede, -d, kaede]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+  dragonfly:
+    restart: unless-stopped
+    command: ["--dir=/data", "--dbfilename=dump", "--snapshot_cron=*/5 * * * *", "--proactor_threads=2"]
+    volumes: ["dragonfly-data:/data"]
+  clamav:
+    restart: unless-stopped
+    volumes: ["clamav-data:/var/lib/clamav"]
+  frontend:
+    restart: unless-stopped
+  caddy:
+    restart: unless-stopped
+    volumes: ["caddy-data:/data", "caddy-state:/config"]
+  api:
+    restart: unless-stopped
+    stop_grace_period: 120s
+  gateway:
+    restart: unless-stopped
+    stop_grace_period: 120s
+  scheduler:
+    restart: unless-stopped
+    stop_grace_period: 120s
+    command: [taskiq, scheduler, "app.scheduler:scheduler"]
+  preflight:
+    profiles: [jobs]
+    restart: "no"
+    command: [kaede, preflight]
+  migrate:
+    profiles: [jobs]
+    restart: "no"
+    command: [sh, -ec, "alembic upgrade head && kaede bootstrap"]
+  storage-init:
+    profiles: [jobs]
+    restart: "no"
+    command: [python, -m, app.media.init_buckets]
+volumes:
+  postgres-data: {}
+  dragonfly-data: {}
+  clamav-data: {}
+  caddy-data: {}
+  caddy-state: {}
