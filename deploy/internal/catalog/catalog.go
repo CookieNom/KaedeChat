@@ -90,3 +90,39 @@ func RoleEnvironment(role string, values, credentials map[string]string) (map[st
 	}
 	return env, mounts, nil
 }
+
+// LegacyEnvironment reproduces old Secret inputs only for unmodified releases.
+// Use RoleEnvironment for installations that have adopted credential files.
+func LegacyEnvironment(role string, values map[string]string) map[string]string {
+	env := map[string]string{}
+	if role == "preflight" {
+		for k, v := range values {
+			env[k] = v
+		}
+	} else {
+		for _, k := range Roles[role] {
+			if v, ok := values[k]; ok {
+				env[k] = v
+			}
+		}
+	}
+	switch role {
+	case "scheduler", "storage-init":
+	case "migrate":
+		env["KAEDE_SERVICE_ROLE"] = "migration"
+	default:
+		env["KAEDE_SERVICE_ROLE"] = role
+	}
+	switch role {
+	case "gateway":
+		env["KAEDE_SECRET_KEY"] = values["KAEDE_GATEWAY_SECRET_KEY"]
+	case "api", "worker", "migrate", "preflight":
+		env["KAEDE_VOICE_API_KEY"] = values["LIVEKIT_API_KEY"]
+		env["KAEDE_VOICE_API_SECRET"] = values["LIVEKIT_API_SECRET"]
+		env["KAEDE_MEDIA_CLAMAV_HOST"] = "clamav"
+	}
+	if role == "api" {
+		env["KAEDE_PUSH_RELAY_VOIP_AVAILABLE"] = strconv.FormatBool(values["KAEDE_PUSH_RELAY_APNS_KEY_B64"] != "")
+	}
+	return env
+}

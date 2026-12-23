@@ -12,14 +12,25 @@ import (
 // Digest matches stack.digest for JSON deployment objects (integer numbers,
 // string map keys). Use json.Decoder.UseNumber when loading existing releases.
 func Digest(value any) (string, error) {
+	encoded, err := Marshal(value)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(encoded)
+	return fmt.Sprintf("%x", sum[:8]), nil
+}
+
+// Marshal preserves Python json.dumps punctuation and ASCII escaping. Struct
+// declaration order also allows non-sorted legacy payloads like LIVEKIT_CONFIG.
+func Marshal(value any) ([]byte, error) {
 	var compact bytes.Buffer
 	encoder := json.NewEncoder(&compact)
 	encoder.SetEscapeHTML(false)
 	if err := encoder.Encode(value); err != nil {
-		return "", err
+		return nil, err
 	}
 	// Python json.dumps defaults to ASCII and a space after each separator.
-	h := sha256.New()
+	h := new(bytes.Buffer)
 	quoted, escaped := false, false
 	for _, r := range string(bytes.TrimSpace(compact.Bytes())) {
 		switch {
@@ -42,5 +53,5 @@ func Digest(value any) (string, error) {
 			h.Write([]byte{byte(r)})
 		}
 	}
-	return fmt.Sprintf("%x", h.Sum(nil)[:8]), nil
+	return h.Bytes(), nil
 }

@@ -1,0 +1,132 @@
+package render
+
+import (
+	"fmt"
+	"maps"
+	"strconv"
+	"strings"
+
+	"github.com/CookieNom/KaedeChat/deploy"
+	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
+)
+
+func (r *renderer) asset(path string) string {
+	data, err := deploy.Assets.ReadFile(path)
+	if err != nil {
+		r.err = err
+	}
+	return strings.ReplaceAll(string(data), "\r\n", "\n")
+}
+func (r *renderer) dataServices() {
+	v := r.values
+	pg := r.add(workload{name: "postgres", stateful: true, ports: []int{5432},
+		env:    settings{"POSTGRES_DB": "kaede", "POSTGRES_USER": "kaede", "POSTGRES_PASSWORD": v["POSTGRES_PASSWORD"], "PGDATA": "/var/lib/postgresql/data/pgdata"},
+		mounts: []mount{pvc("data", "postgres-data", "/var/lib/postgresql/data")}})
+	pg.container["readinessProbe"] = object{"exec": object{"command": []string{"pg_isready", "-U", "kaede", "-d", "kaede"}}, "periodSeconds": 3}
+	threads := "2"
+	if r.Development {
+		threads = "1"
+	}
+	r.add(workload{name: "dragonfly", stateful: true, ports: []int{6379},
+		command: []string{"/usr/local/bin/dragonfly", "--dir=/data", "--dbfilename=dump", "--snapshot_cron=*/5 * * * *", "--requirepass=$(REDISCLI_AUTH)", "--proactor_threads=" + threads},
+		env:     settings{"REDISCLI_AUTH": v["DRAGONFLY_PASSWORD"]}, mounts: []mount{pvc("data", "dragonfly-data", "/data")}})
+	if v["KAEDE_MEDIA_STORAGE_BACKEND"] == "garage" {
+		cm := r.versioned("ConfigMap", "garage", settings{"garage.toml": r.asset("garage.toml")})
+		cfg := config("config", cm, "/etc/garage.toml")
+		cfg.subpath = "garage.toml"
+		r.add(workload{name: "garage", stateful: true, ports: []int{3900, 3901}, command: []string{"/garage", "server", "--single-node", "--default-bucket"},
+			env:    settings{"GARAGE_RPC_SECRET": v["GARAGE_RPC_SECRET"], "GARAGE_ADMIN_TOKEN": v["GARAGE_ADMIN_TOKEN"], "GARAGE_DEFAULT_ACCESS_KEY": v["KAEDE_MEDIA_S3_ACCESS_KEY"], "GARAGE_DEFAULT_SECRET_KEY": v["KAEDE_MEDIA_S3_SECRET_KEY"], "GARAGE_DEFAULT_BUCKET": r.value("KAEDE_MEDIA_ATTACHMENTS_BUCKET", "kaede-attachments"), "GARAGE_RPC_PUBLIC_ADDR": "garage:3901"},
+			mounts: []mount{cfg, pvc("meta", "garage-meta", "/var/lib/garage/meta"), pvc("data", "garage-data", "/var/lib/garage/data")}})
+	}
+	if r.value("KAEDE_MEDIA_SCAN_ENABLED", "true") == "true" {
+		r.add(workload{name: "clamav", stateful: true, ports: []int{3310}, mounts: []mount{pvc("data", "clamav-data", "/var/lib/clamav")}})
+	}
+	if r.search {
+		r.add(workload{name: "meilisearch", stateful: true, ports: []int{7700},
+			env: settings{"MEILI_ENV": "production", "MEILI_MASTER_KEY": v["KAEDE_SEARCH_MASTER_KEY"], "MEILI_NO_ANALYTICS": "true"}, mounts: []mount{pvc("data", "meilisearch-data", "/meili_data")}})
+	}
+}
+func (r *renderer) application() {
+	reload := r.Development && !r.DisableReload
+	v := r.values
+	for _, role := range []string{"api", "gateway", "worker", "scheduler", "migrate", "preflight", "storage-init"} {
+		env := catalog.LegacyEnvironment(role, v)
+		w := workload{name: role, image: r.Backend, hardened: true, env: env}
+		if role == "api" && v["KAEDE_VENDOR_DIR"] != "" {
+			env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
+			w.mounts = append(w.mounts, host("extensions", "/opt/kaede/extensions", v["KAEDE_VENDOR_DIR"], "Directory"))
+		}
+		photo := v["KAEDE_PHOTODNA_ENABLED"] == "true" && v["PHOTODNA_EDGEHASHGENERATOR"] != "" && (role == "api" || role == "worker" || role == "preflight")
+		if photo {
+			env["PHOTODNA_EDGEHASHGENERATOR"] = "/opt/photodna"
+			w.mounts = append(w.mounts, host("photodna", "/opt/photodna", v["PHOTODNA_EDGEHASHGENERATOR"], "Directory"))
+		}
+		switch role {
+		case "api", "gateway":
+			module, size, port := "app.main:app", "1048576", 8000
+			if role == "gateway" {
+				module, size, port = "app.gateway:app", "65536", 8001
+			}
+			w.ports = []int{port}
+			w.command = []string{"uvicorn", module, "--host", "0.0.0.0", "--port", strconv.Itoa(port), "--no-access-log", "--ws-max-size", size, "--timeout-graceful-shutdown", "60"}
+			if reload {
+				w.command = append(w.command, "--reload")
+			} else if role == "api" {
+				w.command = append(w.command, "--workers", r.value("KAEDE_API_WORKERS", "4"))
+			}
+		case "scheduler":
+			w.command = []string{"taskiq", "scheduler", "app.scheduler:scheduler"}
+			if reload {
+				w.command = []string{"watchfiles", "--filter", "python", "taskiq scheduler app.scheduler:scheduler", "/workspace/app"}
+			}
+		case "worker":
+			w.mounts = append(w.mounts, pvc("models", "rembg-models", "/models/rembg"))
+			maps.Copy(env, settings{"REMBG_HOME": "/models/rembg", "VIPS_CONCURRENCY": "2", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
+			workers := "2"
+			if r.Development {
+				workers = "1"
+			}
+			w.command = []string{"taskiq", "worker", "app.tasks:broker", "--workers", workers, "--max-async-tasks", "8", "--max-prefetch", "2"}
+			if reload {
+				w.command = append(w.command, "--reload")
+			}
+		case "migrate":
+			w.job = true
+			w.command = []string{"sh", "-ec", "alembic upgrade head && kaede bootstrap"}
+		case "preflight":
+			w.job = true
+			w.command = []string{"kaede", "preflight"}
+			if r.voice {
+				w.command = append(w.command, "--voice")
+			}
+		case "storage-init":
+			w.job = true
+			w.command = []string{"python", "-m", "app.media.init_buckets"}
+		}
+		obj := r.add(w)
+		if !w.job {
+			obj.spec["minReadySeconds"] = 10
+		}
+		if photo {
+			sc, ok := obj.pod["securityContext"].(object)
+			if !ok {
+				sc = object{}
+				obj.pod["securityContext"] = sc
+			}
+			sc["supplementalGroups"] = []int{r.integer("OPERATOR_ENV_GID", 1000)}
+		}
+		if role == "worker" && !r.Development {
+			obj.container["resources"] = object{"requests": object{"cpu": "500m", "memory": "1Gi"}, "limits": object{"cpu": "4", "memory": "4Gi"}}
+		}
+		if len(w.ports) > 0 {
+			sleep := 5
+			if role == "gateway" {
+				sleep = 30
+				obj.spec["replicas"] = r.integer("KAEDE_GATEWAY_WORKERS", 2)
+			}
+			obj.container["readinessProbe"] = object{"httpGet": object{"path": "/health/ready", "port": w.ports[0]}, "periodSeconds": 3}
+			obj.container["startupProbe"] = object{"httpGet": object{"path": "/health/live", "port": w.ports[0]}, "periodSeconds": 3, "failureThreshold": 60}
+			obj.container["lifecycle"] = object{"preStop": object{"exec": object{"command": []string{"python", "-c", fmt.Sprintf("import time; time.sleep(%d)", sleep)}}}}
+		}
+	}
+}
