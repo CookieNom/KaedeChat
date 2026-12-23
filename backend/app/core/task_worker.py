@@ -6,13 +6,14 @@ import asyncio
 import logging
 import os
 import resource
-import secrets
 from collections.abc import Awaitable, Callable
 from typing import Any, cast
 
 from redis.asyncio import Redis
 from taskiq import NoResultError, SimpleRetryMiddleware, TaskiqMessage, TaskiqResult
 from taskiq_redis import RedisStreamBroker
+
+from app.core.retry import retry_delay
 
 logger = logging.getLogger(__name__)
 
@@ -36,12 +37,6 @@ class WorkerBroker(RedisStreamBroker):
                 )
 
         return acknowledge
-
-
-def retry_delay(attempt: int) -> float:
-    # Equal jitter keeps recovering workers from reconnecting in lockstep.
-    base = 1 << min(attempt, 3)
-    return base * (1 + secrets.randbelow(1000) / 1000)
 
 
 class WorkerMiddleware(SimpleRetryMiddleware):

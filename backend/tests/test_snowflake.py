@@ -5,6 +5,7 @@ import time
 from typing import Any
 
 import pytest
+from redis.exceptions import OutOfMemoryError
 
 import app.core.snowflake as snowflake_module
 from app.core.snowflake import (
@@ -189,17 +190,60 @@ async def test_heartbeat_deadline_is_measured_from_request_start(
 
 
 @pytest.mark.asyncio
-async def test_store_loss_fails_closed_before_next_mint() -> None:
+async def test_store_loss_blocks_mint_until_replacement_is_active(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     redis = FakeRedis()
     lease = await WorkerLease.acquire(redis, sleep=skip_sleep)
     generator = SnowflakeGenerator(lease, clock_ms=lambda: EPOCH_MS + 100)
-    await generator.mint()
+    first = await generator.mint()
 
     redis.values.clear()
 
     with pytest.raises(RuntimeError, match="lease"):
         await generator.mint()
     assert lease.lost
+
+    quarantined = asyncio.Event()
+    activate = asyncio.Event()
+    restored = asyncio.Event()
+    acquire = WorkerLease.acquire
+
+    async def wait_for_activation(delay: float) -> None:
+        assert delay == LEASE_TTL_SECONDS
+        quarantined.set()
+        await activate.wait()
+
+    async def heartbeat_sleep(delay: float) -> None:
+        restored.set()
+        await asyncio.sleep(delay)
+
+    # Recovery must outlast the six attempts allowed during startup.
+    failures = 6
+
+    async def replace(client: FakeRedis) -> WorkerLease:
+        nonlocal failures
+        if failures:
+            failures -= 1
+            raise OutOfMemoryError()
+        replacement = await acquire(client, sleep=wait_for_activation)
+        replacement._sleep = heartbeat_sleep
+        return replacement
+
+    monkeypatch.setattr(snowflake_module, "retry_delay", lambda attempt: 0)
+    monkeypatch.setattr(WorkerLease, "acquire", staticmethod(replace))
+    generator.start_heartbeat()
+    try:
+        await asyncio.wait_for(quarantined.wait(), timeout=1)
+        with pytest.raises(RuntimeError, match="lease"):
+            await generator.mint()
+        activate.set()
+        await asyncio.wait_for(restored.wait(), timeout=1)
+        assert await generator.mint() != first
+        assert lease.lost
+    finally:
+        await generator.close()
+    assert not generator.available
 
 
 @pytest.mark.asyncio

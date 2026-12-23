@@ -89,6 +89,7 @@ from app.core.errors import (
     apply_response_cache_policy,
     error_response,
     http_exception_response,
+    request_trace_id,
     validation_exception_response,
 )
 from app.core.json_limits import federation_request_allows_floats, strict_json_loads
@@ -126,19 +127,19 @@ def safe_trace_id(candidate: str | None) -> str:
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
-    lease: WorkerLease | None = None
+    snowflake: SnowflakeGenerator | None = None
     voice_task: asyncio.Task[None] | None = None
     webhook_task: asyncio.Task[None] | None = None
     vendor_tasks: list[asyncio.Task[None]] = []
     try:
         await assert_schema_compatible(engine)
-        lease = await WorkerLease.acquire(redis)
-        lease.start_heartbeat()
+        snowflake = SnowflakeGenerator(await WorkerLease.acquire_with_retry(redis))
+        snowflake.start_heartbeat()
         app.state.engine = engine
         app.state.sessionmaker = sessionmaker
         configure_rtc_sessions(sessionmaker)
         app.state.redis = redis
-        app.state.snowflake = SnowflakeGenerator(lease)
+        app.state.snowflake = snowflake
         webhook_task = asyncio.create_task(
             webhook_worker(sessionmaker, redis, settings),
             name="rtc-webhooks",
@@ -167,8 +168,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if voice_task is not None:
             voice_task.cancel()
             await asyncio.gather(voice_task, return_exceptions=True)
-        if lease is not None:
-            await lease.close()
+        if snowflake is not None:
+            await snowflake.close()
         await redis.aclose()
         configure_rtc_sessions(None)
         await engine.dispose()
@@ -285,7 +286,9 @@ async def handle_federation_capacity_exception(
 
 @app.exception_handler(Exception)
 async def handle_unexpected_exception(request: Request, exc: Exception) -> JSONResponse:
-    log.exception("unhandled_request_error", error_type=type(exc).__name__)
+    log.exception(
+        "unhandled_request_error", error_type=type(exc).__name__, trace_id=request_trace_id(request)
+    )
     return error_response(
         request,
         status_code=500,

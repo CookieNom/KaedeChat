@@ -65,32 +65,35 @@ async def test_retry_preserves_task_identity_and_budget(monkeypatch, enabled, at
 
 
 async def test_worker_waits_for_dragonfly_loading_before_starting_lease(monkeypatch):
-    from types import SimpleNamespace
     from unittest.mock import Mock
 
-    from redis.exceptions import BusyLoadingError, ConnectionError
+    from redis.exceptions import BusyLoadingError, ConnectionError, OutOfMemoryError
     from taskiq import TaskiqState
 
     from app import tasks
+    from app.core import snowflake
 
     settings = Mock(media_video_encode_slots=0)
     client = AsyncMock()
     lease = Mock(close=AsyncMock())
-    acquire = AsyncMock(side_effect=[ConnectionError(), BusyLoadingError(), lease])
+    acquire = AsyncMock(
+        side_effect=[ConnectionError(), OutOfMemoryError(), BusyLoadingError(), lease]
+    )
     sleep = AsyncMock()
     monkeypatch.setattr(tasks, "get_settings", lambda: settings)
     monkeypatch.setattr(tasks, "create_engine_and_sessionmaker", lambda _: (AsyncMock(), None))
     monkeypatch.setattr(tasks, "assert_schema_compatible", AsyncMock())
     monkeypatch.setattr(tasks.Redis, "from_url", Mock(return_value=client))
     monkeypatch.setattr(tasks.WorkerLease, "acquire", acquire)
-    monkeypatch.setattr(tasks, "asyncio", SimpleNamespace(sleep=sleep))
+    monkeypatch.setattr(snowflake.asyncio, "sleep", sleep)
     state = TaskiqState()
     try:
         await tasks.acquire_worker_snowflake(state)
-        assert sleep.await_count == 2
-        lease.start_heartbeat.assert_called_once()
+        assert sleep.await_count == 3
+        assert tasks._worker_snowflake is not None
     finally:
         await tasks.release_worker_snowflake(state)
+    lease.close.assert_awaited_once()
     client.aclose.assert_awaited_once()
 
 

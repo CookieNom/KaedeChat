@@ -433,9 +433,17 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, windows-2025, nomac, macos-15-intel]
+        include:
+          - os: ubuntu-24.04
+          - os: windows-2025
+          - os: nomac
+          - os: nomac
+            target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      # Select Intel WebRTC before the codec preparation action runs.
+      KAEDE_CROSS_MAC_INTEL: ${{ matrix.target == 'x86_64-apple-darwin' && '1' || '0' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/prepare-desktop-codecs
@@ -481,7 +489,18 @@ jobs:
       - name: Link macOS release
         if: runner.os == 'macOS'
         shell: bash
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" cargo +1.97.1 build --release --locked --manifest-path desktop/Cargo.toml -p kaede-tauri
+        env:
+          MAC_TARGET: ${{ matrix.target }}
+        run: |
+          retry="$GITHUB_WORKSPACE/.github/scripts/retry-network.sh"
+          if [[ -n "$MAC_TARGET" ]]; then
+            bash "$retry" rustup target add --toolchain "$RUST_VERSION" "$MAC_TARGET"
+            export CARGO_BUILD_TARGET="$MAC_TARGET"
+          fi
+          bash "$retry" cargo +"$RUST_VERSION" build --release --locked --manifest-path desktop/Cargo.toml -p kaede-tauri
+          if [[ -n "$MAC_TARGET" ]]; then
+            lipo "desktop/target/$MAC_TARGET/release/kaede-tauri" -verify_arch x86_64
+          fi
       - name: Link Windows release with the shipping CRT configuration
         if: runner.os == 'Windows'
         env:

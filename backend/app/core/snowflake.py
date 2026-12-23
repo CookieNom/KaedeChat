@@ -1,12 +1,19 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
 from typing import Protocol, cast
+
+from redis.exceptions import RedisError
+
+from app.core.retry import retry_delay
+
+log = logging.getLogger(__name__)
 
 EPOCH_MS = 1_767_225_600_000  # 2026-01-01T00:00:00Z
 WORKER_BITS = 10
@@ -44,7 +51,6 @@ class WorkerLease:
     client: RedisLeaseClient
     worker_id: int
     owner: str
-    _heartbeat_task: asyncio.Task[None] | None = None
     _valid_until: float | None = None
     _lease_ttl_seconds: int = LEASE_TTL_SECONDS
     _sleep: Callable[[float], Awaitable[None]] = field(default=asyncio.sleep, repr=False)
@@ -127,11 +133,28 @@ class WorkerLease:
                 )
         raise RuntimeError("all snowflake worker IDs are leased")
 
-    def start_heartbeat(self) -> None:
-        if self._heartbeat_task is None:
-            if self._valid_until is None:
-                self._valid_until = time.monotonic() + self._lease_ttl_seconds
-            self._heartbeat_task = asyncio.create_task(self._heartbeat())
+    @classmethod
+    async def acquire_with_retry(
+        cls, client: RedisLeaseClient, *, recovering: bool = False
+    ) -> WorkerLease:
+        # Allow Kubernetes to restart a failed startup. A running process
+        # must keep trying even if Dragonfly takes longer to reload.
+        attempt = 0
+        while True:
+            try:
+                return await cls.acquire(client)
+            except Exception as exc:
+                if not recovering and (attempt >= 5 or not isinstance(exc, RedisError)):
+                    raise
+                delay = retry_delay(attempt)
+                attempt += 1
+                log.warning(
+                    "Snowflake lease retry %d in %.2fs after %s",
+                    attempt,
+                    delay,
+                    type(exc).__name__,
+                )
+                await asyncio.sleep(delay)
 
     @property
     def valid(self) -> bool:
@@ -140,7 +163,7 @@ class WorkerLease:
         if self._valid_until is None:
             # Explicitly constructed leases are useful for deterministic unit
             # tests. Production leases always receive a monotonic deadline in
-            # ``acquire``/``start_heartbeat``.
+            # ``acquire``.
             return True
         if time.monotonic() >= self._valid_until:
             self.lost = True
@@ -198,10 +221,6 @@ class WorkerLease:
         # resetting the per-millisecond sequence and reproducing an ID minted by
         # this process immediately before shutdown.
         self.lost = True
-        if self._heartbeat_task is not None:
-            self._heartbeat_task.cancel()
-            with suppress(asyncio.CancelledError):
-                await self._heartbeat_task
 
 
 class SnowflakeGenerator:
@@ -218,6 +237,29 @@ class SnowflakeGenerator:
         self._last_ms = -1
         self._sequence = 0
         self._lock = asyncio.Lock()
+        self._heartbeat_task: asyncio.Task[None] | None = None
+
+    def start_heartbeat(self) -> None:
+        if self._heartbeat_task is None:
+            self._heartbeat_task = asyncio.create_task(self._maintain_lease())
+
+    async def _maintain_lease(self) -> None:
+        while True:
+            await self._lease._heartbeat()
+            log.warning("Snowflake lease lost, acquiring a new worker")
+            replacement = await WorkerLease.acquire_with_retry(self._lease.client, recovering=True)
+            # Keep the old lease fenced throughout quarantine. Never swap
+            # worker IDs during a mint's final ownership check.
+            async with self._lock:
+                self._lease = replacement
+            log.info("Snowflake lease restored")
+
+    async def close(self) -> None:
+        if self._heartbeat_task is not None:
+            self._heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await self._heartbeat_task
+        await self._lease.close()
 
     @property
     def available(self) -> bool:

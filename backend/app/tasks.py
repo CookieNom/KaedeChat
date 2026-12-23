@@ -11,8 +11,6 @@ from typing import Any, cast
 import httpx
 import structlog
 from redis.asyncio import Redis
-from redis.exceptions import ConnectionError as RedisConnectionError
-from redis.exceptions import TimeoutError as RedisTimeoutError
 from sqlalchemy import and_, case, delete, exists, func, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
@@ -72,7 +70,7 @@ from app.core.permissions import Permission
 from app.core.settings import Settings, get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.core.task_wake import enqueue_best_effort
-from app.core.task_worker import WorkerBroker, WorkerMiddleware, retry_delay
+from app.core.task_worker import WorkerBroker, WorkerMiddleware
 from app.core.types import EntityRef
 from app.db.bot_models import (
     BotInteraction,
@@ -239,7 +237,6 @@ broker = WorkerBroker(url=broker_url, xread_count=8, unacknowledged_batch_size=8
 )
 
 _worker_snowflake_redis: Redis | None = None
-_worker_snowflake_lease: WorkerLease | None = None
 _worker_snowflake: SnowflakeGenerator | None = None
 _video_loop: asyncio.Task[None] | None = None
 
@@ -248,7 +245,7 @@ _video_loop: asyncio.Task[None] | None = None
 async def acquire_worker_snowflake(_state: TaskiqState) -> None:
     """Lease one collision-safe Snowflake worker for this Taskiq process."""
 
-    global _worker_snowflake, _worker_snowflake_lease, _worker_snowflake_redis, _video_loop
+    global _worker_snowflake, _worker_snowflake_redis, _video_loop
     settings = get_settings()
     engine, _ = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     try:
@@ -257,40 +254,29 @@ async def acquire_worker_snowflake(_state: TaskiqState) -> None:
         await engine.dispose()
     redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
-        for attempt in range(6):
-            try:
-                lease = await WorkerLease.acquire(redis)
-                break
-            except (RedisConnectionError, RedisTimeoutError) as exc:
-                if attempt == 5:
-                    raise
-                delay = retry_delay(attempt)
-                log.warning("worker_lease_retry", delay_s=delay, error=type(exc).__name__)
-                await asyncio.sleep(delay)
+        lease = await WorkerLease.acquire_with_retry(redis)
     except BaseException:
         await redis.aclose()
         raise
-    lease.start_heartbeat()
     _worker_snowflake_redis = redis
-    _worker_snowflake_lease = lease
     _worker_snowflake = SnowflakeGenerator(lease)
+    _worker_snowflake.start_heartbeat()
     if settings.media_video_encode_slots:
         _video_loop = asyncio.create_task(_video_worker(settings))
 
 
 @broker.on_event(TaskiqEvents.WORKER_SHUTDOWN)
 async def release_worker_snowflake(_state: TaskiqState) -> None:
-    global _worker_snowflake, _worker_snowflake_lease, _worker_snowflake_redis, _video_loop
+    global _worker_snowflake, _worker_snowflake_redis, _video_loop
     if _video_loop is not None:
         _video_loop.cancel()
         await asyncio.gather(_video_loop, return_exceptions=True)
         _video_loop = None
-    lease, redis = _worker_snowflake_lease, _worker_snowflake_redis
+    snowflake, redis = _worker_snowflake, _worker_snowflake_redis
     _worker_snowflake = None
-    _worker_snowflake_lease = None
     _worker_snowflake_redis = None
-    if lease is not None:
-        await lease.close()
+    if snowflake is not None:
+        await snowflake.close()
     if redis is not None:
         await redis.aclose()
 
