@@ -1,0 +1,58 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"os"
+	"testing"
+)
+
+func TestDisposablePreview(t *testing.T) {
+	file := os.Getenv("KAEDECTL_TEST_KUBECONFIG")
+	if file == "" {
+		t.Skip("requires a disposable cluster")
+	}
+	ctx := context.Background()
+	c, err := Connect(ctx, Target{Kubeconfig: file, Context: os.Getenv("KAEDECTL_TEST_CONTEXT"), ClusterUID: os.Getenv("KAEDECTL_TEST_UID"), Namespace: "kaedectl-lease-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	item := func(v string) Object {
+		return Object{"apiVersion": "v1", "kind": "ConfigMap", "metadata": Object{"namespace": c.target.Namespace, "name": "kaede-preview-test"}, "data": map[string]string{"test": v}}
+	}
+	original := []Object{item("original")}
+	data, _ := json.Marshal(original[0])
+	if _, err = c.run(ctx, data, "apply", "--server-side", "--field-manager=kaede", "-f", "-"); err != nil {
+		t.Fatal(err)
+	}
+	for _, test := range []struct {
+		old, next []Object
+		want      string
+		drift     bool
+	}{
+		{original, original, "", false},
+		{original, []Object{item("updated")}, "update", false},
+		{[]Object{item("other")}, original, "update", true},
+		{original, nil, "retain", false},
+		{nil, original, "ownership-conflict", false},
+		{original, original, "", false},
+	} {
+		changes, err := c.Preview(ctx, test.old, test.next)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if test.want == "" && len(changes) == 0 {
+			continue
+		}
+		if len(changes) != 1 || changes[0].Action != test.want || changes[0].Drift != test.drift {
+			t.Fatalf("want %s drift=%t, got %+v", test.want, test.drift, changes)
+		}
+	}
+}
+
+func TestRejectCrossNamespace(t *testing.T) {
+	obj := Object{"kind": "Deployment", "metadata": Object{"name": "api", "namespace": "elsewhere"}}
+	if _, err := index("example", []Object{obj}); err == nil {
+		t.Fatal("cross-namespace workload accepted")
+	}
+}
