@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"filippo.io/age"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	"os"
 	"path/filepath"
@@ -173,5 +174,48 @@ func TestRecoverStagedCredentials(t *testing.T) {
 	}
 	if restored.Revision != s.Revision || restored.Secrets["turnstile_secret"] != "new secret" {
 		t.Fatal("inconsistent revision")
+	}
+}
+
+func TestBackupRecipient(t *testing.T) {
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := Parse([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.Set("backup.recipient", id.String()); err == nil || strings.Contains(err.Error(), id.String()) {
+		t.Fatal("accepted or exposed private backup identity")
+	}
+	if err = c.Set("backup.recipient", id.Recipient().String()); err != nil || c.BackupRecipient != id.Recipient().String() {
+		t.Fatal("unable to save public backup recipient")
+	}
+}
+
+func TestRetargetRestore(t *testing.T) {
+	s, err := New("community", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Config.Set("network.public_tls", "true"); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Retarget("production", "cluster-id", "kaede"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Config.PublicTLS || s.Config.ClusterUID != "cluster-id" || s.Config.Domain != "chat.example.org" {
+		t.Fatal("retarget did not preserve domain and replace the network")
+	}
+	if err = s.Retarget("community", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if s.Config.ClusterUID != "" || s.Config.Settings["KAEDE_NAMESPACE"] != "" {
+		t.Fatal("cluster pin survived restore to compose")
+	}
+	s.Revision = "saved"
+	if err = s.Retarget("production", "other", "kaede"); err == nil {
+		t.Fatal("retargeted saved installation")
 	}
 }

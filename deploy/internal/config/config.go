@@ -12,11 +12,13 @@ import (
 	"strconv"
 	"strings"
 
+	"filippo.io/age"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	"go.yaml.in/yaml/v3"
 )
 
 type Config struct {
+	BackupRecipient       string
 	Profile, Domain       string
 	PublicTLS             bool
 	ClusterUID            string
@@ -37,6 +39,7 @@ type Pool struct {
 type field struct{ kind, key string }
 
 var fields = map[string]field{
+	"backup.recipient":                       {"string", ""},
 	"network.cluster_uid":                    {"string", ""},
 	"network.public_tls":                     {"boolean", ""},
 	"version":                                {"integer", ""},
@@ -51,7 +54,7 @@ var fields = map[string]field{
 	"federation.history.bulk_import":         {"boolean", "KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED"},
 }
 var paths = map[string]string{}
-var groups = map[string]bool{"network": true, "settings": true, "credentials": true, "federation": true, "federation.replicas": true, "federation.remote_media": true, "federation.history": true}
+var groups = map[string]bool{"backup": true, "network": true, "settings": true, "credentials": true, "federation": true, "federation.replicas": true, "federation.remote_media": true, "federation.history": true}
 
 func init() {
 	for p, f := range fields {
@@ -206,6 +209,11 @@ func (c *Config) walk(n *yaml.Node, prefix string) error {
 			}
 		case "profile":
 			c.Profile = s
+		case "backup.recipient":
+			if _, err := age.ParseX25519Recipient(s); err != nil {
+				return errors.New("expected an age X25519 public backup recipient")
+			}
+			c.BackupRecipient = s
 		case "network.cluster_uid":
 			c.ClusterUID = s
 		case "network.public_tls":

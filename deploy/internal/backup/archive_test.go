@@ -1,0 +1,96 @@
+package backup
+
+import (
+	"bytes"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"testing"
+	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+)
+
+func TestRecoverySet(t *testing.T) {
+	dir := t.TempDir()
+	snapshot, err := config.New("community", "test.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := filepath.Join(dir, "offline")
+	recipient, err := Keygen(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Keygen(key); err == nil {
+		t.Fatal("overwrote offline identity")
+	}
+	cfg, err := snapshot.Config.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	creds, err := json.Marshal(credentials{Secrets: snapshot.Secrets})
+	if err != nil {
+		t.Fatal(err)
+	}
+	inputs := map[string]producer{
+		"kaede.yaml":       bytesSource(cfg),
+		"credentials.json": bytesSource(creds),
+		"postgres.dump":    bytesSource(append([]byte("PGDMP"), bytes.Repeat([]byte("a"), block+1)...)),
+		"dragonfly.tar":    bytesSource([]byte("broker")),
+		"objects.bin":      bytesSource([]byte("private data")),
+	}
+	archive := filepath.Join(dir, "recovery.age")
+	m := Manifest{Domain: snapshot.Config.Domain, Created: time.Now().UTC(), Deployment: config.Deployment{Profile: "community", Version: "local", Digest: "release", Revision: "revision"}}
+	receipt, err := publish(archive, recipient, m, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, v := range []string{"private data", "test.example.org", snapshot.Secrets[snapshot.Config.Credentials["KAEDE_SECRET_KEY"]]} {
+		if bytes.Contains(raw, []byte(v)) {
+			t.Fatal("backup exposed plaintext")
+		}
+	}
+	copies := t.TempDir()
+	if err = Copy(receipt, copies); err != nil {
+		t.Fatal(err)
+	}
+	if err = Copy(receipt, copies); err == nil {
+		t.Fatal("overwrote independent copy")
+	}
+	report, err := Verify(filepath.Join(copies, "recovery.age"), key)
+	if err != nil || report.SHA256 != receipt.SHA256 || report.Manifest.Files["postgres.dump"].Bytes != block+6 {
+		t.Fatal("invalid independent recovery", err)
+	}
+	other := filepath.Join(dir, "different")
+	if _, err = Keygen(other); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Verify(archive, other); err == nil {
+		t.Fatal("accepted wrong identity")
+	}
+	for _, damaged := range [][]byte{raw[:len(raw)-1], append(bytes.Clone(raw), 1), bytes.Clone(raw)} {
+		if len(damaged) == len(raw) {
+			damaged[len(raw)/2] ^= 1
+		}
+		if err = os.WriteFile(archive, damaged, 0600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = Verify(archive, key); err == nil {
+			t.Fatal("accepted modified recovery set")
+		}
+	}
+	inputs["objects.bin"] = func(w io.Writer) error { _, _ = w.Write([]byte("partial")); return io.ErrUnexpectedEOF }
+	incomplete := filepath.Join(dir, "incomplete.age")
+	if _, err = publish(incomplete, recipient, m, inputs); err == nil {
+		t.Fatal("published incomplete capture")
+	}
+	if _, err = os.Stat(incomplete); !os.IsNotExist(err) {
+		t.Fatal("partial file exposed")
+	}
+}

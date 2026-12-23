@@ -264,7 +264,13 @@ class S3Storage:
         return f"{target.url}?{_query(values)}"
 
     def _headers_for_hash(
-        self, method: str, target: _Target, payload_hash: str, query: str = ""
+        self,
+        method: str,
+        target: _Target,
+        payload_hash: str,
+        query: str = "",
+        *,
+        metadata: dict[str, str] | None = None,
     ) -> dict[str, str]:
         current = datetime.now(UTC)
         timestamp = current.strftime("%Y%m%dT%H%M%SZ")
@@ -275,6 +281,10 @@ class S3Storage:
             "x-amz-content-sha256": payload_hash,
             "x-amz-date": timestamp,
         }
+        if metadata:
+            if any(not key.startswith("x-amz-meta-") for key in metadata):
+                raise StorageError("invalid object metadata")
+            signed_header_values.update(metadata)
         if self.session_token is not None:
             signed_header_values["x-amz-security-token"] = self.session_token
         signed_headers = ";".join(sorted(signed_header_values))
@@ -305,6 +315,8 @@ class S3Storage:
             "X-Amz-Content-Sha256": payload_hash,
             "X-Amz-Date": timestamp,
         }
+        if metadata:
+            headers.update(metadata)
         if self.session_token is not None:
             headers["X-Amz-Security-Token"] = self.session_token
         return headers

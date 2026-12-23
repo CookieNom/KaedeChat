@@ -1,0 +1,432 @@
+package backup
+
+import (
+	"bytes"
+	"context"
+	_ "embed"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"time"
+
+	"filippo.io/age"
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/render"
+	"go.yaml.in/yaml/v3"
+)
+
+//go:embed transfer.py
+var helper string
+
+type project struct {
+	*compose.Project
+	context.Context
+}
+
+func (p project) run(step string, input io.Reader, output io.Writer, args ...string) error {
+	cmd := p.Command(p.Context, args...)
+	cmd.Stdin = input
+	cmd.Stdout = output
+	if err := cmd.Run(); err != nil {
+		return fmt.Errorf("recovery step %s failed, inspect the isolated project %s", step, p.Name)
+	}
+	return nil
+}
+func (p project) transfer(step string, input io.Reader, output io.Writer) error {
+	args := []string{"run", "--no-deps", "--rm", "-T", "--quiet-pull"}
+	switch step {
+	case "save-broker":
+		args = append(args, "--volume", p.Name+"_dragonfly-data:/broker:ro", "--user", "0:0", "--cap-add", "DAC_OVERRIDE")
+	case "load-broker":
+		args = append(args, "--volume", p.Name+"_dragonfly-data:/broker", "--user", "0:0", "--cap-add", "DAC_OVERRIDE")
+	}
+	return p.run(step, input, output, append(args, "api", "python", "-c", helper, step)...)
+}
+func bytesSource(data []byte) producer {
+	return func(w io.Writer) error { _, err := w.Write(data); return err }
+}
+func (p project) running() ([]string, error) {
+	var out bytes.Buffer
+	if err := p.run("inspect", nil, &out, "ps", "--status", "running", "--services"); err != nil {
+		return nil, err
+	}
+	return strings.Fields(out.String()), nil
+}
+func (p project) quiesce() (func() error, error) {
+	services, err := p.running()
+	if err != nil {
+		return nil, err
+	}
+	var writers, edge []string
+	for _, name := range services {
+		switch name {
+		case "postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "grafana", "loki":
+		case "caddy", "tls", "limits":
+			edge = append(edge, name)
+		default:
+			writers = append(writers, name)
+		}
+	}
+	for _, group := range [][]string{edge, writers} {
+		if len(group) > 0 {
+			if err = p.run("stop writers", nil, nil, append([]string{"stop", "--timeout", "180"}, group...)...); err != nil {
+				return nil, err
+			}
+		}
+	}
+	if err = p.checkStopped(); err != nil {
+		return nil, err
+	}
+	return func() error {
+		for _, group := range [][]string{writers, edge} {
+			if len(group) > 0 {
+				if err := p.run("resume", nil, nil, append([]string{"start"}, group...)...); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	}, nil
+}
+func (p project) checkStopped() error {
+	active, err := p.running()
+	if err != nil {
+		return err
+	}
+	for _, service := range active {
+		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "grafana", "loki"}, service) {
+			return errors.New("a writer or public endpoint is still running")
+		}
+	}
+	if !slices.Contains(active, "postgres") || !slices.Contains(active, "dragonfly") {
+		return errors.New("database or broker unavailable")
+	}
+	return nil
+}
+
+type adapter interface {
+	transfer(string, io.Reader, io.Writer) error
+	database(io.Reader, io.Writer, ...string) error
+	checkStopped() error
+}
+
+func (p project) database(in io.Reader, out io.Writer, args ...string) error {
+	return p.run(args[0], in, out, append([]string{"exec", "-T", "postgres"}, args...)...)
+}
+
+type cluster struct {
+	*kubernetes.Client
+	context.Context
+}
+
+func (c cluster) transfer(mode string, in io.Reader, out io.Writer) error {
+	if err := c.RecoveryExec(c.Context, false, in, out, "python", "-c", helper, mode); err != nil {
+		return fmt.Errorf("%s: %w", mode, err)
+	}
+	return nil
+}
+func (c cluster) database(in io.Reader, out io.Writer, args ...string) error {
+	return c.RecoveryExec(c.Context, true, in, out, args...)
+}
+func (c cluster) checkStopped() error { return c.CheckQuiesced(c.Context) }
+
+func Create(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client) (Receipt, error) {
+	var receipt Receipt
+	err := config.WithSnapshot(path, func(s *config.Snapshot) (result error) {
+		state := Status{State: "running", Started: time.Now().UTC()}
+		if err := state.record(path); err != nil {
+			return err
+		}
+		defer func() {
+			state.State = "failed"
+			if result == nil {
+				state.SHA256 = receipt.SHA256
+				state.State = "complete"
+				now := time.Now().UTC()
+				state.Completed = &now
+				if offsite != "" {
+					result = Copy(receipt, offsite)
+					state.Copied = result == nil
+					if result != nil {
+						state.State = "copy_failed"
+					}
+				}
+			}
+			result = errors.Join(result, state.record(path))
+		}()
+		d, err := config.ReadDeployment(path, false)
+		if err != nil || d == nil || d.Profile != s.Config.Profile || s.Revision != d.Revision {
+			return errors.New("select the matching deployed revision")
+		}
+		if pending, e := config.ReadDeployment(path, true); e != nil || pending != nil {
+			return errors.New("finish interrupted operations before backup")
+		}
+		if err = validate(s); err != nil {
+			return err
+		}
+		if recipient == "" {
+			recipient = s.Config.BackupRecipient
+		}
+		if _, err = age.ParseX25519Recipient(recipient); err != nil {
+			return errors.New("configure backup.recipient or pass --recipient")
+		}
+		info, err := os.Lstat(filepath.Dir(destination))
+		if err != nil || !info.IsDir() || info.Mode().Perm()&0077 != 0 {
+			return errors.New("select a private 0700 backup directory")
+		}
+		probe, err := os.CreateTemp(filepath.Dir(destination), ".probe-*")
+		if err != nil {
+			return err
+		}
+		probe.Close()
+		if err = os.Remove(probe.Name()); err != nil {
+			return err
+		}
+		if _, err = os.Lstat(destination); !os.IsNotExist(err) {
+			return errors.New("backup destination must be new")
+		}
+		yamlData, err := s.Config.YAML()
+		if err != nil {
+			return err
+		}
+		creds, err := json.Marshal(credentials{s.Secrets, s.Quarantine})
+		if err != nil {
+			return err
+		}
+		capture := func(p adapter) error {
+			if err = p.transfer("drain", nil, nil); err != nil {
+				return err
+			}
+			receipt, err = publish(destination, recipient, Manifest{Domain: s.Config.Domain, Created: time.Now().UTC(), Deployment: *d}, map[string]producer{
+				"kaede.yaml": bytesSource(yamlData), "credentials.json": bytesSource(creds),
+				"postgres.dump": func(w io.Writer) error {
+					return p.database(nil, w, "pg_dump", "-U", "kaede", "-d", "kaede", "--format=custom", "--no-owner", "--no-acl")
+				},
+				"dragonfly.tar": func(w io.Writer) error { return p.transfer("save-broker", nil, w) },
+				"objects.bin": func(w io.Writer) error {
+					if err := p.transfer("objects", nil, w); err != nil {
+						return err
+					}
+					return p.checkStopped()
+				},
+			})
+			if err != nil {
+				return err
+			}
+			return nil
+		}
+		if client != nil {
+			target := client.Target()
+			if d.Profile != "production" || d.Project != client.Identity() || s.Config.ClusterUID != "" && (s.Config.ClusterUID != target.ClusterUID || s.Config.Settings["KAEDE_NAMESPACE"] != target.Namespace) {
+				return errors.New("backup target differs from the pinned deployment")
+			}
+			return client.WithStoppedWriters(ctx, s.Revision, d.Digest, s.Secrets, stayStopped, func(op context.Context) error { return capture(cluster{client, op}) })
+		}
+		if d.Profile != "community" {
+			return errors.New("Production requires --cluster")
+		}
+		target, err := compose.Installed(path, *d)
+		if err != nil {
+			return err
+		}
+		p := project{target, ctx}
+		resume, err := p.quiesce()
+		if err != nil {
+			return err
+		}
+		if err = capture(p); err != nil {
+			return err
+		}
+		if !stayStopped {
+			return resume()
+		}
+		return nil
+	})
+	return receipt, err
+}
+
+// Isolate builds a separate model. No public ports, egress, arbitrary host
+// paths, workers, scheduler, bootstrap command or production edge survive.
+func isolate(p *compose.Project) error {
+	var doc map[string]any
+	if err := yaml.Unmarshal(p.YAML, &doc); err != nil {
+		return err
+	}
+	services := doc["services"].(map[string]any)
+	for name, value := range services {
+		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "storage-init", "api"}, name) {
+			delete(services, name)
+			continue
+		}
+		service := value.(map[string]any)
+		delete(service, "ports")
+		service["restart"] = "no"
+		if name == "api" {
+			delete(service, "volumes")
+			service["networks"] = []string{"db", "broker", "storage"}
+			service["profiles"] = []string{"recovery"}
+			service["command"] = []string{"false"}
+		}
+	}
+	for _, network := range doc["networks"].(map[string]any) {
+		network.(map[string]any)["internal"] = true
+	}
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		return err
+	}
+	p.File = filepath.Join(filepath.Dir(p.File), "recovery.yaml")
+	return os.WriteFile(p.File, data, 0600)
+}
+
+func (p project) load(dir string) error {
+	if err := p.run("database startup", nil, nil, "up", "-d", "--wait", "--wait-timeout", "180", "--no-deps", "postgres", "garage"); err != nil {
+		return err
+	}
+	if err := p.run("bucket initialization", nil, nil, "run", "--no-deps", "--rm", "-T", "storage-init"); err != nil {
+		return err
+	}
+	if err := p.run("broker preparation", nil, nil, "create", "dragonfly"); err != nil {
+		return err
+	}
+	return load(dir, p, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
+}
+
+func load(dir string, p adapter, startBroker func() error) error {
+	open := func(name string) (*os.File, error) { return os.Open(filepath.Join(dir, name)) }
+	db, err := open("postgres.dump")
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	if err = p.database(db, nil, "pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "-U", "kaede", "-d", "kaede"); err != nil {
+		return err
+	}
+	broker, err := open("dragonfly.tar")
+	if err != nil {
+		return err
+	}
+	defer broker.Close()
+	var queues bytes.Buffer
+	if err = p.transfer("load-broker", broker, &queues); err != nil {
+		return err
+	}
+	if err = startBroker(); err != nil {
+		return err
+	}
+	if err = p.transfer("check-broker", &queues, nil); err != nil {
+		return err
+	}
+	objects, err := open("objects.bin")
+	if err != nil {
+		return err
+	}
+	defer objects.Close()
+	if err = p.transfer("load-objects", objects, nil); err != nil {
+		return err
+	}
+	return p.transfer("verify", nil, nil)
+}
+
+// Restore never attaches to an existing project and deliberately leaves the
+// recovered data services isolated until a separate, supervised cutover.
+func Restore(ctx context.Context, path, identity, expected, version string, opt compose.Options, client *kubernetes.Client) (string, error) {
+	parent := filepath.Dir(opt.ConfigPath)
+	if _, e := os.Lstat(parent); !os.IsNotExist(e) {
+		return "", errors.New("restore requires a new installation directory")
+	}
+	work, err := os.MkdirTemp(filepath.Dir(parent), ".kaede-recovery-*")
+	if err != nil {
+		return "", err
+	}
+	defer os.RemoveAll(work)
+	archive, err := readSet(path, identity, work)
+	if err != nil {
+		return "", err
+	}
+	if expected == "" || archive.SHA256 != expected || archive.Manifest.Deployment.Version != version || !slices.Contains([]string{"community", "production"}, archive.Manifest.Deployment.Profile) {
+		return "", errors.New("recovery checksum, release or source profile mismatch")
+	}
+	s := archive.snapshot
+	profile, uid, ns := "community", "", ""
+	if client != nil {
+		profile, uid, ns = "production", client.Target().ClusterUID, client.Target().Namespace
+	}
+	if err = s.Retarget(profile, uid, ns); err != nil {
+		return "", err
+	}
+	if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
+		local, err := config.New("community", s.Config.Domain)
+		if err != nil {
+			return "", err
+		}
+		edits := map[string]string{}
+		for _, name := range strings.Fields("KAEDE_MEDIA_STORAGE_BACKEND KAEDE_MEDIA_S3_ENDPOINT KAEDE_MEDIA_S3_REGION KAEDE_MEDIA_S3_ADDRESSING_STYLE KAEDE_MEDIA_S3_CREATE_BUCKETS") {
+			edits["settings."+name] = local.Config.Settings[name]
+		}
+		if err = s.Config.SetFields(edits); err != nil {
+			return "", err
+		}
+		for _, name := range strings.Fields("KAEDE_MEDIA_S3_ACCESS_KEY KAEDE_MEDIA_S3_SECRET_KEY GARAGE_ADMIN_TOKEN GARAGE_RPC_SECRET") {
+			if err = s.SetSecret(name, local.Secrets[local.Config.Credentials[name]]); err != nil {
+				return "", err
+			}
+		}
+	}
+	if err = os.Mkdir(parent, 0700); err != nil {
+		return "", err
+	}
+	if err = s.Save(opt.ConfigPath); err != nil {
+		return "", err
+	}
+	var projectName string
+	err = config.WithSnapshot(opt.ConfigPath, func(restored *config.Snapshot) error {
+		if client != nil {
+			projectName = ns
+			result, err := render.KubernetesWithFiles(restored, render.Options{Namespace: ns, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
+			if err != nil {
+				return err
+			}
+			items := result["items"].([]kubernetes.Object)
+			digest, err := kubernetes.Fingerprint(items)
+			if err != nil {
+				return err
+			}
+			d := config.Deployment{Revision: restored.Revision, Version: version, Digest: digest, Project: client.Identity(), Profile: profile, Phase: "isolated-restore"}
+			if err = d.Record(opt.ConfigPath); err != nil {
+				return err
+			}
+			if err = client.NewRecoveryNamespace(ctx, items, func(op context.Context, start func() error) error { return load(work, cluster{client, op}, start) }); err != nil {
+				return err
+			}
+			d.Phase = "isolated-verified"
+			return d.Record(opt.ConfigPath)
+		}
+		target, err := compose.Stage(restored, opt)
+		if err != nil {
+			return err
+		}
+		if err = isolate(target); err != nil {
+			return err
+		}
+		projectName = target.Name
+		p := project{target, ctx}
+		d := config.Deployment{Revision: restored.Revision, Project: target.Name, Version: version, Digest: target.Digest, Profile: "community", Phase: "isolated-restore"}
+		if err = d.Record(opt.ConfigPath); err != nil {
+			return err
+		}
+		if err = p.load(work); err != nil {
+			return err
+		}
+		d.Phase = "isolated-verified"
+		return d.Record(opt.ConfigPath)
+	})
+	return projectName, err
+}

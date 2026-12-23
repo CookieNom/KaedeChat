@@ -305,13 +305,24 @@ func (w *wizard) section(s *config.Snapshot, i int) error {
 			matches = append(matches, f)
 		}
 	}
+	if sec.id == "operations" {
+		choices = append(choices, "Backup encryption recipient")
+	}
 	choice, err := w.Choose(title, sec.help, append(choices, "Back")...)
 	if err != nil {
 		return err
 	}
-	if choice == len(matches) {
+	if choice == len(choices) {
 		return back
 	}
+	if choice == len(matches) {
+		recipient, err := w.Text("Backup encryption", "Provide only your public age1 recipient. Keep the matching identity off this host. Changing recipients leaves old backups encrypted to the previous identity.", c.BackupRecipient, false)
+		if err != nil {
+			return err
+		}
+		return c.Set("backup.recipient", strconv.Quote(recipient))
+	}
+
 	return w.toggle(s, matches[choice])
 }
 

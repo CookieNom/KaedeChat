@@ -1,0 +1,148 @@
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/spf13/cobra"
+)
+
+func (o *options) recoveryOutput(cmd *cobra.Command, v any) error {
+	enc := json.NewEncoder(cmd.OutOrStdout())
+	if o.output == "text" {
+		enc.SetIndent("", "  ")
+	}
+	return enc.Encode(v)
+}
+
+func (o *options) backup() *cobra.Command {
+	root := &cobra.Command{Use: "backup", Short: "Manage age-encrypted recovery sets"}
+	key := &cobra.Command{Use: "keygen NEW_OFFLINE_IDENTITY", Short: "Save a private identity offline and print only its public recipient", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if !o.yes {
+			return errors.New("select a new offline identity file and confirm with --yes")
+		}
+		recipient, err := backup.Keygen(args[0])
+		if err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, map[string]string{"recipient": recipient})
+	}}
+	var recipient, dir, identity, offsite, at, cluster string
+	var maintenance, stopped bool
+	create := &cobra.Command{Use: "create", Short: "Interrupt requests, drain writers and create an encrypted backup", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if !o.yes || !maintenance {
+			return errors.New("this stops traffic and writers until capture succeeds, confirm --maintenance --yes")
+		}
+		path := dir
+		if path == "" {
+			path = filepath.Join(filepath.Dir(o.path), ".kaede", "backups")
+			if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
+				return err
+			}
+		}
+		name := time.Now().UTC().Format("20060102T150405.000000000Z") + ".age"
+		var client *kubernetes.Client
+		if cluster != "" {
+			var err error
+			client, err = kubernetes.OpenTarget(cmd.Context(), cluster)
+			if err != nil {
+				return err
+			}
+		}
+		rec, err := backup.Create(cmd.Context(), o.path, filepath.Join(path, name), recipient, offsite, stopped, client)
+		if err != nil {
+			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
+		}
+		return o.recoveryOutput(cmd, rec)
+	}}
+	create.Flags().StringVar(&cluster, "cluster", "", "pinned Production target JSON")
+	create.Flags().StringVar(&recipient, "recipient", "", "age public recipient override")
+	create.Flags().BoolVar(&maintenance, "maintenance", false, "accept the maintenance interruption")
+	create.Flags().BoolVar(&stopped, "stay-stopped", false, "keep writers stopped for a move or upgrade")
+	create.Flags().StringVar(&dir, "directory", "", "existing private archive directory")
+	create.Flags().StringVar(&offsite, "offsite-dir", "", "copy into this existing independent mounted directory and verify read-back")
+	verify := &cobra.Command{Use: "verify ARCHIVE", Short: "Decrypt and verify all recovery components without restoring", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		r, err := backup.Verify(args[0], identity)
+		if err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, r)
+	}}
+	verify.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
+	list := &cobra.Command{Use: "list", Short: "List encrypted archives without decrypting them", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if dir == "" {
+			dir = filepath.Join(filepath.Dir(o.path), ".kaede", "backups")
+		}
+		files, err := backup.List(dir)
+		if err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, files)
+	}}
+	list.Flags().StringVar(&dir, "directory", "", "archive directory")
+	schedule := &cobra.Command{Use: "schedule", Short: "Install a daily systemd user timer with a maintenance interruption", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if !o.yes || !maintenance {
+			return errors.New("scheduled backups interrupt requests and uploads, confirm --maintenance --yes")
+		}
+		s, err := config.Open(o.path)
+		if err != nil {
+			return err
+		}
+		if (s.Config.Profile == "production") != (cluster != "") || s.Config.BackupRecipient == "" {
+			return errors.New("save backup.recipient and select --cluster for Production")
+		}
+		name, err := backup.Schedule(cmd.Context(), o.path, at, offsite, cluster)
+		if err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, map[string]string{"timer": name, "maintenance": at})
+	}}
+	schedule.Flags().StringVar(&cluster, "cluster", "", "pinned Production target JSON")
+	schedule.Flags().StringVar(&at, "at", "", "local time in HH:MM")
+	schedule.Flags().BoolVar(&maintenance, "maintenance", false, "accept daily service interruption")
+	schedule.Flags().StringVar(&offsite, "offsite-dir", "", "existing independent mounted directory")
+	root.AddCommand(key, create, verify, list, schedule)
+	return root
+}
+
+func (o *options) restore() *cobra.Command {
+	var identity, sha string
+	var f targetFlags
+	cmd := &cobra.Command{Use: "restore ARCHIVE", Short: "Recover into a new isolated target without cutover", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if !o.yes || sha == "" || identity == "" || f.publicTLS || (f.cluster != "" && (f.subnets != "" || f.gateway != "")) || f.namespace != "" || f.port != 0 {
+			return errors.New("select a new isolated target, --identity, trusted --sha256, matching release and --yes")
+		}
+		images, err := f.images(cmd.Context())
+		if err != nil {
+			return err
+		}
+		version := f.version
+		if f.local != "" {
+			version = "local"
+		}
+		var client *kubernetes.Client
+		if f.cluster != "" {
+			client, err = kubernetes.OpenTarget(cmd.Context(), f.cluster)
+			if err != nil {
+				return err
+			}
+		}
+		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client)
+		if err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, map[string]string{"project": name, "phase": "isolated-verified", "config": o.path})
+	}}
+	f.bind(cmd)
+	cmd.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
+	cmd.Flags().StringVar(&sha, "sha256", "", "trusted ciphertext SHA-256 from the backup receipt")
+	return cmd
+}

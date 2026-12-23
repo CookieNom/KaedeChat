@@ -1,0 +1,56 @@
+package backup
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"time"
+)
+
+type Status struct {
+	State     string     `json:"state"`
+	Started   time.Time  `json:"started"`
+	Completed *time.Time `json:"completed,omitempty"`
+	SHA256    string     `json:"sha256,omitempty"`
+	Copied    bool       `json:"independent_copy_checked"`
+}
+
+func statusPath(path string) string {
+	return filepath.Join(filepath.Dir(path), ".kaede", "state", "backup.json")
+}
+
+func (status Status) record(path string) error {
+	file, err := os.CreateTemp(filepath.Dir(statusPath(path)), ".backup-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(file.Name())
+	if err = json.NewEncoder(file).Encode(status); err == nil {
+		err = file.Sync()
+	}
+	closeErr := file.Close()
+	if err != nil || closeErr != nil {
+		return errors.New("failed to persist backup status")
+	}
+	return os.Rename(file.Name(), statusPath(path))
+}
+
+// Health deliberately distinguishes encrypted read-back from a decryption drill.
+func Health(path string) Status {
+	data, err := os.ReadFile(statusPath(path))
+	if os.IsNotExist(err) {
+		return Status{State: "never"}
+	}
+	var state Status
+	if err != nil || json.Unmarshal(data, &state) != nil || state.Started.IsZero() {
+		return Status{State: "unknown"}
+	}
+	if time.Since(state.Started) > 26*time.Hour || time.Since(state.Started) < 0 {
+		state.State = "stale"
+	}
+	if state.State == "complete" && (state.Completed == nil || state.SHA256 == "") {
+		state.State = "unknown"
+	}
+	return state
+}

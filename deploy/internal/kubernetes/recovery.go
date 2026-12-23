@@ -1,0 +1,323 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os/exec"
+	"slices"
+	"sort"
+	"strconv"
+	"strings"
+	"time"
+)
+
+const recoveryJob = "kaede-recovery"
+
+// RecoveryExec avoids the buffered 30s management RPC path for large streams.
+// The pod and container are fixed and the archive never supplies commands.
+func (c *Client) RecoveryExec(ctx context.Context, database bool, in io.Reader, out io.Writer, args ...string) error {
+	if err := c.verify(ctx); err != nil {
+		return err
+	}
+	t := c.target
+	base := []string{"--kubeconfig=" + t.Kubeconfig, "--context=" + t.Context, "--namespace=" + t.Namespace, "exec"}
+	if in != nil {
+		base = append(base, "-i")
+	}
+	target, container := "job/"+recoveryJob, "recovery"
+	if database {
+		target, container = "postgres-0", "postgres"
+	}
+	base = append(base, target, "-c", container, "--")
+	cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
+	cmd.Stdin = in
+	cmd.Stdout = out
+	if err := cmd.Run(); err != nil {
+		return errors.New("Kubernetes recovery stream failed")
+	}
+	return nil
+}
+func (c *Client) change(ctx context.Context, args ...string) error {
+	if err := c.verify(ctx); err != nil {
+		return err
+	}
+	_, err := c.run(ctx, nil, args...)
+	return err
+}
+
+type deployment struct {
+	Metadata struct {
+		Name   string
+		Labels map[string]string
+	}
+	Spec struct {
+		Replicas int
+		Template struct {
+			Spec struct {
+				Containers []struct {
+					Name, Image string
+					Env         []Object
+				}
+				Volumes []struct {
+					Name   string
+					Secret struct{ SecretName string }
+				}
+				ImagePullSecrets []Object
+			}
+		}
+	}
+}
+
+func recoveryTemplate(ns string, d deployment, readOnly bool) (Object, string, error) {
+	spec := d.Spec.Template.Spec
+	if len(spec.Containers) != 1 || spec.Containers[0].Name != "api" {
+		return nil, "", errors.New("unexpected API container")
+	}
+	container := spec.Containers[0]
+	secret := ""
+	for _, v := range spec.Volumes {
+		if v.Name == "credentials" {
+			secret = v.Secret.SecretName
+		}
+	}
+	if secret == "" {
+		return nil, "", errors.New("API credential volume unavailable")
+	}
+	pod := Object{
+		"restartPolicy": "Never", "terminationGracePeriodSeconds": 2, "enableServiceLinks": false, "automountServiceAccountToken": false,
+		"volumes": []Object{
+			{"name": "credentials", "secret": Object{"secretName": secret, "defaultMode": 0400}},
+			{"name": "broker", "persistentVolumeClaim": Object{"claimName": "dragonfly-data", "readOnly": readOnly}},
+			{"name": "tmp", "emptyDir": Object{}},
+		},
+		"containers": []Object{{
+			"name": "recovery", "image": container.Image, "imagePullPolicy": "IfNotPresent", "command": []string{"python", "-c", "import time; time.sleep(86400)"},
+			"env":             container.Env,
+			"securityContext": Object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsUser": 0, "capabilities": Object{"drop": []string{"ALL"}, "add": []string{"DAC_OVERRIDE"}}},
+			"volumeMounts":    []Object{{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true}, {"name": "broker", "mountPath": "/broker", "readOnly": readOnly}, {"name": "tmp", "mountPath": "/tmp"}},
+		}},
+	}
+	if len(spec.ImagePullSecrets) > 0 {
+		pod["imagePullSecrets"] = spec.ImagePullSecrets
+	}
+	if readOnly {
+		pod["affinity"] = Object{"podAffinity": Object{"requiredDuringSchedulingIgnoredDuringExecution": []Object{{"labelSelector": Object{"matchLabels": Object{"app": "dragonfly"}}, "topologyKey": "kubernetes.io/hostname"}}}}
+	}
+	return Object{"apiVersion": "batch/v1", "kind": "Job", "metadata": Object{"name": recoveryJob, "namespace": ns}, "spec": Object{"backoffLimit": 0, "activeDeadlineSeconds": 86400, "template": Object{"metadata": Object{"labels": Object{"app": "api", "kaede-recovery": "true"}}, "spec": pod}}}, secret, nil
+}
+func (c *Client) withHelper(ctx context.Context, job Object, work func(context.Context) error) (err error) {
+	if err = c.write(ctx, "create", job); err != nil {
+		return err
+	}
+	defer func() {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer cancel()
+		err = errors.Join(err, c.change(cleanup, "delete", "job", recoveryJob, "--wait=true", "--cascade=foreground", "--timeout=20s"))
+	}()
+	wait, cancel := context.WithTimeout(ctx, 4*time.Minute)
+	defer cancel()
+	for {
+		var live struct{ Status struct{ Ready, Failed int } }
+		if ok, e := c.get(wait, "job", recoveryJob, &live); e != nil || !ok || live.Status.Failed != 0 {
+			return errors.New("recovery job unavailable")
+		}
+		if live.Status.Ready == 1 {
+			break
+		}
+		select {
+		case <-wait.Done():
+			return errors.New("recovery job readiness timeout")
+		case <-time.After(time.Second):
+		}
+	}
+	return work(ctx)
+}
+
+func (c *Client) CheckQuiesced(ctx context.Context) error {
+	data, err := c.run(ctx, nil, "get", "pods", "-o", "json")
+	var pods struct {
+		Items []struct {
+			Metadata struct{ Labels map[string]string }
+			Status   struct{ Phase string }
+		}
+	}
+	if err != nil || json.Unmarshal(data, &pods) != nil {
+		return errors.New("cannot verify stopped writers")
+	}
+	for _, pod := range pods.Items {
+		if pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" || pod.Metadata.Labels["kaede-recovery"] == "true" {
+			continue
+		}
+		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav"}, pod.Metadata.Labels["app"]) {
+			return errors.New("writers have not stopped")
+		}
+	}
+	return nil
+}
+
+func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, work func(context.Context) error) error {
+	return c.WithLease(ctx, func(op context.Context) error {
+		release, err := c.Release(op)
+		if err != nil || release["revision"] != revision || release["inventory"] != digest {
+			return errors.New("cluster release differs from deployed snapshot")
+		}
+		data, err := c.run(op, nil, "get", "deployments", "-o", "json")
+		var list struct{ Items []deployment }
+		if err != nil || json.Unmarshal(data, &list) != nil {
+			return errors.New("cannot enumerate writers")
+		}
+		var api deployment
+		var writers []deployment
+		for _, d := range list.Items {
+			if d.Metadata.Labels["app.kubernetes.io/part-of"] != "kaede" {
+				return errors.New("recovery needs a dedicated namespace")
+			}
+			if d.Metadata.Name == "api" {
+				api = d
+			}
+			if d.Spec.Replicas > 0 {
+				writers = append(writers, d)
+			}
+		}
+		job, secret, err := recoveryTemplate(c.target.Namespace, api, true)
+		if err != nil || api.Spec.Template.Spec.Containers[0].Image != release["backend"] {
+			return errors.New("unexpected live API deployment")
+		}
+		var live struct{ Data map[string]string }
+		if ok, err := c.get(op, "secret", secret, &live); err != nil || !ok || len(live.Data) == 0 {
+			return errors.New("cannot inspect mounted credentials")
+		}
+		for ref, raw := range live.Data {
+			if raw != base64.StdEncoding.EncodeToString([]byte(secrets[ref])) {
+				return errors.New("mounted credentials differ from saved revision")
+			}
+		}
+		sort.Slice(writers, func(i, j int) bool {
+			return priority(Resource{"Deployment", writers[i].Metadata.Name}) > priority(Resource{"Deployment", writers[j].Metadata.Name})
+		})
+		scale := func(d deployment, from, to int) error {
+			return c.change(op, "scale", "deployment/"+d.Metadata.Name, "--current-replicas="+strconv.Itoa(from), "--replicas="+strconv.Itoa(to))
+		}
+		for _, d := range writers {
+			if err := scale(d, d.Spec.Replicas, 0); err != nil {
+				return err
+			}
+		}
+		wait, cancel := context.WithTimeout(op, 5*time.Minute)
+		defer cancel()
+		for c.CheckQuiesced(wait) != nil {
+			select {
+			case <-wait.Done():
+				return errors.New("not all writers stopped")
+			case <-time.After(2 * time.Second):
+			}
+		}
+		if err = c.withHelper(op, job, work); err != nil {
+			return err
+		}
+		if !stay {
+			for i := len(writers) - 1; i >= 0; i-- {
+				d := writers[i]
+				if err = scale(d, 0, d.Spec.Replicas); err != nil {
+					return err
+				}
+				if err = c.wait(op, Resource{"Deployment", d.Metadata.Name}); err != nil {
+					return err
+				}
+			}
+		}
+		return nil
+	})
+}
+
+func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load func(context.Context, func() error) error) error {
+	objects, err := index(c.target.Namespace, items)
+	if err != nil {
+		return err
+	}
+	ns := Resource{"Namespace", c.target.Namespace}
+	if objects[ns] == nil {
+		return errors.New("missing recovery namespace")
+	}
+	var api deployment
+	raw, err := json.Marshal(objects[Resource{"Deployment", "api"}])
+	if err != nil || json.Unmarshal(raw, &api) != nil {
+		return errors.New("missing recovery template")
+	}
+	job, _, err := recoveryTemplate(ns.Name, api, false)
+	if err != nil {
+		return err
+	}
+	// Create, never apply. An existing namespace is never a restore target.
+	if err = c.write(ctx, "create", objects[ns]); err != nil {
+		return err
+	}
+	return c.WithLease(ctx, func(op context.Context) error {
+		policy := Object{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": Object{"name": "recovery-only", "namespace": ns.Name}, "spec": Object{
+			"podSelector": Object{}, "policyTypes": []string{"Ingress", "Egress"},
+			"ingress": []Object{{"from": []Object{{"podSelector": Object{}}}}},
+			"egress":  []Object{{"to": []Object{{"podSelector": Object{}}}}, {"to": []Object{{"namespaceSelector": Object{"matchLabels": Object{"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": Object{"matchLabels": Object{"k8s-app": "kube-dns"}}}}, "ports": []Object{{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}}}},
+		}}
+		if err := c.write(op, "create", policy); err != nil {
+			return err
+		}
+		for r, obj := range objects {
+			switch r.Kind {
+			case "Secret", "ConfigMap":
+				if !recoveryConfig(r.Name) {
+					continue
+				}
+			case "Service":
+				if !slices.Contains([]string{"postgres", "dragonfly", "garage"}, r.Name) {
+					continue
+				}
+				if obj["spec"].(Object)["type"] != nil {
+					return errors.New("refusing exposed recovery service")
+				}
+			case "PersistentVolumeClaim":
+				if !slices.Contains([]string{"postgres-data", "dragonfly-data", "garage-data", "garage-meta"}, r.Name) {
+					continue
+				}
+			default:
+				continue
+			}
+			if err = c.write(op, "create", obj); err != nil {
+				return err
+			}
+		}
+		start := func(kind, name string) error {
+			r := Resource{kind, name}
+			if objects[r] == nil {
+				return fmt.Errorf("missing %s", name)
+			}
+			if err := c.write(op, "create", objects[r]); err != nil {
+				return err
+			}
+			return c.wait(op, r)
+		}
+		if err = start("StatefulSet", "postgres"); err != nil {
+			return err
+		}
+		if err = start("StatefulSet", "garage"); err != nil {
+			return err
+		}
+		if err = start("Job", "storage-init"); err != nil {
+			return err
+		}
+		return c.withHelper(op, job, func(helper context.Context) error {
+			return load(helper, func() error { return start("StatefulSet", "dragonfly") })
+		})
+	})
+}
+func recoveryConfig(name string) bool {
+	for _, prefix := range []string{"postgres-", "dragonfly-", "garage-", "capacity-postgres-", "capacity-garage-", "api-credentials-", "storage-init-credentials-"} {
+		if strings.HasPrefix(name, prefix) {
+			return true
+		}
+	}
+	return false
+}

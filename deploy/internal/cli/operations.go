@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -147,6 +148,19 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	} else if d != nil && diagnose {
 		return errors.New("supply --cluster for Kubernetes diagnostics")
 	}
+	if diagnose {
+		health := backup.Health(o.path)
+		raw, err := json.Marshal(health)
+		if err != nil {
+			return err
+		}
+		state.Checks = map[string]json.RawMessage{"backup": raw}
+		if health.State != "complete" && health.State != "running" {
+			state.Issues = append(state.Issues, "Backup status "+health.State+". Check the backup job and verify a recent independent copy.")
+		} else if health.State == "complete" && !health.Copied {
+			state.Issues = append(state.Issues, "No second backup copy verified by kaedectl. Confirm off-host retention.")
+		}
+	}
 	if p != nil {
 		ready := p.Ready(cmd.Context())
 		state.Ready = &ready
@@ -154,7 +168,6 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 			state.Issues = append(state.Issues, "API unavailable. Check Docker and the api service logs.")
 		}
 		if diagnose && ready {
-			state.Checks = map[string]json.RawMessage{}
 			for _, key := range []string{"replica-usage", "worker-status", "scanner-status"} {
 				data, err := p.Probe(cmd.Context(), key)
 				if data != nil {
@@ -181,7 +194,7 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	if state.Ready != nil && *state.Ready {
 		cmd.Println("API ready.")
 	}
-	for _, k := range []string{"replica-usage", "worker-status", "scanner-status"} {
+	for _, k := range []string{"backup", "replica-usage", "worker-status", "scanner-status"} {
 		if v := state.Checks[k]; v != nil {
 			formatted, err := json.MarshalIndent(v, "", "  ")
 			if err != nil {

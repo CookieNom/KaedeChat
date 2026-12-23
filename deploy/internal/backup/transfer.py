@@ -1,0 +1,277 @@
+"""Run only inside the pinned backend image. No shell or archive-provided code."""
+
+import asyncio
+import hashlib
+import io
+import json
+import re
+import sys
+import tarfile
+import tempfile
+import time
+from pathlib import Path
+from xml.etree import ElementTree
+
+import httpx
+from redis import Redis
+from sqlalchemy import select, text
+
+from app.bootstrap import verify_stored_identity
+from app.core.settings import get_settings
+from app.db.models import Instance
+from app.db.schema_compatibility import assert_schema_compatible
+from app.db.session import create_engine_and_sessionmaker
+from app.media.storage import EMPTY_SHA256, S3Storage, _query, _target
+from app.safety.models import ChildSafetyEvidence
+from app.safety.storage import EvidenceStorage
+
+settings = get_settings()
+storage = S3Storage(settings)
+buckets = (
+    settings.media_attachments_bucket,
+    settings.media_derived_bucket,
+    settings.media_remote_cache_bucket,
+)
+mode = sys.argv[1]
+source = sys.stdin.buffer
+output = sys.stdout.buffer
+
+
+def require(condition):
+    if not condition:
+        raise ValueError("recovery invariant failed")
+
+
+async def verify_database():
+    engine, factory = create_engine_and_sessionmaker(
+        settings.database_url.get_secret_value()
+    )
+    try:
+        await assert_schema_compatible(engine)
+        async with factory() as session:
+            instance = (
+                await session.scalars(
+                    select(Instance).where(Instance.is_self.is_(True))
+                )
+            ).one()
+            require(instance.domain == settings.domain)
+            await verify_stored_identity(session, settings, instance)
+            if mode == "drain":
+                # Even a finalized ticket can still authorize a staging PUT.
+                remaining = await session.scalar(
+                    text(
+                        "SELECT extract(epoch FROM max(upload_expires_at)-now()) FROM attachments"
+                    )
+                )
+                if remaining and remaining > 0:
+                    require(remaining <= 3600)
+                    await asyncio.sleep(float(remaining) + 1)
+            evidence = EvidenceStorage(settings)
+            rows = await session.stream_scalars(
+                select(ChildSafetyEvidence).where(
+                    ChildSafetyEvidence.stored_at.is_not(None),
+                    ChildSafetyEvidence.deleted_at.is_(None),
+                )
+            )
+            async for item in rows:
+                await evidence.get(item.object_key, size=item.size, sha256=item.sha256)
+    finally:
+        await engine.dispose()
+
+
+def queues(redis):
+    return {
+        key: [
+            redis.xlen(key),
+            sorted((g["name"], g["pending"]) for g in redis.xinfo_groups(key)),
+        ]
+        for key in redis.scan_iter(match="taskiq*")
+        if redis.type(key) == "stream"
+    }
+
+
+def broker():
+    root = Path("/broker")
+    pattern = re.compile(r"dump-(?:summary|[0-9]+)\.dfs|dump\.rdb")
+    if mode == "load-broker":
+        require(not list(root.iterdir()))
+        seen = set()
+        with tarfile.open(fileobj=source, mode="r|") as archive:
+            for item in archive:
+                require(item.isfile() and item.name not in seen)
+                seen.add(item.name)
+                if item.name == "queues.json":
+                    require(item.size < 16 << 20)
+                    output.write(archive.extractfile(item).read())
+                    continue
+                require(pattern.fullmatch(item.name))
+                with (root / item.name).open("xb") as dest:
+                    data = archive.extractfile(item)
+                    while chunk := data.read(1 << 20):
+                        dest.write(chunk)
+        require(
+            "queues.json" in seen and ("dump-summary.dfs" in seen or "dump.rdb" in seen)
+        )
+        return
+    redis = Redis.from_url(
+        settings.dragonfly_url.get_secret_value(), decode_responses=True
+    )
+    if mode == "check-broker":
+        expected = json.load(source)
+        for _ in range(60):
+            try:
+                if redis.ping() and json.loads(json.dumps(queues(redis))) == expected:
+                    return
+            except Exception:
+                pass
+            time.sleep(1)
+        raise ValueError("queue recovery mismatch")
+    require(redis.save())
+    files = sorted(p for p in root.iterdir() if pattern.fullmatch(p.name))
+    require(any(f.name in {"dump-summary.dfs", "dump.rdb"} for f in files))
+    with tarfile.open(fileobj=output, mode="w|") as archive:
+        payload = json.dumps(queues(redis)).encode()
+        header = tarfile.TarInfo("queues.json")
+        header.size = len(payload)
+        archive.addfile(header, io.BytesIO(payload))
+        for path in files:
+            require(path.is_file() and not path.is_symlink() and path.stat().st_size)
+            archive.add(str(path), arcname=path.name)
+
+
+def request(
+    client,
+    method,
+    bucket,
+    key,
+    params=None,
+    body=None,
+    digest=EMPTY_SHA256,
+    headers=None,
+):
+    target = _target(storage.endpoint, bucket, key, storage.addressing_style)
+    query = _query(params or {})
+    extras = {k: v for k, v in (headers or {}).items() if k.startswith("x-amz-meta-")}
+    if extras:
+        signed = storage._headers_for_hash(
+            method, target, digest, query, metadata=extras
+        )
+    else:
+        signed = storage._headers_for_hash(method, target, digest, query)
+    signed.update(headers or {})
+    url = target.url + ("?" + query if query else "")
+    return client.stream(method, url, headers=signed, content=body)
+
+
+def keys(client, bucket):
+    params = {"list-type": "2", "max-keys": "1000"}
+    while True:
+        with request(client, "GET", bucket, "", params) as response:
+            response.raise_for_status()
+            root = ElementTree.fromstring(response.read())
+        for item in root.findall("{*}Contents"):
+            key = item.findtext("{*}Key")
+            require(key and not {".", ".."}.intersection(key.split("/")))
+            yield key
+        if root.findtext("{*}IsTruncated") != "true":
+            return
+        cursor = root.findtext("{*}NextContinuationToken")
+        require(cursor and cursor != params.get("continuation-token"))
+        params["continuation-token"] = cursor
+
+
+def metadata(response):
+    fields = {
+        "content-type",
+        "content-encoding",
+        "content-language",
+        "content-disposition",
+        "cache-control",
+        "expires",
+    }
+    return {
+        key: value
+        for key, value in response.headers.items()
+        if key in fields or key.startswith("x-amz-meta-")
+    }
+
+
+def objects(client):
+    # Each bucket has an explicit end marker, including empty buckets.
+    for bucket in buckets:
+        for key in keys(client, bucket):
+            with request(client, "GET", bucket, key) as response:
+                response.raise_for_status()
+                size = int(response.headers["content-length"])
+                header = [bucket, key, size, metadata(response)]
+                output.write(json.dumps(header).encode() + b"\n")
+                digest = hashlib.sha256()
+                count = 0
+                for chunk in response.iter_raw():
+                    output.write(chunk)
+                    digest.update(chunk)
+                    count += len(chunk)
+                require(size == count)
+                output.write(digest.digest())
+        output.write(json.dumps([bucket]).encode() + b"\n")
+
+
+def load_objects(client):
+    for bucket in buckets:
+        require(next(keys(client, bucket), None) is None)
+        count = 0
+        while True:
+            header = json.loads(source.readline(1 << 20))
+            if header == [bucket]:
+                break
+            name, key, size, headers = header
+            require(
+                name == bucket
+                and size >= 0
+                and key
+                and not {".", ".."}.intersection(key.split("/"))
+            )
+            require(metadata(httpx.Response(200, headers=headers)) == headers)
+            digest = hashlib.sha256()
+            with tempfile.TemporaryFile() as data:
+                remaining = size
+                while remaining:
+                    chunk = source.read(min(1 << 20, remaining))
+                    require(chunk)
+                    data.write(chunk)
+                    digest.update(chunk)
+                    remaining -= len(chunk)
+                require(source.read(32) == digest.digest())
+                data.seek(0)
+                with request(
+                    client,
+                    "PUT",
+                    bucket,
+                    key,
+                    body=data,
+                    digest=digest.hexdigest(),
+                    headers=headers,
+                ) as response:
+                    response.raise_for_status()
+            # Verify what the destination actually serves, including metadata.
+            with request(client, "GET", bucket, key) as response:
+                response.raise_for_status()
+                require(metadata(response) == headers)
+                restored = hashlib.sha256()
+                for chunk in response.iter_raw():
+                    restored.update(chunk)
+                require(restored.digest() == digest.digest())
+            count += 1
+        require(sum(1 for _ in keys(client, bucket)) == count)
+    require(not source.read(1))
+
+
+if mode in {"drain", "verify"}:
+    asyncio.run(verify_database())
+elif mode in {"save-broker", "load-broker", "check-broker"}:
+    broker()
+elif mode in {"objects", "load-objects"}:
+    with httpx.Client(trust_env=False, timeout=120) as client:
+        (objects if mode == "objects" else load_objects)(client)
+else:
+    raise ValueError("unexpected recovery operation")

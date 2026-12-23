@@ -505,6 +505,98 @@ exports, or backups. Configure any CDN not to cache private media. Updated
 clients purge their caches after reconnecting; offline, older, or modified
 clients and exported files can't be reached.
 
+## Offline setup and provider checks
+
+Run `kaedectl init` in a new directory. Choose Community for Docker Compose or
+Production for Kubernetes. For an existing kubeconfig, select its pinned target
+file. Save only after checking the domain, storage budgets and configured
+integrations. Saving creates `kaede.yaml`, `kaede.schema.json` and a private
+`.kaede/` directory. Keep these together and protect backups of the entire
+directory. Services change only through a separate deployment.
+
+Use `kaedectl configure integrations` to enable or disable GIF search, email,
+Turnstile or mobile push. Existing credentials stay hidden. Removing an
+integration key from a new revision leaves previous backups and revisions
+intact. Use `--plain` for line prompts and `--dry-run` for a preview. Automation
+can initialize and review without opening a terminal.
+
+```sh
+kaedectl init --non-interactive --domain chat.example.org --dry-run
+kaedectl init --non-interactive --domain chat.example.org --yes
+kaedectl config credential KAEDE_KLIPY_API_KEY --file /private/klipy --yes
+kaedectl config set settings.KAEDE_KLIPY_ENABLED true --yes
+kaedectl config validate --output json
+```
+
+The credential file must belong to the operator, have mode 0600, and contain
+the exact credential without an added newline. Skip the two KLIPY commands to
+leave GIF search off. Rerun `kaedectl plan` with the selected release after an
+edit. A deployment is still pending until it succeeds.
+
+### Optional infrastructure helper
+
+Use `kaedectl provider list --output json` for the target IDs and checks.
+A prepared cluster skips Pulumi. For other installations, review provisioning
+separately from the platform and application. The offline command accepts a
+JSON object with a `request` and matching `observed` record. This example checks
+an AWS EKS request without contacting AWS. Replace each unknown observation
+with the result of an independent check on that target. An unknown or
+unsupported prerequisite blocks the operation.
+
+```json
+{
+  "request": {
+    "version": 1,
+    "provider": "aws",
+    "stack": "chat-lab",
+    "stage": "provision",
+    "region": "eu-west-1",
+    "network": "vpc-example",
+    "subnets": ["subnet-first", "subnet-second"],
+    "size": "m7i.large"
+  },
+  "observed": {
+    "version": 1,
+    "provider": "aws",
+    "target": "chat-lab",
+    "checks": {
+      "nlb": "unknown",
+      "ebs_csi": "unknown",
+      "zones": "unknown",
+      "media_egress": "unknown"
+    }
+  }
+}
+```
+
+Run `kaedectl infra plan --input infrastructure.json`. Review bandwidth and
+service charges before using `--live`. The live preview also needs
+`--bundle DIR --release release.json --server-version X.Y.Z`. The bundle must
+contain the helper, Pulumi CLI, Go language host and provider binaries named
+and hashed by the signed release. Keep provider credentials in the standard
+provider environment. Never put private keys, cloud tokens or kubeconfig
+contents in the JSON. Select an existing stack in the matching
+`kaede-provision` or `kaede-platform` project via `PULUMI_BACKEND_URL`. Store
+its encrypted state and recovery material outside the managed cluster.
+
+For host bootstrap, use stage `platform` and an independently verified
+`observed.inventory`. Each node needs a unique name, SSH user, public
+`host_key` in OpenSSH format without a comment, IP addresses, /dev disk paths,
+physical failure zone and roles. Use `server`, `agent` or `media`. Check all
+host keys out of band and use an SSH agent. Stage the K3s binary, disabled
+systemd units, Helm and `/opt/kaede/cilium.tgz` on clean hosts. Pin
+`k3s_sha256`, `cilium_sha256`, `pod_cidr` and `service_cidr` in the request.
+Verify the nodes, firewall, address allocation and recovery facilities before
+reporting `clean_hosts`, `k3s_binary`, `cilium` and `recovery` as verified.
+
+Only after reviewing the live preview, use `kaedectl infra apply` with the
+same input and release flags, `--approve DIGEST --yes`. The helper previews
+again and blocks changes to the approved goals. It permits creation and
+unchanged resources only. Reconcile interrupted operations in the Pulumi
+backend and repeat the preview. Never use application maintenance permission
+to delete or replace infrastructure. Provider-specific live qualification is
+required before relying on a configuration for production.
+
 ## Kubernetes prerequisites
 
 [README step 3](../README.md#3-install-k3s) installs single-node K3s, which
@@ -540,6 +632,60 @@ running. The topology targets a single node with local-path volumes; watch free
 disk yourself.
 
 ## Backup and restore boundary
+
+### Encrypted recovery with kaedectl
+
+Use `kaedectl backup keygen /offline/kaede.agekey --yes` on an offline
+machine, or use an existing age X25519 recipient. Keep the private identity
+offline with mode `0600`. Store only the public recipient under
+`backup.recipient` in `kaede.yaml`. For an already deployed installation,
+`backup create --recipient age1…` selects a recipient without editing the
+saved revision.
+
+Confirm the maintenance window first. Capture stops the edge and application
+writers, waits out outstanding upload tickets, checks the stored identity,
+and captures PostgreSQL, Dragonfly and the three private S3 buckets. Keep any
+external upload path or independent writers fenced throughout. Production
+requires a dedicated namespace and a pinned target. The temporary recovery
+Job needs access to the broker PVC and permission to read its snapshot files.
+An interrupted capture can leave writers stopped. Check the edge, workloads,
+active Jobs and backup status before resuming. Use `--stay-stopped` for
+moves. The default resumes previously active workloads after capture.
+
+```sh
+kaedectl backup create --maintenance --yes --offsite-dir /mnt/independent
+kaedectl backup list
+kaedectl backup verify /mnt/independent/SET.age --identity /offline/kaede.agekey
+kaedectl restore /mnt/independent/SET.age --config /rehearsals/NEW/kaede.yaml \
+  --identity /offline/kaede.agekey --sha256 TRUSTED_RECEIPT_HASH \
+  --release /releases/release.json --server-version X.Y.Z --yes
+```
+
+Supply `--cluster /path/to/pinned-target.json` separately on capture and
+restore for each Kubernetes endpoint. Use a new namespace for restore. Omit
+the flag for a Community endpoint. Save the creation receipt separately so
+you can authenticate the encrypted file before trusting its contents.
+A second directory only protects against host loss if it is independently
+mounted and retained. Confirm off-host retention even after read-back passes.
+
+Restore needs a nonexistent installation directory and private, encrypted
+scratch storage on its parent filesystem large enough for the decrypted
+components. It uses new volumes, verifies the original domain and keys,
+checks stored evidence, reads objects back and compares pending queue counts.
+The restored services stay isolated. External S3 objects are copied to a
+fresh bundled Garage for rehearsals. No public traffic or federation delivery
+starts. Rehearse login, attachments and messaging on a private edge before
+any separately supervised cutover. Keep the original source fenced.
+
+On Linux, `kaedectl backup schedule --at 03:00 --maintenance --yes` installs
+a daily systemd user timer in local time. Use `--offsite-dir` for a second
+copy. Check that the user manager runs after logout. Inspect the reported
+timer with `systemctl --user status` and the service with
+`journalctl --user`. Missed windows do not trigger catch-up interruptions.
+`kaedectl doctor` flags failed backups and samples older than 26 hours.
+A successful read-back does not replace a periodic isolated restore.
+
+### Manual recovery boundary
 
 Back up these together as one recovery set:
 

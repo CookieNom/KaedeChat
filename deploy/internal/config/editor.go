@@ -294,3 +294,51 @@ func (s *Snapshot) PinCluster(uid, namespace string) error {
 	}
 	return s.Config.applyFields(map[string]string{"network.cluster_uid": strconv.Quote(uid), "settings.KAEDE_NAMESPACE": strconv.Quote(namespace)})
 }
+
+// Retarget changes only an isolated restore candidate. A snapshot read from
+// an installation keeps its original identity even if Revision was cleared.
+func (s *Snapshot) Retarget(profile, uid, namespace string) error {
+	if s.Revision != "" || s.original != ([32]byte{}) {
+		return errors.New("retargeting requires an isolated restore")
+	}
+	if (profile != "community" && profile != "production") || profile == "production" && namespace == "" || profile == "community" && (uid != "" || namespace != "") {
+		return errors.New("select Community without a cluster, or Production with a namespace")
+	}
+	copy, err := s.Copy()
+	if err != nil {
+		return err
+	}
+	doc := copy.Config.doc
+	remove := func(group, key string) {
+		n := child(doc, group)
+		if n == nil {
+			return
+		}
+		for i := 0; i < len(n.Content); i += 2 {
+			if n.Content[i].Value == key {
+				n.Content = append(n.Content[:i], n.Content[i+2:]...)
+				return
+			}
+		}
+	}
+	put(doc, "profile", str(profile))
+	remove("settings", "KAEDE_NAMESPACE")
+	remove("network", "cluster_uid")
+	if profile == "production" {
+		remove("network", "public_tls")
+		put(doc, "settings.KAEDE_NAMESPACE", str(namespace))
+		if uid != "" {
+			put(doc, "network.cluster_uid", str(uid))
+		}
+	}
+	data, err := copy.Config.YAML()
+	if err != nil {
+		return err
+	}
+	c, err := Parse(data)
+	if err != nil {
+		return err
+	}
+	s.Config = c
+	return nil
+}
