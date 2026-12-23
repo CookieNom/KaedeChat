@@ -393,8 +393,8 @@ func (r Request) provision() error {
 		return err
 	}
 	for _, n := range r.Resources {
-		if !netip.MustParseAddr(n.Addresses[0]).Is4() {
-			return errors.New("provisioning requires IPv4 node addresses")
+		if len(n.Addresses) != 1 || !netip.MustParseAddr(n.Addresses[0]).Is4() {
+			return errors.New("provisioning requires one IPv4 address per node")
 		}
 	}
 	if !name.MatchString(r.Image) {

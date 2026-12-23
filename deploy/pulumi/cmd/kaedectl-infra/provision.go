@@ -1,7 +1,6 @@
 package main
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/netip"
@@ -13,7 +12,14 @@ import (
 
 // Use Pulumi's wire tokens for the pinned provider schemas. Only the selected
 // provider plugin needs to be present on the operator host.
-type resource struct{ p.CustomResourceState }
+type resource struct {
+	p.CustomResourceState
+	Networks         p.ArrayOutput  `pulumi:"networks"`
+	IPv4Addresses    p.ArrayOutput  `pulumi:"ipv4Addresses"`
+	Location         p.StringOutput `pulumi:"location"`
+	AvailabilityZone p.StringOutput `pulumi:"availabilityZone"`
+	NodeName         p.StringOutput `pulumi:"nodeName"`
+}
 type awsProvider struct{ p.ProviderResourceState }
 type managedCluster struct {
 	p.ResourceState
@@ -55,7 +61,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 			return err
 		}
 	}
-	ids := p.Map{}
+	observations := p.Map{}
 	for _, n := range r.Resources {
 		name := r.Stack + "-" + n.Name
 		args := p.Map{"name": p.String(name)}
@@ -70,6 +76,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 			bits := netip.MustParsePrefix(r.Subnets[0]).Bits()
 			args["initialization"] = p.Map{"userAccount": p.Map{"username": p.String(n.User), "keys": p.StringArray{p.String(r.SSHKey)}}, "ipConfigs": p.Array{p.Map{"ipv4": p.Map{"address": p.String(fmt.Sprintf("%s/%d", n.Addresses[0], bits)), "gateway": p.String(r.Gateway)}}}}
 			args["protection"] = p.Bool(true)
+			args["agent"] = p.Map{"enabled": p.Bool(true)}
 		case "openstack":
 			token = "openstack:compute/instance:Instance"
 			args["imageId"] = p.String(r.Image)
@@ -97,15 +104,22 @@ func provision(ctx *p.Context, r infra.Request) error {
 		if err != nil {
 			return err
 		}
-		ids[n.Name] = node.ID()
+		// Keep routing details in encrypted stack state. SSH host keys,
+		// disks and reachability still require independent observation.
+		observed := p.Map{"id": node.ID()}
+		switch r.Provider {
+		case "proxmoxve":
+			observed["zone"] = node.NodeName
+			observed["interfaces"] = node.IPv4Addresses
+		case "openstack":
+			observed["zone"] = node.AvailabilityZone
+			observed["interfaces"] = node.Networks
+		case "hcloud":
+			observed["zone"] = node.Location
+			observed["interfaces"] = node.Networks
+		}
+		observations[n.Name] = observed
 	}
-	ctx.Export("instances", ids)
-	// Do not mark newly allocated addresses or host keys verified. An independent
-	// inventory check is required before proceeding to SSH bootstrap.
-	raw, err := json.Marshal(r.Resources)
-	if err != nil {
-		return err
-	}
-	ctx.Export("inventory", p.String(raw))
+	ctx.Export("inventory", p.ToSecret(observations))
 	return nil
 }

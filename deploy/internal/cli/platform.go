@@ -8,7 +8,6 @@ import (
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
 	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
-	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 	"github.com/spf13/cobra"
 )
 
@@ -31,7 +30,7 @@ func (o *options) discover() *cobra.Command {
 	return cmd
 }
 func (o *options) component(apply bool) *cobra.Command {
-	var target, bundle, manifest, version, name, componentVersion, approval string
+	var target, bundle, manifest, version, name, componentVersion, approval, trustRoot string
 	cmd := &cobra.Command{Use: "platform-plan", Short: "Check a signed shared component against its pinned cluster", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if apply && (!o.yes || len(approval) != 64) {
 			return errors.New("review platform-plan first, then provide --approve DIGEST --yes")
@@ -40,7 +39,7 @@ func (o *options) component(apply bool) *cobra.Command {
 		if err != nil {
 			return err
 		}
-		m, err := release.Verify(cmd.Context(), manifest, version, release.Policy{Installer: installerVersion})
+		m, err := verifyInfraRelease(cmd.Context(), manifest, version, bundle, trustRoot)
 		if err != nil {
 			return err
 		}
@@ -76,6 +75,7 @@ func (o *options) component(apply bool) *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&target, "cluster", "", "pinned component target and namespace")
 	cmd.Flags().StringVar(&bundle, "bundle", "", "directory containing signed component manifests")
+	cmd.Flags().StringVar(&trustRoot, "trusted-root", "", "independently provisioned Sigstore trust root for offline verification")
 	cmd.Flags().StringVar(&manifest, "release", "", "signed release manifest")
 	cmd.Flags().StringVar(&version, "server-version", "", "expected release version")
 	cmd.Flags().StringVar(&name, "component", "", "shared component ID")

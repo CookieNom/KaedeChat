@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -31,7 +32,7 @@ func (o *options) infra() *cobra.Command {
 	parent := &cobra.Command{Use: "infra", Short: "Review and provision infrastructure independently of applications"}
 	parent.AddCommand(o.imagePolicy(), o.network(), o.discover(), o.component(false), o.component(true))
 	for _, action := range []string{"plan", "apply"} {
-		var file, bundle, manifest, version, approval string
+		var file, bundle, manifest, version, approval, trustRoot string
 		var live bool
 		cmd := &cobra.Command{Use: action, Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 			data, err := os.ReadFile(file)
@@ -56,7 +57,7 @@ func (o *options) infra() *cobra.Command {
 				if bundle == "" || manifest == "" || version == "" {
 					return errors.New("provide --bundle, --release and --server-version")
 				}
-				m, err := release.Verify(cmd.Context(), manifest, version, release.Policy{Installer: installerVersion})
+				m, err := verifyInfraRelease(cmd.Context(), manifest, version, bundle, trustRoot)
 				if err != nil {
 					return err
 				}
@@ -93,6 +94,7 @@ func (o *options) infra() *cobra.Command {
 		}}
 		cmd.Flags().StringVar(&file, "input", "", "versioned request and observed capabilities JSON")
 		cmd.Flags().StringVar(&bundle, "bundle", "", "signed helper and pinned executable directory")
+		cmd.Flags().StringVar(&trustRoot, "trusted-root", "", "independently provisioned Sigstore trust root for offline verification")
 		cmd.Flags().StringVar(&manifest, "release", "", "signed release manifest")
 		cmd.Flags().StringVar(&version, "server-version", "", "expected release version")
 		if action == "plan" {
@@ -105,4 +107,13 @@ func (o *options) infra() *cobra.Command {
 		parent.AddCommand(cmd)
 	}
 	return parent
+}
+
+func verifyInfraRelease(ctx context.Context, manifest, version, bundle, root string) (*release.Manifest, error) {
+	if root != "" {
+		if err := release.Independent(root, bundle); err != nil {
+			return nil, err
+		}
+	}
+	return release.Verify(ctx, manifest, version, release.Policy{Installer: installerVersion, TrustedRoot: root})
 }

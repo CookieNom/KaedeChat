@@ -79,19 +79,53 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, "kaedectl-infra"))
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewReader(payload)
-	// Keep credentials in the provider's standard environment. Pulumi plugin
-	// resolution, backend and child program paths must not come from PATH.
-	for _, kv := range os.Environ() {
-		key, _, _ := strings.Cut(kv, "=")
-		if strings.HasPrefix(key, "KAEDE_") || key == "PATH" || strings.HasPrefix(key, "PULUMI_") && key != "PULUMI_BACKEND_URL" && key != "PULUMI_ACCESS_TOKEN" && key != "PULUMI_CONFIG_PASSPHRASE_FILE" {
-			continue
-		}
-		cmd.Env = append(cmd.Env, kv)
-	}
-	cmd.Env = append(cmd.Env, "PATH="+filepath.Join(dir, "bin")+":/usr/bin:/bin", "PULUMI_HOME="+dir, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true", "PULUMI_IGNORE_AMBIENT_PLUGINS=true")
+	cmd.Env = helperEnvironment(run.Input.Request, dir, os.Environ())
 	output, err := cmd.Output()
 	if err != nil || Decode(output, &result) != nil || result.Version != Version || result.Provider != check.Provider || result.Applied != (run.Approval != "") {
 		return Report{}, errors.New("infrastructure operation failed, inspect stack state and run a fresh preview")
 	}
 	return result, nil
+}
+
+// Pulumi passes the environment to child plugins. Select credentials by
+// project and backend, and prevent fallback to the caller's home directory.
+func helperEnvironment(r Request, dir string, environ []string) []string {
+	values := map[string]string{}
+	for _, kv := range environ {
+		k, v, ok := strings.Cut(kv, "=")
+		if ok {
+			values[k] = v
+		}
+	}
+	env := []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin", "PULUMI_HOME=" + dir, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true", "PULUMI_IGNORE_AMBIENT_PLUGINS=true"}
+	allow := func(keys ...string) {
+		for _, k := range keys {
+			if v, ok := values[k]; ok {
+				env = append(env, k+"="+v)
+			}
+		}
+	}
+	allow("PULUMI_BACKEND_URL", "PULUMI_CONFIG_PASSPHRASE_FILE")
+	backend := values["PULUMI_BACKEND_URL"]
+	if strings.HasPrefix(backend, "https://") {
+		allow("PULUMI_ACCESS_TOKEN")
+	}
+	if strings.HasPrefix(backend, "s3://") || (r.Stage == "provision" && r.Provider == "aws") {
+		allow("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN", "AWS_REGION", "AWS_DEFAULT_REGION", "AWS_PROFILE", "AWS_SHARED_CREDENTIALS_FILE", "AWS_CONFIG_FILE", "AWS_WEB_IDENTITY_TOKEN_FILE", "AWS_ROLE_ARN", "AWS_ROLE_SESSION_NAME")
+	} else {
+		env = append(env, "AWS_EC2_METADATA_DISABLED=true")
+	}
+	if r.Stage == "platform" {
+		allow("SSH_AUTH_SOCK")
+	} else if r.Stage == "provision" {
+		switch r.Provider {
+		case "hcloud":
+			allow("HCLOUD_TOKEN")
+		case "openstack":
+			allow("OS_AUTH_URL", "OS_AUTH_TYPE", "OS_REGION_NAME", "OS_USERNAME", "OS_PASSWORD", "OS_USER_ID", "OS_USER_DOMAIN_NAME", "OS_USER_DOMAIN_ID", "OS_PROJECT_NAME", "OS_PROJECT_ID", "OS_PROJECT_DOMAIN_NAME", "OS_PROJECT_DOMAIN_ID", "OS_TOKEN", "OS_APPLICATION_CREDENTIAL_ID", "OS_APPLICATION_CREDENTIAL_SECRET", "OS_CACERT", "OS_CLOUD", "OS_CLIENT_CONFIG_FILE")
+		case "proxmoxve":
+			allow("PROXMOX_VE_ENDPOINT", "PROXMOX_VE_USERNAME", "PROXMOX_VE_PASSWORD", "PROXMOX_VE_API_TOKEN", "PROXMOX_VE_SSH_USERNAME", "SSH_AUTH_SOCK")
+		}
+	}
+	return env
 }

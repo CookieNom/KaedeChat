@@ -174,7 +174,7 @@ func execute(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if stage == "provision" && run.Input.Request.Provider != "aws" {
+		if stage == "provision" {
 			if err = verifyOutput(up.Outputs, run.Input); err != nil {
 				return err
 			}
@@ -182,30 +182,6 @@ func execute(ctx context.Context) error {
 		result.Applied = true
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
-}
-
-func verifyOutput(out auto.OutputMap, in infra.Input) error {
-	raw, ok := out["inventory"].Value.(string)
-	ids, hasIDs := out["instances"].Value.(map[string]any)
-	if !ok || !hasIDs || len(ids) != len(in.Request.Resources) {
-		return invalid
-	}
-	var nodes []infra.Node
-	if infra.Decode([]byte(raw), &nodes) != nil {
-		return invalid
-	}
-	for _, n := range nodes {
-		if id, ok := ids[n.Name].(string); !ok || id == "" {
-			return invalid
-		}
-	}
-	expected, _ := json.Marshal(in.Request.Resources)
-	if string(expected) != raw {
-		return invalid
-	}
-	in.Request.Resources = nodes
-	_, err := in.Review()
-	return err
 }
 
 // Re-preview every apply. Pin the selected backend, release, request,
