@@ -42,9 +42,17 @@ func Connect(ctx context.Context, t Target) (*Client, error) {
 		return dryRunAdmission(op, base, pod)
 	}
 	c.run = func(ctx context.Context, data []byte, args ...string) ([]byte, error) {
-		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		timeout := 30 * time.Second
+		flags := base
+		// Owner notices acquire a Snowflake slot. Activation alone waits a
+		// full 60-second quarantine, even when the broker is healthy.
+		if len(args) == 6 && args[0] == "exec" && args[5] == "notify-update" {
+			timeout = 3 * time.Minute
+			flags = append(append([]string{}, base[:len(base)-1]...), "--request-timeout=175s")
+		}
+		ctx, cancel := context.WithTimeout(ctx, timeout)
 		defer cancel()
-		cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
+		cmd := exec.CommandContext(ctx, "kubectl", append(flags, args...)...)
 		cmd.Stdin = bytes.NewReader(data)
 		out, err := cmd.Output()
 		// kubectl can include values and raw manifests in either stream.

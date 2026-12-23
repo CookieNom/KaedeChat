@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
@@ -24,6 +25,10 @@ type updateOptions struct {
 	mirror, hook, archive, identity string
 	target                          targetFlags
 	notify, auto                    bool
+}
+
+func channelVersion(installed string) string {
+	return strings.TrimPrefix(installed, "setup-signed-")
 }
 
 func (o *options) updates() *cobra.Command {
@@ -74,7 +79,7 @@ func (o *options) updates() *cobra.Command {
 				args := updateArgs(cmd, false)
 				if !disable {
 					d, err := config.ReadDeployment(o.path, false)
-					if err != nil || d == nil || !release.Stable(d.Version) || (d.Profile == "production") != (u.target.cluster != "") {
+					if err != nil || d == nil || !release.Stable(channelVersion(d.Version)) || (d.Profile == "production") != (u.target.cluster != "") {
 						return errors.New("select the installed release and --cluster for Production")
 					}
 				}
@@ -168,12 +173,13 @@ func (n updateNotice) deliver(ctx context.Context, path, cluster string, d confi
 func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 	ctx := cmd.Context()
 	d, err := config.ReadDeployment(o.path, false)
-	if err != nil || d == nil || !release.Stable(d.Version) {
+	if err != nil || d == nil || !release.Stable(channelVersion(d.Version)) {
 		return errors.New("select an installed stable release")
 	}
 	if (u.auto || u.notify) && (d.Profile == "production") != (u.target.cluster != "") {
 		return errors.New("use --cluster only for Production")
 	}
+	currentVersion := channelVersion(d.Version)
 	mirror := release.Mirror(u.mirror)
 	version, err := mirror.Latest(ctx)
 	if err != nil {
@@ -198,17 +204,17 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		}
 		operation, err := config.ReadDeployment(o.path, true)
 		pending = err != nil || operation != nil || s.Revision != d.Revision || s.Modified()
-		return release.Observe(o.path, d.Version, next)
+		return release.Observe(o.path, currentVersion, next)
 	})
 	if err != nil {
 		return err
 	}
-	if d.Version == next.Version {
+	if currentVersion == next.Version {
 		return o.recoveryOutput(cmd, map[string]string{"state": "current", "version": version})
 	}
-	notice := updateNotice{Current: d.Version, Version: version, Revision: next.Source, Maintenance: "unknown", Reasons: []string{"unverified"}}
+	notice := updateNotice{Current: currentVersion, Version: version, Revision: next.Source, Maintenance: "unknown", Reasons: []string{"unverified"}}
 	policy := release.Policy{TrustedRoot: u.target.trustedRoot, Installer: installerVersion, Revoked: next.Revoked}
-	old, from, block := mirror.Fetch(ctx, dir, d.Version, policy)
+	old, from, block := mirror.Fetch(ctx, dir, currentVersion, policy)
 	if pending {
 		block = errors.New("pending configuration changes or interrupted operation")
 	}
@@ -227,6 +233,15 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 			notice.Maintenance = "not_required"
 			notice.Reasons = nil
 		}
+	}
+	if block == nil && d.Version != currentVersion {
+		block = errors.New("restore the adopted signed installation into a native target before switching versions")
+		notice.Maintenance = "required"
+		notice.Reasons = []string{"deployment"}
+	} else if block == nil && d.Profile == "production" && u.target.platform == "" && old.Images["backend"] != next.Images["backend"] {
+		block = errors.New("bundled capacity reporters require a supervised maintenance upgrade")
+		notice.Maintenance = "required"
+		notice.Reasons = []string{"infrastructure"}
 	}
 	installed := false
 	if u.auto && block == nil {

@@ -710,6 +710,20 @@ provider environment. Never put private keys, cloud tokens or kubeconfig
 contents in the JSON. Select an existing stack in the matching
 `kaede-provision` or `kaede-platform` project via `PULUMI_BACKEND_URL`. Store
 its encrypted state and recovery material outside the managed cluster.
+For offline signature checks, supply `--trusted-root /etc/kaede/trusted_root.json`
+outside both the bundle and release directories on all live and shared
+component commands.
+
+The helper starts with an empty home directory. Use explicit credential
+paths such as `AWS_SHARED_CREDENTIALS_FILE` and `OS_CLIENT_CONFIG_FILE` or
+the selected provider's environment credentials. Set
+`PULUMI_CONFIG_PASSPHRASE_FILE` for passphrase-backed state. S3 backends
+also receive AWS credentials. Use `SSH_AUTH_SOCK` for host bootstrap.
+Provision one IPv4 address per new VM. Proxmox templates need a working
+QEMU guest agent. Check the encrypted stack's `inventory` output against
+the actual hosts before populating `observed.inventory`. For EKS the
+secret `connection` output stays in the stack. Verify access through the
+private endpoint independently.
 
 For a new cluster, use `kaedectl infra network --reserved 10.0.0.0/16`
 with the actual occupied LAN, VPN and cloud ranges. Add `--dual-stack`
@@ -759,7 +773,11 @@ a release that includes a signed, pre-rendered
 `gateway-api` and `cert-manager` if missing. Recheck discovery before
 `envoy-gateway`, `cloudnative-pg` and then `plugin-barman-cloud`. Do not take
 over existing controllers. Check the admission webhooks and controller
-versions before continuing. The following command reviews one component.
+versions before continuing. Server releases include the Gateway API 1.4.1
+standard CRDs. CloudNativePG 1.31.0 is packaged for `cnpg-system` when the
+release repository has an approved `SERVER_CNPG_IMAGE_DIGEST` for its
+multi-architecture operator image. Install prerequisites missing from the
+signed release separately. The following command reviews one component.
 
 ```sh
 kaedectl infra platform-plan --cluster component-target.json \
@@ -1009,7 +1027,11 @@ PUBLIC_KEY --identity OFFLINE_IDENTITY --yes`. It verifies a fresh backup
 and checks identity in the signed backend before changing application images.
 Storage, networking and Secret references stay in place. Leave traffic closed
 after an interruption until you reconcile the release record and workload
-state. Re-enable only one updater after verification.
+state. Use `updates check --notify` with the adopted cluster for notices.
+The first signed handoff retains the old workload layout. Before installing
+another release, restore a final backup into a new native installation at
+the same signed version and follow [verified cutover](#activating-a-verified-restore).
+Re-enable only one updater after verification.
 
 ### Migrate an existing Compose instance
 

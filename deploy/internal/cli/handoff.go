@@ -32,7 +32,7 @@ func compatibleHandoff(m *release.Manifest, record adoption.Record) bool {
 }
 
 func (o *options) handoff() *cobra.Command {
-	var target, manifest, version, recipient, archive, identity string
+	var target, manifest, version, recipient, archive, identity, root string
 	var maintenance bool
 	cmd := &cobra.Command{Use: "first-signed", Short: "Move the adopted application to a compatible signed image under maintenance", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		ctx := cmd.Context()
@@ -48,7 +48,7 @@ func (o *options) handoff() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		m, err := release.Verify(ctx, manifest, version, release.Policy{Installer: installerVersion})
+		m, err := release.Verify(ctx, manifest, version, release.Policy{Installer: installerVersion, TrustedRoot: root})
 		if err != nil {
 			return err
 		}
@@ -124,6 +124,7 @@ func (o *options) handoff() *cobra.Command {
 		}
 		return o.recoveryOutput(cmd, map[string]any{"version": version, "backup": receipt, "storage_changes": 0})
 	}}
+	cmd.Flags().StringVar(&root, "trusted-root", "", "independent offline Sigstore trusted root")
 	cmd.Flags().StringVar(&target, "cluster", "", "pinned Kubernetes target JSON")
 	cmd.Flags().StringVar(&manifest, "release", "", "signed release manifest")
 	cmd.Flags().StringVar(&version, "server-version", "", "expected stable version")
