@@ -68,3 +68,15 @@ func TestEmptyIngressIsOmittedByAPI(t *testing.T) {
 		t.Fatal("unexpected allow rule ignored")
 	}
 }
+
+func TestAddedContainerConfigurationIsDrift(t *testing.T) {
+	requested := Object{"name": "clamav", "image": "scanner"}
+	live := Object{"name": "clamav", "image": "scanner", "terminationMessagePolicy": "File"}
+	if !projected(requested, live) {
+		t.Fatal("server default reported as drift")
+	}
+	live["env"] = []any{Object{"name": "CLAMAV_NO_FRESHCLAMD", "value": "true"}}
+	if projected(requested, live) {
+		t.Fatal("disabled signature updater was not detected")
+	}
+}

@@ -96,6 +96,16 @@ func projected(want, live any) bool {
 		if !ok {
 			return false
 		}
+		// Server-side apply preserves extra fields owned by a different manager.
+		// Added startup commands and credential inputs can change behavior even
+		// when the server's dry run shows no patch from our field manager.
+		if v["image"] != nil && v["name"] != nil {
+			for _, key := range []string{"command", "args", "env", "envFrom", "volumeMounts", "volumeDevices", "lifecycle"} {
+				if _, owned := v[key]; !owned && got[key] != nil {
+					return false
+				}
+			}
+		}
 		// NetworkPolicySpec omits empty rule lists when read back.
 		for key, value := range v {
 			actual, present := got[key]

@@ -182,13 +182,13 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 			for r := range desired {
 				switch r.Kind {
-				case "Job", "Deployment", "StatefulSet", "Cluster":
+				case "Deployment", "StatefulSet", "Cluster":
 					if err := c.wait(op, r); err != nil {
 						return err
 					}
 				}
 			}
-			return nil
+			return c.applicationReady(op)
 		}
 		var progress struct{ Data map[string]string }
 		found, err := c.get(op, "configmap", "kaede-operation", &progress)
@@ -228,7 +228,14 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 			return a.Name < b.Name
 		})
+		checked := false
 		for _, r := range order {
+			if !checked && priority(r) >= 13 {
+				if err := c.applicationReady(op); err != nil {
+					return err
+				}
+				checked = true
+			}
 			if r.Kind == "Job" || r.Kind == "Deployment" {
 				if err := c.verifyBindings(op, r.Name); err != nil {
 					return err
@@ -242,6 +249,11 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				if err := c.wait(op, r); err != nil {
 					return err
 				}
+			}
+		}
+		if !checked {
+			if err := c.applicationReady(op); err != nil {
+				return err
 			}
 		}
 		if err = c.completeRecord(op, items, record); err != nil {
@@ -292,4 +304,24 @@ func (c *Client) completeRecord(ctx context.Context, items []Object, record map[
 	}
 	record["infrastructure"], err = legacy.Digest(infra)
 	return err
+}
+
+// A listening scanner port does not prove the API can reach it. Exercise the
+// application network path and worker heartbeats before exposing the edge.
+func (c *Client) applicationReady(ctx context.Context) error {
+	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
+	defer cancel()
+	for _, name := range []string{"worker-status", "scanner-status"} {
+		for {
+			if _, err := c.Probe(wait, name); err == nil {
+				break
+			}
+			select {
+			case <-wait.Done():
+				return fmt.Errorf("%s failed through the API, verify network policies and dependencies", name)
+			case <-time.After(5 * time.Second):
+			}
+		}
+	}
+	return nil
 }

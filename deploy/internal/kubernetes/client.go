@@ -43,6 +43,9 @@ func Connect(ctx context.Context, t Target) (*Client, error) {
 		out, err := cmd.Output()
 		// kubectl can include values and raw manifests in either stream.
 		if err != nil {
+			if len(args) == 5 && args[0] == "exec" && args[1] == "deployment/api" && args[2] == "--" && args[3] == "kaede" && json.Valid(out) {
+				return out, errors.New("application diagnostic failed")
+			}
 			return nil, errors.New("kubectl request failed, check context, connectivity and permissions")
 		}
 		return out, nil
