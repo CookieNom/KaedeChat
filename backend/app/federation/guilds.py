@@ -6548,6 +6548,7 @@ async def apply_guild_snapshot(
     ):
         raise HTTPException(status_code=410, detail={"code": "GUILD_DELETED"})
     guild = await session.get(Guild, (guild_id, origin))
+    new_guild = guild is None
     if guild is None:
         guild = Guild(
             id=guild_id,
@@ -6556,8 +6557,6 @@ async def apply_guild_snapshot(
             owner_id=int(raw_guild["owner_id"]),
             owner_domain=str(raw_guild["owner_domain"]),
         )
-        session.add(guild)
-        await session.flush()
     else:
         guild = await session.scalar(
             select(Guild)
@@ -6616,6 +6615,12 @@ async def apply_guild_snapshot(
         )
         for raw in snapshot_members
     }
+    if new_guild:
+        # A first-time peer need not already know the owner. The users FK
+        # is immediate, unlike the deferred owner-membership constraint.
+        await session.flush()
+        session.add(guild)
+        await session.flush()
     guild.name = str(raw_guild["name"])
     guild.owner_id = int(raw_guild["owner_id"])
     guild.owner_domain = str(raw_guild["owner_domain"])

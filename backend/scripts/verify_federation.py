@@ -1886,6 +1886,113 @@ async def verify_remote_bot_runtime(
     )
 
 
+async def verify_interactive_history(
+    alpha: httpx.AsyncClient,
+    beta: httpx.AsyncClient,
+    alice: dict[str, str],
+    bob: dict[str, str],
+    channel_ref: str,
+    retained: dict[str, Any],
+) -> None:
+    """Exercise a pre-join gap without enabling or staging a bulk import."""
+    from app.db.models import GuildHistoryImport, Instance
+    from app.federation.guild_pages import CAPABILITY, UNAVAILABLE
+
+    path = f"/api/v1/channels/{channel_ref}"
+    anchor = entity_ref(retained)
+    mid = int(retained["id"])
+    domain = retained["origin_domain"]
+
+    async def grant(enabled: bool) -> None:
+        response = await alpha.put(
+            f"{path}/remote-history-reads", params={"enabled": enabled}, headers=alice
+        )
+        require(
+            response.status_code == 200 and response.json() == {"enabled": enabled},
+            f"interactive history policy failed: {response.status_code} {response.text}",
+        )
+
+    async def read(**params: str) -> httpx.Response:
+        return await beta.get(f"{path}/messages", headers=bob, params=params)
+
+    def unavailable(response: httpx.Response) -> bool:
+        if response.status_code == 503:
+            return UNAVAILABLE in response.text
+        return (
+            response.status_code == 200
+            and bool(response.json())
+            and response.json()[-1].get("history_page_error_code") == UNAVAILABLE
+            and all(entity_ref(item) != anchor for item in response.json())
+        )
+
+    require(
+        unavailable(await read(around=anchor)), "interactive history default did not deny access"
+    )
+    db, sessions = create_engine_and_sessionmaker(BETA_DATABASE_URL)
+    try:
+        async with sessions() as session:
+            peer = await session.get(Instance, domain)
+            if peer is None:
+                raise VerificationFailure("alpha discovery record not found")
+            require(CAPABILITY in peer.capabilities, "guild paging not advertised")
+            original = peer.capabilities.copy()
+            await grant(True)
+            try:
+                # Simulate the stored discovery result of a peer from before paging.
+                peer.capabilities = [cap for cap in original if cap != CAPABILITY]
+                await session.commit()
+                require(
+                    unavailable(await read(around=anchor)),
+                    "missing capability did not preserve gap",
+                )
+            finally:
+                peer.capabilities = original
+                await session.commit()
+            for query in (
+                {"around": anchor},
+                {"before": f"{mid + 1}@{domain}"},
+                {"after": f"{mid - 1}@{domain}"},
+                {"around": anchor},
+            ):
+                response = await read(**query)
+                require(
+                    response.status_code == 200,
+                    f"interactive page failed: {response.status_code} {response.text}",
+                )
+                matches = [item for item in response.json() if entity_ref(item) == anchor]
+                require(
+                    len(matches) == 1
+                    and matches[0]["content"] == retained["content"]
+                    and matches[0].get("history_transient") is True,
+                    "missing or duplicated transient history",
+                )
+            require(
+                await session.get(Message, (mid, domain)) is None,
+                "interactive page persisted a message",
+            )
+            require(
+                not await session.scalar(
+                    select(GuildHistoryImport).where(
+                        GuildHistoryImport.guild_domain == domain,
+                        GuildHistoryImport.guild_id
+                        == select(Channel.guild_id)
+                        .where(
+                            Channel.id == int(retained["channel_id"]),
+                            Channel.origin_domain == domain,
+                        )
+                        .scalar_subquery(),
+                    )
+                ),
+                "interactive page started a bulk import",
+            )
+    finally:
+        await db.dispose()
+        await grant(False)
+    require(
+        unavailable(await read(around=anchor)), "revoked interactive grant still returned history"
+    )
+
+
 async def verify() -> None:
     await seed_user(ALPHA_DATABASE_URL, "alpha.localhost", 9_000_000_000_001, "alice")
     await seed_user(BETA_DATABASE_URL, "beta.localhost", 9_000_000_000_002, "bob")
@@ -2455,6 +2562,9 @@ async def verify() -> None:
                 for item in beta_before_opt_in.json()
             ),
             "history crossed instances while export policy was disabled",
+        )
+        await verify_interactive_history(
+            alpha, beta, alice, bob, channel_ref, retained_before_join.json()
         )
         authoritative_guild = await alpha.get(f"/api/v1/guilds/{guild_ref}", headers=alice)
         require(
