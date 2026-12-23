@@ -67,6 +67,17 @@ scanners:
 		if len(containers) != 2 || containers[1]["name"] != "capacity" {
 			t.Fatal("missing capacity reporter")
 		}
+		// An implicit API version conflicts with the defaulted atomic fieldRef
+		// on a second server-side apply, including the recovery dry run.
+		nodeRef := object{}
+		for _, env := range containers[1]["env"].([]object) {
+			if env["name"] == "CAPACITY_NODE" {
+				nodeRef = env["valueFrom"].(object)["fieldRef"].(object)
+			}
+		}
+		if nodeRef["apiVersion"] != "v1" || nodeRef["fieldPath"] != "spec.nodeName" {
+			t.Fatalf("%s node reference is unsafe for deployment replay", name)
+		}
 		reportMounts := containers[1]["volumeMounts"].([]object)
 		for _, m := range reportMounts {
 			if m["readOnly"] != true {

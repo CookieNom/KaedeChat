@@ -36,7 +36,7 @@ func (r *renderer) capacity(name string, pod object) {
 		"volumeMounts":    mounts,
 		"resources":       object{"requests": object{"cpu": "10m", "memory": "32Mi"}},
 		"securityContext": object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true, "runAsUser": 10001, "runAsGroup": 10001, "capabilities": object{"drop": []string{"ALL"}}},
-		"env":             []object{{"name": "KAEDE_DRAGONFLY_URL_FILE", "value": "/run/secrets/broker"}, {"name": "CAPACITY_NODE", "valueFrom": object{"fieldRef": object{"fieldPath": "spec.nodeName"}}}},
+		"env":             []object{{"name": "KAEDE_DRAGONFLY_URL_FILE", "value": "/run/secrets/broker"}, {"name": "CAPACITY_NODE", "valueFrom": object{"fieldRef": object{"apiVersion": "v1", "fieldPath": "spec.nodeName"}}}},
 	}
 	pod["containers"] = append(pod["containers"].([]object), reporter)
 }
