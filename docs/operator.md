@@ -857,6 +857,10 @@ Set `KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL` and
 `KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL` to cap all remote guilds together.
 Both are optional. Apply the same limits to every writer. Check current use
 before lowering them because the next admission can evict eligible history.
+Run `kaede replica-usage` in the backend container to list paused guilds and
+media reservations. Add proposed limits such as `--total-bytes 549755813888`
+to preview affected guilds without changing data. A shared limit can affect
+every guild in its scope. The report shows the first blocking limit per guild.
 Each total must cover its origin limit, which must cover its guild limit. The ledger counts every
 replicated row; downloaded media counts against
 `KAEDE_MEDIA_REMOTE_CACHE_BYTES` instead. Size PostgreSQL with these minimum

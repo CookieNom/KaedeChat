@@ -25,7 +25,7 @@ from app.bootstrap import (
 )
 from app.core.credentials import preflight_values
 from app.core.migration_safety import migration_plan
-from app.core.settings import get_settings
+from app.core.settings import Settings, get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.db.bot_models import InstanceAdminGrant
 from app.db.models import User
@@ -241,6 +241,44 @@ def retire_key(
                 except IdentityKeyError as exc:
                     raise typer.BadParameter(str(exc)) from exc
                 typer.echo(f"instance signing key retired: {retired.key_id}")
+        finally:
+            await engine.dispose()
+
+    asyncio.run(run())
+
+
+@cli.command("replica-usage")
+def replica_usage(
+    guild_rows: Annotated[int | None, typer.Option(min=1)] = None,
+    guild_bytes: Annotated[int | None, typer.Option(min=1)] = None,
+    origin_rows: Annotated[int | None, typer.Option(min=1)] = None,
+    origin_bytes: Annotated[int | None, typer.Option(min=1)] = None,
+    total_rows: Annotated[int | None, typer.Option(min=1)] = None,
+    total_bytes: Annotated[int | None, typer.Option(min=1)] = None,
+    remote_media_bytes: Annotated[int | None, typer.Option(min=1)] = None,
+) -> None:
+    """Report usage and preview proposed limits without changing any data."""
+    from app.federation.storage_report import storage_report
+
+    proposals = {
+        "federation_replica_max_rows_per_guild": guild_rows,
+        "federation_replica_max_bytes_per_guild": guild_bytes,
+        "federation_replica_max_rows_per_origin": origin_rows,
+        "federation_replica_max_bytes_per_origin": origin_bytes,
+        "federation_replica_max_rows_total": total_rows,
+        "federation_replica_max_bytes_total": total_bytes,
+        "media_remote_cache_bytes": remote_media_bytes,
+    }
+    try:
+        settings = Settings(**{k: v for k, v in proposals.items() if v is not None})
+    except ValueError:
+        raise typer.BadParameter("invalid configuration or incompatible storage limits") from None
+
+    async def run() -> None:
+        engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+        try:
+            async with factory() as session:
+                typer.echo(json.dumps(await storage_report(session, settings)))
         finally:
             await engine.dispose()
 

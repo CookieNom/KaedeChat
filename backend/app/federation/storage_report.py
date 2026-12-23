@@ -1,0 +1,88 @@
+"""Operator-only usage and quota preview. This module never performs eviction."""
+
+from sqlalchemy import exists, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.core.settings import Settings
+from app.db.models import FederationReplicaUsage, Guild, RemoteMediaCache, RemoteMediaOrphan
+from app.federation.replica_storage import ReplicaStorageUsage, replica_storage_quota_violation
+
+
+async def storage_report(session: AsyncSession, settings: Settings) -> dict[str, object]:
+    ledger = FederationReplicaUsage
+    statement = (
+        select(
+            ledger.guild_domain,
+            ledger.guild_id,
+            Guild.sync_status,
+            Guild.sync_error_code,
+            ledger.total_rows,
+            ledger.total_bytes,
+            func.sum(ledger.total_rows).over(partition_by=ledger.guild_domain),
+            func.sum(ledger.total_bytes).over(partition_by=ledger.guild_domain),
+            func.sum(ledger.total_rows).over(),
+            func.sum(ledger.total_bytes).over(),
+        )
+        .join(Guild, (Guild.id == ledger.guild_id) & (Guild.origin_domain == ledger.guild_domain))
+        .order_by(ledger.guild_domain, ledger.guild_id)
+    )
+    guilds = []
+    total_rows = total_bytes = 0
+    for row in await session.execute(statement):
+        domain, guild_id, status, code, *counts = row
+        usage = ReplicaStorageUsage(*(int(n) for n in counts))
+        total_rows, total_bytes = usage.instance_rows, usage.instance_bytes
+        violation = replica_storage_quota_violation(settings, usage)
+        if violation or status == "quota_paused":
+            guilds.append(
+                {
+                    "domain": domain,
+                    "guild_id": str(guild_id),
+                    "rows": usage.guild_rows,
+                    "bytes": usage.guild_bytes,
+                    "paused": status == "quota_paused",
+                    "error_code": code if status == "quota_paused" else None,
+                    "blocked_by": None
+                    if violation is None
+                    else {
+                        "scope": violation.scope,
+                        "resource": violation.resource,
+                        "used": violation.used,
+                        "limit": violation.limit,
+                    },
+                }
+            )
+    # Pending writes and objects awaiting deletion share an orphan ledger.
+    # Do not charge an object twice when it also has a cache reference.
+    cached, pending = (
+        await session.execute(
+            select(
+                select(func.coalesce(func.sum(RemoteMediaCache.size), 0)).scalar_subquery(),
+                select(func.coalesce(func.sum(RemoteMediaOrphan.size), 0))
+                .where(
+                    ~exists(
+                        select(RemoteMediaCache.object_key).where(
+                            RemoteMediaCache.object_key == RemoteMediaOrphan.object_key
+                        )
+                    )
+                )
+                .scalar_subquery(),
+            )
+        )
+    ).one()
+    return {
+        "version": 1,
+        "replicas": {
+            "rows": total_rows,
+            "bytes": total_bytes,
+            "row_limit": settings.federation_replica_max_rows_total,
+            "byte_limit": settings.federation_replica_max_bytes_total,
+            "affected_guilds": guilds,
+        },
+        "remote_media": {
+            "cached_bytes": int(cached),
+            "reserved_or_pending_deletion_bytes": int(pending),
+            "byte_limit": settings.media_remote_cache_bytes,
+            "over_limit": cached + pending > settings.media_remote_cache_bytes,
+        },
+    }

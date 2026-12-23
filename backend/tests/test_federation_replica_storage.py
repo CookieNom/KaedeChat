@@ -499,6 +499,11 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
                 ): before.guild_rows - 1,
             }
         )
+        from app.federation.storage_report import storage_report
+
+        preview = await storage_report(session, configured)
+        assert preview["replicas"]["affected_guilds"][0]["blocked_by"]["scope"] == quota_scope
+        assert await replica_storage_usage(session, guild) == before
         guild.last_event_seq = 500
         guild.next_event_seq = 501
         usage = await admit_replica_storage(session, configured, guild)
