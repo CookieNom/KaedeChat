@@ -923,6 +923,28 @@ back to or re-imported. If not enough can be freed, the guild pauses with
 `KAED_FED_REPLICA_QUOTA_EXCEEDED` until you raise the limit; review the
 origin before raising it much.
 
+#### Physical storage pressure
+
+Run `kaedectl doctor` to see the last capacity samples, worker scratch space,
+reservations and paused guilds. New Compose projects and Kubernetes workloads
+rendered with mounted credentials sample their data volumes every 10 seconds.
+PostgreSQL data and WAL share one volume by default. Use
+`free_bytes_by_device` to avoid counting shared space twice. A reading older
+than 40 seconds is stale. Check the `capacity` container and its broker
+connection if readings are stale or missing. Legacy installations without
+reporters still enforce database and media budgets. New Compose services
+retain three local log files of up to 10 MiB each. On Kubernetes, configure
+container log rotation and disk eviction thresholds on the nodes.
+
+At 10% or 256 MiB free, whichever is greater, the affected volume pauses
+history imports, search indexing or remote media caching. Garage pressure
+also triggers eviction of remote cache entries. At 5% or 128 MiB free on
+PostgreSQL, new replica writes pause. Expand storage or free unrelated space
+and allow two minutes of steady headroom for full recovery. Deleting database
+rows may only free space for reuse inside PostgreSQL. External S3 capacity
+remains unknown. Check the provider quota after a storage error. Cache writes
+retry after a five-minute cooldown on a quota error.
+
 #### Federated media
 
 | Variable | Default |

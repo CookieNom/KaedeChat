@@ -393,6 +393,7 @@ class Settings(PhotoDNASettings):
 
     # Persistence and queues
     database_url: SecretStr
+    capacity_protection_enabled: bool = False
     dragonfly_url: SecretStr
 
     # Message search. Meilisearch is an internal, rebuildable projection; SQL

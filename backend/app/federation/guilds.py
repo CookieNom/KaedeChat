@@ -134,6 +134,7 @@ from app.federation.relationships import (
 from app.federation.replica_storage import (
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
+    grows_replica,
     mark_replica_capacity_paused,
     mark_replica_quota_paused,
     reconcile_replica_storage,
@@ -5342,6 +5343,8 @@ async def synchronize_guild(
     guild_origin = guild.origin_domain
     applied: list[Message] = []
 
+    growing = False
+
     async def pause_for_quota(exc: FederationReplicaQuotaExceeded) -> list[Message]:
         await session.rollback()
         await mark_replica_quota_paused(
@@ -5519,6 +5522,7 @@ async def synchronize_guild(
             ):
                 await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
             for event in validated_events:
+                growing = growing or grows_replica(event["type"])
                 if event.get("type") in {"guild.message.create", "guild.message.committed"}:
                     message = await apply_guild_message_event(session, settings, guild, event)
                     if message is not None:
@@ -5552,7 +5556,7 @@ async def synchronize_guild(
             guild.sync_status = "ready"
             guild.unavailable = False
             try:
-                await admit_replica_storage(session, settings, guild)
+                await admit_replica_storage(session, settings, guild, growing=growing)
             except FederationReplicaQuotaExceeded as exc:
                 return await pause_for_quota(exc)
             return applied
@@ -7020,5 +7024,5 @@ async def apply_guild_snapshot(
         # structural upsert. Authority versions are the final public tokens.
         resource.updated_at = version
     await reconcile_replica_storage(session, guild.id, guild.origin_domain)
-    await admit_replica_storage(session, settings, guild)
+    await admit_replica_storage(session, settings, guild, growing=True)
     return guild

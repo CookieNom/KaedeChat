@@ -61,6 +61,24 @@ scanners:
 			workloads[name] = item["spec"].(object)
 		}
 	}
+	for _, name := range []string{"postgres", "garage"} {
+		pod := workloads[name]["template"].(object)["spec"].(object)
+		containers := pod["containers"].([]object)
+		if len(containers) != 2 || containers[1]["name"] != "capacity" {
+			t.Fatal("missing capacity reporter")
+		}
+		reportMounts := containers[1]["volumeMounts"].([]object)
+		for _, m := range reportMounts {
+			if m["readOnly"] != true {
+				t.Fatal("reporter can modify data")
+			}
+		}
+		for _, m := range containers[0]["volumeMounts"].([]object) {
+			if m["name"] == "capacity-credentials" {
+				t.Fatal("database received broker credential")
+			}
+		}
+	}
 	for _, name := range []string{"api", "gateway", "worker-notify", "worker-general", "worker-media", "photodna", "scheduler", "migrate", "preflight", "storage-init"} {
 		if workloads[name] == nil {
 			t.Fatalf("missing %s", name)

@@ -56,6 +56,7 @@ from app.chat.payloads import (
     user_payload,
 )
 from app.chat.permissions import require_can_manage_expression, require_permissions
+from app.core.capacity import cache_pressure, scratch_paused
 from app.core.metrics import increment_metric
 from app.core.permission_contract import required_permissions
 from app.core.rate_limits import CLIENT_RATE_LIMITS, enforce_client_rate_limit
@@ -2358,6 +2359,8 @@ async def cache_remote_media(
         origin_domain=origin_domain,
         attachment_id=attachment_id,
     )
+    if scratch_paused(settings) or await cache_pressure(settings):
+        raise HTTPException(status_code=503, detail={"code": "MEDIA_STORAGE_UNAVAILABLE"})
     with tempfile.NamedTemporaryFile(
         prefix="kaede-remote-media-", suffix=".spool", delete=False
     ) as temporary:

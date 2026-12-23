@@ -10,6 +10,7 @@ import resource
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
+from dataclasses import asdict
 from typing import Any, cast
 
 from redis.asyncio import Redis
@@ -18,6 +19,7 @@ from taskiq import AckableMessage, NoResultError, SimpleRetryMiddleware, TaskiqM
 from taskiq.message import BrokerMessage
 from taskiq_redis import RedisStreamBroker
 
+from app.core.capacity import scratch_reading
 from app.core.retry import retry_delay
 from app.core.worker_health import HEARTBEAT_SECONDS
 from app.core.worker_roles import TASK_ROLES, WorkerRouting
@@ -79,8 +81,10 @@ class WorkerBroker(RedisStreamBroker):
         return f"{self.prefix}:ready:{self.consumer_name}"
 
     async def _refresh_readiness(self) -> None:
+        scratch = scratch_reading()
         payload = json.dumps(
             {
+                "scratch": asdict(scratch) if scratch else {"state": "unknown"},
                 "roles": sorted(self.routing.roles),
                 "legacy": self.routing.consume_legacy,
                 "publish_roles": self.routing.publish_roles,

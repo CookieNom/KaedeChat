@@ -30,6 +30,7 @@ func KubernetesWithFiles(s *cfg.Snapshot, opt Options) (object, error) {
 	if s.Config.Scanners["photodna"].Mode == "dedicated" {
 		values["KAEDE_PHOTODNA_SCANNER_URL"] = "http://photodna:8310"
 	}
+	values["KAEDE_CAPACITY_PROTECTION_ENABLED"] = "true"
 	return kubernetes(values, opt, s)
 }
 
@@ -91,6 +92,15 @@ func sortedKeys[V any](m map[string]V) []string {
 func (r *renderer) consumers(target string, roles []string) []string {
 	if r.snapshot == nil {
 		return roles
+	}
+	if target == "dragonfly" {
+		roles = append(roles, "postgres")
+		if r.values["KAEDE_MEDIA_STORAGE_BACKEND"] == "garage" {
+			roles = append(roles, "garage")
+		}
+		if r.search {
+			roles = append(roles, "meilisearch")
+		}
 	}
 	if r.dedicated && target == "dragonfly" {
 		roles = append(roles, "photodna")

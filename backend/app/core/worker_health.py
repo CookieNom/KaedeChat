@@ -17,6 +17,7 @@ async def worker_status(
 ) -> dict[str, object]:
     """Use a client with decoded responses. Never fetch a job body."""
     counts: Counter[str] = Counter()
+    scratch = []
     legacy_consumers = 0
     legacy_publishers = 0
     async for key in client.scan_iter(match=f"{prefix}:ready:*", count=256):
@@ -24,6 +25,7 @@ async def worker_status(
         if not value:
             continue
         worker = json.loads(value)
+        scratch.append(worker.get("scratch", {"state": "unknown"}))
         if worker["legacy"]:
             legacy_consumers += 1
         if not worker["publish_roles"]:
@@ -52,6 +54,7 @@ async def worker_status(
         "missing_roles": missing,
         "unsafe_streams": stranded,
         "streams": queues,
+        "worker_scratch": scratch,
         "legacy_consumers": legacy_consumers,
         "scheduler_route": scheduler,
         "legacy_drained": routing.publish_roles

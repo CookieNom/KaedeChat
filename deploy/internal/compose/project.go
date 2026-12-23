@@ -73,6 +73,7 @@ func (b *builder) service(name, image string) object {
 		svc = object{"restart": "unless-stopped"}
 		b.services[name] = svc
 	}
+	svc["logging"] = object{"driver": "local", "options": object{"max-size": "10m", "max-file": "3"}}
 	svc["image"] = b.image(image)
 	if b.AllowLocalImages {
 		svc["pull_policy"] = "never"

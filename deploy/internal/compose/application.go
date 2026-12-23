@@ -27,6 +27,7 @@ func (b *builder) hostPath(svc object, key, target string, dir bool) {
 	bind(svc, escape(src), target)
 }
 func (b *builder) application() {
+	b.capacity()
 	pools := b.s.Config.Workers
 	if len(pools) > 0 {
 		var roles []string

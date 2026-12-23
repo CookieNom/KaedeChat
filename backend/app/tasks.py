@@ -64,6 +64,7 @@ from app.chat.presence_control import (
     seed_presence_transitions,
 )
 from app.core.cache_warmup import warm_identify_cache
+from app.core.capacity import imports_paused, scratch_paused, search_paused
 from app.core.credentials import read_credential
 from app.core.logging import configure_logging
 from app.core.metrics import observed_job
@@ -2023,6 +2024,8 @@ async def search_index_sweep() -> int:
                 return 0
             try:
                 await purge_index_for_encryption_transition(session, settings)
+                if await search_paused(settings):
+                    return 0
                 await seed_search_backfill(session, settings)
                 return await process_search_outbox(session, settings)
             except SearchUnavailable:
@@ -2388,7 +2391,7 @@ async def federation_history_sync_guild(
 @observed_job("federation.history_sweep")
 async def federation_history_sweep() -> int:
     settings = get_settings()
-    if not settings.federation_history_import_enabled:
+    if not settings.federation_history_import_enabled or await imports_paused(settings):
         return 0
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
@@ -2798,7 +2801,7 @@ async def _video_worker(settings: Settings) -> None:
     try:
         while True:
             try:
-                if not await work_one(factory, settings, notify):
+                if scratch_paused(settings) or not await work_one(factory, settings, notify):
                     await asyncio.sleep(2)
             except Exception:
                 log.exception("video_queue_poll_failed")

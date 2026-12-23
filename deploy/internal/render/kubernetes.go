@@ -266,6 +266,7 @@ func (r *renderer) add(w workload) rendered {
 		pod["volumes"] = volumes
 		c["volumeMounts"] = mounts
 	}
+	r.capacity(name, pod)
 	if len(w.ports) > 0 {
 		var cp, sp []object
 		for _, port := range w.ports {

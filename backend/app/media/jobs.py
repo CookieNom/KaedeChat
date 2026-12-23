@@ -11,6 +11,7 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.capacity import cache_pressure
 from app.core.settings import Settings
 from app.core.snowflake import SnowflakeGenerator
 from app.db.bot_models import AbuseReport
@@ -864,7 +865,11 @@ async def enforce_remote_cache_limit(session: AsyncSession, settings: Settings) 
     # Admission never permits the cache to cross the hard ceiling. Evict to a
     # low-water mark so a cache already at the ceiling actually makes room for
     # the request that scheduled this sweep instead of waiting for TTL expiry.
-    low_water_bytes = settings.media_remote_cache_bytes * 9 // 10
+    low_water_bytes = (
+        0
+        if await cache_pressure(settings, eviction=True)
+        else settings.media_remote_cache_bytes * 9 // 10
+    )
     if total_after_expiry > low_water_bytes:
         overflow = list(
             await session.scalars(

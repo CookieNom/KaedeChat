@@ -11,6 +11,7 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from app.core.capacity import monitored_readings, provider_state
 from app.core.settings import get_settings
 from app.db.models import (
     FederationOutbox,
@@ -273,5 +274,26 @@ async def render_metrics(redis: Redis, sessionmaker: async_sessionmaker[AsyncSes
                     labels=labels,
                 ),
             ]
+        )
+    if getattr(settings, "capacity_protection_enabled", False):
+        for resource, row in (await monitored_readings(settings)).items():
+            labels = {"resource": resource}
+            state = row.state if row else "unknown"
+            lines.append(_sample("kaede_capacity_state", 1, labels={**labels, "state": state}))
+            if row:
+                lines.append(
+                    _sample(
+                        "kaede_capacity_sample_timestamp_seconds", row.sampled_at, labels=labels
+                    )
+                )
+                if state != "stale":
+                    lines.append(
+                        _sample("kaede_capacity_free_bytes", row.free_bytes, labels=labels)
+                    )
+                    lines.append(
+                        _sample("kaede_capacity_free_percent", row.free_percent, labels=labels)
+                    )
+        lines.append(
+            _sample("kaede_capacity_provider", 1, labels={"state": await provider_state(settings)})
         )
     return "\n".join(lines) + "\n"

@@ -30,6 +30,7 @@ from app.chat.poll_results import (
     POLL_RESULT_MESSAGE_TYPE,
     validate_poll_result_wire_body,
 )
+from app.core.capacity import imports_paused
 from app.core.channel_types import GUILD_MESSAGE_CHANNEL_TYPES, is_message_capable_channel_type
 from app.core.permissions import Permission
 from app.core.settings import Settings
@@ -1794,6 +1795,13 @@ def _validate_history_message(
     return message_id, validated
 
 
+async def check_import_capacity(settings: Settings) -> None:
+    if await imports_paused(settings):
+        raise FederatedHistorySyncError(
+            HISTORY_TEMPORARILY_UNAVAILABLE_CODE, retryable=True, retry_after_ms=60_000
+        )
+
+
 async def _stage_history_pages(
     session: AsyncSession,
     settings: Settings,
@@ -1838,6 +1846,7 @@ async def _stage_history_pages(
         elif channel_state.upper_bound_id != upper_bound:
             raise ValueError("historical channel grant changed while resuming")
         while not channel_state.complete:
+            await check_import_capacity(settings)
             cache_floor = guild.replica_evicted_through_id
             if cache_floor is not None and (
                 upper_bound <= cache_floor
@@ -2355,6 +2364,7 @@ async def _reconcile_history_delta(
         )
         raise FederatedHistoryLimitExceeded(resource)
     for _page in range(request_limit):
+        await check_import_capacity(settings)
         remaining_time = deadline - time.monotonic()
         if remaining_time <= 0:
             raise FederatedHistoryLimitExceeded("duration")
@@ -3031,6 +3041,7 @@ async def _merge_history_import(
     imported = 0
     cursor = reconciled_seq
     while True:
+        await check_import_capacity(settings)
         if time.monotonic() >= deadline:
             raise FederatedHistoryLimitExceeded("duration")
         try:
@@ -3087,6 +3098,7 @@ async def request_and_import_history(
         tombstone_delivery_wakes = set()
     if not settings.federation_history_import_enabled or guild.origin_domain == settings.domain:
         return 0
+    await check_import_capacity(settings)
     if not await eligible_history_channels(session, guild, user):
         return 0
     peer = await ensure_peer(session, settings, guild.origin_domain)

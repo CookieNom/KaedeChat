@@ -481,6 +481,7 @@ from app.federation.replica_storage import (
     REPLICA_QUOTA_ERROR_CODE,
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
+    grows_replica,
     mark_replica_capacity_paused,
     mark_replica_quota_paused,
 )
@@ -6874,7 +6875,12 @@ async def process_event(
         else:
             raise ValueError("unsupported event type")
         if replicated_guild is not None and replicated_guild not in session.deleted:
-            await admit_replica_storage(session, settings, replicated_guild)
+            await admit_replica_storage(
+                session,
+                settings,
+                replicated_guild,
+                growing=grows_replica(envelope.type),
+            )
         if terminal_room_ref is not None:
             if terminal_room_incoming_generation is None or terminal_room_signing_key_id is None:
                 raise RuntimeError("terminal room verification state disappeared")

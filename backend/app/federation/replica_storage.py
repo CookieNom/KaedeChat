@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
+from app.core.capacity import replica_writes_paused
 from app.core.settings import Settings
 from app.db.base import Base
 from app.db.models import (
@@ -271,10 +272,17 @@ async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaS
     )
 
 
+def grows_replica(event_type: str) -> bool:
+    # Access revocations, moderation and deletions must still propagate.
+    return event_type != "guild.ban.add" and event_type.endswith((".create", ".add", ".committed"))
+
+
 async def admit_replica_storage(
     session: AsyncSession,
     settings: Settings,
     guild: Guild,
+    *,
+    growing: bool = False,
 ) -> ReplicaStorageUsage:
     """Fence and admit the trigger-accounted state in the current transaction.
 
@@ -287,6 +295,8 @@ async def admit_replica_storage(
 
     if guild.origin_domain == settings.domain:
         return ReplicaStorageUsage(0, 0, 0, 0, 0, 0)
+    if growing and await replica_writes_paused(settings):
+        raise FederationReplicaQuotaExceeded("physical", "replica_writes", 1, 0)
     if guild.sync_error_code == REPLICA_QUOTA_ERROR_CODE and guild.sync_status != "quota_paused":
         # A replaying live event may already have restored ``ready`` before
         # admission. Clear the old pause marker before the first flush so the

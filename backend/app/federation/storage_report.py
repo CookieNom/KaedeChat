@@ -3,6 +3,7 @@
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.capacity import capacity_report
 from app.core.settings import Settings
 from app.db.models import FederationReplicaUsage, Guild, RemoteMediaCache, RemoteMediaOrphan
 from app.federation.replica_storage import ReplicaStorageUsage, replica_storage_quota_violation
@@ -72,6 +73,7 @@ async def storage_report(session: AsyncSession, settings: Settings) -> dict[str,
     ).one()
     return {
         "version": 1,
+        "capacity": await capacity_report(settings),
         "replicas": {
             "rows": total_rows,
             "bytes": total_bytes,

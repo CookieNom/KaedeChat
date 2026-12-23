@@ -13,7 +13,8 @@ from xml.etree import ElementTree
 
 import httpx
 
-from app.core.settings import StorageSettings, valid_url_host
+from app.core.capacity import provider_full
+from app.core.settings import Settings, StorageSettings, valid_url_host
 
 S3_SERVICE = "s3"
 EMPTY_SHA256 = hashlib.sha256(b"").hexdigest()
@@ -170,6 +171,25 @@ class S3Storage:
         self.region = settings.media_s3_region
         self.addressing_style = settings.media_s3_addressing_style
         self.storage_backend = settings.media_storage_backend
+        self._capacity_settings = settings if isinstance(settings, Settings) else None
+
+    async def _check_put(self, response: httpx.Response) -> None:
+        if response.status_code in {200, 201, 204}:
+            return
+        if self._capacity_settings and (
+            response.status_code == 507
+            or any(
+                token in response.content[:4096]
+                for token in (
+                    b"<Code>QuotaExceeded</Code>",
+                    b"<Code>StorageQuotaExceeded</Code>",
+                    b"<Code>InsufficientStorage</Code>",
+                    b"<Code>MaxStorageExceeded</Code>",
+                )
+            )
+        ):
+            await provider_full(self._capacity_settings)
+        raise StorageError(f"object PUT failed with status {response.status_code}")
 
     def presign(
         self,
@@ -448,8 +468,7 @@ class S3Storage:
                 response = await client.put(target.url, headers=headers, content=body)
         except httpx.HTTPError as exc:
             raise StorageError("object PUT request failed") from exc
-        if response.status_code not in {200, 201, 204}:
-            raise StorageError(f"object PUT failed with status {response.status_code}")
+        await self._check_put(response)
 
     async def put_file(
         self,
@@ -483,8 +502,7 @@ class S3Storage:
                 response = await client.put(target.url, headers=headers, content=body())
         except httpx.HTTPError as exc:
             raise StorageError("object PUT request failed") from exc
-        if response.status_code not in {200, 201, 204}:
-            raise StorageError(f"object PUT failed with status {response.status_code}")
+        await self._check_put(response)
 
     async def delete(self, bucket: str, key: str) -> None:
         target = _target(self.endpoint, bucket, key, self.addressing_style)

@@ -1,0 +1,127 @@
+import json
+import os
+from dataclasses import asdict
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from app.core import capacity
+from app.federation.history import FederatedHistorySyncError, check_import_capacity
+from app.federation.replica_storage import FederationReplicaQuotaExceeded, admit_replica_storage
+from app.media.storage import S3Storage, StorageError
+
+from .test_settings import settings
+
+
+def test_pressure_recovery_requires_contiguous_headroom(tmp_path, monkeypatch):
+    used = SimpleNamespace(f_blocks=10_000, f_frsize=1 << 20, f_bavail=400)
+    monkeypatch.setattr(capacity.os, "statvfs", lambda _: used)
+    row = capacity.measure(tmp_path, 100)
+    assert row.state == "critical"
+    used.f_bavail = 2000
+    for t in range(110, 180, 10):
+        row = capacity.measure(tmp_path, t, row)
+    assert row.state == "low"
+    used.f_bavail = 900
+    row = capacity.measure(tmp_path, 180, row)
+    used.f_bavail = 2000
+    for t in range(190, 310, 10):
+        row = capacity.measure(tmp_path, t, row)
+        assert row.state == "low"
+    row = capacity.measure(tmp_path, 310, row)
+    assert row.state == "normal"
+    assert capacity.measure(tmp_path, 400, row).state == "critical"
+
+
+async def test_real_measurements_and_independent_pressure(redis_scope, tmp_path, monkeypatch):
+    redis, key = redis_scope
+    monkeypatch.setattr(capacity, "PREFIX", key + ":")
+    conf = settings(capacity_protection_enabled=True, dragonfly_url=os.environ["TEST_REDIS_URL"])
+    assert await capacity.replica_writes_paused(conf)
+    assert await capacity.cache_pressure(conf)
+    assert not await capacity.cache_pressure(conf, eviction=True)
+    await capacity.sample(
+        redis,
+        {
+            "postgres": str(tmp_path),
+            "wal": str(tmp_path),
+            "garage": str(tmp_path),
+            "garage_meta": str(tmp_path),
+        },
+    )
+    report = await capacity.capacity_report(conf)
+    assert await capacity.check_samples(redis, {"postgres": str(tmp_path), "wal": str(tmp_path)})
+    assert len(report["free_bytes_by_device"]) == 1
+    assert report["resources"]["wal"]["total_bytes"] > 0
+    assert report["resources"]["postgres"]["free_percent"] >= 0
+    if os.stat("/dev").st_dev != tmp_path.stat().st_dev:
+        await capacity.sample(redis, {"garage": "/dev", "garage_meta": "/dev"})
+        assert len((await capacity.capacity_report(conf))["free_bytes_by_device"]) == 2
+    now, _ = await redis.time()
+
+    async def put(resource, state, free, age=0):
+        row = capacity.Reading(
+            "pg" if resource in capacity.DATABASE else "objects",
+            now - age,
+            free << 20,
+            10_000 << 20,
+            state,
+        )
+        await redis.set(capacity.PREFIX + resource, json.dumps(asdict(row)))
+
+    for resource in (*capacity.DATABASE, *capacity.GARAGE):
+        await put(resource, "normal", 5000)
+    report = await capacity.capacity_report(conf)
+    assert len(report["free_bytes_by_device"]) == 2
+    assert not await capacity.replica_writes_paused(conf)
+    await put("wal", "low", 600)
+    assert not await capacity.replica_writes_paused(conf)
+    with pytest.raises(FederatedHistorySyncError) as exc:
+        await check_import_capacity(conf)
+    assert exc.value.retryable
+    assert not await capacity.cache_pressure(conf)
+    await put("wal", "critical", 400)
+    session = AsyncMock()
+    with pytest.raises(FederationReplicaQuotaExceeded):
+        await admit_replica_storage(
+            session, conf, SimpleNamespace(origin_domain="remote.example"), growing=True
+        )
+    session.flush.assert_not_awaited()
+    await put("garage", "low", 700)
+    assert await capacity.cache_pressure(conf, eviction=True)
+    await put("garage", "normal", 4000, capacity.STALE + 1)
+    assert await capacity.cache_pressure(conf)
+    assert not await capacity.cache_pressure(conf, eviction=True)
+    assert not await capacity.check_samples(redis, {"garage": str(tmp_path)})
+    assert (await capacity.capacity_report(conf))["resources"]["garage"]["state"] == "stale"
+    await redis.set(capacity.PREFIX + "postgres", "bad data")
+    assert await capacity.replica_writes_paused(conf)
+
+
+async def test_provider_quota_does_not_infer_host_space(redis_scope, monkeypatch):
+    redis, key = redis_scope
+    monkeypatch.setattr(capacity, "PREFIX", key + ":")
+    conf = settings(
+        capacity_protection_enabled=True,
+        dragonfly_url=os.environ["TEST_REDIS_URL"],
+        media_storage_backend="s3",
+        media_s3_endpoint="https://objects.example.com",
+        media_public_base_url="https://objects.example.com",
+    )
+    storage = S3Storage(conf)
+    report = await capacity.capacity_report(conf)
+    assert "garage" not in report["resources"]
+    assert report["provider_capacity"] == "unknown"
+    with pytest.raises(StorageError):
+        await storage._check_put(httpx.Response(403, content=b"<Code>AccessDenied</Code>"))
+    assert not await capacity.cache_pressure(conf)
+    with pytest.raises(StorageError):
+        await storage._check_put(
+            httpx.Response(403, content=b"<Error><Code>QuotaExceeded</Code></Error>")
+        )
+    assert await capacity.cache_pressure(conf)
+    assert await capacity.cache_pressure(conf, eviction=True)
+    assert 0 < await redis.ttl(capacity.PREFIX + capacity.PROVIDER) <= 300
+    assert (await capacity.capacity_report(conf))["provider_capacity"] == "quota_exceeded"

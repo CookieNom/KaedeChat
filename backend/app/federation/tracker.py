@@ -916,7 +916,7 @@ async def apply_tracker_snapshot(
                 updated_at=datetime.fromisoformat(str(raw["updated_at"])),
             )
         )
-    await admit_replica_storage(session, settings, guild)
+    await admit_replica_storage(session, settings, guild, growing=True)
     return board
 
 

@@ -5390,7 +5390,7 @@ async def proxy_remote_guild_message_create(
             response_status.status_code = status.HTTP_202_ACCEPTED
             return {"status": "queued", "client_nonce": payload.client_nonce}
         try:
-            await admit_replica_storage(session, settings, live_guild)
+            await admit_replica_storage(session, settings, live_guild, growing=True)
         except FederationReplicaQuotaExceeded as exc:
             guild_id = live_guild.id
             guild_domain = live_guild.origin_domain

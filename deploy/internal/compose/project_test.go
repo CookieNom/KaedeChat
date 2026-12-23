@@ -145,10 +145,25 @@ func TestComposeConfig(t *testing.T) {
 					Ports       []any
 					Environment settings
 					Secrets     []object
+					Volumes     []object
 				}
 			}
 			if err = json.Unmarshal(out, &result); err != nil {
 				t.Fatal(err)
+			}
+			probe := result.Services["capacity"]
+			if len(probe.Secrets) != 1 || probe.Environment["KAEDE_DRAGONFLY_URL_FILE"] == "" || result.Services["worker"].Environment["KAEDE_CAPACITY_PROTECTION_ENABLED"] != "true" {
+				t.Fatal("missing broker-only capacity probe")
+			}
+			targets := map[string]bool{}
+			for _, mount := range probe.Volumes {
+				if mount["read_only"] != true || mount["type"] != "volume" {
+					t.Fatal("unsafe capacity mount")
+				}
+				targets[mount["source"].(string)] = true
+			}
+			if !targets["postgres-data"] || targets["garage-meta"] != (mode != "external") || targets["garage-data"] != (mode != "external") || targets["meilisearch-data"] != (mode == "full") {
+				t.Fatalf("incorrect probe mounts %v", targets)
 			}
 			if result.Name != p.Name {
 				t.Fatal("project identity changed")
