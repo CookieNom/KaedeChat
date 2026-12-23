@@ -94,3 +94,6 @@ func (s *Snapshot) Modified() bool {
 	data, err := s.Config.YAML()
 	return err != nil || sha256.Sum256(data) != s.original
 }
+
+// ReadPrivate rejects links and verifies the operator's access controls.
+func ReadPrivate(path string) ([]byte, error) { return private(path) }

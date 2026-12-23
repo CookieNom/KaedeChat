@@ -30,6 +30,16 @@ env:
   RUST_VERSION: "1.97.1"
 
 jobs:
+  windows-credential-store:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+      - run: go test -mod=readonly -count=1 ./internal/config
+        working-directory: deploy
+      - run: go build -mod=readonly ./cmd/kaedectl
+        working-directory: deploy
+
   infrastructure-helper:
     runs-on: ubuntu-24.04
     timeout-minutes: 15

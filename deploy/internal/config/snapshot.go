@@ -196,24 +196,8 @@ func Load(path string) (*Config, error) {
 	return Parse(data)
 }
 
-func check(path string, dir bool) error {
-	info, err := os.Lstat(path)
-	if err != nil {
-		return err
-	}
-	if (dir && (!info.IsDir() || info.Mode().Perm() != 0700)) || (!dir && (!info.Mode().IsRegular() || info.Mode().Perm() != 0600)) || !owned(info) {
-		return errors.New("unsafe installation file ownership, permissions or link")
-	}
-	return nil
-}
-func private(path string) ([]byte, error) {
-	if err := check(path, false); err != nil {
-		return nil, err
-	}
-	return os.ReadFile(path)
-}
 func makeDir(path string) error {
-	if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
+	if err := privateDir(path); err != nil && !os.IsExist(err) {
 		return err
 	}
 	return check(path, true)
@@ -338,7 +322,7 @@ func atomic(path string, data []byte) error {
 	if err := check(path, false); err != nil && !os.IsNotExist(err) {
 		return err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".staging-*")
+	f, err := stageFile(filepath.Dir(path))
 	if err != nil {
 		return err
 	}
@@ -418,10 +402,10 @@ func (s *Snapshot) Save(path string) error {
 		return err
 	}
 	base := filepath.Join(root, "revisions", rev)
-	if err = os.Mkdir(base, 0700); err != nil {
+	if err = privateDir(base); err != nil {
 		return err
 	}
-	if err = os.Mkdir(filepath.Join(base, "secrets"), 0700); err != nil {
+	if err = privateDir(filepath.Join(base, "secrets")); err != nil {
 		return err
 	}
 	for _, ref := range s.Config.Credentials {

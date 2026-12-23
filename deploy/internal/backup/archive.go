@@ -46,7 +46,7 @@ func Keygen(path string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	out, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
+	out, err := config.CreatePrivate(path)
 	if err != nil {
 		return "", err
 	}
@@ -178,10 +178,10 @@ type opened struct {
 func readSet(path, identity, dest string) (opened, error) {
 	var out opened
 	info, err := os.Lstat(identity)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+	if err != nil || !info.Mode().IsRegular() || info.Size() > 4096 {
 		return out, errors.New("use a private age identity file with mode 0600")
 	}
-	raw, err := os.ReadFile(identity)
+	raw, err := config.ReadPrivate(identity)
 	if err != nil {
 		return out, err
 	}
