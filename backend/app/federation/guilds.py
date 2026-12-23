@@ -3324,17 +3324,22 @@ async def _apply_poll_vote_mutation(
             or (channel.guild_id, channel.guild_domain) != (guild.id, guild.origin_domain)
         ):
             raise ValueError("poll vote mutation references the wrong guild or channel")
-    if message is not None and user is not None:
-        poll = await session.get(Poll, message_ref)
-        answer = await session.get(PollAnswer, (*message_ref, answer_id))
+    if message is not None and user is not None and added:
         membership = await session.get(
             GuildMember,
             (guild.id, guild.origin_domain, user_ref[0], user_ref[1]),
         )
-        if poll is None or answer is None or added and membership is None:
+        if membership is None or message.deleted_at is not None:
+            raise ValueError("poll vote mutation references a missing member or deleted message")
+    # A checkpoint has no Poll or PollAnswer. Dispatch the signed change to
+    # readers of the transient page without inventing durable vote state.
+    if message is not None and user is not None and not message.history_checkpoint:
+        poll = await session.get(Poll, message_ref)
+        answer = await session.get(PollAnswer, (*message_ref, answer_id))
+        if poll is None or answer is None:
             raise ValueError("poll vote mutation references the wrong guild or answer")
         if added:
-            if message.deleted_at is not None or poll.finalized_at is not None:
+            if poll.finalized_at is not None:
                 raise ValueError("poll vote mutation references a closed poll")
             if not poll.allow_multiselect and await session.scalar(
                 select(
@@ -4674,6 +4679,11 @@ async def apply_guild_mutation_event(
                 ):
                     content = dict(content)
                     content["message"] = safety_projection(raw_message)
+                elif getattr(message, "history_checkpoint", False):
+                    # Selective creates can omit the original sticker, poll,
+                    # attachments and TTS marker. Keep the checkpoint sparse.
+                    if message.deleted_at is not None:
+                        raise ValueError("cannot edit a deleted checkpoint")
                 elif thread_attached:
                     incoming_flags = _bounded_event_int(raw_message.get("flags"), "message flags")
                     attached_thread = await session.get(Channel, message_ref)
@@ -4959,7 +4969,17 @@ async def apply_guild_mutation_event(
             "channel_id": str(context.get("channel_id", "")),
             "channel_domain": str(context.get("channel_domain", "")),
         }
-        if event_type.endswith("update") and isinstance(content.get("message"), dict):
+        if (
+            event_type.endswith("update")
+            and message is not None
+            and getattr(message, "history_checkpoint", False)
+        ):
+            dispatch.update(
+                channel_id=str(message.channel_id),
+                channel_domain=message.channel_domain,
+                history_checkpoint=True,
+            )
+        elif event_type.endswith("update") and isinstance(content.get("message"), dict):
             dispatch.update(content["message"])
         elif message is not None and getattr(message, "safety_state", None) == "removed":
             from app.chat.payloads import message_payload

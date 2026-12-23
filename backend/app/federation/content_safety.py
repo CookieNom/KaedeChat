@@ -215,6 +215,16 @@ async def apply_safety_update(
     if release:
         if message.deleted_at is not None or raw.get("safety_locked") is not False:
             raise ValueError("invalid safety release")
+        if getattr(message, "history_checkpoint", False):
+            # A release restores permission to fetch the current page, never
+            # a durable local copy of the body or its attachments.
+            message.content = None
+            message.safety_state = None
+            message.safety_reason = None
+            message.edited_at = edited_at
+            message.safety_updated_at = transition_at
+            await project_safety(session, settings, message, "released")
+            return True
         from app.chat.message_references import validate_message_reference_projection
         from app.federation.message_content import (
             add_poll_projection,

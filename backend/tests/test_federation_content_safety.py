@@ -67,8 +67,10 @@ def test_signed_safety_projection_discards_every_embedded_content_source():
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("encrypted", [False, True])
-async def test_authority_can_release_pending_but_never_restore_confirmed(monkeypatch, encrypted):
+@pytest.mark.parametrize("encrypted,checkpoint", [(False, False), (True, False), (False, True)])
+async def test_authority_can_release_pending_but_never_restore_confirmed(
+    monkeypatch, encrypted, checkpoint
+):
     _, channel, actor, message = mutation_objects()
     channel.encryption_mode = "plaintext"
     channel.encryption_policy_generation = 0
@@ -96,6 +98,7 @@ async def test_authority_can_release_pending_but_never_restore_confirmed(monkeyp
             event_timestamp_ms=event_ms,
         )
 
+    message.history_checkpoint = checkpoint
     pending = projection(message, "pending_review")
     fractional_time = datetime.fromtimestamp((event_ms + 1000) / 1000, UTC) + timedelta(
         microseconds=500
@@ -127,10 +130,15 @@ async def test_authority_can_release_pending_but_never_restore_confirmed(monkeyp
     channel.encryption_epoch = 9
     channel.encryption_group_id = "current-group"
     await apply(release)
-    assert message.safety_state is None and message.content == release["content"]
-    assert message.encryption_policy_generation == (1 if encrypted else 0)
-    assert message.encryption_epoch == (1 if encrypted else None)
-    assert message.edited_at is None and message.mention_user_refs == release["mention_user_refs"]
+    assert message.safety_state is None and message.edited_at is None
+    if checkpoint:
+        assert message.content is None and message.e2ee is None
+        assert message.mention_user_refs == []
+    else:
+        assert message.content == release["content"]
+        assert message.encryption_policy_generation == (1 if encrypted else 0)
+        assert message.encryption_epoch == (1 if encrypted else None)
+        assert message.mention_user_refs == release["mention_user_refs"]
     assert published.await_args.args[-1] == "released"
     released_at = message.safety_updated_at
     old_pending = projection(message, "pending_review")

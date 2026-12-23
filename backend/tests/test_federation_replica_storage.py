@@ -728,12 +728,19 @@ async def test_concurrent_origins_cannot_spend_same_capacity(postgres_schema, mo
 
 
 @pytest.mark.asyncio
-async def test_checkpoint_preserves_order_and_mentions_without_payload(postgres_schema, migrate_to):
+@pytest.mark.parametrize("delivery", ["proxy", "selective"])
+async def test_checkpoint_preserves_order_and_mentions_without_payload(
+    postgres_schema, migrate_to, delivery
+):
     from sqlalchemy import text
 
     from app.db.models import MessageProjection
     from app.federation.cache_policy import Limits
-    from app.federation.guilds import GuildSequenceGap, apply_guild_redaction_event
+    from app.federation.guilds import (
+        GuildSequenceGap,
+        apply_guild_mutation_event,
+        apply_guild_redaction_event,
+    )
     from app.federation.replica_storage import grows_replica
     from app.federation.rolling_cache import policy_change
     from app.federation.subscriptions import minimal_checkpoint, minimal_redaction
@@ -753,7 +760,9 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(postgres_
             await policy_change(
                 session, quota_settings(), "42@remote.example", Limits(delivery="proxy"), None
             )
-        await session.execute(text("UPDATE channels SET federation_delivery='proxy' WHERE id=10"))
+        await session.execute(
+            text("UPDATE channels SET federation_delivery=:mode WHERE id=10"), {"mode": delivery}
+        )
         refs = [{"id": "7", "origin_domain": "local.example"}]
         notice = {
             "id": "111",
@@ -798,6 +807,44 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(postgres_
         with pytest.raises(GuildSequenceGap):
             await apply_guild_redaction_event(session, guild, event)
         assert guild.last_event_seq == 1 and guild.sync_status == "stale"
+
+        context.update(channel_id="10", channel_domain="remote.example")
+        ref = {"id": "111", "origin_domain": "remote.example"}
+        for seq, action in enumerate(("add", "remove"), 2):
+            context["seq"] = str(seq)
+            vote = event | {
+                "type": f"guild.poll.vote.{action}",
+                "content": {"message": ref, "user": refs[0], "answer_id": 1},
+            }
+            result = await apply_guild_mutation_event(session, quota_settings(), guild, vote)
+            assert result and result[0] == f"MESSAGE_POLL_VOTE_{action.upper()}"
+            assert guild.last_event_seq == seq and guild.sync_status == "ready"
+        assert not await session.scalar(
+            text("SELECT count(*) FROM poll_votes WHERE message_id=111")
+        )
+        if delivery == "selective":
+            context["seq"] = "4"
+            edit = event | {
+                "type": "guild.message.update",
+                "ts": int(datetime.now(UTC).timestamp() * 1000),
+                "content": {
+                    "message": ref
+                    | notice
+                    | {"channel_domain": "remote.example", "content": "edited", "tts": True}
+                },
+            }
+            assert await apply_guild_mutation_event(session, quota_settings(), guild, edit) == (
+                "MESSAGE_UPDATE",
+                ref
+                | {
+                    "channel_id": "10",
+                    "channel_domain": "remote.example",
+                    "history_checkpoint": True,
+                },
+            )
+            await session.flush()
+            await session.refresh(row)
+            assert row.history_checkpoint and row.content is None and guild.last_event_seq == 4
 
 
 @pytest.mark.asyncio
