@@ -310,6 +310,37 @@ async def test_photodna_match_retires_every_previously_clean_cached_variant(
     enqueue.assert_awaited_once_with(media_api.media_cache_gc)
 
 
+async def test_remote_scanner_outage_removes_spool_without_cache_admission(monkeypatch):
+    session = CacheSession(None)
+    install_direct_file_io(monkeypatch)
+    body = b"%PDF-1.7\n"
+    paths = []
+
+    @asynccontextmanager
+    async def stream(*args, **kwargs):
+        yield httpx.Response(
+            200, headers={"Content-Type": "application/pdf"}, stream=ChunkStream([body])
+        )
+
+    async def unavailable(path, settings):
+        paths.append(path)
+        raise RuntimeError("malware scanner is unavailable")
+
+    monkeypatch.setattr(media_api, "signed_stream_request", stream)
+    monkeypatch.setattr(media_api, "clamav_scan_file", unavailable)
+    with pytest.raises(HTTPException) as error:
+        await media_api.cache_remote_media(
+            session,
+            media_settings(),
+            origin_domain="beta.localhost",
+            attachment_id=7,
+            variant="original",
+        )
+    assert error.value.status_code == 503
+    assert len(paths) == 1 and not paths[0].exists()
+    assert not session.added and not session.commits
+
+
 @pytest.mark.parametrize("variant", ["original", "h264"])
 async def test_spool_scan_upload_pipeline_behavior(
     monkeypatch: pytest.MonkeyPatch,

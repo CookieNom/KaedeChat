@@ -171,6 +171,42 @@ async def test_identical_uploads_scan_separately_and_share_only_clean_bytes(regi
     assert assets[0].object_key == assets[1].object_key
 
 
+async def test_scanner_outage_leaves_upload_private_and_retryable(registry, monkeypatch):
+    config = SimpleNamespace(
+        **vars(CONFIG),
+        media_scan_enabled=True,
+        media_clamav_host="scanner.test",
+        media_clamav_port=3310,
+    )
+    body = b"%PDF-1.7\n"
+    asset = upload(8)
+    asset.scan_status = "pending"
+    asset.finalized_at = datetime.now(UTC)
+    staging = "home.test/8/staging/original"
+    asset.object_key = staging
+    asset.size = len(body)
+    asset.content_type = "application/pdf"
+    asset.content_sha256 = None
+    asset.variants = {}
+    registry.add(asset)
+    await registry.commit()
+    storage = AsyncMock()
+    storage.get.return_value = body
+    monkeypatch.setattr(jobs, "S3Storage", lambda _: storage)
+    with monkeypatch.context() as unavailable:
+        unavailable.setattr(
+            "asyncio.open_connection", AsyncMock(side_effect=ConnectionRefusedError())
+        )
+        with pytest.raises(RuntimeError, match="scanner is unavailable"):
+            await jobs.process_attachment_record(registry, config, 8, CONFIG.domain)
+    assert asset.scan_status == "failed" and asset.object_key == staging
+    storage.put.assert_not_awaited()
+    storage.delete.assert_not_awaited()
+    monkeypatch.setattr(jobs, "clamav_scan", AsyncMock(return_value="clean"))
+    assert await jobs.process_attachment_record(registry, config, 8, CONFIG.domain) == "clean"
+    assert asset.object_key != staging
+
+
 async def test_concurrent_publication_and_rollback_receipt(postgres_schema):
     import asyncio
     from uuid import uuid4
@@ -396,6 +432,16 @@ async def test_detached_render_rechecks_revocation_and_never_reads_staging(
         terminal.scan_status = "infected"
         registry.add(terminal)
         await registry.commit()
+    monkeypatch.setattr(jobs, "scratch_paused", lambda _: True)
+    if not revoke:
+        assert (
+            await jobs.process_attachment_record(
+                registry, config, 8, CONFIG.domain, render_input=stage
+            )
+            == "deferred_scratch"
+        )
+        assert asset.scan_status == "pending" and not asset.variants
+        monkeypatch.setattr(jobs, "scratch_paused", lambda _: False)
     result = await jobs.process_attachment_record(
         registry, config, 8, CONFIG.domain, render_input=stage
     )

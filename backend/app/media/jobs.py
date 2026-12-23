@@ -11,7 +11,7 @@ from sqlalchemy import and_, exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.capacity import cache_pressure
+from app.core.capacity import cache_pressure, scratch_paused
 from app.core.settings import Settings
 from app.core.snowflake import SnowflakeGenerator
 from app.db.bot_models import AbuseReport
@@ -389,6 +389,10 @@ async def process_attachment_record(
         if len(data) != attachment.size:
             raise MediaValidationError("stored object size changed after finalization")
         detected = sniff_content_type(data)
+        # The audio container probe and poster extraction both use scratch.
+        # Leave the finalized upload pending for the processing sweep.
+        if detected in VIDEO_TYPES and scratch_paused(settings):
+            return "deferred_scratch"
         detected = await detect_audio_container(data, attachment.content_type, detected)
         validate_detected_type(attachment.content_type, detected)
         digest = content_digest(data)
@@ -565,6 +569,10 @@ async def process_attachment_record(
             return "deferred_image"
         derivatives: list[Derivative] = []
         if detected in IMAGE_TYPES:
+            # Check after terminal digest and safety decisions so an exhausted
+            # render worker can still enforce revocation on a scanned object.
+            if scratch_paused(settings):
+                return "deferred_scratch"
             sizes = image_derivative_sizes(attachment.purpose)
             transform = (
                 attachment.media_transform if attachment.purpose in {"emoji", "sticker"} else None

@@ -2893,7 +2893,7 @@ async def _run_media_process(
                 render_input=render_input,
                 defer_render=enqueue_render if _routing.publish_roles else None,
             )
-            if result in {"deferred_image", "stale"}:
+            if result in {"deferred_image", "deferred_scratch", "stale"}:
                 return result
             if result == "deferred_animation":
                 await session.commit()
