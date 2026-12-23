@@ -941,6 +941,26 @@ async def test_remote_thread_create_uses_the_signed_guild_authority_proxy(
     lock.assert_not_awaited()
     assert proxy.await_args.args[4] == "thread.create"
     assert proxy.await_args.kwargs["payload"]["client_nonce"] == "post-1"
+    parent.federation_delivery = "proxy"
+    prepare = AsyncMock()
+    monkeypatch.setattr(threads_api, "prepare_remote_starter_attachments", prepare)
+    for extra in (
+        {"attachment_ids": ["42"], "client_nonce": "post-2"},
+        {"starter_reservation_nonce": "encrypted"},
+    ):
+        with pytest.raises(HTTPException) as rejected:
+            await threads_api.create_thread_service(
+                EntityRef("20@guild.example"),
+                ThreadCreate(name="Support", **extra),
+                AuthenticatedUser(actor, AccessGrant(9, "home.example", "session"), "", False),
+                cast(Any, SimpleNamespace()),
+                cast(Any, SimpleNamespace()),
+                cast(Any, SimpleNamespace()),
+                settings(),
+            )
+        assert rejected.value.detail == {"code": "GUILD_PROXY_TEXT_ONLY"}
+    prepare.assert_not_awaited()
+    proxy.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -1423,6 +1443,17 @@ async def test_remote_thread_proxy_validates_and_targets_the_authority(
         "/_kaede/v1/guilds/44/proxy-thread",
     )
     assert signed.await_args.kwargs["payload"]["actor"]["id"] == "9"
+    access.channel.federation_delivery = "proxy"
+    monkeypatch.setattr("app.federation.subscriptions.require_support", AsyncMock())
+    metadata = await threads_api.proxy_remote_thread_mutation(
+        cast(Any, SimpleNamespace()),
+        settings(),
+        access,
+        actor,
+        "thread.create",
+        payload={"name": "Support", "content": "Need help", "client_nonce": "post-1"},
+    )
+    assert "starter_message" not in metadata and metadata["federation_delivery"] == "proxy"
 
 
 @pytest.mark.asyncio

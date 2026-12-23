@@ -5831,6 +5831,25 @@ async def enforce_message_create_slowmode(
         )
 
 
+def require_proxy_text(payload: MessageCreate, admission_options: MessageAdmissionOptions) -> None:
+    if (
+        not payload.content
+        or payload.attachment_ids
+        or payload.e2ee
+        or payload.sticker_ids
+        or payload.components
+        or payload.embeds
+        or payload.poll
+        or payload.forwarded_message_id
+        or payload.referenced_message_id
+        or payload.voice_message
+        or payload.tts
+        or admission_options.tts
+        or admission_options.webhook_id
+    ):
+        raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
+
+
 @router.post("/{channel_id}/messages")
 async def create_message(
     channel_id: EntityRef,
@@ -5872,21 +5891,8 @@ async def create_message(
         channel_id,
         admission_options,
     )
-    if getattr(access.channel, "federation_delivery", None) == "proxy" and (
-        not payload.content
-        or payload.attachment_ids
-        or payload.e2ee
-        or payload.sticker_ids
-        or payload.components
-        or payload.embeds
-        or payload.poll
-        or payload.forwarded_message_id
-        or payload.referenced_message_id
-        or payload.voice_message
-        or requested_tts
-        or admission_options.webhook_id
-    ):
-        raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
+    if getattr(access.channel, "federation_delivery", None) == "proxy":
+        require_proxy_text(payload, admission_options)
     if admission_options.transaction is not None and (
         access.guild is None or access.guild.origin_domain != settings.domain
     ):

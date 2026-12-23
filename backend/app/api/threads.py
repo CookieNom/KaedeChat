@@ -48,6 +48,7 @@ from app.api.channels import (
     publish_current_thread_member_updates,
     raise_proxy_rejection,
     require_attachment_upload_channel,
+    require_proxy_text,
     slowmode_retry_after_ms,
 )
 from app.api.dependencies import (
@@ -475,6 +476,11 @@ async def proxy_remote_thread_mutation(
     guild = access.guild
     if guild is None or guild.origin_domain == settings.domain:
         raise RuntimeError("thread proxy requires a remote guild")
+    proxy_only = getattr(access.channel, "federation_delivery", None) == "proxy"
+    if proxy_only:
+        from app.federation.subscriptions import require_support
+
+        await require_support(session, guild.origin_domain)
     body: dict[str, object] = {
         "operation": operation,
         "actor": profile_from_user(actor),
@@ -719,6 +725,12 @@ async def proxy_remote_thread_mutation(
                     status_code=502,
                     detail={"code": "FEDERATED_WRITE_RESPONSE_INVALID"},
                 )
+        if proxy_only:
+            # Thread metadata is cached by clients. The starter body must
+            # instead pass the interactive history grant on every read.
+            rendered.pop("starter_message", None)
+            rendered.pop("message", None)
+            rendered["federation_delivery"] = "proxy"
         return {str(key): value for key, value in rendered.items()}
     expected_flag = "updated"
     if result.get(expected_flag) is not True:
@@ -1117,6 +1129,11 @@ async def create_thread_service(
         raise HTTPException(status_code=400, detail={"code": "THREAD_PARENT_INVALID"})
     if access.guild.origin_domain != settings.domain:
         starter_payload = payload.starter()
+        if getattr(access.channel, "federation_delivery", None) == "proxy":
+            if payload.starter_reservation_nonce is not None:
+                raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
+            if starter_payload is not None:
+                require_proxy_text(starter_payload, starter_options)
         if starter_payload is not None and starter_payload.client_nonce is None:
             raise HTTPException(
                 status_code=400, detail={"code": "CLIENT_NONCE_REQUIRED_FOR_FEDERATION"}
@@ -1665,6 +1682,8 @@ async def claim_encrypted_forum_starter_service(
     if access.guild is None:
         raise HTTPException(status_code=404, detail={"code": "THREAD_NOT_FOUND"})
     if access.guild.origin_domain != settings.domain:
+        if getattr(access.channel, "federation_delivery", None) == "proxy":
+            raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
         local_attachments, remote_attachments = await prepare_remote_starter_attachments(
             session,
             settings,
