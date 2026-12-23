@@ -888,6 +888,89 @@ def test_delivery_due_batch_stops_at_an_earlier_retry_barrier() -> None:
 
     assert [row.id for row in due_ordered_prefix(rows, now)] == [1]
     assert due_ordered_prefix(rows[1:], now) == []
+    rows[1].attempts = 8
+    rows[1].last_error = "429 Too Many Requests"
+    assert due_ordered_prefix(rows[1:], now, peer_active=True) == []
+
+
+@pytest.mark.asyncio
+async def test_peer_return_and_guild_resync_release_ordered_dm(
+    postgres_schema, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.db.models import InstanceBlock
+
+    for model in (Instance, InstanceBlock, FederationEvent, FederationOutbox):
+        await postgres_schema.run_sync(model.__table__.create)
+    maker = async_sessionmaker(bind=postgres_schema, expire_on_commit=False)
+    peer = "beta.localhost"
+    now = datetime.now(UTC)
+    events = [
+        {"type": "guild.message.create", "event_id": "guild"},
+        {"type": "dm.message.create", "event_id": "dm"},
+    ]
+    async with maker() as session:
+        remote = Instance(domain=peer, last_seen_at=now - timedelta(hours=1))
+        session.add_all([remote, Instance(domain="alpha.localhost")])
+        await session.flush()
+        for index, event in enumerate(events, 1):
+            session.add(
+                FederationEvent(
+                    origin_domain="alpha.localhost",
+                    event_id=event["event_id"],
+                    event_type=event["type"],
+                    envelope=event,
+                )
+            )
+            await session.flush()
+            session.add(
+                FederationOutbox(
+                    id=index,
+                    destination=peer,
+                    event_origin_domain="alpha.localhost",
+                    event_id=event["event_id"],
+                    status="retry",
+                    attempts=8,
+                    last_error="peer discovery failed",
+                    next_retry_at=now + timedelta(hours=1),
+                )
+            )
+        await session.commit()
+        assert await federation_delivery.due_destinations(session) == []
+        remote.last_seen_at = now
+        await session.commit()
+        assert await federation_delivery.due_destinations(session) == [peer]
+
+    send = AsyncMock(
+        return_value={
+            "results": [{"event_id": "guild", "status": "retry", "code": "KAED_FED_RESYNC_RETRY"}]
+        }
+    )
+    monkeypatch.setattr(federation_delivery, "send_link_batch", send)
+    assert await drain_destination(maker, settings(), peer) == 0
+    send.assert_not_awaited()
+    assert await drain_destination(maker, settings(), peer, check_recovery=True) == 0
+    assert send.await_args.args[-1] == events
+    async with maker() as session:
+        guild, dm = await session.scalars(select(FederationOutbox).order_by(FederationOutbox.id))
+        assert guild.next_retry_at == dm.next_retry_at
+        assert guild.next_retry_at <= datetime.now(UTC) + timedelta(seconds=6)
+        assert dm.last_error is None and dm.attempts == 8
+        guild.next_retry_at = dm.next_retry_at = now
+        await session.commit()
+
+    send.return_value = {
+        "results": [
+            {"event_id": "guild", "status": "duplicate"},
+            {"event_id": "dm", "status": "accepted"},
+        ]
+    }
+    assert await drain_destination(maker, settings(), peer, check_recovery=True) == 2
+    assert send.await_args.args[-1] == events
+    async with maker() as session:
+        assert await federation_delivery.due_destinations(session) == []
 
 
 def test_developer_projection_survives_the_ordinary_delivery_cutoff() -> None:

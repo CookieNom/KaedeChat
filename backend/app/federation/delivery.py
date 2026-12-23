@@ -49,6 +49,18 @@ from app.federation.security import lock_block_policy_shared, matching_block
 from app.federation.storage import reconcile_federation_storage_usage
 
 BACKOFF_SECONDS = (5, 30, 120, 600, 1_800, 3_600)
+# Allow one sweep interval plus scheduling jitter for fresh peer contact.
+RECENT_CONTACT = timedelta(seconds=90)
+LONG_BACKOFF_ATTEMPT = 4  # First ten-minute delay.
+TRANSPORT_FAILURES = frozenset(
+    {
+        "peer discovery failed",
+        "peer DNS resolution failed",
+        "peer key fetch failed",
+        "federation request failed",
+        "federation request exceeded its deadline",
+    }
+)
 MAX_BATCH_EVENTS = 100
 MAX_QUEUE_EVENTS = 50_000
 MAX_QUEUE_AGE = timedelta(days=7)
@@ -133,6 +145,8 @@ def without_event_id_collisions(
 def due_ordered_prefix(
     rows: Iterable[FederationOutbox],
     now: datetime,
+    *,
+    peer_active: bool = False,
 ) -> list[FederationOutbox]:
     """Return only the due prefix of one destination's total-order stream.
 
@@ -143,7 +157,11 @@ def due_ordered_prefix(
 
     selected: list[FederationOutbox] = []
     for row in rows:
-        if row.next_retry_at > now:
+        if row.next_retry_at > now and not (
+            peer_active
+            and row.last_error in TRANSPORT_FAILURES
+            and row.attempts >= LONG_BACKOFF_ATTEMPT
+        ):
             break
         selected.append(row)
     return selected
@@ -377,6 +395,8 @@ async def drain_destination(
     settings: Settings,
     destination: str,
     redis: Redis | None = None,
+    *,
+    check_recovery: bool = False,
 ) -> int:
     now = datetime.now(UTC)
     async with sessionmaker() as session:
@@ -413,7 +433,15 @@ async def drain_destination(
                 .with_for_update(skip_locked=True)
             )
         )
-        rows = due_ordered_prefix(rows, now)
+        # Only the periodic sweep may shorten an outage delay. A burst of
+        # new messages must not trigger a burst of connection attempts.
+        peer_active = False
+        if check_recovery and any(row.next_retry_at > now for row in rows):
+            last_seen = await session.scalar(
+                select(Instance.last_seen_at).where(Instance.domain == destination)
+            )
+            peer_active = last_seen is not None and last_seen >= now - RECENT_CONTACT
+        rows = due_ordered_prefix(rows, now, peer_active=peer_active)
         if not rows:
             return 0
         rows = without_event_id_collisions(rows)
@@ -550,8 +578,16 @@ async def drain_destination(
         guild_media_delete_acks: list[tuple[str, dict[str, Any]]] = []
         delivery_updates: list[tuple[FederationEvent, str, str | None]] = []
         relationship_rejections: dict[tuple[int, str, int, str], tuple[User, User, str]] = {}
+        retry_barrier: datetime | None = None
         for row in rows:
             result = results.get(row.event_id)
+            if result is None and retry_barrier is not None:
+                # The inbox stops at the first retry. Unprocessed events
+                # share its deadline without accumulating failures.
+                row.status = "pending"
+                row.next_retry_at = retry_barrier
+                row.last_error = None
+                continue
             status = result.get("status") if result else None
             if status in {"accepted", "duplicate"}:
                 row.status = "delivered"
@@ -611,8 +647,15 @@ async def drain_destination(
                 await increment_metric(redis, "federation_delivery_failures")
                 row.attempts += 1
                 row.status = "retry"
+                code = str((result or {}).get("code") or "missing result")[:500]
+                # A reachable replica has started a sync. Back off from the
+                # first sync attempt, independently of the preceding outage.
+                if status == "retry" and code == "KAED_FED_RESYNC_RETRY" and row.last_error != code:
+                    row.attempts = 1
                 row.next_retry_at = now + retry_delay(row.attempts)
-                row.last_error = str((result or {}).get("code") or "missing result")[:500]
+                row.last_error = code
+                if status == "retry":
+                    retry_barrier = row.next_retry_at
                 event = by_ref.get((row.event_origin_domain, row.event_id))
                 if event is not None:
                     delivery_updates.append((event, "retrying", row.last_error))
@@ -646,14 +689,14 @@ async def drain_destination(
         if guild_media_delete_acks:
             await session.commit()
         if redis is not None:
-            for event, delivery_status, code in delivery_updates:
+            for event, delivery_status, delivery_code in delivery_updates:
                 await publish_dm_delivery_update(
                     redis,
                     settings,
                     event,
                     destination,
                     delivery_status,
-                    code,
+                    delivery_code,
                 )
             for actor, target, code in relationship_rejections.values():
                 await publish_dispatch(
@@ -673,14 +716,23 @@ async def drain_destination(
 
 async def due_destinations(session: AsyncSession) -> list[str]:
     durable_outbox_event = _durable_outbox_event_exists()
+    now = datetime.now(UTC)
+    recently_active = select(Instance.domain).where(Instance.last_seen_at >= now - RECENT_CONTACT)
     return list(
         await session.scalars(
             select(FederationOutbox.destination)
             .where(
                 FederationOutbox.status.in_(("pending", "retry", "circuit")),
-                FederationOutbox.next_retry_at <= datetime.now(UTC),
                 or_(
-                    FederationOutbox.created_at >= datetime.now(UTC) - MAX_QUEUE_AGE,
+                    FederationOutbox.next_retry_at <= now,
+                    (
+                        (FederationOutbox.attempts >= LONG_BACKOFF_ATTEMPT)
+                        & FederationOutbox.last_error.in_(TRANSPORT_FAILURES)
+                        & FederationOutbox.destination.in_(recently_active)
+                    ),
+                ),
+                or_(
+                    FederationOutbox.created_at >= now - MAX_QUEUE_AGE,
                     durable_outbox_event,
                 ),
             )

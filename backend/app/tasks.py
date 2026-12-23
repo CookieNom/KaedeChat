@@ -3963,12 +3963,14 @@ async def cache_warmup() -> None:
 
 @broker.task(task_name="federation.deliver")
 @observed_job("federation.deliver")
-async def federation_deliver(destination: str) -> int:
+async def federation_deliver(destination: str, *, check_recovery: bool = False) -> int:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
     try:
-        return await drain_destination(sessionmaker, settings, destination, redis)
+        return await drain_destination(
+            sessionmaker, settings, destination, redis, check_recovery=check_recovery
+        )
     finally:
         await redis.aclose()
         await engine.dispose()
@@ -4232,7 +4234,7 @@ async def federation_outbox_sweep() -> int:
                 | set(await due_destinations(session))
             )
         for destination in destinations:
-            await enqueue_best_effort(federation_deliver, destination)
+            await enqueue_best_effort(federation_deliver, destination, check_recovery=True)
         return len(destinations)
     finally:
         await redis.aclose()

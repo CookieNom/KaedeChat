@@ -805,6 +805,14 @@ The following refines those rules:
 - A pointer older than 24 hours moves to the `circuit` state and is retried
   hourly. Before each circuit attempt the sender forces a fresh discovery and
   key fetch for the destination.
+- The once-per-minute delivery sweep can retry a connection or discovery
+  failure early after four failed attempts if the sender has seen the peer
+  within the last 90 seconds. The sweep preserves event order, rate-limit
+  delays, and local policy holds. A quiet peer keeps its scheduled retry.
+- When a peer first returns `KAED_FED_RESYNC_RETRY`, the sender restarts the
+  delay sequence at five seconds. Repeated resync requests increase the delay
+  normally. Events the receiver skipped share that retry deadline without
+  counting as failed attempts.
 - A drain batch is bounded to 1 MiB of canonical `{"events":[…]}` JSON. A single
   envelope that cannot fit alone fails locally with `KAED_FED_EVENT_TOO_LARGE`.
 - The 50,000 cap counts `pending`, `retry`, and `circuit` pointers. Enqueueing
