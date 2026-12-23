@@ -22,8 +22,10 @@ function exactUploadOrigin(configured, settingName) {
   return target;
 }
 
-/** Return the exact browser origins used for attachment-bucket PUT requests. */
-export function mediaUploadConnectSources(environment = process.env) {
+/** Return the exact browser origins used for attachment-bucket PUT requests.
+ * @param {Record<string,string>} environment
+ */
+export function mediaUploadConnectSources(environment) {
   const explicitOrigins = environment.KAEDE_MEDIA_UPLOAD_ORIGINS?.trim();
   if (explicitOrigins) {
     return [
@@ -48,7 +50,7 @@ export function mediaUploadConnectSources(environment = process.env) {
   }
 
   const bucket = environment.KAEDE_MEDIA_ATTACHMENTS_BUCKET?.trim() || 'kaede-attachments';
-  if (!BUCKET_NAME.test(bucket)) throw new Error('invalid attachment bucket for CSP generation');
+  if (!BUCKET_NAME.test(bucket)) throw new Error('invalid attachment bucket for uploads');
   target.hostname = `${bucket}.${target.hostname}`;
   return [target.origin];
 }

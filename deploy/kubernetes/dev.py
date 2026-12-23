@@ -251,21 +251,6 @@ def main() -> None:
             raise ValueError("build-image requires --service")
         image = os.environ["EXPECTED_REF"]
         command = ["docker", "build", "--target", "development", "-t", image]
-        if args.service == "frontend":
-            values = next(iter(instances(args.federation, args.env_file).values()))
-            if args.federation:
-                values["KAEDE_MEDIA_UPLOAD_ORIGINS"] = " ".join(
-                    v["KAEDE_MEDIA_PUBLIC_BASE_URL"] for v in instances(True).values()
-                )
-            for key, value in values.items():
-                if key.startswith("KAEDE_LEGAL_") or key in {
-                    "KAEDE_MEDIA_PUBLIC_BASE_URL",
-                    "KAEDE_MEDIA_UPLOAD_ORIGINS",
-                    "KAEDE_MEDIA_S3_ADDRESSING_STYLE",
-                    "KAEDE_MEDIA_ATTACHMENTS_BUCKET",
-                    "KAEDE_LANDING_PAGE",
-                }:
-                    command += ["--build-arg", f"{key}={value}"]
         run([*command, str(ROOT / args.service)])
         import_images(name, [image])
     elif args.action == "render":

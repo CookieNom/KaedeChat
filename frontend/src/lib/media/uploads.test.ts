@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { uploadObject, type UploadTicket } from './uploads';
 
@@ -41,6 +41,24 @@ function ticket(): UploadTicket {
 }
 
 describe('media upload contracts', () => {
+  beforeEach(() => {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ KAEDE_MEDIA_PUBLIC_BASE_URL: 'https://media.alpha.localhost' })
+    );
+  });
+
+  it('rejects another origin before sending the file', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
+    await expect(
+      uploadObject(
+        { ...ticket(), upload_url: 'https://media.beta.localhost/object' },
+        new File(['content'], 'paper.bin'),
+        vi.fn()
+      )
+    ).rejects.toThrow(/upload address/);
+    expect(FakeXMLHttpRequest.latest).toBeNull();
+  });
+
   afterEach(() => {
     FakeXMLHttpRequest.latest = null;
     vi.unstubAllGlobals();

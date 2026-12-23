@@ -62,6 +62,7 @@ from app.api.mobile_links import router as mobile_links_router
 from app.api.moderation import federation_router as audit_log_federation_router
 from app.api.moderation import router as moderation_router
 from app.api.onboarding import router as onboarding_router
+from app.api.public_config import router as public_config_router
 from app.api.push import relay_router as push_relay_router
 from app.api.push import router as push_router
 from app.api.relationships import router as relationships_router
@@ -184,6 +185,7 @@ app = FastAPI(
     lifespan=lifespan,
 )
 app.include_router(auth_router)
+app.include_router(public_config_router)
 app.include_router(support_router)
 app.include_router(automod_router)
 app.include_router(admin_router)

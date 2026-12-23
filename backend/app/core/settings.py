@@ -6,6 +6,7 @@ import ipaddress
 import json
 import os
 import re
+from datetime import date
 from functools import lru_cache
 from typing import Any, Literal, Self
 from urllib.parse import urlsplit
@@ -50,12 +51,6 @@ AUXILIARY_KAEDE_ENV = {
     "KAEDE_GATEWAY_SECRET_KEY",
     "KAEDE_GENERATED_OUTPUT",
     "KAEDE_GRAFANA_HOST_PORT",
-    "KAEDE_LANDING_PAGE",
-    "KAEDE_LEGAL_EFFECTIVE_DATE",
-    "KAEDE_LEGAL_INSTANCE_NAME",
-    "KAEDE_LEGAL_JURISDICTION",
-    "KAEDE_LEGAL_MINIMUM_AGE",
-    "KAEDE_LEGAL_OPERATOR_NAME",
     "KAEDE_TURN_UDP_PORT",
     "KAEDE_VENDOR_DIR",
     "KAEDE_VOICE_ENABLED",
@@ -509,6 +504,13 @@ class Settings(StorageSettings):
     email_backend: Literal["smtp", "mailtrap_api", "console", "disabled"] = "console"
     email_from_address: str = "no-reply@localhost"
     legal_contact_email: EmailStr | None = None
+    landing_page: Literal["default", "custom"] = "default"
+    legal_instance_name: str | None = Field(default=None, max_length=200)
+    legal_operator_name: str | None = Field(default=None, max_length=300)
+    legal_jurisdiction: str | None = Field(default=None, max_length=300)
+    legal_effective_date: str | None = None
+    legal_minimum_age: str | None = None
+    media_upload_origins: str | None = None
     app_url: str = "http://localhost:5173"
     smtp_url: SecretStr | None = None
     mailtrap_api_token: SecretStr | None = None
@@ -602,6 +604,77 @@ class Settings(StorageSettings):
         if isinstance(value, SecretStr) and not value.get_secret_value().strip():
             return None
         return value
+
+    @field_validator("landing_page", mode="before")
+    @classmethod
+    def normalize_landing_page(cls, value: object) -> object:
+        return value.strip().lower() if isinstance(value, str) else value
+
+    @field_validator(
+        "legal_operator_name",
+        "legal_instance_name",
+        "legal_jurisdiction",
+        "legal_effective_date",
+        "legal_minimum_age",
+        "media_upload_origins",
+        mode="before",
+    )
+    @classmethod
+    def normalize_public_setting(cls, value: object) -> object:
+        return (value.strip() or None) if isinstance(value, str) else value
+
+    @model_validator(mode="after")
+    def validate_public_settings(self) -> Self:
+        if self.media_upload_origins:
+            for origin in re.split(r"[,\s]+", self.media_upload_origins):
+                self.validate_media_origin(origin)
+                parsed = urlsplit(origin)
+                host = parsed.hostname or ""
+                if parsed.scheme == "http" and (
+                    self.environment == "production"
+                    or not (
+                        host in {"localhost", "::1"}
+                        or host.endswith(".localhost")
+                        or (
+                            host.startswith("127.")
+                            and isinstance(ipaddress.ip_address(host), ipaddress.IPv4Address)
+                        )
+                    )
+                ):
+                    raise ValueError(
+                        "media_upload_origins must use HTTPS outside local development"
+                    )
+        # A standalone support mailbox is private until a complete policy is configured.
+        fields = (
+            self.legal_instance_name,
+            self.legal_operator_name,
+            self.legal_jurisdiction,
+            self.legal_effective_date,
+            self.legal_minimum_age,
+        )
+        if self.landing_page == "default" and not any(fields):
+            return self
+        if not all(fields) or not self.legal_contact_email:
+            raise ValueError("landing_page requires a complete operator legal configuration")
+        for value in (*fields, self.legal_contact_email):
+            if value and re.search(
+                r"[\x00-\x1f\x7f\[\]]|change-me|changeme|not-configured|not-used|replace[-_]",
+                value,
+                re.I,
+            ):
+                raise ValueError("operator legal fields must be non-placeholder plain text")
+        if (
+            self.legal_effective_date
+            and date.fromisoformat(self.legal_effective_date).isoformat()
+            != self.legal_effective_date
+        ):
+            raise ValueError("legal_effective_date must be YYYY-MM-DD")
+        if self.legal_minimum_age and (
+            not re.fullmatch(r"[0-9]{1,3}", self.legal_minimum_age)
+            or not 1 <= int(self.legal_minimum_age) <= 120
+        ):
+            raise ValueError("legal_minimum_age must be an integer from 1 through 120")
+        return self
 
     @field_validator("domain")
     @classmethod

@@ -551,12 +551,6 @@ def test_unknown_kaede_environment_setting_is_rejected(monkeypatch: pytest.Monke
     ("name", "value"),
     [
         ("KAEDE_VOICE_ENABLED", "false"),
-        ("KAEDE_LANDING_PAGE", "custom"),
-        ("KAEDE_LEGAL_INSTANCE_NAME", "Kaede Test"),
-        ("KAEDE_LEGAL_OPERATOR_NAME", "Test Operator"),
-        ("KAEDE_LEGAL_EFFECTIVE_DATE", "2026-08-29"),
-        ("KAEDE_LEGAL_MINIMUM_AGE", "16"),
-        ("KAEDE_LEGAL_JURISDICTION", "Test Jurisdiction"),
     ],
 )
 def test_deployment_only_setting_is_allowed(
@@ -611,3 +605,55 @@ def test_upload_quotas_accept_zero_but_reject_negative(name: str) -> None:
     assert getattr(settings(**{name: 0}), name) == 0
     with pytest.raises(ValidationError):
         settings(**{name: -1})
+
+
+@pytest.mark.asyncio
+async def test_public_configuration_is_scoped_to_one_instance():
+    from fastapi import Response
+
+    from app.api.public_config import public_configuration
+
+    response = Response()
+    private = await public_configuration(
+        response, settings(legal_contact_email="private@example.com")
+    )
+    assert private["KAEDE_LEGAL_CONTACT_EMAIL"] is None
+    assert response.headers["cache-control"] == "private, no-store"
+    assert response.headers["vary"] == "Host"
+    policy = dict(
+        landing_page=" Custom ",
+        legal_instance_name="Community",
+        legal_operator_name="Cooperative",
+        legal_contact_email="public@example.com",
+        legal_jurisdiction="Example State",
+        legal_effective_date="2026-08-29",
+        legal_minimum_age="16",
+        media_public_base_url="https://storage.example.com",
+    )
+    public = await public_configuration(Response(), settings(**policy))
+    assert public["KAEDE_LANDING_PAGE"] == "custom"
+    assert public["KAEDE_LEGAL_CONTACT_EMAIL"] == "public@example.com"
+    assert public["KAEDE_MEDIA_PUBLIC_BASE_URL"] == "https://storage.example.com"
+    assert set(public) == {
+        "KAEDE_LANDING_PAGE",
+        "KAEDE_LEGAL_INSTANCE_NAME",
+        "KAEDE_LEGAL_OPERATOR_NAME",
+        "KAEDE_LEGAL_CONTACT_EMAIL",
+        "KAEDE_LEGAL_JURISDICTION",
+        "KAEDE_LEGAL_EFFECTIVE_DATE",
+        "KAEDE_LEGAL_MINIMUM_AGE",
+        "KAEDE_MEDIA_PUBLIC_BASE_URL",
+        "KAEDE_MEDIA_UPLOAD_ORIGINS",
+        "KAEDE_MEDIA_S3_ADDRESSING_STYLE",
+        "KAEDE_MEDIA_ATTACHMENTS_BUCKET",
+    }
+    for invalid in [
+        {"legal_instance_name": ""},
+        {"legal_effective_date": "2026-02-30"},
+        {"legal_minimum_age": "12.5"},
+        {"legal_operator_name": "[Operator name]"},
+        {"media_upload_origins": "http://evil.example"},
+        {"media_upload_origins": "https://a:b@storage.example"},
+    ]:
+        with pytest.raises(ValidationError):
+            settings(**(policy | invalid))

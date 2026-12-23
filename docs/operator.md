@@ -67,7 +67,7 @@ and object-storage capacity.
 
 `KAEDE_LANDING_PAGE=default` keeps the project homepage. Use
 `KAEDE_LANDING_PAGE=custom` only after reviewing the policy copy for your
-jurisdiction and setting all six public build-time fields:
+jurisdiction and setting all six public fields:
 
 | Variable | Value |
 | --- | --- |
@@ -78,18 +78,18 @@ jurisdiction and setting all six public build-time fields:
 | `KAEDE_LEGAL_MINIMUM_AGE` | An integer from 1 through 120 |
 | `KAEDE_LEGAL_JURISDICTION` | The governing jurisdiction chosen by the operator and its counsel |
 
-These values are public, not secrets. The build fails if any is missing or
-malformed, including a partly filled policy under the default landing.
-Changing the landing or any legal field needs `make deploy` to rebuild the
-frontend. When the policy text changes, including through a Kaede release,
-update `KAEDE_LEGAL_EFFECTIVE_DATE` and redeploy.
+The API publishes these fields at `/api/v1/public-config`. Deployment
+validation rejects incomplete or malformed policies. Apply changes to the
+API and reload the page. You can keep the same frontend image. Update
+`KAEDE_LEGAL_EFFECTIVE_DATE` whenever the policy text changes, including
+through a Kaede release.
 
 With the fields set, signup requires agreement to the terms and privacy
 policy. Without them, there's no agreement step, and `/terms` and `/privacy`
 say no policy is published. Deploy the frontend and API together. The 0.1.104
-mobile apps show the policies in their verification window; if they report
-that the policies couldn't load, check that `/terms.html` and `/privacy.html`
-serve the full, dated text.
+mobile apps show the policies in their verification window. If loading
+fails, check that `/api/v1/public-config` returns the six fields and that
+`/terms.html` and `/privacy.html` serve the matching policy templates.
 
 Check the policy against how deletion works before you publish it. Users can
 delete content or their account in Settings after re-entering their password

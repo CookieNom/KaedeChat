@@ -80,11 +80,11 @@ function requirePlainText(
 }
 
 /**
- * Resolve the operator-authored legal copy embedded into a frontend build.
+ * Resolve the operator-authored legal copy returned by this server.
  *
  * The default project landing deliberately works without operator legal data;
  * its legal routes then render a non-policy notice. A custom landing, or a
- * partially configured policy under either variant, fails the build.
+ * partially configured policy under either variant, fails validation.
  */
 export function resolveOperatorLegalConfig(
   environment: PublicBuildEnvironment,

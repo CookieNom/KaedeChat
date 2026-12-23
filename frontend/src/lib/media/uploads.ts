@@ -1,3 +1,5 @@
+import { publicConfiguration } from '$lib/branding/landing';
+import { mediaUploadConnectSources } from '../../../scripts/media-csp.mjs';
 import { api } from '$lib/api/client';
 import { isNativeDesktop, nativeInvokeBytes } from '$lib/platform/native';
 import type { EncryptedFileManifest } from '$lib/e2ee/media';
@@ -67,6 +69,11 @@ export async function uploadObject(
       if (signal?.aborted) throw new DOMException('Upload cancelled', 'AbortError');
       onProgress(100);
     })();
+  }
+  const allowed = mediaUploadConnectSources(await publicConfiguration(signal));
+  const target = new URL(ticket.upload_url);
+  if (target.username || target.password || target.hash || !allowed.includes(target.origin)) {
+    throw new Error('This upload address is not configured for this server.');
   }
   return new Promise((resolve, reject) => {
     const request = new XMLHttpRequest();

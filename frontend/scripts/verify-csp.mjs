@@ -57,11 +57,18 @@ if (
   throw new Error('generated CSP does not narrowly authorize the SvelteKit announcer style');
 }
 
-const configuredMediaOrigins = mediaUploadConnectSources();
-for (const origin of configuredMediaOrigins) {
-  if (!policy.includes(origin)) {
-    throw new Error(`generated connect-src does not authorize media upload origin ${origin}`);
-  }
+const connections =
+  normalizedPolicy
+    .split(';')
+    .map((item) => item.trim())
+    .find((item) => item.startsWith('connect-src '))
+    ?.split(/\s+/)
+    .slice(1) ?? [];
+if (
+  !["'self'", 'blob:', 'wss:', 'https:'].every((token) => connections.includes(token)) ||
+  connections.some((token) => token === '*' || token.startsWith('http:'))
+) {
+  throw new Error('expected explicit secure connect-src for federated media and voice');
 }
 
 const pathStyleVector = mediaUploadConnectSources({
@@ -89,6 +96,23 @@ if (
   'https://alpha-media.chat.example https://beta-media.chat.example'
 ) {
   throw new Error('explicit media CSP origins vector drifted');
+}
+
+// The native registration page reads these templates before Svelte hydrates.
+for (const policyName of ['terms', 'privacy']) {
+  const template = await readFile(new URL(`../build/${policyName}.html`, import.meta.url), 'utf8');
+  const article = template.match(/<article class="legal-body"[^>]*>([\s\S]*?)<\/article>/)?.[1];
+  const fields = [
+    'INSTANCE_NAME',
+    'OPERATOR_NAME',
+    'MINIMUM_AGE',
+    'EFFECTIVE_DATE',
+    'CONTACT_EMAIL'
+  ];
+  if (policyName === 'terms') fields.push('JURISDICTION');
+  if (!article || !fields.every((field) => article.includes(`@LEGAL_${field}@`))) {
+    throw new Error(`Missing native registration fields in ${policyName} template`);
+  }
 }
 
 const inlineScripts = [...html.matchAll(/<script(?:\s[^>]*)?>([\s\S]*?)<\/script>/gi)]

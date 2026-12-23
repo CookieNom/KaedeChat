@@ -75,7 +75,12 @@ function showError(message) {
   update();
 }
 
-async function loadPolicy(name) {
+async function loadPolicy(name, config) {
+  const render = (block) => block.textContent.replace(/@(LEGAL_[A-Z_]+)@/g, (_, field) => {
+    const value = config['KAEDE_' + field];
+    if (typeof value !== 'string' || !value.trim()) throw new Error();
+    return value;
+  });
   const options = {mode:'same-origin', credentials:'omit', cache:'no-cache'};
   let response = await fetch('/' + name + '.html', options);
   // The development server serves the route itself instead of the static build's HTML file.
@@ -83,9 +88,10 @@ async function loadPolicy(name) {
   if (!response.ok) throw new Error();
   const doc = new DOMParser().parseFromString(await response.text(), 'text/html');
   const article = doc.querySelector('article.legal-body');
-  // Only published operator policies have a date. Never display the fallback notice as terms.
+  // Require a matching template so stale policies cannot authorize consent.
   const date = article?.querySelector('.legal-updated');
-  if (!date || !article.querySelector('section')) throw new Error();
+  if (!date?.textContent.includes('@LEGAL_EFFECTIVE_DATE@') ||
+      !article.querySelector('section')) throw new Error();
   const destination = document.getElementById(name);
   // Copy only the article's visible text into new elements. Its scripts and links stay inert.
   const blocks = article.querySelectorAll('.legal-updated, section h2, section p, section ul');
@@ -94,11 +100,11 @@ async function loadPolicy(name) {
     if (block.localName === 'ul') {
       for (const item of block.querySelectorAll('li')) {
         const li = document.createElement('li');
-        li.textContent = item.textContent;
+        li.textContent = render(item);
         element.append(li);
       }
     } else {
-      element.textContent = block.textContent;
+      element.textContent = render(block);
     }
     destination.append(element);
   }
@@ -106,7 +112,12 @@ async function loadPolicy(name) {
 
 async function prepare() {
   try {
-    await Promise.all([loadPolicy('terms'), loadPolicy('privacy')]);
+    const response = await fetch('/api/v1/public-config', {
+      mode:'same-origin', credentials:'omit', cache:'no-store', redirect:'error'
+    });
+    if (!response.ok) throw new Error();
+    const config = await response.json();
+    await Promise.all([loadPolicy('terms', config), loadPolicy('privacy', config)]);
   } catch {
     showError('The server’s policies could not be loaded. Try again to review them.');
     return;

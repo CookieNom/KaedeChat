@@ -2,7 +2,8 @@
   import { t } from '$lib/ui/locale';
 
   import { resolve } from '$app/paths';
-  import { operatorLegalConfig } from '$lib/branding/landing';
+  import type { OperatorLegalConfig } from '$lib/branding/public-build-config';
+  let { operatorLegalConfig }: { operatorLegalConfig: OperatorLegalConfig | null } = $props();
   import Icon from '$lib/components/Icon.svelte';
   import Downloads from './Downloads.svelte';
 

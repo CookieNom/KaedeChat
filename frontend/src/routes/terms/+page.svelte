@@ -2,13 +2,11 @@
   import { t } from '$lib/ui/locale';
 
   import { resolve } from '$app/paths';
-  import { operatorLegalConfig } from '$lib/branding/landing';
-  import LegalPage from '$lib/components/landing/LegalPage.svelte';
-  import UnconfiguredLegalPage from '$lib/components/landing/UnconfiguredLegalPage.svelte';
+  import OperatorPolicy from '$lib/components/landing/OperatorPolicy.svelte';
 </script>
 
-{#if operatorLegalConfig}
-  <LegalPage title={$t('ui_terms_of_service_4afa55bf')} updated={operatorLegalConfig.effectiveDate}>
+<OperatorPolicy title={$t('ui_terms_of_service_4afa55bf')} policy="terms of service">
+  {#snippet children(operatorLegalConfig)}
     <section>
       <h2>{$t('ui_1_about_these_terms_9c41a965')}</h2>
       <p>
@@ -112,7 +110,5 @@
         >.
       </p>
     </section>
-  </LegalPage>
-{:else}
-  <UnconfiguredLegalPage title={$t('ui_terms_of_service_4afa55bf')} policy="terms of service" />
-{/if}
+  {/snippet}
+</OperatorPolicy>
