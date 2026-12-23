@@ -48,6 +48,11 @@ def assemble(args):
             raise ValueError("missing infrastructure tools for " + target)
     if not (out / "image-sources.json").is_file():
         raise ValueError("missing upstream image records")
+    platform = {"gateway-api-source.json", "platform-gateway-api-1.4.1.yaml"}
+    if not all((out / name).is_file() for name in platform):
+        raise ValueError("missing signed platform inputs")
+    if {p.name for p in out.glob("platform-*")} - platform - {"platform-cloudnative-pg-1.31.0.yaml"}:
+        raise ValueError("unexpected platform asset")
     files = safety.sources(ROOT)
     current = safety.manifest(files)
     (out / "migrations.json").write_text(current)

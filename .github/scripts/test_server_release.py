@@ -93,12 +93,18 @@ class ServerReleaseTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "infrastructure"):
                 server.assemble(args)
             helper.write_bytes(b"test")
+            with self.assertRaisesRegex(ValueError, "platform"):
+                server.assemble(args)
+            gateway = assets / "platform-gateway-api-1.4.1.yaml"
+            gateway.write_bytes(b"example")
+            (assets / "gateway-api-source.json").write_text("{}")
             server.assemble(args)
             manifest = assets / "release.json"
             release = json.loads(manifest.read_text())
             channel = json.loads((assets / "channel.json").read_text())
             self.assertEqual(channel["manifest_sha256"], server.digest(manifest))
             self.assertEqual(release["queue_protocol"], 1)
+            self.assertEqual(release["artifacts"][gateway.name], server.digest(gateway))
             self.assertEqual(release["minimum_upgrade"], "1.2.3")
             self.assertEqual(
                 release["paths"][0]["baseline_sha256"], server.digest(previous)

@@ -79,6 +79,27 @@ jobs:
             python3 .github/scripts/server_infra.py assets "$TARGET" "$RUNNER_TEMP/archives"
             PULUMI_HOME="$RUNNER_TEMP/pulumi" PULUMI_SKIP_UPDATE_CHECK=true assets/pulumi-v*-"$TARGET" version
           fi
+      - name: Validate and package pinned platform manifests
+        if: matrix.target == 'linux-amd64'
+        env:
+          GOSUMDB: sum.golang.org
+          GOPROXY: https://proxy.golang.org
+          SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
+        run: |
+          go mod download -json sigs.k8s.io/gateway-api@v1.4.1 > "$RUNNER_TEMP/gateway.json"
+          module=$(jq -er '.Dir' "$RUNNER_TEMP/gateway.json")
+          jq -e 'select(.Version=="v1.4.1" and (.Sum|startswith("h1:"))) | {Path,Version,Sum}' \
+            "$RUNNER_TEMP/gateway.json" > assets/gateway-api-source.json
+          args=()
+          if [[ -n "$SERVER_CNPG_IMAGE_DIGEST" ]]; then
+            [[ "$SERVER_CNPG_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+            curl --fail --silent --show-error --location --proto '=https' \
+              https://github.com/cloudnative-pg/cloudnative-pg/releases/download/v1.31.0/cnpg-1.31.0.yaml \
+              --output "$RUNNER_TEMP/cnpg.yaml"
+            args+=("$RUNNER_TEMP/cnpg.yaml" "$SERVER_CNPG_IMAGE_DIGEST")
+          fi
+          cd deploy
+          go run -mod=readonly ./cmd/stage-platform ../assets "$module" "${args[@]}"
       - uses: ./.github/actions/upload-artifact
         with:
           name: server-tools-${{ matrix.target }}
@@ -162,6 +183,15 @@ jobs:
           if ! command -v skopeo >/dev/null; then
             sudo bash .github/scripts/update-runner-apt.sh
             sudo apt-get install -y skopeo
+          fi
+          if [[ -f assets/platform-cloudnative-pg-1.31.0.yaml ]]; then
+            PYTHONPATH=.github/scripts python3 - <<'PY'
+          import pathlib, re, server_mirrors
+          manifest = pathlib.Path("assets/platform-cloudnative-pg-1.31.0.yaml").read_text()
+          ref = "ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0"
+          digest, = set(re.findall(re.escape(ref) + r"@(sha256:[a-f0-9]{64})", manifest))
+          server_mirrors.inspect_index(ref, digest)
+          PY
           fi
           bash .github/scripts/server-images.sh index
           args=()
