@@ -185,9 +185,6 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				switch r.Kind {
 				case "Deployment", "StatefulSet", "Cluster":
 					if err := c.wait(op, r); err != nil {
-						if r.Kind == "Job" && r.Name == "preflight" {
-							return errors.Join(config.ErrPreflight, err)
-						}
 						return err
 					}
 				}

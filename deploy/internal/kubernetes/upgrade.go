@@ -121,13 +121,20 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		if err != nil {
 			return err
 		}
+		reuse := map[Resource]bool{}
 		for _, change := range changes {
+			if change.Action == "reuse" {
+				reuse[change.Resource] = true
+			}
 			if change.Drift || change.Action == "ownership-conflict" {
 				return errors.New("target drift or existing unmanaged resource")
 			}
 		}
 		// Only create new versioned inputs. Keep old revisions for rollback.
 		for _, r := range inputs {
+			if reuse[r] {
+				continue
+			}
 			if err = c.write(op, "create", next[r]); err != nil {
 				return err
 			}

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"reflect"
+	"regexp"
 	"sort"
 )
 
@@ -93,6 +94,11 @@ func projected(want, live any) bool {
 	switch v := want.(type) {
 	case Object:
 		got, ok := live.(Object)
+		if v["kind"] == "Secret" || v["kind"] == "ConfigMap" {
+			if !reflect.DeepEqual(v["data"], got["data"]) || !reflect.DeepEqual(v["binaryData"], got["binaryData"]) {
+				return false
+			}
+		}
 		if !ok {
 			return false
 		}
@@ -133,6 +139,24 @@ func projected(want, live any) bool {
 	default:
 		return reflect.DeepEqual(want, live)
 	}
+}
+
+var versionedInput = regexp.MustCompile("-[0-9a-f]{16}$")
+
+// Failed preflights and prior revisions retain their inputs. Only reuse
+// unchanged, content-addressed Kaede inputs. Never write to a retained input.
+func reusableInput(r Resource, want, live Object) bool {
+	if (r.Kind != "Secret" && r.Kind != "ConfigMap") || !versionedInput.MatchString(r.Name) {
+		return false
+	}
+	meta, _ := live["metadata"].(Object)
+	labels, _ := meta["labels"].(Object)
+	if labels["app.kubernetes.io/part-of"] != "kaede" || meta["deletionTimestamp"] != nil || meta["ownerReferences"] != nil {
+		return false
+	}
+	raw, e := json.Marshal(want)
+	var normalized Object
+	return e == nil && json.Unmarshal(raw, &normalized) == nil && projected(normalized, live)
 }
 
 func (c *Client) Preview(ctx context.Context, previous, target []Object) ([]Change, error) {
@@ -193,6 +217,9 @@ func (c *Client) Preview(ctx context.Context, previous, target []Object) ([]Chan
 			change.Action = "create"
 		case old[r] == nil && r.Kind != "Namespace":
 			change.Action = "ownership-conflict"
+			if len(old) > 0 && reusableInput(r, next[r], live) {
+				change.Action = "reuse"
+			}
 		default:
 			data, err := json.Marshal(next[r])
 			if err != nil {

@@ -80,3 +80,23 @@ func TestAddedContainerConfigurationIsDrift(t *testing.T) {
 		t.Fatal("disabled signature updater was not detected")
 	}
 }
+
+func TestRetainedInputRetry(t *testing.T) {
+	r := Resource{"Secret", "api-0123456789abcdef"}
+	meta := Object{"name": r.Name, "labels": Object{"app.kubernetes.io/part-of": "kaede"}}
+	want := Object{"kind": r.Kind, "metadata": meta, "data": map[string]string{"key": "value"}}
+	data := Object{"key": "value"}
+	live := Object{"kind": r.Kind, "metadata": meta, "data": data}
+	if !reusableInput(r, want, live) {
+		t.Fatal("unchanged retained secret prevents retry")
+	}
+	data["extra"] = "another"
+	if reusableInput(r, want, live) {
+		t.Fatal("unexpected secret key accepted")
+	}
+	delete(data, "extra")
+	meta["ownerReferences"] = []any{Object{}}
+	if reusableInput(r, want, live) {
+		t.Fatal("controller-managed secret accepted")
+	}
+}
