@@ -3,10 +3,13 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
+import json
 import re
 import secrets
+import sys
 from collections.abc import Mapping
 from datetime import UTC, datetime
+from pathlib import Path
 from typing import Annotated
 from urllib.parse import urlsplit
 
@@ -21,6 +24,7 @@ from app.bootstrap import (
     rotate_instance_signing_key,
 )
 from app.core.credentials import preflight_values
+from app.core.migration_safety import migration_plan
 from app.core.settings import get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.db.bot_models import InstanceAdminGrant
@@ -241,6 +245,18 @@ def retire_key(
             await engine.dispose()
 
     asyncio.run(run())
+
+
+@cli.command("migration-plan")
+def analyze_migrations() -> None:
+    """Read the installed migration manifest from stdin and emit a versioned JSON plan."""
+    limit = 8 * 1024 * 1024
+    previous = sys.stdin.buffer.read(limit + 1)
+    if len(previous) > limit:
+        raise typer.BadParameter("migration manifest exceeds 8 MiB")
+    directory = Path(__file__).resolve().parents[1] / "migrations"
+    result = migration_plan(previous.decode("utf-8"), directory)
+    typer.echo(json.dumps(result, sort_keys=True))
 
 
 @cli.command()
