@@ -290,18 +290,23 @@ def scanner_health(max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] 
 
 @cli.command("replica-policy")
 def replica_policy(scope: str, limits: str, confirm: str | None = None) -> None:
-    """Preview JSON limits or "remove" for *, a domain or a qualified guild."""
+    """Preview JSON limits or remove a rule. Use show or clean with a qualified guild."""
     from app.federation.cache_policy import Limits
-    from app.federation.rolling_cache import policy_change
+    from app.federation.rolling_cache import inspect_or_clean, policy_change
 
     async def run() -> None:
         settings = get_settings()
-        proposed = None if limits == "remove" else Limits.model_validate_json(limits)
         engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
         try:
             async with factory() as session:
-                result = await policy_change(session, settings, scope, proposed, confirm)
-                typer.echo(json.dumps(result, sort_keys=True))
+                if limits in {"show", "clean"}:
+                    result = await inspect_or_clean(
+                        session, settings, scope, clean=limits == "clean", confirm=confirm
+                    )
+                else:
+                    proposed = None if limits == "remove" else Limits.model_validate_json(limits)
+                    result = await policy_change(session, settings, scope, proposed, confirm)
+                typer.echo(json.dumps(result, sort_keys=True, indent=2))
         finally:
             await engine.dispose()
 

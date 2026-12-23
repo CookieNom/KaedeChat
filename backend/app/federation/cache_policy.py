@@ -44,7 +44,7 @@ def resolve(policies: dict[str, Limits], guild: Guild) -> Limits:
         max_days=min((p.max_days for p in active if p.max_days), default=None),
         max_messages=min((p.max_messages for p in active if p.max_messages), default=None),
         max_bytes=min((p.max_bytes for p in active if p.max_bytes), default=None),
-        media=all(p.media for p in active),
+        media=delivery != "proxy" and all(p.media for p in active),
         bulk=delivery is None and all(p.bulk for p in active),
         rolling=delivery != "proxy" and True in rolling and False not in rolling,
     )

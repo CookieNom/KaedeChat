@@ -132,6 +132,7 @@ from app.federation.relationships import (
     validated_guild_profile_source,
 )
 from app.federation.replica_storage import (
+    REPLICA_REMOVALS,
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
     grows_replica,
@@ -1697,7 +1698,9 @@ async def apply_guild_redaction_event(
         locked.sync_status = "stale"
         raise GuildSequenceGap(locked.last_event_seq + 1, seq)
     content = event.get("content")
-    if not isinstance(content, dict) or not isinstance(content.get("original_type"), str):
+    from app.federation.subscriptions import minimal_redaction
+
+    if not isinstance(content, dict) or not minimal_redaction(content):
         raise ValueError("guild redaction content is invalid")
     _advance_snapshot_generation(
         locked,
@@ -5358,6 +5361,7 @@ async def synchronize_guild(
     applied: list[Message] = []
 
     growing = False
+    removals_only = True
 
     async def pause_for_quota(exc: FederationReplicaQuotaExceeded) -> list[Message]:
         await session.rollback()
@@ -5536,7 +5540,8 @@ async def synchronize_guild(
             ):
                 await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
             for event in validated_events:
-                growing = growing or grows_replica(event["type"])
+                growing = growing or grows_replica(event["type"], event["content"])
+                removals_only = removals_only and event["type"] in REPLICA_REMOVALS
                 if event.get("type") in {"guild.message.create", "guild.message.committed"}:
                     message = await apply_guild_message_event(session, settings, guild, event)
                     if message is not None:
@@ -5572,7 +5577,13 @@ async def synchronize_guild(
             guild.sync_status = "ready"
             guild.unavailable = False
             try:
-                await admit_replica_storage(session, settings, guild, growing=growing)
+                await admit_replica_storage(
+                    session,
+                    settings,
+                    guild,
+                    growing=growing,
+                    removals_only=removals_only and total_events > 0,
+                )
             except FederationReplicaQuotaExceeded as exc:
                 return await pause_for_quota(exc)
             return applied

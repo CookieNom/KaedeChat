@@ -234,6 +234,7 @@ async def test_remote_invite_commits_join_intent_before_authority_request(
         sync_status="ready",
     )
     session = AsyncMock()
+    session.get.return_value = None  # No opt-in delivery policy on this guild.
     begin_join = AsyncMock(return_value=True)
     apply_snapshot = AsyncMock(return_value=guild)
     remote_guild_payload: dict[str, object] = {

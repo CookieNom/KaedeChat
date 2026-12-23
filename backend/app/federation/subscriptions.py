@@ -10,7 +10,8 @@ from sqlalchemy import exists, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.message_flags import MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS
-from app.core.settings import Settings
+from app.core.federation import GUILD_MUTATION_EVENT_TYPES
+from app.core.settings import DOMAIN_RE, Settings
 from app.db.models import (
     Channel,
     Guild,
@@ -44,6 +45,26 @@ CHECKPOINT_FIELDS = frozenset(
 )
 
 
+def minimal_redaction(content: dict[str, Any]) -> bool:
+    """Only envelope shapes emitted by the authority may enter durable storage."""
+    if "checkpoint" in content:
+        return minimal_checkpoint(content)
+    kind = content.get("original_type")
+    if "invalidate_id" in content:
+        if kind != "guild.message.update" or set(content) != {"original_type", "invalidate_id"}:
+            return False
+        try:
+            database_snowflake(content["invalidate_id"], "message")
+        except ValueError:
+            return False
+        return True
+    return (
+        set(content) == {"original_type"}
+        and isinstance(kind, str)
+        and kind in GUILD_MUTATION_EVENT_TYPES | CREATES | {"guild.member.add"}
+    )
+
+
 def minimal_checkpoint(content: dict[str, Any]) -> bool:
     """Reject body-shaped data before creating a durable inbox envelope."""
     raw = content.get("checkpoint")
@@ -65,11 +86,23 @@ def minimal_checkpoint(content: dict[str, Any]) -> bool:
             for item in refs
         ):
             return False
+        for item in refs:
+            if not DOMAIN_RE.fullmatch(item["origin_domain"]):
+                return False
+            try:
+                database_snowflake(item["id"], "mention")
+            except ValueError:
+                return False
+    try:
+        for key in ("id", "channel_id", "author_id"):
+            database_snowflake(raw.get(key), key)
+        if datetime.fromisoformat(raw.get("created_at", "")).tzinfo is None:
+            return False
+    except (TypeError, ValueError):
+        return False
     return (
-        all(
-            isinstance(raw.get(key), str)
-            for key in ("id", "channel_id", "author_id", "author_domain", "created_at")
-        )
+        isinstance(raw.get("author_domain"), str)
+        and DOMAIN_RE.fullmatch(raw["author_domain"]) is not None
         and isinstance(raw.get("mention_everyone", False), bool)
         and type(raw.get("flags", 0)) is int
         and raw.get("flags", 0) in {0, MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS}

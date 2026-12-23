@@ -479,6 +479,7 @@ from app.federation.relationships import (
 )
 from app.federation.replica_storage import (
     REPLICA_QUOTA_ERROR_CODE,
+    REPLICA_REMOVALS,
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
     grows_replica,
@@ -3761,13 +3762,9 @@ async def process_event(
         return InboxResult(
             event_id=envelope.event_id, status="rejected", code="KAED_FED_BAD_EVENT_SIGNATURE"
         )
-    from app.federation.subscriptions import BODY_EVENTS, minimal_checkpoint, requested_mode
+    from app.federation.subscriptions import BODY_EVENTS, minimal_redaction, requested_mode
 
-    if (
-        envelope.type == "guild.event.redacted"
-        and "checkpoint" in envelope.content
-        and not minimal_checkpoint(envelope.content)
-    ):
+    if envelope.type == "guild.event.redacted" and not minimal_redaction(envelope.content):
         return InboxResult(
             event_id=envelope.event_id, status="rejected", code="KAED_FED_INVALID_EVENT"
         )
@@ -6918,7 +6915,8 @@ async def process_event(
                 session,
                 settings,
                 replicated_guild,
-                growing=grows_replica(envelope.type),
+                growing=grows_replica(envelope.type, envelope.content),
+                removals_only=envelope.type in REPLICA_REMOVALS,
             )
         if terminal_room_ref is not None:
             if terminal_room_incoming_generation is None or terminal_room_signing_key_id is None:

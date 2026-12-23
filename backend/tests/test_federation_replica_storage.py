@@ -181,6 +181,12 @@ async def test_replica_admission_rejects_the_atomic_batch_over_high_water(monkey
 
     assert (caught.value.scope, caught.value.resource) == ("guild", "rows")
 
+    # After a limit reduction, an access revocation must remain possible
+    # even if it releases fewer rows than the total deficit.
+    session.scalar.side_effect = [None, None, ledger]
+    usage = await admit_replica_storage(session, quota_settings(), guild, removals_only=True)
+    assert usage.guild_rows == 10_001
+
 
 @pytest.mark.asyncio
 async def test_quota_pause_state_mutation() -> None:
@@ -483,6 +489,8 @@ def test_strictest_cache_limits_win() -> None:
     from app.federation.cache_policy import Limits, resolve
 
     assert resolve({}, remote_guild()).rolling is False
+    proxy = resolve({"42@remote.example": Limits(delivery="proxy")}, remote_guild())
+    assert not proxy.rolling and not proxy.media and not proxy.bulk
     assert resolve(
         {
             "*": Limits(max_days=30, max_messages=10, media=False, rolling=True),
@@ -530,7 +538,10 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
         limits = Limits(max_messages=9, rolling=True, media=False, bulk=False)
         preview = await rolling_cache.policy_change(session, configured, scope, limits, None)
         assert preview["next_batches"][0]["candidates"] == 2
-        assert preview["next_batches"][0]["verified"] == 0
+        impact = preview["next_batches"][0]
+        assert impact["verified"] == 0
+        assert impact["message_rows"] == 11 and impact["candidate_bytes"] > 0
+        assert impact["status"] == "recovery_unverified" and "cleanup_command" not in impact
         assert not (await effective_limits(session, guild)).rolling
         with pytest.raises(ValueError, match="preview changed"):
             await rolling_cache.policy_change(
@@ -541,8 +552,12 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
         assert await rolling_cache.sweep_guild(session, configured, guild) == 0
         assert await replica_storage_usage(session, guild) == before
 
+        unchanged = await rolling_cache.policy_change(session, configured, scope, limits, None)
+        assert unchanged["unchanged"] and "confirm" not in unchanged
+
         async def prove(session, settings, guild, batch):
-            assert [item.id for item in batch] == [102, 108]
+            expected = [102, 108] if guild.replica_evicted_through_id is None else [108]
+            assert [item.id for item in batch] == expected
             return Page(
                 42, 10, "remote.example", 7, "local.example", "after", 101, 2, "nonce"
             ), batch[:1]
@@ -566,6 +581,24 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
             110,
         ]
         assert await session.scalar(text("SELECT count(*) FROM guild_history_staged_messages")) == 1
+
+        async def inspect_or_clean(confirm=None):
+            return await rolling_cache.inspect_or_clean(
+                session, configured, scope, clean=confirm is not None, confirm=confirm
+            )
+
+        preview = await inspect_or_clean()
+        assert preview["verified"] == 1
+        token = preview["cleanup_command"].split()[-1]
+        await session.execute(text("UPDATE messages SET content='edit' WHERE id=108"))
+        with pytest.raises(ValueError, match="cleanup candidates changed"):
+            await inspect_or_clean(token)
+        assert await session.scalar(text("SELECT content FROM messages WHERE id=108")) == "edit"
+        updated_token = (await inspect_or_clean())["cleanup_command"].split()[-1]
+        assert (await inspect_or_clean(updated_token))["removed"] == 1
+        assert await session.scalar(text("SELECT count(*) FROM messages")) == 9
+        monkeypatch.setattr(rolling_cache, "prove", AsyncMock(return_value=None))
+        assert "cleanup_command" not in await inspect_or_clean()
 
 
 @pytest.mark.asyncio
@@ -701,8 +734,9 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(postgres_
     from app.db.models import MessageProjection
     from app.federation.cache_policy import Limits
     from app.federation.guilds import GuildSequenceGap, apply_guild_redaction_event
+    from app.federation.replica_storage import grows_replica
     from app.federation.rolling_cache import policy_change
-    from app.federation.subscriptions import minimal_checkpoint
+    from app.federation.subscriptions import minimal_checkpoint, minimal_redaction
 
     await _seed_remote_guild(postgres_schema, migrate_to)
     await postgres_schema.execute(
@@ -732,7 +766,15 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(postgres_
         }
         content = {"original_type": "guild.message.create", "checkpoint": notice}
         assert minimal_checkpoint(content)
+        assert grows_replica("guild.event.redacted", content)
+        update = {"original_type": "guild.message.update", "invalidate_id": "111"}
+        assert minimal_redaction(update)
+        assert not grows_replica("guild.event.redacted", update)
+        assert not minimal_redaction(update | {"content": "private"})
+        assert not minimal_redaction(update | {"invalidate_id": "private"})
         for extra in (
+            {"id": "private"},
+            {"created_at": "private"},
             {"content": "private"},
             {"attachments": [{}]},
             {"mention_user_refs": [{"content": "test"}]},

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import secrets
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime, timedelta
 from typing import cast
 
@@ -228,7 +228,16 @@ async def prove(
     return (page, confirmed) if confirmed else None
 
 
-async def sweep_guild(session: AsyncSession, settings: Settings, guild: Guild) -> int:
+def cleanup_token(guild: Guild, limits: Limits, selected: list[Candidate]) -> str:
+    # Bind the confirmation to the actual rows, including their text and authors.
+    # Never expose those fields to the operator.
+    state = [scopes(guild)[2], limits.model_dump(), [asdict(row) for row in selected]]
+    return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
+
+
+async def sweep_guild(
+    session: AsyncSession, settings: Settings, guild: Guild, *, confirm: str | None = None
+) -> int:
     limits = await effective_limits(session, guild)
     sequence = guild.last_event_seq
     batch = await candidates(session, settings, guild, limits)
@@ -257,7 +266,10 @@ async def sweep_guild(session: AsyncSession, settings: Settings, guild: Guild) -
     except HTTPException:
         return 0
     eligible = set(await candidates(session, settings, live, limits, lock=True))
-    selected = {item.id for item in confirmed if item in eligible}
+    verified = [item for item in confirmed if item in eligible]
+    if confirm is not None and confirm != cleanup_token(live, limits, verified):
+        raise ValueError("cleanup candidates changed, review the latest preview")
+    selected = {item.id for item in verified}
     if selected:
         await discard_replica_messages(session, live, selected, max(selected))
     return len(selected)
@@ -296,6 +308,69 @@ async def sweep(session: AsyncSession, settings: Settings) -> int:
         count += await sweep_guild(session, settings, guild)
         await session.commit()
     return count
+
+
+async def preview_batch(
+    session: AsyncSession, settings: Settings, guild: Guild, limits: Limits, *, current: bool
+) -> dict[str, object]:
+    usage = await session.get(FederationReplicaUsage, (guild.id, guild.origin_domain))
+    batch = await candidates(session, settings, guild, limits)
+    proof = await prove(session, settings, guild, batch)
+    confirmed = proof[1] if proof else []
+    scope = scopes(guild)[2]
+    if not limits.rolling:
+        status = "rolling_disabled"
+    elif guild.unavailable or guild.sync_status != "ready":
+        status = "replica_unavailable"
+    elif usage is None:
+        status = "usage_unavailable"
+    elif not any((limits.max_days, limits.max_messages, limits.max_bytes)):
+        status = "no_targets"
+    elif not batch:
+        status = "no_eligible_messages"
+    elif not confirmed:
+        status = "recovery_unverified"
+    else:
+        status = "verified"
+    result: dict[str, object] = {
+        "guild": scope,
+        "effective": limits.model_dump(),
+        "message_rows": usage.message_rows if usage else None,
+        "message_bytes": usage.message_bytes if usage else None,
+        "candidates": len(batch),
+        "candidate_bytes": sum(item.charge for item in batch),
+        "verified": len(confirmed),
+        "recoverable_bytes": sum(item.charge for item in confirmed),
+        "status": status,
+    }
+    if current and confirmed:
+        token = cleanup_token(guild, limits, confirmed)
+        result["cleanup_command"] = f"kaede replica-policy {scope} clean --confirm {token}"
+    return result
+
+
+async def inspect_or_clean(
+    session: AsyncSession, settings: Settings, scope: str, *, clean: bool, confirm: str | None
+) -> dict[str, object]:
+    validate_scope(scope, settings.domain)
+    if "@" not in scope:
+        raise ValueError("choose a qualified remote guild ID")
+    identifier, origin = scope.split("@")
+    guild = await session.get(Guild, (int(identifier), origin))
+    if guild is None:
+        raise ValueError("remote guild replica not found")
+    if clean:
+        if not confirm:
+            raise ValueError("review the current policy with show before cleaning")
+        removed = await sweep_guild(session, settings, guild, confirm=confirm)
+        if not removed:
+            raise ValueError("no verified messages remain, review the latest preview")
+        await session.commit()
+        return {"guild": scope, "removed": removed}
+    if confirm is not None:
+        raise ValueError("show does not accept confirmation")
+    limits = await effective_limits(session, guild)
+    return await preview_batch(session, settings, guild, limits, current=True)
 
 
 async def policy_change(
@@ -341,26 +416,25 @@ async def policy_change(
         if scope not in scopes(guild):
             continue
         limits = resolve(updated, guild)
-        batch = await candidates(session, settings, guild, limits)
-        proof = await prove(session, settings, guild, batch)
-        confirmed = proof[1] if proof else []
-        report.append(
-            {
-                "guild": scopes(guild)[2],
-                "effective": limits.model_dump(),
-                "candidates": len(batch),
-                "verified": len(confirmed),
-                "recoverable_bytes": sum(item.charge for item in confirmed),
-            }
-        )
+        report.append(await preview_batch(session, settings, guild, limits, current=False))
     impact = {
         "scope": scope,
         "previous": existing[scope].model_dump() if scope in existing else None,
         "proposed": proposed.model_dump() if proposed else None,
         "next_batches": report,
     }
-    token = hashlib.sha256(json.dumps(impact, sort_keys=True).encode()).hexdigest()
+    # Do not invalidate an unrelated settings preview merely because a busy
+    # channel received traffic that does not change the eviction impact.
+    projected = [
+        {k: v for k, v in item.items() if k not in {"message_rows", "message_bytes"}}
+        for item in report
+    ]
+    token = hashlib.sha256(
+        json.dumps({**impact, "next_batches": projected}, sort_keys=True).encode()
+    ).hexdigest()
     if confirm is None:
+        if existing == updated:
+            return {**impact, "unchanged": True}
         return {**impact, "confirm": token}
     await policy_lock(session)
     if confirm != token or existing != await load_policies(session):

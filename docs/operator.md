@@ -1332,6 +1332,14 @@ next batches. The preview contacts eligible authorities. Repeat the command
 with `--confirm TOKEN` using the returned `confirm` value to save. A changed
 impact requires a fresh preview. Saving does not delete messages.
 
+Run `kaede replica-policy 42@chat.example show` to inspect the active
+policy, current message rows and charges, and how many messages can be
+recovered in the next batch. When recovery is verified, the output includes
+a `cleanup_command` for that batch. Run it to trim those messages now.
+It checks access and recovery again and refuses a changed selection. Use
+`show` again if the scheduled sweep or new channel activity changed the
+batch. Stored policy targets remain in effect after manual cleanup.
+
 By default no proactive eviction runs. Set `rolling` to true to opt in.
 Every five minutes the federation worker samples up to four opted-in guilds
 and verifies one page of up to 50 candidates per guild. It keeps protected

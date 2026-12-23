@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
@@ -281,9 +282,35 @@ async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaS
     )
 
 
-def grows_replica(event_type: str) -> bool:
-    # Access revocations, moderation and deletions must still propagate.
-    return event_type != "guild.ban.add" and event_type.endswith((".create", ".add", ".committed"))
+# Only mutations that remove existing state. Never grant quota relief to
+# mixed batches, membership additions, snapshots or generic update events.
+REPLICA_REMOVALS = frozenset(
+    {
+        "guild.access.revoked",
+        "guild.instance_access.revoked",
+        "guild.member.remove",
+        "guild.members.origin.remove",
+        "guild.member.role.remove",
+        "guild.thread.member.delete",
+        "guild.role.delete",
+        "guild.channel.delete",
+        "guild.message.delete",
+        "guild.message.bulk_delete",
+        "guild.message.purge",
+        "guild.reaction.remove",
+        "guild.reaction.clear",
+        "guild.pin.remove",
+    }
+)
+
+
+def grows_replica(event_type: str, content: Mapping[str, object]) -> bool:
+    # A checkpoint still allocates a message row and pending projection.
+    if event_type == "guild.event.redacted":
+        return "checkpoint" in content
+    return event_type != "guild.ban.add" and event_type.endswith(
+        (".create", ".add", ".committed", ".upsert")
+    )
 
 
 async def admit_replica_storage(
@@ -292,6 +319,7 @@ async def admit_replica_storage(
     guild: Guild,
     *,
     growing: bool = False,
+    removals_only: bool = False,
 ) -> ReplicaStorageUsage:
     """Fence and admit the trigger-accounted state in the current transaction.
 
@@ -339,6 +367,10 @@ async def admit_replica_storage(
         )
     usage = await replica_storage_usage(session, guild)
     if replica_storage_quota_violation(settings, usage) is not None:
+        # An operator can lower limits below retained usage. A deletion or
+        # revocation must commit even when it cannot clear the entire deficit.
+        if removals_only and not growing:
+            return usage
         # Aim for headroom, but bound work in a live event transaction. Origin
         # pressure is relieved from this guild only, preserving lock ordering
         # with concurrent guild mutations on the same origin.
