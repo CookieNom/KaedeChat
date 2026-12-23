@@ -61,6 +61,7 @@ type deployment struct {
 				Containers []struct {
 					Name, Image string
 					Env         []Object
+					EnvFrom     []Object
 				}
 				Volumes []struct {
 					Name   string
@@ -84,6 +85,10 @@ func recoveryTemplate(ns string, d deployment, readOnly bool) (Object, string, e
 			secret = v.Secret.SecretName
 		}
 	}
+	if secret == "" && readOnly && len(container.EnvFrom) == 1 {
+		ref, _ := container.EnvFrom[0]["secretRef"].(Object)
+		secret, _ = ref["name"].(string)
+	}
 	if secret == "" {
 		return nil, "", errors.New("API credential volume unavailable")
 	}
@@ -96,7 +101,7 @@ func recoveryTemplate(ns string, d deployment, readOnly bool) (Object, string, e
 		},
 		"containers": []Object{{
 			"name": "recovery", "image": container.Image, "imagePullPolicy": "IfNotPresent", "command": []string{"python", "-c", "import time; time.sleep(86400)"},
-			"env":             container.Env,
+			"env": container.Env, "envFrom": container.EnvFrom,
 			"securityContext": Object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsUser": 0, "capabilities": Object{"drop": []string{"ALL"}, "add": []string{"DAC_OVERRIDE"}}},
 			"volumeMounts":    []Object{{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true}, {"name": "broker", "mountPath": "/broker", "readOnly": readOnly}, {"name": "tmp", "mountPath": "/tmp"}},
 		}},
@@ -162,7 +167,7 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, work func(context.Context) error) error {
 	return c.WithLease(ctx, func(op context.Context) error {
 		release, err := c.Release(op)
-		if err != nil || release["revision"] != revision || release["inventory"] != digest {
+		if err != nil || release["revision"] != revision || release["inventory"] != digest || revision == "" {
 			return errors.New("cluster release differs from deployed snapshot")
 		}
 		data, err := c.run(op, nil, "get", "deployments", "-o", "json")
@@ -320,4 +325,15 @@ func recoveryConfig(name string) bool {
 		}
 	}
 	return false
+}
+
+func (c *Client) RequireNewNamespace(ctx context.Context) error {
+	if err := c.verify(ctx); err != nil {
+		return err
+	}
+	var current Object
+	if found, e := c.get(ctx, "namespace", c.target.Namespace, &current); e != nil || found {
+		return errors.New("restore needs a confirmed absent Kubernetes namespace")
+	}
+	return nil
 }

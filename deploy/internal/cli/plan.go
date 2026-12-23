@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -21,10 +22,10 @@ import (
 var installerVersion = "0.0.0"
 
 type targetFlags struct {
-	subnets                                                         string
-	manifest, version, local, cluster, namespace, gateway, platform string
-	publicTLS                                                       bool
-	port                                                            int
+	subnets                                                                    string
+	manifest, version, local, cluster, namespace, gateway, platform, infisical string
+	publicTLS                                                                  bool
+	port                                                                       int
 }
 
 func (f *targetFlags) bind(cmd *cobra.Command) {
@@ -56,6 +57,14 @@ func (f targetFlags) images(ctx context.Context) (map[string]string, error) {
 		}
 		return images, nil
 	}
+	m, err := f.signedRelease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return m.Images, nil
+}
+
+func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, error) {
 	if f.manifest == "" || f.version == "" {
 		return nil, errors.New("select --release and --server-version or a local rehearsal with --local-images")
 	}
@@ -70,7 +79,7 @@ func (f targetFlags) images(ctx context.Context) (map[string]string, error) {
 	if err = m.VerifyAsset("kaede.schema.json", schema); err != nil {
 		return nil, err
 	}
-	return m.Images, nil
+	return m, nil
 }
 
 type overview struct {
@@ -87,6 +96,19 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	s, err := config.Open(o.path)
 	if err != nil {
 		return plan, err
+	}
+	if d, e := config.ReadDeployment(o.path, false); e != nil {
+		return plan, e
+	} else if adoption.Adopted(d) {
+		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.platform != "" || d.Revision != s.Revision || s.Modified() {
+			return plan, errors.New("use --cluster alone to verify the unchanged adopted release before its first signed upgrade")
+		}
+		c, e := kubernetes.OpenTarget(ctx, f.cluster)
+		if e != nil {
+			return plan, e
+		}
+		services, e := adoption.Check(ctx, o.path, d, c)
+		return overview{Profile: d.Profile, Revision: d.Revision, Services: services, Live: true}, e
 	}
 	f.publicTLS = f.publicTLS || s.Config.PublicTLS
 	images, err := f.images(ctx)

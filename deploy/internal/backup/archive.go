@@ -295,3 +295,29 @@ func Verify(path, identity string) (Receipt, error) {
 	}
 	return set.Receipt, nil
 }
+
+// CheckIdentity is used only for moves or handoffs that require offline
+// verification. Scheduled capture never needs the decryption key.
+func CheckIdentity(path, recipient, identity string) error {
+	if recipient == "" {
+		s, e := config.Open(path)
+		if e != nil {
+			return e
+		}
+		recipient = s.Config.BackupRecipient
+	}
+	raw, e := config.ReadPrivate(identity)
+	if e != nil {
+		return e
+	}
+	keys, e := age.ParseIdentities(bytes.NewReader(raw))
+	if e != nil {
+		return errors.New("invalid offline age identity")
+	}
+	for _, key := range keys {
+		if x, ok := key.(*age.X25519Identity); ok && x.Recipient().String() == recipient {
+			return nil
+		}
+	}
+	return errors.New("offline identity does not match backup recipient")
+}

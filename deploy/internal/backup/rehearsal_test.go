@@ -83,6 +83,9 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	if rec.SHA256 != report.SHA256 {
 		t.Fatal("archive read-back mismatch")
 	}
+	if os.Getenv("KAEDE_REHEARSAL_LEGACY") == "1" {
+		rehearseLegacy(t, ctx, p, source, opt, recipient, identity)
+	}
 	if pinned := os.Getenv("KAEDE_REHEARSAL_EMPTY_TARGET"); pinned != "" {
 		cluster, err := kubernetes.OpenTarget(ctx, pinned)
 		checked(err)

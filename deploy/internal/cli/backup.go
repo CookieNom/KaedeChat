@@ -120,13 +120,21 @@ func (o *options) restore() *cobra.Command {
 		if !o.yes || sha == "" || identity == "" || f.publicTLS || (f.cluster != "" && (f.subnets != "" || f.gateway != "")) || f.namespace != "" || f.port != 0 {
 			return errors.New("select a new isolated target, --identity, trusted --sha256, matching release and --yes")
 		}
-		images, err := f.images(cmd.Context())
-		if err != nil {
-			return err
-		}
-		version := f.version
+		var images map[string]string
+		var err error
+		source, version := "", f.version
 		if f.local != "" {
 			version = "local"
+			images, err = f.images(cmd.Context())
+			if err != nil {
+				return err
+			}
+		} else {
+			m, e := f.signedRelease(cmd.Context())
+			if e != nil {
+				return e
+			}
+			source, images = m.Source, m.Images
 		}
 		var client *kubernetes.Client
 		if f.cluster != "" {
@@ -135,7 +143,7 @@ func (o *options) restore() *cobra.Command {
 				return err
 			}
 		}
-		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client)
+		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client, source)
 		if err != nil {
 			return err
 		}

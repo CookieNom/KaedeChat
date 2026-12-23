@@ -73,6 +73,16 @@ func New(profile, domain string) (*Snapshot, error) {
 var variable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
 
 func ImportLegacy(data []byte, profile string) (*Snapshot, error) {
+	values, err := LegacyValues(data)
+	if err != nil {
+		return nil, err
+	}
+	return fromValues(values, profile)
+}
+
+// LegacyValues retains the exact resolved spellings used to derive legacy
+// Secret names, even when the new configuration normalizes a scalar.
+func LegacyValues(data []byte) (map[string]string, error) {
 	if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
 		return nil, errors.New("expected a UTF-8 environment file")
 	}
@@ -93,7 +103,7 @@ func ImportLegacy(data []byte, profile string) (*Snapshot, error) {
 		}
 		values[key] = v
 	}
-	return fromValues(values, profile)
+	return values, nil
 }
 func fromValues(values map[string]string, profile string) (*Snapshot, error) {
 	doc := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}

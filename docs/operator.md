@@ -786,6 +786,36 @@ never delete PVCs to stop services. Run restore drills in a separate
 namespace with isolated buckets, and keep the copy from contacting public
 peers.
 
+### Adopt a setup.sh installation
+
+Use the clean checkout at the deployed Git revision. Keep the original
+environment, cluster configuration and images. Set `--config` to a file in a
+new directory. The first command checks the live namespace, image identities,
+volume bindings, migration files and stored signing identity. It prints the
+inventory fingerprint and credential references without changing workloads.
+
+```sh
+kaedectl --config /srv/new-management/kaede.yaml migrate from-setup --source /srv/old
+```
+
+Rehearse restoration in isolation first. Record the existing update policy,
+schedule, jitter and backup hook. Pause both unattended installs and
+notifications, disable any cron entry and wait for active operations to
+finish. Re-run the command with `--reviewed FINGERPRINT --rehearsal-verified
+--old-updater-stopped --yes`. Check `kaedectl plan --cluster TARGET.json`
+against the adopted configuration before transferring automation. A change
+to a bound volume, installed image or migration baseline needs reconciliation.
+
+Preview the first signed handoff with `kaedectl migrate first-signed --cluster
+TARGET.json --release release.json --server-version X.Y.Z`. This path accepts
+the same source or a signed path with the same schema and no migrations.
+For the maintenance window add `--maintenance --archive NEW.age --recipient
+PUBLIC_KEY --identity OFFLINE_IDENTITY --yes`. It verifies a fresh backup
+and checks identity in the signed backend before changing application images.
+Storage, networking and Secret references stay in place. Leave traffic closed
+after an interruption until you reconcile the release record and workload
+state. Re-enable only one updater after verification.
+
 ### Migrate an existing Compose instance
 
 The cutover needs downtime. Keep the old checkout, containers, and volumes
@@ -818,7 +848,23 @@ the operator environment, and records checksums. If it's interrupted, the
 source stays stopped; fix the error and resume rather than starting both
 stacks. External S3 objects stay in place and need their own backup.
 
-Restore only into a fresh namespace, with the same component versions:
+For a legacy Garage export, convert the stopped source to an encrypted set
+with the matching images. Use a private directory with enough scratch space.
+Verify the encrypted copy before following the isolated restore instructions.
+
+```sh
+kaedectl migrate from-compose /path/to/new-backup --project kaede-chat \
+  --release release.json --server-version X.Y.Z --recipient PUBLIC_KEY \
+  --archive /private/legacy.age --yes
+```
+
+For a Community project already managed by `kaedectl`, use `kaedectl migrate
+compose-to-kubernetes` with the matching release, `--cluster`, `--destination`,
+`--identity`, `--archive`, `--maintenance` and `--yes`. The source stays stopped
+and the destination remains isolated. Schedule public cutover separately.
+
+The original Python tools can also restore the legacy export into a fresh
+namespace with the same component versions:
 
 ```sh
 PATH="$PWD/.kaede-tools/bin:$PATH" python3 deploy/kubernetes/legacy.py restore --backup /path/to/new-backup

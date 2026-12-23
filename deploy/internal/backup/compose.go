@@ -15,6 +15,8 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
+	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -138,6 +140,12 @@ func (c cluster) database(in io.Reader, out io.Writer, args ...string) error {
 func (c cluster) checkStopped() error { return c.CheckQuiesced(c.Context) }
 
 func Create(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client) (Receipt, error) {
+	return CreateWithHandoff(ctx, path, destination, recipient, offsite, stayStopped, client, nil)
+}
+
+// CreateWithHandoff runs handoff under the same installation lock and
+// Kubernetes lease, before any stopped writer is allowed to restart.
+func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
 	err := config.WithSnapshot(path, func(s *config.Snapshot) (result error) {
 		state := Status{State: "running", Started: time.Now().UTC()}
@@ -227,9 +235,39 @@ func Create(ctx context.Context, path, destination, recipient, offsite string, s
 			if d.Profile != "production" || d.Project != client.Identity() || s.Config.ClusterUID != "" && (s.Config.ClusterUID != target.ClusterUID || s.Config.Settings["KAEDE_NAMESPACE"] != target.Namespace) {
 				return errors.New("backup target differs from the pinned deployment")
 			}
-			return client.WithStoppedWriters(ctx, s.Revision, d.Digest, s.Secrets, stayStopped, func(op context.Context) error { return capture(cluster{client, op}) })
+			revision, digest, secrets := s.Revision, d.Digest, s.Secrets
+			if adoption.Adopted(d) {
+				if _, err := adoption.Check(ctx, path, d, client); err != nil {
+					return err
+				}
+				record, err := adoption.Read(path)
+				if err != nil {
+					return err
+				}
+				raw, err := config.LegacyValues(record.Environment)
+				if err != nil {
+					return err
+				}
+				if _, ok := raw["KAEDE_MEDIA_STORAGE_BACKEND"]; !ok {
+					raw["KAEDE_MEDIA_STORAGE_BACKEND"] = "garage"
+				}
+				if _, ok := raw["KAEDE_MEDIA_S3_ENDPOINT"]; !ok {
+					raw["KAEDE_MEDIA_S3_ENDPOINT"] = "http://garage:3900"
+				}
+				secrets = catalog.LegacyEnvironment("api", raw)
+				revision, digest = record.Release["revision"], record.Release["inventory"]
+			}
+			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, func(op context.Context) error {
+				if err := capture(cluster{client, op}); err != nil {
+					return err
+				}
+				if handoff != nil {
+					return handoff(op, receipt)
+				}
+				return nil
+			})
 		}
-		if d.Profile != "community" {
+		if d.Profile != "community" || handoff != nil {
 			return errors.New("Production requires --cluster")
 		}
 		target, err := compose.Installed(path, *d)
@@ -337,7 +375,7 @@ func load(dir string, p adapter, startBroker func() error) error {
 
 // Restore never attaches to an existing project and deliberately leaves the
 // recovered data services isolated until a separate, supervised cutover.
-func Restore(ctx context.Context, path, identity, expected, version string, opt compose.Options, client *kubernetes.Client) (string, error) {
+func Restore(ctx context.Context, path, identity, expected, version string, opt compose.Options, client *kubernetes.Client, signedSource ...string) (string, error) {
 	parent := filepath.Dir(opt.ConfigPath)
 	if _, e := os.Lstat(parent); !os.IsNotExist(e) {
 		return "", errors.New("restore requires a new installation directory")
@@ -351,7 +389,12 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	if err != nil {
 		return "", err
 	}
-	if expected == "" || archive.SHA256 != expected || archive.Manifest.Deployment.Version != version || !slices.Contains([]string{"community", "production"}, archive.Manifest.Deployment.Profile) {
+	sourceVersion := archive.Manifest.Deployment.Version
+	matching := sourceVersion == version
+	if len(signedSource) == 1 && signedSource[0] != "" {
+		matching = matching || sourceVersion == "setup-"+signedSource[0] || sourceVersion == "setup-signed-"+version
+	}
+	if expected == "" || archive.SHA256 != expected || !matching || !slices.Contains([]string{"community", "production"}, archive.Manifest.Deployment.Profile) {
 		return "", errors.New("recovery checksum, release or source profile mismatch")
 	}
 	s := archive.snapshot

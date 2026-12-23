@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -141,7 +142,11 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		if err != nil {
 			return err
 		}
-		if current["inventory"] != d.Digest || current["revision"] != d.Revision {
+		if adoption.Adopted(d) {
+			if _, err = adoption.Check(cmd.Context(), o.path, d, client); err != nil {
+				return err
+			}
+		} else if current["inventory"] != d.Digest || current["revision"] != d.Revision {
 			return errors.New("cluster release differs from recorded deployment")
 		}
 		p = client

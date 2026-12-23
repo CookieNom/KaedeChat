@@ -49,7 +49,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.PersistentFlags().BoolVar(&o.plain, "plain", false, "use line prompts without terminal controls")
 	root.AddCommand(o.initialize(), o.configuration(), o.plan(), o.configure())
 	root.AddCommand(o.deploy(), o.status(), o.doctor())
-	root.AddCommand(o.backup(), o.restore())
+	root.AddCommand(o.backup(), o.restore(), o.migrate())
 	root.AddCommand(o.provider(), o.infra())
 	if err := root.Execute(); err != nil {
 		if o.output == "json" {
