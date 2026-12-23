@@ -1,5 +1,20 @@
 # Interactive deployment setup
 
+For a new installation using the native installer, follow the
+[operator guide](operator.md#offline-setup-and-provider-checks). It stores
+settings and credentials separately from the checkout wizard below.
+Use one configuration owner per installation. To evaluate the native
+interface from source with Go installed, run these commands from the
+repository root in a Unix shell.
+
+```sh
+preview=$(mktemp -d)
+(cd deploy && go build -o "$preview/kaedectl" ./cmd/kaedectl)
+(cd "$preview" && ./kaedectl init --dry-run)
+```
+
+### Checkout wizard
+
 Run the Bash setup wizard from the repository root:
 
 ```sh

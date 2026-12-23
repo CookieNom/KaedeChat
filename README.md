@@ -23,6 +23,13 @@ Tauri desktop, and Flutter mobile clients share the same server APIs.
 
 ## Setup
 
+This branch also includes a preview of the native installer for Community
+(Docker Compose) and Production (Kubernetes). See [offline setup and
+provider checks](docs/operator.md#offline-setup-and-provider-checks).
+Use an isolated directory to explore it. Signed server artifacts and
+provider qualification are still pending. Keep existing installations on
+their current update path until you have rehearsed migration and recovery.
+
 These steps install **one production instance on an Ubuntu 24.04 server**
 with K3s, host nginx, and locally built images. You don't need a container
 registry. Run commands as your normal login user with sudo access, not from a

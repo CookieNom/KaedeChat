@@ -48,7 +48,18 @@ frame encryption ship enabled by default.
 
 ## Runtime topology
 
-Host nginx owns ports 80/443 and terminates TLS. It forwards the main virtual
+The native installer renders Community Compose or a namespaced Kubernetes
+inventory from the same saved configuration. The release record identifies
+the target and the last successful revision. Editing settings creates a new
+revision without changing running services. Pulumi provisioning runs in a
+separate helper. Application rollouts use a local lock and, on Kubernetes,
+a renewable namespace lease. See the [operator guide](operator.md#offline-setup-and-provider-checks)
+for target selection and recovery.
+
+The frontend reads public runtime settings from its own instance. Deployment
+credentials stay in role-specific files. Operators can put the Community
+edge behind a loopback proxy or select public TLS. In the checkout deployment,
+host nginx owns ports 80/443 and terminates TLS. It forwards the main virtual
 host, plus the media host when Garage is selected, to a Caddy edge on a
 loopback-only high port. The setup wizard can render the host nginx
 configuration.
@@ -81,7 +92,8 @@ and on each heartbeat. A newly unclaimed slot waits in a non-minting quarantine
 for one full 60-second lease lifetime, so a Dragonfly flush can't put old and
 new generators on the same slot. The cost is a cold start of about 60 seconds
 and one Dragonfly round trip per mint. A process that loses its lease, or can't
-prove it, stops minting. Kubernetes sends traffic to an API pod only once its
+prove it, stops minting. Lease recovery acquires a new slot and waits through
+the full quarantine before restoring readiness. Kubernetes sends traffic to an API pod only once its
 readiness check passes. Dragonfly snapshotting keeps a total session loss from
 causing an identify stampede.
 
@@ -115,7 +127,12 @@ exhaust memory or stall other requests.
 
 ### Background work
 
-Taskiq workers over Redis Streams handle email, federation draining, media
+Taskiq routes jobs to role-specific Redis streams. A pool can consume several
+roles. Splitting a pool preserves the streams and their pending entries.
+Keep a legacy consumer until publishers have switched and pending work has
+drained. See [worker pools](operator.md#worker-pools).
+
+Workers handle email, federation draining, media
 scanning and derivation, and periodic cleanup: account and federation
 retention, unverified accounts, partition creation, message cursor and mention
 projections, upload orphans, remote-cache eviction, media retention, and
@@ -154,6 +171,13 @@ carries profiles, structural guild snapshots, the guild mutation stream, and
 direct and group DM conversations and messages. Media federation shares
 attachment metadata and authenticated access; objects stay at their origin.
 Voice federation adds call and occupancy state.
+
+Full guild replication is the default. Selective delivery limits live message
+traffic to active subscriptions. Proxy delivery retrieves supported messages
+from the guild home on demand. Both require peer negotiation before joining.
+See [optional guild delivery](kaede-fed-v1.md#53-optional-guild-delivery)
+for restrictions. Aggregate replica quotas and physical capacity guards apply
+independently of monitoring.
 
 Auth, settings, per-user relationship rows, audit, federation delivery state,
 remote media cache, instance blocks, and storage accounting stay local. Signed
