@@ -196,6 +196,12 @@ async def serve_page(session: AsyncSession, settings: Settings, page: Page) -> d
         if size > settings.federation_history_page_bytes:
             raise HTTPException(413, detail={"code": "KAED_FED_HISTORY_PAGE_LIMIT"})
         messages.append(body)
+    from app.federation.subscriptions import warm_after_read
+
+    if page.direction in {"latest", "around"}:
+        await warm_after_read(
+            session, page.guild_id, page.origin, page.actor_domain, page.channel_id
+        )
     return result
 
 
@@ -278,6 +284,7 @@ def validate_page(
                     )
         body["history_transient"] = True
         for field in (
+            "history_checkpoint",
             "history_author",
             "author",
             "reactions",
@@ -346,6 +353,21 @@ async def read_gap(
     direction: Direction = (
         "before" if before else "after" if after else "around" if around else "latest"
     )
+    mode = getattr(channel, "federation_delivery", None)
+    had_checkpoints = any(item.get("history_checkpoint") for item in local)
+    if mode:
+        local = (
+            []
+            if mode == "proxy"
+            else [item for item in local if not item.get("history_checkpoint")]
+        )
+        if mode == "proxy":
+            from app.federation.subscriptions import CAPABILITY as SUBSCRIPTIONS
+
+            if channel.encryption_mode != "plaintext" or not await peer_advertises(
+                session, guild.origin_domain, SUBSCRIPTIONS
+            ):
+                return unavailable([])
     anchor = before or after or around
     cursor = None
     if anchor is not None:
@@ -368,7 +390,10 @@ async def read_gap(
             )
         )
     )
-    if not missing_anchor and not needs_page(guild, local, direction, cursor, limit):
+    renew = mode == "selective" and direction == "latest" and channel.encryption_mode == "plaintext"
+    if not (renew or had_checkpoints or missing_anchor) and not needs_page(
+        guild, local, direction, cursor, limit
+    ):
         # A short live tail can be followed by uncached history. Defer the
         # network round trip until the user explicitly scrolls back.
         if (
@@ -379,6 +404,8 @@ async def read_gap(
             local[-1]["history_page_complete"] = False
         return local
     if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
+        if mode == "proxy":
+            return unavailable([])
         if (
             direction == "latest"
             and guild.replica_evicted_through_id is None
@@ -431,8 +458,17 @@ async def read_gap(
         raise HTTPException(503, detail={"code": UNAVAILABLE, "retry_after_ms": 500})
     if response is None or response.status_code != 200:
         if (
+            renew
+            and not had_checkpoints
+            and local
+            and response is not None
+            and response.status_code == 409
+        ):
+            return local
+        if (
             response is not None
             and response.status_code == 409
+            and mode != "proxy"
             and direction == "latest"
             and guild.replica_evicted_through_id is None
             and channel.last_message_id is None

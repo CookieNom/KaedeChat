@@ -307,6 +307,7 @@ async def build_document(session: AsyncSession, message: Message) -> dict[str, o
         or channel.unavailable
         or channel.encryption_mode != "plaintext"
         or message.e2ee is not None
+        or getattr(message, "history_checkpoint", False)
         or message.deleted_at is not None
     ):
         return None

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -18,6 +20,7 @@ class Limits(BaseModel):
     media: bool = True
     bulk: bool = True
     rolling: bool | None = None
+    delivery: Literal["selective", "proxy"] | None = None
 
 
 def scopes(guild: Guild) -> tuple[str, str, str]:
@@ -35,13 +38,15 @@ def validate_scope(scope: str, local_domain: str) -> None:
 def resolve(policies: dict[str, Limits], guild: Guild) -> Limits:
     active = [policies[s] for s in scopes(guild) if s in policies]
     rolling = {p.rolling for p in active}
+    delivery = policies.get(scopes(guild)[2], Limits()).delivery
     return Limits(
+        delivery=delivery,
         max_days=min((p.max_days for p in active if p.max_days), default=None),
         max_messages=min((p.max_messages for p in active if p.max_messages), default=None),
         max_bytes=min((p.max_bytes for p in active if p.max_bytes), default=None),
         media=all(p.media for p in active),
-        bulk=all(p.bulk for p in active),
-        rolling=True in rolling and False not in rolling,
+        bulk=delivery is None and all(p.bulk for p in active),
+        rolling=delivery != "proxy" and True in rolling and False not in rolling,
     )
 
 

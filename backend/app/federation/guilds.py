@@ -881,6 +881,8 @@ async def apply_guild_message_event(
         )
     ):
         raise ValueError("guild message channel does not belong to the guild")
+    if getattr(channel, "federation_delivery", None) == "proxy":
+        raise ValueError("proxy channel cannot accept a durable message")
     message_type = raw.get("message_type", 0)
     if isinstance(message_type, bool) or not isinstance(message_type, int) or message_type < 0:
         raise ValueError("guild message type is invalid")
@@ -1659,8 +1661,8 @@ async def apply_guild_redaction_event(
     session: AsyncSession,
     guild: Guild,
     event: dict[str, Any],
-) -> None:
-    """Advance a replica across an event it was never authorized to inspect."""
+) -> Message | None:
+    """Advance across hidden events or a signed body-free delivery checkpoint."""
 
     locked = await session.scalar(
         select(Guild)
@@ -1690,7 +1692,7 @@ async def apply_guild_redaction_event(
         raise ValueError("guild redaction actor does not match its owner")
     seq = database_snowflake(context.get("seq"), "guild sequence")
     if seq <= locked.last_event_seq:
-        return
+        return None
     if seq != locked.last_event_seq + 1:
         locked.sync_status = "stale"
         raise GuildSequenceGap(locked.last_event_seq + 1, seq)
@@ -1707,6 +1709,13 @@ async def apply_guild_redaction_event(
     locked.sync_status = "ready"
     if authority_guild_version is not None:
         locked.updated_at = authority_guild_version
+    if "checkpoint" in content:
+        from app.federation.subscriptions import CREATES, checkpoint_message
+
+        if content["original_type"] not in CREATES or not isinstance(content["checkpoint"], dict):
+            raise ValueError("invalid guild checkpoint")
+        return await checkpoint_message(session, locked, content["checkpoint"])
+    return None
 
 
 def _event_ref(
@@ -3761,7 +3770,10 @@ async def apply_guild_mutation_event(
                 raise ValueError("forum last thread identity is invalid")
         channel = await session.get(Channel, channel_ref)
         if channel is None:
+            from app.federation.subscriptions import requested_mode
+
             channel = Channel(
+                federation_delivery=await requested_mode(session, locked.id, locked.origin_domain),
                 id=channel_ref[0],
                 origin_domain=channel_ref[1],
                 guild_id=locked.id,
@@ -4635,6 +4647,8 @@ async def apply_guild_mutation_event(
             ):
                 raise ValueError("message mutation references the wrong guild")
             if event_type.endswith("update"):
+                if getattr(channel, "federation_delivery", None) == "proxy":
+                    raise ValueError("proxy channel cannot accept a durable update")
                 raw_message = content.get("message")
                 if not isinstance(raw_message, dict):
                     raise ValueError("message update is invalid")
@@ -5533,7 +5547,9 @@ async def synchronize_guild(
                     if guild_event_requires_snapshot(event):
                         requires_snapshot = True
                         break
-                    await apply_guild_redaction_event(session, guild, event)
+                    checkpoint = await apply_guild_redaction_event(session, guild, event)
+                    if checkpoint is not None:
+                        applied.append(checkpoint)
                 elif event.get("type") in GUILD_MUTATION_EVENT_TYPES:
                     if guild_event_requires_snapshot(event):
                         requires_snapshot = True
@@ -6764,6 +6780,9 @@ async def apply_guild_snapshot(
         role_version = _apply_event_resource_version(loaded_role, raw, "role")
         if role_version is not None:
             versioned_resources.append((loaded_role, role_version))
+    from app.federation.subscriptions import requested_mode
+
+    delivery = await requested_mode(session, guild.id, guild.origin_domain)
     for raw in snapshot_channels:
         loaded_channel = await session.get(Channel, (int(raw["id"]), str(raw["origin_domain"])))
         if loaded_channel is None:
@@ -6781,6 +6800,7 @@ async def apply_guild_snapshot(
             guild.origin_domain,
         ):
             raise ValueError("snapshot channel identity conflicts with another guild")
+        loaded_channel.federation_delivery = delivery
         loaded_channel.unavailable = False
         loaded_channel.type = int(raw["type"])
         loaded_channel.created_floor_id = int(raw["created_floor_id"])

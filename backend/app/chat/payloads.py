@@ -200,6 +200,11 @@ def soundboard_sound_payload(sound: SoundboardSound) -> dict[str, object]:
 
 def channel_payload(channel: Channel) -> dict[str, object]:
     payload: dict[str, object] = {
+        **(
+            {"federation_delivery": channel.federation_delivery}
+            if getattr(channel, "federation_delivery", None)
+            else {}
+        ),
         "id": str(channel.id),
         "origin_domain": channel.origin_domain,
         "guild_id": str(channel.guild_id) if channel.guild_id is not None else None,
@@ -638,6 +643,7 @@ def message_payload(
             "channel_domain": message.forwarded_channel_domain,
         }
     payload: dict[str, object] = {
+        **({"history_checkpoint": True} if getattr(message, "history_checkpoint", False) else {}),
         "id": str(message.id),
         "origin_domain": message.origin_domain,
         "channel_id": str(message.channel_id),

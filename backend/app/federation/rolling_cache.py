@@ -307,6 +307,25 @@ async def policy_change(
 ) -> dict[str, object]:
     validate_scope(scope, settings.domain)
     existing = await load_policies(session)
+    previous_mode = existing.get(scope, Limits()).delivery
+    proposed_mode = proposed.delivery if proposed else None
+    if previous_mode != proposed_mode:
+        if "@" not in scope:
+            raise ValueError("delivery requires a qualified remote guild ID")
+        from app.db.models import RemoteGuildMembershipIntent
+
+        identifier, origin = scope.split("@")
+        if confirm is not None:
+            await policy_lock(session)
+        if await session.get(Guild, (int(identifier), origin)) or await session.scalar(
+            select(
+                exists().where(
+                    RemoteGuildMembershipIntent.guild_id == int(identifier),
+                    RemoteGuildMembershipIntent.guild_domain == origin,
+                )
+            )
+        ):
+            raise ValueError("set delivery before joining the remote guild")
     updated = existing.copy()
     if proposed is None:
         updated.pop(scope, None)

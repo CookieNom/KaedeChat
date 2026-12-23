@@ -1908,7 +1908,14 @@ async def accept_invite(
                 raise HTTPException(
                     status_code=502, detail={"code": "FEDERATION_INVITE_RESOLVE_FAILED"}
                 ) from None
-            join_intent_started = await begin_remote_guild_join(
+            from app.federation.rolling_cache import policy_lock
+            from app.federation.subscriptions import requested_mode, require_support
+
+            await policy_lock(session)
+            delivery = await requested_mode(session, resolved_guild_id, domain)
+            if delivery:
+                await require_support(session, domain)
+            await begin_remote_guild_join(
                 session,
                 settings,
                 guild_id=resolved_guild_id,
@@ -1916,11 +1923,8 @@ async def accept_invite(
                 user_id=auth.user.id,
                 user_domain=auth.user.origin_domain,
             )
-            if join_intent_started:
-                # Make the explicit local intent visible before the remote
-                # authority can emit an add event. It remains as a fail-closed
-                # pending marker if the network request or snapshot fails.
-                await session.commit()
+            # Persist the pending intent and release the policy lock before peer I/O.
+            await session.commit()
             try:
                 joined = await signed_request(
                     session,
@@ -1928,7 +1932,11 @@ async def accept_invite(
                     "POST",
                     domain,
                     f"/_kaede/v1/guilds/{resolved_guild_id}/join",
-                    payload={"code": remote_code, "user": profile_from_user(auth.user)},
+                    payload={
+                        "code": remote_code,
+                        "user": profile_from_user(auth.user),
+                        **({"delivery": delivery} if delivery else {}),
+                    },
                 )
             except FederationInstanceQuotaExceeded as exc:
                 raise HTTPException(
@@ -1956,8 +1964,13 @@ async def accept_invite(
                     status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
                 )
             try:
+                raw_join = decode_federation_response_json(joined)
+                if delivery and (
+                    not isinstance(raw_join, dict) or raw_join.pop("delivery", None) != delivery
+                ):
+                    raise ValueError("subscription not acknowledged")
                 joined_payload = validated_federated_join_payload(
-                    decode_federation_response_json(joined),
+                    raw_join,
                     expected_guild=(resolved_guild_id, domain),
                 )
                 joined_guild = cast(dict[str, object], joined_payload["guild"])

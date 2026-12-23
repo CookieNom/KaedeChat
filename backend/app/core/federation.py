@@ -148,6 +148,7 @@ FEDERATION_CAPABILITIES = (
     PERMISSION_SCHEMA_CAPABILITY,
     "dm-history-page/1",
     "guild-history-page/1",
+    "guild-subscriptions/1",
     "dm-group-inviter-proof/1",
     "webhook-token-recovery/1",
     "e2ee-mls/1",

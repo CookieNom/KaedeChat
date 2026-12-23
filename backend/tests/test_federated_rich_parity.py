@@ -395,7 +395,7 @@ async def test_direct_proxy_exact_replay_survives_history_prune_and_mutable_admi
         envelope=committed,
     )
     session = SimpleNamespace(
-        get=AsyncMock(side_effect=[channel, event]),
+        get=AsyncMock(side_effect=[channel, None, event]),
         scalar=AsyncMock(return_value=message),
     )
     mutable_admission = AsyncMock()

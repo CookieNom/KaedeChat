@@ -3761,6 +3761,27 @@ async def process_event(
         return InboxResult(
             event_id=envelope.event_id, status="rejected", code="KAED_FED_BAD_EVENT_SIGNATURE"
         )
+    from app.federation.subscriptions import BODY_EVENTS, minimal_checkpoint, requested_mode
+
+    if (
+        envelope.type == "guild.event.redacted"
+        and "checkpoint" in envelope.content
+        and not minimal_checkpoint(envelope.content)
+    ):
+        return InboxResult(
+            event_id=envelope.event_id, status="rejected", code="KAED_FED_INVALID_EVENT"
+        )
+    if envelope.type in BODY_EVENTS:
+        try:
+            body_guild_id = database_snowflake(envelope.context.get("guild_id"), "guild")
+        except (ValueError, TypeError):
+            return InboxResult(
+                event_id=envelope.event_id, status="rejected", code="KAED_FED_INVALID_EVENT"
+            )
+        if await requested_mode(session, body_guild_id, envelope.origin) == "proxy":
+            return InboxResult(
+                event_id=envelope.event_id, status="rejected", code="KAED_FED_PROXY_BODY_REJECTED"
+            )
     ordinary_room_ref = metadata_room_ref(serialized_envelope)
     ordinary_attachment_refs = message_attachment_refs(serialized_envelope)
     if guild_media_request_ref is not None:
@@ -5722,11 +5743,29 @@ async def process_event(
                 ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
                     raise ValueError("guild redaction was not signed for the guild owner")
                 try:
-                    await apply_guild_redaction_event(
+                    fresh = replicated_guild.last_event_seq < mutation_sequence
+                    replicated_guild_message = await apply_guild_redaction_event(
                         session,
                         replicated_guild,
                         envelope.model_dump(mode="json"),
                     )
+                    if fresh and "invalidate_id" in envelope.content:
+                        row = await session.get(
+                            Message,
+                            (
+                                database_snowflake(
+                                    envelope.content["invalidate_id"], "invalidated message"
+                                ),
+                                guild_domain,
+                            ),
+                        )
+                        if row and row.history_checkpoint:
+                            host = await session.get(Channel, (row.channel_id, row.channel_domain))
+                            if host and (host.guild_id, host.guild_domain) == (
+                                guild_id,
+                                guild_domain,
+                            ):
+                                replicated_guild_dispatch = ("MESSAGE_UPDATE", message_payload(row))
                 except GuildSequenceGap as exc:
                     raise FederationResyncRetry from exc
             else:
@@ -10277,6 +10316,9 @@ async def federation_guild_join(
     if locked_guild is None:
         raise HTTPException(status_code=404, detail={"code": "GUILD_NOT_FOUND"})
     guild = locked_guild
+    from app.federation.subscriptions import negotiate
+
+    await negotiate(session, guild, principal.origin, payload.delivery)
     now = datetime.now(UTC)
     banned = await session.scalar(
         select(Ban).where(
@@ -10464,7 +10506,11 @@ async def federation_guild_join(
     # explicit async refresh is required before the synchronous payload helper
     # reads the resource version.
     await session.refresh(guild)
-    return {"guild": guild_payload(guild), "snapshot_seq": str(seq)}
+    return {
+        "guild": guild_payload(guild),
+        "snapshot_seq": str(seq),
+        **({"delivery": payload.delivery} if payload.delivery else {}),
+    }
 
 
 @router.delete("/_kaede/v1/guilds/{guild_id}/members/@me", status_code=204)
@@ -10839,6 +10885,10 @@ async def federation_history_export_create(
     if payload.user.domain != principal.origin:
         raise HTTPException(status_code=403, detail={"code": "KAED_FED_HISTORY_FORBIDDEN"})
     guild = await home_guild(session, settings, guild_id, for_share=True)
+    from app.db.models import GuildSubscription
+
+    if await session.get(GuildSubscription, (guild.id, guild.origin_domain, principal.origin)):
+        return {"available": False}
     await record_room_federation_recipient(
         session,
         ("guild", guild.id, guild.origin_domain),
@@ -11588,7 +11638,11 @@ async def federation_guild_events(
                 )
             unsupported_volume = not supports_decimal_volume
         if not hidden_channel_event and not unsupported_volume:
-            rendered_events.append(envelope)
+            from app.federation.subscriptions import delivery_envelope
+
+            rendered_events.append(
+                await delivery_envelope(session, settings, principal.origin, envelope)
+            )
             continue
         if owner is None:
             owner = await guild_authority_owner(session, settings, guild)
@@ -11700,6 +11754,21 @@ async def federation_guild_proxy(
         or not is_message_capable_channel_type(channel.type, guild_channel=True)
     ):
         raise HTTPException(status_code=404, detail={"code": "CHANNEL_NOT_FOUND"})
+    from app.db.models import GuildSubscription
+
+    subscription = await session.get(
+        GuildSubscription, (guild.id, guild.origin_domain, principal.origin)
+    )
+    if (
+        subscription
+        and subscription.mode == "proxy"
+        and (
+            not channel.remote_history_reads
+            or channel.encryption_mode != "plaintext"
+            or payload.attachments
+        )
+    ):
+        raise HTTPException(403, detail={"code": "KAED_FED_INTERACTIVE_HISTORY_DISABLED"})
     try:
         proxy_nonce_replay = await locked_proxy_nonce_replay(
             session,

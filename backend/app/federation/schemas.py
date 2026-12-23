@@ -395,6 +395,7 @@ class PresenceFederationRequest(UnambiguousInputModel):
 
 
 class GuildJoinRequest(UnambiguousInputModel):
+    delivery: Literal["selective", "proxy"] | None = None
     code: str = Field(pattern=r"^[A-Za-z0-9]{8}$")
     user: RemoteUserProfile
 

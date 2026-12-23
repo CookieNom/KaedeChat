@@ -28,6 +28,7 @@ covers:
     "permission-schema/kaede-permissions-v1",
     "dm-history-page/1",
     "guild-history-page/1",
+    "guild-subscriptions/1",
     "dm-group-inviter-proof/1",
     "webhook-token-recovery/1",
     "e2ee-mls/1",
@@ -89,6 +90,7 @@ permission-schema entry is an optional extension:
   HTTP 204. The rendition is served as the `h264` media variant, and an
   `original` response carries its size in `X-Kaede-H264-Size`.
 - `guild-history-page/1` permits interactive reads under the separate channel grant in §5.2.
+- `guild-subscriptions/1` permits negotiated delivery for a remote guild as described in §5.3.
 - `dm-history-page/1` advertises signed, participant-authorized, bounded DM
   history paging. A non-authoritative home MUST NOT evict older remote-authored
   cache rows until the conversation authority advertises this capability. Media
@@ -1267,6 +1269,62 @@ The separate signed media authorization and fetch requests carry
 and the requester. Existing scan, deletion and remote object quota checks
 apply. Cache hits also require fresh permission. A page never reinstates
 message or attachment rows on the receiver.
+
+### 5.3 Optional guild delivery
+
+Full replication remains the default. Before the first local member joins,
+preview a policy for one qualified guild ID in the reader's backend container.
+Repeat it with `--confirm TOKEN` from the preview to save. Include any existing
+limits in the JSON because this replaces the rule. The delivery mode stays
+fixed while the replica or local membership intents exist.
+
+```sh
+kaede replica-policy 42@chat.example '{"delivery":"selective"}'
+kaede replica-policy 42@chat.example '{"delivery":"proxy"}'
+```
+
+Choose one mode. Both peers must advertise `guild-subscriptions/1` and
+`guild-history-page/1`. The subscriber includes `delivery` on the signed join
+request and verifies its exact echo. A missing acknowledgement fails the
+join. The guild home serializes mode changes against membership. Existing
+members on that subscriber cannot be switched to another mode by a later join.
+Neither mode imports bulk history.
+
+**Selective delivery.** A successful authorized `latest` or `around` page
+warms the channel for five minutes, shared across readers on the requesting
+instance. Outside that window ordinary remote plaintext creates in channels
+with an interactive grant use a signed `guild.event.redacted` carrying
+`original_type` and a `checkpoint`. The checkpoint carries message, author
+and channel IDs, creation time, mention targets and the notification suppression
+flag. It advances exactly one guild sequence. Receivers use the same order
+checks for replay and detect a missing sequence as a gap. They store a
+metadata-only row to drive channel position, unread counts and notifications,
+exclude that row from search and page the body on demand. Encryption traffic,
+revocations, permission changes, deletes and other required mutations retain
+their normal delivery. Live local sends and channels without a grant retain
+full delivery. Each user still needs independent channel permissions.
+
+**Proxy delivery.** Enable the interactive grant on each readable channel
+before joining. Encrypted guilds cannot negotiate this mode. Creation events
+carry only checkpoints or redactions even for active readers. Edits invalidate
+the affected message ID. Paging failures make the missing content unavailable.
+The subscriber supports immediate plaintext sends without local attachment
+uploads, durable retries or local message editing. An outage can leave a send
+unconfirmed. The authority owns the send receipt. The subscriber rejects
+unexpected full creation and update events before storing the inbox envelope.
+
+The subscriber retains routing and membership, read preferences, signed
+control events, notification metadata and message identifiers. These remain
+in database backups. It forwards page bodies with `history_transient` and
+serves authorized remote files up to 8 MiB from memory with `private, no-store`.
+MIME, antivirus and deletion checks still apply. Images are unavailable
+when PhotoDNA requires a durable evidence workflow. The home still stores
+its originals and the policy cannot remove historical backups or copies on
+other devices. Monitor authority latency and retry responses before widening
+access. To compare all three modes on a disposable alpha/beta test pair,
+run `python -m scripts.verify_guild_delivery` in the alpha verification
+container with both test databases, HTTP endpoints and the alpha media
+bucket configured. The script creates synthetic members, guilds and media.
 
 ## 6. Direct messages
 

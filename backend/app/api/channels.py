@@ -2666,6 +2666,8 @@ async def proxy_remote_channel_pins(
     """Read a complete pin page from the channel's single authority."""
 
     guild = access.guild
+    if getattr(access.channel, "federation_delivery", None) == "proxy":
+        raise HTTPException(409, detail={"code": "GUILD_PROXY_UNSUPPORTED"})
     authority = guild.origin_domain if guild is not None else access.channel.origin_domain
     if authority == settings.domain:
         raise RuntimeError("pin page proxy requires a remote authority")
@@ -2831,6 +2833,8 @@ async def proxy_remote_guild_message_operation(
     guild = access.guild
     if guild is None or guild.origin_domain == settings.domain:
         raise RuntimeError("message operation proxy requires a remote guild")
+    if getattr(access.channel, "federation_delivery", None) == "proxy" and edit is not None:
+        raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
     attachment_transport = (
         await prepare_federated_edit_attachments(
             session,
@@ -3805,6 +3809,8 @@ async def history_page(
     messages = await list_messages(
         channel_id, before, after, around, limit, auth, session, redis, settings
     )
+    if cache_tag is not None and any(item.get("history_transient") for item in messages):
+        return {"tag": None, "messages": messages}
     return messages if cache_tag is None else conditional_history(messages, cache_tag)
 
 
@@ -5084,6 +5090,11 @@ async def proxy_remote_guild_message_create(
             detail={"code": "CLIENT_NONCE_REQUIRED_FOR_FEDERATION"},
         )
 
+    proxy_only = getattr(channel, "federation_delivery", None) == "proxy"
+    if proxy_only:
+        from app.federation.subscriptions import require_support
+
+        await require_support(session, guild.origin_domain)
     message_attachments = projection.message_attachments
     proxy_payload = federated_message_create_payload(
         actor,
@@ -5117,6 +5128,8 @@ async def proxy_remote_guild_message_create(
             payload=proxy_payload,
         )
     except (httpx.HTTPError, FederationNetworkError, RuntimeError) as exc:
+        if proxy_only:
+            raise HTTPException(503, detail={"code": "FEDERATED_WRITE_UNAVAILABLE"}) from exc
         # S receipts are deliberately short-lived and cannot safely sit in
         # the durable guild proxy queue. A retry reacquires current source
         # membership/role/availability proof under the same client nonce.
@@ -5374,6 +5387,18 @@ async def proxy_remote_guild_message_create(
                 raise HTTPException(status_code=410, detail={"code": "ATTACHMENT_DELETED"})
         access = ChannelAccess(channel=live_channel, guild=live_guild, participants=[])
         channel = live_channel
+        if proxy_only:
+            # Only the authority's separate body-free checkpoint advances the
+            # replica cursor and dispatches notifications. Never queue this reply.
+            if channel.federation_delivery != "proxy":
+                raise HTTPException(409, detail={"code": "GUILD_DELIVERY_CONFLICT"})
+            await require_channel_permissions(
+                session, redis, access, actor, required_permissions("message.list")
+            )
+            result = dict(event_message)
+            result["history_transient"] = True
+            await session.commit()
+            return result
         response_validation_stage = "replica_apply"
         try:
             replicated = await apply_guild_message_event(session, settings, live_guild, event)
@@ -5847,6 +5872,21 @@ async def create_message(
         channel_id,
         admission_options,
     )
+    if getattr(access.channel, "federation_delivery", None) == "proxy" and (
+        not payload.content
+        or payload.attachment_ids
+        or payload.e2ee
+        or payload.sticker_ids
+        or payload.components
+        or payload.embeds
+        or payload.poll
+        or payload.forwarded_message_id
+        or payload.referenced_message_id
+        or payload.voice_message
+        or requested_tts
+        or admission_options.webhook_id
+    ):
+        raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
     if admission_options.transaction is not None and (
         access.guild is None or access.guild.origin_domain != settings.domain
     ):

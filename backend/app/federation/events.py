@@ -778,6 +778,9 @@ async def queue_event(
     requeue_existing: bool = False,
 ) -> None:
     destination = normalize_domain(destination)
+    from app.federation.subscriptions import delivery_envelope
+
+    envelope = await delivery_envelope(session, settings, destination, envelope)
     attachment_refs = message_attachment_refs(envelope)
     room_ref = metadata_room_ref(envelope)
     durable_room_delete = durable_terminal_room_event(envelope)

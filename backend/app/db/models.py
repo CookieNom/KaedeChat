@@ -1310,6 +1310,21 @@ class Guild(Base, FederatedIdMixin, TimestampMixin):
     )
 
 
+class GuildSubscription(Base):
+    __tablename__ = "guild_subscriptions"
+    guild_id: Mapped[int] = mapped_column(BigInteger)
+    guild_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
+    subscriber: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
+    mode: Mapped[str] = mapped_column(String(16))
+    warm: Mapped[dict[str, int]] = mapped_column(JSONB, server_default="{}")
+    __table_args__ = (
+        PrimaryKeyConstraint("guild_id", "guild_domain", "subscriber"),
+        ForeignKeyConstraint(
+            ["guild_id", "guild_domain"], ["guilds.id", "guilds.origin_domain"], ondelete="CASCADE"
+        ),
+    )
+
+
 class ReplicaCachePolicy(Base):
     __tablename__ = "replica_cache_policies"
     scope: Mapped[str] = mapped_column(Text, primary_key=True)
@@ -1663,6 +1678,7 @@ class MemberRole(Base):
 
 class Channel(Base, FederatedIdMixin, TimestampMixin):
     __tablename__ = "channels"
+    federation_delivery: Mapped[str | None] = mapped_column(String(16))
     remote_history_reads: Mapped[bool] = mapped_column(
         Boolean, server_default=false(), nullable=False
     )
@@ -2599,6 +2615,9 @@ class ChannelOverwrite(Base):
 
 class Message(Base, FederatedIdMixin):
     __tablename__ = "messages"
+    history_checkpoint: Mapped[bool] = mapped_column(
+        Boolean, server_default=false(), nullable=False
+    )
     channel_id: Mapped[int] = mapped_column(BigInteger)
     channel_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
     author_id: Mapped[int] = mapped_column(BigInteger)

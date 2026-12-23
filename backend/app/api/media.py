@@ -358,6 +358,8 @@ async def require_channel_attachment_access(
     """Authorize a channel upload at the channel's current authority."""
 
     access = await load_channel_access(session, settings, user, channel_ref)
+    if getattr(access.channel, "federation_delivery", None) == "proxy":
+        raise HTTPException(409, detail={"code": "GUILD_PROXY_TEXT_ONLY"})
     if access.guild is not None:
         await require_permissions(
             session,
@@ -3366,7 +3368,7 @@ async def authorized_dm_history_media(
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
     snowflake: SnowflakeGenerator = Depends(get_snowflake),
-) -> RedirectResponse:
+) -> Response:
     return await _authorized_history_media(
         conversation_ref,
         message_ref,
@@ -3402,7 +3404,7 @@ async def authorized_guild_history_media(
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
     snowflake: SnowflakeGenerator = Depends(get_snowflake),
-) -> RedirectResponse:
+) -> Response:
     return await _authorized_history_media(
         conversation_ref,
         message_ref,
@@ -3417,6 +3419,74 @@ async def authorized_guild_history_media(
         settings,
         snowflake,
         guild_history=True,
+    )
+
+
+async def proxy_history_bytes(
+    session: AsyncSession,
+    settings: Settings,
+    origin_domain: str,
+    attachment_id: int,
+    variant: str,
+    query: dict[str, str],
+) -> Response:
+    """Keep a bounded download in memory through antivirus and MIME validation."""
+    from app.media.processing import clamav_scan
+
+    maximum = min(settings.media_max_attachment_bytes, 8 * 1024 * 1024)
+    data = bytearray()
+    try:
+        with anyio.fail_after(REMOTE_MEDIA_FETCH_DEADLINE_SECONDS):
+            async with signed_stream_request(
+                session,
+                settings,
+                "GET",
+                origin_domain,
+                f"/_kaede/v1/media/{attachment_id}/{variant}",
+                query=query,
+                request_timeout=REMOTE_MEDIA_FETCH_DEADLINE_SECONDS,
+                max_response_bytes=maximum,
+                guild_context=True,
+            ) as remote:
+                if remote.status_code != 200:
+                    raise HTTPException(503, detail={"code": "REMOTE_MEDIA_UNAVAILABLE"})
+                declared = normalize_declared_type(
+                    remote.headers.get("Content-Type", "application/octet-stream")
+                )
+                length = remote.headers.get("Content-Length")
+                async for chunk in remote.aiter_raw():
+                    if len(data) + len(chunk) > maximum:
+                        raise HTTPException(413, detail={"code": "REMOTE_MEDIA_REJECTED"})
+                    data.extend(chunk)
+                if length is not None and length != str(len(data)):
+                    raise HTTPException(503, detail={"code": "REMOTE_MEDIA_UNAVAILABLE"})
+        body = bytes(data)
+        detected = sniff_content_type(body[:512])
+        validate_detected_type(declared, detected)
+        # PhotoDNA matches require durable evidence. Do not accept an image
+        # into this mode when the evidence workflow must run.
+        if (
+            (detected in IMAGE_TYPES and settings.photodna_enabled)
+            or (variant == "h264" and detected != "video/mp4")
+            or await clamav_scan(body, settings) != "clean"
+        ):
+            raise HTTPException(422, detail={"code": "REMOTE_MEDIA_REJECTED"})
+    except MediaValidationError as exc:
+        raise HTTPException(422, detail={"code": "REMOTE_MEDIA_REJECTED"}) from exc
+    except (FederationNetworkError, TimeoutError, RuntimeError) as exc:
+        raise HTTPException(503, detail={"code": "REMOTE_MEDIA_UNAVAILABLE"}) from exc
+    return Response(
+        body,
+        media_type=detected,
+        headers={
+            "Cache-Control": "private, no-store",
+            "Vary": "Authorization, Cookie",
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; sandbox",
+            "Content-Disposition": "inline"
+            if detected in IMAGE_TYPES | VIDEO_TYPES
+            else "attachment",
+        },
     )
 
 
@@ -3435,7 +3505,7 @@ async def _authorized_history_media(
     snowflake: SnowflakeGenerator,
     *,
     guild_history: bool,
-) -> RedirectResponse:
+) -> Response:
     """Stream old authority-page media through the user's authenticated home."""
 
     conversation_key = conversation_ref.resolve(settings.domain)
@@ -3453,7 +3523,7 @@ async def _authorized_history_media(
     if capability_status == "invalid" or attachment_key[1] == settings.domain:
         raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
 
-    async def authorize_guild_attachment() -> Guild:
+    async def authorize_guild_attachment() -> tuple[Guild, bool]:
         from app.federation.guild_pages import read_gap
 
         access = await load_channel_access(session, settings, auth.user, conversation_ref)
@@ -3486,10 +3556,10 @@ async def _authorized_history_media(
         ):
             raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
 
-        return access.guild
+        return access.guild, getattr(access.channel, "federation_delivery", None) == "proxy"
 
     if guild_history:
-        history_guild = await authorize_guild_attachment()
+        history_guild, proxy_only = await authorize_guild_attachment()
         # Release the room fence before fetching or scanning remote bytes.
         await session.commit()
     else:
@@ -3548,6 +3618,59 @@ async def _authorized_history_media(
     history_uploader = remote_history_uploader(authorization.headers, origin_domain)
     if await session.get(RemoteMediaTombstone, (origin_domain, attachment_id)) is not None:
         raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+    if guild_history and proxy_only:
+        if authorization.headers.get("X-Kaede-Media-Encryption") == "e2ee":
+            raise HTTPException(422, detail={"code": "REMOTE_MEDIA_REJECTED"})
+        query = remote_media_federation_query(
+            (conversation_key, message_key), (auth.user.id, auth.user.origin_domain)
+        )
+        if query is None:
+            raise HTTPException(404, detail={"code": "MEDIA_NOT_FOUND"})
+        query["guild_history"] = "true"
+        async with remote_media_fetch_admission(
+            redis,
+            response_status,
+            user_id=auth.user.id,
+            user_domain=auth.user.origin_domain,
+            origin_domain=origin_domain,
+            settings=settings,
+        ):
+            result = await proxy_history_bytes(
+                session, settings, origin_domain, attachment_id, variant, query
+            )
+        await authorize_guild_attachment()
+        await session.scalar(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended("kaede-remote-media-cache-budget", 0)
+                )
+            )
+        )
+        await require_remote_media_binding_live(
+            session,
+            origin_domain=origin_domain,
+            attachment_id=attachment_id,
+            message_ref=message_key,
+            conversation_ref=conversation_key,
+            guild_history=True,
+            local_domain=settings.domain,
+        )
+        if (
+            await session.get(
+                RemoteMediaTombstone, (origin_domain, attachment_id), populate_existing=True
+            )
+            is not None
+            or await session.get(MediaTombstoneSource, attachment_key, populate_existing=True)
+            is not None
+        ):
+            raise HTTPException(404, detail={"code": "MEDIA_NOT_FOUND"})
+        await acquire_remote_photodna_lock(session, origin_domain, attachment_id)
+        await reject_known_photodna_match(
+            session, origin_domain=origin_domain, attachment_id=attachment_id
+        )
+        await session.commit()
+        copy_rate_limit_headers(response_status, result)
+        return result
     cached = await session.get(RemoteMediaCache, (origin_domain, attachment_id, variant))
     checked_at = datetime.now(UTC)
     if cached is not None and (cached.expires_at <= checked_at or cached.scan_status != "clean"):

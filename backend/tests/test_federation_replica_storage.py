@@ -692,3 +692,130 @@ async def test_concurrent_origins_cannot_spend_same_capacity(postgres_schema, mo
     finally:
         async with engine.begin() as conn:
             await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))
+
+
+@pytest.mark.asyncio
+async def test_checkpoint_preserves_order_and_mentions_without_payload(postgres_schema, migrate_to):
+    from sqlalchemy import text
+
+    from app.db.models import MessageProjection
+    from app.federation.cache_policy import Limits
+    from app.federation.guilds import GuildSequenceGap, apply_guild_redaction_event
+    from app.federation.rolling_cache import policy_change
+    from app.federation.subscriptions import minimal_checkpoint
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain,joined_at) "
+            "VALUES(42,'remote.example',99,'remote.example',now()),"
+            "(42,'remote.example',7,'local.example',now())"
+        )
+    )
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        assert guild is not None
+        with pytest.raises(ValueError, match="before joining"):
+            await policy_change(
+                session, quota_settings(), "42@remote.example", Limits(delivery="proxy"), None
+            )
+        await session.execute(text("UPDATE channels SET federation_delivery='proxy' WHERE id=10"))
+        refs = [{"id": "7", "origin_domain": "local.example"}]
+        notice = {
+            "id": "111",
+            "channel_id": "10",
+            "author_id": "99",
+            "author_domain": "remote.example",
+            "created_at": datetime.now(UTC).isoformat(),
+            "mention_user_refs": refs,
+            "direct_mention_user_refs": refs,
+        }
+        content = {"original_type": "guild.message.create", "checkpoint": notice}
+        assert minimal_checkpoint(content)
+        for extra in (
+            {"content": "private"},
+            {"attachments": [{}]},
+            {"mention_user_refs": [{"content": "test"}]},
+        ):
+            assert not minimal_checkpoint(content | {"checkpoint": notice | extra})
+        context = {"guild_id": "42", "guild_domain": "remote.example", "seq": "1"}
+        event = {
+            "type": "guild.event.redacted",
+            "actor": {"id": "99", "domain": "remote.example"},
+            "context": context,
+            "content": content,
+        }
+        row = await apply_guild_redaction_event(session, guild, event)
+        assert row and row.history_checkpoint and row.content is None and row.e2ee is None
+        assert row.mention_user_refs == refs
+        projection = await session.get(MessageProjection, (111, "remote.example"))
+        assert projection and projection.direct_mention_user_refs == refs
+        assert await apply_guild_redaction_event(session, guild, event) is None
+        assert guild.last_event_seq == 1
+        context["seq"] = "3"
+        with pytest.raises(GuildSequenceGap):
+            await apply_guild_redaction_event(session, guild, event)
+        assert guild.last_event_seq == 1 and guild.sync_status == "stale"
+
+
+@pytest.mark.asyncio
+async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypatch):
+    from app.chat import guild_revision
+    from app.db.models import Channel, GuildSubscription
+    from app.federation.subscriptions import delivery_envelope, warm_after_read
+
+    guild = remote_guild()
+    configured = quota_settings().model_copy(update={"domain": guild.origin_domain})
+    channel = Channel(
+        id=10,
+        origin_domain=guild.origin_domain,
+        remote_history_reads=True,
+        encryption_mode="plaintext",
+    )
+    subscription = GuildSubscription(mode="selective", warm={"10": 1})
+    subscriber = "local.example"
+
+    async def get(model, key, **kwargs):
+        if model is GuildSubscription:
+            return subscription if key[-1] == subscriber else None
+        return {Channel: channel, Guild: guild}[model]
+
+    session = SimpleNamespace(get=get)
+
+    async def signed(session, settings, guild, kind, owner, content, *, context):
+        return {"type": kind, "content": content, "context": context}
+
+    monkeypatch.setattr(guild_revision, "guild_authority_owner", AsyncMock())
+    monkeypatch.setattr(guild_revision, "build_guild_authority_envelope", signed)
+    raw = {
+        "channel_id": "10",
+        "id": "111",
+        "author_id": "99",
+        "author_domain": guild.origin_domain,
+        "created_at": datetime.now(UTC).isoformat(),
+        "content": "test",
+        "attachments": [{"id": "1"}],
+    }
+    event = {
+        "type": "guild.message.create",
+        "content": {"message": raw},
+        "context": {"guild_id": "42", "guild_domain": guild.origin_domain, "seq": "5"},
+    }
+
+    async def deliver(envelope=event):
+        return await delivery_envelope(session, configured, subscriber, envelope)
+
+    cold = await deliver()
+    assert cold["type"] == "guild.event.redacted"
+    assert cold["context"]["seq"] == "5"
+    assert not {"attachments", "content"} & cold["content"]["checkpoint"].keys()
+    encrypted = event | {"content": {"message": raw | {"e2ee": {"operation": "commit"}}}}
+    assert await deliver(encrypted) is encrypted
+    for kind in ("guild.access.revoked", "guild.overwrite.delete", "guild.message.delete"):
+        control = event | {"type": kind}
+        assert await deliver(control) is control
+    assert await delivery_envelope(session, configured, "other.example", event) is event
+    await warm_after_read(session, guild.id, guild.origin_domain, subscriber, 10)
+    assert await deliver() is event
+    subscription.mode = "proxy"
+    assert await deliver() == cold
