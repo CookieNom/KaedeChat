@@ -50,7 +50,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.AddCommand(o.initialize(), o.configuration(), o.plan(), o.configure())
 	root.AddCommand(o.deploy(), o.status(), o.doctor())
 	root.AddCommand(o.transition(false), o.transition(true), o.updates())
-	root.AddCommand(o.backup(), o.restore(), o.migrate())
+	root.AddCommand(o.backup(), o.restore(), o.cutover(), o.migrate())
 	root.AddCommand(o.provider(), o.infra())
 	root.AddCommand(o.secrets())
 	root.AddCommand(o.images())
@@ -81,7 +81,7 @@ func exitCode(command, path string, cause error) int {
 		return 3
 	}
 	switch command {
-	case "deploy", "upgrade", "rollback", "first-signed":
+	case "deploy", "cutover", "upgrade", "rollback", "first-signed":
 		pending, err := config.ReadDeployment(path, true)
 		if err != nil {
 			return 6

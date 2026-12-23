@@ -329,6 +329,19 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 // Isolate builds a separate model. No public ports, egress, arbitrary host
 // paths, workers, scheduler, bootstrap command or production edge survive.
 func isolate(p *compose.Project) error {
+	var data []byte
+	if err := recoveryModel(p, &data); err != nil {
+		return err
+	}
+	file, err := config.CreatePrivate(p.File)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
+}
+
+func recoveryModel(p *compose.Project, model *[]byte) error {
 	// Keep the standalone drill model outside the immutable release. All
 	// paths remain relative so the whole installation can move as one.
 	releaseDir := filepath.Dir(p.File)
@@ -383,7 +396,12 @@ func isolate(p *compose.Project) error {
 			}
 		}
 	}
-	for _, network := range doc["networks"].(map[string]any) {
+	networks := doc["networks"].(map[string]any)
+	for name, network := range networks {
+		if !slices.Contains([]string{"db", "broker", "storage"}, name) {
+			delete(networks, name)
+			continue
+		}
 		network.(map[string]any)["internal"] = true
 	}
 	data, err := yaml.Marshal(doc)
@@ -391,12 +409,8 @@ func isolate(p *compose.Project) error {
 		return err
 	}
 	p.File = filepath.Join(stateDir, "recovery.yaml")
-	file, err := config.CreatePrivate(p.File)
-	if err != nil {
-		return err
-	}
-	_, err = file.Write(data)
-	return errors.Join(err, file.Close())
+	*model = data
+	return nil
 }
 
 func (p project) load(dir string) error {
@@ -517,16 +531,28 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 			if err != nil {
 				return err
 			}
-			d := config.Deployment{Revision: restored.Revision, Version: version, Digest: digest, Project: client.Identity(), Profile: profile, Phase: "isolated-restore"}
+			d := config.Deployment{Revision: restored.Revision, Version: version, Digest: digest, Project: client.Identity(), Profile: profile, Phase: "isolated-restore", ArchiveSHA256: archive.SHA256}
 			if err = d.Record(opt.ConfigPath); err != nil {
 				return err
 			}
-			if err = client.NewRecoveryNamespace(ctx, items, func(op context.Context, start func() error) error { return load(work, cluster{client, op}, start) }); err != nil {
+			if err = client.NewRecoveryNamespace(ctx, items, func(op context.Context, start func() error) error {
+				target := cluster{client, op}
+				if e := load(work, target, start); e != nil {
+					return e
+				}
+				proof, e := recoveryProof(target)
+				d.RecoverySHA256 = proof
+				return e
+			}); err != nil {
+				return err
+			}
+			if d.NamespaceUID, err = client.NamespaceUID(ctx); err != nil {
 				return err
 			}
 			d.Phase = "isolated-verified"
 			return d.Record(opt.ConfigPath)
 		}
+		opt.PublicTLS = restored.Config.PublicTLS
 		target, err := compose.Stage(restored, opt)
 		if err != nil {
 			return err
@@ -536,11 +562,14 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		}
 		projectName = target.Name
 		p := project{target, ctx}
-		d := config.Deployment{Revision: restored.Revision, Project: target.Name, Version: version, Digest: target.Digest, Profile: "community", Phase: "isolated-restore"}
+		d := config.Deployment{Revision: restored.Revision, Project: target.Name, Version: version, Digest: target.Digest, Profile: "community", Phase: "isolated-restore", ArchiveSHA256: archive.SHA256}
 		if err = d.Record(opt.ConfigPath); err != nil {
 			return err
 		}
 		if err = p.load(work); err != nil {
+			return err
+		}
+		if d.RecoverySHA256, err = recoveryProof(p); err != nil {
 			return err
 		}
 		d.Phase = "isolated-verified"

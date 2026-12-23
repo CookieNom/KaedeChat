@@ -3,6 +3,7 @@
 package backup
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"os"
@@ -92,5 +93,83 @@ func TestIsolatedComposePreservesStagedRelease(t *testing.T) {
 		if _, err = config.ReadPrivate(secret.File); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestCommunityCutover(t *testing.T) {
+	for _, mode := range []string{"changed-before", "changed-after", "failed-writer", "success"} {
+		t.Run(mode, func(t *testing.T) {
+			root := t.TempDir()
+			check := func(e error) {
+				t.Helper()
+				if e != nil {
+					t.Fatal(e)
+				}
+			}
+			opt := compose.Options{ConfigPath: filepath.Join(root, "kaede.yaml"), Images: map[string]string{}}
+			for _, name := range strings.Fields("backend frontend postgres garage dragonfly caddy clamav") {
+				opt.Images[name] = name + "@sha256:" + strings.Repeat("c", 64)
+			}
+			s, err := config.New("community", "cut.example.org")
+			check(err)
+			check(s.Save(opt.ConfigPath))
+			target, err := compose.Prepare(s, opt)
+			check(err)
+			check(isolate(target))
+			d := config.Deployment{Profile: "community", Version: "1.0.0", Project: target.Name, Digest: target.Digest, Revision: s.Revision, Phase: "isolated-verified", ArchiveSHA256: strings.Repeat("b", 64), RecoverySHA256: strings.Repeat("a", 64)}
+			check(d.Record(opt.ConfigPath))
+			// No connection to Docker. Simulate a restart changing recovered
+			// data and an application failure after workers have started.
+			script := `#!/bin/sh
+last=""
+for arg; do last="$arg"; done
+printf '%s\n' "$last" >> "$HOME/log"
+case "$last" in
+--services) printf 'postgres\ndragonfly\ngarage\n' ;;
+proof)
+  if test "$MODE" = changed-before || { test "$MODE" = changed-after && test -f "$HOME/restarted"; }; then printf '%064d' 1; else printf '%s' "$PROOF"; fi ;;
+garage) : > "$HOME/restarted" ;;
+*) case "$*" in
+  *" up "*" worker"*) if test "$MODE" = failed-writer; then exit 1; fi ;;
+  *" stop "*) : > "$HOME/fenced" ;;
+  *) echo '{}' ;;
+esac ;;
+esac
+`
+			script = strings.NewReplacer("$MODE", mode, "$PROOF", d.RecoverySHA256).Replace(script)
+			check(os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700))
+			t.Setenv("PATH", root)
+			t.Setenv("HOME", root)
+			err = CutoverCommunity(context.Background(), s, d, opt)
+			log, e := os.ReadFile(filepath.Join(root, "log"))
+			check(e)
+			if bytes.Contains(log, []byte("migrate")) || bytes.Contains(log, []byte("storage-init")) {
+				t.Fatal("reran initial setup")
+			}
+			current, e := config.ReadDeployment(opt.ConfigPath, false)
+			check(e)
+			pending, e := config.ReadDeployment(opt.ConfigPath, true)
+			check(e)
+			if mode == "success" {
+				if err != nil || pending != nil || current == nil || current.ArchiveSHA256 != "" || current.RecoverySHA256 != "" || !bytes.Contains(log, []byte("caddy")) {
+					t.Fatal("cutover failed", err, string(log))
+				}
+				return
+			}
+			if err == nil || current != nil || pending == nil || bytes.Contains(log, []byte("caddy")) && mode != "failed-writer" {
+				t.Fatal("unsafe promotion", err, string(log))
+			}
+			expected := "cutover"
+			if mode == "changed-before" {
+				expected = "isolated-verified"
+			}
+			if pending.Phase != expected {
+				t.Fatal(pending.Phase, err, string(log))
+			}
+			if mode == "failed-writer" {
+				_, e = os.Stat(filepath.Join(root, "fenced"))
+				check(e)
+			}
+		})
 	}
 }

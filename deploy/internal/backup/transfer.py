@@ -42,7 +42,7 @@ def require(condition):
         raise ValueError("recovery invariant failed")
 
 
-async def verify_database():
+async def verify_database(proof=None):
     engine, factory = create_engine_and_sessionmaker(
         settings.database_url.get_secret_value()
     )
@@ -75,6 +75,30 @@ async def verify_database():
             )
             async for item in rows:
                 await evidence.get(item.object_key, size=item.size, sha256=item.sha256)
+            if proof is not None:
+                system = await session.scalar(
+                    text("SELECT system_identifier FROM pg_control_system()")
+                )
+                proof.update(str(system).encode())
+                # Hash rows in PostgreSQL. The order of rows on disk can
+                # change between verification and promotion.
+                tables = await session.scalars(
+                    text(
+                        "SELECT tablename FROM pg_tables "
+                        "WHERE schemaname=current_schema() ORDER BY tablename"
+                    )
+                )
+                for name in tables:
+                    require(re.fullmatch(r"[A-Za-z_][A-Za-z_0-9]*", name))
+                    proof.update(json.dumps(name).encode())
+                    hashes = await session.stream_scalars(
+                        text(
+                            "SELECT sha256(convert_to(row_to_json(t)::text,'UTF8')) "
+                            f'FROM "{name}" t ORDER BY 1'
+                        )
+                    )
+                    async for digest in hashes:
+                        proof.update(digest)
     finally:
         await engine.dispose()
 
@@ -94,7 +118,14 @@ def broker():
     root = Path("/broker")
     pattern = re.compile(r"dump-(?:summary|[0-9]+)\.dfs|dump\.rdb")
     if mode == "load-broker":
-        require(not list(root.iterdir()))
+        # Fresh ext4 volumes can have an empty filesystem recovery directory.
+        for path in root.iterdir():
+            require(
+                path.name == "lost+found"
+                and not path.is_symlink()
+                and path.is_dir()
+                and not any(path.iterdir())
+            )
         seen = set()
         with tarfile.open(fileobj=source, mode="r|") as archive:
             for item in archive:
@@ -266,7 +297,32 @@ def load_objects(client):
     require(not source.read(1))
 
 
-if mode in {"drain", "verify"}:
+def recovery_proof():
+    proof = hashlib.sha256()
+    asyncio.run(verify_database(proof))
+    redis = Redis.from_url(
+        settings.dragonfly_url.get_secret_value(), decode_responses=True
+    )
+    proof.update(json.dumps(queues(redis), sort_keys=True).encode())
+    with httpx.Client(trust_env=False, timeout=120) as client:
+        for bucket in buckets:
+            proof.update(json.dumps(bucket).encode())
+            for key in keys(client, bucket):
+                with request(client, "GET", bucket, key) as response:
+                    response.raise_for_status()
+                    proof.update(
+                        json.dumps([key, metadata(response)], sort_keys=True).encode()
+                    )
+                    body = hashlib.sha256()
+                    for chunk in response.iter_raw():
+                        body.update(chunk)
+                    proof.update(body.digest())
+    output.write(proof.hexdigest().encode())
+
+
+if mode == "proof":
+    recovery_proof()
+elif mode in {"drain", "verify"}:
     asyncio.run(verify_database())
 elif mode in {"save-broker", "load-broker", "check-broker"}:
     broker()

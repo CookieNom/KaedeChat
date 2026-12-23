@@ -219,3 +219,25 @@ func TestRetargetRestore(t *testing.T) {
 		t.Fatal("retargeted saved installation")
 	}
 }
+
+func TestInstallationRetry(t *testing.T) {
+	target := Deployment{Profile: "production", Version: "1.2.3", Digest: "inventory", Revision: "revision", Project: "cluster"}
+	for _, phase := range []string{"kubernetes", "application", "isolated-restore", "isolated-verified", "cutover", "unknown"} {
+		pending := target
+		pending.Phase = phase
+		if (pending.CheckInstall(target) == nil) != (phase == "kubernetes") {
+			t.Fatalf("wrong retry policy for %s", phase)
+		}
+	}
+	changed := target
+	changed.Version = "1.2.4"
+	if target.CheckInstall(changed) == nil {
+		t.Fatal("version change via ordinary install")
+	}
+	target.Profile = "community"
+	pending := target
+	pending.Phase = "storage-init"
+	if err := pending.CheckInstall(target); err != nil {
+		t.Fatal(err)
+	}
+}

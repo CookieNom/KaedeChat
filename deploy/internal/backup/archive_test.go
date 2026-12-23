@@ -74,6 +74,30 @@ func TestRecoverySet(t *testing.T) {
 	if _, err = Verify(archive, other); err == nil {
 		t.Fatal("accepted wrong identity")
 	}
+	path := filepath.Join(dir, "kaede.yaml")
+	if err = snapshot.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d := config.Deployment{Revision: snapshot.Revision, Profile: "community", Version: "1.0.0", Phase: "isolated-verified", ArchiveSHA256: receipt.SHA256, RecoverySHA256: receipt.SHA256}
+	if err = d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	if got, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot); e != nil || got != d {
+		t.Fatal("verified cutover unavailable", e)
+	}
+	if _, e := VerifyCutover(path, archive, other, receipt.SHA256, d.Version, snapshot); e == nil {
+		t.Fatal("skipped archive revalidation")
+	}
+	if _, e := VerifyCutover(path, archive, key, "wrong", d.Version, snapshot); e == nil {
+		t.Fatal("ignored trusted receipt")
+	}
+	d.Phase = "isolated-restore"
+	if err = d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot); e == nil {
+		t.Fatal("accepted incomplete restore")
+	}
 	for _, damaged := range [][]byte{raw[:len(raw)-1], append(bytes.Clone(raw), 1), bytes.Clone(raw)} {
 		if len(damaged) == len(raw) {
 			damaged[len(raw)/2] ^= 1

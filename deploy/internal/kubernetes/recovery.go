@@ -274,33 +274,16 @@ func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load 
 		return err
 	}
 	return c.WithLease(ctx, func(op context.Context) error {
-		policy := Object{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": Object{"name": "recovery-only", "namespace": ns.Name}, "spec": Object{
-			"podSelector": Object{}, "policyTypes": []string{"Ingress", "Egress"},
-			"ingress": []Object{{"from": []Object{{"podSelector": Object{}}}}},
-			"egress":  []Object{{"to": []Object{{"podSelector": Object{}}}}, {"to": []Object{{"namespaceSelector": Object{"matchLabels": Object{"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": Object{"matchLabels": Object{"k8s-app": "kube-dns"}}}}, "ports": []Object{{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}}}},
-		}}
+		policy := recoveryPolicy(ns.Name)
 		if err := c.write(op, "create", policy); err != nil {
 			return err
 		}
 		for r, obj := range objects {
-			switch r.Kind {
-			case "Secret", "ConfigMap":
-				if !recoveryConfig(r.Name) {
-					continue
-				}
-			case "Service":
-				if !slices.Contains([]string{"postgres", "dragonfly", "garage"}, r.Name) {
-					continue
-				}
-				if obj["spec"].(Object)["type"] != nil {
-					return errors.New("refusing exposed recovery service")
-				}
-			case "PersistentVolumeClaim":
-				if !slices.Contains([]string{"postgres-data", "dragonfly-data", "garage-data", "garage-meta"}, r.Name) {
-					continue
-				}
-			default:
+			if !recoveryInput(r) {
 				continue
+			}
+			if r.Kind == "Service" && obj["spec"].(Object)["type"] != nil {
+				return errors.New("refusing exposed recovery service")
 			}
 			if err = c.write(op, "create", obj); err != nil {
 				return err
@@ -348,4 +331,24 @@ func (c *Client) RequireNewNamespace(ctx context.Context) error {
 		return errors.New("restore needs a confirmed absent Kubernetes namespace")
 	}
 	return nil
+}
+
+func recoveryPolicy(namespace string) Object {
+	return Object{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy", "metadata": Object{"name": "recovery-only", "namespace": namespace}, "spec": Object{
+		"podSelector": Object{}, "policyTypes": []string{"Ingress", "Egress"},
+		"ingress": []Object{{"from": []Object{{"podSelector": Object{}}}}},
+		"egress":  []Object{{"to": []Object{{"podSelector": Object{}}}}, {"to": []Object{{"namespaceSelector": Object{"matchLabels": Object{"kubernetes.io/metadata.name": "kube-system"}}, "podSelector": Object{"matchLabels": Object{"k8s-app": "kube-dns"}}}}, "ports": []Object{{"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}}}},
+	}}
+
+}
+func recoveryInput(r Resource) bool {
+	switch r.Kind {
+	case "Secret", "ConfigMap":
+		return recoveryConfig(r.Name)
+	case "Service":
+		return slices.Contains([]string{"postgres", "dragonfly", "garage"}, r.Name)
+	case "PersistentVolumeClaim":
+		return slices.Contains([]string{"postgres-data", "dragonfly-data", "garage-data", "garage-meta"}, r.Name)
+	}
+	return false
 }

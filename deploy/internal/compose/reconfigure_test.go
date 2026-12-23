@@ -192,3 +192,26 @@ func TestPreviewRotatedApplicationCredential(t *testing.T) {
 		t.Fatal("storage changes require maintenance", err)
 	}
 }
+
+func TestInstallRefusesIsolatedRecovery(t *testing.T) {
+	s, opt := fixture(t)
+	p, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	for _, phase := range []string{"isolated-restore", "isolated-verified", "cutover"} {
+		d := deployment(p)
+		d.Phase = phase
+		if err = d.Record(opt.ConfigPath); err != nil {
+			t.Fatal(err)
+		}
+		if err = p.Install(context.Background(), opt.ConfigPath, deployment(p), true); err == nil {
+			t.Fatal("recovery treated as a new install")
+		}
+		pending, e := config.ReadDeployment(opt.ConfigPath, true)
+		if e != nil || pending == nil || *pending != d {
+			t.Fatal("overwrote recovery state")
+		}
+	}
+}

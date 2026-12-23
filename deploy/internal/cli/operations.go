@@ -58,8 +58,10 @@ func (o *options) deploy() *cobra.Command {
 					if err != nil {
 						return err
 					}
-					if old != nil && (old.Project != d.Project || old.Profile != d.Profile || old.Digest != digest) {
-						return errors.New("deployment target or inventory changed, reconcile the previous release first")
+					if old != nil {
+						if err = old.CheckInstall(d); err != nil {
+							return err
+						}
 					}
 				}
 				record := map[string]string{"revision": s.Revision, "version": version, "backend": images["backend"], "frontend": images["frontend"]}
@@ -139,7 +141,16 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	d := state.Deployment
 	state.Pending = d == nil || d.Revision != s.Revision || s.Modified()
 	if state.Operation != nil {
-		state.Issues = append(state.Issues, "Interrupted during "+state.Operation.Phase+". Verify services before retrying the same release.")
+		switch state.Operation.Phase {
+		case "isolated-restore":
+			state.Issues = append(state.Issues, "Restore incomplete. Keep the target isolated and repeat recovery in a new destination.")
+		case "isolated-verified":
+			state.Issues = append(state.Issues, "Restore verified. Keep the target isolated until supervised cutover.")
+		case "cutover":
+			state.Issues = append(state.Issues, "Cutover interrupted. Keep the source fenced and inspect both targets before resuming any writers.")
+		default:
+			state.Issues = append(state.Issues, "Interrupted during "+state.Operation.Phase+". Verify services before retrying the same release.")
+		}
 	}
 	var p interface {
 		Ready(context.Context) bool

@@ -911,6 +911,37 @@ fresh bundled Garage for rehearsals. No public traffic or federation delivery
 starts. Rehearse login, attachments and messaging on a private edge before
 any separately supervised cutover. Keep the original source fenced.
 
+### Activating a verified restore
+
+Only promote the final restore from a signed release. Keep public traffic in
+maintenance. Stop source writers, uploads, federation workers and automatic
+restarts. Confirm the backup contains every accepted write. If the source
+accepted writes after capture, take another backup and restore to a new
+destination. Keep the destination configuration and data unchanged.
+
+```sh
+kaedectl cutover /mnt/independent/SET.age --config /recovery/NEW/kaede.yaml \
+  --identity /offline/kaede.agekey --sha256 TRUSTED_RECEIPT_HASH \
+  --release /releases/release.json --server-version X.Y.Z \
+  --source-fenced --yes
+```
+
+Use the same target and release options as restore. Pass the destination
+`--cluster` file for Production or repeat any Community `--subnet-pool` and
+`--docker-gateway` settings. The source fence is your confirmation. The tool
+cannot stop independent writers on another installation. Cutover decrypts
+the archive again, checks the destination inventory and compares PostgreSQL
+rows, queue counts and stored objects with the verified restore. Allow time
+for a full read. It starts workers and opens the application edge without
+rerunning bootstrap or migrations. Check readiness, messaging and media
+before directing traffic to the new installation.
+
+If cutover is interrupted, keep both edges closed and the source stopped.
+Check `kaedectl status` and both installations for active writers, including
+workers that may already have consumed jobs. Reconcile any new writes before
+retrying recovery in a fresh destination. Ordinary `deploy` cannot promote an
+isolated restore or resume a partial cutover.
+
 On Linux, `kaedectl backup schedule --at 03:00 --maintenance --yes` installs
 a daily systemd user timer in local time. Use `--offsite-dir` for a second
 copy. Check that the user manager runs after logout. Inspect the reported

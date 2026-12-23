@@ -42,12 +42,41 @@ func WithSnapshot(path string, work func(*Snapshot) error) error {
 }
 
 type Deployment struct {
-	Revision string `json:"revision"`
-	Version  string `json:"version"`
-	Profile  string `json:"profile"`
-	Project  string `json:"project"`
-	Digest   string `json:"digest"`
-	Phase    string `json:"phase,omitempty"`
+	Revision       string `json:"revision"`
+	Version        string `json:"version"`
+	Profile        string `json:"profile"`
+	Project        string `json:"project"`
+	Digest         string `json:"digest"`
+	Phase          string `json:"phase,omitempty"`
+	ArchiveSHA256  string `json:"archive_sha256,omitempty"`
+	RecoverySHA256 string `json:"recovery_sha256,omitempty"`
+	NamespaceUID   string `json:"namespace_uid,omitempty"`
+}
+
+// CheckInstall permits only an exact retry of an installation checkpoint.
+// Restore deliberately shares the target inventory with an ordinary install.
+func (d Deployment) CheckInstall(target Deployment) error {
+	if d.ArchiveSHA256 != "" || d.Phase == "isolated-restore" || d.Phase == "isolated-verified" {
+		return errors.New("restore is isolated, ordinary deployment is disabled")
+	}
+	switch d.Phase {
+	case "":
+	case "kubernetes":
+		if d.Profile == "community" {
+			return ErrRecovery
+		}
+	case "preflight", "storage", "storage-init", "migrate", "application", "edge":
+		if d.Profile != "community" {
+			return ErrRecovery
+		}
+	default:
+		return ErrRecovery
+	}
+	d.Phase, target.Phase = "", ""
+	if d != target {
+		return errors.New("deployment target or inventory changed, reconcile the previous release first")
+	}
+	return nil
 }
 
 func stateFile(path string, pending bool) string {

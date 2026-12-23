@@ -87,9 +87,8 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 		return err
 	}
 	if pending != nil {
-		pending.Phase = ""
-		if *pending != d {
-			return errors.New("finish or recover the interrupted release first")
+		if err := pending.CheckInstall(d); err != nil {
+			return err
 		}
 	}
 	if previous != nil {
@@ -143,6 +142,73 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 	if err = checkpoint("application"); err != nil {
 		return err
 	}
+	if err = p.activate(ctx, func() error { return checkpoint("edge") }); err != nil {
+		return err
+	}
+	return checkpoint("")
+}
+
+// Cutover preserves the restored volumes and never runs bootstrap, storage
+// initialization or migrations. Recheck the data after switching restart
+// policies and before starting anything that can consume the restored queues.
+func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment, verify func() error) error {
+	if d.Phase != "isolated-verified" || d.Project != p.Name || d.Digest != p.Digest || verify == nil {
+		return errors.New("expected a verified isolated restore")
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	if err := p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
+		return err
+	}
+	if err := p.Check(ctx); err != nil {
+		return err
+	}
+	d.Phase = "cutover"
+	if err := d.Record(path); err != nil {
+		return err
+	}
+	if err := p.start(ctx, "postgres", "dragonfly", "garage"); err != nil {
+		return err
+	}
+	if err := verify(); err != nil {
+		return err
+	}
+	if err := p.start(ctx, "meilisearch", "clamav", "capacity"); err != nil {
+		return err
+	}
+	err := p.activate(ctx, nil)
+	if err == nil {
+		d.Phase, d.ArchiveSHA256, d.RecoverySHA256 = "", "", ""
+		err = d.Record(path)
+	}
+	if err != nil {
+		// Once consumers have started, the source can no longer safely
+		// resume. Stop new traffic and consumers, retaining all data.
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+		defer cancel()
+		var edge, writers []string
+		for _, name := range p.Services {
+			switch name {
+			case "caddy", "limits", "tls":
+				edge = append(edge, name)
+			case "postgres", "garage", "dragonfly", "storage-init", "migrate", "preflight":
+			default:
+				writers = append(writers, name)
+			}
+		}
+		for _, group := range [][]string{edge, writers} {
+			if len(group) > 0 {
+				err = errors.Join(err, p.run(cleanup, "fence failed cutover", append([]string{"stop", "--timeout", "120"}, group...)...))
+			}
+		}
+		return errors.Join(err, config.ErrRecovery)
+	}
+	return nil
+}
+
+func (p *Project) activate(ctx context.Context, beforeEdge func() error) error {
+	var err error
 	var app []string
 	for _, name := range p.Services {
 		switch name {
@@ -160,13 +226,12 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 	if err = p.requireHealthy(ctx); err != nil {
 		return err
 	}
-	if err = checkpoint("edge"); err != nil {
-		return err
+	if beforeEdge != nil {
+		if err = beforeEdge(); err != nil {
+			return err
+		}
 	}
-	if err = p.start(ctx, "caddy", "limits", "tls"); err != nil {
-		return err
-	}
-	return checkpoint("")
+	return p.start(ctx, "caddy", "limits", "tls")
 }
 
 const apiReady = "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health/ready',timeout=5).read()"
