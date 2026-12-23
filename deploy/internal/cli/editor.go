@@ -79,6 +79,9 @@ func (o *options) home(cmd *cobra.Command, _ []string) error {
 }
 func (o *options) start(cmd *cobra.Command, u *tui.UI, profile, domain string) error {
 	if _, err := os.Lstat(o.path); err == nil {
+		if o.brokerFile != "" {
+			return errors.New("broker changes require migration and recovery planning")
+		}
 		choice, err := u.Choose("Instance already configured", "The domain and existing credentials will be preserved.", "Configure this installation", "Exit")
 		if err != nil || choice != 0 {
 			return nil
@@ -91,7 +94,13 @@ func (o *options) start(cmd *cobra.Command, u *tui.UI, profile, domain string) e
 	} else if !os.IsNotExist(err) {
 		return err
 	}
+	if o.brokerFile != "" {
+		cmd.Println("This new Production instance will use the external broker credentials from the private file.")
+	}
 	s, err := u.Setup(o.path, profile, domain, o.dry)
+	if err == nil && o.brokerFile != "" {
+		err = s.SupplyBroker(o.brokerFile)
+	}
 	return o.finish(cmd, s, err)
 }
 func (o *options) finish(cmd *cobra.Command, s *config.Snapshot, err error) error {

@@ -38,18 +38,25 @@ func (c *Client) wait(ctx context.Context, r Resource) error {
 	for {
 		var live struct {
 			Metadata struct{ Generation int64 }
-			Spec     struct{ Replicas int }
+			Spec     struct{ Replicas, Instances int }
 			Status   struct {
+				ReadyInstances                                              int
 				ObservedGeneration                                          int64
 				ReadyReplicas, UpdatedReplicas, AvailableReplicas, Replicas int
 				Conditions                                                  []struct{ Type, Status string }
 			}
 		}
-		if ok, err := c.get(wait, r.Kind, r.Name, &live); err != nil || !ok {
+		if ok, err := c.get(wait, r.qualifiedKind(), r.Name, &live); err != nil || !ok {
 			return fmt.Errorf("cannot check %s/%s", r.Kind, r.Name)
 		}
 		s := live.Status
-		if r.Kind == "Job" {
+		if r.Kind == "Cluster" {
+			for _, condition := range s.Conditions {
+				if condition.Type == "Ready" && condition.Status == "True" && live.Spec.Instances > 0 && s.ReadyInstances == live.Spec.Instances {
+					return nil
+				}
+			}
+		} else if r.Kind == "Job" {
 			for _, condition := range s.Conditions {
 				if condition.Status != "True" {
 					continue
@@ -87,7 +94,11 @@ func priority(r Resource) int {
 		default:
 			return 5
 		}
-	case "StatefulSet":
+	case "ScheduledBackup":
+		return 5
+	case "HTTPRoute":
+		return 15
+	case "StatefulSet", "Cluster":
 		return 3
 	}
 	switch {
@@ -101,6 +112,8 @@ func priority(r Resource) int {
 		return 9
 	case r.Name == "scheduler":
 		return 10
+	case r.Name == "edge-limits":
+		return 14
 	case r.Name == "frontend":
 		return 12
 	case strings.Contains(r.Name, "bridge") || r.Name == "caddy":
@@ -166,7 +179,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 			for r := range desired {
 				switch r.Kind {
-				case "Job", "Deployment", "StatefulSet":
+				case "Job", "Deployment", "StatefulSet", "Cluster":
 					if err := c.wait(op, r); err != nil {
 						return err
 					}
@@ -217,7 +230,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				return err
 			}
 			switch r.Kind {
-			case "Job", "Deployment", "StatefulSet":
+			case "Job", "Deployment", "StatefulSet", "Cluster":
 				if err := c.wait(op, r); err != nil {
 					return err
 				}

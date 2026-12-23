@@ -1,0 +1,187 @@
+package platform
+
+import (
+	"encoding/base64"
+	"errors"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+
+	"github.com/CookieNom/KaedeChat/deploy"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+)
+
+type object = map[string]any
+
+func item(api, kind, ns, name string, spec object) object {
+	v := object{"apiVersion": api, "kind": kind, "metadata": object{"name": name, "namespace": ns, "labels": object{"app.kubernetes.io/part-of": "kaede"}}}
+	if spec != nil {
+		v["spec"] = spec
+	}
+	return v
+}
+func secret(ns, name, kind string, data map[string]string) object {
+	v := item("v1", "Secret", ns, name, nil)
+	encoded := map[string]string{}
+	for key, value := range data {
+		encoded[key] = base64.StdEncoding.EncodeToString([]byte(value))
+	}
+	v["type"] = kind
+	v["data"] = encoded
+	return v
+}
+func (s Spec) database(env, images map[string]string) ([]object, error) {
+	r := s.Assessment.Request
+	pg := images["cnpg-postgres"]
+	if !image.MatchString(pg) {
+		return nil, errors.New("release requires a digest-pinned CNPG PostgreSQL image")
+	}
+	owner := secret(r.Namespace, "kaede-pg-owner", "kubernetes.io/basic-auth", map[string]string{"username": "kaede", "password": env["POSTGRES_PASSWORD"]})
+	db := object{
+		"instances": 1, "imageName": pg,
+		"storage":   object{"storageClass": r.StorageClass, "size": s.Data.Size},
+		"bootstrap": object{"initdb": object{"database": "kaede", "owner": "kaede", "secret": object{"name": "kaede-pg-owner"}}},
+		"plugins":   []object{{"name": "barman-cloud.cloudnative-pg.io", "isWALArchiver": true, "parameters": object{"barmanObjectName": s.Data.BackupStore}}},
+	}
+	if r.HA {
+		db["instances"] = 3
+		db["affinity"] = object{"enablePodAntiAffinity": true, "podAntiAffinityType": "required", "topologyKey": s.Data.FailureLabel}
+		db["postgresql"] = object{"synchronous": object{"method": "any", "number": 1, "dataDurability": "required", "failoverQuorum": true}}
+	}
+	backup := object{"schedule": "0 0 2 * * *", "backupOwnerReference": "self", "cluster": object{"name": "kaede-pg"}, "method": "plugin", "pluginConfiguration": object{"name": "barman-cloud.cloudnative-pg.io"}}
+	return []object{owner, item("postgresql.cnpg.io/v1", "Cluster", r.Namespace, "kaede-pg", db), item("postgresql.cnpg.io/v1", "ScheduledBackup", r.Namespace, "kaede-pg-nightly", backup)}, nil
+}
+
+// Configure operates only on a freshly rendered inventory. It never alters
+// the saved configuration, adopts an existing database or deletes a PVC.
+func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[string]string) ([]object, error) {
+	if err := s.Validate(); err != nil {
+		return nil, err
+	}
+	env, err := snapshot.Environment()
+	if err != nil {
+		return nil, err
+	}
+	original, ok := list["items"].([]object)
+	if !ok {
+		return nil, errors.New("invalid application render")
+	}
+	r := s.Assessment.Request
+	result, err := s.database(env, images)
+	if err != nil {
+		return nil, err
+	}
+	if s.Edge.Mode == "envoy" {
+		edge, err := s.edge(env, images)
+		if err != nil {
+			return nil, err
+		}
+		original = append(original, edge...)
+	}
+	for _, obj := range original {
+		meta := obj["metadata"].(object)
+		name := meta["name"].(string)
+		kind := obj["kind"].(string)
+		if kind != "Namespace" && meta["namespace"] != r.Namespace {
+			return nil, errors.New("application inventory escaped the chosen namespace")
+		}
+		if name == "postgres" || name == "postgres-data" || name == "postgres-ingress-5432" || strings.HasPrefix(name, "postgres-env-") || strings.HasPrefix(name, "capacity-postgres-") {
+			continue
+		}
+		if r.HA && (name == "dragonfly" || name == "dragonfly-data" || name == "dragonfly-ingress-6379" || strings.HasPrefix(name, "dragonfly-env-") || name == "caddy-data" || name == "rembg-models") {
+			continue
+		}
+		if kind == "Deployment" || kind == "StatefulSet" {
+			spec := obj["spec"].(object)
+			pod := spec["template"].(object)["spec"].(object)
+			if name == "livekit" {
+				pod["nodeSelector"] = object{"kaede.media": "true"}
+			}
+			replicated := name == "edge-limits" || name == "api" || name == "caddy" || name == "frontend" || name == "gateway" || name == "worker" || strings.HasPrefix(name, "worker-") || name == "clamav" || name == "photodna"
+			if replicated && r.HA {
+				volumes, _ := pod["volumes"].([]object)
+				for _, vol := range volumes {
+					pvc, ok := vol["persistentVolumeClaim"].(object)
+					if !ok {
+						continue
+					}
+					switch pvc["claimName"] {
+					case "caddy-data", "rembg-models":
+						delete(vol, "persistentVolumeClaim")
+						vol["emptyDir"] = object{}
+					default:
+						return nil, fmt.Errorf("workload %s cannot share a single-writer volume", name)
+					}
+				}
+				count, _ := spec["replicas"].(int)
+				count = max(count, 2)
+				spec["replicas"] = count
+				selector := object{"matchLabels": object{"app": name}}
+				pod["topologySpreadConstraints"] = []object{{"maxSkew": 1, "minDomains": 2, "topologyKey": s.Data.FailureLabel, "whenUnsatisfiable": "DoNotSchedule", "labelSelector": selector}}
+				result = append(result, item("policy/v1", "PodDisruptionBudget", r.Namespace, name, object{"minAvailable": count - 1, "selector": selector}))
+			}
+		}
+		result = append(result, obj)
+	}
+	return result, nil
+}
+
+func policy(ns, target, sourceNS string, source object, port int) object {
+	from := object{"podSelector": object{"matchLabels": source}}
+	if sourceNS != "" {
+		from["namespaceSelector"] = object{"matchLabels": object{"kubernetes.io/metadata.name": sourceNS}}
+	}
+	return item("networking.k8s.io/v1", "NetworkPolicy", ns, "isolate-"+target, object{"podSelector": object{"matchLabels": object{"app": target}}, "policyTypes": []string{"Ingress"}, "ingress": []object{{"from": []object{from}, "ports": []object{{"protocol": "TCP", "port": port}}}}})
+}
+
+var edgeToken = regexp.MustCompile(`^[a-zA-Z0-9_-]{32,256}$`)
+
+func (s Spec) edge(env, images map[string]string) ([]object, error) {
+	if !image.MatchString(images["nginx"]) || !edgeToken.MatchString(env["KAEDE_EDGE_SECRET"]) {
+		return nil, errors.New("edge limits require a pinned nginx image and a URL-safe edge credential")
+	}
+	template, err := deploy.Assets.ReadFile("compose/nginx.conf")
+	if err != nil {
+		return nil, err
+	}
+	// The trusted Gateway supplies one address. Reject forwarded chains rather
+	// than allowing an arbitrary prefix to bypass per-client limits.
+	host := env["KAEDE_DOMAIN"]
+	bytes := 15 << 20
+	if raw := env["KAEDE_MEDIA_MAX_ATTACHMENT_BYTES"]; raw != "" {
+		bytes, err = strconv.Atoi(raw)
+		if err != nil || bytes < 1 || bytes > 1<<40 {
+			return nil, errors.New("invalid media limit")
+		}
+	}
+	conf := strings.NewReplacer("DOMAIN", host, "MEDIA_BYTES", strconv.Itoa(bytes+(1<<20)),
+		"resolver 127.0.0.11 valid=5s ipv6=off;", "",
+		"map $host $internal { default http://caddy:80; }", `proxy_set_header X-Kaede-Edge-Secret "`+env["KAEDE_EDGE_SECRET"]+`";
+    proxy_set_header X-Kaede-Proxy-Secret "";
+    proxy_set_header Forwarded "";
+    proxy_set_header X-Forwarded-For $http_x_forwarded_for;`,
+		"listen 8080;", `listen 8080;
+        if ($http_x_forwarded_for !~ "^[0-9A-Fa-f:.]+$") { return 400; }`,
+		"proxy_pass $internal;", "proxy_pass http://caddy:80;").Replace(string(template))
+	ns := s.Assessment.Request.Namespace
+	cfg := secret(ns, "edge-limits", "Opaque", map[string]string{"nginx.conf": conf})
+	labels := object{"app": "edge-limits"}
+	pod := object{"automountServiceAccountToken": false, "enableServiceLinks": false,
+		"volumes":    []object{{"name": "settings", "secret": object{"secretName": "edge-limits", "defaultMode": 0400}}},
+		"containers": []object{{"name": "nginx", "image": images["nginx"], "command": []string{"nginx", "-g", "daemon off;"}, "ports": []object{{"containerPort": 8080}}, "volumeMounts": []object{{"name": "settings", "mountPath": "/etc/nginx/nginx.conf", "subPath": "nginx.conf", "readOnly": true}}, "readinessProbe": object{"tcpSocket": object{"port": 8080}}}},
+	}
+	deployment := item("apps/v1", "Deployment", ns, "edge-limits", object{"replicas": 1, "selector": object{"matchLabels": labels}, "template": object{"metadata": object{"labels": labels}, "spec": pod}})
+	service := item("v1", "Service", ns, "edge-limits", object{"selector": labels, "ports": []object{{"port": 8080, "targetPort": 8080}}})
+	hosts := []string{host}
+	if env["KAEDE_MEDIA_STORAGE_BACKEND"] == "garage" {
+		hosts = append(hosts, "media."+host)
+	}
+	if env["KAEDE_PUSH_RELAY_SERVICE_ENABLED"] == "true" {
+		hosts = append(hosts, "push."+host)
+	}
+	route := item("gateway.networking.k8s.io/v1", "HTTPRoute", ns, "kaede", object{"parentRefs": []object{{"name": s.Edge.Gateway, "namespace": s.Edge.Namespace, "sectionName": s.Edge.Listener}}, "hostnames": hosts,
+		"rules": []object{{"backendRefs": []object{{"name": "edge-limits", "port": 8080}}, "timeouts": object{"request": "0s"}}}})
+	gateway := object{"gateway.envoyproxy.io/owning-gateway-name": s.Edge.Gateway, "gateway.envoyproxy.io/owning-gateway-namespace": s.Edge.Namespace}
+	return []object{cfg, deployment, service, route, policy(ns, "caddy", "", labels, 80), policy(ns, "edge-limits", s.Edge.ProxyNamespace, gateway, 8080)}, nil
+}

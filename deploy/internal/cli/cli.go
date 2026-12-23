@@ -14,9 +14,9 @@ import (
 )
 
 type options struct {
-	path, output        string
-	nonInteractive, yes bool
-	plain, dry          bool
+	path, output, brokerFile string
+	nonInteractive, yes      bool
+	plain, dry               bool
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -100,12 +100,16 @@ func (o *options) initialize() *cobra.Command {
 				return errors.New("provide the instance domain with --domain")
 			}
 			s, err := config.New(profile, domain)
+			if err == nil && o.brokerFile != "" {
+				err = s.SupplyBroker(o.brokerFile)
+			}
 			if err != nil {
 				return err
 			}
 			return o.save(cmd, s)
 		}}
 	cmd.Flags().BoolVar(&o.dry, "dry-run", false, "review without saving")
+	cmd.Flags().StringVar(&o.brokerFile, "broker-file", "", "private rediss URL file for a new Production HA installation")
 	cmd.Flags().StringVar(&profile, "profile", "community", "community or production")
 	cmd.Flags().StringVar(&domain, "domain", "", "public instance domain")
 	return cmd

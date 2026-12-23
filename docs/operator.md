@@ -604,6 +604,68 @@ suits a small instance. Never make the kubeconfig world-readable. Keep TCP
 6443 private, and don't expose Flannel UDP 8472 or the NodePort range. A
 provider firewall is enough; UFW isn't required.
 
+### Shared controllers and managed Production
+
+For a prepared target, `kaedectl infra discover --cluster target.json --stack
+chat-lab` reads the Kubernetes version, ready nodes, advertised APIs,
+storage classes, gateway classes and installed controllers. It makes no
+active network probes. Verify missing fields, storage behavior, policy
+enforcement, reachability, failure domains and restore results independently.
+Keep the output private. The record includes names and address ranges.
+
+Install shared components separately in their prepared namespaces. Only use
+a release that includes a signed, pre-rendered
+`platform-COMPONENT-X.Y.Z.yaml` with pinned images. Start with
+`gateway-api` and `cert-manager` if missing. Recheck discovery before
+`envoy-gateway`, `cloudnative-pg` and then `plugin-barman-cloud`. Do not take
+over existing controllers. Check the admission webhooks and controller
+versions before continuing. The following command reviews one component.
+
+```sh
+kaedectl infra platform-plan --cluster component-target.json \
+  --release release.json --server-version "$RELEASE" --bundle "$BUNDLE" \
+  --component cloudnative-pg --component-version "$CNPG_VERSION"
+```
+
+Use `platform-apply` with the same flags and `--approve DIGEST --yes` after
+review. A new preview runs under the deployment lease. Existing unmanaged
+objects and CRD schema changes stop the operation. Interrupted installations
+require inspection and a fresh plan. The component commands never prune
+resources or migrate the existing CNI.
+
+For a **new** managed database, pass `--platform platform.json` to both
+`kaedectl plan` and `kaedectl deploy` along with the pinned cluster and
+release flags. Never point this at a database that already contains writes.
+The platform file contains three objects.
+
+- `assessment` contains the versioned request and observations used by
+  `infra plan`, with stage `inspect`, matching cluster UID, namespace,
+  storage class and actual voice and HA settings.
+- `data` selects `size` such as `100Gi`, the name of a preconfigured off-site
+  Barman `backup_store` and, for HA, the verified `failure_label` such as
+  `topology.kubernetes.io/zone`. Verify that external reporting of database
+  and WAL capacity works before admitting traffic. The legacy PostgreSQL
+  sidecar does not run on CNPG.
+- `edge` selects mode `existing` or `envoy`, delivery `existing`, `provider`,
+  `bgp` or `l2`, the actual `traffic_policy` and, with Cilium, `cluster_id`.
+  Supply `address_pools` and `reserved` CIDRs for address conflict checks.
+  L2 requires Cluster traffic policy and proven client IP preservation. Envoy
+  needs `gateway`, its `namespace`, the data plane `proxy_namespace` and an
+  HTTPS `listener`. Configure the listener to strip untrusted forwarding and
+  Kaede headers and supply exactly one client address. Verify aggregate limits
+  at the chosen replica count. A NetworkPolicy isolates the internal limit
+  proxy, which supplies Caddy's credential from a Secret.
+
+HA requires three independent domains, external redundant S3 storage, two
+ClamAV replicas, verified broker fencing and spare capacity. For a new
+installation pass `--broker-file PATH` to `kaedectl init --profile production`.
+Use a private 0600 file containing the authenticated external `rediss://`
+URL and a URL-safe password of at least 32 characters. Do not use this flag
+to rotate credentials or move existing queues. Multi-node LiveKit is blocked
+until shared state and failover are qualified. Exercise database failover,
+archive restoration, media authorization, broker isolation and reconnect
+behavior on the actual platform before switching DNS.
+
 ### Local production image imports
 
 By default Docker builds the images and a root-owned helper loads them into

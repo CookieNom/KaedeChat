@@ -11,6 +11,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 	"github.com/spf13/cobra"
@@ -20,10 +21,10 @@ import (
 var installerVersion = "0.0.0"
 
 type targetFlags struct {
-	subnets                                               string
-	manifest, version, local, cluster, namespace, gateway string
-	publicTLS                                             bool
-	port                                                  int
+	subnets                                                         string
+	manifest, version, local, cluster, namespace, gateway, platform string
+	publicTLS                                                       bool
+	port                                                            int
 }
 
 func (f *targetFlags) bind(cmd *cobra.Command) {
@@ -32,6 +33,7 @@ func (f *targetFlags) bind(cmd *cobra.Command) {
 	flags.StringVar(&f.manifest, "release", "", "path to release.json and its adjacent signature bundle")
 	flags.StringVar(&f.version, "server-version", "", "expected server version (X.Y.Z)")
 	flags.StringVar(&f.local, "local-images", "", "explicit unsigned image map for local rehearsals")
+	flags.StringVar(&f.platform, "platform", "", "explicit Production platform assessment and topology JSON")
 	flags.StringVar(&f.cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
 	flags.StringVar(&f.namespace, "namespace", "", "Kubernetes namespace for offline planning")
 	flags.StringVar(&f.gateway, "docker-gateway", "", "private Docker gateway for voice")
@@ -95,7 +97,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	plan.Revision = s.Revision
 	plan.Verified = f.local == ""
 	if plan.Profile == "community" {
-		if f.cluster != "" || f.namespace != "" {
+		if f.cluster != "" || f.namespace != "" || f.platform != "" {
 			return plan, errors.New("Kubernetes options cannot apply to Community")
 		}
 		p, err := compose.Plan(s, compose.Options{ConfigPath: o.path, SubnetPool: f.subnets, Images: images, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: !plan.Verified})
@@ -111,7 +113,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	}
 	for _, item := range items {
 		switch item["kind"] {
-		case "Deployment", "StatefulSet", "Job":
+		case "Deployment", "StatefulSet", "Job", "Cluster":
 			plan.Services = append(plan.Services, item["metadata"].(kubernetes.Object)["name"].(string))
 		}
 	}
@@ -194,9 +196,36 @@ func (f targetFlags) kubernetes(ctx context.Context, s *config.Snapshot, images 
 	if f.namespace == "" {
 		return nil, nil, errors.New("select a namespace or a pinned cluster")
 	}
-	list, err := render.KubernetesWithFiles(s, render.Options{Namespace: f.namespace, Backend: images["backend"], Frontend: images["frontend"], Images: images, Development: s.Config.Profile == "development"})
+	opt := render.Options{Namespace: f.namespace, Backend: images["backend"], Frontend: images["frontend"], Images: images, Development: s.Config.Profile == "development"}
+	var selected platform.Spec
+	if f.platform != "" {
+		var err error
+		selected, err = platform.Load(f.platform)
+		if err != nil {
+			return nil, nil, err
+		}
+		uid := s.Config.ClusterUID
+		if client != nil {
+			uid = client.Target().ClusterUID
+		}
+		s, err = selected.Prepare(s, f.namespace, uid)
+		if err != nil {
+			return nil, nil, err
+		}
+		if client != nil {
+			if err = client.PlatformCheck(ctx, selected); err != nil {
+				return nil, nil, err
+			}
+		}
+		opt.StorageClass = selected.Assessment.Request.StorageClass
+	}
+	list, err := render.KubernetesWithFiles(s, opt)
 	if err != nil {
 		return nil, nil, err
+	}
+	if f.platform != "" {
+		items, err := selected.Configure(s, list, images)
+		return client, items, err
 	}
 	items := list["items"].([]kubernetes.Object)
 

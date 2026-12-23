@@ -1,0 +1,157 @@
+package platform
+
+import (
+	"encoding/base64"
+	"encoding/json"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
+	"github.com/CookieNom/KaedeChat/deploy/internal/render"
+)
+
+func fixture() Spec {
+	r := infra.Request{Version: 1, Stage: "inspect", Provider: "kubernetes", Stack: "test", HA: true, ClusterUID: "uid", Namespace: "chat", StorageClass: "ssd"}
+	e := infra.Evidence{Version: 1, Provider: r.Provider, Target: r.Stack, Checks: map[string]infra.Status{}}
+	for _, k := range strings.Fields("ingress storage network_policy load_balancer recovery database_capacity offsite_wal backup_restore edge_limits edge_isolation forwarding readiness websocket_resume media_privacy replica_placement failover_quorum broker_replication broker_fencing s3_resilience spare_capacity scheduler_singleton gateway_tls gateway_headers gateway_exclusive l2_reachability") {
+		e.Checks[k] = infra.Verified
+	}
+	e.Cluster = &infra.Cluster{Context: "test", UID: r.ClusterUID, Namespace: r.Namespace, Version: "v1.34", Permissions: []string{"list nodes"}, Nodes: 3, Domains: []string{"zone-a", "zone-b", "zone-c"}}
+	e.Storage = []infra.Storage{{Class: r.StorageClass, Locality: "zone", Enforcement: infra.Verified, Expansion: infra.Verified, Snapshots: infra.Unknown}}
+	e.Platform = &infra.Platform{CNPG: "1.30.0", BackupPlugin: "1", APIs: []string{"gateway.networking.k8s.io/v1"}, Gateways: []string{"envoy"}, Issuers: []string{"issuer"}, RegistryMirror: infra.Unknown}
+	e.Network = &infra.Network{Pods: []string{"10.101.0.0/16"}, Services: []string{"10.201.0.0/16"}, Families: []string{"IPv4"}, CNI: "cilium", Proxy: "disabled", Policy: infra.Verified, ClientIP: infra.Verified, LoadBalancers: []string{"10.240.1.5"}}
+	return Spec{Assessment: infra.Input{Request: r, Observed: e}, Edge: Edge{Mode: "envoy", Gateway: "edge", Namespace: "gateway", ProxyNamespace: "envoy-gateway-system", Listener: "https", Delivery: "l2", TrafficPolicy: "Cluster", Addresses: []string{"10.240.1.0/24"}, Reserved: []string{"10.250.0.0/16"}, ClusterID: 1}, Data: Data{FailureLabel: "topology.kubernetes.io/zone", Size: "100Gi", BackupStore: "offsite"}}
+}
+func TestTopologyGate(t *testing.T) {
+	s := fixture()
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	for _, mutate := range []func(*Spec){
+		func(s *Spec) { s.Edge.TrafficPolicy = "Local" },
+		func(s *Spec) { s.Edge.Addresses = []string{"10.101.0.0/20"} },
+		func(s *Spec) { s.Edge.Addresses = []string{"10.250.0.0/23"} },
+		func(s *Spec) { s.Edge.PublishIPv6 = true },
+		func(s *Spec) { s.Assessment.Observed.Checks["broker_fencing"] = infra.Unknown },
+		func(s *Spec) { s.Assessment.Observed.Checks["gateway_headers"] = infra.Unsupported },
+		func(s *Spec) { s.Assessment.Observed.Network.ClientIP = infra.Unknown },
+	} {
+		bad := fixture()
+		mutate(&bad)
+		if err := bad.Validate(); err == nil {
+			t.Fatal("accepted unsafe topology")
+		}
+	}
+}
+func TestHAInventory(t *testing.T) {
+	spec := fixture()
+	s, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = spec.Prepare(s, "chat", "uid"); err == nil {
+		t.Fatal("accepted single node object store and broker")
+	}
+	if err = s.Config.SetFields(map[string]string{"settings.KAEDE_MEDIA_STORAGE_BACKEND": "s3", "settings.KAEDE_MEDIA_S3_ENDPOINT": "https://objects.example.org", "settings.KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	broker := filepath.Join(t.TempDir(), "broker")
+	if err = os.WriteFile(broker, []byte("rediss://:"+strings.Repeat("marker", 6)+"@ha.example.org:6379/0"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SupplyBroker(broker); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetScanner("clamav", "", 2); err != nil {
+		t.Fatal(err)
+	}
+	draft, err := spec.Prepare(s, "chat", "uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	values, _ := draft.Environment()
+	if !strings.Contains(values["KAEDE_DATABASE_URL"], "@kaede-pg-rw:5432/") {
+		t.Fatal("migrations must use writer service")
+	}
+	images := map[string]string{}
+	for _, k := range strings.Fields("postgres dragonfly backend frontend clamav caddy nginx cnpg-postgres") {
+		images[k] = "registry.example.org/" + k + "@sha256:" + strings.Repeat("a", 64)
+	}
+	list, err := render.KubernetesWithFiles(draft, render.Options{Namespace: "chat", Images: images, Backend: images["backend"], Frontend: images["frontend"], StorageClass: "ssd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := spec.Configure(draft, list, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{}
+	for _, item := range items {
+		name := item["metadata"].(object)["name"].(string)
+		kind := item["kind"].(string)
+		seen[kind+"/"+name] = true
+		if kind != "Secret" {
+			raw, _ := json.Marshal(item)
+			if strings.Contains(string(raw), values["KAEDE_EDGE_SECRET"]) || strings.Contains(string(raw), "marker") {
+				t.Fatal("credential leaked to public object")
+			}
+		}
+		if name == "postgres" || name == "dragonfly" || name == "postgres-data" || name == "dragonfly-data" {
+			t.Fatal("legacy stores still rendered")
+		}
+		switch kind {
+		case "Deployment":
+			spec := item["spec"].(object)
+			if name == "scheduler" && spec["replicas"] != 1 {
+				t.Fatal("duplicate scheduler")
+			}
+			if name == "api" && (spec["replicas"] != 2 || spec["template"].(object)["spec"].(object)["topologySpreadConstraints"] == nil) {
+				t.Fatal("missing API spread")
+			}
+		case "Cluster":
+			db := item["spec"].(object)
+			sync := db["postgresql"].(object)["synchronous"].(object)
+			if db["instances"] != 3 || sync["dataDurability"] != "required" || sync["failoverQuorum"] != true {
+				t.Fatal("missing failover quorum")
+			}
+		case "Secret":
+			if name == "edge-limits" {
+				raw, _ := base64.StdEncoding.DecodeString(item["data"].(map[string]string)["nginx.conf"])
+				checkNginx(t, string(raw))
+			}
+		}
+	}
+	for _, id := range []string{"Cluster/kaede-pg", "ScheduledBackup/kaede-pg-nightly", "HTTPRoute/kaede", "PodDisruptionBudget/api", "NetworkPolicy/isolate-caddy", "NetworkPolicy/isolate-edge-limits"} {
+		if !seen[id] {
+			t.Errorf("missing %s", id)
+		}
+	}
+}
+func checkNginx(t *testing.T, conf string) {
+	t.Helper()
+	if !strings.Contains(conf, "limit_conn gateway 20") || strings.Contains(conf, "$internal") || !strings.Contains(conf, "X-Kaede-Proxy-Secret \"\"") {
+		t.Fatal("missing edge controls")
+	}
+	if os.Getenv("KAEDECTL_TEST_NGINX") != "1" {
+		return
+	}
+	binary, err := exec.LookPath("nginx")
+	if err != nil {
+		return
+	}
+	dir := t.TempDir()
+	conf = strings.ReplaceAll(conf, "listen 8080;", "listen unix:"+dir+"/test.sock;")
+	conf = "pid " + dir + "/pid;\n" + strings.ReplaceAll(conf, "http://caddy:80", "http://127.0.0.1:8081")
+	conf = strings.Replace(conf, "http {", "http {\n client_body_temp_path "+dir+"/client; proxy_temp_path "+dir+"/proxy; fastcgi_temp_path "+dir+"/fastcgi; uwsgi_temp_path "+dir+"/uwsgi; scgi_temp_path "+dir+"/scgi;", 1)
+	file := filepath.Join(dir, "nginx.conf")
+	if err = os.WriteFile(file, []byte(conf), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = exec.Command(binary, "-e", "stderr", "-p", dir, "-t", "-c", file).Run(); err != nil {
+		t.Fatal("nginx rejected generated edge limits")
+	}
+}

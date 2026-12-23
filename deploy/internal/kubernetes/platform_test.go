@@ -1,0 +1,153 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
+	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
+)
+
+func TestDiscoverIsReadOnly(t *testing.T) {
+	ctx := context.Background()
+	c := Client{target: Target{Namespace: "chat", Context: "lab", ClusterUID: "uid"}}
+	c.run = func(_ context.Context, data []byte, args ...string) ([]byte, error) {
+		if len(data) != 0 {
+			t.Fatal("sent payload in discovery")
+		}
+		switch args[0] {
+		case "version":
+			return []byte(`{"serverVersion":{"gitVersion":"v1.34.0"}}`), nil
+		case "api-versions":
+			return []byte("v1\ngateway.networking.k8s.io/v1\n"), nil
+		case "get":
+			switch args[1] {
+			case "namespace":
+				return []byte("uid"), nil
+			case "nodes":
+				return []byte(`{"items":[{"metadata":{"labels":{"topology.kubernetes.io/zone":"a"}},"spec":{"podCIDRs":["10.42.1.0/24"]},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"not-ready"}}]}`), nil
+			case "storageclasses.storage.k8s.io":
+				return []byte(`{"items":[{"metadata":{"name":"test"},"allowVolumeExpansion":true}]}`), nil
+			default:
+				return nil, errors.New("unavailable")
+			}
+		default:
+			t.Fatalf("unexpected operation %s", args[0])
+			return nil, nil
+		}
+	}
+	e, err := c.Discover(ctx, "kubernetes", "lab")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Cluster.Nodes != 1 || len(e.Cluster.Domains) != 1 || len(e.Storage) != 1 || e.Storage[0].Enforcement != infra.Unknown || e.Network.Policy != infra.Unknown {
+		t.Fatal("inferred unverified capabilities")
+	}
+}
+func TestComponentLifecycle(t *testing.T) {
+	const yaml = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  namespace: platform
+  name: controller
+data:
+  mode: test
+`
+	ctx := context.Background()
+	c := Client{target: Target{Namespace: "platform", ClusterUID: "uid"}}
+	var held lease
+	var live Object
+	writes := 0
+	c.run = func(_ context.Context, raw []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "api-versions":
+			return []byte("v1"), nil
+		case "get":
+			switch args[1] {
+			case "namespace":
+				return []byte("uid"), nil
+			case "lease.coordination.k8s.io":
+				if held.Metadata.Version == "" {
+					return nil, nil
+				}
+				return json.Marshal(held)
+			case "ConfigMap":
+				if live == nil {
+					return nil, nil
+				}
+				return json.Marshal(live)
+			}
+		case "replace", "create", "apply":
+			var doc Object
+			if err := json.Unmarshal(raw, &doc); err != nil {
+				return nil, err
+			}
+			if doc["kind"] == "Lease" {
+				if err := json.Unmarshal(raw, &held); err != nil {
+					return nil, err
+				}
+				held.Metadata.Version += "1"
+				return nil, nil
+			}
+			if slices.Contains(args, "--dry-run=server") {
+				return raw, nil
+			}
+			if args[0] != "create" {
+				t.Fatal("unexpected write")
+			}
+			writes++
+			live = doc
+			live["metadata"].(Object)["uid"] = "resource-id"
+			live["metadata"].(Object)["resourceVersion"] = "1"
+			return nil, nil
+		}
+		return nil, errors.New("unexpected operation")
+	}
+	component, err := platform.ParseComponent("cert-manager", "1.2.3", "platform", []byte(yaml))
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := c.Component(ctx, component, "")
+	if err != nil || len(plan.Changes) != 1 || writes != 0 {
+		t.Fatalf("unexpected plan %v", err)
+	}
+	if _, err = c.Component(ctx, component, strings.Repeat("0", 64)); err == nil || writes != 0 {
+		t.Fatal("stale approval changed resources")
+	}
+	applied, err := c.Component(ctx, component, plan.Digest)
+	if err != nil || !applied.Applied || writes != 1 {
+		t.Fatalf("apply failed %v", err)
+	}
+	again, err := c.Component(ctx, component, "")
+	if err != nil || again.Changes[0].Action != "unchanged" {
+		t.Fatalf("no-op failed %v", err)
+	}
+	delete(live["metadata"].(Object), "labels")
+	if _, err = c.Component(ctx, component, ""); err == nil {
+		t.Fatal("adopted unmanaged object")
+	}
+	for _, bad := range []string{strings.Replace(yaml, "platform", "different", 1), strings.Replace(yaml, "ConfigMap", "Secret", 1), yaml + "---\n" + yaml, strings.Replace(yaml, "mode: test", "image: floating", 1)} {
+		if _, err = platform.ParseComponent("cert-manager", "1.2.3", "platform", []byte(bad)); err == nil {
+			t.Fatal("unsafe component accepted")
+		}
+	}
+}
+func TestManagedDatabaseOrdering(t *testing.T) {
+	before := func(kind, name string) int { return priority(Resource{Kind: kind, Name: name}) }
+	if !(before("Secret", "kaede-pg-owner") < before("Cluster", "kaede-pg") && before("Cluster", "kaede-pg") < before("Job", "migrate") && before("Deployment", "edge-limits") < before("HTTPRoute", "kaede")) {
+		t.Fatal("unsafe rollout order")
+	}
+	c := Client{run: func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		if args[1] != "Cluster.postgresql.cnpg.io" {
+			t.Fatal("ambiguous resource kind")
+		}
+		return []byte(`{"spec":{"instances":3},"status":{"readyInstances":3,"conditions":[{"type":"Ready","status":"True"}]}}`), nil
+	}}
+	if err := c.wait(context.Background(), Resource{Kind: "Cluster", Name: "kaede-pg"}); err != nil {
+		t.Fatal(err)
+	}
+}

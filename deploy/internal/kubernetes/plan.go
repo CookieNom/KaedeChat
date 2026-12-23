@@ -23,9 +23,19 @@ type Change struct {
 	Maintenance bool   `json:"maintenance"`
 }
 
+func (r Resource) qualifiedKind() string {
+	switch r.Kind {
+	case "Cluster", "ScheduledBackup":
+		return r.Kind + ".postgresql.cnpg.io"
+	case "HTTPRoute":
+		return "httproutes.gateway.networking.k8s.io"
+	default:
+		return r.Kind
+	}
+}
 func (r Resource) protected() bool {
 	switch r.Kind {
-	case "Namespace", "PersistentVolumeClaim", "StatefulSet":
+	case "Namespace", "PersistentVolumeClaim", "StatefulSet", "Cluster", "ScheduledBackup":
 		return true
 	}
 	return false
@@ -52,7 +62,7 @@ func index(ns string, items []Object) (map[Resource]Object, error) {
 			if name != ns {
 				return nil, errors.New("unexpected namespace")
 			}
-		case "Deployment", "StatefulSet", "Job", "Service", "ConfigMap", "Secret", "PersistentVolumeClaim", "NetworkPolicy", "Ingress", "ServiceAccount":
+		case "Deployment", "StatefulSet", "Job", "Service", "ConfigMap", "Secret", "PersistentVolumeClaim", "NetworkPolicy", "Ingress", "ServiceAccount", "Cluster", "ScheduledBackup", "PodDisruptionBudget", "HTTPRoute":
 			if meta["namespace"] != ns {
 				return nil, errors.New("resource outside target namespace")
 			}
@@ -155,7 +165,7 @@ func (c *Client) Preview(ctx context.Context, previous, target []Object) ([]Chan
 	changes := []Change{}
 	for _, r := range keys {
 		var live Object
-		exists, err := c.get(ctx, r.Kind, r.Name, &live)
+		exists, err := c.get(ctx, r.qualifiedKind(), r.Name, &live)
 		if err != nil {
 			return nil, err
 		}
