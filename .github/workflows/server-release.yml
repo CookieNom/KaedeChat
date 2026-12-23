@@ -1,0 +1,170 @@
+name: Server release
+
+on:
+  push:
+    tags: ["server-v*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: server-release
+  cancel-in-progress: false
+
+env:
+  GOTOOLCHAIN: go1.26.12
+  ISSUER: https://token.actions.githubusercontent.com
+  IDENTITY: https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@${{ github.ref }}
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    if: github.repository == 'CookieNom/KaedeChat' && github.ref_protected
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+      - name: Reject prereleases and stale channel updates
+        run: |
+          [[ "$GITHUB_REF_NAME" =~ ^server-v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
+          git merge-base --is-ancestor HEAD origin/main
+          newest=$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')
+          test "$newest" = "$GITHUB_REF_NAME"
+  checks:
+    needs: guard
+    uses: ./.github/workflows/ci.yml
+  native:
+    needs: guard
+    strategy:
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, target: linux-amd64 }
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-amd64 }
+          - { runner: windows-2025, target: windows-amd64 }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.26.12
+          cache-dependency-path: |
+            deploy/go.sum
+            deploy/pulumi/go.sum
+      - name: Build and execute on the target
+        shell: bash
+        working-directory: deploy
+        env:
+          TARGET: ${{ matrix.target }}
+          CGO_ENABLED: "0"
+        run: |
+          test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
+          go mod verify
+          mkdir -p ../assets
+          tool="../assets/kaedectl-$TARGET$(go env GOEXE)"
+          go build -mod=readonly -trimpath -ldflags "-X github.com/CookieNom/KaedeChat/deploy/internal/cli.installerVersion=${GITHUB_REF_NAME#server-v}" -o "$tool" ./cmd/kaedectl
+          "$tool" config schema > schema.json
+          "$tool" provider list
+          if [ "$TARGET" = linux-amd64 ]; then cp schema.json ../assets/kaede.schema.json; fi
+          if [[ "$TARGET" = linux-* ]]; then
+            cd pulumi
+            go mod verify
+            go test -mod=readonly ./...
+            go build -mod=readonly -trimpath -o "../../assets/kaedectl-infra-$TARGET" ./cmd/kaedectl-infra
+          fi
+      - uses: ./.github/actions/upload-artifact
+        with:
+          name: server-tools-${{ matrix.target }}
+          path: assets/
+  images:
+    needs: checks
+    strategy:
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    permissions:
+      packages: write
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - run: echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - id: images
+        run: bash .github/scripts/server-images.sh native
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ steps.images.outputs.backend }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+        with:
+          image-ref: ${{ steps.images.outputs.frontend }}
+          severity: HIGH,CRITICAL
+          exit-code: "1"
+      - uses: ./.github/actions/upload-artifact
+        with:
+          name: server-refs-${{ matrix.runner }}
+          path: refs/
+  publish:
+    needs: [images, native]
+    runs-on: ubuntu-24.04
+    environment: server-release
+    permissions:
+      contents: write
+      packages: write
+      id-token: write
+      attestations: write
+      artifact-metadata: write
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: server-tools-*
+          path: assets
+          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          pattern: server-refs-*
+          path: refs
+          merge-multiple: true
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - name: Assemble and verify the signed release before publishing
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')" = "$GITHUB_REF_NAME"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          bash .github/scripts/server-images.sh index
+          args=()
+          while read -r tag; do
+            [[ "$tag" = "$GITHUB_REF_NAME" ]] && continue
+            [[ "$tag" =~ ^server-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+            mkdir -p "previous/$tag"
+            gh release download "$tag" --pattern 'migrations.json*' --dir "previous/$tag"
+            prior="previous/$tag/migrations.json"
+            cosign verify-blob --certificate-identity "${IDENTITY%/*}/$tag" --certificate-oidc-issuer "$ISSUER" --bundle "$prior.sigstore.json" "$prior"
+            args+=(--baseline "$prior")
+          done < <(git tag --list 'server-v*')
+          python3 .github/scripts/server-release.py --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --assets assets --images images.json "${args[@]}"
+          (cd assets && sha256sum -c SHA256SUMS)
+          for file in assets/*; do
+            cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
+            cosign verify-blob --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" --bundle "$file.sigstore.json" "$file"
+          done
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-checksums: assets/SHA256SUMS
+      - name: Publish without moving the desktop updater
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          prior=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)
+          gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --draft --latest=false --generate-notes
+          gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
+          test "$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)" = "$prior"

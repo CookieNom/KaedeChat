@@ -3,5 +3,5 @@ package deploy
 
 import "embed"
 
-//go:embed Caddyfile garage.toml observability/*.yml observability/grafana compose
+//go:embed revoked.json Caddyfile garage.toml observability/*.yml observability/grafana compose
 var Assets embed.FS

@@ -1,0 +1,98 @@
+"""Build release metadata from the checked out tag and staged native assets."""
+import argparse
+import ast
+import hashlib
+import json
+import re
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(ROOT / "backend"))
+from app.core import migration_safety as safety  # noqa: E402
+
+VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
+PIN = re.compile(r"[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}")
+
+
+def digest(path):
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def write(path, data):
+    path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
+
+
+def assemble(args):
+    out = args.assets
+    version = args.tag.removeprefix("server-v")
+    if not VERSION.fullmatch(version) or args.tag != "server-v" + version:
+        raise ValueError("invalid server tag")
+    if not re.fullmatch("[0-9a-f]{40}", args.source):
+        raise ValueError("invalid source revision")
+    images = json.loads(args.images.read_text())
+    required = {"backend", "frontend", "postgres", "clamav", "garage", "caddy", "dragonfly",
+                "nginx", "meilisearch", "livekit", "grafana", "loki", "prometheus", "cnpg-postgres"}
+    if set(images) != required or not all(PIN.fullmatch(ref) for ref in images.values()):
+        raise ValueError("incomplete platform image pins")
+    for platform in ("linux-amd64", "linux-arm64", "darwin-arm64", "darwin-amd64", "windows-amd64.exe"):
+        if not (out / ("kaedectl-" + platform)).is_file():
+            raise ValueError("missing native installer for " + platform)
+    files = safety.sources(ROOT)
+    current = safety.manifest(files)
+    (out / "migrations.json").write_text(current)
+    parents = {}
+    for name, text in files.items():
+        if "/versions/" not in name or name.endswith("__init__.py"):
+            continue
+        meta = safety.metadata(ast.parse(text))
+        revision = meta["revision"]
+        if revision in parents:
+            raise ValueError("ambiguous migration")
+        parents[revision] = {"file": name, "parent": meta["down_revision"]}
+    write(out / "migration-parents.json", parents)
+    paths = {}
+    minimum = version
+    for baseline in args.baseline:
+        prior = baseline.parent.name.removeprefix("server-v")
+        if not VERSION.fullmatch(prior) or tuple(map(int,prior.split("."))) >= tuple(map(int,version.split("."))):
+            raise ValueError("invalid release baseline")
+        report = safety.migration_plan(baseline.read_text(), ROOT / "backend/migrations")
+        if report["mode"] == "online":
+            paths[report["baseline_sha256"]] = {
+                key: report[key] for key in ("baseline_sha256", "target_sha256", "revisions")
+            }
+            minimum = min(minimum, prior, key=lambda v: tuple(map(int,v.split("."))))
+    assets = {}
+    for path in sorted(out.iterdir()):
+        if path.is_symlink() or not path.is_file() or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", path.name):
+            raise ValueError("invalid staged asset")
+        if path.name in {"release.json", "channel.json", "SHA256SUMS"} or path.name.endswith(".sigstore.json"):
+            raise ValueError("use a fresh staging directory")
+        assets[path.name] = digest(path)
+    write(out / "release.json", {
+        "format": 1, "version": version, "source": args.source,
+        "minimum_installer": version, "minimum_upgrade": minimum,
+        "images": images, "artifacts": assets, "settings_sha256": assets["kaede.schema.json"],
+        "migration_sha256": assets["migrations.json"], "paths": list(paths.values())
+    })
+    revoked = json.loads((ROOT / "deploy/revoked.json").read_text())
+    if not isinstance(revoked,list) or not all(re.fullmatch("[0-9a-f]{64}", v) for v in revoked):
+        raise ValueError("invalid revocations")
+    manifest_hash = digest(out / "release.json")
+    if set(revoked).intersection([manifest_hash, *assets.values(), *(v[-64:] for v in images.values())]):
+        raise ValueError("a withdrawn digest cannot be released")
+    write(out / "channel.json", {"format": 1, "version": version, "source": args.source,
+                                 "manifest_sha256": manifest_hash, "revoked": revoked})
+    (out / "SHA256SUMS").write_text("".join(f"{digest(p)}  {p.name}\n" for p in sorted(out.iterdir())))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--assets", type=Path, required=True)
+    parser.add_argument("--images", type=Path, required=True)
+    parser.add_argument("--tag", required=True)
+    parser.add_argument("--source", required=True)
+    parser.add_argument("--baseline", type=Path, action="append", default=[])
+    assemble(parser.parse_args())

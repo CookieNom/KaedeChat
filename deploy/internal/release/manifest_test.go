@@ -47,3 +47,28 @@ func TestReleaseMetadata(t *testing.T) {
 		t.Fatal("accepted mutable image")
 	}
 }
+
+func TestChannelBinding(t *testing.T) {
+	digest := hash([]byte("artifact"))
+	image := "ghcr.io/example/postgresql:16.15@sha256:" + hash([]byte("runtime"))
+	policy := Policy{Installer: "1.0.0"}
+	m := Manifest{Format: 1, Source: strings.Repeat("a", 40), Version: "1.0.0", MinimumUpgrade: "1.0.0", MinimumInstaller: "1.0.0", SettingsSHA256: digest, MigrationSHA256: digest, Images: map[string]string{"backend": image, "frontend": image}, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest}}
+	raw, _ := json.Marshal(m)
+	channel := map[string]any{"format": 1, "version": m.Version, "source": m.Source, "manifest_sha256": hash(raw), "revoked": []string{}}
+	check := func() error {
+		b, _ := json.Marshal(channel)
+		_, err := checkChannel(b, raw, m.Version, policy)
+		return err
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	for k, v := range map[string]any{"source": strings.Repeat("b", 40), "version": "0.9.0", "manifest_sha256": hash(nil), "revoked": []string{digest}} {
+		old := channel[k]
+		channel[k] = v
+		if check() == nil {
+			t.Fatalf("accepted altered %s", k)
+		}
+		channel[k] = old
+	}
+}

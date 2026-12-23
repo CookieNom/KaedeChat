@@ -13,6 +13,8 @@ import (
 	"regexp"
 	"strings"
 	"time"
+
+	deploy "github.com/CookieNom/KaedeChat/deploy"
 )
 
 // Manifest is the signed contract between server-release.yml and kaedectl.
@@ -100,12 +102,63 @@ func Verify(ctx context.Context, path, version string, policy Policy) (*Manifest
 	if !stable.MatchString(version) {
 		return nil, errors.New("expected a stable server version")
 	}
-	raw, err := limitedFile(path, 8<<20)
+	channel, err := signedBytes(ctx, filepath.Join(filepath.Dir(path), "channel.json"), version)
 	if err != nil {
 		return nil, err
 	}
-	if policy.Revoked[hash(raw)] {
-		return nil, errors.New("withdrawn release manifest")
+	raw, err := signedBytes(ctx, path, version)
+	if err != nil {
+		return nil, err
+	}
+	return checkChannel(channel, raw, version, policy)
+}
+
+func checkChannel(channel, raw []byte, version string, policy Policy) (*Manifest, error) {
+	var index struct {
+		Format  int      `json:"format"`
+		Version string   `json:"version"`
+		Source  string   `json:"source"`
+		Digest  string   `json:"manifest_sha256"`
+		Revoked []string `json:"revoked"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(channel))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&index) != nil || dec.Decode(new(any)) != io.EOF || index.Format != 1 || index.Version != version || index.Revoked == nil || index.Digest != hash(raw) {
+		return nil, errors.New("channel does not match the expected release")
+	}
+	var known []string
+	data, err := deploy.Assets.ReadFile("revoked.json")
+	if err != nil || json.Unmarshal(data, &known) != nil {
+		return nil, errors.New("invalid embedded revocations")
+	}
+	deny := map[string]bool{}
+	for k, v := range policy.Revoked {
+		deny[k] = v
+	}
+	for _, d := range append(known, index.Revoked...) {
+		if !sha256hex.MatchString(d) {
+			return nil, errors.New("invalid revocation")
+		}
+		deny[d] = true
+	}
+	if deny[index.Digest] || deny[hash(channel)] {
+		return nil, errors.New("withdrawn release")
+	}
+	policy.Revoked = deny
+	m, err := decodeManifest(raw, version, policy)
+	if err != nil {
+		return nil, err
+	}
+	if m.Source != index.Source || m.Artifacts["migrations.json"] != m.MigrationSHA256 {
+		return nil, errors.New("release source or migration baseline mismatch")
+	}
+	return m, nil
+}
+
+func signedBytes(ctx context.Context, path, version string) ([]byte, error) {
+	raw, err := limitedFile(path, 8<<20)
+	if err != nil {
+		return nil, err
 	}
 	bundle, err := limitedFile(path+".sigstore.json", 2<<20)
 	if err != nil {
@@ -130,7 +183,7 @@ func Verify(ctx context.Context, path, version string, policy Policy) (*Manifest
 	if err = cmd.Run(); err != nil {
 		return nil, errors.New("release signature verification failed, check cosign and the expected server version")
 	}
-	return decodeManifest(raw, version, policy)
+	return raw, nil
 }
 
 func limitedFile(path string, limit int64) ([]byte, error) {
