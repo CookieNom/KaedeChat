@@ -42,6 +42,7 @@ return 0
 # A lease alone cannot fence a delayed sender after the lease changes hands.
 # Check leadership, enqueue and record the firing in one broker operation.
 _SCHEDULE_ONCE = """
+if ARGV[3] == 'legacy' then redis.call('SET', KEYS[5], '1', 'EX', 100) end
 local current = redis.call('GET', KEYS[2])
 if current and current ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[2], ARGV[1], 'EX', 15)
@@ -154,16 +155,24 @@ class WorkerBroker(RedisStreamBroker):
                     Awaitable[int],
                     client.eval(
                         _SCHEDULE_ONCE,
-                        4,
+                        5,
                         stream,
                         f"{self.prefix}:scheduler",
                         f"{self.prefix}:scheduled:{message.task_name}",
                         f"{self.prefix}:last-scheduler-route",
+                        f"{self.prefix}:recent-legacy",
                         self.consumer_name,
                         cast(Any, message.message),
                         "roles" if self.routing.publish_roles else "legacy",
                     ),
                 )
+            elif not self.routing.publish_roles:
+                # An old API or retry publisher can be active even if the
+                # shared queue empties between two checks.
+                async with client.pipeline(transaction=True) as pipe:
+                    pipe.set(f"{self.prefix}:recent-legacy", "1", ex=100)
+                    pipe.xadd(stream, {b"data": message.message})
+                    await pipe.execute()
             else:
                 await client.xadd(stream, {b"data": message.message})
 

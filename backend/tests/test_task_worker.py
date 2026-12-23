@@ -163,6 +163,7 @@ async def test_split_reclaim_and_merge_streams(redis_scope):
     combined = make(drain=True)
     split = make("chat")
     replacement = make("chat,maintenance")
+    destination = make()
     scheduled = BrokerMessage(
         task_id="scheduled",
         task_name="presence.schedule_sweep",
@@ -203,12 +204,126 @@ async def test_split_reclaim_and_merge_streams(redis_scope):
                 message = await anext(merged)
                 await message.ack()
             await merged.aclose()
+            report = await worker_status(redis, combined.routing, prefix)
+            assert report["ready"] and not report["legacy_drained"]
+            assert "chat" in report["missing_destinations"]
+            destination.is_worker_process = True
+            await destination.startup()
             assert (await worker_status(redis, combined.routing, prefix))["legacy_drained"]
             assert await redis.xlen(prefix) == await redis.xlen(prefix + ":role:email") == 0
     finally:
-        for broker in (combined, split, replacement):
+        for broker in (combined, split, replacement, destination):
             await broker.shutdown()
     assert not (await worker_status(redis, combined.routing, prefix))["ready"]
+
+
+async def test_interrupted_pool_cutover_retries_and_rollback(redis_scope, monkeypatch):
+    import asyncio
+
+    from app.core.worker_health import worker_status
+    from app.core.worker_roles import ROLES, WorkerRouting
+
+    redis, prefix = redis_scope
+    remaining = ",".join(sorted(ROLES - {"chat"}))
+
+    def make(routing):
+        broker = task_worker.WorkerBroker(
+            os.environ["TEST_REDIS_URL"],
+            queue_name=prefix,
+            routing=routing,
+            idle_timeout=0,
+            xread_block=100,
+        )
+        broker.is_worker_process = True
+        return broker
+
+    old = make(WorkerRouting.resolve())
+    bridge = make(WorkerRouting.resolve("roles", drain_legacy=True))
+    chat = make(WorkerRouting.resolve("roles", assigned="chat"))
+    other = make(WorkerRouting.resolve("roles", assigned=remaining))
+    merged = make(WorkerRouting.resolve("roles"))
+    middleware = task_worker.WorkerMiddleware()
+    bridge.with_middlewares(middleware)
+    monkeypatch.setattr(task_worker, "retry_delay", lambda attempt: 0)
+    original = TaskiqMessage(
+        task_name="presence.schedule_sweep",
+        task_id="stable",
+        args=[],
+        kwargs={},
+        labels={"retry_on_error": True, "schedule_id": "once"},
+    )
+
+    async def status(*pools):
+        return await worker_status(redis, bridge.routing, prefix, required_pools=pools)
+
+    try:
+        async with asyncio.timeout(10):
+            await bridge.startup()
+            await old.kick(old.formatter.dumps(original))
+            draining = bridge.listen()
+            claim = await anext(draining)
+            assert (await redis.xpending(prefix, "taskiq"))["pending"] == 1
+            error = RuntimeError()
+            result = TaskiqResult(is_err=True, return_value=None, execution_time=1, error=error)
+            await middleware.on_error(bridge.formatter.loads(claim.data), result, error)
+            assert isinstance(result.error, NoResultError)
+            await claim.ack()
+            await draining.aclose()
+            assert await redis.xlen(prefix) == 0
+            assert await redis.xlen(prefix + ":role:chat") == 1
+            await chat.startup()
+            assert not (await status("chat", remaining))["ready"]
+            await other.startup()
+            report = await status("chat", remaining)
+            assert report["ready"] and report["recent_legacy_activity"]
+            assert not report["legacy_drained"]
+            # Hand over the scheduler while the previous firing's retry is
+            # still pending. Use another cron task to avoid minute-boundary races.
+            await redis.delete(prefix + ":scheduler")
+            scheduled = original.model_copy(update={"task_name": "email.outbox_sweep"})
+            await chat.kick(chat.formatter.dumps(scheduled))
+            assert (await status())["scheduler_route"] == "roles"
+            assert not (await status())["legacy_drained"]
+            await redis.delete(prefix + ":recent-legacy")
+            assert (await status("chat", remaining))["legacy_drained"]
+            email = other.listen()
+            claim = await anext(email)
+            assert other.formatter.loads(claim.data).task_name == "email.outbox_sweep"
+            await claim.ack()
+            await email.aclose()
+            # Even a brief legacy API write that drains immediately must veto retirement.
+            api_task = original.model_copy(update={"labels": {}})
+            await old.kick(old.formatter.dumps(api_task))
+            draining = old.listen()
+            claim = await anext(draining)
+            await claim.ack()
+            await draining.aclose()
+            assert await redis.xlen(prefix) == 0
+            assert not (await status())["legacy_drained"]
+            await redis.delete(prefix + ":recent-legacy")
+            assert (await status())["legacy_drained"]
+            await bridge.shutdown()
+            interrupted = chat.listen()
+            pending = await anext(interrupted)
+            await interrupted.aclose()
+            await chat.shutdown()
+            assert not (await status("chat", remaining))["ready"]
+            # Roll back to a merged consumer on the same role streams.
+            await merged.startup()
+            assert (await status())["ready"]
+            assert not (await status("chat", remaining))["ready"]
+            resumed = merged.listen()
+            retry = await anext(resumed)
+            decoded = merged.formatter.loads(retry.data)
+            assert decoded.task_id == original.task_id and int(decoded.labels["_retries"]) == 1
+            await pending.ack()
+            assert (await redis.xpending(prefix + ":role:chat", "taskiq"))["pending"] == 1
+            await retry.ack()
+            await resumed.aclose()
+            assert await redis.xlen(prefix + ":role:chat") == 0
+    finally:
+        for broker in (old, bridge, chat, other, merged):
+            await broker.shutdown()
 
 
 def test_pool_preflight_uses_only_assigned_role_credentials():

@@ -343,7 +343,12 @@ scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
 route means no scheduled delivery was observed in the last 100 seconds.
 
 When changing pools, start the new consumers first. Confirm they can claim
-and finish jobs before stopping retiring workers. Taskiq uses the same
+and finish jobs before stopping retiring workers. Run
+`kaede worker-status --require-pool chat,email --require-pool media,image`
+with each destination's exact comma-separated roles. Repeat the flag once per
+expected consumer process. This requires independent destination heartbeats.
+A combined worker still draining the shared stream cannot satisfy the check.
+Taskiq uses the same
 `taskiq:role:<role>` stream and `taskiq` group across pool changes. Check
 `XLEN` and `XPENDING` on each affected stream. Abandoned claims can take ten
 minutes to return. Never trim these streams or add another consumer group.
@@ -354,8 +359,10 @@ and the old queue and pending list are empty. A combined worker with
 `KAEDE_TASK_ROUTES=roles` and `KAEDE_WORKER_DRAIN_LEGACY=true` can consume
 both during this transition. Confirm that all old producers have stopped, then
 run `kaede worker-status --require-legacy-drained`. It exits unsuccessfully if
-workers are missing, legacy worker or scheduler activity is detected, or
-shared work remains. On rollback retain compatible consumers for
+any enabled role lacks a separate destination, legacy workers still publish,
+scheduler routing is unconfirmed, or shared work remains. Wait at least 100
+seconds after the last legacy publication or legacy scheduler attempt. Older
+producers can lack the activity marker, so verify their shutdown independently. On rollback retain compatible consumers for
 every stream holding work. Use maintenance if the handlers are incompatible.
 
 ### Video playback copies

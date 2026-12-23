@@ -250,6 +250,12 @@ def retire_key(
 @cli.command("worker-status")
 def worker_health(
     require_legacy_drained: Annotated[bool, typer.Option("--require-legacy-drained")] = False,
+    require_pool: Annotated[
+        list[str] | None,
+        typer.Option(
+            "--require-pool", help="Exact comma-separated destination roles. Repeat per pool."
+        ),
+    ] = None,
 ) -> None:
     """Inspect worker leases, stream backlogs and scheduler routing without reading tasks."""
     from redis.exceptions import RedisError
@@ -263,7 +269,7 @@ def worker_health(
         async with Redis.from_url(
             settings.dragonfly_url.get_secret_value(), decode_responses=True
         ) as client:
-            return await worker_status(client, routing)
+            return await worker_status(client, routing, required_pools=tuple(require_pool or ()))
 
     try:
         report = asyncio.run(asyncio.wait_for(run(), timeout=15))
