@@ -27,6 +27,7 @@ covers:
   "capabilities": [
     "permission-schema/kaede-permissions-v1",
     "dm-history-page/1",
+    "guild-history-page/1",
     "dm-group-inviter-proof/1",
     "webhook-token-recovery/1",
     "e2ee-mls/1",
@@ -87,6 +88,7 @@ permission-schema entry is an optional extension:
   once the rendition of a video that peer can see is ready. The route returns
   HTTP 204. The rendition is served as the `h264` media variant, and an
   `original` response carries its size in `X-Kaede-H264-Size`.
+- `guild-history-page/1` permits interactive reads under the separate channel grant in §5.2.
 - `dm-history-page/1` advertises signed, participant-authorized, bounded DM
   history paging. A non-authoritative home MUST NOT evict older remote-authored
   cache rows until the conversation authority advertises this capability. Media
@@ -900,6 +902,7 @@ capacity equals the per-minute refill:
 | `user-lookup`, `profile-by-ref` | 120 each | `GET /users/lookup`, `GET /users/profile` |
 | `dm-open`, `dm-authorize` | 120 each | `POST /dm/open`, `POST /dm/authorize` |
 | `dm-group-authorize`, `dm-group-mutate` | 120, 180 | `POST /dm/groups/authorize`, `POST /dm/groups/mutate` |
+| `interactive-guild-history` | 300 | `GET /guilds/{id}/channels/{channel}/messages` |
 | `dm-history-page`, `dm-history-media-authorize` | 3,000 each | `GET /dms/{id}/messages`, `GET /media/{a}/{v}/authorize` |
 | `dm-message-operation`, `dm-forward-resolve` | 3,000, 1,200 | DM message operations and forward resolution |
 | `media-get` | 1,200 | `GET /media/{attachment}/{variant}` |
@@ -1228,6 +1231,33 @@ modified, backed-up, or offline remote server to delete data it already received
 Administrative clients MUST show that warning before enabling export. Local API
 authorization continues to apply independently of cached history.
 
+### 5.2 Interactive guild history
+
+The home disables interactive history on each channel by default. A local guild
+manager with channel and history access can enable or revoke it with
+`PUT /api/v1/channels/{channel_id}/remote-history-reads?enabled=true` or
+`?enabled=false`. Each thread needs its own grant. Changing this grant leaves
+the bulk export policy in §5.1 unchanged.
+
+A peer advertising `guild-history-page/1` accepts a signed GET on
+`/_kaede/v1/guilds/{guild_id}/channels/{channel_id}/messages`. The signed query
+contains the member's `requester_id`, `requester_domain` matching the signer,
+a fresh 32-character base64url `nonce`, `limit` (1–100), and `direction`.
+For `before` and `after`, `cursor` is an exclusive message ID at the home.
+For `around`, at most half the rows precede the cursor and the remainder start
+at it. Only `latest` omits the cursor. The home rechecks membership, channel
+visibility, history permissions and the channel grant on each request.
+Encrypted pages must match current encryption policy. Control records and
+deleted messages are excluded.
+
+The home returns a `request` object echoing the query plus `origin`, `guild_id`
+and `channel_id` as strings, and a descending `messages` array. Receivers check
+the binding, page bounds, message projections and current access before
+display. Interactive pages never stage an import or change the eviction cursor.
+Local rows remain readable during outages. An incomplete response carries
+`history_page_error_code=FEDERATED_GUILD_HISTORY_UNAVAILABLE` on the oldest
+local row or returns 503 with that code when the requested gap has no local rows.
+
 ## 6. Direct messages
 
 Relationship state is stored independently at each user's home. Cross-instance
@@ -1416,6 +1446,7 @@ Except for discovery at `/.well-known/kaede/server`, protocol routes are under
 | `POST /applications/{application}/management` | Replay-bounded signed application-management authority RPC | v1 |
 | `POST /developer-teams/{team}/management` | Replay-bounded signed developer-team management authority RPC | v1 |
 | `POST /guilds/{id}/audit-logs` | Private requester-bound audit-log page with live authority recheck | `guild-audit-log/1` |
+| `GET /guilds/{id}/channels/{channel}/messages` | Read a bounded page for one current member | `guild-history-page/1` |
 | `POST /guilds/{id}/history-exports` | Create or resume a permission-bound history grant | `guild-history-sync/1` |
 | `GET /guilds/{id}/history-exports/{export}` | Read the bound manifest | `guild-history-sync/1` |
 | `GET /guilds/{id}/history-exports/{export}/channels/{channel}?after=…` or `?before=…` | Read one bounded page, oldest-first or recent-first | `guild-history-sync/1`, `guild-history-sync/2` |

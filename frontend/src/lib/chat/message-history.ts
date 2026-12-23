@@ -1,7 +1,22 @@
 import type { Dispatch } from '$lib/gateway/client';
-import { api } from '$lib/api/client';
+import { api, ApiError } from '$lib/api/client';
 import { entityRef } from './refs';
 import type { Message } from './types';
+
+// Inspect the server's newest-first page before sorting it for display.
+export function guildHistoryBoundary(messages: Message[], around = false) {
+  const oldest = messages.at(-1);
+  const unavailable = oldest?.history_page_error_code === 'FEDERATED_GUILD_HISTORY_UNAVAILABLE';
+  const complete = oldest?.history_page_complete;
+  return {
+    unavailable,
+    hasEarlier: Boolean(
+      oldest &&
+      complete !== true &&
+      (complete === false || around || unavailable || messages.length === 50)
+    )
+  };
+}
 
 export async function loadMessageHistory(
   channelRef: string,
@@ -18,7 +33,12 @@ export async function loadMessageHistory(
     around && messages.length
       ? await request<Message[]>(
           `${path}?after=${encodeURIComponent(entityRef(messages[0]))}&limit=1`
-        )
+        ).catch((error: unknown) => {
+          if (!(error instanceof ApiError) || error.code !== 'FEDERATED_GUILD_HISTORY_UNAVAILABLE')
+            throw error;
+          // Keep the readable page and allow a manual retry towards newer messages.
+          return [messages[0]];
+        })
       : [];
   return { messages, hasLater: newer.length > 0 };
 }
@@ -112,4 +132,19 @@ export function watchHistoryCounts(
     // Keep the loaded history usable if a follow-up request fails.
     void Promise.allSettled(Array.from(targets, ([key, item]) => refresh(key, item))).finally(stop);
   };
+}
+
+export async function initialGuildHistory(
+  channelRef: string,
+  around: string | null,
+  request: <T>(path: string) => Promise<T> = api
+): Promise<{ messages: Message[]; hasLater: boolean; unavailable?: boolean }> {
+  try {
+    return await loadMessageHistory(channelRef, around, request);
+  } catch (error) {
+    if (!(error instanceof ApiError) || error.code !== 'FEDERATED_GUILD_HISTORY_UNAVAILABLE')
+      throw error;
+    // Opening the channel and sending a message must still work during an outage.
+    return { messages: [], hasLater: false, unavailable: true };
+  }
 }

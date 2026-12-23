@@ -1439,3 +1439,188 @@ async def test_history_page_cursor_survives_staged_cache_eviction(monkeypatch, r
     assert state.complete
     assert queries == ([{"before": "200"}] if recent_first else [{"after": "95"}, {"after": "100"}])
     assert state.next_after_id == (0 if recent_first else 101)
+
+
+@pytest.mark.parametrize("direction,delta", [("before", 1), ("after", -1), ("around", 0)])
+def test_interactive_page_binds_request_range_and_encryption(direction, delta):
+    from dataclasses import replace
+
+    from app.federation.guild_pages import Page, validate_page
+
+    from .test_settings import settings
+
+    raw, mid = history_message_with_reaction("🔥")
+    page = Page(42, 30, "home.example", 7, "reader.example", direction, mid + delta, 2, "n" * 32)
+    channel = Channel(
+        type=0, created_floor_id=1, encryption_mode="plaintext", encryption_policy_generation=0
+    )
+    response = {"request": page.binding(), "messages": [raw]}
+    result = validate_page(response, page, channel, settings())
+    assert [item["id"] for item in result] == [str(mid)]
+    assert "history_author" not in result[0]
+    assert result[0]["history_transient"] is True
+    for change in ({"actor_id": 8}, {"nonce": "m" * 32}, {"channel_id": 31}, {"cursor": mid + 2}):
+        with pytest.raises(ValueError):
+            validate_page(response, replace(page, **change), channel, settings())
+    for messages in (
+        [raw, raw],
+        [raw | {"channel_id": "31"}],
+        [raw | {"deleted_at": raw["created_at"]}],
+    ):
+        with pytest.raises(ValueError):
+            validate_page(response | {"messages": messages}, page, channel, settings())
+    channel.encryption_mode = "e2ee"
+    with pytest.raises(ValueError):
+        validate_page(response, page, channel, settings())
+
+
+@pytest.mark.asyncio
+async def test_interactive_history_old_peer_preserves_local_rows(monkeypatch):
+    from app.core.types import EntityRef
+    from app.federation import guild_pages
+
+    from .test_settings import settings
+
+    request = AsyncMock()
+    monkeypatch.setattr(guild_pages, "signed_request", request)
+    monkeypatch.setattr(guild_pages, "peer_advertises", AsyncMock(return_value=False))
+    session = AsyncMock()
+    guild = Guild(id=42, origin_domain="home.example", replica_evicted_through_id=100)
+    args = (
+        session,
+        settings(),
+        guild,
+        Channel(id=30),
+        SimpleNamespace(id=7, origin_domain="reader.example"),
+    )
+    local = [{"id": "95", "origin_domain": "home.example"}]
+    anchor = EntityRef("96@home.example")
+    result = await guild_pages.read_gap(*args, local, anchor, None, None, 10)
+    assert result[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+    with pytest.raises(HTTPException) as exc:
+        await guild_pages.read_gap(*args, [], anchor, None, None, 10)
+    assert exc.value.status_code == 503
+    request.assert_not_awaited()
+    assert not session.mock_calls
+
+
+@pytest.mark.asyncio
+async def test_interactive_history_authority_opt_in_and_revocation(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.core.types import EntityRef
+    from app.db.models import User
+    from app.federation import guild_pages
+    from app.federation.guild_pages import Page, serve_page, validate_page
+
+    from .test_settings import settings
+
+    await migrate_to("head")
+    created = datetime.fromtimestamp((EPOCH_MS + 1) / 1000, UTC)
+    mid = snowflake_at(created)
+    for statement in (
+        "INSERT INTO instances (domain,is_self,current_key_id,encrypted_private_key,"
+        "private_key_nonce) VALUES "
+        "('home.example',true,'main',decode(repeat('ab',32),'hex'),decode(repeat('cd"
+        "',12),'hex')),('reader.example',false,NULL,NULL,NULL)",
+        "INSERT INTO users (id,origin_domain,username,is_local,federation_introduced"
+        "_by_domain) VALUES (99,'reader.example','reader',false,'reader.example')",
+        "INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain) VALUES (42"
+        ",'home.example','Room',99,'reader.example')",
+        "INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined"
+        "_at) VALUES (42,'home.example',99,'reader.example',now())",
+        "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,crea"
+        "ted_floor_id) VALUES (10,'home.example',42,'home.example',0,'general',1)",
+        "INSERT INTO messages (id,origin_domain,channel_id,channel_domain,author_id,"
+        "author_domain,content,created_at) "
+        "SELECT CAST(:mid AS bigint) + i,'home.example',10,'home.example',99,'reader"
+        ".example','message',:created FROM generate_series(0,2) AS i",
+    ):
+        await postgres_schema.execute(text(statement), {"mid": mid, "created": created})
+    configured = settings(domain="home.example")
+    page = Page(42, 10, "home.example", 99, "reader.example", "around", mid + 1, 3, "n" * 32)
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        with pytest.raises(HTTPException) as exc:
+            await serve_page(session, configured, page)
+        assert exc.value.status_code == 409
+        channel = await session.get(Channel, (10, "home.example"))
+        channel.remote_history_reads = True
+        await session.flush()
+        payload = await serve_page(session, configured, page)
+        assert [item["id"] for item in validate_page(payload, page, channel, configured)] == [
+            str(mid + 2),
+            str(mid + 1),
+            str(mid),
+        ]
+        assert await session.scalar(text("SELECT count(*) FROM guild_history_exports")) == 0
+        # Keep the authority result, then simulate a sparse local replica.
+        await session.execute(text("DELETE FROM messages WHERE id=:id"), {"id": mid + 1})
+        guild = await session.get(Guild, (42, "home.example"))
+        actor = await session.get(User, (99, "reader.example"))
+        guild.replica_evicted_through_id = mid + 1
+        await session.flush()
+        reader = settings(domain="reader.example")
+        monkeypatch.setattr(guild_pages, "peer_advertises", AsyncMock(return_value=True))
+
+        async def reply(*args, **kwargs):
+            assert kwargs["required_capability"] == guild_pages.CAPABILITY
+            if kwargs["query"]["direction"] != "around":
+                selected = payload["messages"][:1]
+                return httpx.Response(
+                    200,
+                    json={
+                        "request": {
+                            k: v for k, v in page.binding().items() if k not in page.query()
+                        }
+                        | kwargs["query"],
+                        "messages": selected,
+                    },
+                )
+            return httpx.Response(
+                200,
+                json=payload | {"request": page.binding() | {"nonce": kwargs["query"]["nonce"]}},
+            )
+
+        monkeypatch.setattr(guild_pages, "signed_request", reply)
+        for _ in range(2):
+            result = await guild_pages.read_gap(
+                session,
+                reader,
+                guild,
+                channel,
+                actor,
+                [
+                    {
+                        "id": str(mid + 2),
+                        "origin_domain": "home.example",
+                        "author_id": "99",
+                        "author_domain": "reader.example",
+                        "reaction_counts": {"🔥": 1},
+                    }
+                ],
+                None,
+                None,
+                EntityRef(f"{mid + 1}@home.example"),
+                3,
+            )
+            assert [str(item["id"]) for item in result] == [str(mid + 2), str(mid + 1), str(mid)]
+            assert result[0]["reaction_counts"] == {"🔥": 1}
+            assert result[1]["history_transient"] is True
+            assert guild.replica_evicted_through_id == mid + 1
+            assert await session.scalar(text("SELECT count(*) FROM messages")) == 2
+            assert await session.scalar(text("SELECT count(*) FROM guild_history_imports")) == 0
+        guild.replica_evicted_through_id = None
+        await session.flush()
+        for direction in ("latest", "after"):
+            anchor = EntityRef(f"{mid + 1}@home.example") if direction == "after" else None
+            response = await guild_pages.read_gap(
+                session, reader, guild, channel, actor, [], None, anchor, None, 3
+            )
+            assert response
+        await session.execute(text("DELETE FROM guild_members WHERE guild_id=42"))
+        with pytest.raises(HTTPException) as revoked:
+            await serve_page(session, configured, page)
+        assert revoked.value.status_code == 404

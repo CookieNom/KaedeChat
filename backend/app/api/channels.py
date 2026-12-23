@@ -3759,6 +3759,36 @@ def conditional_history(messages: list[dict[str, object]], cache_tag: str) -> di
     return {"tag": tag, "messages": None if tag == cache_tag else messages}
 
 
+@router.put("/{channel_id}/remote-history-reads")
+async def configure_remote_history_reads(
+    channel_id: EntityRef,
+    enabled: bool,
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, bool]:
+    from app.chat.permissions import calculate_permissions
+    from app.core.channel_types import GUILD_MESSAGE_CHANNEL_TYPES
+
+    access = await load_channel_access(session, settings, auth.user, channel_id)
+    access = await lock_local_channel_mutation(session, settings, access)
+    if (
+        access.guild is None
+        or access.guild.origin_domain != settings.domain
+        or access.channel.type not in GUILD_MESSAGE_CHANNEL_TYPES
+    ):
+        raise HTTPException(404, detail={"code": "CHANNEL_NOT_FOUND"})
+    permissions, _ = await calculate_permissions(
+        session, access.guild, auth.user, channel=access.channel
+    )
+    required = Permission.MANAGE_GUILD | Permission.VIEW_CHANNEL | Permission.READ_MESSAGE_HISTORY
+    if permissions & required != required:
+        raise HTTPException(403, detail={"code": "MISSING_PERMISSIONS"})
+    access.channel.remote_history_reads = enabled
+    await session.commit()
+    return {"enabled": enabled}
+
+
 @router.get("/{channel_id}/messages")
 async def history_page(
     channel_id: EntityRef,
@@ -3950,6 +3980,21 @@ async def list_messages(
                     "The receiving instance is at capacity. Kaede is retrying automatically."
                 )
         payloads.append(payload)
+    if access.guild is not None and access.guild.origin_domain != settings.domain:
+        from app.federation.guild_pages import read_gap
+
+        return await read_gap(
+            session,
+            settings,
+            access.guild,
+            channel,
+            auth.user,
+            payloads,
+            before,
+            after,
+            around,
+            limit,
+        )
     # A non-authoritative DM keeps a bounded recent cache. Once pagination
     # reaches that cache's lower boundary, fill the remainder from the signed
     # authority without persisting another durable copy.

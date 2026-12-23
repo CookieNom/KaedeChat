@@ -1,0 +1,474 @@
+"""Permission-bound guild reads. No import, message or profile writes."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import secrets
+from dataclasses import dataclass
+from typing import Literal
+
+from fastapi import HTTPException
+from sqlalchemy import exists, select, tuple_
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.chat.channel_access import load_channel_access, lock_local_channel_mutation
+from app.chat.e2ee import validate_message_encryption_policy
+from app.chat.payloads import message_payload, render_poll_payload, user_payload
+from app.chat.permissions import calculate_permissions
+from app.chat.reaction_payloads import reaction_payloads_for_messages
+from app.core.channel_types import GUILD_MESSAGE_CHANNEL_TYPES
+from app.core.permissions import Permission
+from app.core.settings import Settings
+from app.core.types import MAX_SNOWFLAKE, EntityRef
+from app.db.models import Channel, E2EEControlRecord, Guild, Message, User
+from app.federation.client import signed_request
+from app.federation.history import _validate_history_message
+from app.federation.network import (
+    FederationNetworkError,
+    decode_federation_response_json,
+    peer_advertises,
+)
+from app.federation.replication import profile_from_user
+from app.media.service import attachments_for_messages
+
+CAPABILITY = "guild-history-page/1"
+UNAVAILABLE = "FEDERATED_GUILD_HISTORY_UNAVAILABLE"
+Direction = Literal["latest", "before", "after", "around"]
+
+
+@dataclass(frozen=True)
+class Page:
+    guild_id: int
+    channel_id: int
+    origin: str
+    actor_id: int
+    actor_domain: str
+    direction: Direction
+    cursor: int | None
+    limit: int
+    nonce: str
+
+    def binding(self) -> dict[str, str]:
+        return {
+            "guild_id": str(self.guild_id),
+            "channel_id": str(self.channel_id),
+            "origin": self.origin,
+            "requester_id": str(self.actor_id),
+            "requester_domain": self.actor_domain,
+            "direction": self.direction,
+            "limit": str(self.limit),
+            "nonce": self.nonce,
+            **({"cursor": str(self.cursor)} if self.cursor is not None else {}),
+        }
+
+    def query(self) -> dict[str, str]:
+        return {
+            k: v for k, v in self.binding().items() if k not in {"guild_id", "channel_id", "origin"}
+        }
+
+    async def authorize(self, session: AsyncSession, settings: Settings, actor: User) -> Channel:
+        ref = EntityRef(f"{self.channel_id}@{self.origin}")
+        access = await load_channel_access(session, settings, actor, ref)
+        access = await lock_local_channel_mutation(session, settings, access)
+        guild, channel = access.guild, access.channel
+        if (
+            guild is None
+            or (guild.id, guild.origin_domain) != (self.guild_id, self.origin)
+            or guild.unavailable
+            or channel.type not in GUILD_MESSAGE_CHANNEL_TYPES
+            or (actor.id, actor.origin_domain) != (self.actor_id, self.actor_domain)
+        ):
+            raise HTTPException(404, detail={"code": "CHANNEL_NOT_FOUND"})
+        permissions, _ = await calculate_permissions(session, guild, actor, channel=channel)
+        required = Permission.VIEW_CHANNEL | Permission.READ_MESSAGE_HISTORY
+        if permissions & required != required:
+            raise HTTPException(403, detail={"code": "KAED_FED_HISTORY_REVOKED"})
+        return channel
+
+    def check_range(self, ids: list[int]) -> None:
+        if len(ids) > self.limit or ids != sorted(set(ids), reverse=True):
+            raise ValueError("invalid history order")
+        if self.cursor is None:
+            if self.direction != "latest":
+                raise ValueError("missing history cursor")
+        elif (
+            self.direction == "latest"
+            or (self.direction == "before" and any(i >= self.cursor for i in ids))
+            or (self.direction == "after" and any(i <= self.cursor for i in ids))
+        ):
+            raise ValueError("invalid history range")
+        elif self.direction == "around":
+            older = sum(i < self.cursor for i in ids)
+            if older > self.limit // 2 or len(ids) - older > (self.limit + 1) // 2:
+                raise ValueError("invalid history split")
+
+
+def check_encryption(channel: Channel, body: dict[str, object]) -> None:
+    validate_message_encryption_policy(
+        channel.encryption_mode,
+        content=body.get("content"),
+        e2ee=body.get("e2ee"),
+        policy_generation=channel.encryption_policy_generation,
+        policy_epoch=channel.encryption_epoch,
+        policy_group_id=channel.encryption_group_id,
+    )
+
+
+async def serve_page(session: AsyncSession, settings: Settings, page: Page) -> dict[str, object]:
+    if (page.cursor is None) != (
+        page.direction == "latest"
+    ) or page.limit > settings.federation_history_page_messages:
+        raise HTTPException(400, detail={"code": "INVALID_PAGINATION"})
+    actor = await session.get(User, (page.actor_id, page.actor_domain))
+    if actor is None or actor.is_local or page.origin != settings.domain:
+        raise HTTPException(404, detail={"code": "CHANNEL_NOT_FOUND"})
+    channel = await page.authorize(session, settings, actor)
+    if not channel.remote_history_reads:
+        raise HTTPException(409, detail={"code": "KAED_FED_INTERACTIVE_HISTORY_DISABLED"})
+    query = select(Message).where(
+        Message.channel_id == page.channel_id,
+        Message.channel_domain == page.origin,
+        Message.origin_domain == page.origin,
+        Message.id >= channel.created_floor_id,
+        Message.deleted_at.is_(None),
+        ~exists(
+            select(E2EEControlRecord.id).where(
+                E2EEControlRecord.id == Message.id,
+                E2EEControlRecord.origin_domain == Message.origin_domain,
+            )
+        ),
+    )
+    if page.direction == "around" and page.cursor is not None:
+        rows = list(
+            await session.scalars(
+                query.where(Message.id >= page.cursor)
+                .order_by(Message.id)
+                .limit((page.limit + 1) // 2)
+            )
+        )
+        rows.reverse()
+        rows.extend(
+            await session.scalars(
+                query.where(Message.id < page.cursor)
+                .order_by(Message.id.desc())
+                .limit(page.limit // 2)
+            )
+        )
+    else:
+        if page.cursor is not None:
+            query = query.where(
+                Message.id < page.cursor if page.direction == "before" else Message.id > page.cursor
+            )
+        order = Message.id.asc() if page.direction == "after" else Message.id.desc()
+        rows = list(await session.scalars(query.order_by(order).limit(page.limit)))
+        if page.direction == "after":
+            rows.reverse()
+    refs = {(m.id, m.origin_domain) for m in rows}
+    attachments = await attachments_for_messages(session, refs)
+    reactions = await reaction_payloads_for_messages(session, refs, viewer=actor)
+    authors = await users_by_ref(session, {(m.author_id, m.author_domain) for m in rows})
+    messages: list[dict[str, object]] = []
+    result: dict[str, object] = {"request": page.binding(), "messages": messages}
+    size = len(json.dumps(result))
+    for row in rows:
+        author = authors[(row.author_id, row.author_domain)]
+        body = message_payload(
+            row,
+            author,
+            attachments.get((row.id, row.origin_domain), []),
+            poll=await render_poll_payload(session, row, viewer=actor),
+        )
+        try:
+            check_encryption(channel, body)
+        except ValueError as error:
+            raise HTTPException(
+                409, detail={"code": "KAED_FED_HISTORY_ENCRYPTION_BOUNDARY"}
+            ) from error
+        body["reaction_counts"], body["reacted_emoji"] = reactions.get(
+            (row.id, row.origin_domain), ({}, [])
+        )
+        body["history_author"] = profile_from_user(author)
+        body.pop("author", None)
+        body.pop("client_nonce", None)
+        size += len(json.dumps(body)) + 2
+        if size > settings.federation_history_page_bytes:
+            raise HTTPException(413, detail={"code": "KAED_FED_HISTORY_PAGE_LIMIT"})
+        messages.append(body)
+    return result
+
+
+async def users_by_ref(
+    session: AsyncSession, refs: set[tuple[int, str]]
+) -> dict[tuple[int, str], User]:
+    if not refs:
+        return {}
+    return {
+        (u.id, u.origin_domain): u
+        for u in await session.scalars(
+            select(User).where(tuple_(User.id, User.origin_domain).in_(refs))
+        )
+    }
+
+
+def validate_page(
+    response: object, page: Page, channel: Channel, settings: Settings
+) -> list[dict[str, object]]:
+    if not isinstance(response, dict) or response.get("request") != page.binding():
+        raise ValueError("invalid guild history binding")
+    messages = response.get("messages")
+    if not isinstance(messages, list) or len(messages) > page.limit:
+        raise ValueError("invalid guild history length")
+    ids = []
+    result = []
+    for raw in messages:
+        identifier, body = _validate_history_message(
+            raw,
+            guild_origin=page.origin,
+            guild_id=page.guild_id,
+            channel_id=page.channel_id,
+            channel_type=channel.type,
+            after=0,
+            upper_bound=MAX_SNOWFLAKE,
+            attachment_max_bytes=settings.media_max_attachment_bytes,
+        )
+        if identifier < channel.created_floor_id:
+            raise ValueError("message precedes channel")
+        ids.append(identifier)
+        check_encryption(channel, body)
+        counts = body.get("reaction_counts", {})
+        reacted = body.get("reacted_emoji", [])
+        if (
+            not isinstance(counts, dict)
+            or not isinstance(reacted, list)
+            or any(
+                type(value) is not int or not 0 < value <= MAX_SNOWFLAKE
+                for value in counts.values()
+            )
+            or any(not isinstance(emoji, str) or emoji not in counts for emoji in reacted)
+        ):
+            raise ValueError("invalid reaction summary")
+        for attachment in body["attachments"]:
+            for field in (
+                "history_media_url",
+                "history_h264_url",
+                "private_media_url",
+                "url",
+                "object_key",
+            ):
+                attachment.pop(field, None)
+            if attachment.get("encryption_mode", "plaintext") != channel.encryption_mode:
+                raise ValueError("attachment encryption mismatch")
+        body["history_transient"] = True
+        for field in (
+            "history_author",
+            "author",
+            "reactions",
+            "poll_votes",
+            "pin",
+            "client_nonce",
+            "decrypted_content",
+            "decrypted_attachments",
+            "decrypted_allowed_mentions",
+            "decrypted_forward_snapshot",
+            "e2ee_verified",
+            "referenced_message",
+            "forwarded_message",
+            "delivery_status",
+            "history_page_complete",
+            "history_page_error_code",
+            "history_page_retry_after_ms",
+        ):
+            body.pop(field, None)
+        result.append(body)
+    page.check_range(ids)
+    return result
+
+
+def needs_page(
+    guild: Guild,
+    local: list[dict[str, object]],
+    direction: Direction,
+    cursor: int | None,
+    limit: int,
+) -> bool:
+    ids = [int(str(item["id"])) for item in local]
+    boundary = guild.replica_evicted_through_id
+    if direction == "around" and cursor not in ids:
+        return True
+    if boundary is not None and (
+        not ids
+        or min(ids) <= boundary
+        or (direction == "after" and cursor is not None and cursor < boundary)
+    ):
+        return True
+    # A replica with no bulk grant may have only the post-join live tail.
+    return not ids or len(ids) < limit and direction in {"before", "around", "after"}
+
+
+def unavailable(local: list[dict[str, object]]) -> list[dict[str, object]]:
+    if not local:
+        raise HTTPException(503, detail={"code": UNAVAILABLE, "retry_after_ms": 2000})
+    local[-1]["history_page_error_code"] = UNAVAILABLE
+    local[-1]["history_page_retry_after_ms"] = 2000
+    return local
+
+
+async def read_gap(
+    session: AsyncSession,
+    settings: Settings,
+    guild: Guild,
+    channel: Channel,
+    actor: User,
+    local: list[dict[str, object]],
+    before: EntityRef | None,
+    after: EntityRef | None,
+    around: EntityRef | None,
+    limit: int,
+) -> list[dict[str, object]]:
+    direction: Direction = (
+        "before" if before else "after" if after else "around" if around else "latest"
+    )
+    anchor = before or after or around
+    cursor = None
+    if anchor is not None:
+        cursor, origin = anchor.resolve(settings.domain)
+        if origin != guild.origin_domain:
+            return local
+    # An "after" cursor may point inside history that was never imported.
+    # Even a full local tail is incomplete when the anchor is missing.
+    missing_anchor = (
+        direction == "after"
+        and cursor is not None
+        and not await session.scalar(
+            select(
+                exists().where(
+                    Message.id == cursor,
+                    Message.origin_domain == guild.origin_domain,
+                    Message.channel_id == channel.id,
+                    Message.channel_domain == guild.origin_domain,
+                )
+            )
+        )
+    )
+    if not missing_anchor and not needs_page(guild, local, direction, cursor, limit):
+        # A short live tail can be followed by uncached history. Defer the
+        # network round trip until the user explicitly scrolls back.
+        if (
+            direction == "latest"
+            and 0 < len(local) < limit
+            and await peer_advertises(session, guild.origin_domain, CAPABILITY)
+        ):
+            local[-1]["history_page_complete"] = False
+        return local
+    if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
+        if (
+            direction == "latest"
+            and guild.replica_evicted_through_id is None
+            and channel.last_message_id is None
+        ):
+            return local
+        return unavailable(local)
+    page = Page(
+        guild.id,
+        channel.id,
+        guild.origin_domain,
+        actor.id,
+        actor.origin_domain,
+        direction,
+        cursor,
+        limit,
+        secrets.token_urlsafe(24),
+    )
+    sequence = guild.last_event_seq
+    response = None
+    with contextlib.suppress(FederationNetworkError):
+        response = await signed_request(
+            session,
+            settings,
+            "GET",
+            page.origin,
+            f"/_kaede/v1/guilds/{page.guild_id}/channels/{page.channel_id}/messages",
+            query=page.query(),
+            request_timeout=5,
+            max_response_bytes=settings.federation_history_page_bytes,
+            required_capability=CAPABILITY,
+            guild_context=True,
+        )
+    # No room lock is held across the network. Refresh permissions and fail closed
+    # if local events (including edits and deletes) raced the request.
+    from app.federation.terminal_rooms import lock_terminal_room
+
+    await lock_terminal_room(session, "guild", page.guild_id, page.origin)
+    live = await session.scalar(
+        select(Guild)
+        .where(Guild.id == page.guild_id, Guild.origin_domain == page.origin)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if live is None or response is not None and response.status_code in {403, 404, 410}:
+        raise HTTPException(404, detail={"code": "CHANNEL_NOT_FOUND"})
+    session.expire(channel)
+    await page.authorize(session, settings, actor)
+    if live.last_event_seq != sequence:
+        raise HTTPException(503, detail={"code": UNAVAILABLE, "retry_after_ms": 500})
+    if response is None or response.status_code != 200:
+        if (
+            response is not None
+            and response.status_code == 409
+            and direction == "latest"
+            and guild.replica_evicted_through_id is None
+            and channel.last_message_id is None
+        ):
+            return local
+        return unavailable(local)
+    try:
+        data = decode_federation_response_json(
+            response, max_response_bytes=settings.federation_history_page_bytes
+        )
+        rows = validate_page(data, page, channel, settings)
+    except (FederationNetworkError, ValueError, TypeError, OverflowError, KeyError):
+        return unavailable(local)
+    # Use the signed request's logical window. Sparse retained anchors must not
+    # shift the cursor, resurrect deleted messages or replace authority edits.
+    ids = [int(str(row["id"])) for row in rows]
+    hidden = (
+        set(
+            await session.scalars(
+                select(Message.id).where(
+                    Message.id.in_(ids),
+                    Message.origin_domain == page.origin,
+                    (Message.deleted_at.is_not(None) | Message.safety_state.is_not(None)),
+                )
+            )
+        )
+        if ids
+        else set()
+    )
+    authors = await users_by_ref(
+        session, {(int(str(r["author_id"])), str(r["author_domain"])) for r in rows}
+    )
+    retained = {(int(str(r["id"])), str(r["origin_domain"])): r for r in local}
+    result = []
+    for row in rows:
+        key = (int(str(row["id"])), str(row["origin_domain"]))
+        if key[0] in hidden:
+            continue
+        existing = retained.get(key)
+        if (
+            existing is not None
+            and not row.get("safety_state")
+            and existing.get("author_id") == row.get("author_id")
+            and existing.get("author_domain") == row.get("author_domain")
+            and (existing.get("edited_at") == row.get("edited_at") or row.get("edited_at") is None)
+        ):
+            result.append(existing)
+            continue
+        author = authors.get((int(str(row["author_id"])), str(row["author_domain"])))
+        row["author"] = (
+            user_payload(author) if author is not None and not row.get("webhook") else None
+        )
+        result.append(row)
+    if result and len(rows) < limit and direction in {"latest", "before"}:
+        result[-1]["history_page_complete"] = True
+    return result

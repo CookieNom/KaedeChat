@@ -187,7 +187,12 @@
   import { compareEntityRefs, entityKey, entityRef, matchesEntityRef } from '$lib/chat/refs';
   import { interactionResponses } from '$lib/chat/interaction-responses.svelte';
   import { buildTimeline, hasSentSince, withInteractionResponses } from '$lib/chat/timeline';
-  import { loadMessageHistory, watchHistoryCounts } from '$lib/chat/message-history';
+  import {
+    guildHistoryBoundary,
+    initialGuildHistory,
+    loadMessageHistory,
+    watchHistoryCounts
+  } from '$lib/chat/message-history';
   import { createTypingState } from '$lib/chat/typing';
   import type {
     Attachment,
@@ -447,6 +452,7 @@
   let pinsLoading = $state(false);
   let pinsError = $state('');
   let hasEarlier = $state(true);
+  let historyGap = $state(false);
   let loadingEarlier = $state(false);
   let hasLater = $state(false);
   let loadingLater = $state(false);
@@ -3760,6 +3766,7 @@
       loadingLater = false;
       lastTypingAt = 0;
       hasEarlier = true;
+      historyGap = false;
       pendingSends.clear();
       readAcknowledgements.reset();
       ensureMemberSubscription(targetGuild);
@@ -3871,7 +3878,7 @@
         api<Guild[]>('/users/@me/guilds'),
         trackerRoute || !historyAccessible
           ? Promise.resolve({ messages: [] as Message[], hasLater: false })
-          : loadMessageHistory(targetChannel, targetAround),
+          : initialGuildHistory(targetChannel, targetAround),
         api<ReadStateStatus[]>('/users/@me/read-states'),
         api<UserSummary>('/users/@me'),
         api<CustomEmoji[]>('/users/@me/emojis').catch(() => [] as CustomEmoji[]),
@@ -3959,14 +3966,16 @@
         historyTarget = targetAround;
         if (!targetAround && state?.unread && visitReadRef && historyAccessible && !trackerRoute) {
           targetAround = entityRef(visitReadRef);
-          const history = await loadMessageHistory(targetChannel, targetAround);
+          const history = await initialGuildHistory(targetChannel, targetAround);
           if (
             routeGeneration !== loadGeneration ||
             snapshot !== snapshotGeneration ||
             targetChannel !== channelId
           )
             return;
-          loadedMessages.splice(0, loadedMessages.length, ...history.messages);
+          if (!history.unavailable)
+            loadedMessages.splice(0, loadedMessages.length, ...history.messages);
+          Object.assign(loadedHistory, { unavailable: history.unavailable });
           loadedHistory.hasLater = history.hasLater;
           historyTarget = targetAround;
         }
@@ -3984,11 +3993,12 @@
             : 'online'
       );
       void loadVoiceOccupancy(loadedGuild.channels ?? [], routeGeneration);
-      hasEarlier = historyAccessible
-        ? targetAround
-          ? loadedMessages.length > 0
-          : loadedMessages.length === 50
-        : false;
+      const boundary = guildHistoryBoundary(loadedMessages, Boolean(targetAround));
+      const unavailable =
+        ('unavailable' in loadedHistory && loadedHistory.unavailable === true) ||
+        boundary.unavailable;
+      hasEarlier = historyAccessible && (unavailable || boundary.hasEarlier);
+      showHistoryGap(historyAccessible && unavailable);
       hasLater = loadedHistory.hasLater;
       if (historyAccessible && loadedChannel && isForumChannel(loadedChannel)) {
         forumLoading = true;
@@ -4122,7 +4132,7 @@
           : preserveMessages
             ? mergeMessageSnapshot(messages, orderedMessages, {
                 authoritative: true,
-                complete: loadedMessages.length < 50,
+                complete: !unavailable && !boundary.hasEarlier && !loadedHistory.hasLater,
                 preserveNonces: new Set(pendingSends.keys())
               })
             : orderedMessages
@@ -4184,10 +4194,18 @@
     );
   }
 
+  function showHistoryGap(unavailable: boolean) {
+    historyGap = unavailable;
+    const message = apiErrorMessage('FEDERATED_GUILD_HISTORY_UNAVAILABLE', 503, {});
+    if (unavailable) error = message;
+    else if (error === message) error = '';
+  }
+
   async function loadEarlier() {
     const generation = loadGeneration;
     const targetChannel = channelId;
     const oldest = messages[0];
+    if (!oldest && historyGap && canReadMessageHistory) return jumpHistory(historyTarget);
     if (
       !canReadMessageHistory ||
       !oldest ||
@@ -4204,6 +4222,7 @@
       );
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       const available = Math.max(0, 1_000 - messages.length);
+      const boundary = guildHistoryBoundary(older);
       let prepended = older.reverse().slice(-available);
       if (channel?.encryption_mode === 'e2ee' && e2eeClient)
         prepended = await decryptConversationMessages(e2eeClient, channel, prepended);
@@ -4212,7 +4231,8 @@
       for (const message of prepended) byKey[entityKey(message)] = message;
       for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages));
-      hasEarlier = older.length === 50 && messages.length < 1_000;
+      hasEarlier = boundary.hasEarlier && messages.length < 1_000;
+      showHistoryGap(boundary.unavailable);
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_earlier_messages_try_again_7d0ea620'));
@@ -4235,6 +4255,7 @@
       );
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       const byKey = Object.create(null) as Record<string, Message>;
+      const { unavailable } = guildHistoryBoundary(newer);
       let decryptedNewer = newer.reverse();
       if (channel?.encryption_mode === 'e2ee' && e2eeClient)
         decryptedNewer = await decryptConversationMessages(e2eeClient, channel, decryptedNewer);
@@ -4242,7 +4263,8 @@
       for (const message of decryptedNewer) byKey[entityKey(message)] = message;
       for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
-      hasLater = newer.length === 50;
+      hasLater = unavailable || newer.length === 50;
+      showHistoryGap(unavailable);
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_newer_messages_try_again_e1bc8d7b'));
@@ -6544,7 +6566,9 @@
       if (generation !== loadGeneration) return;
       historyTarget = reference;
       timelineAtBottom = false;
-      hasEarlier = reference ? history.length > 0 : history.length === 50;
+      const boundary = guildHistoryBoundary(history, Boolean(reference));
+      hasEarlier = boundary.hasEarlier;
+      showHistoryGap(boundary.unavailable);
       hasLater = page.hasLater;
       setMessages(history.sort(compareMessages));
       historyRevision += 1;
@@ -7592,7 +7616,7 @@
           >
             {#if error}<p class="form-error message-error" role="alert">{error}</p>{/if}
             {#snippet emptyTimeline()}
-              {#if channelReady && channel && !threadTimelineStarter}
+              {#if channelReady && channel && !threadTimelineStarter && !historyGap}
                 <section class="channel-welcome">
                   <span class="welcome-mark" aria-hidden="true">#</span>
                   <h2>{$t('ui_welcome_to_value0_fd743f07', { value0: String(channel.name) })}</h2>
@@ -7695,7 +7719,7 @@
                 empty={emptyTimeline}
                 header={threadStarterHeader}
                 {hasEarlier}
-                {loadingEarlier}
+                loadingEarlier={loadingEarlier || jumpingHistory}
                 {hasLater}
                 {loadingLater}
                 onLoadEarlier={loadEarlier}

@@ -1657,6 +1657,9 @@ class MemberRole(Base):
 
 class Channel(Base, FederatedIdMixin, TimestampMixin):
     __tablename__ = "channels"
+    remote_history_reads: Mapped[bool] = mapped_column(
+        Boolean, server_default=false(), nullable=False
+    )
     dm_previous_id: Mapped[int | None] = mapped_column(BigInteger)
     dm_successor_id: Mapped[int | None] = mapped_column(BigInteger)
     guild_id: Mapped[int | None] = mapped_column(BigInteger)

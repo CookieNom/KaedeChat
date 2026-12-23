@@ -68,6 +68,7 @@ describe('user-facing API errors', () => {
     for (const [code, status, expected] of [
       ['KAED_FED_REPLICA_QUOTA_EXCEEDED', 507, /replica|cache/i],
       ['FEDERATED_DM_STORAGE_QUOTA_EXCEEDED', 507, /direct.message/i],
+      ['FEDERATED_GUILD_HISTORY_UNAVAILABLE', 503, /messages|history/i],
       ['FEDERATED_DM_HISTORY_UNAVAILABLE', 503, /older|history/i],
       ['KAED_FED_HISTORY_CAPACITY', 429, /history/i],
       ['FEDERATION_IDENTITY_STORAGE_QUOTA_EXCEEDED', 507, /remote account/i],

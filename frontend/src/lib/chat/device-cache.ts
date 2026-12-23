@@ -730,6 +730,7 @@ export function rememberAttachments(message: Message) {
     !connected ||
     !parseCanonicalEntityRef(ref) ||
     !parseCanonicalEntityRef(channel) ||
+    message.history_transient ||
     message.safety_state ||
     message.safety_locked ||
     message.safety_hidden ||

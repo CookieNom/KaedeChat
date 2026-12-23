@@ -121,6 +121,7 @@ interface OpenedAccountVault {
 type EncryptedMessageRecord = Pick<
   Message,
   | 'id'
+  | 'history_transient'
   | 'origin_domain'
   | 'channel_id'
   | 'channel_domain'
@@ -5973,7 +5974,7 @@ export class KaedeE2EEClient {
         applicationRef,
         webhookRef
       };
-      this.#messageCache.set(envelope.ciphertext, cacheEntry);
+      if (!message.history_transient) this.#messageCache.set(envelope.ciphertext, cacheEntry);
       if (cachedContentRestricted(cacheEntry)) return null;
       this.#processed.set(processedKey, application);
       return application;

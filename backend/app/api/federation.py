@@ -425,6 +425,7 @@ from app.federation.expression_authorization import (
     validate_expression_authorization_map,
 )
 from app.federation.forwarding import resolve_announcement_crosspost, validated_forward_source_proof
+from app.federation.guild_pages import Direction, Page, serve_page
 from app.federation.guilds import (
     HISTORY_ACCESS_MUTATION_EVENT_TYPES,
     REMOTE_GUILD_JOINING,
@@ -10850,6 +10851,66 @@ async def federation_history_export_manifest(
     return manifest
 
 
+@router.get("/_kaede/v1/guilds/{guild_id}/channels/{channel_id}/messages")
+async def federation_interactive_history(
+    guild_id: Snowflake,
+    channel_id: Snowflake,
+    requester_id: Snowflake,
+    requester_domain: str,
+    direction: Direction,
+    nonce: Annotated[str, Query(pattern=r"^[A-Za-z0-9_-]{32}$")],
+    cursor: int | None = Query(default=None, ge=0, le=MAX_SNOWFLAKE),
+    limit: int = Query(default=50, ge=1, le=100),
+    principal: FederationPrincipal = Depends(authenticate_federation),
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings),
+) -> dict[str, object]:
+    require_guild_federation_access(principal)
+    await enforce_federation_route_rate_limit(
+        redis, principal.origin, "interactive-guild-history", capacity=300, refill_per_minute=300
+    )
+    if requester_domain != principal.origin:
+        raise HTTPException(403, detail={"code": "KAED_FED_AUTHOR_ORIGIN_MISMATCH"})
+    page = await serve_page(
+        session,
+        settings,
+        Page(
+            int(guild_id),
+            int(channel_id),
+            settings.domain,
+            int(requester_id),
+            requester_domain,
+            direction,
+            cursor,
+            limit,
+            nonce,
+        ),
+    )
+    return await finish_guild_history_page(session, settings, principal.origin, int(guild_id), page)
+
+
+async def finish_guild_history_page(
+    session: AsyncSession, settings: Settings, origin: str, guild_id: int, page: dict[str, object]
+) -> dict[str, object]:
+    _disclosed, terminal_wakes, terminal_refs = await record_disclosed_attachment_recipients(
+        session,
+        settings,
+        attachment_refs_from_payloads(page.get("messages")),
+        origin,
+        room_ref=("guild", guild_id, settings.domain),
+    )
+    messages = page.get("messages")
+    if isinstance(messages, list):
+        _strip_terminal_attachments(messages, terminal_refs)
+    # The room-recipient ledger is durable access history even when this page
+    # contains no attachments, so commit it before returning the response.
+    await session.commit()
+    for destination in terminal_wakes:
+        await enqueue_best_effort(federation_deliver, destination)
+    return page
+
+
 @router.get("/_kaede/v1/guilds/{guild_id}/history-exports/{export_id}/channels/{channel_id}")
 async def federation_history_export_channel(
     guild_id: Snowflake,
@@ -10883,22 +10944,7 @@ async def federation_history_export_channel(
         or database_snowflake(page["export_id"], "history export id") != export_id
     ):
         raise HTTPException(status_code=404, detail={"code": "KAED_FED_HISTORY_NOT_FOUND"})
-    _disclosed, terminal_wakes, terminal_refs = await record_disclosed_attachment_recipients(
-        session,
-        settings,
-        attachment_refs_from_payloads(page.get("messages")),
-        principal.origin,
-        room_ref=("guild", int(guild_id), settings.domain),
-    )
-    messages = page.get("messages")
-    if isinstance(messages, list):
-        _strip_terminal_attachments(messages, terminal_refs)
-    # The room-recipient ledger is durable access history even when this page
-    # contains no attachments, so commit it before returning the response.
-    await session.commit()
-    for destination in terminal_wakes:
-        await enqueue_best_effort(federation_deliver, destination)
-    return page
+    return await finish_guild_history_page(session, settings, principal.origin, int(guild_id), page)
 
 
 @router.get("/_kaede/v1/guilds/{guild_id}/history-exports/{export_id}/delta")

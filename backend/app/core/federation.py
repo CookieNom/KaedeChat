@@ -147,6 +147,7 @@ AUTHORITY_ATTESTED_GUILD_OWNER_EVENT_TYPES = GUILD_MUTATION_EVENT_TYPES | {
 FEDERATION_CAPABILITIES = (
     PERMISSION_SCHEMA_CAPABILITY,
     "dm-history-page/1",
+    "guild-history-page/1",
     "dm-group-inviter-proof/1",
     "webhook-token-recovery/1",
     "e2ee-mls/1",

@@ -359,7 +359,9 @@ export interface Message {
   retryable?: boolean;
   /** True only on the oldest item of a final on-demand authority page. */
   history_page_complete?: boolean;
-  /** Nonterminal failure while extending this page from the DM authority. */
+  /** Interactive guild history stays outside device storage. */
+  history_transient?: boolean;
+  /** Nonterminal failure while extending this page from the authority. */
   history_page_error_code?: string;
   history_page_retry_after_ms?: number;
   /** The referenced thread starter was deleted or is outside retained/readable history. */

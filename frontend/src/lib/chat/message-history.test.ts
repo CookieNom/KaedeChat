@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
+import { ApiError } from '$lib/api/client';
 import { checkMediaAccess, versionMatches } from './device-cache';
-import { loadMessageHistory } from './message-history';
+import { guildHistoryBoundary, initialGuildHistory, loadMessageHistory } from './message-history';
 import type { Message } from './types';
 
 const message = (id: string) => ({ id, origin_domain: 'chat.example' }) as Message;
@@ -97,4 +98,34 @@ it('batches concurrent media checks and grants only exact authorized paths', asy
   expect(results.filter(Boolean)).toHaveLength(3);
   expect(await checkMediaAccess(paths[0], request)).toBe(true);
   expect(request).toHaveBeenCalledTimes(3);
+});
+
+describe('remote guild history boundary', () => {
+  it('allows retrying a short page with a gap and respects an explicit end', () => {
+    const tail = message('12');
+    expect(guildHistoryBoundary([tail]).hasEarlier).toBe(false);
+    tail.history_page_complete = false;
+    expect(guildHistoryBoundary([tail]).hasEarlier).toBe(true);
+    tail.history_page_error_code = 'FEDERATED_GUILD_HISTORY_UNAVAILABLE';
+    expect(guildHistoryBoundary([message('13'), tail])).toEqual({
+      unavailable: true,
+      hasEarlier: true
+    });
+    expect(
+      guildHistoryBoundary([{ ...message('1'), history_page_complete: true }], true).hasEarlier
+    ).toBe(false);
+  });
+});
+
+it('opens an empty guild replica during an outage but propagates a lost grant', async () => {
+  const request = vi
+    .fn()
+    .mockRejectedValueOnce(new ApiError('FEDERATED_GUILD_HISTORY_UNAVAILABLE', 'Offline', 503))
+    .mockRejectedValueOnce(new ApiError('CHANNEL_NOT_FOUND', 'Revoked', 404));
+  await expect(initialGuildHistory('5@chat.example', null, request)).resolves.toEqual({
+    messages: [],
+    hasLater: false,
+    unavailable: true
+  });
+  await expect(initialGuildHistory('5@chat.example', null, request)).rejects.toThrow('Revoked');
 });
