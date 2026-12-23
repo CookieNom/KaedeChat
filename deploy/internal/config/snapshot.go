@@ -1,0 +1,457 @@
+package config
+
+import (
+	"bytes"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
+	"go.yaml.in/yaml/v3"
+)
+
+type Snapshot struct {
+	Config              *Config
+	Secrets, Quarantine map[string]string
+	Revision            string
+	original            [32]byte
+}
+
+func random(n int) (string, error) {
+	b := make([]byte, n)
+	_, err := rand.Read(b)
+	return hex.EncodeToString(b), err
+}
+func New(profile, domain string) (*Snapshot, error) {
+	values := map[string]string{
+		"KAEDE_DOMAIN": domain, "KAEDE_APP_URL": "https://" + domain,
+		"KAEDE_ENVIRONMENT": "production", "KAEDE_MEDIA_STORAGE_BACKEND": "garage",
+		"KAEDE_MEDIA_S3_REGION": "kaede", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900", "KAEDE_MEDIA_S3_ADDRESSING_STYLE": "path", "KAEDE_MEDIA_S3_CREATE_BUCKETS": "true", "KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media." + domain,
+	}
+	if profile == "community" {
+		values["KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED"] = "false"
+	}
+	if profile == "development" {
+		values["KAEDE_ENVIRONMENT"] = "development"
+	}
+	for _, key := range strings.Fields("KAEDE_SECRET_KEY KAEDE_GATEWAY_SECRET_KEY KAEDE_SAFETY_EVIDENCE_KEY KAEDE_EDGE_SECRET KAEDE_PROXY_SECRET POSTGRES_PASSWORD DRAGONFLY_PASSWORD GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN KAEDE_MEDIA_S3_SECRET_KEY") {
+		v, err := random(32)
+		if err != nil {
+			return nil, err
+		}
+		values[key] = v
+	}
+	access, err := random(16)
+	if err != nil {
+		return nil, err
+	}
+	values["KAEDE_MEDIA_S3_ACCESS_KEY"] = "GK" + access
+	values["KAEDE_DATABASE_URL"] = "postgresql+asyncpg://kaede:" + values["POSTGRES_PASSWORD"] + "@postgres:5432/kaede"
+	values["KAEDE_DRAGONFLY_URL"] = "redis://:" + values["DRAGONFLY_PASSWORD"] + "@dragonfly:6379/0"
+	return fromValues(values, profile)
+}
+
+var variable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+
+func ImportLegacy(data []byte, profile string) (*Snapshot, error) {
+	if !utf8.Valid(data) || bytes.ContainsRune(data, 0) {
+		return nil, errors.New("expected a UTF-8 environment file")
+	}
+	values := map[string]string{}
+	for i, line := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(string(data), "\r\n", "\n"), "\r", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		key, v, ok := strings.Cut(line, "=")
+		key = strings.TrimSpace(key)
+		if _, exists := values[key]; exists || !ok || !variable.MatchString(key) {
+			return nil, fmt.Errorf("line %d: invalid or duplicate assignment", i+1)
+		}
+		v = strings.TrimSpace(v)
+		if len(v) >= 2 && (v[0] == '"' || v[0] == 39) && v[0] == v[len(v)-1] {
+			v = v[1 : len(v)-1]
+		}
+		values[key] = v
+	}
+	return fromValues(values, profile)
+}
+func fromValues(values map[string]string, profile string) (*Snapshot, error) {
+	doc := &yaml.Node{Kind: yaml.MappingNode, Tag: "!!map"}
+	put(doc, "version", &yaml.Node{Kind: yaml.ScalarNode, Tag: "!!int", Value: "1"})
+	put(doc, "profile", str(profile))
+	s := &Snapshot{Secrets: map[string]string{}, Quarantine: map[string]string{}}
+	keys := make([]string, 0, len(values))
+	for k := range values {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		path, v := paths[k], values[k]
+		n := str(v)
+		if path == "" {
+			s.Quarantine[k] = v
+			continue
+		}
+		switch fields[path].kind {
+		case "secret":
+			if v == "" {
+				s.Quarantine[k] = v
+				continue
+			}
+			ref := catalog.SecretName(k)
+			s.Secrets[ref] = v
+			n.Value = ref
+		case "integer", "number", "boolean":
+			if fields[path].kind == "boolean" {
+				switch strings.ToLower(v) {
+				case "true", "1", "yes", "on":
+					v = "true"
+				case "false", "0", "no", "off":
+					v = "false"
+				}
+			}
+			val, err := decode([]byte(v))
+			if err != nil {
+				return nil, fmt.Errorf("invalid legacy setting %s", k)
+			}
+			if _, ok := scalar(val, fields[path].kind); !ok {
+				return nil, fmt.Errorf("invalid legacy setting %s", k)
+			}
+			n = val
+		case "size":
+			n.Value = v + "B"
+		}
+		put(doc, path, n)
+	}
+	data, err := encode(doc)
+	if err != nil {
+		return nil, err
+	}
+	s.Config, err = Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+func (s *Snapshot) SetSecret(key, value string) error {
+	if catalog.Fields[key] != "secret" || value == "" || strings.ContainsRune(value, 0) {
+		return errors.New("invalid credential")
+	}
+	ref := s.Config.Credentials[key]
+	if ref == "" {
+		ref = catalog.SecretName(key)
+	}
+	for k, v := range s.Config.Credentials {
+		if v == ref && k != key {
+			return errors.New("credential reference conflict")
+		}
+	}
+	put(s.Config.doc, paths[key], str(ref))
+	s.Config.Credentials[key] = ref
+	s.Secrets[ref] = value
+	return nil
+}
+func (s *Snapshot) Environment() (map[string]string, error) {
+	if err := s.Config.Validate(); err != nil {
+		return nil, err
+	}
+	env := map[string]string{}
+	for k, v := range s.Config.Settings {
+		env[k] = v
+	}
+	for k, ref := range s.Config.Credentials {
+		value := s.Secrets[ref]
+		if value == "" {
+			return nil, fmt.Errorf("missing credential for %s", k)
+		}
+		env[k] = value
+	}
+	return env, nil
+}
+func Load(path string) (*Config, error) {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	return Parse(data)
+}
+
+func check(path string, dir bool) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return err
+	}
+	if (dir && (!info.IsDir() || info.Mode().Perm() != 0700)) || (!dir && (!info.Mode().IsRegular() || info.Mode().Perm() != 0600)) || !owned(info) {
+		return errors.New("unsafe installation file ownership, permissions or link")
+	}
+	return nil
+}
+func private(path string) ([]byte, error) {
+	if err := check(path, false); err != nil {
+		return nil, err
+	}
+	return os.ReadFile(path)
+}
+func makeDir(path string) error {
+	if err := os.Mkdir(path, 0700); err != nil && !os.IsExist(err) {
+		return err
+	}
+	return check(path, true)
+}
+
+var revision = regexp.MustCompile("^[a-f0-9]{32}$")
+
+func Open(path string) (*Snapshot, error) {
+	root := filepath.Join(filepath.Dir(path), ".kaede")
+	for _, dir := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "revisions")} {
+		if err := check(dir, true); err != nil {
+			return nil, err
+		}
+	}
+	unlock, err := lock(filepath.Join(root, "state", "operation.lock"))
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	if err = recoverEdit(root, path); err != nil {
+		return nil, err
+	}
+	return openLocked(path)
+}
+
+// The settings file and saved revision pointer require two renames. A marker
+// records the fully staged revision before either rename. Finish publication
+// only when the working copy matches that revision exactly.
+func recoverEdit(root, path string) error {
+	marker := filepath.Join(root, "state", "pending")
+	next, err := private(marker)
+	if os.IsNotExist(err) {
+		return nil
+	}
+	if err != nil || !revision.Match(next) {
+		return errors.New("invalid pending revision")
+	}
+	base := filepath.Join(root, "revisions", string(next))
+	if err = check(base, true); err != nil {
+		return err
+	}
+	staged, err := private(filepath.Join(base, "kaede.yaml"))
+	if err != nil {
+		return err
+	}
+	working, err := private(path)
+	if err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	if bytes.Equal(staged, working) {
+		if err = atomic(filepath.Join(root, "state", "current"), next); err != nil {
+			return err
+		}
+	}
+	return os.Remove(marker)
+}
+
+func openLocked(path string) (*Snapshot, error) {
+	root := filepath.Join(filepath.Dir(path), ".kaede")
+	for _, dir := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "revisions")} {
+		if err := check(dir, true); err != nil {
+			return nil, err
+		}
+	}
+	current, err := private(filepath.Join(root, "state", "current"))
+	if err != nil {
+		return nil, err
+	}
+	if !revision.Match(current) {
+		return nil, errors.New("invalid saved revision")
+	}
+	base := filepath.Join(root, "revisions", string(current))
+	for _, dir := range []string{base, filepath.Join(base, "secrets")} {
+		if err := check(dir, true); err != nil {
+			return nil, err
+		}
+	}
+	stored, err := private(filepath.Join(base, "kaede.yaml"))
+	if err != nil {
+		return nil, err
+	}
+	previous, err := Parse(stored)
+	if err != nil {
+		return nil, err
+	}
+	data, err := private(path)
+	if err != nil {
+		return nil, err
+	}
+	c, err := Parse(data)
+	if err != nil {
+		return nil, err
+	}
+	if c.Domain != previous.Domain || c.Profile != previous.Profile {
+		return nil, errors.New("domain and profile changes require a migration")
+	}
+	s := &Snapshot{Config: c, Revision: string(current), Secrets: map[string]string{}, original: sha256.Sum256(data)}
+	for key, ref := range previous.Credentials {
+		if c.Credentials[key] != ref {
+			return nil, fmt.Errorf("credential reference changed for %s", key)
+		}
+		secret, err := private(filepath.Join(base, "secrets", ref))
+		if err != nil || len(secret) == 0 {
+			return nil, fmt.Errorf("missing or unsafe credential for %s", key)
+		}
+		s.Secrets[ref] = string(secret)
+	}
+	q, err := private(filepath.Join(base, "quarantine.json"))
+	if err != nil || json.Unmarshal(q, &s.Quarantine) != nil {
+		return nil, errors.New("invalid protected migration data")
+	}
+	if _, err = s.Environment(); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func atomic(path string, data []byte) error {
+	if err := check(path, false); err != nil && !os.IsNotExist(err) {
+		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(path), ".staging-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(data); err == nil {
+		err = f.Sync()
+	}
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), path)
+}
+
+func (s *Snapshot) Save(path string) error {
+	if _, err := s.Environment(); err != nil {
+		return err
+	}
+	data, err := s.Config.YAML()
+	if err != nil {
+		return err
+	}
+	if _, err = Parse(data); err != nil {
+		return err
+	}
+	schema, err := Schema()
+	if err != nil {
+		return err
+	}
+	root := filepath.Join(filepath.Dir(path), ".kaede")
+	if filepath.Base(path) == "kaede.schema.json" {
+		return errors.New("configuration path conflicts with editor schema")
+	}
+	for _, dir := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "revisions")} {
+		if err := makeDir(dir); err != nil {
+			return err
+		}
+	}
+	unlock, err := lock(filepath.Join(root, "state", "operation.lock"))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if err = recoverEdit(root, path); err != nil {
+		return err
+	}
+	pointer := filepath.Join(root, "state", "current")
+	if s.Revision == "" {
+		for _, name := range []string{pointer, path} {
+			if _, err = os.Lstat(name); !os.IsNotExist(err) {
+				return errors.New("installation already exists")
+			}
+		}
+	} else {
+		previous, err := openLocked(path)
+		if err != nil {
+			return err
+		}
+		if previous.Revision != s.Revision || previous.original != s.original || previous.Config.Domain != s.Config.Domain || previous.Config.Profile != s.Config.Profile {
+			return errors.New("installation changed, reopen before saving")
+		}
+		saved, err := private(filepath.Join(root, "revisions", s.Revision, "kaede.yaml"))
+		if err != nil {
+			return err
+		}
+		if bytes.Equal(data, saved) && equal(previous.Secrets, s.Secrets) && equal(previous.Quarantine, s.Quarantine) {
+			return nil
+		}
+	}
+	rev, err := random(16)
+	if err != nil {
+		return err
+	}
+	base := filepath.Join(root, "revisions", rev)
+	if err = os.Mkdir(base, 0700); err != nil {
+		return err
+	}
+	if err = os.Mkdir(filepath.Join(base, "secrets"), 0700); err != nil {
+		return err
+	}
+	for _, ref := range s.Config.Credentials {
+		if err = atomic(filepath.Join(base, "secrets", ref), []byte(s.Secrets[ref])); err != nil {
+			return err
+		}
+	}
+	q, err := json.Marshal(s.Quarantine)
+	if err != nil {
+		return err
+	}
+	if err = atomic(filepath.Join(base, "quarantine.json"), q); err != nil {
+		return err
+	}
+	if err = atomic(filepath.Join(base, "kaede.yaml"), data); err != nil {
+		return err
+	}
+	if err = atomic(filepath.Join(filepath.Dir(path), "kaede.schema.json"), schema); err != nil {
+		return err
+	}
+	marker := filepath.Join(root, "state", "pending")
+	if err = atomic(marker, []byte(rev)); err != nil {
+		return err
+	}
+	if err = atomic(path, data); err != nil {
+		return err
+	}
+	if err = atomic(pointer, []byte(rev)); err != nil {
+		return err
+	}
+	if err = os.Remove(marker); err != nil {
+		return err
+	}
+	s.Revision = rev
+	s.original = sha256.Sum256(data)
+	return nil
+}
+func equal(a, b map[string]string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for k, v := range a {
+		if x, ok := b[k]; !ok || v != x {
+			return false
+		}
+	}
+	return true
+}

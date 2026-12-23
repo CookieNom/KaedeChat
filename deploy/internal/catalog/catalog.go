@@ -1,0 +1,92 @@
+// Package catalog describes application settings and service-specific mounts.
+package catalog
+
+import (
+	_ "embed"
+	"encoding/json"
+	"fmt"
+	"regexp"
+	"strconv"
+	"strings"
+)
+
+//go:generate python3 generate.py
+//go:embed metadata.json
+var metadata []byte
+var Fields map[string]string
+var Bounds map[string]map[string]int64
+var Roles map[string][]string
+
+func init() {
+	var data struct {
+		Fields map[string]string
+		Bounds map[string]map[string]int64
+		Roles  map[string][]string
+	}
+	if err := json.Unmarshal(metadata, &data); err != nil {
+		panic(err)
+	}
+	Fields, Roles, Bounds = data.Fields, data.Roles, data.Bounds
+}
+
+var Reference = regexp.MustCompile("^[a-z][a-z0-9_]{0,100}$")
+
+func SecretName(key string) string {
+	switch key {
+	case "KAEDE_SECRET_KEY":
+		return "application_key"
+	case "KAEDE_GATEWAY_SECRET_KEY":
+		return "gateway_key"
+	}
+	return strings.ToLower(key)
+}
+
+// RoleEnvironment passes only public values and file paths to each process.
+func RoleEnvironment(role string, values, credentials map[string]string) (map[string]string, map[string]string, error) {
+	keys, ok := Roles[role]
+	if !ok {
+		return nil, nil, fmt.Errorf("unknown service role")
+	}
+	env, mounts := map[string]string{}, map[string]string{}
+	for _, key := range keys {
+		dest := key
+		if role == "gateway" && key == "KAEDE_SECRET_KEY" {
+			key = "KAEDE_GATEWAY_SECRET_KEY"
+		}
+		if role == "gateway" && key == "KAEDE_GATEWAY_SECRET_KEY" {
+			dest = "KAEDE_SECRET_KEY"
+		}
+		if key == "KAEDE_VOICE_API_KEY" && credentials["LIVEKIT_API_KEY"] != "" {
+			key = "LIVEKIT_API_KEY"
+		}
+		if key == "KAEDE_VOICE_API_SECRET" && credentials["LIVEKIT_API_SECRET"] != "" {
+			key = "LIVEKIT_API_SECRET"
+		}
+		if ref, exists := credentials[key]; exists {
+			if Fields[key] != "secret" || !Reference.MatchString(ref) {
+				return nil, nil, fmt.Errorf("invalid credential reference for %s", key)
+			}
+			if _, exists := values[key]; exists {
+				return nil, nil, fmt.Errorf("conflicting credential sources for %s", key)
+			}
+			mounts[ref] = "/run/secrets/" + ref
+			env[dest+"_FILE"] = mounts[ref]
+		} else if v, exists := values[key]; exists {
+			if Fields[key] == "secret" {
+				return nil, nil, fmt.Errorf("credential %s must be mounted", key)
+			}
+			env[dest] = v
+		}
+	}
+	switch role {
+	case "storage-init", "scheduler":
+	case "migrate":
+		env["KAEDE_SERVICE_ROLE"] = "migration"
+	default:
+		env["KAEDE_SERVICE_ROLE"] = role
+	}
+	if role == "api" {
+		env["KAEDE_PUSH_RELAY_VOIP_AVAILABLE"] = strconv.FormatBool(credentials["KAEDE_PUSH_RELAY_APNS_KEY_B64"] != "")
+	}
+	return env, mounts, nil
+}

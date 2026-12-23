@@ -1,0 +1,146 @@
+// Package cli exposes the same offline configuration operations to operators and scripts.
+package cli
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/spf13/cobra"
+)
+
+type options struct {
+	path, output        string
+	nonInteractive, yes bool
+}
+
+func Run(args []string, stdout, stderr io.Writer) int {
+	var o options
+	root := &cobra.Command{
+		Use: "kaedectl", Short: "Install and manage Kaede Chat",
+		SilenceErrors: true, SilenceUsage: true,
+		PersistentPreRunE: func(cmd *cobra.Command, _ []string) error {
+			if o.output != "text" && o.output != "json" {
+				return errors.New("choose text or json for --output")
+			}
+			path, err := filepath.Abs(o.path)
+			if err != nil {
+				return errors.New("cannot resolve installation path")
+			}
+			o.path = path
+			return nil
+		},
+	}
+	root.SetArgs(args)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	root.SetFlagErrorFunc(func(*cobra.Command, error) error { return errors.New("invalid flags, see --help") })
+	root.PersistentFlags().StringVar(&o.path, "config", "kaede.yaml", "installation configuration path")
+	root.PersistentFlags().StringVar(&o.output, "output", "text", "text or json")
+	root.PersistentFlags().BoolVar(&o.nonInteractive, "non-interactive", false, "never prompt")
+	root.PersistentFlags().BoolVar(&o.yes, "yes", false, "confirm validated changes")
+	root.AddCommand(o.initialize(), o.configuration())
+	if err := root.Execute(); err != nil {
+		if o.output == "json" {
+			_ = json.NewEncoder(stdout).Encode(map[string]string{"error": err.Error()})
+		} else {
+			fmt.Fprintln(stderr, err)
+		}
+		return 2
+	}
+	return 0
+}
+
+func (o *options) report(cmd *cobra.Command, s *config.Snapshot, action string) error {
+	if o.output == "json" {
+		return json.NewEncoder(cmd.OutOrStdout()).Encode(map[string]any{"action": action, "config": o.path, "domain": s.Config.Domain, "profile": s.Config.Profile, "quarantined": len(s.Quarantine)})
+	}
+	cmd.Printf("%s %s (%s) at %s\n", action, s.Config.Domain, s.Config.Profile, o.path)
+	if len(s.Quarantine) > 0 {
+		cmd.Printf("%d unrecognized settings were isolated for review.\n", len(s.Quarantine))
+	}
+	return nil
+}
+
+func (o *options) save(cmd *cobra.Command, s *config.Snapshot) error {
+	if err := s.Config.Validate(); err != nil {
+		return err
+	}
+	if !o.yes {
+		return errors.New("review the installation path and pass --yes to save")
+	}
+	if err := s.Save(o.path); err != nil {
+		return err
+	}
+	return o.report(cmd, s, "Saved")
+}
+
+func (o *options) initialize() *cobra.Command {
+	var profile, domain string
+	cmd := &cobra.Command{Use: "init", Short: "Create a new installation without deploying", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if domain == "" {
+				return errors.New("provide the instance domain with --domain")
+			}
+			s, err := config.New(profile, domain)
+			if err != nil {
+				return err
+			}
+			return o.save(cmd, s)
+		}}
+	cmd.Flags().StringVar(&profile, "profile", "community", "community or production")
+	cmd.Flags().StringVar(&domain, "domain", "", "public instance domain")
+	return cmd
+}
+
+func (o *options) configuration() *cobra.Command {
+	parent := &cobra.Command{Use: "config", Short: "Manage installation settings offline"}
+	var profile string
+	imp := &cobra.Command{Use: "import FILE", Short: "Import a legacy environment into a new installation", Args: cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if profile == "" {
+				return errors.New("choose the destination with --profile")
+			}
+			data, err := os.ReadFile(args[0])
+			if err != nil {
+				return errors.New("cannot read legacy environment file")
+			}
+			s, err := config.ImportLegacy(data, profile)
+			if err != nil {
+				return err
+			}
+			return o.save(cmd, s)
+		}}
+	imp.Flags().StringVar(&profile, "profile", "", "community or production")
+	parent.AddCommand(imp, &cobra.Command{Use: "validate", Short: "Check configuration and credential references", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := config.Open(o.path)
+			if err != nil {
+				return err
+			}
+			return o.report(cmd, s, "Validated")
+		}}, &cobra.Command{Use: "set FIELD VALUE", Short: "Update a public setting using a YAML scalar", Args: cobra.ExactArgs(2),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := config.Open(o.path)
+			if err != nil {
+				return err
+			}
+			if err = s.Config.Set(args[0], args[1]); err != nil {
+				return err
+			}
+			return o.save(cmd, s)
+		}}, &cobra.Command{Use: "schema", Short: "Print the editor JSON schema", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			data, err := config.Schema()
+			if err != nil {
+				return err
+			}
+			_, err = cmd.OutOrStdout().Write(data)
+			return err
+		}})
+	return parent
+}
