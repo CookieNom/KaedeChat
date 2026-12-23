@@ -1523,19 +1523,8 @@ async def test_interactive_history_old_peer_preserves_local_rows(monkeypatch):
     assert not session.mock_calls
 
 
-@pytest.mark.asyncio
-async def test_interactive_history_authority_opt_in_and_revocation(
-    postgres_schema, migrate_to, monkeypatch
-):
+async def seed_interactive_history(postgres_schema, migrate_to):
     from sqlalchemy import text
-    from sqlalchemy.ext.asyncio import AsyncSession
-
-    from app.core.types import EntityRef
-    from app.db.models import User
-    from app.federation import guild_pages
-    from app.federation.guild_pages import Page, serve_page, validate_page
-
-    from .test_settings import settings
 
     await migrate_to("head")
     created = datetime.fromtimestamp((EPOCH_MS + 1) / 1000, UTC)
@@ -1559,6 +1548,24 @@ async def test_interactive_history_authority_opt_in_and_revocation(
         ".example','message',:created FROM generate_series(0,2) AS i",
     ):
         await postgres_schema.execute(text(statement), {"mid": mid, "created": created})
+    return mid
+
+
+@pytest.mark.asyncio
+async def test_interactive_history_authority_opt_in_and_revocation(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.core.types import EntityRef
+    from app.db.models import User
+    from app.federation import guild_pages
+    from app.federation.guild_pages import Page, serve_page, validate_page
+
+    from .test_settings import settings
+
+    mid = await seed_interactive_history(postgres_schema, migrate_to)
     configured = settings(domain="home.example")
     page = Page(42, 10, "home.example", 99, "reader.example", "around", mid + 1, 3, "n" * 32)
     async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
@@ -1643,3 +1650,50 @@ async def test_interactive_history_authority_opt_in_and_revocation(
         with pytest.raises(HTTPException) as revoked:
             await serve_page(session, configured, page)
         assert revoked.value.status_code == 404
+
+
+@pytest.mark.asyncio
+async def test_interactive_private_thread_rechecks_membership(postgres_schema, migrate_to):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.federation.guild_pages import Page, serve_page
+
+    from .test_settings import settings
+
+    await seed_interactive_history(postgres_schema, migrate_to)
+    for statement in (
+        "INSERT INTO users (id,origin_domain,username,is_local,federation_introduced_by_domain) "
+        "VALUES (100,'reader.example','guest',false,'reader.example')",
+        "INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at) "
+        "VALUES (42,'home.example',100,'reader.example',now())",
+        "INSERT INTO roles (id,origin_domain,guild_id,guild_domain,name,position,permissions) "
+        "VALUES (42,'home.example',42,'home.example','everyone',0,:permission)",
+        "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,created_floor_id,"
+        "parent_id,parent_domain,owner_id,owner_domain,archived,locked,auto_archive_duration,"
+        "archive_timestamp,last_activity_at,message_count,total_message_sent,member_count,"
+        "invitable,remote_history_reads) VALUES (11,'home.example',42,'home.example',12,'private',"
+        "1,10,'home.example',99,'reader.example',false,false,60,now(),now(),0,0,1,false,true)",
+    ):
+        await postgres_schema.execute(
+            text(statement),
+            {"permission": int(Permission.VIEW_CHANNEL | Permission.READ_MESSAGE_HISTORY)},
+        )
+    configured = settings(domain="home.example")
+    page = Page(42, 11, "home.example", 100, "reader.example", "latest", None, 5, "n" * 32)
+    async with AsyncSession(bind=postgres_schema) as session:
+        with pytest.raises(HTTPException) as denied:
+            await serve_page(session, configured, page)
+        assert denied.value.status_code == 403
+        await session.execute(
+            text(
+                "INSERT INTO thread_members (thread_id,thread_domain,guild_id,guild_domain,"
+                "user_id,user_domain) "
+                "VALUES (11,'home.example',42,'home.example',100,'reader.example')"
+            )
+        )
+        assert (await serve_page(session, configured, page))["messages"] == []
+        await session.execute(text("DELETE FROM thread_members WHERE user_id=100"))
+        with pytest.raises(HTTPException) as revoked:
+            await serve_page(session, configured, page)
+        assert revoked.value.status_code == 403

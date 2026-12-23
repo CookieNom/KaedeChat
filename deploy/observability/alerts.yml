@@ -49,3 +49,29 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "Kaede push relay provider delivery is delayed" }
+      - alert: KaedeFederationReplicaCapacity
+        expr: >-
+          kaede_federation_replica_retained_rows / kaede_federation_replica_capacity_rows > 0.8
+          or
+          kaede_federation_replica_retained_bytes / kaede_federation_replica_capacity_bytes > 0.8
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "Remote guild replicas exceed 80% of the aggregate budget" }
+      - alert: KaedeStoragePressure
+        expr: >-
+          kaede_capacity_state{state=~"low|critical|stale|unknown"} > 0
+          or
+          kaede_capacity_provider{state=~"quota_exceeded|unavailable"} > 0
+        for: 1m
+        labels: { severity: warning }
+        annotations: { summary: "Storage pressure or missing capacity readings may pause work" }
+      - alert: KaedeWorkerScratchPressure
+        expr: kaede_worker_scratch_consumers{state=~"low|critical|unknown"} > 0
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "Workers have low or unknown temporary storage capacity" }
+      - alert: KaedeVideoEncodeBacklog
+        expr: kaede_video_encode_due > kaede_video_encode_slots
+        for: 15m
+        labels: { severity: warning }
+        annotations: { summary: "Queued videos have exceeded encoder slots for 15 minutes" }

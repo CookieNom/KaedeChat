@@ -53,6 +53,27 @@ async def storage_report(session: AsyncSession, settings: Settings) -> dict[str,
                     },
                 }
             )
+    cached, pending = await remote_cache_usage(session)
+    return {
+        "version": 1,
+        "capacity": await capacity_report(settings),
+        "replicas": {
+            "rows": total_rows,
+            "bytes": total_bytes,
+            "row_limit": settings.federation_replica_max_rows_total,
+            "byte_limit": settings.federation_replica_max_bytes_total,
+            "affected_guilds": guilds,
+        },
+        "remote_media": {
+            "cached_bytes": int(cached),
+            "reserved_or_pending_deletion_bytes": int(pending),
+            "byte_limit": settings.media_remote_cache_bytes,
+            "over_limit": cached + pending > settings.media_remote_cache_bytes,
+        },
+    }
+
+
+async def remote_cache_usage(session: AsyncSession) -> tuple[int, int]:
     # Pending writes and objects awaiting deletion share an orphan ledger.
     # Do not charge an object twice when it also has a cache reference.
     cached, pending = (
@@ -71,20 +92,4 @@ async def storage_report(session: AsyncSession, settings: Settings) -> dict[str,
             )
         )
     ).one()
-    return {
-        "version": 1,
-        "capacity": await capacity_report(settings),
-        "replicas": {
-            "rows": total_rows,
-            "bytes": total_bytes,
-            "row_limit": settings.federation_replica_max_rows_total,
-            "byte_limit": settings.federation_replica_max_bytes_total,
-            "affected_guilds": guilds,
-        },
-        "remote_media": {
-            "cached_bytes": int(cached),
-            "reserved_or_pending_deletion_bytes": int(pending),
-            "byte_limit": settings.media_remote_cache_bytes,
-            "over_limit": cached + pending > settings.media_remote_cache_bytes,
-        },
-    }
+    return int(cached), int(pending)

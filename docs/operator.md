@@ -1388,9 +1388,18 @@ containers, and Loki has no host log collector; connect a reviewed collector
 if you need centralized logs.
 
 Metrics cover API health, gateway sessions, federation delivery, task runs,
-and the federation quotas above. Bundled alerts fire at 80% inbox use, on
-any inbox rejection, when remote-media eviction can't make room, and when a
-remote guild stays quota-paused.
+and the federation quotas above. Bundled alerts fire at 80% of configured
+inbox and aggregate replica limits, on inbox rejection, when remote-media
+eviction can't make room, and when a remote guild stays quota-paused.
+Compare cached bytes plus reservations (including pending deletes) to the
+remote media limit. An unset aggregate limit has no capacity series.
+
+Check storage alerts for stale probes, volume pressure and provider quota
+errors. Worker scratch gauges show the least free space among reporting
+consumers. Inspect the worker heartbeats if any readings are unknown.
+A persistent video backlog can mean the encoder pool is too small or its
+scratch space is full. Occupied slots include leased jobs and retry backoff.
+Parked failures need investigation before retrying.
 
 ## Explicit v1 operational boundaries
 

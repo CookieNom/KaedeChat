@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import json
+import time
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
@@ -28,6 +30,8 @@ class _Session:
                 (11, 4),
                 (5, now - timedelta(seconds=12)),
                 (3, now - timedelta(seconds=8)),
+                (80, 24),
+                (12, 2, 1),
             )
         )
 
@@ -45,10 +49,26 @@ class _SessionContext:
 
 class _Redis:
     async def scan_iter(self, **_kwargs: object) -> Any:
-        if False:
-            yield "unused"
+        if _kwargs["match"] == "taskiq:ready:*":
+            yield "old"
+            yield "healthy"
+            yield "low"
 
-    async def get(self, _key: str) -> int:
+    async def get(self, _key: str) -> int | str:
+        if _key == "old":
+            return "{}"
+        if _key in ("healthy", "low"):
+            return json.dumps(
+                {
+                    "scratch": {
+                        "device": "a",
+                        "sampled_at": int(time.time()),
+                        "free_bytes": 9 if _key == "low" else 85,
+                        "total_bytes": 100,
+                        "state": "low" if _key == "low" else "normal",
+                    }
+                }
+            )
         return 0
 
     async def hgetall(self, _key: str) -> dict[str, str]:
@@ -66,6 +86,10 @@ async def test_metrics_expose_federation_capacity_and_replica_pauses(
             federation_inbox_max_events_total=5_000,
             federation_inbox_max_bytes_total=50_000,
             media_remote_cache_bytes=500_000,
+            domain="test.local",
+            media_video_encode_slots=2,
+            federation_replica_max_rows_total=None,
+            federation_replica_max_bytes_total=100_000,
         ),
     )
 
@@ -83,3 +107,14 @@ async def test_metrics_expose_federation_capacity_and_replica_pauses(
     assert "kaede_search_index_retrying_messages 4" in samples
     assert "kaede_push_home_outbox_pending 5" in samples
     assert "kaede_push_relay_queue_pending 3" in samples
+    assert "kaede_federation_replica_capacity_bytes 100000" in samples
+    assert "kaede_federation_replica_capacity_rows" not in rendered
+    assert "kaede_federation_remote_media_cached_bytes 80" in samples
+    assert "kaede_federation_remote_media_reserved_bytes 24" in samples
+    assert "kaede_video_encode_slots 2" in samples
+    assert "kaede_video_encode_occupied 2" in samples
+    assert "kaede_video_encode_due 12" in samples
+    assert "kaede_video_encode_failed 1" in samples
+    assert "kaede_worker_scratch_min_free_bytes 9" in samples
+    assert 'kaede_worker_scratch_consumers{state="low"} 1' in samples
+    assert 'kaede_worker_scratch_consumers{state="unknown"} 1' in samples

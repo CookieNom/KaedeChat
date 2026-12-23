@@ -4,12 +4,21 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from collections.abc import AsyncIterator
+from typing import Any
 
 from redis.asyncio import Redis
 
 from app.core.worker_roles import ROLES, WorkerRouting
 
 HEARTBEAT_SECONDS = 10
+
+
+async def ready_workers(client: Redis, prefix: str = "taskiq") -> AsyncIterator[dict[str, Any]]:
+    async for key in client.scan_iter(match=f"{prefix}:ready:*", count=256):
+        value = await client.get(key)
+        if value:
+            yield json.loads(value)
 
 
 async def worker_status(
@@ -20,11 +29,7 @@ async def worker_status(
     scratch = []
     legacy_consumers = 0
     legacy_publishers = 0
-    async for key in client.scan_iter(match=f"{prefix}:ready:*", count=256):
-        value = await client.get(key)
-        if not value:
-            continue
-        worker = json.loads(value)
+    async for worker in ready_workers(client, prefix):
         scratch.append(worker.get("scratch", {"state": "unknown"}))
         if worker["legacy"]:
             legacy_consumers += 1

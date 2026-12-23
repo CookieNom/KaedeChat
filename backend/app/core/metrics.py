@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 import time
 from collections.abc import Awaitable, Callable
@@ -11,9 +12,11 @@ from redis.asyncio import Redis
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
-from app.core.capacity import monitored_readings, provider_state
+from app.core.capacity import STALE, decode, monitored_readings, provider_state
 from app.core.settings import get_settings
+from app.core.worker_health import ready_workers
 from app.db.models import (
+    Attachment,
     FederationOutbox,
     FederationReplicaUsage,
     Guild,
@@ -21,7 +24,9 @@ from app.db.models import (
     PushRelayDelivery,
     PushWakeOutbox,
     SearchIndexOutbox,
+    VideoEncode,
 )
+from app.federation.storage_report import remote_cache_usage
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -142,6 +147,21 @@ async def render_metrics(redis: Redis, sessionmaker: async_sessionmaker[AsyncSes
                 ).where(PushRelayDelivery.state == "pending")
             )
         ).one()
+        cached, reserved = await remote_cache_usage(session)
+        video_due, video_occupied, video_failed = (
+            await session.execute(
+                select(
+                    func.count().filter(
+                        VideoEncode.run_at <= func.now(), Attachment.message_id.is_not(None)
+                    ),
+                    func.count().filter(VideoEncode.run_at > func.now()),
+                    func.count().filter(VideoEncode.run_at.is_(None)),
+                )
+                .select_from(VideoEncode)
+                .join(Attachment)
+                .where(VideoEncode.origin_domain == settings.domain)
+            )
+        ).one()
     now = time.time()
     push_home_oldest_age = (
         max(0.0, now - push_home_oldest.timestamp()) if push_home_oldest is not None else 0.0
@@ -216,6 +236,24 @@ async def render_metrics(redis: Redis, sessionmaker: async_sessionmaker[AsyncSes
             "kaede_federation_replica_quota_paused_guilds",
             int(quota_paused_guilds or 0),
         ),
+        "# HELP kaede_video_encode_due Attached videos ready to encode.",
+        "# TYPE kaede_video_encode_due gauge",
+        _sample("kaede_video_encode_due", video_due),
+        "# HELP kaede_video_encode_occupied Slots occupied by leases or retry backoff.",
+        "# TYPE kaede_video_encode_occupied gauge",
+        _sample("kaede_video_encode_occupied", video_occupied),
+        "# HELP kaede_video_encode_failed Parked jobs after permanent failure.",
+        "# TYPE kaede_video_encode_failed gauge",
+        _sample("kaede_video_encode_failed", video_failed),
+        "# HELP kaede_video_encode_slots Configured instance-wide encoder slots.",
+        "# TYPE kaede_video_encode_slots gauge",
+        _sample("kaede_video_encode_slots", settings.media_video_encode_slots),
+        "# HELP kaede_federation_remote_media_cached_bytes Current remote-media objects.",
+        "# TYPE kaede_federation_remote_media_cached_bytes gauge",
+        _sample("kaede_federation_remote_media_cached_bytes", cached),
+        "# HELP kaede_federation_remote_media_reserved_bytes Pending writes or deletion.",
+        "# TYPE kaede_federation_remote_media_reserved_bytes gauge",
+        _sample("kaede_federation_remote_media_reserved_bytes", reserved),
         "# HELP kaede_federation_remote_media_cache_capacity_bytes "
         "Configured retained remote-media LRU ceiling.",
         "# TYPE kaede_federation_remote_media_cache_capacity_bytes gauge",
@@ -274,6 +312,31 @@ async def render_metrics(redis: Redis, sessionmaker: async_sessionmaker[AsyncSes
                     labels=labels,
                 ),
             ]
+        )
+    for unit, limit in (
+        ("bytes", settings.federation_replica_max_bytes_total),
+        ("rows", settings.federation_replica_max_rows_total),
+    ):
+        if limit is not None:
+            lines.append(_sample(f"kaede_federation_replica_capacity_{unit}", limit))
+    # Take minima, never a sum. Multiple consumers can share a scratch volume.
+    scratch = []
+    counts = dict.fromkeys(("normal", "low", "critical", "unknown"), 0)
+    async for worker in ready_workers(redis):
+        reading = decode(json.dumps(worker.get("scratch")))
+        if reading and abs(now - reading.sampled_at) <= STALE:
+            scratch.append(reading)
+            counts[reading.state] += 1
+        else:
+            counts["unknown"] += 1
+    for state, count in counts.items():
+        lines.append(_sample("kaede_worker_scratch_consumers", count, labels={"state": state}))
+    if scratch:
+        lines.append(
+            _sample("kaede_worker_scratch_min_free_bytes", min(r.free_bytes for r in scratch))
+        )
+        lines.append(
+            _sample("kaede_worker_scratch_min_free_percent", min(r.free_percent for r in scratch))
         )
     if getattr(settings, "capacity_protection_enabled", False):
         for resource, row in (await monitored_readings(settings)).items():
