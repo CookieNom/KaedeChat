@@ -11617,3 +11617,19 @@ body.media-viewer-open {
   font-family: 'Draft punctuation', 'Draft slant', 'Inter Variable', sans-serif;
   font-synthesis: style;
 }
+
+.composer.proxy-composer {
+  grid-template-columns: minmax(0, 1fr) auto auto;
+}
+.proxy-composer textarea {
+  width: 100%;
+}
+.proxy-composer .send-button {
+  grid-column: -2;
+}
+.proxy-notice {
+  display: block;
+  margin: 0 0.55rem 0.4rem;
+  color: var(--text-muted);
+  line-height: 1.4;
+}

@@ -263,7 +263,7 @@ function applyEntityDispatch(dispatch: Dispatch): void {
       rememberAttachments(message);
       // The channel publishes encrypted messages after decryption. Inserting the
       // raw echo here briefly displays a failure beside the readable local draft.
-      if (!message.e2ee) storeMessageDispatch(message);
+      if (!message.e2ee && !message.history_checkpoint) storeMessageDispatch(message);
       const channel = chatEntities.channels.get(`${message.channel_id}@${message.channel_domain}`);
       if (channel?.guild_id === null) chatEntities.channels.upsert(channel, { append: false });
       chatEntities.readStates.replace(
@@ -299,6 +299,10 @@ function applyEntityDispatch(dispatch: Dispatch): void {
     }
     case 'MESSAGE_UPDATE': {
       const message = dispatch.d as Message;
+      if (message.history_checkpoint) {
+        invalidateDeviceCache(new Set([entityKey(message)]));
+        return;
+      }
       if ('reaction' in message) {
         const update = reactionUpdateFromDispatch('MESSAGE_UPDATE', dispatch.d);
         if (update) {

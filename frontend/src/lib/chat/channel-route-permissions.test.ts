@@ -1016,3 +1016,28 @@ describe('saved unread navigation', () => {
     }
   );
 });
+
+it('sends proxy text once without saving a draft or leaving a pending message', async () => {
+  guild.channels![0].federation_delivery = 'proxy';
+  const writes = vi.spyOn(Storage.prototype, 'setItem');
+  await render();
+  const field = document.querySelector('textarea')!;
+  field.value = 'Ephemeral draft';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await tick();
+  expect(writes.mock.calls.some(([, value]) => value.includes('Ephemeral draft'))).toBe(false);
+  const form = field.closest('form')!;
+  network.api.mockRejectedValueOnce(new Error('Offline'));
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  form.dispatchEvent(new Event('submit', { cancelable: true }));
+  await tick();
+  expect(
+    network.api.mock.calls.filter(
+      ([path, options]) => path === room + '/messages' && options?.method === 'POST'
+    )
+  ).toHaveLength(1);
+  expect(field.value).toBe('Ephemeral draft');
+  expect(chatEntities.messages.values.some((m) => m.pending || m.content === field.value)).toBe(
+    false
+  );
+});

@@ -1,4 +1,6 @@
 {
+  "proxyReadOnly": "This conversation is read-only here.",
+  "proxyDraftNotice": "Text only. Unsent messages disappear when you leave.",
   "formatLink": "Add link",
   "editMessageLink": "Edit link",
   "messageLinkText": "Link text",

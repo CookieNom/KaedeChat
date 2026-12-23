@@ -419,3 +419,27 @@ it('merges a read cursor from a sibling tab only for the active account and vers
     unread: true
   });
 });
+
+it('updates unread state without showing a metadata checkpoint as a message', () => {
+  chatEntities.ingestCurrentUser(resumedUser);
+  chatEntities.readStates.replace([
+    {
+      channel_id: message.channel_id,
+      channel_domain: message.channel_domain,
+      guild_id: null,
+      guild_domain: null,
+      last_message_id: null,
+      last_message_domain: null,
+      read_message_id: null,
+      read_message_domain: null,
+      mention_count: 0,
+      unread: false
+    }
+  ]);
+  dispatch({ ...message, content: null, history_checkpoint: true });
+  expect(chatEntities.messages.values).toHaveLength(0);
+  expect(chatEntities.readStates.values[0]).toMatchObject({
+    last_message_id: message.id,
+    unread: true
+  });
+});

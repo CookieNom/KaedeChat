@@ -378,7 +378,7 @@
   let content = $state('');
   let activeDraftKey = $state<string | null>(null);
   $effect(() => {
-    if (activeDraftKey && !editingMessage) writeDraft(activeDraftKey, content);
+    if (!proxyOnly && activeDraftKey && !editingMessage) writeDraft(activeDraftKey, content);
   });
   let applicationCommands = $state<ApplicationCommand[]>([]);
   let selectedApplicationCommand = $state<ApplicationCommand | null>(null);
@@ -961,6 +961,10 @@
       channel && channel.type !== 4 && channelHasPermission(channel, Permission.CREATE_INVITE)
     )
   );
+  const proxyOnly = $derived(
+    channel?.federation_delivery === 'proxy' || loadedRouteChannel?.federation_delivery === 'proxy'
+  );
+  let proxyText = $state('');
   const canSendMessages = $derived(
     Boolean(
       channel &&
@@ -1072,10 +1076,20 @@
     Boolean(channel && !channel.archived && channelHasPermission(channel, Permission.ADD_REACTIONS))
   );
   const canAttachFiles = $derived(
-    Boolean(canSendMessages && channel && channelHasPermission(channel, Permission.ATTACH_FILES))
+    Boolean(
+      !proxyOnly &&
+      canSendMessages &&
+      channel &&
+      channelHasPermission(channel, Permission.ATTACH_FILES)
+    )
   );
   const canCreatePoll = $derived(
-    Boolean(canSendMessages && channel && channelHasPermission(channel, Permission.SEND_POLLS))
+    Boolean(
+      !proxyOnly &&
+      canSendMessages &&
+      channel &&
+      channelHasPermission(channel, Permission.SEND_POLLS)
+    )
   );
   const forwardDestinations = $derived(
     channel ? forwardingDestinations(channel, entities.channels.values) : []
@@ -2694,9 +2708,56 @@
     scheduleForumRefreshForChannel(update.channel_id, update.channel_domain);
   }
 
+  const editVersions = new SvelteMap<string, symbol>();
+  async function refreshRemoteEdit(update: Message) {
+    if (!isCurrentChannel(update.channel_id, update.channel_domain)) return;
+    const key = entityKey(update);
+    if (!editVersions.has(key) && !messages.some((item) => entityKey(item) === key)) return;
+    const version = Symbol();
+    editVersions.set(key, version);
+    setMessages(messages.filter((item) => entityKey(item) !== key));
+    try {
+      const rows = await api<Message[]>(
+        `/channels/${encodeURIComponent(channelId)}/messages?around=${encodeURIComponent(entityRef(update))}&limit=1`
+      );
+      const fresh = rows.find((item) => entityKey(item) === key);
+      if (editVersions.get(key) === version && fresh?.history_transient && !fresh.deleted_at)
+        reconcile(fresh);
+    } catch {
+      if (editVersions.get(key) === version) error = historyUnavailable;
+    } finally {
+      if (editVersions.get(key) === version) editVersions.delete(key);
+    }
+  }
+
+  let refreshCheckpoint = $state(false);
+  $effect(() => {
+    if (!refreshCheckpoint || !channelReady || jumpingHistory || loadingEarlier || loadingLater)
+      return;
+    refreshCheckpoint = false;
+    if (hasLater || !timelineAtBottom) {
+      hasLater = true;
+      return;
+    }
+    if (messages.length) {
+      hasLater = true;
+      untrack(() => void loadLater());
+    } else {
+      untrack(() => void jumpHistory(null));
+    }
+  });
+
   function applyDispatch(dispatch: Dispatch, decryptedUpdate = false) {
+    if (dispatch.t === 'MESSAGE_DELETE') editVersions.delete(entityKey(dispatch.d as Message));
     if (dispatch.t === 'MESSAGE_CREATE') {
       const message = dispatch.d as Message;
+      if (
+        message.history_checkpoint &&
+        isCurrentChannel(message.channel_id, message.channel_domain)
+      ) {
+        refreshCheckpoint = true;
+        return;
+      }
       // Replayed messages can finish decrypting after the safety check completes.
       const speak = contentSafety.ready ? speakTtsMessage : undefined;
       if (isCurrentChannel(message.channel_id, message.channel_domain)) {
@@ -2775,6 +2836,10 @@
       }
     } else if (dispatch.t === 'MESSAGE_UPDATE') {
       const update = dispatch.d as Message;
+      if (update.history_checkpoint) {
+        void refreshRemoteEdit(update);
+        return;
+      }
       if ('reaction' in update) {
         reconcileReactionMutation('MESSAGE_UPDATE', dispatch.d);
         return;
@@ -2882,6 +2947,7 @@
       ) {
         const deletedAt = new Date().toISOString();
         const deleted = bulkDeletedMessageKeys(update);
+        for (const key of deleted) editVersions.delete(key);
         setMessages(applyBulkMessageDelete(messages, update, deletedAt));
         pinnedMessages = pinnedMessages.filter((item) => !deleted.has(entityKey(item)));
         if (channel.starter_message && deleted.has(entityKey(channel.starter_message))) {
@@ -3662,6 +3728,9 @@
       // Keep the guild navigation mounted while another channel in it loads.
       if (!guild || !matchesEntityRef(targetGuild, guild, localDomain)) guild = null;
       loadedRouteChannel = null;
+      proxyText = '';
+      editVersions.clear();
+      refreshCheckpoint = false;
       selfModeration = null;
       selfModerationWarning = '';
       selfModerationRequest += 1;
@@ -5246,7 +5315,45 @@
     }
   }
 
+  async function sendProxyText() {
+    const text = proxyText.trim();
+    if (
+      !proxyOnly ||
+      busy ||
+      !channelReady ||
+      !channel ||
+      !canSendMessages ||
+      !text ||
+      timeoutGuidance ||
+      slowmodeRemaining > 0 ||
+      messageCount(proxyText).overLimit ||
+      channel.encryption_mode === 'e2ee'
+    )
+      return;
+    const generation = loadGeneration;
+    busy = true;
+    error = '';
+    try {
+      const saved = await api<Message>(`/channels/${encodeURIComponent(channelId)}/messages`, {
+        method: 'POST',
+        body: JSON.stringify({ content: text, client_nonce: crypto.randomUUID() })
+      });
+      if (generation !== loadGeneration) return;
+      if (!saved.history_transient || !saved.id) throw new Error(historyUnavailable);
+      proxyText = '';
+      reconcile(saved);
+      if (channel.rate_limit_per_user > 0 && !canBypassSlowmode)
+        startSlowmode(channel.rate_limit_per_user * 1000);
+      await acknowledge(saved);
+    } catch (caught) {
+      if (generation === loadGeneration) error = userErrorMessage(caught, historyUnavailable);
+    } finally {
+      if (generation === loadGeneration) busy = false;
+    }
+  }
+
   async function send(retry?: PendingMessageSend) {
+    if (proxyOnly) return;
     if (!retry && count.overLimit) return;
     if (!retry && /^\/spoiler$/i.test(content.trim())) {
       error = $t('spoilerEmpty');
@@ -7352,7 +7459,7 @@
               <Icon name="bell" size={18} /><span>{$t('ui_follow_641d1ef6')}</span>
             </button>
           {/if}
-          {#if canReadMessageHistory && !isVoiceLikeChannel(channel) && channel?.type !== 4}
+          {#if !proxyOnly && canReadMessageHistory && !isVoiceLikeChannel(channel) && channel?.type !== 4}
             <button
               class:active={pinsOpen}
               class="icon-button"
@@ -7407,7 +7514,7 @@
               >
             </button>
           {/if}
-          {#if canReadMessageHistory && !isForumChannel(channel) && channel?.type !== TRACKER_CHANNEL_TYPE}
+          {#if !proxyOnly && canReadMessageHistory && !isForumChannel(channel) && channel?.type !== TRACKER_CHANNEL_TYPE}
             <MessageSearch
               customEmojis={pickerEmojis}
               bind:open={messageSearchOpen}
@@ -7799,15 +7906,17 @@
                         (pinned) => entityKey(pinned) === entityKey(item.message)
                       )}
                       presence={item.message.author ? presenceFor(item.message.author) : 'offline'}
-                      canEdit={!channel?.archived &&
+                      canEdit={!proxyOnly &&
+                        !channel?.archived &&
                         (!channel?.locked || canManageThreads) &&
                         item.message.author_id === currentUser?.id &&
                         item.message.author_domain === currentUser?.origin_domain}
-                      canDelete={((item.message.author_id === currentUser?.id &&
-                        item.message.author_domain === currentUser?.origin_domain) ||
-                        Boolean(
-                          channel && channelHasPermission(channel, Permission.MANAGE_MESSAGES)
-                        )) &&
+                      canDelete={!proxyOnly &&
+                        ((item.message.author_id === currentUser?.id &&
+                          item.message.author_domain === currentUser?.origin_domain) ||
+                          Boolean(
+                            channel && channelHasPermission(channel, Permission.MANAGE_MESSAGES)
+                          )) &&
                         (!channel?.archived || !channel?.locked || canManageThreads)}
                       onEdit={startEditing}
                       onDelete={deleteMessage}
@@ -7819,13 +7928,18 @@
                         : undefined}
                       onRetry={retryMessage}
                       onViewProfile={openMessageProfile}
-                      onReply={canSendMessages && !timeoutGuidance ? startReply : undefined}
-                      onForward={forwardDestinations.length &&
+                      onReply={!proxyOnly && canSendMessages && !timeoutGuidance
+                        ? startReply
+                        : undefined}
+                      onForward={!proxyOnly &&
+                      forwardDestinations.length &&
                       forwardUnavailableReason(item.message) === null
                         ? requestForward
                         : undefined}
                       forwardUnavailableReason={forwardUnavailableReason(item.message)}
-                      onPublish={canPublishMessage(item.message) ? publishMessage : undefined}
+                      onPublish={!proxyOnly && canPublishMessage(item.message)
+                        ? publishMessage
+                        : undefined}
                       publishing={publishingMessageRef === entityRef(item.message)}
                       applicationCommands={usableApplicationCommands}
                       contextCommandAccountRef={currentUser ? entityRef(currentUser) : null}
@@ -7838,15 +7952,16 @@
                           item.message.interaction_integration_type ??
                             item.message.interaction_metadata?.integration_type
                         )}
-                      onCreateThread={canCreatePublicThreads &&
+                      onCreateThread={!proxyOnly &&
+                      canCreatePublicThreads &&
                       item.message.message_type === 0 &&
                       !item.message.id.startsWith('pending-')
                         ? requestThreadForMessage
                         : undefined}
                       onOpenThread={openProjectedThread}
                       onOpenThreads={showThreadDirectory}
-                      canReact={canAddReactions}
-                      canReactToExisting={Boolean(channel && !channel.archived)}
+                      canReact={!proxyOnly && canAddReactions}
+                      canReactToExisting={!proxyOnly && Boolean(channel && !channel.archived)}
                       showPostFooter={Boolean(
                         forumParent &&
                         forumStarterMessage &&
@@ -7861,24 +7976,29 @@
                         : undefined}
                       customEmojis={pickerEmojis}
                       reactionUserKey={currentUser ? entityKey(currentUser) : ''}
-                      onToggleReaction={!channel?.archived ? toggleMessageReaction : undefined}
-                      canManageReactions={Boolean(
-                        channel &&
-                        !channel.archived &&
-                        channelHasPermission(channel, Permission.MANAGE_MESSAGES)
-                      )}
-                      onClearReactions={channel &&
+                      onToggleReaction={!proxyOnly && !channel?.archived
+                        ? toggleMessageReaction
+                        : undefined}
+                      canManageReactions={!proxyOnly &&
+                        Boolean(
+                          channel &&
+                          !channel.archived &&
+                          channelHasPermission(channel, Permission.MANAGE_MESSAGES)
+                        )}
+                      onClearReactions={!proxyOnly &&
+                      channel &&
                       !channel.archived &&
                       channelHasPermission(channel, Permission.MANAGE_MESSAGES)
                         ? clearMessageReactions
                         : undefined}
                       onJumpToReference={jumpToReply}
-                      onTogglePin={canPinMessages ? togglePinnedMessage : undefined}
-                      canClosePoll={Boolean(
-                        item.message.poll &&
-                        item.message.author_id === currentUser?.id &&
-                        item.message.author_domain === currentUser?.origin_domain
-                      )}
+                      onTogglePin={!proxyOnly && canPinMessages ? togglePinnedMessage : undefined}
+                      canClosePoll={!proxyOnly &&
+                        Boolean(
+                          item.message.poll &&
+                          item.message.author_id === currentUser?.id &&
+                          item.message.author_domain === currentUser?.origin_domain
+                        )}
                       onMessageUpdate={reconcile}
                       moderationActions={item.message.author
                         ? moderationActionsFor(item.message.author)
@@ -7922,254 +8042,304 @@
                 <button type="button" onclick={finishEditing}>{$t('ui_cancel_19766ed6')}</button>
               </div>
             {/if}
-            <ComposerAutocomplete
-              bind:this={autocomplete}
-              query={completionQuery?.query ?? ''}
-              options={completionOptions}
-              listboxId="guild-message-suggestions"
-              onActiveIndexChange={(index) => (completionActive = index)}
-              onOpenChange={(open) => (completionOpen = open)}
-              onSelect={chooseCompletion}
-            />
-            {#if canSendMessages || canCreateNativeThread || editingMessage || usableApplicationCommands.length}
+            {#if proxyOnly && canSendMessages && channel?.encryption_mode !== 'e2ee'}
+              <small class="proxy-notice">{$t('proxyDraftNotice')}</small>
               <form
-                class="composer"
-                ondragover={(event) => event.preventDefault()}
-                ondrop={composerDrop}
+                class="composer proxy-composer"
                 onsubmit={(event) => {
                   event.preventDefault();
-                  send();
+                  void sendProxyText();
                 }}
               >
-                {#if uploads.length && !editingMessage}
-                  <UploadPreviewTray
-                    {uploads}
-                    onRemove={removeUpload}
-                    onSpoiler={uploadQueue.setSpoiler}
-                    disabled={busy}
-                  />
-                {/if}
-                <input
-                  class="visually-hidden"
-                  bind:this={fileInput}
-                  type="file"
-                  multiple
-                  onchange={(event) => {
-                    const target = event.currentTarget;
-                    if (target.files) void queueFiles(target.files);
-                    target.value = '';
-                    composerInput?.focus();
+                <div class="draft-field">
+                  <textarea
+                    rows="1"
+                    autocomplete="off"
+                    spellcheck="false"
+                    use:autosizeTextarea={{ value: proxyText, maxHeight: 180 }}
+                    bind:value={proxyText}
+                    aria-label={`Message ${channel?.name ?? 'channel'}`}
+                    placeholder={`Message #${channel?.name ?? 'channel'}`}
+                    disabled={!channelReady || busy || Boolean(timeoutGuidance)}
+                    onkeydown={(event) => {
+                      if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+                        event.preventDefault();
+                        void sendProxyText();
+                      }
+                    }}></textarea>
+                </div>
+                <small class="composer-count" class:over-limit={messageCount(proxyText).overLimit}>
+                  {slowmodeRemaining > 0 ? `${slowmodeRemaining}s` : messageCount(proxyText).label}
+                </small>
+                <button
+                  class="send-button"
+                  aria-label={$t('ui_send_message_93a26b1e')}
+                  disabled={!channelReady ||
+                    busy ||
+                    !proxyText.trim() ||
+                    Boolean(timeoutGuidance) ||
+                    slowmodeRemaining > 0 ||
+                    messageCount(proxyText).overLimit}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"
+                    ><path d="m4 4 17 8-17 8 3-7 8-1-8-1z" /></svg
+                  >
+                </button>
+              </form>
+            {:else if proxyOnly}
+              <div class="composer composer-disabled" role="note">
+                {$t('proxyReadOnly')}
+              </div>
+            {:else}
+              <ComposerAutocomplete
+                bind:this={autocomplete}
+                query={completionQuery?.query ?? ''}
+                options={completionOptions}
+                listboxId="guild-message-suggestions"
+                onActiveIndexChange={(index) => (completionActive = index)}
+                onOpenChange={(open) => (completionOpen = open)}
+                onSelect={chooseCompletion}
+              />
+              {#if canSendMessages || canCreateNativeThread || editingMessage || usableApplicationCommands.length}
+                <form
+                  class="composer"
+                  ondragover={(event) => event.preventDefault()}
+                  ondrop={composerDrop}
+                  onsubmit={(event) => {
+                    event.preventDefault();
+                    send();
                   }}
-                />
-                <ComposerActionMenu
-                  canAttach={canAttachFiles &&
-                    !editingMessage &&
-                    !nativeThreadComposer &&
-                    !selectedApplicationCommand}
-                  canPoll={canCreatePoll &&
-                    !editingMessage &&
-                    !nativeThreadComposer &&
-                    !selectedApplicationCommand}
-                  disabled={busy ||
-                    !channelReady ||
-                    !channel ||
-                    Boolean(editingMessage || nativeThreadComposer || selectedApplicationCommand)}
-                  onAttach={() => fileInput?.click()}
-                  onPoll={() => {
-                    gifPickerOpen = false;
-                    emojiPickerOpen = false;
-                    pollDialogOpen = true;
-                  }}
-                />
-                {#if nativeThreadComposer}
-                  <CommandOptionComposer
-                    commandName="thread"
-                    options={nativeThreadOptions}
-                    values={commandOptionValues}
-                    disabled={busy}
-                    onValueChange={(name, value) =>
-                      (commandOptionValues = { ...commandOptionValues, [name]: value })}
-                    onSubmit={() => void send()}
-                    onCancel={cancelCommandComposer}
+                >
+                  {#if uploads.length && !editingMessage}
+                    <UploadPreviewTray
+                      {uploads}
+                      onRemove={removeUpload}
+                      onSpoiler={uploadQueue.setSpoiler}
+                      disabled={busy}
+                    />
+                  {/if}
+                  <input
+                    class="visually-hidden"
+                    bind:this={fileInput}
+                    type="file"
+                    multiple
+                    onchange={(event) => {
+                      const target = event.currentTarget;
+                      if (target.files) void queueFiles(target.files);
+                      target.value = '';
+                      composerInput?.focus();
+                    }}
                   />
-                {:else if selectedApplicationCommand}
-                  {@render applicationCommandFields(selectedApplicationCommand)}
-                {:else}
-                  <div class="draft-field">
-                    <textarea
-                      use:draftFormatting={content}
-                      use:autosizeTextarea={{ value: content, maxHeight: 180 }}
-                      bind:this={composerInput}
-                      bind:value={content}
-                      oninput={composerChanged}
-                      onselect={syncComposerCursor}
-                      onclick={syncComposerCursor}
-                      onkeyup={syncComposerCursor}
-                      onkeydown={composerKeydown}
-                      onpaste={composerPaste}
-                      disabled={!channelReady || !channel}
-                      role="combobox"
-                      aria-autocomplete="list"
-                      aria-expanded={completionOpen}
-                      aria-controls={completionOpen ? 'guild-message-suggestions' : undefined}
-                      aria-activedescendant={completionOpen
-                        ? `guild-message-suggestions-option-${completionActive}`
-                        : undefined}
-                      aria-label={`Message ${channel?.name ?? 'channel'}`}
-                      placeholder={canSendMessages
-                        ? `Message #${channel?.name ?? 'channel'}`
-                        : usableApplicationCommands.length
-                          ? $t('ui_use_to_choose_an_app_command_e83ca31e')
-                          : $t('ui_use_thread_to_create_a_thread_3987e965')}
-                      aria-invalid={count.overLimit}
-                      rows="1"></textarea>
-                  </div>
-                  <FormattingMenu input={composerInput} />
-                {/if}
-                {#if (gifPickerAvailable || gifConfigurationError) && !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
-                  <button
-                    bind:this={gifTrigger}
-                    class="gif-button"
-                    class:active={gifPickerOpen}
-                    type="button"
+                  <ComposerActionMenu
+                    canAttach={canAttachFiles &&
+                      !editingMessage &&
+                      !nativeThreadComposer &&
+                      !selectedApplicationCommand}
+                    canPoll={canCreatePoll &&
+                      !editingMessage &&
+                      !nativeThreadComposer &&
+                      !selectedApplicationCommand}
                     disabled={busy ||
                       !channelReady ||
                       !channel ||
-                      !canSendMessages ||
-                      !gifPickerAvailable}
-                    aria-label={gifPickerAvailable
-                      ? $t('ui_choose_a_gif_261f5249')
-                      : $t('ui_gif_availability_could_not_be_checked_5290ae44')}
-                    title={gifPickerAvailable
-                      ? $t('ui_choose_a_gif_261f5249')
-                      : gifConfigurationError}
-                    aria-expanded={gifPickerOpen}
-                    onclick={() => {
-                      gifPickerOpen = !gifPickerOpen;
-                      emojiPickerOpen = false;
-                    }}>{$t('ui_gif_76c664ef')}</button
-                  >
-                {/if}
-                {#if !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
-                  <button
-                    bind:this={emojiTrigger}
-                    class="emoji-button"
-                    class:active={emojiPickerOpen}
-                    type="button"
-                    disabled={busy || !channelReady || !channel || !canSendMessages}
-                    aria-label={$t('ui_choose_an_emoji_or_sticker_b4c5df44')}
-                    title={$t('ui_emoji_and_stickers_d4c7b8e2')}
-                    aria-expanded={emojiPickerOpen}
-                    onclick={() => {
-                      emojiPickerOpen = !emojiPickerOpen;
+                      Boolean(editingMessage || nativeThreadComposer || selectedApplicationCommand)}
+                    onAttach={() => fileInput?.click()}
+                    onPoll={() => {
                       gifPickerOpen = false;
-                    }}>☺</button
-                  >
-                {/if}
-                {#if nativeThreadComposer || selectedApplicationCommand}
-                  <small class="composer-count"></small>
-                {:else if slowmodeRemaining > 0 && !count.overLimit}
-                  <small
-                    class="slowmode-indicator"
-                    role="status"
-                    title={$t('ui_slow_mode_is_active_25db08b6')}>⏱ {slowmodeRemaining}s</small
-                  >
-                {:else}
-                  <small class="composer-count" class:over-limit={count.overLimit}
-                    >{count.label}</small
-                  >
-                {/if}
-                <button
-                  class="send-button"
-                  disabled={busy ||
-                    count.overLimit ||
-                    (slowmodeRemaining > 0 &&
-                      !nativeThreadComposer &&
-                      !selectedApplicationCommand &&
-                      !/^\/thread(?:\s|$)/i.test(content.trim())) ||
-                    !channelReady ||
-                    !channel ||
-                    (!canSendMessages &&
-                      !nativeThreadComposer &&
-                      !selectedApplicationCommand &&
-                      !/^\/thread(?:\s|$)/i.test(content.trim())) ||
-                    uploads.some((item) => item.status === 'uploading') ||
-                    (nativeThreadComposer
-                      ? typeof commandOptionValues.name !== 'string' ||
-                        !commandOptionValues.name.trim() ||
-                        typeof commandOptionValues.message !== 'string' ||
-                        !commandOptionValues.message.trim()
-                      : selectedApplicationCommand
-                        ? !commandOptionsComplete(selectedApplicationCommand, commandOptionValues)
-                        : editingMessage
-                          ? !content.trim()
-                          : !content.trim() && !uploads.some((item) => item.status === 'ready'))}
-                  aria-label={$t('ui_send_message_93a26b1e')}
-                  title={$t('ui_send_message_93a26b1e')}
-                >
-                  <svg viewBox="0 0 24 24" aria-hidden="true">
-                    <path d="m4 4 17 8-17 8 3-7 8-1-8-1z" />
-                  </svg>
-                </button>
-              </form>
-              {#if commandNotice}<p class="composer-feature-warning" role="status">
-                  <span>{commandNotice}</span>
-                </p>{/if}
-              {#if gifConfigurationError}
-                <p class="composer-feature-warning" role="status">
-                  <span>{gifConfigurationError}</span>
+                      emojiPickerOpen = false;
+                      pollDialogOpen = true;
+                    }}
+                  />
+                  {#if nativeThreadComposer}
+                    <CommandOptionComposer
+                      commandName="thread"
+                      options={nativeThreadOptions}
+                      values={commandOptionValues}
+                      disabled={busy}
+                      onValueChange={(name, value) =>
+                        (commandOptionValues = { ...commandOptionValues, [name]: value })}
+                      onSubmit={() => void send()}
+                      onCancel={cancelCommandComposer}
+                    />
+                  {:else if selectedApplicationCommand}
+                    {@render applicationCommandFields(selectedApplicationCommand)}
+                  {:else}
+                    <div class="draft-field">
+                      <textarea
+                        use:draftFormatting={content}
+                        use:autosizeTextarea={{ value: content, maxHeight: 180 }}
+                        bind:this={composerInput}
+                        bind:value={content}
+                        oninput={composerChanged}
+                        onselect={syncComposerCursor}
+                        onclick={syncComposerCursor}
+                        onkeyup={syncComposerCursor}
+                        onkeydown={composerKeydown}
+                        onpaste={composerPaste}
+                        disabled={!channelReady || !channel}
+                        role="combobox"
+                        aria-autocomplete="list"
+                        aria-expanded={completionOpen}
+                        aria-controls={completionOpen ? 'guild-message-suggestions' : undefined}
+                        aria-activedescendant={completionOpen
+                          ? `guild-message-suggestions-option-${completionActive}`
+                          : undefined}
+                        aria-label={`Message ${channel?.name ?? 'channel'}`}
+                        placeholder={canSendMessages
+                          ? `Message #${channel?.name ?? 'channel'}`
+                          : usableApplicationCommands.length
+                            ? $t('ui_use_to_choose_an_app_command_e83ca31e')
+                            : $t('ui_use_thread_to_create_a_thread_3987e965')}
+                        aria-invalid={count.overLimit}
+                        rows="1"></textarea>
+                    </div>
+                    <FormattingMenu input={composerInput} />
+                  {/if}
+                  {#if (gifPickerAvailable || gifConfigurationError) && !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
+                    <button
+                      bind:this={gifTrigger}
+                      class="gif-button"
+                      class:active={gifPickerOpen}
+                      type="button"
+                      disabled={busy ||
+                        !channelReady ||
+                        !channel ||
+                        !canSendMessages ||
+                        !gifPickerAvailable}
+                      aria-label={gifPickerAvailable
+                        ? $t('ui_choose_a_gif_261f5249')
+                        : $t('ui_gif_availability_could_not_be_checked_5290ae44')}
+                      title={gifPickerAvailable
+                        ? $t('ui_choose_a_gif_261f5249')
+                        : gifConfigurationError}
+                      aria-expanded={gifPickerOpen}
+                      onclick={() => {
+                        gifPickerOpen = !gifPickerOpen;
+                        emojiPickerOpen = false;
+                      }}>{$t('ui_gif_76c664ef')}</button
+                    >
+                  {/if}
+                  {#if !editingMessage && !nativeThreadComposer && !selectedApplicationCommand}
+                    <button
+                      bind:this={emojiTrigger}
+                      class="emoji-button"
+                      class:active={emojiPickerOpen}
+                      type="button"
+                      disabled={busy || !channelReady || !channel || !canSendMessages}
+                      aria-label={$t('ui_choose_an_emoji_or_sticker_b4c5df44')}
+                      title={$t('ui_emoji_and_stickers_d4c7b8e2')}
+                      aria-expanded={emojiPickerOpen}
+                      onclick={() => {
+                        emojiPickerOpen = !emojiPickerOpen;
+                        gifPickerOpen = false;
+                      }}>☺</button
+                    >
+                  {/if}
+                  {#if nativeThreadComposer || selectedApplicationCommand}
+                    <small class="composer-count"></small>
+                  {:else if slowmodeRemaining > 0 && !count.overLimit}
+                    <small
+                      class="slowmode-indicator"
+                      role="status"
+                      title={$t('ui_slow_mode_is_active_25db08b6')}>⏱ {slowmodeRemaining}s</small
+                    >
+                  {:else}
+                    <small class="composer-count" class:over-limit={count.overLimit}
+                      >{count.label}</small
+                    >
+                  {/if}
                   <button
-                    type="button"
-                    disabled={gifConfigurationLoading}
-                    onclick={() => void refreshGifConfiguration()}
+                    class="send-button"
+                    disabled={busy ||
+                      count.overLimit ||
+                      (slowmodeRemaining > 0 &&
+                        !nativeThreadComposer &&
+                        !selectedApplicationCommand &&
+                        !/^\/thread(?:\s|$)/i.test(content.trim())) ||
+                      !channelReady ||
+                      !channel ||
+                      (!canSendMessages &&
+                        !nativeThreadComposer &&
+                        !selectedApplicationCommand &&
+                        !/^\/thread(?:\s|$)/i.test(content.trim())) ||
+                      uploads.some((item) => item.status === 'uploading') ||
+                      (nativeThreadComposer
+                        ? typeof commandOptionValues.name !== 'string' ||
+                          !commandOptionValues.name.trim() ||
+                          typeof commandOptionValues.message !== 'string' ||
+                          !commandOptionValues.message.trim()
+                        : selectedApplicationCommand
+                          ? !commandOptionsComplete(selectedApplicationCommand, commandOptionValues)
+                          : editingMessage
+                            ? !content.trim()
+                            : !content.trim() && !uploads.some((item) => item.status === 'ready'))}
+                    aria-label={$t('ui_send_message_93a26b1e')}
+                    title={$t('ui_send_message_93a26b1e')}
                   >
-                    {gifConfigurationLoading
-                      ? $t('ui_checking_ec963ffc')
-                      : $t('ui_retry_gif_check_b1062c5e')}
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <path d="m4 4 17 8-17 8 3-7 8-1-8-1z" />
+                    </svg>
                   </button>
-                </p>
+                </form>
+                {#if commandNotice}<p class="composer-feature-warning" role="status">
+                    <span>{commandNotice}</span>
+                  </p>{/if}
+                {#if gifConfigurationError}
+                  <p class="composer-feature-warning" role="status">
+                    <span>{gifConfigurationError}</span>
+                    <button
+                      type="button"
+                      disabled={gifConfigurationLoading}
+                      onclick={() => void refreshGifConfiguration()}
+                    >
+                      {gifConfigurationLoading
+                        ? $t('ui_checking_ec963ffc')
+                        : $t('ui_retry_gif_check_b1062c5e')}
+                    </button>
+                  </p>
+                {/if}
+                {#if gifPickerOpen}
+                  <GifPicker
+                    trigger={gifTrigger}
+                    browseEnabled={gifPickerEnabled}
+                    attachDisabled={busy ||
+                      !channelReady ||
+                      !channel ||
+                      !!editingMessage ||
+                      !!selectedApplicationCommand ||
+                      !canAttachFiles ||
+                      uploads.length >= 10}
+                    onAttach={(file) => void queueFiles([file])}
+                    onSelect={chooseGif}
+                    onClose={() => (gifPickerOpen = false)}
+                  />
+                {/if}
+                {#if emojiPickerOpen}
+                  <EmojiPicker
+                    trigger={emojiTrigger}
+                    customEmojis={pickerEmojis}
+                    stickers={pickerStickers}
+                    onSelect={chooseEmoji}
+                    onStickerSelect={chooseSticker}
+                    onClose={() => (emojiPickerOpen = false)}
+                  />
+                {/if}
+              {:else}
+                <div class="composer composer-disabled" role="note">
+                  <Icon name="lock" size={18} />
+                  <span
+                    >{channel?.encryption_state === 'rekeying'
+                      ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
+                      : threadRequiresE2EEActivation(channel)
+                        ? $t('ui_end_to_end_encryption_must_finish_activating__e8b41782')
+                        : channel?.archived
+                          ? $t('ui_this_thread_is_archived_9a952b5f')
+                          : channel?.locked
+                            ? $t('ui_this_post_has_been_locked_only_moderators_can_0fda33ee')
+                            : $t('ui_you_do_not_have_permission_to_send_messages_i_9fd7c47b')}</span
+                  >
+                </div>
               {/if}
-              {#if gifPickerOpen}
-                <GifPicker
-                  trigger={gifTrigger}
-                  browseEnabled={gifPickerEnabled}
-                  attachDisabled={busy ||
-                    !channelReady ||
-                    !channel ||
-                    !!editingMessage ||
-                    !!selectedApplicationCommand ||
-                    !canAttachFiles ||
-                    uploads.length >= 10}
-                  onAttach={(file) => void queueFiles([file])}
-                  onSelect={chooseGif}
-                  onClose={() => (gifPickerOpen = false)}
-                />
-              {/if}
-              {#if emojiPickerOpen}
-                <EmojiPicker
-                  trigger={emojiTrigger}
-                  customEmojis={pickerEmojis}
-                  stickers={pickerStickers}
-                  onSelect={chooseEmoji}
-                  onStickerSelect={chooseSticker}
-                  onClose={() => (emojiPickerOpen = false)}
-                />
-              {/if}
-            {:else}
-              <div class="composer composer-disabled" role="note">
-                <Icon name="lock" size={18} />
-                <span
-                  >{channel?.encryption_state === 'rekeying'
-                    ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
-                    : threadRequiresE2EEActivation(channel)
-                      ? $t('ui_end_to_end_encryption_must_finish_activating__e8b41782')
-                      : channel?.archived
-                        ? $t('ui_this_thread_is_archived_9a952b5f')
-                        : channel?.locked
-                          ? $t('ui_this_post_has_been_locked_only_moderators_can_0fda33ee')
-                          : $t('ui_you_do_not_have_permission_to_send_messages_i_9fd7c47b')}</span
-                >
-              </div>
             {/if}
           </footer>
           {#if pinsOpen && canReadMessageHistory}

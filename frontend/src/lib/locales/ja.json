@@ -1,4 +1,6 @@
 {
+  "proxyReadOnly": "ここではこの会話は読み取り専用です。",
+  "proxyDraftNotice": "テキストのみ送信できます。移動すると未送信のメッセージは消えます。",
   "formatLink": "リンクを追加",
   "editMessageLink": "リンクを編集",
   "messageLinkText": "表示するテキスト",
