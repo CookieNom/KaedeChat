@@ -2118,6 +2118,7 @@ async def final_remote_cache_for_capability(
     local_domain: str,
     message_ref: tuple[int, str] | None = None,
     conversation_ref: tuple[int, str] | None = None,
+    guild_history: bool = False,
 ) -> RemoteMediaCache:
     """Order capability minting against authoritative delete and PhotoDNA.
 
@@ -2148,6 +2149,7 @@ async def final_remote_cache_for_capability(
         attachment_id=attachment_id,
         message_ref=message_ref,
         conversation_ref=conversation_ref,
+        guild_history=guild_history,
         local_domain=local_domain,
     )
     if (
@@ -2185,6 +2187,7 @@ async def require_remote_media_binding_live(
     message_ref: tuple[int, str] | None,
     conversation_ref: tuple[int, str] | None,
     local_domain: str,
+    guild_history: bool = False,
 ) -> None:
     """Revalidate the carrier after the remote-cache deletion fence."""
 
@@ -2228,13 +2231,31 @@ async def require_remote_media_binding_live(
         )
     else:
         room_ref = None
-        # Attachment-less access is supported only for an authenticated DM
-        # authority history capability. Ordinary live media always has a
-        # replicated Attachment carrier to revalidate.
+        # Attachment-less access requires an authenticated, revalidated
+        # history capability. Live media still requires a local carrier.
         if conversation_ref is None or message_ref is None:
             raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
 
-    if conversation_ref is not None:
+    if guild_history:
+        if conversation_ref is None or message_ref is None or conversation_ref[1] != message_ref[1]:
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+        current = await session.get(Channel, conversation_ref, populate_existing=True)
+        if (
+            current is None
+            or current.guild_id is None
+            or current.guild_domain is None
+            or current.unavailable
+        ):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+        room_ref = ("guild", current.guild_id, current.guild_domain)
+        retained = await session.get(Message, message_ref, populate_existing=True)
+        if retained is not None and (
+            retained.deleted_at is not None
+            or retained.safety_state
+            or (retained.channel_id, retained.channel_domain) != conversation_ref
+        ):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+    elif conversation_ref is not None:
         conversation = await session.get(
             DMConversation,
             conversation_ref,
@@ -2347,6 +2368,8 @@ async def cache_remote_media(
     digest_builder = hashlib.sha256()
     prefix = bytearray()
     federation_query = remote_media_federation_query(dm_history_scope, requester)
+    if guild_context and dm_history_scope is not None and federation_query is not None:
+        federation_query["guild_history"] = "true"
 
     try:
         try:
@@ -2731,6 +2754,7 @@ async def cache_remote_media(
                 attachment_id=attachment_id,
                 message_ref=message_ref,
                 conversation_ref=(dm_history_scope[0] if dm_history_scope is not None else None),
+                guild_history=guild_context and dm_history_scope is not None,
                 local_domain=settings.domain,
             )
             await acquire_remote_photodna_lock(session, origin_domain, attachment_id)
@@ -3333,12 +3357,80 @@ async def authorized_dm_history_media(
     settings: Settings = Depends(get_settings),
     snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> RedirectResponse:
+    return await _authorized_history_media(
+        conversation_ref,
+        message_ref,
+        attachment_ref,
+        response_status,
+        expires,
+        token,
+        variant,
+        auth,
+        session,
+        redis,
+        settings,
+        snowflake,
+        guild_history=False,
+    )
+
+
+@router.get(
+    "/api/v1/channels/{conversation_ref}/history-media/{message_ref}/{attachment_ref}/{variant}"
+)
+async def authorized_guild_history_media(
+    conversation_ref: EntityRef,
+    message_ref: EntityRef,
+    attachment_ref: EntityRef,
+    response_status: Response,
+    expires: int = Query(ge=0),
+    token: str = Query(min_length=40, max_length=48),
+    variant: str = Path(
+        pattern=r"^(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$"
+    ),
+    auth: AuthenticatedUser = Depends(require_user),
+    session: AsyncSession = Depends(get_session),
+    redis: Redis = Depends(get_redis),
+    settings: Settings = Depends(get_settings),
+    snowflake: SnowflakeGenerator = Depends(get_snowflake),
+) -> RedirectResponse:
+    return await _authorized_history_media(
+        conversation_ref,
+        message_ref,
+        attachment_ref,
+        response_status,
+        expires,
+        token,
+        variant,
+        auth,
+        session,
+        redis,
+        settings,
+        snowflake,
+        guild_history=True,
+    )
+
+
+async def _authorized_history_media(
+    conversation_ref: EntityRef,
+    message_ref: EntityRef,
+    attachment_ref: EntityRef,
+    response_status: Response,
+    expires: int,
+    token: str,
+    variant: str,
+    auth: AuthenticatedUser,
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    snowflake: SnowflakeGenerator,
+    *,
+    guild_history: bool,
+) -> RedirectResponse:
     """Stream old authority-page media through the user's authenticated home."""
 
     conversation_key = conversation_ref.resolve(settings.domain)
     message_key = message_ref.resolve(settings.domain)
     attachment_key = attachment_ref.resolve(settings.domain)
-    conversation = await session.get(DMConversation, conversation_key)
     capability_status = history_media_capability_status(
         settings,
         conversation_ref=conversation_key,
@@ -3348,25 +3440,60 @@ async def authorized_dm_history_media(
         expires=expires,
         token=token,
     )
-    if (
-        conversation is None
-        or conversation.authority_domain == settings.domain
-        or message_key[1] != attachment_key[1]
-        or attachment_key[1] == settings.domain
-        or capability_status == "invalid"
-    ):
+    if capability_status == "invalid" or attachment_key[1] == settings.domain:
         raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
-    participant = await session.get(
-        DMParticipant,
-        (
-            conversation.id,
-            conversation.origin_domain,
-            auth.user.id,
-            auth.user.origin_domain,
-        ),
-    )
-    if participant is None:
-        raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+
+    async def authorize_guild_attachment() -> None:
+        from app.federation.guild_pages import read_gap
+
+        access = await load_channel_access(session, settings, auth.user, conversation_ref)
+        if (
+            access.guild is None
+            or access.guild.origin_domain == settings.domain
+            or message_key[1] != access.guild.origin_domain
+        ):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+        rows = await read_gap(
+            session,
+            settings,
+            access.guild,
+            access.channel,
+            auth.user,
+            [],
+            None,
+            None,
+            message_ref,
+            1,
+        )
+        if not rows or str(rows[0]["id"]) != str(message_key[0]):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+        files = rows[0].get("attachments")
+        if not isinstance(files, list) or not any(
+            isinstance(item, dict)
+            and (str(item.get("id")), item.get("origin_domain"))
+            == (str(attachment_key[0]), attachment_key[1])
+            for item in files
+        ):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+
+    if guild_history:
+        await authorize_guild_attachment()
+        # Release the room fence before fetching or scanning remote bytes.
+        await session.commit()
+    else:
+        conversation = await session.get(DMConversation, conversation_key)
+        if (
+            conversation is None
+            or conversation.authority_domain == settings.domain
+            or message_key[1] != attachment_key[1]
+        ):
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
+        participant = await session.get(
+            DMParticipant,
+            (conversation.id, conversation.origin_domain, auth.user.id, auth.user.origin_domain),
+        )
+        if participant is None:
+            raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
 
     origin_domain = attachment_key[1]
     attachment_id = attachment_key[0]
@@ -3384,7 +3511,9 @@ async def authorized_dm_history_media(
             "GET",
             origin_domain,
             f"/_kaede/v1/media/{attachment_id}/{variant}/authorize",
+            guild_context=guild_history,
             query={
+                **({"guild_history": "true"} if guild_history else {}),
                 "conversation_id": str(conversation_key[0]),
                 "conversation_domain": conversation_key[1],
                 "message_id": str(message_key[0]),
@@ -3440,6 +3569,7 @@ async def authorized_dm_history_media(
                         attachment_id=attachment_id,
                         variant=variant,
                         dm_history_scope=(conversation_key, message_key),
+                        guild_context=guild_history,
                         requester=(auth.user.id, auth.user.origin_domain),
                         encrypted_transport=(
                             authorization.headers.get("X-Kaede-Media-Encryption") == "e2ee"
@@ -3450,8 +3580,11 @@ async def authorized_dm_history_media(
                     )
     if cached is None:
         raise RuntimeError("remote history media cache write did not converge")
+    if guild_history:
+        await authorize_guild_attachment()
     cached = await final_remote_cache_for_capability(
         session,
+        guild_history=guild_history,
         origin_domain=origin_domain,
         attachment_id=attachment_id,
         variant=variant,
@@ -3481,6 +3614,7 @@ async def authorized_dm_history_media(
         response.headers["Content-Location"] = history_media_path(
             settings,
             conversation_ref=conversation_key,
+            guild_channel=guild_history,
             message_ref=message_key,
             attachment_ref=attachment_key,
             variant=variant,

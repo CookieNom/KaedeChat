@@ -140,6 +140,12 @@ describe('federated history media paths', () => {
     const path =
       '/api/v1/dms/43@home.example/history-media/50@remote.example/60@remote.example/original?expires=1787961600&token=abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNO';
     expect(attachmentMediaPath('remote.example', '60', 'original', path)).toBe(path);
+    const guild = path
+      .replace('/dms/', '/channels/')
+      .replace('50@remote.example', '50@home.example');
+    expect(attachmentMediaPath('remote.example', '60', 'original', guild)).toBe(guild);
+    const wrongHome = guild.replace('50@home.example', '50@remote.example');
+    expect(attachmentMediaPath('remote.example', '60', 'original', wrongHome)).not.toBe(wrongHome);
   });
 
   it('uses only a matching H.264 grant for a history video', () => {

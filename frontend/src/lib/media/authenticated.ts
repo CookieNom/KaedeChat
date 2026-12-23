@@ -335,7 +335,7 @@ export function dmHistoryAttachmentMediaPath(
   if (!isSafeSameOriginMediaPath(value)) return null;
   const parsed = new URL(value, 'https://kaede.invalid');
   const match =
-    /^\/api\/v1\/dms\/([^/]+)\/history-media\/([^/]+)\/([^/]+)\/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$/u.exec(
+    /^\/api\/v1\/(?:dms|channels)\/([^/]+)\/history-media\/([^/]+)\/([^/]+)\/(original|thumbnail_128|thumbnail_512|thumbnail_1024|poster|h264)$/u.exec(
       parsed.pathname
     );
   if (!match || match[4] !== variant || parsed.hash) return null;
@@ -348,7 +348,9 @@ export function dmHistoryAttachmentMediaPath(
     !conversation ||
     !message ||
     !attachment ||
-    message.origin_domain !== attachment.origin_domain ||
+    (parsed.pathname.startsWith('/api/v1/channels/')
+      ? message.origin_domain !== conversation.origin_domain
+      : message.origin_domain !== attachment.origin_domain) ||
     attachment.id !== attachmentId ||
     attachment.origin_domain !== originDomain ||
     [...parsed.searchParams.keys()].some((key) => key !== 'expires' && key !== 'token') ||

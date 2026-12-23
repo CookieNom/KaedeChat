@@ -213,6 +213,7 @@ def history_media_path(
     attachment_ref: tuple[int, str],
     variant: str = "original",
     now: datetime | None = None,
+    guild_channel: bool = False,
 ) -> str:
     expires = int((now or datetime.now(UTC)).timestamp()) + DM_HISTORY_MEDIA_CAPABILITY_SECONDS
     signature = _history_media_signature(
@@ -223,8 +224,9 @@ def history_media_path(
         variant=variant,
         expires=expires,
     )
+    kind = "channels" if guild_channel else "dms"
     return (
-        f"/api/v1/dms/{conversation_ref[0]}@{conversation_ref[1]}/history-media/"
+        f"/api/v1/{kind}/{conversation_ref[0]}@{conversation_ref[1]}/history-media/"
         f"{message_ref[0]}@{message_ref[1]}/{attachment_ref[0]}@{attachment_ref[1]}/"
         f"{variant}?expires={expires}&token={signature}"
     )

@@ -9173,10 +9173,11 @@ async def _federation_media_attachment(
     variant: str,
     *,
     expected_conversation: tuple[int, str] | None = None,
+    guild_history: bool = False,
     expected_message: tuple[int, str] | None = None,
     requester: tuple[int, str] | None = None,
 ) -> Attachment:
-    """Authorize media and optionally bind it to an exact DM history assertion."""
+    """Authorize media and optionally bind it to one exact history assertion."""
 
     from app.safety.media_access import safety_blocked
 
@@ -9221,12 +9222,40 @@ async def _federation_media_attachment(
     )
     if conversation is not None and conversation.type == "group" and requester is None:
         raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
+    if guild_history:
+        if (
+            requester is None
+            or expected_conversation is None
+            or expected_message is None
+            or channel.guild_id is None
+        ):
+            raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
+        require_guild_federation_access(principal)
+        # A third-party uploader retains the binding between its own media
+        # and the authoritative channel. The guild home separately checks
+        # that this requester can still retrieve the message.
+        actor = await session.get(User, requester)
+        if actor is None or requester[1] != principal.origin:
+            raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
+        authorized_channel = await Page(
+            channel.guild_id,
+            channel.id,
+            channel.origin_domain,
+            actor.id,
+            actor.origin_domain,
+            "around",
+            expected_message[0],
+            1,
+            "",
+        ).authorize(session, settings, actor)
+        if channel.origin_domain == settings.domain and not authorized_channel.remote_history_reads:
+            raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
     if (expected_conversation is not None or expected_message is not None) and (
         expected_conversation is None
         or expected_message is None
         or (attachment.message_id, attachment.message_domain) != expected_message
         or (message.channel_id, message.channel_domain) != expected_conversation
-        or channel.guild_id is not None
+        or (channel.guild_id is not None) != guild_history
     ):
         raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
     authorized = False
@@ -9339,7 +9368,7 @@ async def _federation_media_attachment(
         or (refreshed_attachment.message_id, refreshed_attachment.message_domain)
         != expected_message
         or (refreshed_message.channel_id, refreshed_message.channel_domain) != expected_conversation
-        or refreshed_channel.guild_id is not None
+        or (refreshed_channel.guild_id is not None) != guild_history
     ):
         raise HTTPException(status_code=404, detail={"code": "KAED_MEDIA_NOT_FOUND"})
     if refreshed_channel.guild_id is None:
@@ -9420,6 +9449,7 @@ async def federation_dm_history_media_authorize(
     message_domain: str | None = Query(default=None, min_length=1, max_length=253),
     requester_id: int | None = Query(default=None, ge=0, le=MAX_SNOWFLAKE),
     requester_domain: str | None = Query(default=None, min_length=1, max_length=253),
+    guild_history: bool = False,
     principal: FederationPrincipal = Depends(authenticate_federation),
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
@@ -9462,6 +9492,7 @@ async def federation_dm_history_media_authorize(
         variant,
         expected_conversation=scope[0],
         expected_message=scope[1],
+        guild_history=guild_history,
         requester=requester,
     )
     response = Response(
@@ -9485,6 +9516,7 @@ async def federation_media_get(
     message_domain: str | None = Query(default=None, min_length=1, max_length=253),
     requester_id: int | None = Query(default=None, ge=0, le=MAX_SNOWFLAKE),
     requester_domain: str | None = Query(default=None, min_length=1, max_length=253),
+    guild_history: bool = False,
     principal: FederationPrincipal = Depends(authenticate_federation),
     session: AsyncSession = Depends(get_session),
     redis: Redis = Depends(get_redis),
@@ -9525,6 +9557,7 @@ async def federation_media_get(
         variant,
         expected_conversation=scope[0] if scope is not None else None,
         expected_message=scope[1] if scope is not None else None,
+        guild_history=guild_history,
         requester=requester,
     )
     bucket = settings.media_attachments_bucket

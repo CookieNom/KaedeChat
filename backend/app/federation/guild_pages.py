@@ -23,6 +23,7 @@ from app.core.settings import Settings
 from app.core.types import MAX_SNOWFLAKE, EntityRef
 from app.db.models import Channel, E2EEControlRecord, Guild, Message, User
 from app.federation.client import signed_request
+from app.federation.dm_history import history_media_path
 from app.federation.history import _validate_history_message
 from app.federation.network import (
     FederationNetworkError,
@@ -259,6 +260,22 @@ def validate_page(
                 attachment.pop(field, None)
             if attachment.get("encryption_mode", "plaintext") != channel.encryption_mode:
                 raise ValueError("attachment encryption mismatch")
+            attachment_ref = (int(attachment["id"]), str(attachment["origin_domain"]))
+            if attachment_ref[1] != settings.domain:
+                for variant, key in (
+                    ("original", "history_media_url"),
+                    ("h264", "history_h264_url"),
+                ):
+                    if variant == "h264" and "h264" not in attachment["variants"]:
+                        continue
+                    attachment[key] = history_media_path(
+                        settings,
+                        conversation_ref=(page.channel_id, page.origin),
+                        message_ref=(identifier, page.origin),
+                        attachment_ref=attachment_ref,
+                        variant=variant,
+                        guild_channel=True,
+                    )
         body["history_transient"] = True
         for field in (
             "history_author",

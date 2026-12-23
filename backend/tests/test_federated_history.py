@@ -1455,10 +1455,29 @@ def test_interactive_page_binds_request_range_and_encryption(direction, delta):
         type=0, created_floor_id=1, encryption_mode="plaintext", encryption_policy_generation=0
     )
     response = {"request": page.binding(), "messages": [raw]}
+    raw["attachments"] = [
+        {
+            "id": "40",
+            "origin_domain": "home.example",
+            "filename": "pixel.png",
+            "content_type": "image/png",
+            "size": 68,
+            "width": 1,
+            "height": 1,
+            "scan_status": "clean",
+            "encryption_mode": "plaintext",
+            "history_media_url": "https://untrusted.example/object",
+        }
+    ]
     result = validate_page(response, page, channel, settings())
     assert [item["id"] for item in result] == [str(mid)]
     assert "history_author" not in result[0]
     assert result[0]["history_transient"] is True
+    path = result[0]["attachments"][0]["history_media_url"]
+    assert path.startswith(
+        f"/api/v1/channels/30@home.example/history-media/{mid}@home.example/40@home.example/original?"
+    )
+
     for change in ({"actor_id": 8}, {"nonce": "m" * 32}, {"channel_id": 31}, {"cursor": mid + 2}):
         with pytest.raises(ValueError):
             validate_page(response, replace(page, **change), channel, settings())
