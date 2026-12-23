@@ -139,7 +139,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	restored.SubnetPool = "10.222.8.0/21"
 	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil)
 	if name != "" {
-		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "releases", "*", "recovery.yaml"))
+		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml"))
 		if len(files) == 1 {
 			target := &compose.Project{Name: name, File: files[0]}
 			defer cleanup(target)

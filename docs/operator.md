@@ -531,7 +531,12 @@ kaedectl config validate --output json
 The credential file must belong to the operator, have mode 0600, and contain
 the exact credential without an added newline. Skip the two KLIPY commands to
 leave GIF search off. Rerun `kaedectl plan` with the selected release after an
-edit. A deployment is still pending until it succeeds.
+edit. Use the same release, cluster and network flags with `kaedectl deploy
+--yes`. The installer compares the previous revision with the new settings,
+runs preflight and restarts affected application services. Keep earlier
+revisions for rollback. Changes to storage, shared internal credentials,
+pool assignments or the deployment target need a separate migration. A failed
+rollout leaves the edit pending. Check `kaedectl status` before retrying.
 
 ### Service keys and optional Infisical sync
 
@@ -1029,6 +1034,33 @@ For development, create the empty node with `make dev-cluster`, run
 same `.env` and stop the old project first so its ports are free.
 
 ## Upgrade and rollback
+
+### Signed server releases
+
+Keep the installed release directory including its signed channel and
+`migrations.json`. Apply pending edits first. For a compatible application
+update, supply a verified backup of the installed revision from the past
+24 hours. Include the same target, mirror and network flags used at install.
+
+```sh
+kaedectl upgrade --from-release "$CURRENT/release.json" \
+  --release "$NEXT/release.json" --server-version "$VERSION" \
+  --backup "$ARCHIVE" --identity "$IDENTITY" --yes
+```
+
+For bundled Production, include `--cluster TARGET.json`. If the capacity
+reporter image changes, schedule downtime and add `--maintenance`. In that
+mode use a **new** backup path in a private directory. Configure the matching
+age recipient or pass `--recipient`. The installer stops writers and verifies
+the new archive before restarting storage pods. This does not authorize
+database engine changes, incompatible migrations or queue protocol changes.
+Managed platforms and Infisical bindings need a separate maintenance plan.
+
+Use `kaedectl rollback` with the currently installed release as the source
+and the compatible older release as the target. This switches application
+images without reverting database changes. If maintenance fails, keep the
+edge closed, inspect `kaedectl status` and verify the recovery set before
+resuming writes. Restore into an isolated target if data recovery is needed.
 
 ### Optional automatic updates
 

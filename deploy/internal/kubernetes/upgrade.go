@@ -26,7 +26,7 @@ func Workloads(items []Object) []Object {
 	return out
 }
 
-func (c *Client) oneOff(ctx context.Context, role string, template Object) (string, error) {
+func (c *Client) oneOff(ctx context.Context, role string, template Object, command ...string) (string, error) {
 	if template == nil {
 		return "", errors.New("missing upgrade job")
 	}
@@ -40,6 +40,16 @@ func (c *Client) oneOff(ctx context.Context, role string, template Object) (stri
 	var job Object
 	if err = json.Unmarshal(b, &job); err != nil {
 		return "", err
+	}
+	if len(command) > 0 {
+		pod := job["spec"].(Object)["template"].(Object)["spec"].(Object)
+		containers, _ := pod["containers"].([]any)
+		if len(containers) != 1 {
+			return "", errors.New("unexpected job containers")
+		}
+		container := containers[0].(Object)
+		container["command"] = command
+		delete(container, "args")
 	}
 	var id [8]byte
 	if _, err = rand.Read(id[:]); err != nil {
@@ -133,7 +143,11 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 			if err = journal(op, after); err != nil {
 				return err
 			}
-			if _, err = c.oneOff(op, "migrate", next[Resource{"Job", "migrate"}]); err != nil {
+			command, err := target.MigrationCommand(baseline)
+			if err != nil {
+				return err
+			}
+			if _, err = c.oneOff(op, "migrate", next[Resource{"Job", "migrate"}], command...); err != nil {
 				return err
 			}
 			if !c.Ready(op) {

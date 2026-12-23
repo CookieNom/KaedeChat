@@ -66,7 +66,12 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 		if err = after.Record(path); err != nil {
 			return err
 		}
-		if err = p.run(ctx, "migration", "run", "--rm", "--no-deps", "-T", "migrate"); err != nil {
+		command, err := target.MigrationCommand(baseline)
+		if err != nil {
+			return err
+		}
+		args := append([]string{"run", "--rm", "--no-deps", "-T", "migrate"}, command...)
+		if err = p.run(ctx, "migration", args...); err != nil {
 			return err
 		}
 		if !old.Ready(ctx) {

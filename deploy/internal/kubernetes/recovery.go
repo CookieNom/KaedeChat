@@ -157,18 +157,23 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 		if pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" || pod.Metadata.Labels["kaede-recovery"] == "true" {
 			continue
 		}
-		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav"}, pod.Metadata.Labels["app"]) {
+		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "loki"}, pod.Metadata.Labels["app"]) {
 			return errors.New("writers have not stopped")
 		}
 	}
 	return nil
 }
 
-func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, work func(context.Context) error) error {
+func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work func(context.Context) error) error {
 	return c.WithLease(ctx, func(op context.Context) error {
 		release, err := c.Release(op)
 		if err != nil || release["revision"] != revision || release["inventory"] != digest || revision == "" {
 			return errors.New("cluster release differs from deployed snapshot")
+		}
+		if prepare != nil {
+			if err = prepare(op); err != nil {
+				return err
+			}
 		}
 		data, err := c.run(op, nil, "get", "deployments", "-o", "json")
 		var list struct{ Items []deployment }

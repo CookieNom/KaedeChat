@@ -207,6 +207,16 @@ func build(s *config.Snapshot, opt Options) (*Project, *builder, error) {
 	} else if !os.IsNotExist(err) {
 		return nil, nil, err
 	}
+	// A partial copy must never select fresh volumes for an existing
+	// installation, even during a retry of the very first deployment.
+	if p.Name == "" {
+		for _, pending := range []bool{false, true} {
+			d, err := config.ReadDeployment(path, pending)
+			if err != nil || d != nil {
+				return nil, nil, errors.New("missing Compose project identity, recover the original installation state")
+			}
+		}
+	}
 	return p, b, nil
 }
 

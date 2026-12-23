@@ -16,7 +16,8 @@ import (
 func (o *options) transition(rollback bool) *cobra.Command {
 	var f targetFlags
 	var from, archive, identity string
-	var auto bool
+	var auto, maintenance bool
+	var recipient string
 	name := "upgrade"
 	if rollback {
 		name = "rollback"
@@ -24,6 +25,12 @@ func (o *options) transition(rollback bool) *cobra.Command {
 	cmd := &cobra.Command{Use: name, Short: "Switch between verified compatible application releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if (!o.yes && !auto) || f.local != "" || from == "" || archive == "" || identity == "" || f.manifest == "" {
 			return errors.New("require signed --from-release and --release, --server-version, --backup, --identity and confirmation")
+		}
+		if maintenance && (auto || f.cluster == "" || f.platform != "" || f.infisical != "") {
+			return errors.New("maintenance requires manual confirmation and a bundled Production cluster")
+		}
+		if !maintenance && recipient != "" {
+			return errors.New("--recipient requires --maintenance")
 		}
 		ctx := cmd.Context()
 		return config.WithSnapshot(o.path, func(s *config.Snapshot) error {
@@ -66,9 +73,11 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			receipt, err := backup.Verify(archive, identity)
-			if err != nil || !currentBackup(receipt.Manifest, *d, s.Config.Domain, time.Now()) {
-				return errors.New("verify a recovery set for this installation created within the last 24 hours")
+			if !maintenance {
+				receipt, err := backup.Verify(archive, identity)
+				if err != nil || !currentBackup(receipt.Manifest, *d, s.Config.Domain, time.Now()) {
+					return errors.New("verify a recovery set for this installation created within the last 24 hours")
+				}
 			}
 			after := *d
 			after.Version = next.Version
@@ -110,6 +119,13 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if maintenance {
+					m := kubernetes.Maintenance{Previous: items, Desired: desired, Before: *d, After: after, Source: old, Target: next, Baseline: baseline, Rollback: rollback}
+					if err = backup.Maintain(ctx, s, o.path, archive, recipient, identity, client, m); err != nil {
+						return err
+					}
+					return o.report(cmd, s, "Deployed")
+				}
 				if err = client.Upgrade(ctx, items, desired, *d, after, next, baseline, rollback, func(op context.Context, state config.Deployment) error {
 					if err := op.Err(); err != nil {
 						return err
@@ -123,8 +139,10 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		})
 	}}
 	f.bind(cmd)
+	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop bundled Production writers and verify a new recovery set before restarting capacity reporters")
+	cmd.Flags().StringVar(&recipient, "recipient", "", "age recipient for a new maintenance backup")
 	cmd.Flags().StringVar(&from, "from-release", "", "installed release.json with its signed channel and migrations.json")
-	cmd.Flags().StringVar(&archive, "backup", "", "recent recovery set for the installed revision")
+	cmd.Flags().StringVar(&archive, "backup", "", "recent recovery set or a new destination with --maintenance")
 	cmd.Flags().StringVar(&identity, "identity", "", "private recovery identity file")
 	if !rollback {
 		cmd.Flags().BoolVar(&auto, "auto", false, "apply only compatible signed upgrades")

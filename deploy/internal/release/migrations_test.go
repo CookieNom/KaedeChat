@@ -14,6 +14,14 @@ func TestOnlinePlanBoundary(t *testing.T) {
 	if err := p.CheckOnline(baseline, []byte(valid)); err != nil {
 		t.Fatal(err)
 	}
+	m := Manifest{MigrationSHA256: p.Target, Paths: []MigrationPath{p}}
+	command, err := m.MigrationCommand(baseline)
+	if err != nil || strings.Join(command, " ") != "alembic -x online=true -x approved=b,c upgrade head" {
+		t.Fatal("unbounded online migration")
+	}
+	if _, err = m.MigrationCommand([]byte("different")); err == nil {
+		t.Fatal("approved wrong baseline")
+	}
 	for _, bad := range []string{"", valid + valid, strings.Replace(valid, "online", "maintenance", 1), strings.Replace(valid, `"b","c"`, `"c","b"`, 1), strings.Replace(valid, "1,", "2,", 1), strings.Replace(valid, p.Target, p.Baseline, 1), strings.Replace(valid, "{", `{"mode":"maintenance",`, 1), strings.Replace(valid, `"reason":"",`, "", 1)} {
 		if p.CheckOnline(baseline, []byte(bad)) == nil {
 			t.Fatal("accepted incompatible output")

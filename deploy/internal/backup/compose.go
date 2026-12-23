@@ -147,7 +147,44 @@ func Create(ctx context.Context, path, destination, recipient, offsite string, s
 // Kubernetes lease, before any stopped writer is allowed to restart.
 func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
-	err := config.WithSnapshot(path, func(s *config.Snapshot) (result error) {
+	err := config.WithSnapshot(path, func(s *config.Snapshot) error {
+		var err error
+		receipt, err = createLocked(ctx, s, path, destination, recipient, offsite, stayStopped, client, nil, handoff)
+		return err
+	})
+	return receipt, err
+}
+
+// Maintain runs under the caller's configuration lock. The lease spans
+// preflight, writer shutdown, capture, recovery verification and rollout.
+func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipient, identity string, client *kubernetes.Client, m kubernetes.Maintenance) error {
+	if client == nil || m.Before.Project != client.Identity() || m.Before.Profile != "production" {
+		return errors.New("select the installed Production cluster")
+	}
+	if recipient == "" {
+		recipient = s.Config.BackupRecipient
+	}
+	if recipient == "" {
+		return errors.New("missing backup recipient")
+	}
+	if err := CheckIdentity(path, recipient, identity); err != nil {
+		return err
+	}
+	_, err := createLocked(ctx, s, path, destination, recipient, "", true, client, func(op context.Context) error {
+		return client.PrepareMaintenance(op, m)
+	}, func(op context.Context, saved Receipt) error {
+		check, e := Verify(saved.Path, identity)
+		if e != nil || check.SHA256 != saved.SHA256 || check.Manifest.Deployment != m.Before {
+			return errors.New("fresh recovery set failed verification, writers remain stopped")
+		}
+		return client.ResumeMaintenance(op, m, path)
+	})
+	return err
+}
+
+func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
+	var receipt Receipt
+	err := func() (result error) {
 		state := Status{State: "running", Started: time.Now().UTC()}
 		if err := state.record(path); err != nil {
 			return err
@@ -257,7 +294,7 @@ func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsit
 				secrets = catalog.LegacyEnvironment("api", raw)
 				revision, digest = record.Release["revision"], record.Release["inventory"]
 			}
-			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, func(op context.Context) error {
+			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, prepare, func(op context.Context) error {
 				if err := capture(cluster{client, op}); err != nil {
 					return err
 				}
@@ -286,18 +323,38 @@ func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsit
 			return resume()
 		}
 		return nil
-	})
+	}()
 	return receipt, err
 }
 
 // Isolate builds a separate model. No public ports, egress, arbitrary host
 // paths, workers, scheduler, bootstrap command or production edge survive.
 func isolate(p *compose.Project) error {
+	// Keep the standalone drill model outside the immutable release. All
+	// paths remain relative so the whole installation can move as one.
+	releaseDir := filepath.Dir(p.File)
+	stateDir := filepath.Join(filepath.Dir(filepath.Dir(releaseDir)), "state")
+	relative := func(value any) (string, error) {
+		name, ok := value.(string)
+		if !ok || filepath.IsAbs(name) {
+			return "", errors.New("unexpected recovery mount")
+		}
+		path, err := filepath.Rel(stateDir, filepath.Join(releaseDir, name))
+		return filepath.ToSlash(path), err
+	}
 	var doc map[string]any
 	if err := yaml.Unmarshal(p.YAML, &doc); err != nil {
 		return err
 	}
 	services := doc["services"].(map[string]any)
+	for _, v := range doc["secrets"].(map[string]any) {
+		ref := v.(map[string]any)
+		path, err := relative(ref["file"])
+		if err != nil {
+			return err
+		}
+		ref["file"] = path
+	}
 	for name, value := range services {
 		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "storage-init", "api"}, name) {
 			delete(services, name)
@@ -312,6 +369,20 @@ func isolate(p *compose.Project) error {
 			service["profiles"] = []string{"recovery"}
 			service["command"] = []string{"false"}
 		}
+		for section, key := range map[string]string{"env_file": "path", "volumes": "source"} {
+			mounts, _ := service[section].([]any)
+			for _, entry := range mounts {
+				mount, ok := entry.(map[string]any)
+				if !ok || section == "volumes" && mount["type"] != "bind" {
+					continue
+				}
+				path, err := relative(mount[key])
+				if err != nil {
+					return err
+				}
+				mount[key] = path
+			}
+		}
 	}
 	for _, network := range doc["networks"].(map[string]any) {
 		network.(map[string]any)["internal"] = true
@@ -320,8 +391,13 @@ func isolate(p *compose.Project) error {
 	if err != nil {
 		return err
 	}
-	p.File = filepath.Join(filepath.Dir(p.File), "recovery.yaml")
-	return os.WriteFile(p.File, data, 0600)
+	p.File = filepath.Join(stateDir, "recovery.yaml")
+	file, err := config.CreatePrivate(p.File)
+	if err != nil {
+		return err
+	}
+	_, err = file.Write(data)
+	return errors.Join(err, file.Close())
 }
 
 func (p project) load(dir string) error {

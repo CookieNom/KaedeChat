@@ -240,6 +240,17 @@ func decodeManifest(raw []byte, version string, policy Policy) (*Manifest, error
 	return &m, nil
 }
 
+// MigrationCommand passes only revisions named by the verified release to
+// Alembic. The database runner independently checks its actual pending heads.
+func (m Manifest) MigrationCommand(previous []byte) ([]string, error) {
+	for _, p := range m.Paths {
+		if p.Baseline == hash(previous) && p.Target == m.MigrationSHA256 && p.Revisions != nil {
+			return []string{"alembic", "-x", "online=true", "-x", "approved=" + strings.Join(p.Revisions, ","), "upgrade", "head"}, nil
+		}
+	}
+	return nil, errors.New("no signed migration path from this installation")
+}
+
 func (m Manifest) UpgradePath(installed string, previous, report []byte) error {
 	if !atLeast(installed, m.MinimumUpgrade) || atLeast(installed, m.Version) {
 		return errors.New("unsupported upgrade source or downgrade")

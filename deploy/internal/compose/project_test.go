@@ -73,11 +73,34 @@ func TestPrepare(t *testing.T) {
 	if err != nil || clone.Name == q.Name {
 		t.Fatal("same named checkouts shared volumes", err)
 	}
+	// Access by absolute --config from outside the checkout must still
+	// resolve the original volume namespace and relative secret paths.
+	d := deployment(after)
+	if err = d.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := Installed(opt.ConfigPath, d)
+	if err != nil || reloaded.Name != q.Name || reloaded.File != after.File || !bytes.Equal(reloaded.YAML, q.YAML) {
+		t.Fatal("renamed installation lost identity", err)
+	}
+	if _, err = Installed(options.ConfigPath, d); err == nil {
+		t.Fatal("accepted another installation's identity")
+	}
 	if err = os.WriteFile(after.File, []byte("corrupt"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = Prepare(s, opt); err == nil {
 		t.Fatal("staged mutation went unnoticed")
+	}
+	id := filepath.Join(filepath.Dir(opt.ConfigPath), ".kaede", "state", "project")
+	if err = os.Remove(id); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = Plan(s, opt); err == nil {
+		t.Fatal("new project identity proposed for a partial copy")
+	}
+	if err = os.WriteFile(id, []byte(q.Name), 0600); err != nil {
+		t.Fatal(err)
 	}
 	opt.Images["postgres"] = "postgres:latest"
 	if _, err = Plan(s, opt); err == nil {
