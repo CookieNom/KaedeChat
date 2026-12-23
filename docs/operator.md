@@ -788,6 +788,38 @@ until shared state and failover are qualified. Exercise database failover,
 archive restoration, media authorization, broker isolation and reconnect
 behavior on the actual platform before switching DNS.
 
+### Optional Kyverno admission checks
+
+On Production clusters with Kyverno 1.20.0 use the
+[ImageValidatingPolicy](https://kyverno.io/docs/policy-types/image-validating-policy/)
+integration to verify the signed backend and frontend indexes again at
+admission. It requires the original registry references and access to
+their signatures. Use CLI digest verification alone for disconnected
+mirrors. Protect the workload labels and namespace with Kubernetes RBAC.
+This policy selects labeled Kaede application Pods and excludes vendor
+workloads. Review custom sidecar injection before enforcing.
+
+Start with a server-side preview in the intended application namespace.
+
+```sh
+kaedectl infra image-policy --mode audit --cluster TARGET.json \
+  --controller-namespace kyverno --release release.json --server-version "$RELEASE"
+```
+
+1. Review the plan and repeat with `--approve DIGEST --yes`. Use
+   `--namespace NAME` in place of both cluster flags to inspect the policy
+   itself without contacting Kubernetes.
+2. Wait for readiness and repeat the preview with `--check`. Signed images
+   must pass. A frontend image placed in an API Pod must produce the
+   expected warning. The probes use server-side dry runs and create no Pods.
+3. Review the audit reports. Repeat the preview, approval and check with
+   `--mode enforce`. The same role mismatch must now be denied. An
+   unavailable webhook or registry blocks the check.
+4. Before an upgrade include `--from-release OLD/release.json --from-version
+   "$OLD_VERSION"` throughout both modes to cover the compatible rollback
+   image pair. Rehearse policy changes before updating production. Applying
+   audit mode temporarily changes denials to warnings.
+
 ### Local production image imports
 
 By default Docker builds the images and a root-owned helper loads them into

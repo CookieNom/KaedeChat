@@ -180,6 +180,8 @@ jobs:
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             cosign verify-blob --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" --bundle "$file.sigstore.json" "$file"
           done
+      - name: Check image signatures and role pins with Kyverno in both modes
+        run: bash .github/scripts/server-policy.sh
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         with:
           subject-checksums: assets/SHA256SUMS

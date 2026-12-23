@@ -1,0 +1,103 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
+)
+
+func TestRequireAuditedImagePolicy(t *testing.T) {
+	manifest := &release.Manifest{Version: "1.2.3", Images: map[string]string{
+		"backend":  "registry.invalid/backend@sha256:" + strings.Repeat("a", 64),
+		"frontend": "registry.invalid/frontend@sha256:" + strings.Repeat("b", 64),
+	}}
+	client := Client{target: Target{ClusterUID: "uid", Namespace: "chat"}}
+	var live Object
+	setLive := func(enforce, ready bool) {
+		component, err := platform.ImagePolicy("chat", enforce, manifest)
+		if err != nil {
+			t.Fatal(err)
+		}
+		live = component.Objects[0]
+		meta := live["metadata"].(Object)
+		meta["uid"] = "test"
+		meta["resourceVersion"] = "1"
+		live["status"] = Object{"conditionStatus": Object{"ready": ready}}
+		b, _ := json.Marshal(live)
+		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`} {
+			if !strings.Contains(string(b), literal) {
+				t.Fatal("policy lacks", literal)
+			}
+		}
+	}
+	client.run = func(_ context.Context, b []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "get":
+			switch args[1] {
+			case "namespace":
+				return []byte("uid"), nil
+			case "deployments":
+				return []byte(`{"items":[{"metadata":{"name":"kyverno-admission-controller","namespace":"platform","labels":{"app.kubernetes.io/version":"v1.20.0","app.kubernetes.io/name":"kyverno"}},"status":{"conditions":[{"type":"Available","status":"True"}]}}]}`), nil
+			case platform.PolicyKind:
+				if live == nil {
+					return nil, nil
+				}
+				return json.Marshal(live)
+			}
+		case "api-versions":
+			return []byte("policies.kyverno.io/v1"), nil
+		case "apply", "create":
+			if slices.Contains(args, "--dry-run=server") {
+				return b, nil
+			}
+		}
+		t.Fatalf("unexpected write or unrecognized command %v", args)
+		return nil, nil
+	}
+	var negative admissionResult
+	client.admit = func(_ context.Context, raw []byte) (admissionResult, error) {
+		if strings.Contains(string(raw), `"app":"api"`) && strings.Contains(string(raw), manifest.Images["frontend"]) {
+			if negative == "" {
+				return "", errors.New("webhook timeout")
+			}
+			return negative, nil
+		}
+		return accepted, nil
+	}
+	review := func(enforce, check bool) error {
+		_, err := client.ImagePolicy(context.Background(), "platform", enforce, check, "", manifest)
+		return err
+	}
+	if review(true, false) == nil {
+		t.Fatal("enforcement before audit")
+	}
+	setLive(false, false)
+	if review(true, false) == nil {
+		t.Fatal("enforcement with an unready policy")
+	}
+	setLive(false, true)
+	for _, result := range []admissionResult{"", accepted, rejected} {
+		negative = result
+		if review(true, false) == nil {
+			t.Fatal("audit skipped", result)
+		}
+	}
+	negative = warned
+	if err := review(true, false); err != nil {
+		t.Fatal(err)
+	}
+	setLive(true, true)
+	if review(true, true) == nil {
+		t.Fatal("warning mistaken for enforcement")
+	}
+	negative = rejected
+	if err := review(true, true); err != nil {
+		t.Fatal(err)
+	}
+}

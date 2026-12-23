@@ -116,8 +116,15 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 // forced adoption or removal. Repeat the entire preview under the operation
 // lease and reject any stale approval before the first resource write.
 func (c *Client) Component(ctx context.Context, component platform.Component, approval string) (ComponentPlan, error) {
+	return c.guardedComponent(ctx, component, approval, nil)
+}
+
+func (c *Client) guardedComponent(ctx context.Context, component platform.Component, approval string, guard func(context.Context, ComponentPlan) error) (ComponentPlan, error) {
 	if approval == "" {
 		plan, _, err := c.previewComponent(ctx, component)
+		if err == nil && guard != nil {
+			err = guard(ctx, plan)
+		}
 		return plan, err
 	}
 	var result ComponentPlan
@@ -128,6 +135,11 @@ func (c *Client) Component(ctx context.Context, component platform.Component, ap
 		}
 		if approval != report.Digest {
 			return errors.New("platform preview changed, review the new plan")
+		}
+		if guard != nil {
+			if err = guard(ctx, report); err != nil {
+				return err
+			}
 		}
 		for _, change := range writes {
 			if err := c.verify(ctx); err != nil {

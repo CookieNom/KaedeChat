@@ -22,6 +22,7 @@ type Target struct {
 }
 
 type Client struct {
+	admit    func(context.Context, []byte) (admissionResult, error)
 	bindings []binding
 	target   Target
 	run      func(context.Context, []byte, ...string) ([]byte, error)
@@ -34,10 +35,15 @@ func Connect(ctx context.Context, t Target) (*Client, error) {
 		return nil, errors.New("provide an absolute kubeconfig, context, namespace and cluster UID")
 	}
 	c := &Client{target: t}
+	base := []string{"--kubeconfig=" + t.Kubeconfig, "--context=" + t.Context, "--namespace=" + t.Namespace, "--request-timeout=25s"}
+	c.admit = func(ctx context.Context, pod []byte) (admissionResult, error) {
+		op, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		return dryRunAdmission(op, base, pod)
+	}
 	c.run = func(ctx context.Context, data []byte, args ...string) ([]byte, error) {
 		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 		defer cancel()
-		base := []string{"--kubeconfig=" + t.Kubeconfig, "--context=" + t.Context, "--namespace=" + t.Namespace, "--request-timeout=25s"}
 		cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
 		cmd.Stdin = bytes.NewReader(data)
 		out, err := cmd.Output()
