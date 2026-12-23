@@ -119,3 +119,112 @@ async def test_static_and_animated_media_share_capacity(monkeypatch):
         unwrap(tasks.media_process.original_func)(1, "test.example"),
         unwrap(tasks.media_process_animation.original_func)(2, "test.example"),
     ) == [False, True]
+
+
+def test_role_catalog_covers_every_task():
+    from app import tasks
+    from app.core.worker_roles import TASK_ROLES
+
+    assert set(tasks.broker.get_all_tasks()) == TASK_ROLES.keys()
+
+
+def test_invalid_worker_layouts_fail_before_claiming():
+    from app.core.worker_roles import WorkerRouting
+
+    for roles in ("", "chat,typo", "chat,chat"):
+        with pytest.raises(ValueError):
+            WorkerRouting.resolve("roles", assigned=roles)
+    with pytest.raises(ValueError, match="combined"):
+        WorkerRouting.resolve("roles", assigned="chat", drain_legacy=True)
+    with pytest.raises(ValueError, match="required"):
+        WorkerRouting.resolve("roles", enabled="chat")
+    assert WorkerRouting.resolve("roles", assigned="video").streams("test") == []
+
+
+async def test_split_reclaim_and_merge_streams(redis_scope):
+    import asyncio
+
+    from taskiq.message import BrokerMessage
+
+    from app.core.worker_roles import WorkerRouting
+
+    redis, prefix = redis_scope
+
+    def make(roles=None, *, drain=False):
+        return task_worker.WorkerBroker(
+            os.environ["TEST_REDIS_URL"],
+            queue_name=prefix,
+            routing=WorkerRouting.resolve("roles", assigned=roles, drain_legacy=drain),
+            idle_timeout=0,
+            xread_block=100,
+        )
+
+    combined = make(drain=True)
+    split = make("chat")
+    replacement = make("chat,maintenance")
+    scheduled = BrokerMessage(
+        task_id="scheduled",
+        task_name="presence.schedule_sweep",
+        message=b"one",
+        labels={"schedule_id": "same", "queue_name": "untrusted"},
+    )
+    try:
+        async with asyncio.timeout(5):
+            # Enqueue before consumer startup, with two overlapping schedulers.
+            await asyncio.gather(combined.kick(scheduled), split.kick(scheduled))
+            await combined.kick(
+                scheduled.model_copy(update={"task_name": "email.outbox_drain", "labels": {}})
+            )
+            await redis.xadd(prefix, {"data": "legacy"})
+            await split.startup()
+            listener = split.listen()
+            pending = await anext(listener)
+            assert pending.data == b"one"
+            await listener.aclose()
+            await replacement.startup()
+            resumed = replacement.listen()
+            claimed = await anext(resumed)
+            assert claimed.data == pending.data
+            await pending.ack()
+            assert await redis.xlen(prefix + ":role:chat") == 1
+            await claimed.ack()
+            await resumed.aclose()
+            assert await redis.xlen(prefix + ":role:chat") == 0
+            assert await redis.xlen(prefix + ":role:email") == 1
+            assert await redis.xlen(prefix) == 1
+            await combined.startup()
+            merged = combined.listen()
+            for _ in range(2):
+                message = await anext(merged)
+                await message.ack()
+            await merged.aclose()
+            assert await redis.xlen(prefix) == await redis.xlen(prefix + ":role:email") == 0
+    finally:
+        for broker in (combined, split, replacement):
+            await broker.shutdown()
+
+
+def test_pool_preflight_uses_only_assigned_role_credentials():
+    from .test_settings import production_settings
+
+    common = dict(
+        service_role="worker",
+        task_routes="roles",
+        media_s3_access_key=None,
+        media_s3_secret_key=None,
+        smtp_url=None,
+        push_enabled=True,
+        search_enabled=True,
+        voice_enabled=True,
+        photodna_enabled=True,
+    )
+    assert production_settings(worker_roles="chat", **common).domain == "chat.example.com"
+    for role, failure in (
+        ("media", "media S3 credentials"),
+        ("email", "smtp_url"),
+        ("push", "push_fcm_service_account"),
+        ("voice", "voice_api_key"),
+        ("search", "search_master_key"),
+    ):
+        with pytest.raises(ValueError, match=failure):
+            production_settings(worker_roles="chat," + role, **common)

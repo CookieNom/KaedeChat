@@ -1327,3 +1327,93 @@ async def test_photo_admission_skips_frame_decoding_and_rejects_bad_worker_input
         await photodna_module.generate_edge_hashes(
             image.getvalue(), settings(photodna_sdk_root="/test")
         )
+
+
+@pytest.mark.asyncio
+async def test_dedicated_scanner_authenticates_and_fails_closed(monkeypatch):
+    from app.media import scanner
+
+    token = "x" * 48
+    config = settings(
+        photodna_enabled=True,
+        photodna_scanner_url="http://photodna:8310",
+        photodna_scanner_token=token,
+    )
+    with pytest.raises(ValueError, match="dedicated scanning callers"):
+        settings(
+            photodna_enabled=True,
+            photodna_scanner_url="http://photodna:8310",
+            photodna_scanner_token=token,
+            photodna_subscription_key="p" * 32,
+        )
+
+    provider = scanner.ScannerSettings(
+        _env_file=None,
+        photodna_enabled=True,
+        photodna_scanner_token=token,
+        photodna_subscription_key="p" * 32,
+        photodna_sdk_root="/opt/photodna",
+        dragonfly_url="redis://localhost:6379/0",
+        media_max_attachment_bytes=8,
+    )
+    redis = object()
+    monkeypatch.setattr(scanner.app.state, "settings", provider, raising=False)
+    monkeypatch.setattr(scanner.app.state, "redis", redis, raising=False)
+    monkeypatch.setattr(scanner.app.state, "slots", asyncio.Semaphore(1), raising=False)
+    finding = PhotoDNAFinding("tracking", (PhotoDNAMatchFlag("source", ("code",), 1, None),))
+    check = AsyncMock(
+        side_effect=[
+            None,
+            finding,
+            PhotoDNAUnavailable("offline"),
+            PhotoDNAInputRejected("bad input"),
+        ]
+    )
+    monkeypatch.setattr(scanner, "scan_image", check)
+    original = httpx.AsyncClient
+    transport = httpx.ASGITransport(app=scanner.app)
+    monkeypatch.setattr(
+        httpx, "AsyncClient", lambda **kwargs: original(transport=transport, **kwargs)
+    )
+    async with original(transport=transport, base_url="http://photodna:8310") as client:
+        assert (await client.post("/scan", content=b"img")).status_code == 401
+    with pytest.raises(PhotoDNAUnavailable):
+        await scan_image(b"x" * 9, config)
+    check.assert_not_awaited()
+    assert await scan_image(b"img", config, user_key="one:2") is None
+    check.assert_awaited_once_with(
+        b"img", provider, redis=redis, user_key="one:2", allow_slow_animation=True
+    )
+    assert await scan_image(b"img", config) == finding
+    with pytest.raises(PhotoDNAUnavailable):
+        await scan_image(b"img", config)
+    with pytest.raises(PhotoDNAInputRejected):
+        await scan_image(b"img", config)
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, json={"status": "clean", "digest": "stale"})
+    )
+    with pytest.raises(PhotoDNAUnavailable):
+        await scan_image(b"img", config)
+
+
+def test_render_input_never_accepts_a_writable_key_or_changed_digest():
+    digest = "a" * 64
+    attachment = Attachment(
+        id=80,
+        origin_domain="alpha.localhost",
+        scan_status="pending",
+        encryption_mode="plaintext",
+        purpose="sticker",
+        media_transform={"remove_background": True},
+        content_sha256=digest,
+        detected_content_type="image/png",
+        staging_object_key="alpha.localhost/80/staging/original",
+        object_key="alpha.localhost/80/staging/original",
+    )
+    assert not media_jobs.RenderInput(attachment.object_key, digest, True).matches(attachment)
+    attachment.object_key = f"scanned/alpha.localhost/80/{digest}"
+    stage = media_jobs.RenderInput(attachment.object_key, digest, True)
+    assert stage.matches(attachment)
+    assert not media_jobs.RenderInput(attachment.object_key, digest, False).matches(attachment)
+    attachment.content_sha256 = "b" * 64
+    assert not stage.matches(attachment)

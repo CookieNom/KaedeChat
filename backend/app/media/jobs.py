@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import anyio
@@ -193,6 +194,36 @@ def staging_upload_grace_elapsed(
     return upload_expires_at + timedelta(seconds=STAGING_UPLOAD_COMPLETION_GRACE_SECONDS) < now
 
 
+@dataclass(frozen=True, slots=True)
+class RenderInput:
+    key: str
+    digest: str
+    background: bool
+
+    def matches(self, attachment: Attachment) -> bool:
+        if (
+            not valid_content_digest(self.digest)
+            or self.digest != attachment.content_sha256
+            or self.key != attachment.object_key
+            or self.key == attachment.staging_object_key
+            or attachment.encryption_mode != "plaintext"
+            or attachment.detected_content_type not in IMAGE_TYPES
+            or self.background != needs_background_removal(attachment)
+        ):
+            return False
+        if attachment.scan_status == "clean":
+            return blobs.shared(self.key) or self.key == clean_object_key(
+                attachment.origin_domain, attachment.id, self.digest
+            )
+        return self.key == f"scanned/{attachment.origin_domain}/{attachment.id}/{self.digest}"
+
+
+def needs_background_removal(attachment: Attachment) -> bool:
+    return attachment.purpose in {"sticker", "emoji"} and bool(
+        (attachment.media_transform or {}).get("remove_background")
+    )
+
+
 async def process_attachment_record(
     session: AsyncSession,
     settings: Settings,
@@ -202,6 +233,8 @@ async def process_attachment_record(
     before_terminal_commit: Callable[[Attachment], Awaitable[None]] | None = None,
     redis: Redis | None = None,
     allow_slow_animation: bool = True,
+    render_input: RenderInput | None = None,
+    defer_render: Callable[[RenderInput], Awaitable[None]] | None = None,
     snowflake: SnowflakeGenerator | None = None,
 ) -> str:
     async def prepare_terminal_commit(attachment: Attachment) -> None:
@@ -294,6 +327,8 @@ async def process_attachment_record(
     if pending_case is not None and pending_case.status == "pending":
         await delete_terminal_attachment_objects(S3Storage(settings), settings, attachment)
         return "pending_review"
+    if render_input is not None and not render_input.matches(attachment):
+        return "stale"
     if attachment.encryption_mode == "e2ee":
         if attachment.scan_status == "encrypted":
             return "encrypted"
@@ -356,13 +391,21 @@ async def process_attachment_record(
         detected = await detect_audio_container(data, attachment.content_type, detected)
         validate_detected_type(attachment.content_type, detected)
         digest = content_digest(data)
+        if render_input is not None and (
+            render_input.digest != digest or detected not in IMAGE_TYPES
+        ):
+            raise MediaValidationError("scanned image changed before rendering")
         if reprocessing and attachment.content_sha256 != digest:
             raise MediaValidationError("clean media content digest changed")
         attachment.detected_content_type = detected
         attachment.content_sha256 = digest
         if await reject_retained_terminal_digest(attachment, storage):
             return "rejected"
-        scan = "clean" if reprocessing else await clamav_scan(data, settings)
+        scan = (
+            "clean"
+            if reprocessing or render_input is not None
+            else await clamav_scan(data, settings)
+        )
         if scan == "infected":
             attachment.scan_status = "infected"
             await update_report_evidence_status(session, attachment, "infected")
@@ -373,11 +416,11 @@ async def process_attachment_record(
             await session.commit()
             await delete_terminal_attachment_objects(storage, settings, attachment)
             return "infected"
-        if detected in IMAGE_TYPES:
+        if detected in IMAGE_TYPES and render_input is None:
             if (
                 settings.photodna_enabled
                 and not reprocessing
-                and not attachment.object_key.startswith(("scanning/", "reviewed/"))
+                and not attachment.object_key.startswith(("scanning/", "reviewed/", "scanned/"))
             ):
                 # Freeze the exact input before consulting PhotoDNA. A retry after
                 # preservation/DB failure must not read a rewritten presigned PUT.
@@ -491,6 +534,34 @@ async def process_attachment_record(
         # commit so cleanup cannot remove the last proof between check/commit.
         if await reject_retained_terminal_digest(attachment, storage):
             return "rejected"
+        if detected in IMAGE_TYPES and defer_render is not None and render_input is None:
+            # This server-only pointer records a successful scan. The regular
+            # processing sweep recovers a crash between commit and publication.
+            key = attachment.object_key
+            if not reprocessing:
+                key = f"scanned/{origin_domain}/{attachment_id}/{digest}"
+                if key != staging_key:
+                    await storage.put(settings.media_attachments_bucket, key, data, detected)
+                attachment.staging_object_key = attachment.staging_object_key or staging_key
+                attachment.object_key = key
+                attachment.scan_status = "pending"
+            stage = RenderInput(key, digest, needs_background_removal(attachment))
+            if not stage.matches(attachment):
+                raise RuntimeError("unsafe image input for detached rendering")
+            await session.commit()
+            await defer_render(stage)
+            if (
+                not reprocessing
+                and key != staging_key
+                and staging_key.startswith(("scanning/", "reviewed/"))
+            ):
+                try:
+                    await delete_private_object(
+                        storage, settings.media_attachments_bucket, staging_key
+                    )
+                except StorageError:
+                    log.exception("media_scan_cleanup_failed", attachment_id=str(attachment_id))
+            return "deferred_image"
         derivatives: list[Derivative] = []
         if detected in IMAGE_TYPES:
             sizes = image_derivative_sizes(attachment.purpose)

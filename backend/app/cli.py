@@ -311,7 +311,7 @@ def preflight(
         validate_external_secrets(
             settings.environment, preflight_values(settings), include_voice=voice
         )
-        if settings.photodna_enabled:
+        if settings.photodna_enabled and not settings.photodna_scanner_url:
             if settings.photodna_sdk_root is None:
                 raise ValueError("the PhotoDNA SDK root is not configured")
             try:

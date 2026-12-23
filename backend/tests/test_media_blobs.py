@@ -345,3 +345,72 @@ async def test_scheduled_batches_resume_past_failed_upload_and_retry_next_pass(r
     assert await run() == 1
     assert blobs.shared((await registry.get(Attachment, (1, CONFIG.domain))).object_key)
     assert storage.put.await_count == 2
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+async def test_detached_render_rechecks_revocation_and_never_reads_staging(
+    registry, monkeypatch, revoke
+):
+    import io
+
+    from PIL import Image
+
+    source = io.BytesIO()
+    Image.new("RGB", (48, 48), "blue").save(source, format="PNG")
+    data = source.getvalue()
+    asset = upload(8)
+    asset.scan_status = "pending"
+    asset.finalized_at = datetime.now(UTC)
+    asset.object_key = "home.test/8/staging/original"
+    asset.size = len(data)
+    asset.content_type = "image/png"
+    asset.content_sha256 = None
+    asset.variants = {}
+    asset.uploader_domain = CONFIG.domain
+    asset.uploader_id = 1
+    registry.add(asset)
+    await registry.commit()
+    objects = {asset.object_key: data}
+    storage = AsyncMock()
+    storage.get.side_effect = lambda bucket, key, **kwargs: objects[key]
+    storage.put.side_effect = lambda bucket, key, body, kind: objects.update({key: body})
+    scan = AsyncMock(return_value="clean")
+    monkeypatch.setattr(jobs, "S3Storage", lambda _: storage)
+    monkeypatch.setattr(jobs, "clamav_scan", scan)
+    monkeypatch.setattr(jobs, "scan_image", AsyncMock(return_value=None))
+    monkeypatch.setattr(jobs, "discard_attachment", AsyncMock())
+    config = SimpleNamespace(**vars(CONFIG), photodna_enabled=False)
+    enqueue = AsyncMock()
+    assert (
+        await jobs.process_attachment_record(
+            registry, config, 8, CONFIG.domain, defer_render=enqueue
+        )
+        == "deferred_image"
+    )
+    stage = enqueue.await_args.args[0]
+    assert objects[stage.key] == data and asset.scan_status == "pending"
+    objects[asset.staging_object_key] = b"client rewrote the upload"
+    if revoke:
+        terminal = upload(9)
+        terminal.content_sha256 = stage.digest
+        terminal.scan_status = "infected"
+        registry.add(terminal)
+        await registry.commit()
+    result = await jobs.process_attachment_record(
+        registry, config, 8, CONFIG.domain, render_input=stage
+    )
+    assert storage.get.await_args.args[1] == stage.key
+    scan.assert_awaited_once()
+    if revoke:
+        assert result == "rejected" and not asset.variants
+    else:
+        assert result == "clean" and blobs.shared(asset.object_key)
+        assert objects[asset.object_key] == data
+        key = asset.object_key
+        assert (
+            await jobs.process_attachment_record(
+                registry, config, 8, CONFIG.domain, render_input=stage
+            )
+            == "stale"
+        )
+        assert asset.object_key == key

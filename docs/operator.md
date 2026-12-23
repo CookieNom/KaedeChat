@@ -330,6 +330,26 @@ five-minute timeout limits; the main host stays at 2 MiB. If you raise
 `KAEDE_MEDIA_MAX_ATTACHMENT_BYTES`, raise the media server's
 `client_max_body_size` too.
 
+### Worker pools
+
+A combined worker can process every role. In a split deployment, each
+pool consumes the roles listed in its `workers` entry. Give the `video` pool
+enough scratch space for its concurrent encodes. Only `push` workers need
+relay provider keys. Keep one scheduler running.
+
+When changing pools, start the new consumers first. Confirm they can claim
+and finish jobs before stopping retiring workers. Taskiq uses the same
+`taskiq:role:<role>` stream and `taskiq` group across pool changes. Check
+`XLEN` and `XPENDING` on each affected stream. Abandoned claims can take ten
+minutes to return. Never trim these streams or add another consumer group.
+
+For a legacy handover, keep a combined consumer on `taskiq` until all
+producers, including scheduler and retrying workers, publish to role streams
+and the old queue and pending list are empty. A combined worker with
+`KAEDE_TASK_ROUTES=roles` and `KAEDE_WORKER_DRAIN_LEGACY=true` can consume
+both during this transition. On rollback retain compatible consumers for
+every stream holding work. Use maintenance if the handlers are incompatible.
+
 ### Video playback copies
 
 Workers convert unencrypted chat videos to H.264/AAC MP4 after they've been
@@ -388,12 +408,20 @@ KAEDE_SAFETY_EVIDENCE_KEY=<separate 64-character hexadecimal encryption key>
 PHOTODNA_EDGEHASHGENERATOR=/absolute/host/path/to/photodna-sdk
 ```
 
-The directory is mounted read-only at `/opt/photodna` in preflight, API, and
+For embedded scanning the directory is mounted read-only at `/opt/photodna` in preflight, API, and
 worker pods, which run as UID `10001` with supplemental group
 `OPERATOR_ENV_GID` (default `1000`). Preflight rejects an incomplete or
 incompatible SDK. Allow outbound TCP 443 to `api.microsoftmoderator.com`; the
 matcher URL is fixed to
 `https://api.microsoftmoderator.com/photodna/v1.0/MatchHash`.
+
+For dedicated scanning, set `scanners.photodna.mode` to `dedicated`. Give
+only the scanner the SDK and subscription key. Mount the same random
+`KAEDE_PHOTODNA_SCANNER_TOKEN` (at least 32 URL-safe characters) on the
+scanner, API and scanning workers. Restrict access to the private
+`photodna:8310` service to those callers. Its `/ready` probe checks
+Dragonfly after SDK validation. During outages affected uploads remain
+unavailable and remote reads fail until scanning succeeds.
 
 `setup.sh` generates `KAEDE_SAFETY_EVIDENCE_KEY`. On an existing install, use
 `openssl rand -hex 32`. Back it up for as long as any evidence exists; losing

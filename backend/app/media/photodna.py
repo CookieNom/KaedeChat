@@ -20,7 +20,7 @@ import httpx
 from PIL import Image
 from redis.asyncio import Redis
 
-from app.core.settings import Settings
+from app.core.settings import PhotoDNASettings
 from app.db.bot_models import AbuseReport
 from app.media.image_formats import (
     ANIMATED_DURATION_FORMATS,
@@ -409,7 +409,7 @@ def _local_lane_limiter(lane: ScanLane, capacity: int) -> asyncio.Semaphore:
 
 @asynccontextmanager
 async def photodna_lane_slot(
-    settings: Settings,
+    settings: PhotoDNASettings,
     *,
     lane: ScanLane = "fast",
     redis: Redis | None = None,
@@ -468,7 +468,7 @@ async def consume_animation_frame_budget(
     *,
     user_key: str,
     frames: int,
-    settings: Settings,
+    settings: PhotoDNASettings,
 ) -> None:
     """Enforce a per-user rolling animation frame budget to prevent scan DoS."""
 
@@ -528,7 +528,7 @@ async def user_animation_scan_lock(
 
 async def generate_edge_hashes(
     data: bytes,
-    settings: Settings,
+    settings: PhotoDNASettings,
     *,
     lane: ScanLane = "fast",
     redis: Redis | None = None,
@@ -598,7 +598,7 @@ def parse_generated_hashes(stdout: bytes) -> list[PhotoDNAHash]:
     return [PhotoDNAHash(typed_representation, cast(str, value)) for value in values]
 
 
-async def generate_edge_hash(data: bytes, settings: Settings) -> PhotoDNAHash:
+async def generate_edge_hash(data: bytes, settings: PhotoDNASettings) -> PhotoDNAHash:
     """Compatibility helper for callers that explicitly require a still image."""
 
     hashes = await generate_edge_hashes(data, settings)
@@ -609,7 +609,7 @@ async def generate_edge_hash(data: bytes, settings: Settings) -> PhotoDNAHash:
 
 async def match_hashes(
     hashes: list[PhotoDNAHash],
-    settings: Settings,
+    settings: PhotoDNASettings,
     *,
     client: httpx.AsyncClient | None = None,
 ) -> list[PhotoDNAFinding | None]:
@@ -746,7 +746,7 @@ def image_ineligibility_reason(data: bytes) -> str | None:
 
 async def _match_hash_list(
     hashes: list[PhotoDNAHash],
-    settings: Settings,
+    settings: PhotoDNASettings,
     *,
     client: httpx.AsyncClient,
 ) -> PhotoDNAFinding | None:
@@ -790,7 +790,7 @@ async def _match_hash_list(
 
 async def scan_image(
     data: bytes,
-    settings: Settings,
+    settings: PhotoDNASettings,
     *,
     redis: Redis | None = None,
     user_key: str | None = None,
@@ -798,6 +798,12 @@ async def scan_image(
 ) -> PhotoDNAFinding | None:
     if not settings.photodna_enabled:
         return None
+    if settings.photodna_scanner_url:
+        from app.media.scanner_client import remote_scan
+
+        return await remote_scan(
+            data, settings, user_key=user_key, allow_slow_animation=allow_slow_animation
+        )
     inspection = await inspect_scan_header(data)
     if not allow_slow_animation and inspection.lane == "animation":
         raise PhotoDNAAnimationDeferred

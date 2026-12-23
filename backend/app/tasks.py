@@ -64,6 +64,7 @@ from app.chat.presence_control import (
     seed_presence_transitions,
 )
 from app.core.cache_warmup import warm_identify_cache
+from app.core.credentials import read_credential
 from app.core.logging import configure_logging
 from app.core.metrics import observed_job
 from app.core.permissions import Permission
@@ -72,6 +73,7 @@ from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.core.task_wake import enqueue_best_effort
 from app.core.task_worker import WorkerBroker, WorkerMiddleware
 from app.core.types import EntityRef
+from app.core.worker_roles import WorkerRouting
 from app.db.bot_models import (
     BotInteraction,
     BotInteractionPoll,
@@ -177,6 +179,7 @@ from app.media.digest_revocation import (
     valid_content_digest,
 )
 from app.media.jobs import (
+    RenderInput,
     enforce_remote_cache_limit,
     process_attachment_record,
     purge_local_attachment,
@@ -230,11 +233,24 @@ from app.voice.state import call_recipient_is_ringing
 configure_logging(os.environ.get("KAEDE_LOG_LEVEL", "INFO"))
 log = structlog.get_logger()
 broker_url = os.environ.get("KAEDE_DRAGONFLY_URL")
+if "KAEDE_DRAGONFLY_URL_FILE" in os.environ:
+    if broker_url is not None:
+        raise RuntimeError("conflicting Taskiq Dragonfly URL sources")
+    broker_url = read_credential("KAEDE_DRAGONFLY_URL_FILE", os.environ["KAEDE_DRAGONFLY_URL_FILE"])
 if not broker_url:
     raise RuntimeError("KAEDE_DRAGONFLY_URL is required for Taskiq")
-broker = WorkerBroker(url=broker_url, xread_count=8, unacknowledged_batch_size=8).with_middlewares(
-    WorkerMiddleware(default_retry_count=5)
+_drain = os.environ.get("KAEDE_WORKER_DRAIN_LEGACY", "false").lower()
+if _drain not in {"true", "false"}:
+    raise RuntimeError("KAEDE_WORKER_DRAIN_LEGACY must be true or false")
+_routing = WorkerRouting.resolve(
+    os.environ.get("KAEDE_TASK_ROUTES", "legacy"),
+    os.getenv("KAEDE_TASK_ENABLED_ROLES"),
+    os.getenv("KAEDE_WORKER_ROLES"),
+    _drain == "true",
 )
+broker = WorkerBroker(
+    url=broker_url, routing=_routing, xread_count=8, unacknowledged_batch_size=8
+).with_middlewares(WorkerMiddleware(default_retry_count=5))
 
 _worker_snowflake_redis: Redis | None = None
 _worker_snowflake: SnowflakeGenerator | None = None
@@ -261,7 +277,7 @@ async def acquire_worker_snowflake(_state: TaskiqState) -> None:
     _worker_snowflake_redis = redis
     _worker_snowflake = SnowflakeGenerator(lease)
     _worker_snowflake.start_heartbeat()
-    if settings.media_video_encode_slots:
+    if settings.media_video_encode_slots and "video" in _routing.roles:
         _video_loop = asyncio.create_task(_video_worker(settings))
 
 
@@ -2791,6 +2807,7 @@ async def _run_media_process(
     origin_domain: str,
     *,
     allow_slow_animation: bool,
+    render_input: RenderInput | None = None,
 ) -> str:
     settings = get_settings()
     if origin_domain != settings.domain or not 0 <= attachment_id <= (1 << 63) - 1:
@@ -2826,6 +2843,15 @@ async def _run_media_process(
                     )
                 )
 
+            async def enqueue_render(stage: RenderInput) -> None:
+                await enqueue_best_effort(
+                    media_remove_background if stage.background else media_render_image,
+                    attachment_id,
+                    origin_domain,
+                    stage.key,
+                    stage.digest,
+                )
+
             result = await process_attachment_record(
                 session,
                 settings,
@@ -2835,7 +2861,11 @@ async def _run_media_process(
                 snowflake=_worker_snowflake,
                 redis=redis,
                 allow_slow_animation=allow_slow_animation,
+                render_input=render_input,
+                defer_render=enqueue_render if _routing.publish_roles else None,
             )
+            if result in {"deferred_image", "stale"}:
+                return result
             if result == "deferred_animation":
                 await session.commit()
                 await enqueue_best_effort(media_process_animation, attachment_id, origin_domain)
@@ -2957,6 +2987,32 @@ async def media_process_animation(attachment_id: int, origin_domain: str) -> str
             attachment_id,
             origin_domain,
             allow_slow_animation=True,
+        )
+
+
+@broker.task(task_name="media.render_image", retry_on_error=True, max_retries=3)
+@observed_job("media.render_image")
+async def media_render_image(attachment_id: int, origin_domain: str, key: str, digest: str) -> str:
+    async with _media_slot:
+        return await _run_media_process(
+            attachment_id,
+            origin_domain,
+            allow_slow_animation=False,
+            render_input=RenderInput(key, digest, False),
+        )
+
+
+@broker.task(task_name="media.remove_background", retry_on_error=True, max_retries=3)
+@observed_job("media.remove_background")
+async def media_remove_background(
+    attachment_id: int, origin_domain: str, key: str, digest: str
+) -> str:
+    async with _media_slot:
+        return await _run_media_process(
+            attachment_id,
+            origin_domain,
+            allow_slow_animation=False,
+            render_input=RenderInput(key, digest, True),
         )
 
 

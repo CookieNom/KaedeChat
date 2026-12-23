@@ -1,4 +1,4 @@
-"""Taskiq worker policies for the dedicated, single-consumer-group stream."""
+"""Taskiq routing and recovery for one consumer group per role stream."""
 
 from __future__ import annotations
 
@@ -6,20 +6,26 @@ import asyncio
 import logging
 import os
 import resource
-from collections.abc import Awaitable, Callable
+import time
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from taskiq import NoResultError, SimpleRetryMiddleware, TaskiqMessage, TaskiqResult
+from redis.exceptions import ResponseError
+from taskiq import AckableMessage, NoResultError, SimpleRetryMiddleware, TaskiqMessage, TaskiqResult
+from taskiq.message import BrokerMessage
 from taskiq_redis import RedisStreamBroker
 
 from app.core.retry import retry_delay
+from app.core.worker_roles import TASK_ROLES, WorkerRouting
 
 logger = logging.getLogger(__name__)
 
 # taskiq-redis 1.1.2 only XACKs. A MAXLEN cap can discard undelivered or
 # pending work. Remove exactly the entry acknowledged by our sole group.
 _ACK_AND_DELETE = """
+local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
+if #pending == 0 or pending[1][2] ~= ARGV[3] then return 0 end
 if redis.call('XACK', KEYS[1], ARGV[1], ARGV[2]) == 1 then
     return redis.call('XDEL', KEYS[1], ARGV[2])
 end
@@ -27,13 +33,139 @@ return 0
 """
 
 
+# Cron schedules in Kaede have one firing per named task per UTC minute.
+# A lease alone cannot fence a delayed sender after the lease changes hands.
+# Check leadership, enqueue and record the firing in one broker operation.
+_SCHEDULE_ONCE = """
+local current = redis.call('GET', KEYS[2])
+if current and current ~= ARGV[1] then return 0 end
+redis.call('SET', KEYS[2], ARGV[1], 'EX', 15)
+local minute = math.floor(tonumber(redis.call('TIME')[1]) / 60)
+if tonumber(redis.call('GET', KEYS[3])) == minute then return 0 end
+redis.call('XADD', KEYS[1], '*', 'data', ARGV[2])
+redis.call('SET', KEYS[3], minute, 'EX', 120)
+return 1
+"""
+
+
 class WorkerBroker(RedisStreamBroker):
+    def __init__(
+        self,
+        url: str,
+        *,
+        routing: WorkerRouting | None = None,
+        queue_name: str = "taskiq",
+        **kwargs: Any,
+    ) -> None:
+        self.routing = routing or WorkerRouting.resolve()
+        self.prefix = queue_name
+        self.streams = self.routing.streams(queue_name)
+        super().__init__(
+            url=url,
+            queue_name=self.streams[0] if self.streams else queue_name,
+            consumer_id="0",
+            additional_streams=dict.fromkeys(self.streams[1:], ">"),
+            **kwargs,
+        )
+
+    async def _declare_consumer_group(self) -> None:
+        # Producers can run before consumers. Start at the beginning, never at
+        # '$', and fail startup if a second group could lose work to our XDEL.
+        async with Redis(connection_pool=self.connection_pool) as client:
+            for stream in self.streams:
+                try:
+                    await client.xgroup_create(
+                        stream, self.consumer_group_name, id="0", mkstream=True
+                    )
+                except ResponseError as exc:
+                    if "BUSYGROUP" not in str(exc):
+                        raise
+                groups = await client.xinfo_groups(stream)
+                if len(groups) != 1:
+                    raise RuntimeError(f"unexpected consumer groups for {stream}")
+
+    async def kick(self, message: BrokerMessage) -> None:
+        role = TASK_ROLES[message.task_name]
+        scheduled = "schedule_id" in message.labels and not int(message.labels.get("_retries", 0))
+        if self.routing.publish_roles and role not in self.routing.enabled:
+            if scheduled:
+                return
+            raise ValueError(f"cannot send {message.task_name} to disabled role {role}")
+        stream = f"{self.prefix}:role:{role}" if self.routing.publish_roles else self.prefix
+        async with Redis(connection_pool=self.connection_pool) as client:
+            if scheduled:
+                await cast(
+                    Awaitable[int],
+                    client.eval(
+                        _SCHEDULE_ONCE,
+                        3,
+                        stream,
+                        f"{self.prefix}:scheduler",
+                        f"{self.prefix}:scheduled:{message.task_name}",
+                        self.consumer_name,
+                        cast(Any, message.message),
+                    ),
+                )
+            else:
+                await client.xadd(stream, {b"data": message.message})
+
+    async def listen(self) -> AsyncGenerator[AckableMessage, None]:
+        if not self.streams:
+            # Video-only processes own the PostgreSQL poll loop.
+            await asyncio.Event().wait()
+            return
+        # Redis XAUTOCLAIM already claims atomically. An unbounded distributed
+        # listener lock can survive a killed worker and prevent all recovery.
+        next_claim = 0.0
+        cursors = dict.fromkeys(self.streams, b"0-0")
+        async with Redis(connection_pool=self.connection_pool) as client:
+            while True:
+                if time.monotonic() >= next_claim:
+                    # Avoid multiplying every delivery by the number of roles.
+                    # Walk another page promptly when an idle scan was truncated.
+                    next_claim = time.monotonic() + min(15.0, self.idle_timeout / 1000)
+                    for stream in self.streams:
+                        pending = await client.xautoclaim(
+                            stream,
+                            self.consumer_group_name,
+                            self.consumer_name,
+                            self.idle_timeout,
+                            start_id=cursors[stream],
+                            count=self.unacknowledged_batch_size,
+                        )
+                        cursors[stream] = pending[0]
+                        for identifier, values in pending[1]:
+                            yield AckableMessage(
+                                data=values[b"data"], ack=self._ack_generator(identifier, stream)
+                            )
+                        if pending[0] != b"0-0":
+                            next_claim = 0.0
+                batches = await client.xreadgroup(
+                    self.consumer_group_name,
+                    self.consumer_name,
+                    dict.fromkeys(self.streams, ">"),
+                    block=self.block,
+                    count=self.count,
+                )
+                for stream, entries in batches:
+                    for identifier, values in entries:
+                        yield AckableMessage(
+                            data=values[b"data"], ack=self._ack_generator(identifier, stream)
+                        )
+
     def _ack_generator(self, id: str, queue_name: str) -> Callable[[], Awaitable[None]]:
         async def acknowledge() -> None:
             async with Redis(connection_pool=self.connection_pool) as client:
                 await cast(
                     Awaitable[int],
-                    client.eval(_ACK_AND_DELETE, 1, queue_name, self.consumer_group_name, id),
+                    client.eval(
+                        _ACK_AND_DELETE,
+                        1,
+                        queue_name,
+                        self.consumer_group_name,
+                        id,
+                        self.consumer_name,
+                    ),
                 )
 
         return acknowledge

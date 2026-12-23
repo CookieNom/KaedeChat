@@ -25,6 +25,7 @@ from pydantic import (
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
 
 from app.core.credentials import EXTERNAL_CREDENTIALS, MountedCredentials, credential_files
+from app.core.worker_roles import STORAGE_ROLES, WorkerRouting
 
 DOMAIN_RE = re.compile(
     r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -253,7 +254,97 @@ class StorageSettings(BaseSettings):
                 raise ValueError("an external S3 endpoint must use HTTPS in production")
 
 
-class Settings(StorageSettings):
+class PhotoDNASettings(StorageSettings):
+    """Scanner configuration shared with embedded callers, without API or database keys."""
+
+    photodna_enabled: bool = False
+    photodna_scanner_url: str | None = None
+    photodna_scanner_token: SecretStr | None = None
+    photodna_subscription_key: SecretStr | None = None
+    photodna_sdk_root: str | None = Field(
+        default=None,
+        validation_alias=AliasChoices("PHOTODNA_EDGEHASHGENERATOR", "photodna_sdk_root"),
+    )
+    photodna_match_url: str = "https://api.microsoftmoderator.com/photodna/v1.0/MatchHash"
+    photodna_hash_timeout_seconds: int = Field(default=30, ge=5, le=120)
+    photodna_match_timeout_seconds: int = Field(default=20, ge=5, le=120)
+    photodna_fast_concurrency: int = Field(default=4, ge=1, le=32)
+    photodna_animation_concurrency: int = Field(default=1, ge=1, le=16)
+    photodna_animation_frame_limit: int = Field(default=1800, ge=256, le=100_000)
+    photodna_animation_frame_window_seconds: int = Field(default=600, ge=60, le=86_400)
+
+    @field_validator(
+        "photodna_scanner_url",
+        "photodna_scanner_token",
+        "photodna_subscription_key",
+        "photodna_sdk_root",
+        mode="before",
+    )
+    @classmethod
+    def blank_scanner_setting(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("photodna_scanner_url")
+    @classmethod
+    def validate_scanner_url(cls, value: str | None) -> str | None:
+        # Never forward plaintext to a caller-supplied external host.
+        if value is not None and value != "http://photodna:8310":
+            raise ValueError("expected the private photodna service URL")
+        return value
+
+    @field_validator("photodna_scanner_token")
+    @classmethod
+    def validate_scanner_token(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is not None:
+            raw = value.get_secret_value()
+            if (
+                not 32 <= len(raw) <= 256
+                or not HEADER_SECRET_RE.fullmatch(raw)
+                or raw.lower().startswith(("replace", "change-me"))
+            ):
+                raise ValueError("scanner token must contain 32 to 256 random URL-safe characters")
+        return value
+
+    @field_validator("photodna_subscription_key")
+    @classmethod
+    def validate_photodna_subscription_key(cls, value: SecretStr | None) -> SecretStr | None:
+        if value is None:
+            return None
+        raw = value.get_secret_value()
+        if not 16 <= len(raw) <= 256 or any(
+            ord(character) < 33 or ord(character) > 126 for character in raw
+        ):
+            raise ValueError("must be a printable 16-256 character PhotoDNA subscription key")
+        return value
+
+    @field_validator("photodna_sdk_root")
+    @classmethod
+    def validate_photodna_sdk_root(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if not value.startswith("/") or "\x00" in value:
+            raise ValueError("must be an absolute path to the mounted PhotoDNA SDK root")
+        return value.rstrip("/") or "/"
+
+    @field_validator("photodna_match_url")
+    @classmethod
+    def validate_photodna_match_url(cls, value: str) -> str:
+        parsed = urlsplit(value)
+        if (
+            parsed.scheme != "https"
+            or parsed.hostname != "api.microsoftmoderator.com"
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.port not in {None, 443}
+            or parsed.path != "/photodna/v1.0/MatchHash"
+            or parsed.query
+            or parsed.fragment
+        ):
+            raise ValueError("must be the HTTPS Microsoft PhotoDNA MatchHash endpoint")
+        return value
+
+
+class Settings(PhotoDNASettings):
     _rtc_provider: Literal["builtin", "cinnamon"] = PrivateAttr(default="builtin")
     model_config = SettingsConfigDict(
         env_prefix="KAEDE_",
@@ -282,6 +373,10 @@ class Settings(StorageSettings):
         "full", "api", "gateway", "worker", "scheduler", "migration", "preflight"
     ] = "full"
     secret_key: SecretStr
+    task_routes: Literal["legacy", "roles"] = "legacy"
+    task_enabled_roles: str | None = None
+    worker_roles: str | None = None
+    worker_drain_legacy: bool = False
     api_workers: int = Field(default=4, ge=1, le=64)
     gateway_workers: int = Field(default=1, ge=1, le=64)
     gateway_identify_rate_per_second: int = Field(default=100, ge=1, le=10_000)
@@ -464,20 +559,7 @@ class Settings(StorageSettings):
     media_scan_enabled: bool = True
     media_clamav_host: str = "clamav"
     media_clamav_port: int = Field(default=3310, ge=1, le=65535)
-    photodna_enabled: bool = False
     safety_evidence_key: SecretStr | None = None
-    photodna_subscription_key: SecretStr | None = None
-    photodna_sdk_root: str | None = Field(
-        default=None,
-        validation_alias=AliasChoices("PHOTODNA_EDGEHASHGENERATOR", "photodna_sdk_root"),
-    )
-    photodna_match_url: str = "https://api.microsoftmoderator.com/photodna/v1.0/MatchHash"
-    photodna_hash_timeout_seconds: int = Field(default=30, ge=5, le=120)
-    photodna_match_timeout_seconds: int = Field(default=20, ge=5, le=120)
-    photodna_fast_concurrency: int = Field(default=4, ge=1, le=32)
-    photodna_animation_concurrency: int = Field(default=1, ge=1, le=16)
-    photodna_animation_frame_limit: int = Field(default=1800, ge=256, le=100_000)
-    photodna_animation_frame_window_seconds: int = Field(default=600, ge=60, le=86_400)
     media_remote_cache_bytes: int = Field(default=100 * 1024 * 1024 * 1024, ge=1)
     media_remote_cache_ttl_days: int = Field(default=30, ge=1, le=365)
     media_retention_days: int | None = Field(default=None, ge=1)
@@ -578,9 +660,7 @@ class Settings(StorageSettings):
         "media_s3_access_key",
         "media_s3_secret_key",
         "media_s3_session_token",
-        "photodna_subscription_key",
         "safety_evidence_key",
-        "photodna_sdk_root",
         "media_s3_create_buckets",
         "media_retention_days",
         "voice_public_url",
@@ -930,44 +1010,6 @@ class Settings(StorageSettings):
                 raise ValueError("must be a 32-256 character printable LiveKit API secret")
         return value
 
-    @field_validator("photodna_subscription_key")
-    @classmethod
-    def validate_photodna_subscription_key(cls, value: SecretStr | None) -> SecretStr | None:
-        if value is None:
-            return None
-        raw = value.get_secret_value()
-        if not 16 <= len(raw) <= 256 or any(
-            ord(character) < 33 or ord(character) > 126 for character in raw
-        ):
-            raise ValueError("must be a printable 16-256 character PhotoDNA subscription key")
-        return value
-
-    @field_validator("photodna_sdk_root")
-    @classmethod
-    def validate_photodna_sdk_root(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if not value.startswith("/") or "\x00" in value:
-            raise ValueError("must be an absolute path to the mounted PhotoDNA SDK root")
-        return value.rstrip("/") or "/"
-
-    @field_validator("photodna_match_url")
-    @classmethod
-    def validate_photodna_match_url(cls, value: str) -> str:
-        parsed = urlsplit(value)
-        if (
-            parsed.scheme != "https"
-            or parsed.hostname != "api.microsoftmoderator.com"
-            or parsed.username is not None
-            or parsed.password is not None
-            or parsed.port not in {None, 443}
-            or parsed.path != "/photodna/v1.0/MatchHash"
-            or parsed.query
-            or parsed.fragment
-        ):
-            raise ValueError("must be the HTTPS Microsoft PhotoDNA MatchHash endpoint")
-        return value
-
     @field_validator("smtp_url")
     @classmethod
     def validate_smtp_url(cls, value: SecretStr | None) -> SecretStr | None:
@@ -1178,7 +1220,11 @@ class Settings(StorageSettings):
             )
         if self.media_inflight_quota_bytes < self.media_max_attachment_bytes:
             raise ValueError("media_inflight_quota_bytes cannot be below one maximum attachment")
-        if self.search_enabled:
+        routing = WorkerRouting.resolve(
+            self.task_routes, self.task_enabled_roles, self.worker_roles, self.worker_drain_legacy
+        )
+        worker = self.service_role == "worker"
+        if self.search_enabled and (not worker or "search" in routing.roles):
             if (
                 self.search_master_key is None
                 or len(self.search_master_key.get_secret_value()) < 32
@@ -1199,7 +1245,9 @@ class Settings(StorageSettings):
                 raise ValueError(
                     "search_url must be an HTTP(S) origin without a path, credentials, or query"
                 )
-        media_runtime = self.service_role in {"full", "api", "worker", "preflight"}
+        media_runtime = self.service_role in {"full", "api", "preflight"} or (
+            worker and bool(STORAGE_ROLES & routing.roles)
+        )
         if (
             media_runtime
             and (self.media_s3_access_key is None or self.media_s3_secret_key is None)
@@ -1215,7 +1263,15 @@ class Settings(StorageSettings):
         if self.media_public_base_url is None:
             scheme = "https" if self.environment == "production" else "http"
             self.media_public_base_url = f"{scheme}://media.{self.domain}"
-        if self.photodna_enabled and media_runtime:
+        scan_runtime = self.service_role in {"full", "api", "preflight"} or (
+            worker and not routing.roles.isdisjoint({"media", "animation"})
+        )
+        if self.photodna_scanner_url and (self.photodna_subscription_key or self.photodna_sdk_root):
+            raise ValueError("dedicated scanning callers cannot hold PhotoDNA credentials or SDK")
+        if self.photodna_enabled and scan_runtime and self.photodna_scanner_url:
+            if not self.photodna_scanner_token:
+                raise ValueError("photodna_scanner_token is required for dedicated scanning")
+        elif self.photodna_enabled and scan_runtime:
             if self.photodna_subscription_key is None:
                 raise ValueError(
                     "photodna_subscription_key is required when PhotoDNA scanning is enabled"
@@ -1230,7 +1286,9 @@ class Settings(StorageSettings):
         if self.voice_public_url is None:
             scheme = "wss" if self.environment == "production" else "ws"
             self.voice_public_url = f"{scheme}://{self.domain}/livekit"
-        voice_runtime = self.service_role in {"full", "api", "worker", "preflight"}
+        voice_runtime = self.service_role in {"full", "api", "preflight"} or (
+            worker and "voice" in routing.roles
+        )
         if (
             self.voice_enabled
             and voice_runtime
@@ -1239,7 +1297,9 @@ class Settings(StorageSettings):
             raise ValueError(
                 "voice_api_key and voice_api_secret are required when voice is enabled"
             )
-        email_runtime = self.service_role in {"full", "worker", "preflight"}
+        email_runtime = self.service_role in {"full", "preflight"} or (
+            worker and "email" in routing.roles
+        )
         if email_runtime and self.email_backend == "smtp" and self.smtp_url is None:
             raise ValueError("smtp_url is required for the smtp email backend")
         if (
@@ -1259,10 +1319,12 @@ class Settings(StorageSettings):
             raise ValueError(
                 "turnstile_site_key and TURNSTILE_SECRET are required when Turnstile is enabled"
             )
-        push_runtime = self.service_role in {"full", "worker", "preflight"}
+        push_runtime = self.service_role in {"full", "preflight"} or (
+            worker and "push" in routing.roles
+        )
         if push_runtime and self.push_enabled and self.push_fcm_service_account_b64 is None:
             raise ValueError("push_fcm_service_account_b64 is required when mobile push is enabled")
-        relay_push_runtime = self.service_role in {"full", "worker"}
+        relay_push_runtime = self.service_role == "full" or (worker and "push" in routing.roles)
         if (
             relay_push_runtime
             and self.push_relay_service_enabled
