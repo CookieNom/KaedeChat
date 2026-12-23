@@ -1,4 +1,7 @@
 {
+    log default {
+        exclude http.log.error
+    }
     admin off
     persist_config off
 }

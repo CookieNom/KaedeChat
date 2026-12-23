@@ -1,11 +1,13 @@
 {
 	auto_https off
+	# Upstream error records can contain the entire request including
+	# credentials. Keep response status in the filtered access log below.
+	log default {
+		exclude http.log.error
+	}
 }
 
 http://{$KAEDE_DOMAIN} {
-	@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
-	respond @untrusted_edge 403
-
 	encode zstd gzip
 	header {
 		-Server
@@ -26,9 +28,11 @@ http://{$KAEDE_DOMAIN} {
 	route {
 		# The edge credential authenticates nginx to Caddy only. Remove it from
 		# the live request before proxying or access-log serialization.
+		@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
+		respond @untrusted_edge 403
 		request_header -X-Kaede-Edge-Secret
 
-		@api path /api/* /media/* /_kaede/* /.well-known/kaede/* /.well-known/assetlinks.json /.well-known/apple-app-site-association
+		@api path /health/ready /api/* /media/* /_kaede/* /.well-known/kaede/* /.well-known/assetlinks.json /.well-known/apple-app-site-association
 		reverse_proxy @api api:8000 {
 			header_up X-Kaede-Proxy-Secret {$KAEDE_PROXY_SECRET}
 			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
@@ -122,13 +126,12 @@ http://media.{$KAEDE_DOMAIN} {
 # Only the configured relay operator exposes this host publicly. The relay
 # hostname serves protocol endpoints, never the browser application.
 http://push.{$KAEDE_DOMAIN} {
-	@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
-	respond @untrusted_edge 403
-
 	# Preserve authentication-before-sanitization ordering. At top level Caddy
 	# sorts request_header ahead of respond, which would remove the credential
 	# before @untrusted_edge evaluates and reject every legitimate request.
 	route {
+		@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
+		respond @untrusted_edge 403
 		request_header -X-Kaede-Edge-Secret
 		@relay path /push/v1/* /_kaede/push/v1/* /.well-known/kaede/*
 		reverse_proxy @relay api:8000 {

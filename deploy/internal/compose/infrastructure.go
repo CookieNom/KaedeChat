@@ -69,8 +69,8 @@ func (b *builder) infrastructure() {
 	if b.garage() {
 		garage := b.service("garage", "garage")
 		b.network(garage, "storage")
-		garage["command"] = []string{"server", "--single-node", "--default-bucket"}
-		garage["environment"] = settings{"GARAGE_DEFAULT_BUCKET": escape(b.setting("KAEDE_MEDIA_ATTACHMENTS_BUCKET", "kaede-attachments")), "GARAGE_RPC_PUBLIC_ADDR": "garage:3901"}
+		garage["command"] = []string{"/garage", "server", "--single-node", "--default-bucket"}
+		garage["environment"] = settings{"RUST_LOG": "warn,garage_api_common::generic_server=off", "GARAGE_DEFAULT_BUCKET": escape(b.setting("KAEDE_MEDIA_ATTACHMENTS_BUCKET", "kaede-attachments")), "GARAGE_RPC_PUBLIC_ADDR": "garage:3901"}
 		b.vendor(garage, "garage", settings{"GARAGE_RPC_SECRET": b.credential("GARAGE_RPC_SECRET"), "GARAGE_ADMIN_TOKEN": b.credential("GARAGE_ADMIN_TOKEN"), "GARAGE_DEFAULT_ACCESS_KEY": b.credential("KAEDE_MEDIA_S3_ACCESS_KEY"), "GARAGE_DEFAULT_SECRET_KEY": b.credential("KAEDE_MEDIA_S3_SECRET_KEY")})
 		b.file(garage, "garage.toml", "/etc/garage.toml", []byte(b.asset("garage.toml")))
 		b.volume(garage, "garage-meta", "/var/lib/garage/meta")

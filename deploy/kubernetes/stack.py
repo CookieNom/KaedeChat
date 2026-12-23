@@ -518,7 +518,7 @@ def render(
     caddy = caddy.replace("host.docker.internal:", "livekit:")
     if development:
         caddy = caddy.replace(
-            "\t@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}\n\trespond @untrusted_edge 403\n",
+            "\t\t@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}\n\t\trespond @untrusted_edge 403\n",
             "",
         )
     caddy += "\n:8081 {\n respond /health 200\n}\n"

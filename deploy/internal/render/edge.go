@@ -25,7 +25,7 @@ func (r *renderer) edge() {
 	caddy := strings.ReplaceAll(r.asset("Caddyfile"), "\t\troot * /srv/frontend/current\n\t\ttry_files {path} /index.html\n\t\tfile_server", fmt.Sprintf("\t\treverse_proxy frontend:%d", frontend.ports[0]))
 	caddy = strings.ReplaceAll(caddy, "host.docker.internal:", "livekit:")
 	if r.Development {
-		caddy = strings.ReplaceAll(caddy, "\t@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}\n\trespond @untrusted_edge 403\n", "")
+		caddy = strings.ReplaceAll(caddy, "\t\t@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}\n\t\trespond @untrusted_edge 403\n", "")
 	}
 	caddy += "\n:8081 {\n respond /health 200\n}\n"
 	cm := r.versioned("ConfigMap", "caddy", settings{"Caddyfile": caddy})

@@ -1,0 +1,37 @@
+#!/bin/sh
+# Verify authentication precedes proxying even when the upstream is offline.
+set -eu
+cd "$(dirname "$0")/.."
+docker run --rm --network=none \
+  -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
+  -e KAEDE_DOMAIN=ci.localhost \
+  -e KAEDE_EDGE_SECRET=synthetic-edge-credential \
+  -e KAEDE_PROXY_SECRET=synthetic-proxy-credential \
+  --entrypoint /bin/sh caddy:2.11.4-alpine -ec '
+    caddy run --config /etc/caddy/Caddyfile >/tmp/log 2>&1 &
+    server=$!
+    trap "kill $server" EXIT
+    for attempt in $(seq 1 50); do
+      wget -qO- http://127.0.0.1:2019/config/ >/dev/null 2>&1 && break
+      sleep 0.1
+    done
+    check() {
+      expected=$1 host=$2 route=$3
+      shift 3
+      wget -T 5 -S -O /dev/null --header "Host: $host" "$@" \
+        "http://127.0.0.1$route?code=synthetic-query-token" 2>/tmp/result || true
+      grep -q "HTTP/1.1 $expected " /tmp/result || {
+        echo "Expected HTTP $expected for $host$route"
+        exit 1
+      }
+    }
+    check 403 ci.localhost /health/ready
+    check 403 media.ci.localhost /files
+    check 403 push.ci.localhost /push/v1/notify
+    check 502 ci.localhost /health/ready --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
+    check 502 push.ci.localhost /push/v1/notify --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
+    if grep -q synthetic- /tmp/log; then
+      echo "Caddy logged a test credential"
+      exit 1
+    fi
+  '

@@ -620,6 +620,7 @@ jobs:
             -e KAEDE_EDGE_SECRET=ci-edge-secret \
             -e KAEDE_PROXY_SECRET=ci-proxy-secret \
             caddy:2.11.4-alpine caddy adapt --config /etc/caddy/Caddyfile --validate > /dev/null
+      - run: sh deploy/tests/test_caddy_routes.sh
       - run: make auto-update-check
 
   identity:
