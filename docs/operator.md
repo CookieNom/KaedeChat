@@ -538,6 +538,12 @@ revisions for rollback. Changes to storage, shared internal credentials,
 pool assignments or the deployment target need a separate migration. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 
+For automation, `--output json` includes `exit_code` on errors. Code 2
+means invalid input or a blocked operation, 3 means preflight failed, 4
+means a rollout stopped, 5 means the previous application or settings were
+restored, and 6 requires manual recovery. Inspect `kaedectl status` before
+retrying an interrupted operation.
+
 ### Service keys and optional Infisical sync
 
 On Windows, use a local volume with protected owner-only ACLs. The installer
@@ -1556,6 +1562,15 @@ On Kubernetes, use a private port forward to the Grafana Service.
 Run `kaedectl doctor` with the deployed revision and, for Kubernetes,
 `--cluster TARGET.json`. The monitoring check verifies Prometheus scrapes,
 alert evaluation, Grafana database connectivity and Loki readiness.
+Add `--public` only when public probes are authorized. It checks DNS, HTTPS,
+clock offset, discovery and configured voice endpoints on one public address
+per IP family. Verify UDP media separately with a real call.
+
+Use `kaedectl logs video --tail 50` to find the deployed worker pool and
+show sanitized events. Use `kaedectl support-bundle > support.json` for an
+offline summary without raw logs. Add `--live` for readiness and aggregate
+capacity checks. For Kubernetes, include `--cluster TARGET.json` with logs
+and live checks. Review the file before sharing it.
 
 Set `settings.KAEDE_REQUEST_LOGS_ENABLED` to `true` for API request
 summaries in bundled Loki. Query `{service_name="kaede-api"}`. This

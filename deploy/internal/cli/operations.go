@@ -183,6 +183,22 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 			return err
 		}
 		state.Checks = map[string]json.RawMessage{"backup": raw}
+		if public, _ := cmd.Flags().GetBool("public"); public {
+			active := s
+			if d != nil {
+				active, err = config.SavedRevision(o.path, d.Revision)
+				if err != nil {
+					return err
+				}
+			}
+			report, issues := publicDiagnostics(cmd.Context(), active.Config)
+			data, err := json.Marshal(report)
+			if err != nil {
+				return err
+			}
+			state.Checks["public"] = data
+			state.Issues = append(state.Issues, issues...)
+		}
 		if health.State != "complete" && health.State != "running" {
 			state.Issues = append(state.Issues, "Backup status "+health.State+". Check the backup job and verify a recent independent copy.")
 		} else if health.State == "complete" && !health.Copied {
@@ -226,7 +242,7 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	if state.Ready != nil && *state.Ready {
 		cmd.Println("API ready.")
 	}
-	for _, k := range []string{"backup", "replica-usage", "worker-status", "scanner-status", "monitoring-status"} {
+	for _, k := range []string{"backup", "public", "replica-usage", "worker-status", "scanner-status", "monitoring-status"} {
 		if v := state.Checks[k]; v != nil {
 			formatted, err := json.MarshalIndent(v, "", "  ")
 			if err != nil {
@@ -249,6 +265,7 @@ func (o *options) status() *cobra.Command {
 func (o *options) doctor() *cobra.Command {
 	var cluster string
 	cmd := &cobra.Command{Use: "doctor", Short: "Check API readiness, replica budgets, workers and scanners", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, true, cluster) }}
+	cmd.Flags().Bool("public", false, "contact the instance domain to check DNS, HTTPS, clock skew, discovery and enabled voice ports")
 	cmd.Flags().StringVar(&cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
 	return cmd
 }

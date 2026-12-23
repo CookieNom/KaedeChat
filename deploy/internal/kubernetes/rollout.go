@@ -10,6 +10,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/legacy"
 )
 
@@ -184,6 +185,9 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				switch r.Kind {
 				case "Deployment", "StatefulSet", "Cluster":
 					if err := c.wait(op, r); err != nil {
+						if r.Kind == "Job" && r.Name == "preflight" {
+							return errors.Join(config.ErrPreflight, err)
+						}
 						return err
 					}
 				}
@@ -247,6 +251,9 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			switch r.Kind {
 			case "Job", "Deployment", "StatefulSet", "Cluster":
 				if err := c.wait(op, r); err != nil {
+					if r.Kind == "Job" && r.Name == "preflight" {
+						return errors.Join(config.ErrPreflight, err)
+					}
 					return err
 				}
 			}

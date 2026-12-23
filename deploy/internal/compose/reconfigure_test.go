@@ -125,7 +125,7 @@ esac
 			return next.Reconfigure(context.Background(), *old, deployment(next))
 		})
 	}
-	if err = apply(); err == nil || !strings.Contains(err.Error(), "previous settings restored") {
+	if err = apply(); err == nil || !errors.Is(err, config.ErrRestored) {
 		t.Fatal("missing rollback", err)
 	}
 	if current, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || current == nil || *current != before {

@@ -86,7 +86,7 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 		if recoverErr := old.switchApplication(ctx); recoverErr != nil {
 			return errors.Join(err, fmt.Errorf("previous application recovery failed: %w", recoverErr))
 		}
-		return errors.Join(fmt.Errorf("%w, previous application restored", err), before.Record(path))
+		return config.Restored(err, before.Record(path))
 	}
 	after.Phase = ""
 	return after.Record(path)

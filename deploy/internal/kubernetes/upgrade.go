@@ -26,7 +26,12 @@ func Workloads(items []Object) []Object {
 	return out
 }
 
-func (c *Client) oneOff(ctx context.Context, role string, template Object, command ...string) (string, error) {
+func (c *Client) oneOff(ctx context.Context, role string, template Object, command ...string) (jobName string, result error) {
+	defer func() {
+		if role == "preflight" && result != nil {
+			result = errors.Join(config.ErrPreflight, result)
+		}
+	}()
 	if template == nil {
 		return "", errors.New("missing upgrade job")
 	}
@@ -177,7 +182,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 			if !c.Ready(op) {
 				return errors.Join(cause, errors.New("application recovery incomplete"))
 			}
-			return errors.Join(fmt.Errorf("%w, previous application restored", cause), journal(op, before))
+			return config.Restored(cause, journal(op, before))
 		}
 		for i, r := range updates {
 			if err = apply(r, next[r]); err != nil {

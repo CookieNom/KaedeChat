@@ -34,7 +34,12 @@ func (p *Project) run(ctx context.Context, phase string, args ...string) error {
 	return nil
 }
 
-func (p *Project) Check(ctx context.Context) error {
+func (p *Project) Check(ctx context.Context) (err error) {
+	defer func() {
+		if err != nil {
+			err = errors.Join(config.ErrPreflight, err)
+		}
+	}()
 	if err := p.run(ctx, "validation", "--profile", "jobs", "config", "--quiet"); err != nil {
 		return err
 	}

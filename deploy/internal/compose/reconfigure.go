@@ -212,7 +212,7 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 		if recovery := old.applySettings(ctx, changed); recovery != nil {
 			return errors.Join(err, fmt.Errorf("previous settings recovery failed: %w", recovery))
 		}
-		return errors.Join(fmt.Errorf("%w, previous settings restored", err), before.Record(path))
+		return config.Restored(err, before.Record(path))
 	}
 	record.Phase = ""
 	return record.Record(path)

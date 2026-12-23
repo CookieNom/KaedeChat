@@ -97,3 +97,18 @@ func (s *Snapshot) Modified() bool {
 
 // ReadPrivate rejects links and verifies the operator's access controls.
 func ReadPrivate(path string) ([]byte, error) { return private(path) }
+
+// Errors used by unattended callers. A rollback is only complete once the
+// original release is also durably recorded.
+var (
+	ErrPreflight = errors.New("preflight failed")
+	ErrRestored  = errors.New("previous release restored")
+	ErrRecovery  = errors.New("manual recovery required")
+)
+
+func Restored(cause, record error) error {
+	if record != nil {
+		return errors.Join(cause, ErrRecovery, record)
+	}
+	return errors.Join(cause, ErrRestored)
+}

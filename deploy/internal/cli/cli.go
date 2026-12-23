@@ -55,15 +55,48 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.AddCommand(o.secrets())
 	root.AddCommand(o.images())
 	root.AddCommand(o.logs(), o.support())
-	if err := root.Execute(); err != nil {
+	if cmd, err := root.ExecuteC(); err != nil {
+		code := 2
+		if cmd != nil {
+			code = exitCode(cmd.Name(), o.path, err)
+		}
 		if o.output == "json" {
-			_ = json.NewEncoder(stdout).Encode(map[string]string{"error": err.Error()})
+			_ = json.NewEncoder(stdout).Encode(map[string]any{"error": err.Error(), "exit_code": code})
 		} else {
 			fmt.Fprintln(stderr, err)
 		}
-		return 2
+		return code
 	}
 	return 0
+}
+
+func exitCode(command, path string, cause error) int {
+	switch {
+	case errors.Is(cause, config.ErrRecovery):
+		return 6
+	case errors.Is(cause, config.ErrRestored):
+		return 5
+	case errors.Is(cause, config.ErrPreflight):
+		return 3
+	}
+	switch command {
+	case "deploy", "upgrade", "rollback", "first-signed":
+		pending, err := config.ReadDeployment(path, true)
+		if err != nil {
+			return 6
+		}
+		if pending != nil {
+			switch pending.Phase {
+			case "preflight":
+				return 3
+			case "storage", "edge", "kubernetes":
+				return 4
+			default:
+				return 6
+			}
+		}
+	}
+	return 2
 }
 
 func (o *options) report(cmd *cobra.Command, s *config.Snapshot, action string) error {

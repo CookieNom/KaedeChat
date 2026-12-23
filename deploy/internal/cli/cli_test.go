@@ -5,6 +5,8 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,5 +96,29 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 				t.Fatal("raw configuration in plan")
 			}
 		})
+	}
+}
+
+func TestRecoveryExitCodes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	s, err := config.New("community", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	cause := errors.New("interruption")
+	if exitCode("upgrade", path, config.Restored(cause, nil)) != 5 || exitCode("upgrade", path, config.Restored(cause, cause)) != 6 {
+		t.Fatal("restoration must include the durable record")
+	}
+	for phase, code := range map[string]int{"preflight": 3, "storage": 4, "online-migration": 6, "maintenance": 6} {
+		d := config.Deployment{Phase: phase, Version: "1.0.0", Revision: s.Revision, Profile: "community"}
+		if err = d.Record(path); err != nil {
+			t.Fatal(err)
+		}
+		if got := exitCode("deploy", path, cause); got != code {
+			t.Fatalf("%s got %d", phase, got)
+		}
 	}
 }
