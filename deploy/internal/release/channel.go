@@ -1,0 +1,185 @@
+package release
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+)
+
+const repo = "CookieNom/KaedeChat"
+
+// Stable accepts only signed server version syntax. Exclude local builds and
+// adopted checkouts before any remote discovery.
+func Stable(version string) bool { return stable.MatchString(version) }
+
+// A tag is a discovery hint, never authority to install. A malformed or
+// unverifiable latest release must not silently select an older candidate.
+func newest(tags []string) (string, error) {
+	best := ""
+	for _, tag := range tags {
+		v, ok := strings.CutPrefix(tag, "server-v")
+		if ok && stable.MatchString(v) && (best == "" || atLeast(v, best)) {
+			best = v
+		}
+	}
+	if best == "" {
+		return "", errors.New("no stable server release found")
+	}
+	return best, nil
+}
+
+func download(ctx context.Context, url string) ([]byte, error) {
+	client := &http.Client{Timeout: 45 * time.Second, CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) > 4 || req.URL.Scheme != "https" {
+			return errors.New("invalid asset redirect")
+		}
+		return nil
+	}}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("release download failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("release metadata unavailable (%d)", resp.StatusCode)
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, (8<<20)+1))
+	if err != nil || len(data) == 0 || len(data) > 8<<20 {
+		return nil, errors.New("invalid metadata response")
+	}
+	return data, nil
+}
+
+// Mirror is either an operator-supplied offline directory, or empty for
+// public releases. Never use URLs or paths provided by the listing.
+type Mirror string
+
+func (m Mirror) Latest(ctx context.Context) (string, error) {
+	var tags []string
+	if m != "" {
+		entries, err := os.ReadDir(string(m))
+		if err != nil {
+			return "", err
+		}
+		for _, e := range entries {
+			if e.IsDir() {
+				tags = append(tags, e.Name())
+			}
+		}
+		return newest(tags)
+	}
+	for page := 1; page <= 100; page++ {
+		raw, err := download(ctx, fmt.Sprintf("https://api.github.com/repos/%s/releases?per_page=100&page=%d", repo, page))
+		if err != nil {
+			return "", err
+		}
+		var batch []struct {
+			Tag               string `json:"tag_name"`
+			Draft, Prerelease bool
+		}
+		if json.Unmarshal(raw, &batch) != nil || batch == nil {
+			return "", errors.New("invalid release listing")
+		}
+		for _, e := range batch {
+			if !e.Draft && !e.Prerelease {
+				tags = append(tags, e.Tag)
+			}
+		}
+		if len(batch) < 100 {
+			return newest(tags)
+		}
+	}
+	return "", errors.New("incomplete release listing")
+}
+
+func (m Mirror) Fetch(ctx context.Context, dir, version string, policy Policy) (*Manifest, string, error) {
+	if !stable.MatchString(version) {
+		return nil, "", errors.New("expected installed stable server version")
+	}
+	tag := "server-v" + version
+	dest := filepath.Join(dir, tag)
+	if err := os.Mkdir(dest, 0700); err != nil {
+		return nil, "", err
+	}
+	for _, name := range []string{"release.json", "release.json.sigstore.json", "channel.json", "channel.json.sigstore.json", "migrations.json"} {
+		var raw []byte
+		var err error
+		if m != "" {
+			raw, err = limitedFile(filepath.Join(string(m), tag, name), 8<<20)
+		} else {
+			raw, err = download(ctx, "https://github.com/"+repo+"/releases/download/"+tag+"/"+name)
+		}
+		if err != nil {
+			return nil, "", err
+		}
+		if err = os.WriteFile(filepath.Join(dest, name), raw, 0600); err != nil {
+			return nil, "", err
+		}
+	}
+	path := filepath.Join(dest, "release.json")
+	manifest, err := Verify(ctx, path, version, policy)
+	if err != nil {
+		return nil, "", err
+	}
+	_, err = manifest.Baseline(path)
+	return manifest, path, err
+}
+
+// Observe is called under the installation lock. A deliberate application
+// rollback cannot also roll back the security state of the release channel.
+func Observe(configPath, installed string, m *Manifest) error {
+	path := filepath.Join(filepath.Dir(configPath), ".kaede", "state", "channel.json")
+	var seen struct {
+		Version string          `json:"version"`
+		Digest  string          `json:"digest"`
+		Revoked map[string]bool `json:"revoked"`
+	}
+	raw, err := os.ReadFile(path)
+	if err == nil {
+		if json.Unmarshal(raw, &seen) != nil || !sha256hex.MatchString(seen.Digest) || seen.Revoked == nil || !atLeast(m.Version, seen.Version) || m.Version == seen.Version && seen.Digest != m.Digest {
+			return errors.New("stale or conflicting signed channel")
+		}
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if !atLeast(m.Version, installed) || !sha256hex.MatchString(m.Digest) || m.Revoked == nil {
+		return errors.New("release older than installation or unverifiable channel")
+	}
+	for revoked := range seen.Revoked {
+		if !sha256hex.MatchString(revoked) {
+			return errors.New("invalid saved revocation")
+		}
+		m.Revoked[revoked] = true
+	}
+	if m.Revoked[m.Digest] || m.Revoked[m.ChannelDigest] {
+		return errors.New("withdrawn release")
+	}
+	if err = m.Check(Policy{Installer: "999999999.999999999.999999999", Revoked: m.Revoked}); err != nil {
+		return err
+	}
+	seen.Version, seen.Digest, seen.Revoked = m.Version, m.Digest, m.Revoked
+	f, err := os.CreateTemp(filepath.Dir(path), ".channel-*")
+	if err != nil {
+		return err
+	}
+	defer os.Remove(f.Name())
+	err = json.NewEncoder(f).Encode(seen)
+	if err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err != nil || closeErr != nil {
+		return errors.New("cannot persist release channel")
+	}
+	return os.Rename(f.Name(), path)
+}

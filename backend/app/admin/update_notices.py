@@ -15,6 +15,9 @@ class UpdateNotice(BaseModel):
 
     revision: str = Field(pattern=r"^(?:[0-9a-f]{40}|[0-9a-f]{64})$")
     current_revision: str = Field(pattern=r"^[A-Za-z0-9_][A-Za-z0-9_.-]{0,109}$")
+    version: str | None = Field(
+        default=None, pattern=r"^(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}$"
+    )
     maintenance: Literal["required", "not_required", "unknown"]
     reasons: list[Literal["database", "infrastructure", "deployment", "unverified"]] = Field(
         default_factory=list, max_length=4
@@ -38,10 +41,21 @@ class UpdateNotice(BaseModel):
             if self.maintenance == "required"
             else "Review the changes and follow your instance's update instructions."
         )
+        release = f"Installed: `{self.current_revision[:12]}` → Available: `{self.revision[:12]}`"
+        if self.version:
+            release = (
+                f"Installed server `{self.current_revision}` → Available server `{self.version}` "
+                f"(source `{self.revision[:12]}`)"
+            )
+            instructions = (
+                "Run `kaedectl updates check` with your installation settings. "
+                "Review the release notes and verify your recovery set before using "
+                "`kaedectl upgrade`."
+            )
         return "\n\n".join(
             [
                 "**Kaede update available**",
-                f"Installed: `{self.current_revision[:12]}` → Available: `{self.revision[:12]}`",
+                release,
                 status,
                 " ".join(reasons[reason] for reason in self.reasons),
                 instructions,

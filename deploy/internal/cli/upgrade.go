@@ -43,6 +43,15 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
+			if auto {
+				if err = release.Observe(o.path, d.Version, next); err != nil {
+					return err
+				}
+				policy.Revoked = next.Revoked
+				if policy.Revoked[old.Digest] || policy.Revoked[old.ChannelDigest] || old.Check(policy) != nil {
+					return errors.New("installed release revoked, review before upgrading")
+				}
+			}
 			if err = release.Transition(old, next, rollback); err != nil {
 				return err
 			}

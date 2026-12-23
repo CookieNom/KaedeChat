@@ -979,7 +979,38 @@ consent or privacy changes, out of the rollback window.
 
 #### Scheduling and notices
 
-Enable or inspect scheduling with:
+For signed server installations, run `kaedectl updates check` to inspect the
+latest stable release without installing it. The checker reads GitHub release
+metadata and verifies the signed channel and release files. For a local
+mirror, use `--channel-dir /srv/releases` with one `server-vX.Y.Z` directory
+for each installed and candidate release. Include `channel.json` and
+`release.json`, both adjacent `.sigstore.json` bundles and `migrations.json`.
+The checker remembers the newest verified version and withdrawn digests.
+
+Choose one mode per installation. Use absolute paths, pass `--config` for
+the installation and include `--cluster` for Production delivery. Examples
+for a Community server in the current directory follow.
+
+```sh
+kaedectl updates check --notify --yes
+kaedectl updates schedule --notify --interval 12h --jitter 30m --yes
+kaedectl updates schedule --disable --yes
+```
+
+To opt in to compatible upgrades, replace `--notify` with `--auto`, supply
+the original deployment flags, `--backup` and `--identity`. The checker
+requires a matching recovery set less than 24 hours old. An optional
+`--backup-hook /absolute/executable` can refresh it before verification.
+The hook receives the two source revisions in `KAEDE_UPDATE_FROM` and
+`KAEDE_UPDATE_TO`, and the configuration directory in `KAEDE_ROOT`. A
+nonzero exit blocks installation. Keep the decryption identity offline and
+use notification mode if it cannot safely be made available for verification.
+Pending configuration or an incompatible path requires operator review.
+Scheduling uses a Linux systemd user timer. Disabling the timer stops future
+checks and leaves a running operation to finish.
+
+For installations still managed from a Git checkout, use the existing
+source updater until handover.
 
 ```sh
 make auto-update-enable

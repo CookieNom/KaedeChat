@@ -35,6 +35,16 @@ def notice(**changes):
     )
 
 
+def test_signed_server_notice_keeps_revision_for_receipts():
+    update = notice(current_revision="1.9.1", version="1.10.2")
+    message = update.message()
+    assert update.revision == "a" * 40
+    assert "1.9.1" in message and "1.10.2" in message
+    assert "kaedectl updates check" in message and "make deploy" not in message
+    with pytest.raises(ValidationError):
+        notice(version="1.10.2-rc1")
+
+
 def test_federation_cannot_claim_system_account_type_or_export_local_system():
     with pytest.raises(ValidationError):
         RemoteUserProfile.model_validate(
