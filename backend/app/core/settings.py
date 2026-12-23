@@ -21,7 +21,9 @@ from pydantic import (
     field_validator,
     model_validator,
 )
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource, SettingsConfigDict
+
+from app.core.credentials import EXTERNAL_CREDENTIALS, MountedCredentials, credential_files
 
 DOMAIN_RE = re.compile(
     r"^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+"
@@ -103,6 +105,24 @@ class StorageSettings(BaseSettings):
     """Configuration shared by the bucket initializer and application storage client."""
 
     model_config = SettingsConfigDict(env_prefix="KAEDE_", env_file=".env", extra="ignore")
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (
+            init_settings,
+            env_settings,
+            dotenv_settings,
+            file_secret_settings,
+            MountedCredentials(settings_cls),
+        )
+
     environment: Literal["development", "test", "production"] = "production"
     media_storage_backend: Literal["garage", "s3"] = "garage"
     media_s3_endpoint: str = "http://garage:3900"
@@ -249,6 +269,8 @@ class Settings(StorageSettings):
 
     def __init__(self, **values: Any) -> None:
         known = {f"KAEDE_{name.upper()}" for name in type(self).model_fields}
+        known.update(credential_files(type(self)))
+        known.update(f"{key}_FILE" for key in EXTERNAL_CREDENTIALS)
         unknown = sorted(
             name
             for name in os.environ

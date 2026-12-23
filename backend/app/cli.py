@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import base64
 import binascii
-import os
 import re
 import secrets
 from collections.abc import Mapping
@@ -21,6 +20,7 @@ from app.bootstrap import (
     retire_instance_signing_key,
     rotate_instance_signing_key,
 )
+from app.core.credentials import preflight_values
 from app.core.settings import get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.db.bot_models import InstanceAdminGrant
@@ -254,7 +254,9 @@ def preflight(
 
     settings = get_settings()
     try:
-        validate_external_secrets(settings.environment, os.environ, include_voice=voice)
+        validate_external_secrets(
+            settings.environment, preflight_values(settings), include_voice=voice
+        )
         if settings.photodna_enabled:
             if settings.photodna_sdk_root is None:
                 raise ValueError("the PhotoDNA SDK root is not configured")
