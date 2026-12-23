@@ -41,6 +41,8 @@ class ReplicaStorageUsage:
     guild_bytes: int
     origin_rows: int
     origin_bytes: int
+    instance_rows: int
+    instance_bytes: int
 
 
 class FederationReplicaQuotaExceeded(RuntimeError):
@@ -85,9 +87,11 @@ def replica_storage_quota_violation(
             usage.origin_bytes,
             settings.federation_replica_max_bytes_per_origin,
         ),
+        ("instance", "rows", usage.instance_rows, settings.federation_replica_max_rows_total),
+        ("instance", "bytes", usage.instance_bytes, settings.federation_replica_max_bytes_total),
     )
     for scope, resource, used, limit in limits:
-        if used > limit:
+        if limit is not None and used > limit:
             return FederationReplicaQuotaExceeded(scope, resource, used, limit)
     return None
 
@@ -246,12 +250,15 @@ async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaS
     )
     if ledger is None:
         raise RuntimeError("remote replica storage ledger is missing")
+    origin = FederationReplicaUsage.guild_domain == guild.origin_domain
     totals = (
         await session.execute(
             select(
+                func.coalesce(func.sum(FederationReplicaUsage.total_rows).filter(origin), 0),
+                func.coalesce(func.sum(FederationReplicaUsage.total_bytes).filter(origin), 0),
                 func.coalesce(func.sum(FederationReplicaUsage.total_rows), 0),
                 func.coalesce(func.sum(FederationReplicaUsage.total_bytes), 0),
-            ).where(FederationReplicaUsage.guild_domain == guild.origin_domain)
+            )
         )
     ).one()
     return ReplicaStorageUsage(
@@ -259,6 +266,8 @@ async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaS
         guild_bytes=int(ledger.total_bytes),
         origin_rows=int(totals[0]),
         origin_bytes=int(totals[1]),
+        instance_rows=int(totals[2]),
+        instance_bytes=int(totals[3]),
     )
 
 
@@ -277,7 +286,7 @@ async def admit_replica_storage(
     """
 
     if guild.origin_domain == settings.domain:
-        return ReplicaStorageUsage(0, 0, 0, 0)
+        return ReplicaStorageUsage(0, 0, 0, 0, 0, 0)
     if guild.sync_error_code == REPLICA_QUOTA_ERROR_CODE and guild.sync_status != "quota_paused":
         # A replaying live event may already have restored ``ready`` before
         # admission. Clear the old pause marker before the first flush so the
@@ -295,6 +304,20 @@ async def admit_replica_storage(
             )
         )
     )
+    # The uncommitted trigger charges are the reservation. Take the global
+    # lock in a separate statement so READ COMMITTED refreshes the snapshot
+    # after any competing batch commits. Rollback releases charges and locks.
+    if (
+        settings.federation_replica_max_rows_total is not None
+        or settings.federation_replica_max_bytes_total is not None
+    ):
+        await session.scalar(
+            select(
+                func.pg_advisory_xact_lock(
+                    func.hashtextextended("kaede-federation-replica-total", 0)
+                )
+            )
+        )
     usage = await replica_storage_usage(session, guild)
     if replica_storage_quota_violation(settings, usage) is not None:
         # Aim for headroom, but bound work in a live event transaction. Origin
@@ -308,7 +331,10 @@ async def admit_replica_storage(
                     "federation_replica_max_bytes_per_guild",
                     "federation_replica_max_rows_per_origin",
                     "federation_replica_max_bytes_per_origin",
+                    "federation_replica_max_rows_total",
+                    "federation_replica_max_bytes_total",
                 )
+                if getattr(settings, name) is not None
             }
         )
         for _ in range(10):

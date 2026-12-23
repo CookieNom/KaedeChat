@@ -192,6 +192,8 @@ class DeploymentEnvironmentValidationTests(unittest.TestCase):
                 "KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD": "2000",
                 "KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_ORIGIN": "1000",
             },
+            {"KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL": "10000"},
+            {"KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL": "10000"},
             {"KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED": "sometimes"},
             {"KAEDE_MEDIA_REMOTE_CACHE_BYTES": "0"},
             {

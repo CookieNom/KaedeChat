@@ -399,6 +399,11 @@ class Settings(StorageSettings):
         ge=16 * 1024 * 1024,
         le=10 * 1024 * 1024 * 1024 * 1024,
     )
+    # Existing installations have no aggregate cap until explicitly configured.
+    federation_replica_max_rows_total: int | None = Field(default=None, ge=10_000, le=2**63 - 1)
+    federation_replica_max_bytes_total: int | None = Field(
+        default=None, ge=16 * 1024 * 1024, le=2**63 - 1
+    )
     # A remote profile can outlive the last replicated guild/DM row that
     # referenced it.  Keep a generous grace period for caches and delayed
     # events, then let the bounded federation retention job remove only
@@ -938,6 +943,21 @@ class Settings(StorageSettings):
         ):
             raise ValueError(
                 "federation_replica_max_bytes_per_origin cannot be below the per-guild limit"
+            )
+        if (
+            self.federation_replica_max_rows_total is not None
+            and self.federation_replica_max_rows_total < self.federation_replica_max_rows_per_origin
+        ):
+            raise ValueError(
+                "federation_replica_max_rows_total cannot be below the per-origin limit"
+            )
+        if (
+            self.federation_replica_max_bytes_total is not None
+            and self.federation_replica_max_bytes_total
+            < self.federation_replica_max_bytes_per_origin
+        ):
+            raise ValueError(
+                "federation_replica_max_bytes_total cannot be below the per-origin limit"
             )
         if (
             self.federation_history_max_active_exports_total

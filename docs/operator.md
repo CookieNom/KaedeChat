@@ -853,7 +853,11 @@ reaction separately.
 | `KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_ORIGIN` | 100,000,000 rows |
 | `KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_ORIGIN` | 320 GiB |
 
-Origin limits must be at least the guild limits. The ledger counts every
+Set `KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL` and
+`KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL` to cap all remote guilds together.
+Both are optional. Apply the same limits to every writer. Check current use
+before lowering them because the next admission can evict eligible history.
+Each total must cover its origin limit, which must cover its guild limit. The ledger counts every
 replicated row; downloaded media counts against
 `KAEDE_MEDIA_REMOTE_CACHE_BYTES` instead. Size PostgreSQL with these minimum
 charges, not average message length:

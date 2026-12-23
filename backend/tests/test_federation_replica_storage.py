@@ -31,6 +31,8 @@ def quota_settings() -> Settings:
     return settings(
         federation_replica_max_rows_per_guild=10_000,
         federation_replica_max_bytes_per_guild=16 * 1024 * 1024,
+        federation_replica_max_rows_total=30_000,
+        federation_replica_max_bytes_total=64 * 1024 * 1024,
         federation_replica_max_rows_per_origin=20_000,
         federation_replica_max_bytes_per_origin=32 * 1024 * 1024,
     )
@@ -43,6 +45,8 @@ def test_replica_storage_accepts_exact_high_water_marks() -> None:
         guild_bytes=16 * 1024 * 1024,
         origin_rows=20_000,
         origin_bytes=32 * 1024 * 1024,
+        instance_rows=30_000,
+        instance_bytes=64 * 1024 * 1024,
     )
 
     assert replica_storage_quota_violation(configured, usage) is None
@@ -64,6 +68,8 @@ def test_guild_row_quota_rejection() -> None:
             guild_bytes=1,
             origin_rows=10_001,
             origin_bytes=1,
+            instance_rows=30_000,
+            instance_bytes=64 * 1024 * 1024,
         ),
     )
 
@@ -85,11 +91,24 @@ def test_replica_storage_bounds_aggregate_origin_state() -> None:
             guild_bytes=8 * 1024 * 1024,
             origin_rows=20_001,
             origin_bytes=16 * 1024 * 1024,
+            instance_rows=30_000,
+            instance_bytes=64 * 1024 * 1024,
         ),
     )
 
     assert isinstance(violation, FederationReplicaQuotaExceeded)
     assert (violation.scope, violation.resource) == ("origin", "rows")
+
+
+@pytest.mark.parametrize(
+    ("rows", "size", "resource"), [(30_001, 1, "rows"), (10_000, 64 * 1024 * 1024 + 1, "bytes")]
+)
+def test_other_origins_consume_instance_capacity(rows, size, resource):
+    usage = ReplicaStorageUsage(1, 1, 1, 1, rows, size)
+    violation = replica_storage_quota_violation(quota_settings(), usage)
+    assert violation is not None
+    assert (violation.scope, violation.resource) == ("instance", resource)
+    assert replica_storage_quota_violation(settings(), usage) is None
 
 
 def remote_guild() -> Guild:
@@ -114,8 +133,12 @@ async def test_replica_admission_fences_origin_and_reads_trigger_ledger() -> Non
         AsyncSession,
         SimpleNamespace(
             flush=AsyncMock(),
-            scalar=AsyncMock(side_effect=[None, ledger]),
-            execute=AsyncMock(return_value=SimpleNamespace(one=lambda: (19_000, 31 * 1024 * 1024))),
+            scalar=AsyncMock(side_effect=[None, None, ledger]),
+            execute=AsyncMock(
+                return_value=SimpleNamespace(
+                    one=lambda: (19_000, 31 * 1024 * 1024, 30_000, 64 * 1024 * 1024)
+                )
+            ),
         ),
     )
 
@@ -126,10 +149,12 @@ async def test_replica_admission_fences_origin_and_reads_trigger_ledger() -> Non
         guild_bytes=15 * 1024 * 1024,
         origin_rows=19_000,
         origin_bytes=31 * 1024 * 1024,
+        instance_rows=30_000,
+        instance_bytes=64 * 1024 * 1024,
     )
     session.flush.assert_awaited_once()  # type: ignore[attr-defined]
     advisory_sql = str(session.scalar.await_args_list[0].args[0])  # type: ignore[attr-defined]
-    ledger_sql = str(session.scalar.await_args_list[1].args[0])  # type: ignore[attr-defined]
+    ledger_sql = str(session.scalar.await_args_list[2].args[0])  # type: ignore[attr-defined]
     assert "pg_advisory_xact_lock" in advisory_sql
     assert "FOR UPDATE" in ledger_sql
 
@@ -146,8 +171,8 @@ async def test_replica_admission_rejects_the_atomic_batch_over_high_water(monkey
         AsyncSession,
         SimpleNamespace(
             flush=AsyncMock(),
-            scalar=AsyncMock(side_effect=[None, ledger]),
-            execute=AsyncMock(return_value=SimpleNamespace(one=lambda: (10_001, 1))),
+            scalar=AsyncMock(side_effect=[None, None, ledger]),
+            execute=AsyncMock(return_value=SimpleNamespace(one=lambda: (10_001, 1, 10_001, 1))),
         ),
     )
 
@@ -402,7 +427,7 @@ async def test_orphan_remote_identity_gc_deletes_only_the_locked_candidates() ->
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("quota_scope", ["guild", "origin"])
+@pytest.mark.parametrize("quota_scope", ["guild", "origin", "instance"])
 async def test_replica_quota_evicts_old_history_and_preserves_anchors(
     postgres_schema,
     migrate_to,
@@ -467,7 +492,11 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
         before = await replica_storage_usage(session, guild)
         configured = configured.model_copy(
             update={
-                f"federation_replica_max_rows_per_{quota_scope}": before.guild_rows - 1,
+                (
+                    "federation_replica_max_rows_total"
+                    if quota_scope == "instance"
+                    else f"federation_replica_max_rows_per_{quota_scope}"
+                ): before.guild_rows - 1,
             }
         )
         guild.last_event_seq = 500
@@ -502,3 +531,64 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
         )
         await reconcile_replica_storage(session, guild.id, guild.origin_domain)
         assert await replica_storage_usage(session, guild) == usage
+
+
+@pytest.mark.asyncio
+async def test_concurrent_origins_cannot_spend_same_capacity(postgres_schema, monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    from sqlalchemy import text
+    from sqlalchemy.schema import CreateTable
+
+    from app.db.models import FederationReplicaUsage
+
+    # Independent transactions need a committed schema. Only the ledger is
+    # required here. The migration tests separately cover charge triggers.
+    engine = postgres_schema.engine
+    schema = f"quota_{uuid4().hex}"
+    async with engine.begin() as conn:
+        await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+        await conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+        await conn.execute(
+            CreateTable(FederationReplicaUsage.__table__, include_foreign_key_constraints=[])
+        )
+    monkeypatch.setattr(
+        "app.federation.replica_storage.evict_replica_history_batch", AsyncMock(return_value=False)
+    )
+    ready = asyncio.Barrier(2)
+    configured = quota_settings().model_copy(update={"federation_replica_max_rows_total": 10000})
+
+    async def attempt(domain):
+        guild = remote_guild()
+        guild.origin_domain = domain
+        try:
+            async with AsyncSession(engine) as session, session.begin():
+                await session.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+                session.add(
+                    FederationReplicaUsage(
+                        guild_id=guild.id, guild_domain=domain, message_rows=6000
+                    )
+                )
+                await session.flush()
+                await ready.wait()
+                await admit_replica_storage(session, configured, guild)
+            return "committed"
+        except FederationReplicaQuotaExceeded as exc:
+            return exc.scope
+
+    try:
+        async with asyncio.timeout(15), asyncio.TaskGroup() as tasks:
+            results = [
+                tasks.create_task(attempt(domain)) for domain in ("one.example", "two.example")
+            ]
+        assert sorted(task.result() for task in results) == ["committed", "instance"]
+        async with engine.connect() as conn:
+            await conn.execute(text(f'SET LOCAL search_path TO "{schema}"'))
+            assert (
+                await conn.scalar(text("SELECT sum(total_rows) FROM federation_replica_usage"))
+                == 6000
+            )
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA "{schema}" CASCADE'))

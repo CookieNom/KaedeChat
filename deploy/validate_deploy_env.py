@@ -449,6 +449,18 @@ def _validate_federation_budgets(values: dict[str, str]) -> None:
     if e2ee_activation_enabled.strip().lower() not in {"true", "false"}:
         raise DeploymentConfigurationError("KAEDE_E2EE_ACTIVATION_ENABLED must be true or false")
 
+    for unit in ("ROWS", "BYTES"):
+        prefix = f"KAEDE_FEDERATION_REPLICA_MAX_{unit}"
+        name = f"{prefix}_TOTAL"
+        if name in values:
+            raw = values[name].strip()
+            if not re.fullmatch(r"[0-9]{1,19}", raw) or not (
+                configured[f"{prefix}_PER_ORIGIN"] <= int(raw) < 2**63
+            ):
+                raise DeploymentConfigurationError(
+                    f"{name} must fit a signed 64-bit integer and cover the per-origin limit"
+                )
+
     non_strict_bounds = (
         (
             "KAEDE_FEDERATION_INBOX_MAX_EVENTS_PER_ORIGIN",
