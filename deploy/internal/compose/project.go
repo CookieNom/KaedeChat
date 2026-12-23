@@ -24,6 +24,7 @@ import (
 )
 
 type Options struct {
+	SubnetPool       string
 	ConfigPath       string
 	Images           map[string]string
 	PublicTLS        bool
@@ -169,6 +170,11 @@ func build(s *config.Snapshot, opt Options) (*Project, *builder, error) {
 	if b.err != nil {
 		return nil, nil, b.err
 	}
+	if opt.SubnetPool != "" {
+		if err := assignNetworks(b.networks, opt.SubnetPool); err != nil {
+			return nil, nil, err
+		}
+	}
 	out, err := yaml.Marshal(doc)
 	if err != nil {
 		return nil, nil, err
@@ -202,6 +208,11 @@ func Prepare(s *config.Snapshot, opt Options) (*Project, error) {
 	if current.Revision != s.Revision || !maps.Equal(current.Secrets, s.Secrets) {
 		return nil, errors.New("settings changed before staging")
 	}
+	return Stage(current, opt)
+}
+
+// Stage must be called under config.WithSnapshot for a deployment.
+func Stage(current *config.Snapshot, opt Options) (*Project, error) {
 	p, b, err := build(current, opt)
 	if err != nil {
 		return nil, err
