@@ -73,7 +73,7 @@ def assemble(args):
         assets[path.name] = digest(path)
     write(out / "release.json", {
         "format": 1, "version": version, "source": args.source,
-        "minimum_installer": version, "minimum_upgrade": minimum,
+        "minimum_installer": "0.1.0", "minimum_upgrade": minimum, "queue_protocol": 1,
         "images": images, "artifacts": assets, "settings_sha256": assets["kaede.schema.json"],
         "migration_sha256": assets["migrations.json"], "paths": list(paths.values())
     })

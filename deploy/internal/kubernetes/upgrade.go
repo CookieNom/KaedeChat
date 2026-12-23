@@ -1,0 +1,196 @@
+package kubernetes
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/sha256"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"reflect"
+	"sort"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
+)
+
+// Jobs describe one-time operations. Retain their history and run a uniquely
+// named copy for each transition instead of mutating an immutable pod template.
+func Workloads(items []Object) []Object {
+	out := make([]Object, 0, len(items))
+	for _, item := range items {
+		if item["kind"] != "Job" {
+			out = append(out, item)
+		}
+	}
+	return out
+}
+
+func (c *Client) oneOff(ctx context.Context, role string, template Object) (string, error) {
+	if template == nil {
+		return "", errors.New("missing upgrade job")
+	}
+	if err := c.verifyBindings(ctx, role); err != nil {
+		return "", err
+	}
+	b, err := json.Marshal(template)
+	if err != nil {
+		return "", err
+	}
+	var job Object
+	if err = json.Unmarshal(b, &job); err != nil {
+		return "", err
+	}
+	var id [8]byte
+	if _, err = rand.Read(id[:]); err != nil {
+		return "", err
+	}
+	name := fmt.Sprintf("%s-%x", role, id)
+	job["metadata"].(Object)["name"] = name
+	if err = c.write(ctx, "create", job); err != nil {
+		return "", err
+	}
+	return name, c.wait(ctx, Resource{"Job", name})
+}
+
+func (c *Client) migrationReport(ctx context.Context, image string, baseline []byte, preflight Object) ([]byte, error) {
+	if len(baseline) > 96<<10 {
+		return nil, errors.New("migration baseline too large for job")
+	}
+	pod := Object{"restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false,
+		"containers": []Object{{"name": "analysis", "image": image, "command": []string{"python", "-c",
+			"import json,sys; from pathlib import Path; from app.core.migration_safety import migration_plan; print(json.dumps(migration_plan(sys.argv[1], Path('migrations'))))", string(baseline)},
+			"securityContext": Object{"allowPrivilegeEscalation": false, "runAsNonRoot": true, "readOnlyRootFilesystem": true, "capabilities": Object{"drop": []string{"ALL"}}}}}}
+	if preflight != nil {
+		source := preflight["spec"].(Object)["template"].(Object)["spec"].(Object)
+		if pulls, ok := source["imagePullSecrets"]; ok {
+			pod["imagePullSecrets"] = pulls
+		}
+	}
+	job := Object{"kind": "Job", "apiVersion": "batch/v1", "metadata": Object{"namespace": c.target.Namespace},
+		"spec": Object{"backoffLimit": 0, "template": Object{"spec": pod}}}
+	name, err := c.oneOff(ctx, "analysis", job)
+	if err != nil {
+		return nil, err
+	}
+	return c.run(ctx, nil, "logs", "job/"+name)
+}
+
+func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before, after config.Deployment, target *release.Manifest, baseline []byte, rollback bool, journal func(context.Context, config.Deployment) error) error {
+	old, err := index(c.target.Namespace, previous)
+	if err != nil {
+		return err
+	}
+	next, err := index(c.target.Namespace, desired)
+	if err != nil {
+		return err
+	}
+	if len(old) != len(next) {
+		return errors.New("topology changes require maintenance")
+	}
+	var updates []Resource
+	for r, item := range next {
+		if old[r] == nil {
+			return errors.New("resource replacement requires maintenance")
+		}
+		if reflect.DeepEqual(old[r], item) || r.Kind == "Job" {
+			continue
+		}
+		if r.Kind != "Deployment" || r.disruptive() {
+			return fmt.Errorf("%s/%s requires maintenance", r.Kind, r.Name)
+		}
+		updates = append(updates, r)
+	}
+	sort.Slice(updates, func(i, j int) bool {
+		if priority(updates[i]) != priority(updates[j]) {
+			return priority(updates[i]) < priority(updates[j])
+		}
+		return updates[i].Name < updates[j].Name
+	})
+	return c.WithLease(ctx, func(op context.Context) error {
+		if err := c.verifyBindings(op, ""); err != nil {
+			return err
+		}
+		record, err := c.Release(op)
+		if err != nil || record["inventory"] != before.Digest || record["version"] != before.Version || record["revision"] != before.Revision || record["migration_manifest"] != string(baseline) {
+			return errors.New("release record changed or does not match migration baseline")
+		}
+		changes, err := c.Preview(op, Workloads(previous), Workloads(previous))
+		if err != nil || len(changes) != 0 || !c.Ready(op) {
+			return errors.New("source is unhealthy or drifted")
+		}
+		if _, err = c.Preview(op, Workloads(previous), Workloads(desired)); err != nil {
+			return err
+		}
+		preflight := next[Resource{"Job", "preflight"}]
+		if _, err = c.oneOff(op, "preflight", preflight); err != nil {
+			return err
+		}
+		if !rollback {
+			report, err := c.migrationReport(op, target.Images["backend"], baseline, preflight)
+			if err != nil {
+				return err
+			}
+			if err = target.UpgradePath(before.Version, baseline, report); err != nil {
+				return err
+			}
+			after.Phase = "online-migration"
+			if err = journal(op, after); err != nil {
+				return err
+			}
+			if _, err = c.oneOff(op, "migrate", next[Resource{"Job", "migrate"}]); err != nil {
+				return err
+			}
+			if !c.Ready(op) {
+				return errors.New("source lost readiness after migration")
+			}
+		}
+		after.Phase = "application"
+		if err = journal(op, after); err != nil {
+			return err
+		}
+		apply := func(r Resource, item Object) error {
+			if err := c.verifyBindings(op, r.Name); err != nil {
+				return err
+			}
+			if err := c.write(op, "apply", item); err != nil {
+				return err
+			}
+			return c.wait(op, r)
+		}
+		recoverApp := func(applied []Resource, cause error) error {
+			for i := len(applied) - 1; i >= 0; i-- {
+				r := applied[i]
+				if e := apply(r, old[r]); e != nil {
+					return errors.Join(cause, e)
+				}
+			}
+			if !c.Ready(op) {
+				return errors.Join(cause, errors.New("application recovery incomplete"))
+			}
+			return errors.Join(fmt.Errorf("%w, previous application restored", cause), journal(op, before))
+		}
+		for i, r := range updates {
+			if err = apply(r, next[r]); err != nil {
+				return recoverApp(updates[:i+1], err)
+			}
+		}
+		result := map[string]string{"revision": after.Revision, "version": after.Version, "inventory": after.Digest, "backend": target.Images["backend"], "frontend": target.Images["frontend"]}
+		if err = c.completeRecord(op, desired, result); err != nil {
+			return recoverApp(updates, err)
+		}
+		if fmt.Sprintf("%x", sha256.Sum256([]byte(result["migration_manifest"]))) != target.MigrationSHA256 {
+			return recoverApp(updates, errors.New("running schema differs from signed release"))
+		}
+		for _, name := range []string{"worker-status", "scanner-status"} {
+			if _, err = c.Probe(op, name); err != nil {
+				return recoverApp(updates, err)
+			}
+		}
+		if err = c.write(op, "apply", c.record("kaede-release", result)); err != nil {
+			return err
+		}
+		after.Phase = ""
+		return journal(op, after)
+	})
+}

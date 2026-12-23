@@ -1,0 +1,126 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
+	"github.com/spf13/cobra"
+)
+
+func (o *options) transition(rollback bool) *cobra.Command {
+	var f targetFlags
+	var from, archive, identity string
+	var auto bool
+	name := "upgrade"
+	if rollback {
+		name = "rollback"
+	}
+	cmd := &cobra.Command{Use: name, Short: "Switch between verified compatible application releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if (!o.yes && !auto) || f.local != "" || from == "" || archive == "" || identity == "" || f.manifest == "" {
+			return errors.New("require signed --from-release and --release, --server-version, --backup, --identity and confirmation")
+		}
+		ctx := cmd.Context()
+		return config.WithSnapshot(o.path, func(s *config.Snapshot) error {
+			d, err := config.ReadDeployment(o.path, false)
+			if err != nil || d == nil || d.Revision != s.Revision || d.Profile != s.Config.Profile {
+				return errors.New("switch releases from the unchanged installed configuration")
+			}
+			if pending, e := config.ReadDeployment(o.path, true); e != nil || pending != nil {
+				return errors.New("reconcile the interrupted operation before changing versions")
+			}
+			policy := release.Policy{Installer: installerVersion}
+			old, err := release.Verify(ctx, from, d.Version, policy)
+			if err != nil {
+				return err
+			}
+			next, err := release.Verify(ctx, f.manifest, f.version, policy)
+			if err != nil {
+				return err
+			}
+			if err = release.Transition(old, next, rollback); err != nil {
+				return err
+			}
+			schema, err := config.Schema()
+			if err != nil || next.VerifyAsset("kaede.schema.json", schema) != nil {
+				return errors.New("installer settings metadata mismatch")
+			}
+			baseline, err := old.Baseline(from)
+			if err != nil {
+				return err
+			}
+			receipt, err := backup.Verify(archive, identity)
+			if err != nil || !currentBackup(receipt.Manifest, *d, s.Config.Domain, time.Now()) {
+				return errors.New("verify a recovery set for this installation created within the last 24 hours")
+			}
+			after := *d
+			after.Version = next.Version
+			if d.Profile == "community" {
+				if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
+					return errors.New("Kubernetes options cannot apply to Community")
+				}
+				opts := compose.Options{ConfigPath: o.path, Images: old.Images, SubnetPool: f.subnets, PublicTLS: f.publicTLS || s.Config.PublicTLS, EdgePort: f.port, DockerGateway: f.gateway}
+				previous, err := compose.Stage(s, opts)
+				if err != nil {
+					return err
+				}
+				opts.Images = next.Images
+				target, err := compose.Stage(s, opts)
+				if err != nil {
+					return err
+				}
+				after.Digest = target.Digest
+				if err = target.Upgrade(ctx, o.path, previous, *d, after, next, baseline, rollback); err != nil {
+					return err
+				}
+			} else {
+				client, items, err := f.kubernetes(ctx, s, old.Images)
+				if err != nil {
+					return err
+				}
+				if client == nil || client.Identity() != d.Project {
+					return errors.New("select the previously installed cluster and namespace")
+				}
+				previousHash, err := kubernetes.Fingerprint(items)
+				if err != nil || previousHash != d.Digest {
+					return errors.New("previous release inventory mismatch")
+				}
+				_, desired, err := f.kubernetes(ctx, s, next.Images)
+				if err != nil {
+					return err
+				}
+				after.Digest, err = kubernetes.Fingerprint(desired)
+				if err != nil {
+					return err
+				}
+				if err = client.Upgrade(ctx, items, desired, *d, after, next, baseline, rollback, func(op context.Context, state config.Deployment) error {
+					if err := op.Err(); err != nil {
+						return err
+					}
+					return state.Record(o.path)
+				}); err != nil {
+					return err
+				}
+			}
+			return o.report(cmd, s, "Deployed")
+		})
+	}}
+	f.bind(cmd)
+	cmd.Flags().StringVar(&from, "from-release", "", "installed release.json with its signed channel and migrations.json")
+	cmd.Flags().StringVar(&archive, "backup", "", "recent recovery set for the installed revision")
+	cmd.Flags().StringVar(&identity, "identity", "", "private recovery identity file")
+	if !rollback {
+		cmd.Flags().BoolVar(&auto, "auto", false, "apply only compatible signed upgrades")
+	}
+	return cmd
+}
+
+func currentBackup(m backup.Manifest, installed config.Deployment, domain string, now time.Time) bool {
+	age := now.Sub(m.Created)
+	return m.Deployment == installed && m.Domain == domain && age >= 0 && age <= 24*time.Hour
+}

@@ -20,11 +20,16 @@ import (
 // Manifest is the signed contract between server-release.yml and kaedectl.
 // Versions are stable server tags without the server-v prefix.
 type Manifest struct {
+	// Derived from authenticated bytes only.
+	Revoked          map[string]bool   `json:"-"`
+	Digest           string            `json:"-"`
+	ChannelDigest    string            `json:"-"`
 	Format           int               `json:"format"`
 	Version          string            `json:"version"`
 	Source           string            `json:"source"`
 	MinimumInstaller string            `json:"minimum_installer"`
 	MinimumUpgrade   string            `json:"minimum_upgrade"`
+	QueueProtocol    int               `json:"queue_protocol"`
 	Images           map[string]string `json:"images"`
 	Artifacts        map[string]string `json:"artifacts"`
 	SettingsSHA256   string            `json:"settings_sha256"`
@@ -152,6 +157,7 @@ func checkChannel(channel, raw []byte, version string, policy Policy) (*Manifest
 	if m.Source != index.Source || m.Artifacts["migrations.json"] != m.MigrationSHA256 {
 		return nil, errors.New("release source or migration baseline mismatch")
 	}
+	m.Revoked, m.Digest, m.ChannelDigest = deny, index.Digest, hash(channel)
 	return m, nil
 }
 
@@ -229,4 +235,54 @@ func (m Manifest) VerifyAsset(name string, content []byte) error {
 		return errors.New("missing asset or checksum mismatch")
 	}
 	return nil
+}
+
+// Transition requires an explicit online path in the newer release, even when
+// two releases contain the same migration set. A downgrade can only undo a
+// compatible application rollout and must never run a database downgrade.
+func Transition(installed, candidate *Manifest, rollback bool) error {
+	for _, pair := range [][2]*Manifest{{installed, candidate}, {candidate, installed}} {
+		if pair[0].Revoked[pair[1].Digest] || pair[0].Revoked[pair[1].ChannelDigest] {
+			return errors.New("withdrawn release cannot participate in an automatic transition")
+		}
+		for _, image := range pair[1].Images {
+			if _, digest, ok := strings.Cut(image, "@sha256:"); ok && pair[0].Revoked[digest] {
+				return errors.New("withdrawn image cannot participate in an automatic transition")
+			}
+		}
+	}
+	older, newer := installed, candidate
+	if rollback {
+		older, newer = candidate, installed
+	}
+	if !atLeast(older.Version, newer.MinimumUpgrade) || atLeast(older.Version, newer.Version) {
+		return errors.New("unsupported release direction or source version")
+	}
+	if older.QueueProtocol < 1 || older.QueueProtocol != newer.QueueProtocol {
+		return errors.New("queued payload compatibility not established")
+	}
+	if older.SettingsSHA256 != newer.SettingsSHA256 {
+		return errors.New("settings schema change requires review")
+	}
+	for _, pair := range [][2]*Manifest{{older, newer}, {newer, older}} {
+		for k, image := range pair[0].Images {
+			if k != "backend" && k != "frontend" && pair[1].Images[k] != image {
+				return errors.New("data or infrastructure image changes require maintenance")
+			}
+		}
+	}
+	for _, path := range newer.Paths {
+		if path.Baseline == older.MigrationSHA256 && path.Target == newer.MigrationSHA256 && path.Revisions != nil {
+			return nil
+		}
+	}
+	return errors.New("no verified compatible migration path")
+}
+
+func (m *Manifest) Baseline(manifest string) ([]byte, error) {
+	raw, err := limitedFile(filepath.Join(filepath.Dir(manifest), "migrations.json"), 8<<20)
+	if err != nil || hash(raw) != m.MigrationSHA256 || !json.Valid(raw) {
+		return nil, errors.New("missing or corrupt migration baseline")
+	}
+	return raw, nil
 }

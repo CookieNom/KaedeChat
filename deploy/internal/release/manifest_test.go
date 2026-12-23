@@ -72,3 +72,24 @@ func TestChannelBinding(t *testing.T) {
 		channel[k] = old
 	}
 }
+
+func TestUpgradeAndRollbackBarriers(t *testing.T) {
+	prev := Manifest{Version: "1.0.1", QueueProtocol: 1, Images: map[string]string{"backend": "old", "postgres": "stable"}, MigrationSHA256: hash(nil)}
+	next := Manifest{Version: "1.0.2", QueueProtocol: 1, MinimumUpgrade: "1.0.0", Images: map[string]string{"backend": "new", "postgres": "stable"}, MigrationSHA256: hash([]byte("additive"))}
+	if Transition(&prev, &next, false) == nil {
+		t.Fatal("accepted missing path")
+	}
+	next.Paths = []MigrationPath{{prev.MigrationSHA256, next.MigrationSHA256, []string{"new"}}}
+	if Transition(&prev, &next, false) != nil || Transition(&next, &prev, true) != nil || Transition(&next, &prev, false) == nil {
+		t.Fatal("wrong release direction")
+	}
+	next.QueueProtocol++
+	if Transition(&next, &prev, true) == nil {
+		t.Fatal("unsafe queue rollback")
+	}
+	next.QueueProtocol--
+	next.Images["postgres"] = "different"
+	if Transition(&prev, &next, false) == nil {
+		t.Fatal("stateful upgrade")
+	}
+}

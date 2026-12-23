@@ -173,7 +173,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			if previous["inventory"] != hash {
 				return errors.New("existing release requires an upgrade plan")
 			}
-			changes, err := c.Preview(op, items, items)
+			changes, err := c.Preview(op, Workloads(items), Workloads(items))
 			if err != nil {
 				return err
 			}

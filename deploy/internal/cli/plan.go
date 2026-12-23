@@ -152,7 +152,8 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			if err != nil || installed["inventory"] != digest {
 				return plan, errors.New("existing release requires a verified previous inventory before upgrade")
 			}
-			saved = items
+			saved = kubernetes.Workloads(items)
+			items = saved
 		}
 		plan.Changes, err = client.Preview(ctx, saved, items)
 		if err != nil {
