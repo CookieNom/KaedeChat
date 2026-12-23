@@ -419,14 +419,12 @@ final class ComposerSticker {
     this.description,
   });
 
-  static final _namePattern = RegExp(r'^[A-Za-z0-9_]{2,32}$');
-
   static ComposerSticker? tryParse(Map<String, Object?> json) {
     try {
       final name = '${json['name'] ?? ''}'.trim();
       final mediaHash = '${json['media_hash'] ?? ''}'.trim();
       final guildName = '${json['guild_name'] ?? ''}'.trim();
-      if (!_namePattern.hasMatch(name) || mediaHash.isEmpty) return null;
+      if (!validStickerName(name) || mediaHash.isEmpty) return null;
       return ComposerSticker(
         ref: EntityRef(
           Snowflake('${json['id']}'),

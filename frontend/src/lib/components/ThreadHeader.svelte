@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UserListAvatar from '$lib/components/UserListAvatar.svelte';
   let saveNotice = $state('');
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
@@ -247,6 +248,7 @@
             <div>
               {#each canInviteMembers || canRemoveMembers ? visibleGuildMembers : guildMembers.filter( (member) => memberKeys.has(entityKey(member.user)) ) as member (entityKey(member.user))}
                 <label>
+                  <UserListAvatar user={member.user} />
                   <span>{userDisplayName(member.user)}</span>
                   {#if canInviteMembers || canRemoveMembers}
                     <input
@@ -704,9 +706,14 @@
     background: var(--surface-subtle);
   }
 
+  .member-popover label > span {
+    flex: 1;
+    overflow-wrap: anywhere;
+  }
+
   .member-popover label {
     display: flex;
-    min-height: 34px;
+    min-height: 44px;
     align-items: center;
     justify-content: space-between;
     gap: 0.5rem;

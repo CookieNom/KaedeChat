@@ -1,6 +1,6 @@
 # Infrastructure modernization plan
 
-**Proposed design, revised 2026-12-21.** This plan describes future work. For
+**Proposed design, revised 2026-12-23.** This plan describes future work. For
 the system as it runs today, see the [operator guide](operator.md). The
 original research dates from 2026-10-27, so treat version numbers as
 candidates until the release tests pass.
@@ -16,15 +16,21 @@ The main decisions are:
 
 - Community, Development and Production ship together. Production supports one
   node or high availability (HA) within a region.
-- `kaede_deploy` alone is responsible for application releases. It reuses the
-  Python renderer and the upgrade safeguards in `manage.py`. Pulumi is limited
-  to two optional projects, for provisioning and cluster services.
-- Compose gets one plaintext `.env` with mode `0600`. Setup generates the
-  secrets, each service receives only its own values, and backups are
-  encrypted.
-- Images are signed and not tied to an instance, and `kaedectl` is written in
-  Python. Every kind of installation shares the same configuration rules,
-  release metadata and recovery procedures.
+- `kaedectl` ships as a signed native Go executable. Its [Go deployment
+  engine](#5-shared-deployment-engine) takes over application releases and keeps
+  the current renderer's behavior and upgrade safeguards. Pulumi remains
+  optional, for provisioning and cluster services only.
+- Community and Production use the same [versioned
+  `kaede.yaml`](#shared-configuration), and new installations need no `.env`.
+  On both runtimes, [credentials are mounted](#secret-delivery) separately and
+  each service sees only the files it needs.
+- Storage limits and diagnostics from the [federation
+  plan](federation-plan.md#delivery-order) are part of this release. Guild
+  history paging moves at its own pace.
+- You get a [guided terminal setup](#first-time-setup) and a [configuration
+  editor](#changing-settings), built with Bubble Tea. Scripted commands follow
+  the same configuration rules, release metadata and recovery procedures. Both
+  profiles run the same signed images, which aren't tied to an instance.
 - Optional services are supported from the first release, but installed only
   when selected. On an existing cluster, suitable services are reused.
 - Nothing ships until upgrade, recovery and migration drills succeed. The
@@ -36,7 +42,7 @@ The main decisions are:
 [Existing instances](#migrating-existing-instances) ·
 [Compose](#6-community-with-docker-compose) · [Tilt](#7-development-and-tilt) ·
 [Images](#8-release-images-and-distribution) · [Networking](#9-single-region-networking) ·
-[Recovery](#10-data-availability-and-recovery) · [Installer](#11-installer-and-updates)
+[Recovery](#10-data-availability-and-recovery) · [kaedectl](#11-installer-and-updates)
 
 ## 1. Current state
 
@@ -79,29 +85,30 @@ from public peers.
 | PostgreSQL | Official PostgreSQL container | One CloudNativePG instance | CloudNativePG (CNPG), one instance or three for HA |
 | Objects | Garage or external S3 | Fixture Garage | Garage or external S3 |
 | Edge | Caddy with automatic HTTPS | Loopback Caddy NodePort | Managed gateway and internal Caddy, or a validated existing edge |
-| Secrets | One local `.env` | Disposable fixtures | Per-role Kubernetes Secrets, optionally synced by Infisical |
+| Secrets | Individual files managed by `kaedectl` and mounted by Compose | Disposable fixtures | Per-role Kubernetes Secrets, optionally synced by Infisical |
 | Recovery | Scheduled encrypted archives | Disposable data or explicit export | Encrypted recovery sets, continuous WAL archiving and point-in-time recovery |
 | Entry point | `kaedectl` | `make dev`, Tilt | `kaedectl` |
 
 ```mermaid
 flowchart TB
-  CLI[kaedectl] --> APP[kaede_deploy release engine]
-  CLI -. optional .-> PROV[Pulumi provisioning]
+  CLI[kaedectl CLI and TUI] --> APP[Go deployment engine]
+  CLI -. optional .-> INFRA[Go infrastructure helper]
+  INFRA --> PROV[Pulumi provisioning]
   PROV -->|inventory or managed cluster| PLAT[Pulumi cluster platform]
-  CLI -. optional .-> PLAT
+  INFRA --> PLAT
   EXIST[Existing Kubernetes] --> CHECK[Capability checks]
   PLAT --> CHECK
   CHECK --> APP
   APP --> DC[Docker Compose]
-  APP --> R[Shared Kubernetes renderer]
+  APP --> R[Shared Go Kubernetes renderer]
   R --> K[kubectl server-side apply]
   T[Tilt and CI] --> R
 ```
 
 **Each resource has one owner.** Provisioning creates hosts, networks or
-managed clusters. The platform project installs whatever is cluster-wide:
-operators, controllers, storage drivers and selected shared services.
-`kaede_deploy` manages the instance namespace, which includes application
+managed clusters. The platform project installs cluster-wide operators,
+controllers, storage drivers and selected shared services.
+The Go engine manages the instance namespace, which includes application
 resources, the CNPG `Cluster` and backup declarations, routes, jobs,
 application credentials and release history. Controllers then reconcile the
 children of those declarations. If Infisical sync is enabled, only its
@@ -114,22 +121,85 @@ never change the CNI, recreate nodes or destroy provider resources.
 
 ### Shared configuration
 
-[Settings and StorageSettings](../backend/app/core/settings.py#L102-L534) are
-the source for application fields. Versioned metadata about those fields is
-exported at build time, so the installer doesn't have to import the backend or
-its dependencies. Infrastructure inputs and deployment-only fields stay
-separate.
+Community and Production share one versioned `kaede.yaml` for operator
+settings. It accepts a strict subset of YAML 1.2, enough for nested settings
+such as [worker pools](#example-production-configuration), and the editor, CLI
+and automation all use the same parser. TOML is not an import or export format,
+so every installation goes through the same validation.
+
+- The file holds non-secret values and symbolic credential references only. The
+  references resolve to [local credentials](#community-credentials) or to
+  Production Secrets. Inline credentials are rejected, including passwords
+  inside URLs. Automation passes secrets through hidden prompts or protected
+  input files.
+- Parsing is strict. A file is one document with string keys and values typed
+  by the schema, with no duplicate keys, custom tags, aliases, merges or unknown
+  fields. Booleans are lowercase `true` or `false`, and integers are decimal
+  with no leading zeros. Nothing is converted implicitly, so a quoted number in
+  an integer field is an error, and so are legacy `yes` or `on` booleans. Errors
+  name the field path and line without echoing the value. Units and cross-field
+  limits are checked before rendering, and shell expressions are never expanded.
+- For offline editor completion, `kaede.schema.json` is generated from the
+  selected release's settings and deployment schema, and refreshed when the
+  version changes. The CLI still checks syntax, types and cross-field rules.
+  Editing a file preserves comments and the formatting of untouched fields.
+- Legacy `.env` and `operator.env` files are imported using the [literal parsing
+  rules](../deploy/validate_deploy_env.py#L135-L177). Settings are separated
+  from credentials, and anything unmapped is quarantined as protected migration
+  data, flagged for review and never passed to a service. The source file is
+  kept for rollback. After adoption, deployment values come only from the
+  selected YAML revision and the credentials it references.
+- Each service has its ordinary settings mapped explicitly. Rendering works from
+  the validated model, so neither the shell nor a neighboring `.env` can
+  override what was reviewed. Tilt fixtures use the same model.
+
+The [federation budgets](federation-plan.md#before-modernization) go under
+`federation` in this schema. For replica charges, the guild limit must not
+exceed the origin limit, and the origin limit must not exceed the instance
+total. Remote media bytes, cache lifetime, history imports and concurrency are
+set separately, and physical reserves belong to the volumes they protect. Leave
+out any control the target release can't enforce.
+
+The excerpt below is a proposal for Community, showing the units and grouping.
+The actual defaults come from the [release
+benchmarks](#federation-release-checks).
+
+```yaml
+# yaml-language-server: $schema=./kaede.schema.json
+version: 1
+profile: community
+federation:
+  replicas:
+    per_guild: 2GiB
+    per_origin: 5GiB
+    total: 10GiB
+  remote_media:
+    total: 5GiB
+    retention_days: 7
+  history:
+    bulk_import: false
+```
+
+Sizes are converted to bytes before validation and rendering. Units are
+required, so a bare number can't set a byte limit by accident.
+
+Application fields are still defined by [Settings and
+StorageSettings](../backend/app/core/settings.py#L102-L534). At build time, the
+Python backend exports versioned metadata about them, which is embedded in
+`kaedectl` for offline setup and included in each signed release. Settings are
+applied only after the target release's schema version has been checked.
+Infrastructure inputs and deployment-only fields are kept separate.
 
 - A typed service catalog describes each image, command, port, health check,
   mount, writer status and environment mapping. For each role it records the
   input key, the name inside the container, how the value is derived and how
   sensitive it is. `environment-keys.json` is generated from it during the
   transition.
-- For example, only the gateway's own `KAEDE_GATEWAY_SECRET_KEY` becomes
-  `KAEDE_SECRET_KEY` inside that container. The API learns whether VoIP is
-  available without ever receiving the worker's APNs key, and the scheduler
-  gets just the broker URL and log level. [The existing isolation
-  tests](../deploy/tests/test_kubernetes.py#L299-L400) must keep passing.
+- Record each credential's source, destination filename and consuming
+  roles. The API learns whether VoIP is available without receiving the
+  worker's APNs key. The scheduler gets just the broker URL and log level.
+  Keep the [role isolation tests](../deploy/tests/test_kubernetes.py#L299-L400)
+  through migration and extend them to the mounted files.
 - CI rejects unmapped settings. Using synthetic inputs, it compares the actual
   role environments, mounts, commands, health checks and images on both
   runtimes. The Compose topology stays hand-written, while Kubernetes objects
@@ -137,6 +207,30 @@ separate.
 - Both runtimes share signed `release.json` metadata and the Caddy application
   routes. TLS, trusted proxies, network policy, RBAC, storage and scheduling
   remain specific to each.
+
+### Secret delivery
+
+Kaede services read their credentials at startup from read-only files under
+`/run/secrets/`. The paths are the same for [Compose
+secrets](https://docs.docker.com/compose/how-tos/use-secrets/) and Kubernetes
+Secret volumes, and are passed in through `_FILE` settings. The API gets
+`KAEDE_SECRET_KEY_FILE=/run/secrets/application_key`, for example, and the
+gateway gets `KAEDE_SECRET_KEY_FILE=/run/secrets/gateway_key`. Neither can read
+the other's key. A URL with a password in it counts as a secret too.
+
+- Mount only the keys declared for the service or [worker
+  pool](#worker-pools-and-scanners), and check that the container's runtime user
+  can read them. Multiline credentials and significant whitespace are preserved.
+  A required file that is missing, empty or unreadable stops startup; there is
+  no fallback to another source.
+- Supplying both a value and its `_FILE` setting is an error. Direct values are
+  still allowed for legacy releases, development fixtures and third-party images
+  that need them. Adoption leaves existing environments as they are, and each
+  service moves to files during a reviewed upgrade with a compatible image.
+- Keep secrets out of rendered commands, ordinary settings, diagnostics and
+  diffs. A process doesn't reload a credential just because the file changed,
+  so restart affected services after rotation and confirm the new credential
+  works before retiring the old one.
 
 ### Worker pools and scanners
 
@@ -161,8 +255,8 @@ in a background loop.
 | Role | Responsibility |
 |---|---|
 | `chat` | Profiles, presence updates, mentions, polls, message projections, threads, scheduled events and announcements |
-| `maintenance` | Account cleanup, moderation expiry, cache warming, database partitions and general retention |
-| `federation` | Peer delivery, outbox retries, history and guild sync, profile refresh and playback notifications |
+| `maintenance` | Account cleanup, moderation expiry, cache warming, database partitions and general retention and replica storage reconciliation |
+| `federation` | Peer delivery, outbox retries, history and guild sync, profile refresh, replica admission and playback notifications |
 | `bots` | Bot interaction dispatch, expiry, lease recovery and tracker dispatch |
 | `voice` | Room cleanup, replication and stage lifecycle |
 | `push` | Mobile notification fanout, relay outbox and enabled provider delivery |
@@ -299,9 +393,10 @@ path is tested.
 
 ### Capability checks
 
-What an operator asks for and what a cluster can actually do are recorded
-separately. Versioned Pydantic records carry the observed capabilities from
-provisioning to deployment.
+Keep what was requested separate from what was actually observed. The
+infrastructure helper and deployment engine exchange versioned JSON records,
+validated against shared Go types. An incompatible version is rejected before
+anything changes.
 
 | Record | Required fields |
 |---|---|
@@ -324,12 +419,19 @@ host, for example, don't count as HA.
 
 ### Two optional Pulumi projects
 
-Both projects use Python `ComponentResource` classes and the [Automation
-API](https://www.pulumi.com/docs/iac/concepts/automation-api/) with packaged
-`LocalWorkspace` projects. Their dependencies stay out of the base CLI, and
-the same programs back both `pulumi preview` and the installer's previews.
-Stack outputs are resolved before the inventory is validated. Credential
-references travel separately from capability reports, which may be printed.
+Pulumi and the cloud provider SDKs live in a separate Go module. Only
+`kaedectl infra plan` and `kaedectl infra apply` invoke the signed
+`kaedectl-infra` helper, which drives two local workspace projects through the
+[Pulumi Go Automation API](https://pkg.go.dev/github.com/pulumi/pulumi/sdk/v3/go/auto).
+Each [prebuilt Go program](https://www.pulumi.com/docs/iac/languages-sdks/go/)
+ships with its `Pulumi.yaml` and uses the `binary` runtime option, so nothing is
+compiled on the operator's host. Direct `pulumi preview` and installer previews
+run the same programs.
+
+Stack outputs are resolved before the inventory is validated, and credential
+references are kept apart from the printable [capability
+reports](#capability-checks). Installing on a prepared cluster skips the helper
+and both projects.
 
 1. **Provisioning** creates provider resources and exports an inventory or
    managed cluster connection. Operators with existing hosts supply the
@@ -407,6 +509,13 @@ architecture](https://infisical.com/docs/self-hosting/reference-architectures/on
 Either way it's budgeted and backed up independently of Kaede, and licensing
 for the requested features is checked before provisioning.
 
+Kaede's own Production deployment uses Infisical as the source of application
+secrets. Other Production installations can stick with native Kubernetes
+Secrets. Either way the services receive the same [mounted
+files](#secret-delivery) and need no Infisical client. If sync goes down, the
+last synchronized Secrets stay in place, and changes that need new credentials
+wait.
+
 Infisical's operator syncs one `InfisicalStaticSecret` per role. Key selection
 must be verified on the pinned version; otherwise, isolate keys by folder.
 Affected pods roll only after the expected secret revision arrives. Two
@@ -416,27 +525,39 @@ sync, restart during an outage and a controlled handover to native Secrets.
 `ENCRYPTION_KEY` and `AUTH_SECRET` live outside Infisical, with a protected
 offline copy. Recovery from the independent database backup and those keys has
 to be rehearsed. Community needs no secrets service at all, even after a
-reboot.
+reboot. A future Community integration could use an existing Infisical
+service to populate local files without requiring Kubernetes. Keep that
+outside the single-region release.
 
 ## 5. Shared deployment engine
 
-The Python package stays under `deploy/`, with `deploy/pyproject.toml` and a
-locked uv environment. Templates and configuration assets are packaged with
-it, so a release works outside a Git checkout.
+The CLI, TUI and deployment engine are built together as one Go module under
+`deploy/`. Both interfaces call the engine directly to configure, plan, deploy,
+update, back up and recover. It returns structured progress, errors and results,
+so a script and a person at the terminal see the same outcome. The settings
+catalog, Compose template and Caddy routes are built in with [Go
+embedding](https://pkg.go.dev/embed). The optional infrastructure module stays
+out of the core dependency graph.
 
 ```text
 deploy/
-  kaede_deploy/
+  go.mod, go.sum
+  assets.go                 Embedded templates and generated settings metadata
+  cmd/kaedectl/             Native entry point
+  internal/
+    cli/                    Cobra commands, plain prompts and structured output
+    tui/                    Bubble Tea screens and forms
     config/                 Settings metadata, validation and import
-    catalog.py              Role mappings and service definitions
-    render/                 Shared Kubernetes renderer from stack.py
+    catalog/                Role mappings and service definitions
+    render/                 Kubernetes renderer shared with Tilt and CI
     release/                Release verification, planning, rollout and recovery
     compose/                Docker Compose operations
     kubernetes/             kubectl operations, cluster checks and rollout waits
-    providers/              Optional provisioning adapters
-    platform/               Optional cluster components
-    cli/                    Typer commands and prompts
+    backup/                 Encrypted backup, restore and instance moves
+    infra/                  Helper invocation and versioned capability records
   pulumi/
+    go.mod, go.sum          Pulumi and provider dependencies
+    cmd/kaedectl-infra/     Optional Automation API helper
     provision/Pulumi.yaml
     platform/Pulumi.yaml
   compose/compose.yaml
@@ -446,6 +567,33 @@ deploy/
 .github/workflows/
   server-release.yml
 ```
+
+### Porting the deployment engine to Go
+
+1. CI runs the Python and Go implementations on the same synthetic inputs. They
+   must agree on accepted and rejected [environment
+   files](../deploy/tests/test_validate_deploy_env.py), aliases, cross-field
+   validation, role permissions and [rendered
+   objects](../deploy/tests/test_kubernetes.py) for Production, Tilt and the
+   federation pair. Application preflight stays in the backend image, and the
+   two validators must agree.
+2. Reading or reproducing a [legacy
+   release](../deploy/kubernetes/manage.py#L432-L449) requires the exact
+   [serialized inputs to existing
+   digests](../deploy/kubernetes/stack.py#L37-L38). A difference in JSON
+   spacing, ordering or escaping could rename a Secret or trigger maintenance.
+   Adoption must produce an empty plan, with names, volume bindings, field
+   ownership and release hashes unchanged.
+3. Python migration analysis and Alembic stay in the verified backend image.
+   The Go engine reads a versioned JSON result from `kaede migration-plan` and
+   checks it against the signed manifest. A missing, malformed or incompatible
+   result blocks unattended upgrades. The [existing migration
+   cases](../deploy/tests/test_migration_safety.py) are replayed across this
+   boundary before the switch.
+4. Once these checks pass, Make, Tilt and CI move to the Go engine. During the
+   compatibility period, old commands forward to it and share its operation
+   lock. The original checkout stays available for [recovery during
+   adoption](#verify-the-handover-and-recover-from-failure).
 
 ### Planning and ownership
 
@@ -549,7 +697,8 @@ workflow. Until it ships, follow the [current operator guide](operator.md).
 2. **Preview the import.** Show a redacted mapping to Production's
    `kaede.yaml` and per-role Secrets. Preserve the domain, federation
    identity, application, gateway and safety evidence keys, storage
-   credentials, optional features and unknown settings. Flag unresolved
+   credentials, optional features and existing federation limits. Keep unknown
+   settings in the [protected import data](#shared-configuration). Flag unresolved
    values and ownership conflicts. Never generate replacements for missing
    durable keys. Keep the original files, checkout and images available.
 3. **Rehearse and pause automation.** Restore a verified backup in isolation
@@ -591,6 +740,9 @@ What happens next depends on the destination:
   verify `kaede-release` before adopting that namespace.
 - **Community.** The new importer must convert the export to the portable
   format in isolation, before anything is restored into empty Compose volumes.
+  Apply the [shared import rules](#shared-configuration) to `operator.env`
+  and verify that the imported settings and credentials reproduce the
+  source configuration without applying new-install defaults.
 
 Either way, preserve the original `.env` with mode `0600` and keep the source
 stopped during cutover.
@@ -617,45 +769,89 @@ switching back. Retain the old volumes until recovery is proven.
 
 ## 6. Community with Docker Compose
 
-All a fresh Linux host needs is Docker with Compose, and `kaedectl`. The
-installation uses signed release assets, persistent volumes and automatic
-container restarts, with no local checkout, Kubernetes, Pulumi or secrets
-service.
+Run `kaedectl` from the root of the cloned repository. Community keeps the
+installation's configuration, credentials and deployment state in that
+directory. All you need is Docker with Compose and the signed `kaedectl` binary,
+with no system configuration directory or secrets service.
 
 ```sh
+git clone https://github.com/CookieNom/KaedeChat.git kaede
+cd kaede
 kaedectl init
 kaedectl deploy
 ```
 
-`init` asks for the domain, storage, email and optional features, checks DNS,
-ports and disk, and writes the configuration. `deploy` verifies and pulls the
-selected release, follows the [rollout
+Running `init` and `deploy` in an empty directory also works with the
+standalone binary. Both paths use signed release assets and automatic
+container restarts. Updating the checkout alone never upgrades the instance.
+
+[`init`](#first-time-setup) checks DNS, ports and disk, then saves the
+reviewed configuration. All optional integrations can wait until later.
+`deploy` verifies and pulls the selected release, follows the [rollout
 procedure](#rollout-and-failure-handling) and, once everything is ready,
-prints the command that creates the owner account. Both commands must be safe
-to rerun.
+prints the command that creates the first owner account. Rerunning `init`
+on a configured host offers [`configure`](#changing-settings). Rerunning
+`deploy` with an unchanged plan leaves the instance alone.
 
-### One operator file
+### Community installation directory
 
-**`.env` is the only Compose configuration file an operator maintains.** It
-holds ordinary settings and secrets in plaintext, so rebooting the host needs
-no decryption prompt. Mode `0600` limits file access, but administrators of
-the host or the Docker daemon can still read runtime credentials.
+`init` uses the current directory by default and shows the resolved path before
+saving. With `--config`, the installation root is the directory containing that
+file. Relative paths are resolved from there, even when a scheduled backup or
+update runs from somewhere else.
+
+```text
+kaede/
+├── kaede.yaml          Operator settings
+├── kaede.schema.json   Generated editor schema
+└── .kaede/             Private to this installation
+    ├── revisions/
+    │   └── <revision>/
+    │       ├── kaede.yaml   Validated snapshot
+    │       └── secrets/     One file per credential
+    ├── releases/       Verified release assets and generated Compose files
+    ├── state/          Instance identity, locks and deployment history
+    └── backups/        Local encrypted archives and backup staging
+```
+
+Git should ignore `/kaede.yaml`, `/kaede.schema.json` and `/.kaede/`, and all
+three stay out of build contexts and source archives. Tracked examples live
+separately. Deployment never cleans the checkout. Setup warns you that deleting
+the clone, or running `git clean -fdx`, can erase your local credentials.
+
+PostgreSQL and bundled service data stay in Docker-managed volumes, and
+external S3 objects stay with the provider. The Compose project identity is
+saved, so renaming the directory can't select new volumes. A copy of the
+checkout alone can't recover an instance; keep an encrypted [recovery
+set](#portable-encrypted-recovery-set) off-host.
+
+### Community credentials
+
+Operators edit [`kaede.yaml`](#shared-configuration). `kaedectl` keeps each
+credential in its own plaintext file under the saved revision's `secrets/`
+directory, and Compose hands services individual files through [secret
+mounts](#secret-delivery). That lets the instance restart unattended. It also
+means host and Docker administrators can read the credentials.
 
 - First setup generates independent random credentials, including the
   application, gateway and safety evidence keys, and derives matching database
   and broker URLs. Reruns preserve established values. If a durable key is
   missing on an existing install, setup stops so it can be recovered.
-- The file is parsed as data, using the [existing literal
-  rules](../deploy/validate_deploy_env.py#L135-L177). Duplicate names, unsafe
-  ownership or permissions, symlinks and hard links are refused. Writes are
-  locked, staged with mode `0600`, validated and swapped in atomically.
-  Unknown settings are preserved but never exposed to containers. The file
-  stays out of source control, image builds, logs and support bundles.
+- Restrict `.kaede/` and its subdirectories to `0700`. Use `0600` for
+  `kaede.yaml` and private files. Refuse unsafe ownership, symlinks and
+  hard links. Verify file ownership works with the target container IDs
+  before rollout. Never make a secret world-readable to fix a mount.
+- Editing is safe to interrupt. Under the operation lock, `kaedectl` validates
+  the YAML, stages a complete snapshot with its credential files and then
+  switches the saved revision pointer atomically. A half-finished edit stays
+  pending while services keep running the deployed revision. Files used by
+  active or rollback releases are retained, and private state is left out of
+  logs and support bundles.
 - Compose runs with a sanitized environment and [implicit file loading
   disabled](https://docs.docker.com/compose/how-tos/environment-variables/envvars/#compose_disable_env_file).
-  Validated values fill an explicit `environment` mapping for each service,
-  with no blanket `env_file` imports, whole-file mounts or persistent per-role
-  copies. The preflight job gets only its declared inputs, and the [preflight
+  Each service gets its ordinary values and secret paths mapped explicitly,
+  never a blanket `env_file` or the whole secrets directory. The preflight job
+  receives only its declared inputs, and the [preflight
   checks](../backend/app/cli.py#L38-L155) are adapted to the actual proxy and
   certificate arrangement.
 - [Compose
@@ -664,11 +860,11 @@ the host or the Docker daemon can still read runtime credentials.
   empty values and conflicting shell variables. Synthetic credentials are
   inspected inside each service. Configuration diffs never print resolved
   secrets.
-- Every backup archive is encrypted, including its copy of the original
-  `.env`. Backup setup accepts an existing public key or walks the operator
-  through generating one and exporting the private key offline. Only the
-  public key is saved in `.env`, and scheduled backups and normal restarts
-  never need the private key.
+- Encrypt every backup archive, including the matching settings and
+  credentials. Backup setup accepts an existing public key or guides the
+  operator through generating one and exporting the private key offline.
+  Save only the public key in `kaede.yaml`. Scheduled backups and normal
+  restarts never need the private key.
 
 ### Services and networking
 
@@ -727,8 +923,11 @@ optional alpha/beta pair. Stopping the cluster must preserve its data.
 
 - Tilt keeps `custom_build`, `skips_local_docker`, `live_update` syncs,
   `fall_back_on` lists and the uvicorn, Taskiq and watchfiles reload paths.
-  `make tools` installs a pinned uv alongside kubectl, k3d and Tilt, and the
-  Tiltfile runs `uv run --project deploy deploy/kubernetes/dev.py`.
+  `make tools` prepares the checkout's `kaedectl` alongside kubectl, k3d
+  and Tilt. Use the pinned Go toolchain for source builds. The
+  [Tiltfile](../Tiltfile) calls `kaedectl dev metadata`, `dev build-image`
+  and `dev render` with the existing arguments. Preserve JSON metadata,
+  YAML manifests and exact context checks. Send diagnostics to stderr.
 - CNPG is installed once per dev cluster, with one `Cluster` per namespace and
   `enablePDB: false`. Migrations wait for the database to be ready.
   `k8s_kind('Cluster', pod_readiness='wait')` needs testing against the pinned
@@ -749,12 +948,12 @@ optional alpha/beta pair. Stopping the cluster must preserve its data.
 
 1. The landing variant, legal fields, browser media and upload origins,
    attachment bucket and addressing style move out of the build and into
-   validated runtime settings, sharing validation with
-   [validate_deploy_env.py](../deploy/validate_deploy_env.py). A same-origin
-   API serves an explicit allowlist of public values. The settings object
-   itself must never be serialized, and a cached configuration must never be
-   served for a different host. One image is tested against two different
-   instances.
+   validated runtime settings. The Go validator and backend preflight must
+   agree on the [existing validation rules](../deploy/validate_deploy_env.py).
+   A same-origin API serves an explicit allowlist of public values. The
+   settings object itself must never be serialized, and a cached configuration
+   must never be served for a different host. Test one image against two
+   different instances.
 2. SvelteKit's hash-based script policy and an explicit `connect-src` stay in
    [vite.config.ts](../frontend/vite.config.ts#L29-L62). Removing
    `connect-src` would activate the [default-src
@@ -770,7 +969,7 @@ optional alpha/beta pair. Stopping the cluster must preserve its data.
 3. Images carry version tags but deploy by digest, and the environment hash
    disappears from image names. A configuration change reaches only the
    affected services, through versioned Secrets, ConfigMaps or Compose
-   environment changes.
+   environment and secret mount changes.
    [KAEDE_SOFTWARE_VERSION](../backend/Dockerfile#L39-L40) is set explicitly
    to the server release version.
 
@@ -792,11 +991,12 @@ client manifest.
 | Step | Required result |
 |---|---|
 | Build | Buildx runtime images for Linux amd64 and arm64. Smoke-test ffmpeg, libvips, rembg and ONNX dependencies on both architectures. |
+| Go tools | Build [native executables](#packaging-and-update-channels) with a pinned Go toolchain and verified module checksums. Publish the optional infrastructure bundle separately. Test each artifact on its target platform. |
 | Scan | Scan each platform image and dependency locks. Fail on unapproved high-severity findings. Verify scanner coverage for the selected bases. |
 | Attest | Generate BuildKit SBOMs and provenance, plus [GitHub attestations](https://github.com/actions/attest). Keep instance credentials out of builds and provenance. |
 | Mirror | Pin third-party image digests, retain upstream provenance and mirror permitted artifacts to a separate GHCR namespace. Check each platform manifest. |
 | Sign | Use short-lived publishing credentials and keyless cosign signatures bound to the repository, workflow and release ref. Verify artifacts against an independently distributed trust policy before use. |
-| Publish | Sign `release.json`, CLI binaries, deployment assets and checksums. Include source revision, image digests, minimum installer and upgrade versions, migration paths, hashes and ordered parents. Update the signed channel index only after verification. |
+| Publish | Sign `release.json`, CLI binaries, infrastructure bundles, deployment assets and checksums. Include source revision, image digests, settings metadata, minimum installer and upgrade versions, migration paths, hashes and ordered parents. Update the signed channel index only after verification. |
 
 Release images are public by default; private registries use scoped pull
 credentials. Every supported release is preserved along with its platform
@@ -916,6 +1116,22 @@ before testing, then publish the measured results with the hardware, data size
 and workload. Measurements include reconnects and pending work, because a
 promoted database doesn't by itself mean the service has recovered.
 
+### Storage capacity and pressure
+
+The [federation capacity rules](federation-plan.md#during-modernization) apply
+even when monitoring is off. Preflight works out which storage backs the
+database, WAL, Garage, search and worker scratch paths, using host mounts on
+Compose and persistent volumes and node storage on Kubernetes. Shared capacity
+is counted once, and a reading that isn't available is reported as such. For
+external S3, Kaede relies on cache accounting and provider errors, since free
+space on the host says nothing about it.
+
+Capacity is checked while the instance runs, too. The backend enforces budgets
+on admission, maintenance reconciles usage, federation workers pause and resume
+imports, and media workers evict eligible objects. The combined Community worker
+runs all of these checks. Exercise pressure and recovery on the [development
+federation pair](#7-development-and-tilt) before running the release drills.
+
 ### PostgreSQL and object storage
 
 PostgreSQL stays at version 16 through the migration. The chosen CNPG, Barman,
@@ -1009,7 +1225,7 @@ the whole instance.
 2. Capture a custom-format `pg_dump`, Dragonfly snapshot, S3 API copy or
    recoverable version inventory of the attachment, derived and remote-cache
    buckets, release identity, configuration and credentials. Include the
-   original Community `.env` or equivalent Production settings and secrets,
+   deployed `kaede.yaml` snapshot and matching credential files or Secret values,
    including the domain, application, gateway, evidence and storage keys.
    Preserve object metadata and a checksum manifest. Test independent access
    to referenced object versions after loss of the source.
@@ -1021,6 +1237,8 @@ the whole instance.
 4. Restore only to empty, isolated targets. Validate the archive, supported
    release and keys before changing data. Restore the original configuration
    with restricted permissions and translate service endpoints for the target.
+   Recreate individual files or populate the selected Production provider
+   before mounting credentials. Verify service access and revision consistency.
    Verify the stored domain and [federation keypair](../backend/app/bootstrap.py#L108-L137)
    before bootstrap can create anything. Reject missing keys, incomplete
    archives and nonempty destinations.
@@ -1031,57 +1249,190 @@ the whole instance.
 
 ## 11. Installer and updates
 
-The installer uses Python, Typer and Rich. Prompts are line-based with hidden
-secret entry, and plain output works over SSH, in scripts and with screen
-readers. Prompts stay separate from the validated commands underneath, so
-interactive setup, unattended use and the optional infrastructure projects all
-share the same models.
+**Interactive setup and configuration use a terminal user interface (TUI) by
+default.** On a capable terminal, plain `kaedectl` opens a home screen. A new
+operator can start setup there or import an existing installation. For a managed
+instance it shows the domain, target, running release, health and any saved
+changes waiting to be deployed, with **Configure**, **Review changes** and
+**Run diagnostics** where they apply. Direct commands such as `kaedectl status`
+still print their result and exit.
+
+Use [Cobra](https://github.com/spf13/cobra) for commands, flags and help.
+[Bubble Tea](https://github.com/charmbracelet/bubbletea) manages navigation,
+keyboard input and progress. Use [Huh](https://github.com/charmbracelet/huh)
+for forms and accessible prompts, [Bubbles](https://github.com/charmbracelet/bubbles)
+for lists and progress indicators, and [Lip Gloss](https://github.com/charmbracelet/lipgloss)
+for layout and styling. Compile these into `kaedectl` so the interface
+works over SSH without a browser or a separate service.
+
+Each setting has [shared field metadata](#shared-configuration): its section,
+help text, default, sensitivity, dependencies and applicable profiles.
+Validation and deployment decisions stay in the Go engine. The TUI runs long
+operations in the background and shows the engine's progress. Cancelling asks
+for a safe stop and explains how to resume the interrupted work.
 
 | Area | Proposed commands |
 |---|---|
-| Setup | `init`, `config validate`, `config show`, `config set`, `config import` |
+| Setup | `init`, `configure [section]`, `config validate`, `config show`, `config set`, `config import` |
 | Application | `plan`, `deploy [--maintenance]`, `upgrade [--to VERSION] [--maintenance]`, `rollback`, `status` |
 | Operations | `logs <role>`, `exec`, `doctor`, `support-bundle` |
 | Data | `backup create`, `backup list`, `backup schedule`, `restore` |
 | Credentials | `secrets generate`, `secrets rotate <name>`, `secrets export-root` |
 | Infrastructure | `provider list`, `infra plan`, `infra apply` |
-| Migration | `migrate from-setup`, `migrate compose-to-kubernetes`, `dev migrate-db` |
+| Migration | `migrate from-setup`, `migrate compose-to-kubernetes` |
+| Development | `dev metadata`, `dev build-image`, `dev render`, `dev migrate-db` |
 | Distribution | `images export`, `images import`, `upgrade --auto` |
 
-- Community uses one `.env`. Production uses a versioned `kaede.yaml` for
-  non-secret topology and references to credentials. Importing existing files
-  must not lose operator settings or silently change an established domain.
-  The compatibility environment is kept during migration.
-- `--config` selects an input file, `--non-interactive` reports all missing
-  fields together, and `--yes` confirms an otherwise valid plan. `--output
-  json` and distinct exit codes tell apart validation, preflight, failed
-  rollouts, successful rollback and manual recovery. Every output mode redacts
-  sensitive data, including `--debug`.
-- Only keys with a tested transition can be rotated. `KAEDE_SECRET_KEY` and
-  `KAEDE_SAFETY_EVIDENCE_KEY` are preserved through upgrades. Root material
-  can be exported only through a protected recovery procedure.
+### First-time setup
+
+`kaedectl init` opens a checklist for a new instance, split into **Required**,
+**Optional** and **Review**. Only the required sections count towards progress.
+Once those are done, **Skip optional setup** skips everything else in one step.
+Skipped integrations stay off and make no provider requests. If setup finds an
+existing installation, it offers the right [migration
+path](#migrating-existing-instances) or `configure`, and leaves the
+installation's identity alone.
+
+#### Required sections
+
+| Section | Section ID | What the operator decides |
+|---|---|---|
+| Installation target | `target` | Choose Community on Docker or Production on Kubernetes. For Production, select an existing cluster and namespace or a provisioning target. Show the detected host or cluster before proceeding. |
+| Domain and networking | `network` | Confirm the public domain and how HTTPS reaches Kaede. Explain why the domain becomes part of the instance identity. Show proxy, certificate and port fields only for the selected route. |
+| Storage and recovery | `storage` | Accept profile defaults or select external storage. Collect bucket details only for external S3. Show [database and remote media budgets](federation-plan.md#during-modernization) separately. Review the [recovery requirements](#portable-encrypted-recovery-set) for the chosen profile. |
+| Access and federation | `access` | Review registration, account recovery and open or allowlisted federation. If email is off, confirm the loss of self-service password recovery and offer a shortcut to email setup. |
+
+For a new, locally managed installation, the first save generates any missing
+internal credentials. With [Infisical](#optional-infisical-integration), setup
+only checks the references and sync readiness, and never overwrites the
+provider's values.
+
+Setup also checks the [target's capabilities](#capability-checks) and explains
+an unmet prerequisite next to the choice it affects. If the target hasn't been
+provisioned yet, live checks are marked as pending and run before deployment.
+Provisioning and billable tests each need their own review.
+
+#### Optional sections
+
+Optional features are grouped into a few categories, each with a sentence about
+what it enables. A field becomes required only once its feature is on. If you
+don't have a credential to hand, turn the feature back off and finish setup.
+
+| Section | Section ID | Choices |
+|---|---|---|
+| Integrations | `integrations` | GIF search, Turnstile, outbound email and mobile push. Explain what each provider receives before enabling it. |
+| Chat and media | `media` | Voice and video, private search, sticker background removal and upload limits. |
+| Safety | `safety` | Optional PhotoDNA matching and [scanner placement](#scanner-placement). Required malware scanning stays enabled. |
+| Capacity | `capacity` | Storage quotas, concurrency and, on Kubernetes, [worker pools](#worker-pools-and-scanners) and placement. |
+| Operations | `operations` | Monitoring, tracing, backup schedules, update notifications and automatic upgrades. |
+
+Take **Integrations → GIF search**: the masked API key field appears only once
+you enable it. Kaede currently supports [KLIPY](../backend/app/api/gifs.py),
+and a provider selector makes sense only when there's a second adapter, such as
+GIPHY. In the same way, the public push relay needs no Firebase credentials,
+while Turnstile needs both a site key and a secret.
+
+#### Navigation and review
+
+Where there's room, the section list sits beside the current form. A narrow
+terminal shows one at a time, with the section name and progress still visible.
+Everything works from the keyboard: Tab, arrow keys, Enter and a labelled
+**Back** action, with a visible focus. Answers are kept as you move between
+sections. Errors appear next to their fields, the review summary links back to
+each one, and an unavailable action says why. Every status is written as text,
+so the flow works without color.
+
+**Review** shows the target, selected services, skipped features, warnings and
+the files that will be written. From there:
+
+- **Save configuration** validates the whole selection and shows the next
+  command.
+- **Discard** leaves your files and running services alone.
+
+Saving never provisions hosts, installs timers or deploys anything. Deployment
+is a separate **Review deployment** step that uses the same [plan and
+rollout](#planning-and-ownership) as the CLI. If the target or plan has changed
+since you reviewed it, you see the new plan before you can accept. Buttons are
+disabled while an action runs, so it can't be submitted twice.
+
+### Changing settings
+
+`kaedectl configure` reopens the same sections with your saved values and a
+searchable list of settings. To go straight to one, run
+`kaedectl configure integrations` or `kaedectl configure capacity`;
+`configure --help` lists the valid section names. Each feature shows as
+enabled, disabled or needing attention. A section you don't touch keeps its
+values, including protected legacy settings that the active schema doesn't
+cover.
+
+1. Load the selected [`kaede.yaml`](#shared-configuration) and check its
+   credential references. The established domain and instance identity are
+   read-only here. Moving data belongs to the migration workflow, and platform
+   changes belong to `infra plan`. The compatibility environment is kept while
+   a migration is in progress.
+2. Saved secrets show as **Configured**, with **Keep**, **Replace** and, where
+   it's safe, **Remove**. Before you disable a feature, the screen lists which
+   credentials that removes. Durable keys such as `KAEDE_SECRET_KEY` and
+   `KAEDE_SAFETY_EVIDENCE_KEY` survive edits and upgrades. They're rotated only
+   through tested `secrets rotate` procedures, and root material is exported
+   only through the protected recovery procedure.
+3. Validate the whole configuration. Then show a redacted comparison with the
+   saved values and what it means for the running instance: affected services,
+   required backups and downtime. Earlier unapplied changes are flagged
+   separately, so you know everything a deployment would include.
+4. On save, take the operation lock and check the loaded revision again. If
+   someone else changed it, offer to reload rather than overwrite their edit.
+   Writes are staged, validated and committed atomically, and unchanged files
+   aren't rewritten.
+5. Saved changes stay marked **Pending deployment** until `kaedectl deploy`
+   succeeds. Adding a GIF key later, for example, means running
+   `kaedectl configure integrations`, `kaedectl plan` and `kaedectl deploy`.
+   Automatic upgrades pause while changes are pending, and you're told why.
+
+### Plain terminals and automation
+
+- `--plain` switches to line prompts with hidden secret entry. It's the fallback
+  for limited terminals, and it works with screen readers. On `init` and
+  `configure`, `--dry-run` validates and previews without saving.
+- `--config` selects the input file. The TUI never opens, and nothing waits for
+  an answer, when input or output is redirected or when you pass
+  `--non-interactive` or `--output json`. Missing and invalid fields are
+  reported together, grouped by section. Scripts make edits with `config set` or
+  `config import`, under the same validation and review rules.
+- `--yes` only confirms a plan that is already valid. With `--output json`,
+  distinct exit codes separate validation errors, preflight failures, a failed
+  rollout, a successful rollback and cases needing manual recovery. Credentials
+  are redacted in every output mode, including diffs, errors and `--debug`.
 - `doctor` checks DNS, reachability, certificates, disk, clock skew, actual
   readiness, schema head, backup age, queue health and voice connectivity. It
   also reports ready replicas per pool, backlog and oldest pending job per
-  role, active video slots and scanner health. A failed check comes with an
+  role, active video slots and scanner health. Include [federation storage
+  diagnostics](federation-plan.md#during-modernization) and distinguish
+  physical capacity from configured quotas. A failed check comes with an
   explanation and the next command to run. `logs <role>` finds the right pool
   by itself. Support bundles exclude credentials, private media and signed
   URLs.
 
 ### Packaging and update channels
 
-`kaedectl` is distributed as signed
-[PyApp](https://ofek.dev/pyapp/latest/config/installation/) binaries for Linux
-amd64 and arm64, with macOS and Windows management clients, and through `uv
-tool install kaedectl`. A pinned bootstrap script verifies the CLI before
-running it. The binaries bundle the interpreter, locked base dependencies and
-runtime assets.
+There is one signed native `kaedectl` executable per target: Linux amd64 and
+arm64 for hosts, plus macOS and Windows for management clients. Download it
+directly, or use a pinned bootstrap script that verifies it before running it.
+It needs no system Python or Go toolchain, unpacks no runtime and downloads
+nothing on first run.
 
-Measure the download size and the first run on a clean machine. Before
-claiming offline startup, test outside Git with empty caches and networking
-disabled. Docker, kubectl and optional Pulumi requirements are documented
-separately, and verified provider tools are fetched only for infrastructure
-operations.
+To keep their full SDKs out of the executable, `kaedectl` calls the Docker
+Compose CLI on Community hosts and `kubectl` for Kubernetes. It checks for them
+only when a command needs them. Local setup, editing and validation work
+offline and tell you which live checks are still outstanding. For an offline
+deployment, bring the [signed release and image bundle](#image-distribution)
+too.
+
+Infrastructure operations have their own prerequisites: the matching
+[infrastructure helper and projects](#two-optional-pulumi-projects), the Pulumi
+CLI and the selected provider plugins. All of them are verified before use, and
+an operator can supply them locally. Installing or updating the core CLI never
+fetches cloud SDKs.
 
 A signed release channel replaces Git fast-forwards. [Notification-only
 operation](operator.md#scheduling-and-notices), intervals, jitter, backup
@@ -1106,11 +1457,62 @@ publication.
 | Application portability | Prove equivalent production, dev and federation renders before changing behavior. Pass role isolation tests and run one image on two differently configured instances. Preserve Tilt hot reload and all acceptance targets. |
 | Worker pools | Verify every task has a route. [Split and merge pools](#changing-worker-pools) with pending work, interrupt the handover and check retries, scheduling, role access and rollback. Saturate encoders while measuring chat latency. Test scanner outages on local uploads and remote fetches, and revocation during delayed processing. |
 | Release engineering | Build both architectures, verify signatures and attestations on a clean host, test tampering and retention, and keep desktop updates functional. |
-| Deployment engine | Install via prompts and unattended input. Test import, concurrent invocations, interruption, failed migrations, safe rollback and unsafe rollback refusal on Compose and Kubernetes. |
+| Deployment engine | Prove [Go compatibility](#porting-the-deployment-engine-to-go) and verify [setup and configuration](#installer-checks) on Compose and Kubernetes. Test import, concurrent invocations, interruption, failed migrations, safe rollback and unsafe rollback refusal. |
 | Infrastructure | Exercise all section 3 targets. Test fresh provisioning, readiness, a second unchanged plan, upgrade and teardown of disposable resources. Test on real infrastructure before declaring support. Keep paid runs opt-in. |
 | Data reliability | Restore encrypted archives after host loss, test point-in-time recovery, inject node and Dragonfly failures, verify objects, identity and pending work. Record RPO and RTO by topology. |
 | Operations | Run edge and certificate tests, verify redaction, alerts, optional Infisical outage and rotation, monitoring, trace export and Kyverno audit and enforcement. Include a minimal install with all optional services off. |
 | Migration | Rehearse the [existing instance paths](#migrating-existing-instances) and every supported upgrade source. Interrupt adoption and restore, retry safely and verify fallback before new writes. Check that the update policy survives without duplicate timers and a second adoption makes no changes. |
+
+### Federation release checks
+
+These checks belong to the existing workstreams. The [history paging
+tests](federation-plan.md#in-parallel) run on their own schedule, and rolling
+eviction, selective subscriptions and proxy-only operation can ship later
+without holding up the single-region release.
+
+| Workstream | Required result |
+|---|---|
+| Application portability | Concurrent imports from several origins respect the aggregate replica budget on both runtimes. Restart and reconcile without double charging. |
+| Data reliability | Simulate constrained PostgreSQL, shared and separate Garage volumes, full scratch space and external S3 quota errors. Verify scoped pauses, revocation processing and recovery. |
+| Infrastructure | Benchmark [Community defaults](federation-plan.md#during-modernization) with busy and idle remote guilds. Record storage growth, bandwidth and local message latency. Preserve existing limits on adoption. |
+| Operations | With optional monitoring off, use `doctor` to identify the constrained resource, usage, paused work and recovery action. Verify alerts when monitoring is on. |
+
+### Installer checks
+
+- Initialize Community in a fresh clone. The generated files should leave Git
+  status clean and stay out of build contexts. Then run from another directory
+  with `--config`, rename the checkout and check that the same project,
+  credentials and volumes are still selected. A second clone with the same
+  directory name must get its own project.
+- Run the signed binary outside a checkout, on a clean machine with empty
+  caches and no network. Help, first-time setup, editing and local validation
+  all have to work without Python, Go or Pulumi installed. For each target,
+  record download size, installed size and both first and repeat startup time.
+  The core build mustn't contain Pulumi or any cloud provider SDK.
+- Give the TUI, plain prompts and unattended CLI the same inputs and require
+  equivalent plans. Try keyboard navigation, resizing, a narrow SSH session,
+  hidden input and errors without color. A JSON run must never prompt or print
+  terminal control codes.
+- Skip every optional section, deploy, then turn on GIF search through
+  `configure integrations`. Cover missing credentials, cancellation, turning
+  the feature off again and reruns with no changes. Skipped providers must
+  receive no requests, and unrelated settings and secrets must survive.
+- Round-trip a legacy environment through YAML and the credential store, then
+  compare the effective role settings, secrets and federation policy. Include
+  unknown legacy entries, duplicate keys, inline secrets, shell overrides and
+  an interruption between staged writes. Restore a complete revision from an
+  encrypted archive, and confirm that missing credentials stop the deployment.
+- Edit the YAML both by hand and through the editor, with legacy boolean
+  spellings, leading zeros, quoted numbers, comments and untouched sections.
+  Check the generated schema against the target release and validate offline.
+- Test [secret delivery](#secret-delivery) on both runtimes as each service's
+  real user. Check that allowed reads work and others are denied, and cover
+  multiline keys, conflicting sources and rotation across restarts. Then look
+  for leaked synthetic values in environment dumps, rendered plans, logs and
+  support bundles.
+- Simulate a concurrent edit, a connection lost before save and a deployment
+  that fails after save. In each case, confirm which revision is running and
+  which edits are still pending, and that automatic updates can't apply them.
 
 ### Release decisions and evidence
 

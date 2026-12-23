@@ -19,7 +19,8 @@ export function minutesUntilEndOfToday(nowMs = Date.now()): number {
   );
 }
 
-export function statusText(user: UserSummary | null, now: number) {
+export function statusText(user: UserSummary | null, now: number, presence?: string) {
+  if (presence === 'offline' || presence === 'invisible') return '';
   if (user?.custom_status_expires_at && Date.parse(user.custom_status_expires_at) <= now) return '';
   return user?.custom_status?.trim() ?? '';
 }

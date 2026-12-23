@@ -4616,6 +4616,7 @@ final class _MemberRow extends StatelessWidget {
                           ),
                           ActiveStatus(
                               user: user,
+                              presence: presence,
                               builder: (status) => status == null
                                   ? const SizedBox.shrink()
                                   : Text(
@@ -5464,6 +5465,7 @@ final class _DirectMessageBrowser extends ConsumerWidget {
                           : state.presenceByUser[person.ref] ?? person.presence;
                       return ActiveStatus(
                           user: person,
+                          presence: presence,
                           builder: (status) => _ConversationRow(
                                 avatar: _DmAvatar(
                                   channel: dm,

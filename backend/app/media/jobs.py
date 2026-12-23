@@ -494,7 +494,9 @@ async def process_attachment_record(
         derivatives: list[Derivative] = []
         if detected in IMAGE_TYPES:
             sizes = image_derivative_sizes(attachment.purpose)
-            transform = attachment.media_transform if attachment.purpose == "sticker" else None
+            transform = (
+                attachment.media_transform if attachment.purpose in {"emoji", "sticker"} else None
+            )
             (
                 derivatives,
                 attachment.blurhash,

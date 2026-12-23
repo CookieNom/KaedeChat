@@ -1426,6 +1426,21 @@ void main() {
       expect(blocks.last.textContent, contains('last'));
     });
 
+    test('message links preserve labels and reject unsafe destinations', () {
+      final markup =
+          formatMessageLink('Guide [v2]', 'https://example.org/a(1)');
+      expect(markup, r'[Guide \[v2\]](https://example.org/a%281%29)');
+      final link = selectedMessageLink(TextEditingValue(
+        text: 'See $markup today',
+        selection: const TextSelection(baseOffset: 5, extentOffset: 10),
+      ));
+      expect(link?.label, 'Guide [v2]');
+      expect(link?.start, 4);
+      expect(link?.end, 4 + markup!.length);
+      expect(formatMessageLink('Guide', 'javascript:alert(1)'), isNull);
+      expect(formatMessageLink('Guide', 'https://foo@host.com'), isNull);
+    });
+
     test('selection formatting preserves bold when toggling italics', () {
       const value = TextEditingValue(
         text: '**word**',
@@ -1509,7 +1524,8 @@ void main() {
       );
     });
 
-    test('media previews ignore URLs concealed by spoilers', () {
+    test('media previews preserve labeled links and skip spoilers', () {
+      expect(previewMediaUrl('[Photo](https://cdn.example/pic.png)'), isNull);
       expect(
         previewMediaUrl(
           'Keep ||[this](https://cdn.example/private.png) concealed|| please',

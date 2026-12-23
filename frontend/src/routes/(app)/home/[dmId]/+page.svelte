@@ -4,7 +4,7 @@
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { guildLandingPath } from '$lib/navigation/guild-landing';
   import { presenceControl } from '$lib/stores/presence.svelte';
-  import PresenceIndicator from '$lib/components/PresenceIndicator.svelte';
+  import DmListEntry from '$lib/components/DmListEntry.svelte';
   let saveNotice = $state('');
   let hoveredGroupMemberKey = $state<string | null>(null);
   import Toast from '$lib/components/Toast.svelte';
@@ -123,7 +123,7 @@
   } from '$lib/chat/refs';
   import { interactionResponses } from '$lib/chat/interaction-responses.svelte';
   import { buildTimeline, hasSentSince, withInteractionResponses } from '$lib/chat/timeline';
-  import { loadMessageHistory } from '$lib/chat/message-history';
+  import { loadMessageHistory, watchHistoryCounts } from '$lib/chat/message-history';
   import { createTypingState } from '$lib/chat/typing';
   import type {
     Attachment,
@@ -135,12 +135,7 @@
     ReadStateStatus,
     UserSummary
   } from '$lib/chat/types';
-  import {
-    isSystemUser,
-    SYSTEM_AVATAR_URL,
-    userDisplayName,
-    userPublicHandle
-  } from '$lib/chat/users';
+  import { isSystemUser, userDisplayName, userPublicHandle } from '$lib/chat/users';
   import {
     GATEWAY_SESSION_RESET_EVENT,
     type Dispatch,
@@ -173,6 +168,7 @@
   import PinnedMessagesPanel from '$lib/components/PinnedMessagesPanel.svelte';
   import UploadPreviewTray from '$lib/components/UploadPreviewTray.svelte';
   import UserProfileCard from '$lib/components/UserProfileCard.svelte';
+  import GroupEncryptionSetting from '$lib/components/GroupEncryptionSetting.svelte';
   import DMEncryptionConsent from '$lib/components/DMEncryptionConsent.svelte';
   import VirtualMessageList from '$lib/components/VirtualMessageList.svelte';
   import {
@@ -867,7 +863,7 @@
     if (!pollVoteUpdateFromDispatch(payload)) return;
     const patch = (message: Message) =>
       applyPollVoteDispatch(message, eventName, payload, currentUser);
-    setMessages(messages.map(patch));
+    // The gateway updates the shared message list. Only patch separate copies here.
     pinnedMessages = pinnedMessages.map(patch);
   }
 
@@ -1365,6 +1361,20 @@
     );
   }
 
+  function trackHistoryCounts() {
+    const generation = loadGeneration;
+    const snapshot = snapshotGeneration;
+    const client = authenticatedGateway.client;
+    return watchHistoryCounts(
+      client,
+      () => gateway === client && generation === loadGeneration && snapshot === snapshotGeneration,
+      (key, patch) => {
+        entities.messages.update(key, patch);
+        pinnedMessages = pinnedMessages.map(patch);
+      }
+    );
+  }
+
   async function load(
     targetRef: string,
     routeGeneration: number,
@@ -1377,6 +1387,7 @@
     const isCurrent = () =>
       routeGeneration === loadGeneration && snapshot === snapshotGeneration && targetRef === dmId;
     let historyAuthorized = false;
+    const finishCounts = trackHistoryCounts();
     try {
       const [
         loadedDms,
@@ -1593,6 +1604,8 @@
       } else if (!error) {
         error = $t('ui_live_updates_resumed_but_conversation_state_c_439252f1');
       }
+    } finally {
+      finishCounts(messages);
     }
   }
 
@@ -1602,6 +1615,7 @@
     const oldest = messages[0];
     if (!oldest || loadingEarlier || !hasEarlier || messages.length >= 1_000) return;
     loadingEarlier = true;
+    const finishCounts = trackHistoryCounts();
     try {
       const older = await api<Message[]>(
         `/channels/${encodeURIComponent(targetRef)}/messages?before=${encodeURIComponent(entityRef(oldest))}`
@@ -1638,6 +1652,7 @@
       if (generation !== loadGeneration || targetRef !== dmId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_earlier_messages_try_again_7d0ea620'));
     } finally {
+      finishCounts(messages);
       if (generation === loadGeneration && targetRef === dmId) loadingEarlier = false;
     }
   }
@@ -1648,24 +1663,27 @@
     const newest = messages.at(-1);
     if (!newest || loadingLater || !hasLater) return;
     loadingLater = true;
+    const finishCounts = trackHistoryCounts();
     try {
       const newer = await api<Message[]>(
         `/channels/${encodeURIComponent(targetRef)}/messages?after=${encodeURIComponent(entityRef(newest))}`
       );
       if (generation !== loadGeneration || targetRef !== dmId) return;
       const byKey = Object.create(null) as Record<string, Message>;
-      for (const message of messages) byKey[entityKey(message)] = message;
       let decryptedNewer = newer.reverse();
       if (channel?.encryption_mode === 'e2ee' && e2eeClient)
         decryptedNewer = await decryptConversationMessages(e2eeClient, channel, decryptedNewer);
       if (generation !== loadGeneration || targetRef !== dmId) return;
+      if (generation !== loadGeneration) return;
       for (const message of decryptedNewer) byKey[entityKey(message)] = message;
+      for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
       hasLater = newer.length === 50;
     } catch (caught) {
       if (generation !== loadGeneration || targetRef !== dmId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_newer_messages_try_again_e1bc8d7b'));
     } finally {
+      finishCounts(messages);
       if (generation === loadGeneration && targetRef === dmId) loadingLater = false;
     }
   }
@@ -2541,42 +2559,39 @@
   let consentStatus = $state<string | null>(null);
   const consentPending = $derived(consentStatus === 'pending' || consentStatus === 'approved');
 
-  async function enableEncryption() {
+  async function requestEncryption() {
     if (
       !channel ||
       !currentUser ||
       groupBusy ||
-      (!groupConversation && consentPending) ||
+      groupConversation ||
+      consentPending ||
       channel.encryption_mode === 'e2ee' ||
       !e2eeActivationEnabled
     )
       return;
-    const confirmed = window.confirm(
-      (groupConversation
-        ? ''
-        : 'Send an encryption request? The other participant must agree before encryption is enabled.\n\n') +
-        $t('ui_turn_on_end_to_end_encryption_for_this_conver_0f55c4d1')
-    );
-    if (!confirmed) return;
-    if (!groupConversation) {
-      const targetRef = entityRef(channel);
-      groupBusy = true;
-      try {
-        await initializeE2EE(currentUser);
-        if (!channel || entityRef(channel) !== targetRef) return;
-        await api(`/e2ee/channels/${encodeURIComponent(targetRef)}/consent`, {
-          method: 'POST',
-          body: JSON.stringify({ action: 'request' })
-        });
-        consentRefresh += 1;
-      } catch (caught) {
-        error = userErrorMessage(caught, 'Could not request encryption. Please try again.');
-      } finally {
-        groupBusy = false;
-      }
+    if (
+      !window.confirm(
+        'Send an encryption request? The other participant must agree before encryption is enabled.\n\n' +
+          $t('ui_turn_on_end_to_end_encryption_for_this_conver_0f55c4d1')
+      )
+    )
       return;
+    const targetRef = entityRef(channel);
+    groupBusy = true;
+    try {
+      await initializeE2EE(currentUser);
+      if (!channel || entityRef(channel) !== targetRef) return;
+      await api(`/e2ee/channels/${encodeURIComponent(targetRef)}/consent`, {
+        method: 'POST',
+        body: JSON.stringify({ action: 'request' })
+      });
+      consentRefresh += 1;
+    } catch (caught) {
+      error = userErrorMessage(caught, 'Could not request encryption. Please try again.');
+    } finally {
+      groupBusy = false;
     }
-    await activateConsentedEncryption();
   }
 
   async function activateConsentedEncryption() {
@@ -2759,6 +2774,7 @@
     const request = ++pinsRequest;
     pinsLoading = true;
     pinsError = '';
+    const finishCounts = trackHistoryCounts();
     try {
       let loaded = await loadPinnedMessages(entityRef(target));
       if (generation !== loadGeneration || request !== pinsRequest) return;
@@ -2773,6 +2789,7 @@
         $t('ui_could_not_load_pinned_messages_close_this_pan_7f16cd85')
       );
     } finally {
+      finishCounts(pinnedMessages);
       if (generation === loadGeneration && request === pinsRequest) pinsLoading = false;
     }
   }
@@ -3175,6 +3192,7 @@
     const targetChannel = channel;
     const generation = loadGeneration;
     jumpingHistory = true;
+    const finishCounts = trackHistoryCounts();
     try {
       const page = await loadMessageHistory(entityRef(targetChannel), reference);
       let history = page.messages;
@@ -3198,6 +3216,7 @@
       if (generation === loadGeneration)
         error = userErrorMessage(caught, 'Could not load message history. Try again.');
     } finally {
+      finishCounts(messages);
       if (generation === loadGeneration) jumpingHistory = false;
     }
   }
@@ -3320,7 +3339,6 @@
     </div>
     <nav class="home-dm-list" aria-label={$t('ui_direct_messages_95e66705')}>
       {#each directMessages as item (entityKey(item))}
-        {@const itemRecipient = item.recipients?.[0]}
         <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- dmPath calls resolve before substituting the typed parameter -->
         <a
           class:active={matchesEntityRef(dmId, item, localDomain)}
@@ -3330,31 +3348,7 @@
           oncontextmenu={(event) => openDmContextMenu(event, item)}
           onkeydown={(event) => openDmContextMenuFromKeyboard(event, item)}
         >
-          <span class="avatar avatar-small presence-avatar">
-            {#if isGroupDm(item)}
-              <Icon name="users" size={16} />
-            {:else if isSystemUser(itemRecipient)}
-              <img src={SYSTEM_AVATAR_URL} alt="" />
-            {:else if itemRecipient?.avatar_hash}
-              <img
-                src={assetUrl(itemRecipient.avatar_hash, 'thumbnail_128', itemRecipient)}
-                alt=""
-              />
-            {:else}
-              {itemRecipient?.profile_resolved === false
-                ? '•'
-                : (itemRecipient?.username.slice(0, 1).toUpperCase() ?? '?')}
-            {/if}
-            {#if itemRecipient && !isGroupDm(item)}
-              <PresenceIndicator user={itemRecipient} />
-            {/if}
-          </span>
-          <span class="dm-list-label"
-            ><strong>{dmTitle(item)}</strong>
-            {#if item.continuation_requester}<small
-                >{$t('dm_privacy_asked', { name: item.continuation_requester })}</small
-              >{/if}</span
-          >
+          <DmListEntry channel={item} title={dmTitle(item)} />
           {#if unreadFor(item)?.unread}<small class="unread-badge"
               >{Math.max(1, unreadFor(item)?.mention_count ?? 0)}</small
             >{/if}
@@ -3473,7 +3467,7 @@
               : consentPending
                 ? 'Encryption request sent'
                 : 'Request end-to-end encryption'}
-            onclick={channel.encryption_mode === 'e2ee' ? showEncryptionInfo : enableEncryption}
+            onclick={channel.encryption_mode === 'e2ee' ? showEncryptionInfo : requestEncryption}
           >
             <Icon name="lock" size={18} />
             {#if channel.encryption_mode === 'e2ee'}
@@ -4345,36 +4339,25 @@
         >
       </section>
 
-      <section class="group-dm-setting e2ee-setting">
-        <div>
-          <strong>{$t('ui_end_to_end_encryption_1b3f0f02')}</strong>
-          {#if channel?.encryption_mode === 'e2ee'}
+      {#if channel?.encryption_mode === 'e2ee'}
+        <section class="group-dm-setting e2ee-setting">
+          <div>
+            <strong>{$t('ui_end_to_end_encryption_1b3f0f02')}</strong>
             <small>
               {channel.encryption_state === 'rekeying'
                 ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
                 : $t('ui_on_encrypted_with_participant_identities_unve_ff54b617')}
             </small>
             {#if e2eeSafetyNumber}<code class="e2ee-safety-number">{e2eeSafetyNumber}</code>{/if}
-          {:else}
-            <small> {$t('ui_optional_and_permanent_disables_server_messag_7a6492df')} </small>
+          </div>
+          {#if channel.encryption_state === 'rekeying' && groupOwner}
+            <button
+              class="secondary-button"
+              type="button"
+              disabled={groupBusy}
+              onclick={rekeyEncryption}>{$t('ui_secure_changes_41e8dec7')}</button
+            >
           {/if}
-        </div>
-        {#if channel?.encryption_mode !== 'e2ee' && groupOwner && e2eeActivationEnabled}
-          <button
-            class="secondary-button"
-            type="button"
-            disabled={groupBusy}
-            onclick={enableEncryption}>{$t('ui_turn_on_5a1f096a')}</button
-          >
-        {:else if channel?.encryption_state === 'rekeying' && groupOwner}
-          <button
-            class="secondary-button"
-            type="button"
-            disabled={groupBusy}
-            onclick={rekeyEncryption}>{$t('ui_secure_changes_41e8dec7')}</button
-          >
-        {/if}
-        {#if channel?.encryption_mode === 'e2ee'}
           <button
             class="secondary-button"
             type="button"
@@ -4383,8 +4366,16 @@
               encryptedAppsOpen = true;
             }}>{$t('ui_manage_apps_75f86663')}</button
           >
-        {/if}
-      </section>
+        </section>
+      {:else}
+        {#key dmId}
+          <GroupEncryptionSetting
+            canEnable={groupOwner && e2eeActivationEnabled}
+            busy={groupBusy}
+            onEnable={activateConsentedEncryption}
+          />
+        {/key}
+      {/if}
 
       <section class="group-dm-members" aria-labelledby="group-members-heading">
         <div class="dm-friend-picker-heading">

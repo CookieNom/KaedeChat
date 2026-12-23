@@ -1646,6 +1646,13 @@ final class KaedeAttachment {
       };
 }
 
+bool validStickerName(String value) {
+  final cleaned = value.trim();
+  return cleaned.runes.length >= 2 &&
+      cleaned.runes.length <= 30 &&
+      !cleaned.runes.any((rune) => rune < 32 || rune == 127);
+}
+
 final class KaedeStickerItem {
   const KaedeStickerItem({
     required this.ref,

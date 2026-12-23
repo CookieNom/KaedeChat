@@ -1,4 +1,8 @@
-const markup = /\\.|(`{1,3}|\|\||\*{1,3}|__?|~~)(?=\S)(.+?)(?<!\s)\1|^(#{1,3} |-# |>>> |> )(.+)$/gm;
+import { draftLink } from './messageLink';
+
+const formatting =
+  /\\.|(`{1,3}|\|\||\*{1,3}|__?|~~)(?=\S)(.+?)(?<!\s)\1|^(#{1,3} |-# |>>> |> )(.+)$/gm;
+const markup = new RegExp(formatting.source + '|' + draftLink.source, 'gmi');
 const styles: Record<string, string> = {
   '*': 'italic',
   _: 'italic',
@@ -18,6 +22,14 @@ function paint(parent: HTMLElement, text: string, depth = 0) {
   let cursor = 0;
   for (const match of text.matchAll(markup)) {
     const marker = match[1] ?? match[3];
+    if (match[5]) {
+      const label = document.createElement('span');
+      label.className = 'draft-link';
+      label.textContent = match[5];
+      parent.append(text.slice(cursor, match.index), '[', label, '](' + match[6] + ')');
+      cursor = match.index + match[0].length;
+      continue;
+    }
     if (!marker) continue;
     const body = match[2] ?? match[4];
     const delimiter = document.createElement('span');
@@ -45,7 +57,7 @@ export function draftFormatting(field: HTMLTextAreaElement, value: string) {
   }
   function update(text: string) {
     mirror.replaceChildren();
-    if (/[*_`~|#>]/.test(text)) paint(mirror, text);
+    if (/[*_`~|#>]/.test(text) || text.includes('](')) paint(mirror, text);
     field.classList.toggle('styled-draft', mirror.childElementCount > 0);
     sync();
   }

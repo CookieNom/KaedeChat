@@ -152,6 +152,7 @@ export class GatewayClient extends EventTarget {
     }
     this.#socket = socket;
     socket.addEventListener('message', (event) => {
+      if (this.#socket !== socket) return;
       try {
         this.#receive(String(event.data));
       } catch {
@@ -188,6 +189,7 @@ export class GatewayClient extends EventTarget {
     this.#lifecycle += 1;
     this.#reconcileOnReady = false;
     this.#lastReadySession = null;
+    this.#sequence = null;
     if (this.#reconnectTimer) clearTimeout(this.#reconnectTimer);
     this.#reconnectTimer = null;
     this.#retry = 0;
@@ -352,11 +354,14 @@ export class GatewayClient extends EventTarget {
         return;
       }
       const sessionId = sessionStorage.getItem('kaede.gateway.session');
-      const sequence = sessionStorage.getItem('kaede.gateway.sequence');
-      if (sessionId && sequence !== null) {
+      const sequence = Number(sessionStorage.getItem('kaede.gateway.sequence') ?? -1);
+      if (sessionId && Number.isSafeInteger(sequence) && sequence >= 0) {
+        // Replayed dispatches precede RESUMED, including on a fresh page load.
+        this.#sequence = sequence;
+        this.#lastReadySession = sessionId;
         this.#send({
           op: GatewayOp.RESUME,
-          d: { session_id: sessionId, seq: Number(sequence) }
+          d: { session_id: sessionId, seq: this.#sequence }
         });
       } else {
         this.#send({ op: GatewayOp.IDENTIFY, d: {} });
@@ -380,17 +385,21 @@ export class GatewayClient extends EventTarget {
       return;
     }
     if (envelope.op === GatewayOp.DISPATCH) {
+      const sequence = envelope.s;
       if (
         typeof envelope.t !== 'string' ||
-        !Number.isSafeInteger(envelope.s) ||
-        (envelope.s ?? -1) < 0
+        sequence === undefined ||
+        !Number.isSafeInteger(sequence) ||
+        sequence < 0
       ) {
         throw new TypeError('Invalid gateway dispatch');
       }
-      this.#sequence = envelope.s ?? this.#sequence;
-      if (this.#sequence !== null) {
-        sessionStorage.setItem('kaede.gateway.sequence', String(this.#sequence));
-      }
+      const newSession =
+        envelope.t === 'READY' &&
+        (envelope.d as { session_id?: string } | null)?.session_id !== this.#lastReadySession;
+      if (!newSession && this.#sequence !== null && sequence <= this.#sequence) return;
+      this.#sequence = sequence;
+      sessionStorage.setItem('kaede.gateway.sequence', String(sequence));
       // Event registries are additive. An older client must advance past an
       // unknown event without trying to interpret its payload or reconnecting
       // forever on the same sequence during a rolling deployment.

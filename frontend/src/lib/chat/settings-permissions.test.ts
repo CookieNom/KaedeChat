@@ -511,11 +511,22 @@ describe('guild emoji and sticker creation', () => {
 
     setInputValue(
       emojiSection.querySelector<HTMLInputElement>('input[placeholder="party_blob"]')!,
-      'party_blob'
+      'party blob'
     );
+    await tick();
+    expect(
+      emojiSection.querySelector<HTMLInputElement>('input[placeholder="party_blob"]')!.value
+    ).toBe('party_blob');
     selectFile(emojiInput, new File([pngHeader], 'party.png', { type: '' }));
     await vi.waitFor(() => expect(uploadEmojiButton.disabled).toBe(false));
+    expect(button('Crop image', emojiSection).disabled).toBe(false);
     uploadEmojiButton.click();
+    await vi.waitFor(() =>
+      expect(emojiSection.querySelector('.emoji-management-item')?.textContent).toContain(
+        ':party_blob:'
+      )
+    );
+    expect(chatEntities.guilds.get('1@chat.example')?.emojis?.[0].name).toBe('party_blob');
     await vi.waitFor(() =>
       expect(
         network.api.mock.calls.some(
@@ -531,7 +542,14 @@ describe('guild emoji and sticker creation', () => {
     );
     selectFile(stickerInput, new File([pngHeader], 'wave.png', { type: '' }));
     await vi.waitFor(() => expect(createStickerButton.disabled).toBe(false));
+    expect(button('Square crop', stickerSection).disabled).toBe(false);
     createStickerButton.click();
+    await vi.waitFor(() =>
+      expect(
+        stickerSection.querySelector<HTMLImageElement>('.sticker-management-item img')?.alt
+      ).toBe('Friendly wave')
+    );
+    expect(chatEntities.guilds.get('1@chat.example')?.stickers?.[0].name).toBe('Friendly wave');
     await vi.waitFor(() =>
       expect(
         network.api.mock.calls.some(

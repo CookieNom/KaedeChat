@@ -194,7 +194,7 @@ void main() {
         guildId: '21',
         guildDomain: 'remote.example',
         guildName: 'A Remote',
-        name: 'party',
+        name: 'Friendly wave',
       );
 
       expect(composerStickers([local, external], channel(external: false)),

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import UserListAvatar from '$lib/components/UserListAvatar.svelte';
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
@@ -603,7 +604,13 @@
               {:else}
                 <ul>
                   {#each subscriberPages[reference] ?? [] as subscription (entityKey(subscription.user))}
-                    <li>{subscription.member?.nickname ?? userDisplayName(subscription.user)}</li>
+                    <li>
+                      <UserListAvatar
+                        user={subscription.user}
+                        nickname={subscription.member?.nickname}
+                      />
+                      {subscription.member?.nickname ?? userDisplayName(subscription.user)}
+                    </li>
                   {:else}
                     <li>{$t('ui_no_one_has_followed_this_event_yet_ea4a3490')}</li>
                   {/each}
@@ -993,7 +1000,14 @@
     flex-wrap: wrap;
     gap: 6px 18px;
     margin: 8px 0;
-    padding-left: 18px;
+    padding: 0;
+    list-style: none;
+  }
+  .subscribers li {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    overflow-wrap: anywhere;
   }
   .banner {
     border-radius: 8px;

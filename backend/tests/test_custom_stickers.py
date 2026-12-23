@@ -10,7 +10,7 @@ from app.chat.custom_stickers import (
     validate_sticker_items,
 )
 from app.core.permissions import Permission
-from app.media.schemas import StickerCommitRequest, StickerTicketRequest
+from app.media.schemas import EmojiTicketRequest, StickerCommitRequest, StickerTicketRequest
 
 
 def test_custom_sticker_refs_parse_and_deduplicate() -> None:
@@ -24,11 +24,12 @@ def test_custom_sticker_refs_parse_and_deduplicate() -> None:
     assert refs[0].token == "<sticker:wave:75512661369970688@alpha.example>"
 
 
-def test_sticker_crop_must_stay_inside_image() -> None:
+@pytest.mark.parametrize("ticket", [EmojiTicketRequest, StickerTicketRequest])
+def test_expression_crop_must_stay_inside_image(ticket: type[EmojiTicketRequest]) -> None:
     from pydantic import ValidationError
 
     with pytest.raises(ValidationError) as caught:
-        StickerTicketRequest(
+        ticket(
             filename="wave.png",
             content_type="image/png",
             size=10,

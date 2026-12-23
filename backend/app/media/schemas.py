@@ -142,8 +142,11 @@ class StickerCrop(UnambiguousInputModel):
         return self
 
 
-class StickerTicketRequest(UploadTicketRequest):
+class EmojiTicketRequest(UploadTicketRequest):
     crop: StickerCrop | None = None
+
+
+class StickerTicketRequest(EmojiTicketRequest):
     remove_background: bool = False
 
 

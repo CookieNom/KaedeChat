@@ -93,6 +93,58 @@ final class MessageQuoteSyntax extends md.BlockquoteSyntax {
   }
 }
 
+final _draftLink = RegExp(
+  r'(?<!!)\[((?:\\.|[^\[\]\\\n])+)\]\((https?://(?:[^\s()<>]|\([^()\s]*\))+)\)',
+  caseSensitive: false,
+);
+
+typedef MessageLinkSelection = ({int start, int end, String label, String url});
+
+MessageLinkSelection? selectedMessageLink(TextEditingValue value) {
+  final selection = value.selection;
+  if (!selection.isValid || selection.isCollapsed) return null;
+  final text = value.text;
+  final selected = selection.textInside(text);
+  if (selected.trim().isEmpty) return null;
+  final start = selection.start + selected.length - selected.trimLeft().length;
+  final end = selection.end - selected.length + selected.trimRight().length;
+  for (final match in _draftLink.allMatches(text)) {
+    if (match.start <= start && end <= match.end) {
+      return (
+        start: match.start,
+        end: match.end,
+        label:
+            match[1]!.replaceAllMapped(RegExp(r'\\([\\\[\]])'), (m) => m[1]!),
+        url: match[2]!
+      );
+    }
+    if (start < match.end && end > match.start) return null;
+  }
+  if (selected.trim().contains('\n') || (start > 0 && text[start - 1] == '!')) {
+    return null;
+  }
+  return (start: start, end: end, label: selected.trim(), url: '');
+}
+
+String? formatMessageLink(String label, String address) {
+  final url = address.trim();
+  final text = label.trim();
+  final uri = Uri.tryParse(url);
+  if (text.isEmpty ||
+      text.contains('\n') ||
+      uri == null ||
+      !{'https', 'http'}.contains(uri.scheme) ||
+      uri.host.isEmpty ||
+      uri.userInfo.isNotEmpty ||
+      RegExp(r'[\s<>\\]').hasMatch(url)) {
+    return null;
+  }
+  final destination = url.replaceAll('(', '%28').replaceAll(')', '%29');
+  final escaped =
+      text.replaceAllMapped(RegExp(r'[\\\[\]]'), (m) => '\\${m[0]}');
+  return '[$escaped]($destination)';
+}
+
 TextEditingValue formatMessageSelection(TextEditingValue value, String marker) {
   final selection = value.selection;
   if (!selection.isValid || selection.isCollapsed) return value;
@@ -227,7 +279,9 @@ final chatExtensions = md.ExtensionSet([
 final class MessageEditingController extends TextEditingController {
   MessageEditingController({super.text});
   static final _markup = RegExp(
-      r'\\.|(`{1,3}|\|\||\*{1,3}|__?|~~)(?=\S)(.+?)(?<!\s)\1|^(#{1,3} |-# |>>> |> )(.+)$',
+      r'\\.|(`{1,3}|\|\||\*{1,3}|__?|~~)(?=\S)(.+?)(?<!\s)\1|^(#{1,3} |-# |>>> |> )(.+)$|'
+      '${_draftLink.pattern}',
+      caseSensitive: false,
       multiLine: true);
 
   @override
@@ -248,6 +302,18 @@ final class MessageEditingController extends TextEditingController {
       if (depth < 6) {
         for (final match in _markup.allMatches(source)) {
           final marker = match[1] ?? match[3];
+          if (match[5] != null) {
+            children
+                .add(TextSpan(text: source.substring(cursor, match.start + 1)));
+            children.add(TextSpan(
+                text: match[5],
+                style: TextStyle(
+                    color: theme.primary,
+                    decoration: TextDecoration.underline)));
+            children.add(TextSpan(text: '](${match[6]})'));
+            cursor = match.end;
+            continue;
+          }
           if (marker == null) continue;
           final body = (match[2] ?? match[4])!;
           final active = selection.start <= offset + match.end &&

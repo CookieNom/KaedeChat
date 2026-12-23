@@ -54,6 +54,7 @@ import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
 import 'package:kaede_mobile/src/features/chat/software_video.dart';
 import 'package:kaede_mobile/src/features/chat/spotify_preview.dart';
 import 'package:kaede_mobile/src/features/chat/swipe_to_reply.dart';
+import 'package:kaede_mobile/src/features/chat/video_options.dart';
 import 'package:kaede_mobile/src/features/chat/voice_message_recorder.dart';
 import 'package:kaede_mobile/src/features/guild/guild_management_screen.dart'
     show GuildMemberProfileSection;
@@ -750,9 +751,15 @@ String renderMentionLabels(String content, MobileState state) =>
       return '[@$label](kaede-mention://${reference.wire})';
     });
 
+final _linkDestination = RegExp(r'\]\(\s*<?$');
+
+bool _isLinkDestination(String text, int index) =>
+    _linkDestination.hasMatch(text.substring(0, index));
+
 Uri? previewMediaUrl(String content) {
   final visibleContent = content.replaceAll(messageSpoilerRegExp, ' ');
   for (final match in _urlPattern.allMatches(visibleContent)) {
+    if (_isLinkDestination(visibleContent, match.start)) continue;
     final raw = match.group(0)!.replaceFirst(RegExp(r'[),.!?:;\]}]+$'), '');
     final uri = Uri.tryParse(raw);
     if (uri == null || !const <String>{'http', 'https'}.contains(uri.scheme)) {
@@ -817,20 +824,16 @@ String replyReferencePreview(KaedeMessage? referenced) {
 
 String _withoutVisibleMediaUrl(String content, Uri mediaUrl) {
   final target = mediaUrl.toString();
-  var cursor = 0;
-  for (final spoiler in messageSpoilerRegExp.allMatches(content)) {
-    final before = content.substring(cursor, spoiler.start);
-    final relative = before.indexOf(target);
-    if (relative >= 0) {
-      final start = cursor + relative;
-      return content.replaceRange(start, start + target.length, '');
+  final visible = content.replaceAllMapped(
+    messageSpoilerRegExp,
+    (match) => ' ' * (match.end - match.start),
+  );
+  for (final match in target.allMatches(visible)) {
+    if (!_isLinkDestination(visible, match.start)) {
+      return content.replaceRange(match.start, match.end, '');
     }
-    cursor = spoiler.end;
   }
-  final relative = content.substring(cursor).indexOf(target);
-  if (relative < 0) return content;
-  final start = cursor + relative;
-  return content.replaceRange(start, start + target.length, '');
+  return content;
 }
 
 KaedeUser? _knownMessageUser(MobileState state, EntityRef reference) {
@@ -942,6 +945,10 @@ final class KaedeMessageMarkdown extends StatelessWidget {
 
   static MarkdownStyleSheet _styleSheet(BuildContext context, bool emojiOnly) =>
       MarkdownStyleSheet(
+        a: TextStyle(
+          color: context.kaede.coral,
+          decoration: TextDecoration.underline,
+        ),
         p: TextStyle(
           color: context.kaede.text,
           fontSize: emojiOnly ? 48 : 16,
@@ -11876,7 +11883,7 @@ final class _VisibleAttachmentCardState
     }
   }
 
-  Future<void> _saveVideo() async {
+  Future<void> _saveVideo({required bool toPhotos}) async {
     final file = _file;
     if (_saving || _switching || file == null) return;
     final attachment = _displayAttachment;
@@ -11884,6 +11891,17 @@ final class _VisibleAttachmentCardState
         _optimized ? attachment.optimizedFilename : attachment.filename;
     setState(() => _saving = true);
     try {
+      if (toPhotos) {
+        contentSafety.requireAttachment(attachment.ref);
+        await const MethodChannel('chat.kaede.mobile/storage')
+            .invokeMethod<void>('saveVideoToPhotos', file.path);
+        if (mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(L10n.of(context).media_video_saved),
+          ));
+        }
+        return;
+      }
       final bytes = await file.readAsBytes();
       if (!mounted || file != _file) return;
       contentSafety.requireAttachment(attachment.ref);
@@ -11891,11 +11909,17 @@ final class _VisibleAttachmentCardState
         fileName: _safeName(name),
         bytes: bytes,
       );
-    } on Object {
+    } on Object catch (error) {
       if (mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(L10n.of(context).media_video_save_failed),
-        ));
+        final labels = L10n.of(context);
+        final message = switch (error) {
+          PlatformException(code: 'photos_denied') =>
+            labels.media_video_photos_denied,
+          _ when toPhotos => labels.media_video_photos_failed,
+          _ => labels.media_video_save_failed,
+        };
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     } finally {
       if (mounted) {
@@ -12359,42 +12383,20 @@ final class _VisibleAttachmentCardState
           );
         }
         if (displayType.startsWith('video/')) {
-          return Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              GestureDetector(
-                onLongPress: widget.onActions == null ? null : _openActions,
-                child: _FileVideo(
-                  file: file,
-                  onError: _optimized ? () => _switchQuality(false) : null,
-                ),
-              ),
-              if (widget.encryptedManifest == null && !widget.compact)
-                Row(children: [
-                  Expanded(
-                    child: _canSwitch
-                        ? SwitchListTile.adaptive(
-                            dense: true,
-                            contentPadding: EdgeInsets.zero,
-                            title: Text(L10n.of(context).media_video_source),
-                            value: !_optimized,
-                            onChanged: _switching || _saving
-                                ? null
-                                : (source) => _switchQuality(!source),
-                          )
-                        : const SizedBox.shrink(),
-                  ),
-                  IconButton(
-                    tooltip: L10n.of(context).media_video_download,
-                    onPressed: _switching || _saving ? null : _saveVideo,
-                    icon: _switching || _saving
-                        ? const SizedBox.square(
-                            dimension: 18,
-                            child: CircularProgressIndicator(strokeWidth: 2))
-                        : const Icon(Icons.download_rounded),
-                  ),
-                ]),
-            ],
+          final allowSave = widget.encryptedManifest == null && !widget.compact;
+          return GestureDetector(
+            onLongPress: widget.onActions == null ? null : _openActions,
+            child: _FileVideo(
+              file: file,
+              onError: _optimized ? () => _switchQuality(false) : null,
+              busy: _switching || _saving,
+              standard: _optimized,
+              onQuality: allowSave && _canSwitch ? _switchQuality : null,
+              onDownload: allowSave ? () => _saveVideo(toPhotos: false) : null,
+              onPhotos: allowSave && Platform.isIOS
+                  ? () => _saveVideo(toPhotos: true)
+                  : null,
+            ),
           );
         }
         if (attachment.contentType.startsWith('audio/')) {
@@ -12463,7 +12465,20 @@ final class _TypingIndicator extends StatelessWidget {
 }
 
 final class _FileVideo extends StatefulWidget {
-  const _FileVideo({required this.file, this.onError});
+  const _FileVideo({
+    required this.file,
+    this.onError,
+    this.busy = false,
+    this.standard = false,
+    this.onQuality,
+    this.onDownload,
+    this.onPhotos,
+  });
+  final bool busy;
+  final bool standard;
+  final ValueChanged<bool>? onQuality;
+  final VoidCallback? onDownload;
+  final VoidCallback? onPhotos;
   final VoidCallback? onError;
   final File file;
   @override
@@ -12801,22 +12816,37 @@ final class _FileVideoState extends State<_FileVideo> {
   @override
   Widget build(BuildContext context) {
     final player = controller;
+    final options = Positioned(
+      top: 0,
+      right: 0,
+      child: VideoOptions(
+        busy: widget.busy,
+        standard: widget.standard,
+        onQuality: widget.onQuality,
+        onDownload: widget.onDownload,
+        onPhotos: widget.onPhotos,
+        onSwitchPlayer: _software ? null : _switchPlayer,
+      ),
+    );
     if (_software) {
       return _MediaPreviewBounds(
-        child: SoftwareVideo(
-          key: ValueKey(widget.file.path),
-          file: widget.file,
-          resume: _resume,
-          onError: widget.onError,
-          onReady: (snapshot) => _softwareState = snapshot,
-          error: _MediaDecodeError(
-            kind: 'video',
-            onRetry: () {
-              setState(() => _software = false);
-              unawaited(_prepare());
-            },
+        child: Stack(children: [
+          SoftwareVideo(
+            key: ValueKey(widget.file.path),
+            file: widget.file,
+            resume: _resume,
+            onError: widget.onError,
+            onReady: (snapshot) => _softwareState = snapshot,
+            error: _MediaDecodeError(
+              kind: 'video',
+              onRetry: () {
+                setState(() => _software = false);
+                unawaited(_prepare());
+              },
+            ),
           ),
-        ),
+          if (widget.onDownload != null) options,
+        ]),
       );
     }
     if (player == null) {
@@ -12834,15 +12864,7 @@ final class _FileVideoState extends State<_FileVideo> {
               alignment: Alignment.center,
               children: [
                 VideoPlayer(player),
-                Positioned(
-                  top: 0,
-                  right: 0,
-                  child: IconButton.filledTonal(
-                    tooltip: L10n.of(context).media_try_player,
-                    onPressed: _switchPlayer,
-                    icon: const Icon(Icons.switch_video_outlined),
-                  ),
-                ),
+                options,
                 IconButton.filled(
                   onPressed: () => setState(() =>
                       player.value.isPlaying ? player.pause() : player.play()),

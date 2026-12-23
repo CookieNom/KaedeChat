@@ -1,4 +1,6 @@
 <script lang="ts">
+  import UserListAvatar from '$lib/components/UserListAvatar.svelte';
+  import type { UserSummary } from '$lib/chat/types';
   import { t } from '$lib/ui/locale';
 
   import DeveloperPortalNav from '$lib/components/DeveloperPortalNav.svelte';
@@ -14,13 +16,7 @@
   }
   interface TeamMember {
     role: TeamRole;
-    user: {
-      id: string;
-      origin_domain: string;
-      username: string;
-      display_name: string | null;
-      handle?: string;
-    };
+    user: UserSummary;
   }
   interface UserLookup {
     id: string;
@@ -300,9 +296,7 @@
         <div class="members">
           {#each members as member (`${member.user.id}@${member.user.origin_domain}`)}
             <article>
-              <span class="member-avatar" aria-hidden="true">
-                {(member.user.display_name ?? member.user.username).slice(0, 1).toUpperCase()}
-              </span>
+              <UserListAvatar user={member.user} />
               <div>
                 <strong>{member.user.display_name ?? member.user.username}</strong>
                 <small>@{member.user.username}@{member.user.origin_domain}</small>
@@ -507,16 +501,13 @@
     font-weight: 500;
     text-transform: capitalize;
   }
-  .team-mark,
-  .member-avatar {
+  .team-mark {
     display: grid;
     place-items: center;
     border-radius: 12px;
     color: var(--text);
     background: var(--surface-hover);
     font-weight: 850;
-  }
-  .team-mark {
     width: 42px;
     height: 42px;
   }
@@ -567,11 +558,6 @@
     border: 1px solid var(--line);
     border-radius: 10px;
     background: var(--bg);
-  }
-  .member-avatar {
-    flex: 0 0 38px;
-    width: 38px;
-    height: 38px;
   }
   article > div {
     display: grid;

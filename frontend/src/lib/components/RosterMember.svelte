@@ -26,7 +26,7 @@
     onMemberMenu: (user: UserSummary, event: MouseEvent | KeyboardEvent) => void;
     onProfile: (user: UserSummary, event: MouseEvent) => void;
   } = $props();
-  const status = $derived(statusText(user, $statusClock));
+  const status = $derived(statusText(user, $statusClock, presence));
   let hovered = $state(false);
 </script>
 

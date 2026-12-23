@@ -8,10 +8,12 @@
 
   let {
     file,
+    expression,
     onSave,
     onCancel
   }: {
     file: File;
+    expression?: 'emoji' | 'sticker';
     onSave: (crop?: NormalizedCrop) => void;
     onCancel: () => void;
   } = $props();
@@ -32,7 +34,8 @@
     async function load() {
       const type = await detectImageFileContentType(file);
       if (!['image/jpeg', 'image/png', 'image/webp', 'image/gif'].includes(type)) throw new Error();
-      originalOnly = type !== 'image/gif' && (await inspectImageAnimation(file, type)).animated;
+      originalOnly =
+        !expression && type !== 'image/gif' && (await inspectImageAnimation(file, type)).animated;
       url = source;
     }
     void load().catch(() => (failed = true));
@@ -90,7 +93,11 @@
   >
     <header>
       <h2 id="avatar-title">
-        {originalOnly ? $t('ui_change_avatar_732392ee') : $t('avatar_crop_title')}
+        {expression
+          ? $t('expression_crop')
+          : originalOnly
+            ? $t('ui_change_avatar_732392ee')
+            : $t('avatar_crop_title')}
       </h2>
     </header>
     {#if failed}
@@ -98,7 +105,12 @@
     {:else}
       {#if !width}<p role="status">{$t('ui_loading_ba3bbbe1')}</p>{/if}
       {#if url}
-        <div class="preview" class:original={originalOnly} class:loading={!width}>
+        <div
+          class="preview"
+          class:square={Boolean(expression)}
+          class:original={originalOnly}
+          class:loading={!width}
+        >
           <img
             src={url}
             alt=""
@@ -142,7 +154,7 @@
         {#if originalOnly}
           <p>{$t('avatar_original_animation')}</p>
         {:else}
-          <p>{$t('avatar_crop_hint')}</p>
+          <p>{expression ? $t('expression_crop_hint') : $t('avatar_crop_hint')}</p>
           <label
             >{$t('avatar_zoom')}
             <input
@@ -161,7 +173,9 @@
       <button class="secondary-button" type="button" onclick={onCancel}
         >{$t('ui_cancel_19766ed6')}</button
       >
-      <button class="primary-button" disabled={!width || failed}>{$t('avatar_save')}</button>
+      <button class="primary-button" disabled={!width || failed}
+        >{expression ? $t('expression_apply_crop') : $t('avatar_save')}</button
+      >
     </footer>
   </form>
 </dialog>
@@ -207,7 +221,7 @@
   .original img {
     object-fit: contain;
   }
-  .preview:not(.original)::after {
+  .preview:not(.original, .square)::after {
     content: '';
     position: absolute;
     inset: 0;

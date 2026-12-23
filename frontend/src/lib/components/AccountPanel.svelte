@@ -206,7 +206,9 @@
   </span>
   <span class="identity"
     ><strong>{displayed?.display_name ?? displayed?.username ?? 'Your account'}</strong><small
-      >{statusText(displayed, $statusClock) || displayed?.handle || 'Loading…'}</small
+      >{statusText(displayed, $statusClock, effectivePreference) ||
+        displayed?.handle ||
+        'Loading…'}</small
     ></span
   >
 </button>

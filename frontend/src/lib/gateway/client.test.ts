@@ -455,6 +455,39 @@ describe('GatewayClient lifecycle', () => {
     client.close();
   });
 
+  it('skips replayed sequences across resume and accepts a replacement session', async () => {
+    storage.setItem('kaede.gateway.session', 'old');
+    storage.setItem('kaede.gateway.sequence', '12');
+    const { GatewayClient } = await import('./client');
+    const client = new GatewayClient();
+    const dispatched: string[] = [];
+    client.addEventListener('dispatch', (event) => {
+      dispatched.push((event as CustomEvent<{ t: string }>).detail.t);
+    });
+    client.connect();
+    const socket = FakeWebSocket.instances[0];
+    socket.message({ op: GatewayOp.HELLO, d: { heartbeat_interval: 41_250 } });
+    const send = (t: string, s: number, d = {}) =>
+      socket.message({ op: GatewayOp.DISPATCH, t, s, d });
+    send('MESSAGE_REACTION_ADD', 12);
+    send('MESSAGE_POLL_VOTE_ADD', 13);
+    send('MESSAGE_POLL_VOTE_ADD', 13);
+    send('RESUMED', 14);
+    send('MESSAGE_REACTION_ADD', 11);
+    expect(storage.getItem('kaede.gateway.sequence')).toBe('14');
+    send('READY', 0, { session_id: 'new' });
+    send('MESSAGE_REACTION_ADD', 1);
+    send('READY', 0, { session_id: 'new' });
+    send('MESSAGE_REACTION_ADD', 1);
+    expect(dispatched).toEqual([
+      'MESSAGE_POLL_VOTE_ADD',
+      'RESUMED',
+      'READY',
+      'MESSAGE_REACTION_ADD'
+    ]);
+    client.close();
+  });
+
   it('does not let a resumed device restore its stale local presence', async () => {
     localStorageMemory.setItem('kaede.presence', 'idle');
     storage.setItem('kaede.gateway.session', 'resumed-session');

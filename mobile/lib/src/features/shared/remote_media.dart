@@ -826,7 +826,9 @@ final class _UserProfileSheetState extends State<UserProfileSheet> {
                                   child: Padding(
                                       padding: const EdgeInsets.only(top: 28),
                                       child: ProfileStatusBubble(
-                                          user: user, editable: self))),
+                                          user: user,
+                                          presence: presence,
+                                          editable: self))),
                             ]),
                         SizedBox(height: 10),
                         Row(

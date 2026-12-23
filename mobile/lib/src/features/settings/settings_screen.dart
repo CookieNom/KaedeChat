@@ -2563,8 +2563,8 @@ class _AccountHero extends StatelessWidget {
                 Flexible(
                     child: Padding(
                         padding: const EdgeInsets.only(top: 6),
-                        child:
-                            ProfileStatusBubble(user: user!, editable: true))),
+                        child: ProfileStatusBubble(
+                            user: user!, presence: presence, editable: true))),
             ],
           ),
         ),

@@ -347,6 +347,21 @@ def internal_search_result(
     }
 
 
+def test_dm_relevance_ties_preserve_source_cursor_order() -> None:
+    first = internal_search_result(1, "2026-08-28T01:00:00Z", 0.9, "a", authority="a.example")
+    second = internal_search_result(2, "2026-08-28T03:00:00Z", 0.9, "b", authority="a.example")
+    other = internal_search_result(3, "2026-08-28T02:00:00Z", 0.9, "c", authority="b.example")
+    pages = {
+        "a.example": search_service.DMAuthorityPage("a.example", [first, second], None, [], False),
+        "b.example": search_service.DMAuthorityPage("b.example", [other], None, [], False),
+    }
+
+    selected, counts = search_service.merge_dm_results(pages, "relevance", 2)
+
+    assert selected == [other, first]
+    assert counts == {"a.example": 1, "b.example": 1}
+
+
 @pytest.mark.asyncio
 async def test_account_dm_search_fanout_merges_without_skipping_source_pages(
     monkeypatch: pytest.MonkeyPatch,

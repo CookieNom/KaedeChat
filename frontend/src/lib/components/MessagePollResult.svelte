@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PartialEmojiView from './PartialEmoji.svelte';
   import { t } from '$lib/ui/locale';
 
   import { partialEmojiText, type MessagePollResultPresentation } from '$lib/chat/rich-content';
@@ -23,6 +24,9 @@
       </p>
     {:else}
       <p>
+        {#if result.victor_answer_emoji?.id}
+          <PartialEmojiView emoji={result.victor_answer_emoji} size={20} decorative />
+        {/if}
         {$t('ui_value0_won_with_value1_of_value2_votes_58ca41de', {
           value0: String(winnerLabel ?? `Answer ${result.victor_answer_id}`),
           value1: String(result.victor_answer_votes),

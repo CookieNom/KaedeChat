@@ -646,7 +646,12 @@ class _EditorState extends ConsumerState<_Editor> {
 }
 
 class ActiveStatus extends StatefulWidget {
-  const ActiveStatus({super.key, required this.user, required this.builder});
+  const ActiveStatus(
+      {super.key,
+      required this.user,
+      required this.presence,
+      required this.builder});
+  final PresenceStatus? presence;
   final KaedeUser? user;
   final Widget Function(String? status) builder;
   @override
@@ -682,18 +687,27 @@ class _ActiveStatusState extends State<ActiveStatus> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      widget.builder(widget.user?.activeStatus);
+  Widget build(BuildContext context) {
+    final presence = widget.presence ?? widget.user?.presence;
+    final hidden = presence == PresenceStatus.offline ||
+        presence == PresenceStatus.invisible;
+    return widget.builder(hidden ? null : widget.user?.activeStatus);
+  }
 }
 
 class ProfileStatusBubble extends StatelessWidget {
   const ProfileStatusBubble(
-      {super.key, required this.user, required this.editable});
+      {super.key,
+      required this.user,
+      required this.presence,
+      required this.editable});
+  final PresenceStatus? presence;
   final KaedeUser user;
   final bool editable;
   @override
   Widget build(BuildContext context) => ActiveStatus(
       user: user,
+      presence: presence,
       builder: (status) {
         if (status == null && !editable) return const SizedBox.shrink();
         final color = context.kaede.raised;

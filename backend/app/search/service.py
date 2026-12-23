@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import heapq
 import json
 import secrets
 from dataclasses import dataclass
@@ -944,6 +945,33 @@ def search_result_sort_key(
     return (-timestamp, authority, position, identity)
 
 
+def merge_dm_results(
+    pages: dict[str, DMAuthorityPage], sort: str, limit: int
+) -> tuple[list[dict[str, object]], dict[str, int]]:
+    # A cursor can only consume a prefix of each page. Compare just the next
+    # result per authority, even when equal scores arrive in timestamp order
+    # different from our tie-breaker.
+    heads = [
+        (search_result_sort_key(page.results[0], sort, authority, 0), authority)
+        for authority, page in pages.items()
+        if page.results
+    ]
+    heapq.heapify(heads)
+    selected: list[dict[str, object]] = []
+    counts: dict[str, int] = {}
+    while heads and len(selected) < limit:
+        _, authority = heapq.heappop(heads)
+        results = pages[authority].results
+        position = counts.get(authority, 0)
+        selected.append(results[position])
+        position += 1
+        counts[authority] = position
+        if position < len(results):
+            key = search_result_sort_key(results[position], sort, authority, position)
+            heapq.heappush(heads, (key, authority))
+    return selected, counts
+
+
 async def search_account_dms(
     session: AsyncSession,
     redis: Redis,
@@ -1096,25 +1124,7 @@ async def search_account_dms(
                 indexing=remote.indexing,
             )
 
-    ranked: list[tuple[tuple[object, ...], str, int, dict[str, object]]] = []
-    for authority, page in sorted(pages.items()):
-        for position, item in enumerate(page.results):
-            ranked.append(
-                (
-                    search_result_sort_key(item, request.sort, authority, position),
-                    authority,
-                    position,
-                    item,
-                )
-            )
-    ranked.sort(key=lambda item: item[0])
-    selected = ranked[: request.limit]
-    selected_counts: dict[str, int] = {}
-    for _key, authority, position, _item in selected:
-        expected_position = selected_counts.get(authority, 0)
-        if position != expected_position:
-            raise SearchUnavailable("DM search merge violated source pagination order")
-        selected_counts[authority] = expected_position + 1
+    selected, selected_counts = merge_dm_results(pages, request.sort, request.limit)
 
     for authority, page in pages.items():
         if page.status != "complete":
@@ -1146,7 +1156,7 @@ async def search_account_dms(
     statuses = {authority: page.status for authority, page in sorted(pages.items())}
     return public_search_payload(
         {
-            "results": [item for _key, _authority, _position, item in selected],
+            "results": selected,
             "next_cursor": next_cursor,
             "coverage": {
                 "local": statuses.get(settings.domain, "not_needed"),

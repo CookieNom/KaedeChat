@@ -272,6 +272,35 @@ describe('live channel route permissions', () => {
     }
   );
 
+  it.each([0, 1])(
+    'reconciles a live reaction when history already contains %i reactions',
+    async (count) => {
+      const originalApi = network.api.getMockImplementation()!;
+      network.api.mockImplementation(async (path: string, ...args: unknown[]) => {
+        if (path === room + '/messages') {
+          dispatch('MESSAGE_REACTION_ADD', {
+            id: message.id,
+            origin_domain: message.origin_domain,
+            reaction: '👋',
+            user_id: actor.id,
+            user_domain: actor.origin_domain
+          });
+          return [{ ...message, reaction_counts: { '👋': count } }];
+        }
+        if (path === room + '/messages?around=10%40chat.example&limit=1')
+          return [{ ...message, reaction_counts: { '👋': 1 }, reacted_emoji: ['👋'] }];
+        return originalApi(path, ...args);
+      });
+      await render();
+      await vi.waitFor(() =>
+        expect(chatEntities.messages.get('10@chat.example')).toMatchObject({
+          reaction_counts: { '👋': 1 },
+          reacted_emoji: ['👋']
+        })
+      );
+    }
+  );
+
   it('keeps the wave count already applied by the gateway', async () => {
     await render();
     const key = '10@chat.example';
@@ -288,6 +317,75 @@ describe('live channel route permissions', () => {
       user_domain: actor.origin_domain
     });
     expect(chatEntities.messages.get(key)?.reaction_counts).toEqual({ '👋': 1 });
+  });
+
+  const poll: NonNullable<Message['poll']> = {
+    question: { text: 'Pick one', emoji: null },
+    answers: [
+      { answer_id: 1, poll_media: { text: 'A', emoji: null } },
+      { answer_id: 2, poll_media: { text: 'B', emoji: null } }
+    ],
+    expiry: '2099-01-01T00:00:00Z',
+    allow_multiselect: false,
+    layout_type: 1,
+    results: {
+      is_finalized: false,
+      answer_counts: [
+        { id: 1, count: 1, me_voted: true },
+        { id: 2, count: 0, me_voted: false }
+      ]
+    }
+  };
+  const vote = {
+    message_id: message.id,
+    message_domain: message.origin_domain,
+    channel_id: message.channel_id,
+    channel_domain: message.channel_domain,
+    user_id: actor.id,
+    user_domain: actor.origin_domain,
+    answer_id: 1
+  };
+
+  it('counts a poll vote only once after the gateway updates the shared message', async () => {
+    await render();
+    const key = '10@chat.example';
+    chatEntities.messages.update(key, (item) => ({ ...item, poll }));
+    dispatch('MESSAGE_POLL_VOTE_ADD', vote);
+    expect(chatEntities.messages.get(key)?.poll?.results.answer_counts[0].count).toBe(1);
+  });
+
+  it('keeps the original poll text and refreshes again if another vote races the first refresh', async () => {
+    const originalApi = network.api.getMockImplementation()!;
+    let requests = 0;
+    network.api.mockImplementation(async (path: string, ...args: unknown[]) => {
+      if (path === room + '/messages') {
+        dispatch('MESSAGE_POLL_VOTE_ADD', vote);
+        return [{ ...message, poll }];
+      }
+      if (path === room + '/messages?around=10%40chat.example&limit=1') {
+        if (++requests === 1) {
+          dispatch('MESSAGE_POLL_VOTE_ADD', { ...vote, user_id: '8' });
+          return [{ ...message, poll }];
+        }
+        const fresh = structuredClone(poll);
+        fresh.results.answer_counts[0].count = 2;
+        fresh.question.text = 'Different text';
+        return [{ ...message, poll: fresh }];
+      }
+      return originalApi(path, ...args);
+    });
+    await render();
+    await vi.waitFor(() =>
+      expect(chatEntities.messages.get('10@chat.example')?.poll).toMatchObject({
+        question: poll.question,
+        results: {
+          answer_counts: [
+            { id: 1, count: 2, me_voted: true },
+            { id: 2, count: 0 }
+          ]
+        }
+      })
+    );
   });
 
   it('reads verified history while a rekey keeps sending disabled', async () => {

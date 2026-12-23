@@ -187,7 +187,7 @@
   import { compareEntityRefs, entityKey, entityRef, matchesEntityRef } from '$lib/chat/refs';
   import { interactionResponses } from '$lib/chat/interaction-responses.svelte';
   import { buildTimeline, hasSentSince, withInteractionResponses } from '$lib/chat/timeline';
-  import { loadMessageHistory } from '$lib/chat/message-history';
+  import { loadMessageHistory, watchHistoryCounts } from '$lib/chat/message-history';
   import { createTypingState } from '$lib/chat/typing';
   import type {
     Attachment,
@@ -320,6 +320,9 @@
   const channelId = $derived(page.params.channelId ?? '');
   const localDomain = typeof window === 'undefined' ? '' : window.location.hostname;
   let guild = $state<Guild | null>(null);
+  const guildBannerUrl = $derived(
+    guild?.banner_hash ? assetUrl(guild.banner_hash, 'thumbnail_512', guild) : ''
+  );
   let observedGuildProjectionRef = '';
   let revokedGuildAccessRef = '';
   let selfModeration = $state<SelfModerationStatus | null>(null);
@@ -2671,7 +2674,7 @@
     if (!update) return;
     const patch = (message: Message) =>
       applyPollVoteDispatch(message, eventName, payload, currentUser);
-    setMessages(messages.map(patch));
+    // The gateway updates the shared message list. Only patch separate copies here.
     pinnedMessages = pinnedMessages.map(patch);
     if (
       channel?.starter_message &&
@@ -3800,6 +3803,22 @@
     void load(targetGuild, targetChannel, routeGeneration, snapshot, buffered, true, targetAround);
   }
 
+  function trackHistoryCounts() {
+    const generation = loadGeneration;
+    const snapshot = snapshotGeneration;
+    const client = authenticatedGateway.client;
+    return watchHistoryCounts(
+      client,
+      () => gateway === client && generation === loadGeneration && snapshot === snapshotGeneration,
+      (key, patch) => {
+        entities.messages.update(key, patch);
+        pinnedMessages = pinnedMessages.map(patch);
+        if (channel?.starter_message && entityKey(channel.starter_message) === key)
+          rememberThread({ ...channel, starter_message: patch(channel.starter_message) });
+      }
+    );
+  }
+
   async function load(
     targetGuild: string,
     targetChannel: string,
@@ -3809,6 +3828,7 @@
     preserveMessages: boolean,
     targetAround: string | null
   ) {
+    const finishCounts = trackHistoryCounts();
     try {
       const [loadedGuildResponse, routeChannel] = await Promise.all([
         api<Guild>(`/guilds/${encodeURIComponent(targetGuild)}`),
@@ -4131,6 +4151,12 @@
       } else if (!error) {
         error = $t('ui_live_updates_resumed_but_channel_state_could__1e6678c9');
       }
+    } finally {
+      finishCounts([
+        ...messages,
+        ...pinnedMessages,
+        ...(channel?.starter_message ? [channel.starter_message] : [])
+      ]);
     }
   }
 
@@ -4171,6 +4197,7 @@
     )
       return;
     loadingEarlier = true;
+    const finishCounts = trackHistoryCounts();
     try {
       const older = await api<Message[]>(
         `/channels/${encodeURIComponent(targetChannel)}/messages?before=${encodeURIComponent(entityRef(oldest))}`
@@ -4180,6 +4207,7 @@
       let prepended = older.reverse().slice(-available);
       if (channel?.encryption_mode === 'e2ee' && e2eeClient)
         prepended = await decryptConversationMessages(e2eeClient, channel, prepended);
+      if (generation !== loadGeneration) return;
       const byKey = Object.create(null) as Record<string, Message>;
       for (const message of prepended) byKey[entityKey(message)] = message;
       for (const message of messages) byKey[entityKey(message)] = message;
@@ -4189,6 +4217,7 @@
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_earlier_messages_try_again_7d0ea620'));
     } finally {
+      finishCounts(messages);
       if (generation === loadGeneration && targetChannel === channelId) loadingEarlier = false;
     }
   }
@@ -4199,23 +4228,26 @@
     const newest = messages.at(-1);
     if (!canReadMessageHistory || !newest || loadingLater || !hasLater) return;
     loadingLater = true;
+    const finishCounts = trackHistoryCounts();
     try {
       const newer = await api<Message[]>(
         `/channels/${encodeURIComponent(targetChannel)}/messages?after=${encodeURIComponent(entityRef(newest))}`
       );
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       const byKey = Object.create(null) as Record<string, Message>;
-      for (const message of messages) byKey[entityKey(message)] = message;
       let decryptedNewer = newer.reverse();
       if (channel?.encryption_mode === 'e2ee' && e2eeClient)
         decryptedNewer = await decryptConversationMessages(e2eeClient, channel, decryptedNewer);
+      if (generation !== loadGeneration) return;
       for (const message of decryptedNewer) byKey[entityKey(message)] = message;
+      for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
       hasLater = newer.length === 50;
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_newer_messages_try_again_e1bc8d7b'));
     } finally {
+      finishCounts(messages);
       if (generation === loadGeneration && targetChannel === channelId) loadingLater = false;
     }
   }
@@ -5883,6 +5915,7 @@
     const generation = loadGeneration;
     pinsLoading = true;
     pinsError = '';
+    const finishCounts = trackHistoryCounts();
     try {
       let loaded = await loadPinnedMessages(entityRef(target));
       if (generation !== loadGeneration) return;
@@ -5897,6 +5930,7 @@
         $t('ui_could_not_load_pinned_messages_close_this_pan_7f16cd85')
       );
     } finally {
+      finishCounts(pinnedMessages);
       if (generation === loadGeneration) pinsLoading = false;
     }
   }
@@ -6500,6 +6534,7 @@
     const targetChannel = channel;
     const generation = loadGeneration;
     jumpingHistory = true;
+    const finishCounts = trackHistoryCounts();
     try {
       const page = await loadMessageHistory(entityRef(targetChannel), reference);
       let history = page.messages;
@@ -6517,6 +6552,7 @@
       if (generation === loadGeneration)
         error = userErrorMessage(caught, 'Could not load message history. Try again.');
     } finally {
+      finishCounts(messages);
       if (generation === loadGeneration) jumpingHistory = false;
     }
   }
@@ -6761,6 +6797,16 @@
     aria-label={$t('ui_guild_navigation_ba0cdc58')}
   >
     <header>
+      {#if guildBannerUrl}
+        {#key guildBannerUrl}
+          <img
+            class="guild-sidebar-banner"
+            src={guildBannerUrl}
+            alt=""
+            onerror={(event) => event.currentTarget.setAttribute('hidden', '')}
+          />
+        {/key}
+      {/if}
       <div class="sidebar-heading">
         <div>
           <p>{$t('ui_guild_298ffc49')}</p>
@@ -6951,7 +6997,6 @@
                 class="category-toggle"
                 type="button"
                 aria-expanded={!collapsedCategories.has(entityKey(group.category))}
-                aria-haspopup="menu"
                 aria-label={`${collapsedCategories.has(entityKey(group.category)) ? $t('ui_expand_07548c2c') : $t('ui_collapse_be6eb1fc')} ${group.category.name}`}
                 onkeydown={(event) => showChannelMenuFromKeyboard(event, group.category)}
                 onclick={(event) => {
@@ -6959,21 +7004,9 @@
                   toggleCategory(group.category!);
                 }}
               >
+                <span>{group.category.name}</span>
                 <svg viewBox="0 0 16 16" aria-hidden="true"><path d="m5 3 5 5-5 5" /></svg>
               </button>
-              <span>{group.category.name}</span>
-              {#if canManageChannels}
-                <button
-                  class="category-add"
-                  type="button"
-                  aria-label={`Create a channel in ${group.category.name}`}
-                  title={$t('ui_create_channel_f0f88317')}
-                  onclick={(event) => {
-                    event.stopPropagation();
-                    openChannelDialog(0, group.category, null, event.currentTarget);
-                  }}>+</button
-                >
-              {/if}
               <button
                 class="channel-row-actions"
                 type="button"
@@ -6990,6 +7023,18 @@
               >
                 <Icon name="more" size={18} />
               </button>
+              {#if canManageChannels}
+                <button
+                  class="category-add"
+                  type="button"
+                  aria-label={`Create a channel in ${group.category.name}`}
+                  title={$t('ui_create_channel_f0f88317')}
+                  onclick={(event) => {
+                    event.stopPropagation();
+                    openChannelDialog(0, group.category, null, event.currentTarget);
+                  }}>+</button
+                >
+              {/if}
             </div>
             {#if !collapsedCategories.has(entityKey(group.category))}
               <div class="category-channels">

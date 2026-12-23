@@ -106,7 +106,10 @@
   class="poll-dialog-layer"
   role="presentation"
   onkeydown={(event) => {
-    if (event.key === 'Escape' && !busy) onClose();
+    if (event.key === 'Escape' && !busy) {
+      if (emojiAnswerIndex !== null) emojiAnswerIndex = null;
+      else onClose();
+    }
   }}
 >
   <button
@@ -177,11 +180,23 @@
             <button
               type="button"
               aria-label={`Remove answer ${index + 1}`}
-              onclick={() => (answers = answers.filter((_, answerIndex) => answerIndex !== index))}
-              >×</button
+              onclick={() => {
+                emojiAnswerIndex = null;
+                answers = answers.filter((_, answerIndex) => answerIndex !== index);
+              }}>×</button
             >
           {/if}
         </div>
+        {#if emojiAnswerIndex === index}
+          <div class="poll-emoji-picker">
+            <EmojiPicker
+              inline
+              {customEmojis}
+              onSelect={chooseOpenEmoji}
+              onClose={() => (emojiAnswerIndex = null)}
+            />
+          </div>
+        {/if}
       {/each}
       {#if answers.length < 10}
         <button
@@ -190,15 +205,6 @@
           onclick={() => (answers = [...answers, { text: '', emoji: null }])}
           >{$t('ui_add_answer_3659e141')}</button
         >
-      {/if}
-      {#if emojiAnswerIndex !== null}
-        <div class="poll-emoji-picker">
-          <EmojiPicker
-            {customEmojis}
-            onSelect={chooseOpenEmoji}
-            onClose={() => (emojiAnswerIndex = null)}
-          />
-        </div>
       {/if}
     </fieldset>
     <div class="poll-options">
@@ -234,6 +240,7 @@
     z-index: 4000;
     inset: 0;
     display: grid;
+    grid-template-columns: minmax(0, 1fr);
     place-items: center;
     padding: 1rem;
   }
@@ -245,6 +252,7 @@
   }
   .poll-dialog {
     position: relative;
+    min-width: 0;
     width: min(560px, 100%);
     max-height: calc(100vh - 2rem);
     overflow-y: auto;
@@ -274,6 +282,7 @@
   label,
   fieldset {
     display: grid;
+    min-width: 0;
     gap: var(--space-xs);
     margin: var(--space-md) 0 0;
     border: 0;
@@ -288,6 +297,7 @@
   }
   input,
   select {
+    min-width: 0;
     width: 100%;
     border: 1px solid var(--line);
     border-radius: 8px;
@@ -319,9 +329,11 @@
     color: var(--on-accent);
   }
   .poll-emoji-picker {
-    position: relative;
-    z-index: 2;
-    margin-top: 0.5rem;
+    min-width: 0;
+  }
+  .poll-emoji-picker :global(.emoji-picker.inline) {
+    width: 100%;
+    box-shadow: none;
   }
   button {
     border: 1px solid var(--line);

@@ -473,6 +473,9 @@ export function renderMessageMarkdown(
   for (const anchor of template.content.querySelectorAll('a')) {
     anchor.setAttribute('rel', 'noopener noreferrer nofollow');
     anchor.setAttribute('target', '_blank');
+    const destination = anchor.getAttribute('href');
+    if (destination && /^https?:\/\//i.test(destination) && anchor.textContent !== destination)
+      anchor.title = destination;
     anchor.dataset.shoppingLink = '';
   }
   for (const input of template.content.querySelectorAll('input')) {

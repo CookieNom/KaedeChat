@@ -1,4 +1,6 @@
 <script lang="ts">
+  import UserListAvatar from '$lib/components/UserListAvatar.svelte';
+  import PartialEmojiView from './PartialEmoji.svelte';
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { t } from '$lib/ui/locale';
 
@@ -13,7 +15,7 @@
   } from '$lib/chat/rich-content';
   import { finalizePoll, listPollVoters, setPollVote } from '$lib/chat/interactions';
   import type { Message, UserSummary } from '$lib/chat/types';
-  import { userDisplayName } from '$lib/chat/users';
+  import { userDisplayName, userPublicHandle } from '$lib/chat/users';
 
   let {
     poll,
@@ -47,6 +49,8 @@
 
   let busyAnswer = $state<number | null>(null);
   let error = $state('');
+  const id = $props.id();
+  let closeDialog = $state<HTMLDialogElement | null>(null);
   let closing = $state(false);
   let votersDialog = $state<HTMLDialogElement | null>(null);
   let votersAnswer = $state<number | null>(null);
@@ -81,7 +85,8 @@
   }
 
   async function closePoll() {
-    if (closing || disabled || closed || !canClose) return;
+    closeDialog?.close();
+    if (closing || disabled || readOnly || pollIsClosed(poll) || !canClose) return;
     closing = true;
     error = '';
     try {
@@ -145,9 +150,10 @@
         >
           <span class="poll-fill" style:width={`${percent}%`} aria-hidden="true"></span>
           <span class="poll-choice">
-            {#if answer.poll_media.emoji}<span>{partialEmojiText(answer.poll_media.emoji)}</span
-              >{/if}
-            <strong>{answer.poll_media.text ?? $t('ui_option_45aaacba')}</strong>
+            {#if answer.poll_media.emoji}
+              <PartialEmojiView emoji={answer.poll_media.emoji} size={22} decorative />
+            {/if}
+            {#if answer.poll_media.text}<strong>{answer.poll_media.text}</strong>{/if}
           </span>
           <span class="poll-result">{result.count} · {percent}%</span>
         </button>
@@ -187,13 +193,41 @@
         type="button"
         class="poll-close"
         disabled={disabled || closing}
-        onclick={() => void closePoll()}
+        aria-haspopup="dialog"
+        onclick={() => closeDialog?.showModal()}
         >{closing ? $t('ui_closing_abdb0cfd') : $t('ui_close_poll_f6740d64')}</button
       >
     {/if}
   </footer>
   {#if error}<p role="alert">{error}</p>{/if}
 </section>
+
+{#if canClose && !readOnly && !closed}
+  <dialog
+    {@attach dismissOnBackdrop}
+    bind:this={closeDialog}
+    class="action-dialog"
+    aria-labelledby="{id}-close-title"
+    aria-describedby="{id}-close-help"
+    onkeydown={(event) => event.stopPropagation()}
+  >
+    <form method="dialog">
+      <header>
+        <h2 id="{id}-close-title">{$t('poll_close_title')}</h2>
+      </header>
+      <div id="{id}-close-help">{$t('poll_close_help')}</div>
+      <footer>
+        <button class="secondary-button" type="submit">{$t('ui_cancel_19766ed6')}</button>
+        <button
+          class="danger-button"
+          type="button"
+          disabled={disabled || closing}
+          onclick={() => void closePoll()}>{$t('ui_close_poll_f6740d64')}</button
+        >
+      </footer>
+    </form>
+  </dialog>
+{/if}
 
 <dialog {@attach dismissOnBackdrop} bind:this={votersDialog} class="poll-voters-dialog">
   <div class="poll-voters-heading">
@@ -213,7 +247,13 @@
   {#if voters.length}
     <ul>
       {#each voters as user (`${user.id}@${user.origin_domain}`)}
-        <li><strong>{userDisplayName(user)}</strong><span>@{user.handle}</span></li>
+        <li>
+          <UserListAvatar {user} />
+          <span>
+            <strong>{userDisplayName(user)}</strong>
+            {#if userPublicHandle(user)}<small>@{user.handle}</small>{/if}
+          </span>
+        </li>
       {/each}
     </ul>
   {:else if !votersLoading && !votersError}
@@ -233,6 +273,9 @@
 </dialog>
 
 <style>
+  .action-dialog h2 {
+    font-size: 1.25rem;
+  }
   .message-poll {
     width: min(520px, 100%);
     margin-top: 9px;
@@ -296,7 +339,8 @@
     font-size: 0.76rem;
     font-weight: 700;
   }
-  footer {
+  .message-poll footer,
+  .poll-voters-dialog footer {
     display: flex;
     flex-wrap: wrap;
     gap: 5px;
@@ -362,10 +406,16 @@
     list-style: none;
   }
   .poll-voters-dialog li {
+    justify-content: flex-start;
     border-bottom: 1px solid var(--line);
     padding: 0.5rem 0;
   }
-  .poll-voters-dialog li span {
+  .poll-voters-dialog li > span {
+    display: grid;
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .poll-voters-dialog li small {
     color: var(--text-muted);
     font-size: 0.75rem;
   }

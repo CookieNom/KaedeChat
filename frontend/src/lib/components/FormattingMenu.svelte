@@ -1,6 +1,7 @@
 <script lang="ts">
   import { formats, formatSelection, type Format } from '$lib/chat/formatSelection';
   import { t } from '$lib/ui/locale';
+  import { selectedLink, messageLink } from '$lib/chat/messageLink';
   import Icon from './Icon.svelte';
 
   let { input }: { input: HTMLTextAreaElement | null } = $props();
@@ -17,6 +18,60 @@
   let active = $state<Format[]>([]);
   let unavailable = $state<Format[]>([]);
   let dismissed = false;
+  let dialog: HTMLDialogElement;
+  let addressInput: HTMLInputElement;
+  let link = $state<ReturnType<typeof selectedLink>>();
+  let label = $state('');
+  let address = $state('');
+  const result = $derived(messageLink(label, address));
+  const tooLong = $derived(
+    Boolean(
+      input &&
+      link &&
+      result &&
+      input.maxLength >= 0 &&
+      link.value.length - link.to + link.from + result.length > input.maxLength
+    )
+  );
+
+  const unchanged = $derived(label === link?.label && address === link?.url);
+  function openLink() {
+    const field = input;
+    if (!field || field.disabled || field.readOnly || dialog.open) return;
+    link = selectedLink(field.value, field.selectionStart, field.selectionEnd);
+    if (!link) return;
+    label = link.label;
+    address = link.url;
+    menu.hidePopover();
+    dialog.showModal();
+    addressInput.focus();
+  }
+
+  function saveLink(remove = false) {
+    const field = input;
+    if (
+      !field ||
+      !link ||
+      field.value !== link.value ||
+      field.disabled ||
+      field.readOnly ||
+      !dialog.open
+    )
+      return;
+    const text = remove ? link.label : result;
+    if (!text || (!remove && (tooLong || unchanged))) return;
+    dialog.close();
+    const end = link.from + text.length;
+    insert(field, { from: link.from, to: link.to, text, start: end, end });
+  }
+
+  function linkKey(event: KeyboardEvent) {
+    if (event.key === 'Enter' && !event.isComposing) {
+      event.preventDefault();
+      event.stopPropagation();
+      saveLink();
+    }
+  }
 
   // Textareas don't expose selection geometry. Mirror their wrapping for one measurement.
   function anchor(field: HTMLTextAreaElement) {
@@ -61,6 +116,7 @@
   function refresh() {
     const field = input;
     if (
+      dialog.open ||
       dismissed ||
       !field ||
       field.disabled ||
@@ -76,6 +132,7 @@
       menu.hidePopover();
       return;
     }
+    link = selectedLink(field.value, field.selectionStart, field.selectionEnd);
     active = formats.filter(
       (m) => formatSelection(field.value, field.selectionStart, field.selectionEnd, m)?.active
     );
@@ -117,6 +174,13 @@
         field.value.length - edit.to + edit.from + edit.text.length > field.maxLength)
     )
       return;
+    insert(field, edit);
+  }
+
+  function insert(
+    field: HTMLTextAreaElement,
+    edit: { from: number; to: number; text: string; start: number; end: number }
+  ) {
     field.focus({ preventScroll: true });
     field.setSelectionRange(edit.from, edit.to);
     // Native insertion keeps the browser's undo history.
@@ -140,6 +204,12 @@
     }
     if (!(event.metaKey || event.ctrlKey) || event.altKey) return;
     const key = event.key.toLowerCase();
+    if (key === 'k' && !event.shiftKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      openLink();
+      return;
+    }
     const shortcuts: Record<string, Format> = { b: '**', i: '*', u: '__', 'shift+x': '~~' };
     const format = shortcuts[event.shiftKey ? 'shift+' + key : key];
     if (format) {
@@ -200,9 +270,112 @@
       {:else}<Icon name="eye" size={19} />{/if}
     </button>
   {/each}
+  <button
+    type="button"
+    disabled={!link}
+    aria-label={link?.url ? $t('editMessageLink') : $t('formatLink')}
+    title={link?.url ? $t('editMessageLink') : $t('formatLink')}
+    aria-pressed={Boolean(link?.url)}
+    onmousedown={(event) => event.preventDefault()}
+    onkeydown={shortcut}
+    onclick={openLink}
+  >
+    <svg
+      width="19"
+      height="19"
+      viewBox="0 0 24 24"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="2"
+      stroke-linecap="round"
+      aria-hidden="true"
+      ><path
+        d="M10 13a5 5 0 0 0 7.54.54l3-3a5 5 0 0 0-7.07-7.07l-1.72 1.71M14 11a5 5 0 0 0-7.54-.54l-3 3a5 5 0 0 0 7.07 7.07l1.71-1.71"
+      /></svg
+    >
+  </button>
 </div>
+<dialog
+  bind:this={dialog}
+  aria-label={link?.url ? $t('editMessageLink') : $t('formatLink')}
+  onclose={() => input?.focus({ preventScroll: true })}
+>
+  <h2>{link?.url ? $t('editMessageLink') : $t('formatLink')}</h2>
+  <label class="form-field"
+    ><span>{$t('messageLinkText')}</span><input bind:value={label} onkeydown={linkKey} /></label
+  >
+  <label class="form-field"
+    ><span>{$t('messageLinkUrl')}</span><input
+      inputmode="url"
+      bind:this={addressInput}
+      bind:value={address}
+      placeholder="https://example.com"
+      onkeydown={linkKey}
+    /></label
+  >
+  {#if tooLong || (address.trim() && label.trim() && !result)}
+    <p role="alert">{tooLong ? $t('longMessageLink') : $t('invalidMessageLink')}</p>
+  {/if}
+  <div class="link-actions">
+    {#if link?.url}<button class="secondary-button" type="button" onclick={() => saveLink(true)}
+        >{$t('removeMessageLink')}</button
+      >{/if}
+    <button type="button" class="secondary-button" onclick={() => dialog.close()}
+      >{$t('ui_cancel_19766ed6')}</button
+    >
+    <button
+      type="button"
+      class="primary-button"
+      disabled={!result || tooLong || unchanged}
+      onclick={() => saveLink()}>{link?.url ? $t('saveMessageLink') : $t('formatLink')}</button
+    >
+  </div>
+</dialog>
 
 <style>
+  dialog {
+    margin: auto;
+    width: min(420px, calc(100vw - 28px));
+    padding: 20px;
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    color: var(--text);
+    background: var(--surface-raised);
+    box-shadow: 0 12px 40px #0003;
+  }
+  dialog::backdrop {
+    background: #0007;
+  }
+  dialog h2 {
+    font-size: 1.14rem;
+    margin: 0;
+  }
+  dialog .form-field {
+    margin: 16px 0 0;
+  }
+  dialog p {
+    font-size: 0.85rem;
+    color: var(--danger);
+  }
+  .link-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    justify-content: flex-end;
+    margin-top: 20px;
+  }
+  .link-actions button:first-child:nth-last-child(3) {
+    margin-right: auto;
+  }
+  @media (max-width: 440px) {
+    .link-actions button:first-child:nth-last-child(3) {
+      width: 100%;
+    }
+  }
+  .format-menu button:disabled {
+    opacity: 0.45;
+    cursor: default;
+  }
   .format-menu {
     position: fixed;
     inset: auto;
@@ -238,7 +411,7 @@
   .format-menu button {
     display: grid;
     place-items: center;
-    width: min(12vw, 36px);
+    width: min(11vw, 36px);
     height: 36px;
     min-height: 0;
     padding: 0;
@@ -283,7 +456,7 @@
   @media (pointer: coarse) {
     .format-menu button {
       height: 42px;
-      width: min(12vw, 42px);
+      width: min(11vw, 42px);
     }
   }
 </style>

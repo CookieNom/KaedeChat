@@ -1,10 +1,12 @@
 <script lang="ts">
+  import UserListAvatar from '$lib/components/UserListAvatar.svelte';
   import AnimatedAssetImage from '$lib/components/AnimatedAssetImage.svelte';
   let hoveredPermissionMember = $state<string | null>(null);
   import { guildLandingPath } from '$lib/navigation/guild-landing';
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import GuildWelcome from '$lib/components/GuildWelcome.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
+  import AvatarCropDialog from '$lib/components/AvatarCropDialog.svelte';
   import ForumEmojiField from '$lib/components/ForumEmojiField.svelte';
   import {
     canonicalizeEmojiRoleRules,
@@ -314,8 +316,21 @@
   let guildIconInput = $state<HTMLInputElement | null>(null);
   let guildBannerInput = $state<HTMLInputElement | null>(null);
   let emojiName = $state('');
+  let cropTarget = $state<'emoji' | 'sticker' | null>(null);
+  let emojiSource = $state<File | null>(null);
+  let emojiPreview = $state('');
+  let emojiAnimated = $state(false);
+  let emojiUploadCrop = $state<NormalizedCrop | undefined>();
   let emojiFile = $state<File | null>(null);
   let emojiContentType = $state('');
+  $effect(() => {
+    const url =
+      emojiFile && acceptedImageTypes.has(emojiContentType) ? URL.createObjectURL(emojiFile) : '';
+    emojiPreview = url;
+    return () => {
+      if (url) URL.revokeObjectURL(url);
+    };
+  });
   let emojiPreparing = $state(false);
   let emojiInput = $state<HTMLInputElement | null>(null);
   let emojiBusy = $state(false);
@@ -571,6 +586,8 @@
     emojiSelectionToken += 1;
     stickerSelectionToken += 1;
     emojiName = '';
+    emojiSource = null;
+    cropTarget = null;
     emojiFile = null;
     emojiContentType = '';
     emojiPreparing = false;
@@ -779,6 +796,8 @@
     if (!emojiNameValid) {
       return $t('ui_emoji_names_use_2_32_letters_numbers_or_under_d0100112');
     }
+    if (emojiFile && !emojiContentType)
+      return emojiError || $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
     if (!emojiFile) {
       return `Choose a PNG, JPEG, GIF, or WebP image (up to ${emojiMaxLabel}).`;
     }
@@ -2446,9 +2465,15 @@
   }
 
   function selectEmojiFile(file: File | null, input: HTMLInputElement) {
-    const token = ++emojiSelectionToken;
-    emojiFile = file;
+    emojiSource = file;
     emojiInput = input;
+    prepareEmoji(file);
+  }
+
+  function prepareEmoji(file: File | null, crop?: NormalizedCrop) {
+    const token = ++emojiSelectionToken;
+    emojiUploadCrop = undefined;
+    emojiFile = file;
     emojiContentType = '';
     emojiError = '';
     emojiPreparing = false;
@@ -2458,10 +2483,14 @@
       return;
     }
     emojiPreparing = true;
-    void prepareImageForUpload(file, { maxWidth: 256, maxHeight: 256 })
+    void prepareImageForUpload(file, { maxWidth: 256, maxHeight: 256, crop, cropAnimatedGif: true })
       .then((prepared) => {
         if (token !== emojiSelectionToken) return;
         emojiPreparing = false;
+        if (crop && (crop.width < 1 || crop.height < 1) && !prepared.cropApplied) {
+          emojiUploadCrop = crop;
+        }
+        emojiAnimated = prepared.animated;
         emojiFile = prepared.file;
         emojiContentType = prepared.contentType;
         if (!acceptedImageTypes.has(prepared.contentType)) {
@@ -2506,31 +2535,21 @@
     error = '';
     notice = '';
     try {
-      const prepared = await prepareImageForUpload(emojiFile, { maxWidth: 256, maxHeight: 256 });
-      if (signal.aborted) return;
-      emojiFile = prepared.file;
-      emojiContentType = prepared.contentType;
-      if (!acceptedImageTypes.has(prepared.contentType)) {
-        emojiError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
-        return;
-      }
-      if (prepared.file.size > emojiMaxBytes) {
-        emojiError = `Emoji images can be at most ${emojiMaxLabel} (selected file is ${formatByteLimit(prepared.file.size)}).`;
-        return;
-      }
+      if (!acceptedImageTypes.has(emojiContentType) || emojiFile.size > emojiMaxBytes) return;
       const ticket = await api<UploadTicket>(
         `/guilds/${encodeURIComponent(guildId)}/emojis/tickets`,
         {
           method: 'POST',
           signal,
           body: JSON.stringify({
-            filename: prepared.file.name || 'emoji.png',
-            content_type: prepared.contentType,
-            size: prepared.file.size
+            filename: emojiFile.name || 'emoji.png',
+            crop: emojiUploadCrop,
+            content_type: emojiContentType,
+            size: emojiFile.size
           })
         }
       );
-      await uploadObject(ticket, prepared.file, () => undefined, signal);
+      await uploadObject(ticket, emojiFile, () => undefined, signal);
       const commit = () =>
         api<CustomEmoji | { scan_status: string }>(
           `/guilds/${encodeURIComponent(guildId)}/emojis`,
@@ -2545,7 +2564,7 @@
         (value): value is CustomEmoji => 'media_hash' in value && Boolean(value.media_hash),
         {
           signal,
-          maxAttempts: prepared.animated ? 90 : 45,
+          maxAttempts: emojiAnimated ? 90 : 45,
           rejectedMessage: 'The emoji did not pass media processing.'
         }
       );
@@ -2553,10 +2572,17 @@
       guild = {
         ...guild,
         emojis: [
-          ...(guild.emojis ?? []).filter((item) => entityKey(item) !== entityKey(created)),
-          created
+          created,
+          ...(guild.emojis ?? []).filter((item) => entityKey(item) !== entityKey(created))
         ]
       };
+      entities.guilds.update(entityKey(guild), (current) => ({
+        ...current,
+        emojis: [
+          created,
+          ...(current.emojis ?? []).filter((item) => entityKey(item) !== entityKey(created))
+        ]
+      }));
       const createdRules = canonicalizeEmojiRoleRules(guild, created);
       patchEmojiDraft(created, {
         name: created.name,
@@ -2565,6 +2591,8 @@
       });
       emojiSelectionToken += 1;
       emojiName = '';
+      emojiSource = null;
+      cropTarget = null;
       emojiFile = null;
       emojiContentType = '';
       emojiPreparing = false;
@@ -2931,10 +2959,17 @@
       guild = {
         ...guild,
         stickers: [
-          ...(guild.stickers ?? []).filter((item) => entityKey(item) !== entityKey(created)),
-          created
+          created,
+          ...(guild.stickers ?? []).filter((item) => entityKey(item) !== entityKey(created))
         ]
       };
+      entities.guilds.update(entityKey(guild), (current) => ({
+        ...current,
+        stickers: [
+          created,
+          ...(current.stickers ?? []).filter((item) => entityKey(item) !== entityKey(created))
+        ]
+      }));
       patchStickerDraft(created, {
         name: created.name,
         description: created.description ?? '',
@@ -4337,6 +4372,8 @@
     emojiSelectionToken += 1;
     stickerSelectionToken += 1;
     emojiName = '';
+    emojiSource = null;
+    cropTarget = null;
     emojiFile = null;
     emojiContentType = '';
     emojiPreparing = false;
@@ -4367,6 +4404,19 @@
     };
   });
 </script>
+
+{#if cropTarget && (cropTarget === 'emoji' ? emojiSource : stickerFile)}
+  <AvatarCropDialog
+    file={(cropTarget === 'emoji' ? emojiSource : stickerFile)!}
+    expression={cropTarget}
+    onCancel={() => (cropTarget = null)}
+    onSave={(crop) => {
+      if (cropTarget === 'emoji') prepareEmoji(emojiSource, crop);
+      else if (crop) applyStickerCrop(crop);
+      cropTarget = null;
+    }}
+  />
+{/if}
 
 <!-- eslint-disable svelte/no-navigation-without-resolve -- channelPath resolves the typed route before insertion -->
 
@@ -6227,7 +6277,9 @@
                   <label class="form-field compact-field">
                     <span>{$t('ui_name_dcd1d522')}</span>
                     <input
-                      bind:value={emojiName}
+                      bind:value={
+                        () => emojiName, (value) => (emojiName = value.replace(/\s/g, '_'))
+                      }
                       pattern={'[A-Za-z0-9_]{2,32}'}
                       minlength="2"
                       maxlength="32"
@@ -6248,6 +6300,32 @@
                   </div>
                 </div>
                 <div class="expression-create-actions">
+                  {#if emojiPreview}
+                    <span
+                      style="display:block;position:relative;width:44px;height:44px;overflow:hidden"
+                    >
+                      <img
+                        src={emojiPreview}
+                        alt=""
+                        style:position="absolute"
+                        style:object-fit={emojiUploadCrop ? 'fill' : 'contain'}
+                        style:width={100 / (emojiUploadCrop?.width ?? 1) + '%'}
+                        style:height={100 / (emojiUploadCrop?.height ?? 1) + '%'}
+                        style:left={emojiUploadCrop
+                          ? (-100 * emojiUploadCrop.x) / emojiUploadCrop.width + '%'
+                          : '0'}
+                        style:top={emojiUploadCrop
+                          ? (-100 * emojiUploadCrop.y) / emojiUploadCrop.height + '%'
+                          : '0'}
+                      />
+                    </span>
+                    <button
+                      type="button"
+                      class="secondary-button"
+                      disabled={emojiBusy}
+                      onclick={() => (cropTarget = 'emoji')}>{$t('expression_crop')}</button
+                    >
+                  {/if}
                   <button
                     class="primary-button"
                     type="submit"
@@ -6603,8 +6681,17 @@
                         })}
                       </small>
                       <button
+                        type="button"
+                        class="secondary-button crop-reset-button"
+                        disabled={stickerBusy}
+                        onclick={() => (cropTarget = 'sticker')}
+                        >{$t('expression_square_crop')}</button
+                      >
+                      <button
                         class="secondary-button crop-reset-button"
                         type="button"
+                        disabled={stickerBusy ||
+                          (stickerCropWidth === 1 && stickerCropHeight === 1)}
                         onclick={() => applyStickerCrop({ x: 0, y: 0, width: 1, height: 1 })}
                         >{$t('ui_reset_crop_994feef6')}</button
                       >
@@ -7091,6 +7178,7 @@
                       {/if}
                       {#each visibleRoleMembers as member (entityKey(member.user))}
                         <label class="permission-row role-member-row">
+                          <UserListAvatar user={member.user} nickname={member.nickname} />
                           <span>
                             <strong>{member.nickname ?? userDisplayName(member.user)}</strong>
                             <small

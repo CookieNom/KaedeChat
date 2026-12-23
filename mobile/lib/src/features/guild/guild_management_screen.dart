@@ -4131,6 +4131,7 @@ final class _EmojiTabState extends State<_EmojiTab> {
   List<Map<String, Object?>> _items = const [];
   var _loading = true;
   var _busy = false;
+  var _loadGeneration = 0;
   @override
   void initState() {
     super.initState();
@@ -4151,16 +4152,17 @@ final class _EmojiTabState extends State<_EmojiTab> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     try {
       final items = await widget.repository.guildEmojis(widget.guild.ref);
-      if (mounted) {
+      if (mounted && generation == _loadGeneration) {
         setState(() {
           _items = items;
           _loading = false;
         });
       }
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       _tabError(context, 'Could not load emoji', error);
       setState(() => _loading = false);
     }
@@ -4283,17 +4285,6 @@ final class _EmojiTabState extends State<_EmojiTab> {
 
   Future<void> _upload() async {
     if (_busy) return;
-    final name = await _prompt(context, 'Emoji name', 'lowercase_name');
-    if (name == null || !mounted) return;
-    if (!RegExp(r'^[A-Za-z0-9_]{2,32}$').hasMatch(name)) {
-      _tabError(
-        context,
-        'Could not upload emoji',
-        L10n.of(context)
-            .ui_use_2_32_letters_numbers_or_underscores_for_t_5c871c2e,
-      );
-      return;
-    }
     final XFile? file;
     try {
       file = await ImagePicker().pickImage(source: ImageSource.gallery);
@@ -4318,15 +4309,42 @@ final class _EmojiTabState extends State<_EmojiTab> {
       return;
     }
     if (!mounted) return;
+    final edit = await showStickerEditor(
+      context,
+      file: selectedFile,
+      animated: contentType == 'image/gif',
+      backgroundRemovalAvailable: false,
+      emoji: true,
+    );
+    if (edit == null || !mounted || _busy) return;
+    final guild = widget.guild.ref;
     setState(() => _busy = true);
     try {
-      await widget.repository.uploadEmoji(
-          guild: widget.guild.ref,
-          name: name,
+      final created = await widget.repository.uploadEmoji(
+          guild: guild,
+          name: edit.name,
           filename: file.name,
           contentType: contentType,
-          file: selectedFile);
-      await _load();
+          file: selectedFile,
+          crop: edit.cropWidth == 1 && edit.cropHeight == 1
+              ? null
+              : {
+                  'x': edit.cropX,
+                  'y': edit.cropY,
+                  'width': edit.cropWidth,
+                  'height': edit.cropHeight,
+                });
+      if (!mounted || widget.guild.ref != guild) return;
+      _loadGeneration++;
+      setState(() {
+        _loading = false;
+        _items = [
+          created,
+          ..._items.where((item) =>
+              item['id'] != created['id'] ||
+              item['origin_domain'] != created['origin_domain']),
+        ];
+      });
     } on Object catch (error) {
       if (mounted) _tabError(context, 'Could not upload emoji', error);
     } finally {
@@ -4489,6 +4507,7 @@ final class _StickersTabState extends State<_StickersTab> {
   Map<EntityRef, Map<String, Object?>> _raw = const {};
   var _loading = true;
   var _busy = false;
+  var _loadGeneration = 0;
 
   @override
   void initState() {
@@ -4510,13 +4529,14 @@ final class _StickersTabState extends State<_StickersTab> {
   }
 
   Future<void> _load() async {
+    final generation = ++_loadGeneration;
     try {
       final response = await widget.repository.guildStickers(widget.guild.ref);
       final items = response
           .map(ComposerSticker.tryParse)
           .whereType<ComposerSticker>()
           .toList(growable: false);
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       setState(() {
         _items = items;
         _raw = {
@@ -4527,7 +4547,7 @@ final class _StickersTabState extends State<_StickersTab> {
         _loading = false;
       });
     } on Object catch (error) {
-      if (!mounted) return;
+      if (!mounted || generation != _loadGeneration) return;
       _tabError(context, 'Could not load stickers', error);
       setState(() => _loading = false);
     }
@@ -4688,11 +4708,12 @@ final class _StickersTabState extends State<_StickersTab> {
       animated: contentType == 'image/gif',
       backgroundRemovalAvailable: widget.guild.stickerBackgroundRemovalEnabled,
     );
-    if (edit == null || !mounted) return;
+    if (edit == null || !mounted || _busy) return;
+    final guild = widget.guild.ref;
     setState(() => _busy = true);
     try {
-      await widget.repository.uploadSticker(
-        guild: widget.guild.ref,
+      final created = await widget.repository.uploadSticker(
+        guild: guild,
         name: edit.name,
         description: edit.description,
         filename: selected.name,
@@ -4704,7 +4725,21 @@ final class _StickersTabState extends State<_StickersTab> {
         cropHeight: edit.cropHeight,
         removeBackground: edit.removeBackground,
       );
-      await _load();
+      if (!mounted || widget.guild.ref != guild) return;
+      final sticker = ComposerSticker.tryParse(created);
+      if (sticker == null) {
+        await _load();
+      } else {
+        setState(() {
+          _loadGeneration++;
+          _loading = false;
+          _items = [
+            sticker,
+            ..._items.where((item) => item.ref != sticker.ref)
+          ];
+          _raw = {..._raw, sticker.ref: created};
+        });
+      }
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
@@ -4734,13 +4769,6 @@ String stickerSettingsSummary(
     sticker['available'] == false ? 'disabled' : 'available',
   ];
   return parts.join(' · ');
-}
-
-bool validStickerName(String value) {
-  final cleaned = value.trim();
-  return cleaned.runes.length >= 2 &&
-      cleaned.runes.length <= 30 &&
-      !cleaned.runes.any((rune) => rune < 32 || rune == 127);
 }
 
 bool validStickerDescription(String value) {
@@ -4906,6 +4934,7 @@ Future<StickerEdit?> showStickerEditor(
   required File file,
   required bool animated,
   required bool backgroundRemovalAvailable,
+  bool emoji = false,
 }) {
   var name = '';
   var description = '';
@@ -4918,10 +4947,13 @@ Future<StickerEdit?> showStickerEditor(
     context: context,
     builder: (dialogContext) => StatefulBuilder(
       builder: (context, setDialogState) {
-        final canCreate =
-            validStickerName(name) && validStickerDescription(description);
+        final canCreate = emoji
+            ? RegExp(r'^[A-Za-z0-9_]{2,32}$').hasMatch(name)
+            : validStickerName(name) && validStickerDescription(description);
         return AlertDialog(
-          title: Text(L10n.of(context).ui_create_sticker_80b5cb0a),
+          title: Text(emoji
+              ? L10n.of(context).ui_upload_emoji_1e4ec752
+              : L10n.of(context).ui_create_sticker_80b5cb0a),
           content: SizedBox(
             width: 430,
             child: SingleChildScrollView(
@@ -4930,24 +4962,35 @@ Future<StickerEdit?> showStickerEditor(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   TextField(
-                    key: ValueKey('sticker-name'),
-                    maxLength: 30,
+                    key: ValueKey(emoji ? 'emoji-name' : 'sticker-name'),
+                    maxLength: emoji ? 32 : 30,
+                    inputFormatters: emoji
+                        ? [
+                            FilteringTextInputFormatter.deny(RegExp(r'\s'),
+                                replacementString: '_')
+                          ]
+                        : null,
                     decoration: InputDecoration(
                       labelText: L10n.of(context).ui_name_0fe07306,
-                      helperText: L10n.of(context).ui_2_30_characters_387b9381,
+                      helperMaxLines: 3,
+                      helperText: emoji
+                          ? L10n.of(context)
+                              .ui_use_2_32_letters_numbers_or_underscores_for_t_5c871c2e
+                          : L10n.of(context).ui_2_30_characters_387b9381,
                     ),
                     onChanged: (value) => setDialogState(() => name = value),
                   ),
-                  TextField(
-                    key: ValueKey('sticker-description'),
-                    maxLength: 100,
-                    decoration: InputDecoration(
-                      labelText:
-                          L10n.of(context).ui_description_optional_31e71764,
+                  if (!emoji)
+                    TextField(
+                      key: ValueKey('sticker-description'),
+                      maxLength: 100,
+                      decoration: InputDecoration(
+                        labelText:
+                            L10n.of(context).ui_description_optional_31e71764,
+                      ),
+                      onChanged: (value) =>
+                          setDialogState(() => description = value),
                     ),
-                    onChanged: (value) =>
-                        setDialogState(() => description = value),
-                  ),
                   SizedBox(height: 12),
                   _StickerCropper(
                     file: file,
@@ -5001,34 +5044,35 @@ Future<StickerEdit?> showStickerEditor(
                       ),
                     ],
                   ),
-                  Tooltip(
-                    message: animated
-                        ? L10n.of(context)
-                            .ui_background_removal_is_unavailable_for_animate_b08efd28
-                        : !backgroundRemovalAvailable
-                            ? L10n.of(context)
-                                .ui_this_server_has_not_enabled_background_remova_db177c6e
-                            : '',
-                    child: SwitchListTile(
-                      key: ValueKey('sticker-remove-background'),
-                      contentPadding: EdgeInsets.zero,
-                      title:
-                          Text(L10n.of(context).ui_remove_background_a47feceb),
-                      subtitle: Text(animated
+                  if (!emoji)
+                    Tooltip(
+                      message: animated
                           ? L10n.of(context)
                               .ui_background_removal_is_unavailable_for_animate_b08efd28
-                          : backgroundRemovalAvailable
+                          : !backgroundRemovalAvailable
                               ? L10n.of(context)
-                                  .ui_creates_a_transparent_cutout_on_the_server_01590512
-                              : L10n.of(context)
-                                  .ui_this_server_has_not_enabled_background_remova_db177c6e),
-                      value: removeBackground,
-                      onChanged: animated || !backgroundRemovalAvailable
-                          ? null
-                          : (value) =>
-                              setDialogState(() => removeBackground = value),
+                                  .ui_this_server_has_not_enabled_background_remova_db177c6e
+                              : '',
+                      child: SwitchListTile(
+                        key: ValueKey('sticker-remove-background'),
+                        contentPadding: EdgeInsets.zero,
+                        title: Text(
+                            L10n.of(context).ui_remove_background_a47feceb),
+                        subtitle: Text(animated
+                            ? L10n.of(context)
+                                .ui_background_removal_is_unavailable_for_animate_b08efd28
+                            : backgroundRemovalAvailable
+                                ? L10n.of(context)
+                                    .ui_creates_a_transparent_cutout_on_the_server_01590512
+                                : L10n.of(context)
+                                    .ui_this_server_has_not_enabled_background_remova_db177c6e),
+                        value: removeBackground,
+                        onChanged: animated || !backgroundRemovalAvailable
+                            ? null
+                            : (value) =>
+                                setDialogState(() => removeBackground = value),
+                      ),
                     ),
-                  ),
                 ],
               ),
             ),

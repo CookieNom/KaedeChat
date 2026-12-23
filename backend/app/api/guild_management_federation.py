@@ -576,9 +576,9 @@ async def _dispatch_expression_media(
     )
     from app.media.schemas import (
         EmojiCommitRequest,
+        EmojiTicketRequest,
         StickerCommitRequest,
         StickerTicketRequest,
-        UploadTicketRequest,
     )
 
     auth = _auth(actor)
@@ -590,7 +590,7 @@ async def _dispatch_expression_media(
         emoji_ticket = _CreateOrUpdate.model_validate(request.payload)
         body = await create_emoji_ticket(
             guild_ref,
-            UploadTicketRequest.model_validate(emoji_ticket.data),
+            EmojiTicketRequest.model_validate(emoji_ticket.data),
             response,
             auth,
             session,

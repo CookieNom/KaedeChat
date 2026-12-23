@@ -2,6 +2,7 @@
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import { guildLandingPath } from '$lib/navigation/guild-landing';
   import { statusText, statusClock } from '$lib/chat/status';
+  import DmListEntry from '$lib/components/DmListEntry.svelte';
   import PresenceIndicator from '$lib/components/PresenceIndicator.svelte';
   import AccountPanel from '$lib/components/AccountPanel.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
@@ -45,7 +46,6 @@
     applyUserProfileToHomeProjections,
     isApplicationUser,
     isSystemUser,
-    SYSTEM_AVATAR_URL,
     userDisplayName,
     userPublicHandle
   } from '$lib/chat/users';
@@ -920,7 +920,7 @@
   {@const avatarSrc = user.avatar_hash ? assetUrl(user.avatar_hash, 'thumbnail_128', user) : ''}
   {@const publicHandle = userPublicHandle(user)}
   {@const formattedHandle = publicHandle ? `@${publicHandle.replace(/^@/, '')}` : null}
-  {@const customStatus = statusText(user, $statusClock)}
+  {@const customStatus = statusText(user, $statusClock, chatEntities.presenceFor(user))}
   {@const bioPreview = user.bio?.replace(/\s+/g, ' ').trim() || ''}
   {@const activeAction = mutatingRelationshipActions[key] ?? null}
   {@const rowBusy = Boolean(activeAction) || isRelationshipMutating(user)}
@@ -1146,35 +1146,13 @@
     </div>
     <nav class="home-dm-list" aria-label={$t('ui_direct_messages_95e66705')}>
       {#each directMessages as channel (entityKey(channel))}
-        {@const recipient = channel.recipients?.[0]}
         <a
           href={directMessagePath(channel)}
           onclick={() => closeNavigation(false)}
           oncontextmenu={(event) => openDmContextMenu(event, channel)}
           onkeydown={(event) => openDmContextMenuFromKeyboard(event, channel)}
         >
-          <span class="avatar avatar-small presence-avatar">
-            {#if isGroupDm(channel)}
-              <Icon name="users" size={16} />
-            {:else if isSystemUser(recipient)}
-              <img src={SYSTEM_AVATAR_URL} alt="" />
-            {:else if recipient?.avatar_hash}
-              <img src={assetUrl(recipient.avatar_hash, 'thumbnail_128', recipient)} alt="" />
-            {:else}
-              {recipient?.profile_resolved === false
-                ? '•'
-                : (recipient?.username.slice(0, 1).toUpperCase() ?? '?')}
-            {/if}
-            {#if recipient && !isGroupDm(channel)}
-              <PresenceIndicator user={recipient} />
-            {/if}
-          </span>
-          <span class="dm-list-label"
-            ><strong>{dmTitle(channel, currentUser)}</strong>
-            {#if channel.continuation_requester}<small
-                >{$t('dm_privacy_asked', { name: channel.continuation_requester })}</small
-              >{/if}</span
-          >
+          <DmListEntry {channel} title={dmTitle(channel, currentUser)} />
           {#if unreadFor(channel)?.unread}
             <small class="unread-badge">{Math.max(1, unreadFor(channel)?.mention_count ?? 0)}</small
             >

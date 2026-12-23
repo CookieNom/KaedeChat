@@ -53,7 +53,9 @@
         : ''
   );
   const status = $derived(statusText(user, $statusClock));
-  const bubble = $derived(field === 'custom_status' ? draft.trim() : status);
+  const bubble = $derived(
+    field === 'custom_status' ? draft.trim() : statusText(user, $statusClock, presence)
+  );
   const expiry = $derived(status ? user.custom_status_expires_at : null);
   const original = $derived(field === 'custom_status' ? status : field ? (user[field] ?? '') : '');
   const changed = $derived(
@@ -156,10 +158,10 @@
     {#if editable && !field}
       <button
         class="status-bubble"
-        aria-label={status ? $t('profile_edit_custom', { name: status }) : $t('profile_set_custom')}
+        aria-label={bubble ? $t('profile_edit_custom', { name: bubble }) : $t('profile_set_custom')}
         {disabled}
         onclick={() => edit('custom_status')}
-        ><span>{status || $t('profile_set_custom')}</span><Icon name="edit" size={14} /></button
+        ><span>{bubble || $t('profile_set_custom')}</span><Icon name="edit" size={14} /></button
       >
     {:else if bubble}<div class="status-bubble">{bubble}</div>{/if}
   </div>

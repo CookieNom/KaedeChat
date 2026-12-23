@@ -5,6 +5,7 @@ import firebase_messaging
 import livekit_client
 import UIKit
 import ImageIO
+import Photos
 import UserNotifications
 import CallKit
 import AVFAudio
@@ -166,6 +167,29 @@ import CryptoKit
       binaryMessenger: engineBridge.applicationRegistrar.messenger()
     )
     storage.setMethodCallHandler { call, result in
+      if call.method == "saveVideoToPhotos", let path = call.arguments as? String {
+        let url = URL(fileURLWithPath: path)
+        PHPhotoLibrary.requestAuthorization(for: .addOnly) { status in
+          guard status == .authorized || status == .limited else {
+            DispatchQueue.main.async {
+              result(FlutterError(code: "photos_denied", message: nil, details: nil))
+            }
+            return
+          }
+          PHPhotoLibrary.shared().performChanges({
+            PHAssetCreationRequest.forAsset().addResource(with: .video, fileURL: url, options: nil)
+          }) { saved, _ in
+            DispatchQueue.main.async {
+              if saved {
+                result(nil)
+              } else {
+                result(FlutterError(code: "photos_failed", message: nil, details: nil))
+              }
+            }
+          }
+        }
+        return
+      }
       guard call.method == "availableBytes" else { result(FlutterMethodNotImplemented); return }
       DispatchQueue.global(qos: .utility).async {
         let values = try? FileManager.default.attributesOfFileSystem(forPath: NSHomeDirectory())

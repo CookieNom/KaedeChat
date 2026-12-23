@@ -2314,6 +2314,14 @@ progress {
   height: 20px;
 }
 
+.guild-sidebar-banner:not([hidden]) {
+  display: block;
+  width: 100%;
+  aspect-ratio: 5 / 2;
+  max-height: 16dvh;
+  object-fit: cover;
+}
+
 .sidebar-heading,
 .home-brand {
   display: flex;
@@ -3041,8 +3049,13 @@ progress {
   padding: 0.75rem 0.55rem 0.35rem;
 }
 
-.channel-category + .channel-category {
-  margin-top: 0.6rem;
+.channel-category {
+  border-top: 1px solid var(--line);
+  padding-top: 0.25rem;
+}
+
+.channel-category:not(:first-child) {
+  margin-top: 0.75rem;
 }
 
 .channel-category-heading {
@@ -3052,7 +3065,6 @@ progress {
   align-items: center;
   gap: 0.25rem;
   border-radius: 8px;
-  padding: 0.2rem 0.18rem;
   color: var(--text-muted);
 }
 
@@ -3098,34 +3110,39 @@ progress {
   bottom: -2px;
 }
 
-.channel-category-heading > span {
-  min-width: 0;
-  overflow: hidden;
-  font-size: 0.66rem;
-  font-weight: 780;
-  letter-spacing: 0.075em;
-  text-overflow: ellipsis;
-  text-transform: uppercase;
-  white-space: nowrap;
-}
-
 .category-toggle,
 .category-add {
-  display: grid;
-  width: 32px;
-  height: 32px;
-  flex: 0 0 auto;
-  place-items: center;
+  display: flex;
+  min-height: 36px;
+  align-items: center;
   border: 0;
   border-radius: 8px;
-  color: var(--text-muted);
+  color: inherit;
   background: transparent;
   cursor: pointer;
 }
 
+.category-toggle {
+  min-width: 0;
+  flex: 1;
+  gap: 0.35rem;
+  padding: 0 0.62rem;
+  font-size: 0.7rem;
+  font-weight: 750;
+  letter-spacing: 0.07em;
+  text-transform: uppercase;
+}
+
+.category-toggle > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .category-toggle svg {
-  width: 14px;
-  height: 14px;
+  width: 12px;
+  height: 12px;
+  flex: none;
   fill: none;
   stroke: currentColor;
   stroke-width: 2;
@@ -3137,22 +3154,20 @@ progress {
 }
 
 .category-add {
-  margin-left: auto;
-  font-size: 1rem;
-}
-
-.channel-category-heading > .channel-row-actions {
-  margin-left: auto;
-}
-
-.channel-category-heading > .category-add + .channel-row-actions {
-  margin-left: 0;
+  flex: 0 0 36px;
+  justify-content: center;
+  padding: 0;
+  font-size: 1.1rem;
 }
 
 .category-toggle:hover,
 .category-add:hover {
   color: var(--text);
   background: var(--surface-hover);
+}
+
+.category-channels {
+  padding-inline-start: 0.5rem;
 }
 
 .category-channels,
@@ -5720,10 +5735,15 @@ fieldset.native-device-grid > small {
 }
 
 .toggle-row > span,
-.permission-row > span {
+.permission-row > span:not(.avatar) {
   display: grid;
   gap: var(--space-2xs);
   min-width: 0;
+}
+
+.role-member-row > span:not(.avatar) {
+  flex: 1;
+  overflow-wrap: anywhere;
 }
 
 .toggle-row strong,
@@ -7148,8 +7168,14 @@ fieldset.native-device-grid > small {
   font-size: 0.8em;
 }
 
+.draft-preview .draft-link,
 .message-markdown a {
+  text-decoration: underline;
+  text-underline-offset: 0.14em;
   color: var(--accent-text);
+}
+
+.message-markdown a {
   font-weight: 600;
 }
 

@@ -1,3 +1,4 @@
+import type { Dispatch } from '$lib/gateway/client';
 import { api } from '$lib/api/client';
 import { entityRef } from './refs';
 import type { Message } from './types';
@@ -20,4 +21,95 @@ export async function loadMessageHistory(
         )
       : [];
   return { messages, hasLater: newer.length > 0 };
+}
+
+// A snapshot can contain any prefix of the events received during its request.
+// Re-read only affected rows instead of adding deltas that may already be counted.
+export function watchHistoryCounts(
+  gateway: EventTarget,
+  isCurrent: () => boolean,
+  apply: (key: string, patch: (message: Message) => Message) => void
+) {
+  const changed = new Map<string, Set<'poll' | 'reaction'>>();
+  const receive = (event: Event) => {
+    const { t, d } = (event as CustomEvent<Dispatch>).detail;
+    const data = d as Partial<Message> & { message_id?: string; message_domain?: string };
+    if (!data || typeof data !== 'object') return;
+    const poll = t === 'MESSAGE_POLL_VOTE_ADD' || t === 'MESSAGE_POLL_VOTE_REMOVE';
+    const clear = t === 'MESSAGE_REACTION_REMOVE_ALL' || t === 'MESSAGE_REACTION_REMOVE_EMOJI';
+    if (
+      !poll &&
+      !clear &&
+      t !== 'MESSAGE_REACTION_ADD' &&
+      t !== 'MESSAGE_REACTION_REMOVE' &&
+      !(t === 'MESSAGE_UPDATE' && 'reaction' in data)
+    )
+      return;
+    const key =
+      poll || clear
+        ? `${data.message_id}@${data.message_domain}`
+        : `${data.id}@${data.origin_domain}`;
+    const fields = changed.get(key) ?? new Set<'poll' | 'reaction'>();
+    fields.add(poll ? 'poll' : 'reaction');
+    changed.set(key, fields);
+  };
+  gateway.addEventListener('dispatch', receive);
+
+  async function refresh(key: string, message: Message) {
+    const channel = `${message.channel_id}@${message.channel_domain}`;
+    const path = `/channels/${encodeURIComponent(channel)}/messages?around=${encodeURIComponent(key)}&limit=1`;
+    const fields = changed.get(key)!;
+    // A newer vote can race the repair too. Retry once, never overwrite a newer event.
+    for (let attempt = 0; attempt < 2 && isCurrent(); attempt++) {
+      changed.delete(key);
+      const [fresh] = await api<Message[]>(path);
+      if (!isCurrent() || !fresh || entityRef(fresh) !== key || fresh.deleted_at) return;
+      const newer = changed.get(key);
+      if (newer) {
+        for (const field of newer) fields.add(field);
+        continue;
+      }
+      apply(key, (item) => {
+        if (item.deleted_at || entityRef(item) !== key) return item;
+        // Only accept counts for the answers already verified on this client.
+        const results = fresh.poll?.results;
+        const poll = item.poll;
+        const updatePoll =
+          fields.has('poll') &&
+          poll &&
+          !poll.results.is_finalized &&
+          typeof results?.is_finalized === 'boolean' &&
+          Array.isArray(results.answer_counts) &&
+          results.answer_counts.length === poll.answers?.length &&
+          results.answer_counts.every(
+            (count, index) =>
+              count.id === poll.answers[index].answer_id &&
+              Number.isSafeInteger(count.count) &&
+              count.count >= 0 &&
+              typeof count.me_voted === 'boolean'
+          );
+        return {
+          ...item,
+          ...(fields.has('reaction') && {
+            reaction_counts: fresh.reaction_counts,
+            reacted_emoji: fresh.reacted_emoji
+          }),
+          ...(updatePoll && { poll: { ...poll, results } })
+        };
+      });
+      return;
+    }
+  }
+
+  return (items: Message[]) => {
+    const stop = () => gateway.removeEventListener('dispatch', receive);
+    if (!isCurrent() || !changed.size) return stop();
+    const targets = new Map<string, Message>();
+    for (const item of items) {
+      const key = entityRef(item);
+      if (changed.has(key) && !item.deleted_at) targets.set(key, item);
+    }
+    // Keep the loaded history usable if a follow-up request fails.
+    void Promise.allSettled(Array.from(targets, ([key, item]) => refresh(key, item))).finally(stop);
+  };
 }

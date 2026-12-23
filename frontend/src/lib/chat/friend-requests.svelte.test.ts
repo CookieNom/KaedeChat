@@ -255,3 +255,42 @@ it('keeps the blocked list open after unblocking the last person', async () => {
   );
   expect(blocked.getAttribute('aria-pressed')).toBe('true');
 });
+
+it('shows current custom statuses only on individual DM rows', async () => {
+  const recipient = { ...incomingSender, avatar_hash: null };
+  const channel = { origin_domain: 'chat.example', type: 1, recipients: [recipient] };
+  api.mockImplementation(async (path: string) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return [
+        { ...channel, id: '2' },
+        {
+          ...channel,
+          id: '3',
+          recipients: [
+            {
+              ...outgoingTarget,
+              custom_status: 'Away',
+              custom_status_expires_at: '2000-01-01T00:00:00Z'
+            }
+          ]
+        },
+        { ...channel, id: '4', type: 3, conversation_type: 'group', name: 'Study Group' }
+      ];
+    return [];
+  });
+  component = mount(HomeRoute, { target: document.body });
+  await vi.waitFor(() => expect(document.querySelectorAll('.dm-list-label')).toHaveLength(3));
+  const statusSelector = '.dm-list-label small';
+  expect(document.querySelector(statusSelector)).toBeNull();
+  flushSync(() => {
+    chatEntities.setPresence(recipient, 'idle');
+    chatEntities.setPresence(outgoingTarget, 'online');
+  });
+  const statuses = document.querySelectorAll(statusSelector);
+  expect(statuses).toHaveLength(1);
+  expect(statuses[0].textContent).toBe('Sipping tea');
+  expect(statuses[0].previousElementSibling?.textContent).toBe('Maple');
+  flushSync(() => chatEntities.setPresence(recipient, 'offline'));
+  expect(document.querySelector(statusSelector)).toBeNull();
+});

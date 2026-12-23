@@ -122,6 +122,7 @@ from app.media.schemas import (
     AssetKind,
     AttachmentSpoilerUpdate,
     EmojiCommitRequest,
+    EmojiTicketRequest,
     GuildAssetKind,
     StickerCommitRequest,
     StickerTicketRequest,
@@ -989,7 +990,7 @@ async def delete_role_icon(
 @router.post("/api/v1/guilds/{guild_id}/emojis/tickets", status_code=201)
 async def create_emoji_ticket(
     guild_id: EntityRef,
-    payload: UploadTicketRequest,
+    payload: EmojiTicketRequest,
     response: Response,
     auth: AuthenticatedUser = Depends(require_user),
     session: AsyncSession = Depends(get_session),
@@ -1036,6 +1037,7 @@ async def create_emoji_ticket(
         content_type=payload.content_type,
         size=payload.size,
         purpose="emoji",
+        media_transform={"crop": payload.crop.model_dump()} if payload.crop else None,
         federated_guild_upload=_federated_authority_auth(auth, settings),
     )
     await session.commit()

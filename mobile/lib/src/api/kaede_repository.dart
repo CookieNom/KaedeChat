@@ -1898,6 +1898,7 @@ final class KaedeRepository {
     required String filename,
     required String contentType,
     required File file,
+    Map<String, double>? crop,
   }) async {
     final size = await file.length();
     final effectiveContentType =
@@ -1909,6 +1910,7 @@ final class KaedeRepository {
         'filename': filename,
         'content_type': effectiveContentType,
         'size': size,
+        if (crop != null) 'crop': crop,
       },
     );
     await api.putPresignedFile(ticket['upload_url']! as String, file,

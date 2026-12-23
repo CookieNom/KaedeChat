@@ -1,4 +1,5 @@
 // @vitest-environment happy-dom
+import { messageLink, selectedLink } from './messageLink';
 import { describe, expect, it } from 'vitest';
 import {
   customEmojiTokenFromMailto,
@@ -235,4 +236,29 @@ it('renders chat headings, references and timestamps without interpreting tokens
   expect(root.querySelectorAll('[data-reference]')).toHaveLength(2);
   expect(root.querySelectorAll('time')).toHaveLength(1);
   expect(root.querySelector('code')?.textContent).toBe('<t:1618953630>');
+});
+
+describe('composer links', () => {
+  it('round trips a label with brackets and a destination with parentheses', () => {
+    const url = 'https://example.com/docs_(v2)?a=1&b=2';
+    const markup = messageLink('Guide [v2]', url)!;
+    const root = document.createElement('div');
+    root.innerHTML = renderMessageMarkdown('See ' + markup);
+    const link = root.querySelector('a');
+    expect(link?.textContent).toBe('Guide [v2]');
+    expect(link?.getAttribute('href')).toBe('https://example.com/docs_%28v2%29?a=1&b=2');
+    expect(link?.title).toBe(link?.getAttribute('href'));
+    expect(selectedLink('See ' + markup, 5, 10)).toMatchObject({
+      from: 4,
+      to: 4 + markup.length,
+      label: 'Guide [v2]'
+    });
+    expect(selectedLink('See ' + markup, 0, 10)).toBeUndefined();
+    expect(selectedLink('See guide ', 3, 10)).toMatchObject({ from: 4, to: 9, label: 'guide' });
+  });
+  it('rejects invalid, non-web and credential-bearing URLs', () => {
+    for (const url of ['javascript:alert(1)', 'https://me@host.com', 'https://', 'not a url']) {
+      expect(messageLink('guide', url)).toBeUndefined();
+    }
+  });
 });
