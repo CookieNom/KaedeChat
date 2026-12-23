@@ -1,0 +1,359 @@
+"""Prove recoverability with a fresh actor-bound read before retiring remote copies."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import secrets
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from typing import cast
+
+from fastapi import HTTPException
+from sqlalchemy import Table, delete, exists, func, select
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from app.chat.permissions import calculate_permissions
+from app.core.permissions import Permission
+from app.core.settings import Settings
+from app.db.models import (
+    Attachment,
+    Channel,
+    FederationReplicaUsage,
+    Guild,
+    GuildMember,
+    Message,
+    MessageView,
+    Poll,
+    Reaction,
+    ReadState,
+    ReplicaCachePolicy,
+    User,
+)
+from app.federation.cache_policy import (
+    Limits,
+    effective_limits,
+    load_policies,
+    resolve,
+    scopes,
+    validate_scope,
+)
+from app.federation.client import signed_request
+from app.federation.guild_pages import CAPABILITY, Page, validate_page
+from app.federation.network import (
+    FederationNetworkError,
+    decode_federation_response_json,
+    peer_advertises,
+)
+from app.federation.replica_storage import discard_replica_messages, replica_message_candidates
+from app.federation.terminal_rooms import lock_terminal_room
+
+BATCH = 50
+
+
+@dataclass(frozen=True)
+class Candidate:
+    id: int
+    channel_id: int
+    author_id: int
+    author_domain: str
+    content: str
+    charge: int
+
+
+async def candidates(
+    session: AsyncSession, settings: Settings, guild: Guild, limits: Limits, *, lock: bool = False
+) -> list[Candidate]:
+    if (
+        not limits.rolling
+        or guild.origin_domain == settings.domain
+        or guild.unavailable
+        or guild.sync_status != "ready"
+    ):
+        return []
+    usage = await session.get(
+        FederationReplicaUsage, (guild.id, guild.origin_domain), populate_existing=True
+    )
+    if usage is None:
+        return []
+    extra = max(0, usage.message_rows - (limits.max_messages or usage.message_rows))
+    over = max(0, usage.message_bytes - (limits.max_bytes or usage.message_bytes))
+    if not (extra or over or limits.max_days):
+        return []
+    # Retain even non-FK cursors, replies and encrypted or interactive state.
+    # A committed remote author can supply a nonce too. Local authors and
+    # outstanding projections are excluded by replica_message_candidates.
+    # Attachment recovery depends on another authority and cannot be proved by
+    # the text page alone.
+    incoming = Message.__table__.alias("reply_source")
+    query = replica_message_candidates(settings, guild, lock=lock).where(
+        Channel.encryption_mode == "plaintext",
+        Channel.unavailable.is_(False),
+        Message.deleted_at.is_(None),
+        Message.e2ee.is_(None),
+        Message.encryption_epoch.is_(None),
+        Message.proxy_request_fingerprint.is_(None),
+        Message.message_type == 0,
+        Message.content.is_not(None),
+        Message.referenced_message_id.is_(None),
+        Message.forwarded_message_id.is_(None),
+        ~exists().where(
+            incoming.c.referenced_message_id == Message.id,
+            incoming.c.referenced_message_domain == Message.origin_domain,
+        ),
+        ~exists().where(
+            incoming.c.forwarded_message_id == Message.id,
+            incoming.c.forwarded_message_domain == Message.origin_domain,
+        ),
+        ~exists().where(
+            ReadState.channel_id == Message.channel_id,
+            ReadState.channel_domain == Message.channel_domain,
+            ReadState.last_message_id == Message.id,
+            ReadState.last_message_domain == Message.origin_domain,
+        ),
+        *(
+            ~exists().where(
+                child.message_id == Message.id, child.message_domain == Message.origin_domain
+            )
+            for child in (Attachment, Poll, Reaction, MessageView)
+        ),
+    )
+    cutoff = datetime.now(UTC) - timedelta(days=limits.max_days or 0)
+    if not extra and not over:
+        query = query.where(Message.created_at < cutoff)
+    # Use the same conservative charge as the database ledger.
+    charge = func.greatest(
+        func.pg_column_size(func.to_jsonb(cast(Table, Message.__table__).table_valued())) + 512,
+        4096,
+    )
+    rows = await session.execute(
+        query.add_columns(
+            Message.channel_id,
+            Message.author_id,
+            Message.author_domain,
+            Message.content,
+            charge,
+            Message.created_at,
+        ).limit(BATCH)
+    )
+    result = []
+    for identifier, channel_id, author, domain, content, size, created in rows:
+        if extra > 0 or over > 0 or (limits.max_days and created < cutoff):
+            result.append(Candidate(identifier, channel_id, author, domain, content, size))
+            extra -= 1
+            over -= size
+    return result
+
+
+async def prove(
+    session: AsyncSession, settings: Settings, guild: Guild, batch: list[Candidate]
+) -> tuple[Page, list[Candidate]] | None:
+    if not batch or not await peer_advertises(session, guild.origin_domain, CAPABILITY):
+        return None
+    channel = await session.get(Channel, (batch[0].channel_id, guild.origin_domain))
+    if channel is None:
+        return None
+    actors = await session.scalars(
+        select(User)
+        .join(
+            GuildMember,
+            (User.id == GuildMember.user_id) & (User.origin_domain == GuildMember.user_domain),
+        )
+        .where(
+            GuildMember.guild_id == guild.id,
+            GuildMember.guild_domain == guild.origin_domain,
+            User.origin_domain == settings.domain,
+            User.is_local.is_(True),
+            User.account_type == "human",
+            User.deleted_at.is_(None),
+            User.disabled_at.is_(None),
+            User.suspended_until.is_(None),
+        )
+        .order_by(GuildMember.last_guild_activity_at.desc().nulls_last(), User.id)
+        .limit(8)
+    )
+    required = Permission.VIEW_CHANNEL | Permission.READ_MESSAGE_HISTORY
+    for actor in actors:
+        permissions, _ = await calculate_permissions(session, guild, actor, channel=channel)
+        if permissions & required == required:
+            break
+    else:
+        return None
+    page = Page(
+        guild.id,
+        channel.id,
+        guild.origin_domain,
+        actor.id,
+        actor.origin_domain,
+        "after",
+        batch[0].id - 1,
+        min(settings.federation_history_page_messages, BATCH),
+        secrets.token_urlsafe(24),
+    )
+    try:
+        response = await signed_request(
+            session,
+            settings,
+            "GET",
+            page.origin,
+            f"/_kaede/v1/guilds/{page.guild_id}/channels/{page.channel_id}/messages",
+            query=page.query(),
+            request_timeout=5,
+            max_response_bytes=settings.federation_history_page_bytes,
+            required_capability=CAPABILITY,
+            guild_context=True,
+        )
+        if response.status_code != 200:
+            return None
+        data = decode_federation_response_json(
+            response, max_response_bytes=settings.federation_history_page_bytes
+        )
+        rows = validate_page(data, page, channel, settings)
+    except (FederationNetworkError, ValueError, TypeError, OverflowError, KeyError):
+        return None
+    returned = {
+        (row["id"], row["author_id"], row["author_domain"], row["content"])
+        for row in rows
+        if not row.get("safety_state")
+        and not row.get("attachments")
+        and isinstance(row.get("content"), str)
+    }
+    confirmed = [
+        item
+        for item in batch
+        if item.channel_id == channel.id
+        and (str(item.id), str(item.author_id), item.author_domain, item.content) in returned
+    ]
+    return (page, confirmed) if confirmed else None
+
+
+async def sweep_guild(session: AsyncSession, settings: Settings, guild: Guild) -> int:
+    limits = await effective_limits(session, guild)
+    sequence = guild.last_event_seq
+    batch = await candidates(session, settings, guild, limits)
+    proof = await prove(session, settings, guild, batch)
+    if not proof:
+        return 0
+    page, confirmed = proof
+    # Never hold the room lock over network traffic. Revalidate every mutable
+    # condition under the same fence as event delivery before releasing charges.
+    await lock_terminal_room(session, "guild", page.guild_id, page.origin)
+    live = await session.get(
+        Guild, (page.guild_id, page.origin), populate_existing=True, with_for_update=True
+    )
+    if live is None or live.last_event_seq != sequence:
+        return 0
+    await policy_lock(session)
+    if limits != await effective_limits(session, live) or not await peer_advertises(
+        session, page.origin, CAPABILITY
+    ):
+        return 0
+    actor = await session.get(User, (page.actor_id, page.actor_domain), populate_existing=True)
+    if not actor or actor.disabled_at or actor.deleted_at or actor.suspended_until:
+        return 0
+    try:
+        await page.authorize(session, settings, actor)
+    except HTTPException:
+        return 0
+    eligible = set(await candidates(session, settings, live, limits, lock=True))
+    selected = {item.id for item in confirmed if item in eligible}
+    if selected:
+        await discard_replica_messages(session, live, selected, max(selected))
+    return len(selected)
+
+
+async def policy_lock(session: AsyncSession) -> None:
+    await session.scalar(
+        select(func.pg_advisory_xact_lock(func.hashtextextended("kaede-replica-policy", 0)))
+    )
+
+
+async def sweep(session: AsyncSession, settings: Settings) -> int:
+    policy = ReplicaCachePolicy
+    enabled = policy.limits["rolling"].as_boolean()
+    if not await session.scalar(select(exists().where(enabled.is_(True)))):
+        return 0
+    # Sample across opted-in guilds so an unreachable origin cannot monopolize
+    # every run. Bound both ORM materialization and network attempts.
+    applies = policy.scope.in_(
+        ["*", Guild.origin_domain, func.concat(Guild.id, "@", Guild.origin_domain)]
+    )
+    guilds = await session.scalars(
+        select(Guild)
+        .where(
+            Guild.origin_domain != settings.domain,
+            Guild.sync_status == "ready",
+            Guild.unavailable.is_(False),
+            exists().where(applies, enabled.is_(True)),
+            ~exists().where(applies, enabled.is_(False)),
+        )
+        .order_by(func.random())
+        .limit(4)
+    )
+    count = 0
+    for guild in guilds:
+        count += await sweep_guild(session, settings, guild)
+        await session.commit()
+    return count
+
+
+async def policy_change(
+    session: AsyncSession,
+    settings: Settings,
+    scope: str,
+    proposed: Limits | None,
+    confirm: str | None,
+) -> dict[str, object]:
+    validate_scope(scope, settings.domain)
+    existing = await load_policies(session)
+    updated = existing.copy()
+    if proposed is None:
+        updated.pop(scope, None)
+    else:
+        updated[scope] = proposed
+    report = []
+    guilds = await session.scalars(
+        select(Guild)
+        .where(Guild.origin_domain != settings.domain)
+        .order_by(Guild.origin_domain, Guild.id)
+    )
+    for guild in guilds:
+        if scope not in scopes(guild):
+            continue
+        limits = resolve(updated, guild)
+        batch = await candidates(session, settings, guild, limits)
+        proof = await prove(session, settings, guild, batch)
+        confirmed = proof[1] if proof else []
+        report.append(
+            {
+                "guild": scopes(guild)[2],
+                "effective": limits.model_dump(),
+                "candidates": len(batch),
+                "verified": len(confirmed),
+                "recoverable_bytes": sum(item.charge for item in confirmed),
+            }
+        )
+    impact = {
+        "scope": scope,
+        "previous": existing[scope].model_dump() if scope in existing else None,
+        "proposed": proposed.model_dump() if proposed else None,
+        "next_batches": report,
+    }
+    token = hashlib.sha256(json.dumps(impact, sort_keys=True).encode()).hexdigest()
+    if confirm is None:
+        return {**impact, "confirm": token}
+    await policy_lock(session)
+    if confirm != token or existing != await load_policies(session):
+        raise ValueError("preview changed, review the updated policy impact before saving")
+    if proposed is None:
+        await session.execute(delete(ReplicaCachePolicy).where(ReplicaCachePolicy.scope == scope))
+    else:
+        query = insert(ReplicaCachePolicy).values(scope=scope, limits=proposed.model_dump())
+        await session.execute(
+            query.on_conflict_do_update(
+                index_elements=["scope"], set_={"limits": query.excluded.limits}
+            )
+        )
+    await session.commit()
+    return {**impact, "saved": True}

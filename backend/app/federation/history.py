@@ -61,6 +61,7 @@ from app.db.models import (
     TerminalRoomDeletion,
     User,
 )
+from app.federation.cache_policy import effective_limits
 from app.federation.client import signed_request
 from app.federation.content_safety import (
     project_safety,
@@ -219,6 +220,8 @@ async def _lock_live_history_import(
         or live_import.status in {"revoked", "failed"}
     ):
         raise RuntimeError("history import room is no longer available")
+    if not (await effective_limits(session, live_guild)).bulk:
+        raise RuntimeError("bulk history imports disabled locally")
     current_member = await session.get(
         GuildMember,
         (
@@ -3097,6 +3100,8 @@ async def request_and_import_history(
     if tombstone_delivery_wakes is None:
         tombstone_delivery_wakes = set()
     if not settings.federation_history_import_enabled or guild.origin_domain == settings.domain:
+        return 0
+    if not (await effective_limits(session, guild)).bulk:
         return 0
     await check_import_capacity(settings)
     if not await eligible_history_channels(session, guild, user):

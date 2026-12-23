@@ -89,6 +89,7 @@ from app.db.models import (
     TerminalRoomDeletion,
     User,
 )
+from app.federation.cache_policy import effective_limits
 from app.federation.client import signed_request, signed_stream_request
 from app.federation.dm_history import history_media_capability_status, history_media_path
 from app.federation.network import (
@@ -3077,6 +3078,12 @@ async def authorized_attachment(
     if cached is not None and (cached.expires_at <= checked_at or cached.scan_status != "clean"):
         cached = None
     if cached is None:
+        if (
+            access.guild is not None
+            and access.guild.origin_domain != settings.domain
+            and not (await effective_limits(session, access.guild)).media
+        ):
+            raise HTTPException(403, detail={"code": "REMOTE_MEDIA_CACHE_DISABLED"})
         async with remote_media_cache_key_lock(
             redis,
             origin_domain,
@@ -3446,7 +3453,7 @@ async def _authorized_history_media(
     if capability_status == "invalid" or attachment_key[1] == settings.domain:
         raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
 
-    async def authorize_guild_attachment() -> None:
+    async def authorize_guild_attachment() -> Guild:
         from app.federation.guild_pages import read_gap
 
         access = await load_channel_access(session, settings, auth.user, conversation_ref)
@@ -3479,8 +3486,10 @@ async def _authorized_history_media(
         ):
             raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
 
+        return access.guild
+
     if guild_history:
-        await authorize_guild_attachment()
+        history_guild = await authorize_guild_attachment()
         # Release the room fence before fetching or scanning remote bytes.
         await session.commit()
     else:
@@ -3544,6 +3553,8 @@ async def _authorized_history_media(
     if cached is not None and (cached.expires_at <= checked_at or cached.scan_status != "clean"):
         cached = None
     if cached is None:
+        if guild_history and not (await effective_limits(session, history_guild)).media:
+            raise HTTPException(403, detail={"code": "REMOTE_MEDIA_CACHE_DISABLED"})
         async with remote_media_cache_key_lock(redis, origin_domain, attachment_id, variant):
             cached = await session.get(
                 RemoteMediaCache,

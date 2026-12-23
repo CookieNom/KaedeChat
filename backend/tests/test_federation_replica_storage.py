@@ -426,16 +426,8 @@ async def test_orphan_remote_identity_gc_deletes_only_the_locked_candidates() ->
     session.delete.assert_awaited_once_with(candidate)  # type: ignore[attr-defined]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize("quota_scope", ["guild", "origin", "instance"])
-async def test_replica_quota_evicts_old_history_and_preserves_anchors(
-    postgres_schema,
-    migrate_to,
-    quota_scope,
-):
+async def _seed_remote_guild(postgres_schema, migrate_to):
     from sqlalchemy import text
-
-    from app.federation.replica_storage import replica_storage_usage
 
     await migrate_to("head")
     for statement in (
@@ -485,6 +477,109 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
         "UPDATE search_index_state SET enabled=true WHERE id=1",
     ):
         await postgres_schema.execute(text(statement))
+
+
+def test_strictest_cache_limits_win() -> None:
+    from app.federation.cache_policy import Limits, resolve
+
+    assert resolve({}, remote_guild()).rolling is False
+    assert resolve(
+        {
+            "*": Limits(max_days=30, max_messages=10, media=False, rolling=True),
+            "remote.example": Limits(max_days=7, max_bytes=10000, bulk=False),
+            "42@remote.example": Limits(max_bytes=20000, max_messages=5, rolling=False),
+            "43@remote.example": Limits(max_messages=1),
+        },
+        remote_guild(),
+    ) == Limits(
+        max_days=7,
+        max_messages=5,
+        max_bytes=10000,
+        media=False,
+        bulk=False,
+        rolling=False,
+    )
+
+
+@pytest.mark.asyncio
+async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
+    postgres_schema,
+    migrate_to,
+    monkeypatch,
+):
+    from sqlalchemy import text
+
+    from app.federation import rolling_cache
+    from app.federation.cache_policy import Limits, effective_limits
+    from app.federation.guild_pages import Page
+    from app.federation.replica_storage import replica_storage_usage
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO read_states(user_id,user_domain,channel_id,channel_domain,"
+            "last_message_id,last_message_domain) VALUES "
+            "(7,'local.example',10,'remote.example',101,'remote.example')"
+        )
+    )
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        configured = quota_settings().model_copy(update={"domain": "local.example"})
+        before = await replica_storage_usage(session, guild)
+        scope = "42@remote.example"
+        limits = Limits(max_messages=9, rolling=True, media=False, bulk=False)
+        preview = await rolling_cache.policy_change(session, configured, scope, limits, None)
+        assert preview["next_batches"][0]["candidates"] == 2
+        assert preview["next_batches"][0]["verified"] == 0
+        assert not (await effective_limits(session, guild)).rolling
+        with pytest.raises(ValueError, match="preview changed"):
+            await rolling_cache.policy_change(
+                session, configured, scope, Limits(), preview["confirm"]
+            )
+        await rolling_cache.policy_change(session, configured, scope, limits, preview["confirm"])
+        assert await effective_limits(session, guild) == limits
+        assert await rolling_cache.sweep_guild(session, configured, guild) == 0
+        assert await replica_storage_usage(session, guild) == before
+
+        async def prove(session, settings, guild, batch):
+            assert [item.id for item in batch] == [102, 108]
+            return Page(
+                42, 10, "remote.example", 7, "local.example", "after", 101, 2, "nonce"
+            ), batch[:1]
+
+        monkeypatch.setattr(rolling_cache, "prove", prove)
+        monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
+        monkeypatch.setattr(Page, "authorize", AsyncMock())
+        assert await rolling_cache.sweep(session, configured) == 1
+        assert guild.replica_evicted_through_id == 102
+        assert (await replica_storage_usage(session, guild)).guild_bytes < before.guild_bytes
+        assert list(await session.scalars(text("SELECT id FROM messages ORDER BY id"))) == [
+            100,
+            101,
+            103,
+            104,
+            105,
+            106,
+            107,
+            108,
+            109,
+            110,
+        ]
+        assert await session.scalar(text("SELECT count(*) FROM guild_history_staged_messages")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("quota_scope", ["guild", "origin", "instance"])
+async def test_replica_quota_evicts_old_history_and_preserves_anchors(
+    postgres_schema,
+    migrate_to,
+    quota_scope,
+):
+    from sqlalchemy import text
+
+    from app.federation.replica_storage import replica_storage_usage
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
     async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
         guild = await session.get(Guild, (42, "remote.example"))
         assert guild is not None

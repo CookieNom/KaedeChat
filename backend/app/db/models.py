@@ -1310,6 +1310,12 @@ class Guild(Base, FederatedIdMixin, TimestampMixin):
     )
 
 
+class ReplicaCachePolicy(Base):
+    __tablename__ = "replica_cache_policies"
+    scope: Mapped[str] = mapped_column(Text, primary_key=True)
+    limits: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
 class FederationReplicaUsage(Base, TimestampMixin):
     """Trigger-maintained database footprint for one remote guild replica."""
 

@@ -1123,7 +1123,7 @@ async def test_guild_page_media_rechecks_after_remote_authorization(monkeypatch)
     monkeypatch.setattr(
         guild_pages,
         "read_gap",
-        AsyncMock(side_effect=[allowed, HTTPException(status_code=403), allowed, allowed]),
+        AsyncMock(side_effect=[allowed, HTTPException(status_code=403), allowed, allowed, allowed]),
     )
 
     async def fetch():
@@ -1148,4 +1148,13 @@ async def test_guild_page_media_rechecks_after_remote_authorization(monkeypatch)
     response = await fetch()
     assert response.status_code == 302
     assert response.headers["Cache-Control"] == "private, no-store"
+    presign.assert_called_once()
+
+    cached.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+    monkeypatch.setattr(
+        media_api, "effective_limits", AsyncMock(return_value=SimpleNamespace(media=False))
+    )
+    with pytest.raises(HTTPException) as disabled:
+        await fetch()
+    assert disabled.value.detail == {"code": "REMOTE_MEDIA_CACHE_DISABLED"}
     presign.assert_called_once()

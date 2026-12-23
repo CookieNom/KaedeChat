@@ -288,6 +288,29 @@ def scanner_health(max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] 
         raise typer.Exit(code=1)
 
 
+@cli.command("replica-policy")
+def replica_policy(scope: str, limits: str, confirm: str | None = None) -> None:
+    """Preview JSON limits or "remove" for *, a domain or a qualified guild."""
+    from app.federation.cache_policy import Limits
+    from app.federation.rolling_cache import policy_change
+
+    async def run() -> None:
+        settings = get_settings()
+        proposed = None if limits == "remove" else Limits.model_validate_json(limits)
+        engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+        try:
+            async with factory() as session:
+                result = await policy_change(session, settings, scope, proposed, confirm)
+                typer.echo(json.dumps(result, sort_keys=True))
+        finally:
+            await engine.dispose()
+
+    try:
+        asyncio.run(run())
+    except ValueError as error:
+        raise typer.BadParameter(str(error)) from error
+
+
 @cli.command("replica-usage")
 def replica_usage(
     guild_rows: Annotated[int | None, typer.Option(min=1)] = None,

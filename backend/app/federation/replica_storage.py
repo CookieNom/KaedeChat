@@ -97,7 +97,9 @@ def replica_storage_quota_violation(
     return None
 
 
-def replica_message_candidates(settings: Settings, guild: Guild) -> Select[tuple[int]]:
+def replica_message_candidates(
+    settings: Settings, guild: Guild, *, lock: bool = True
+) -> Select[tuple[int]]:
     """Only replaceable history: preserve local assets, user intent and channel heads."""
     newer = Message.__table__.alias("newer_guild_message")
     conditions = [
@@ -158,7 +160,7 @@ def replica_message_candidates(settings: Settings, guild: Guild) -> Select[tuple
                     )
                 ).correlate(Message)
             )
-    return (
+    candidates = (
         select(Message.id)
         .join(
             Channel,
@@ -167,8 +169,8 @@ def replica_message_candidates(settings: Settings, guild: Guild) -> Select[tuple
         .where(*conditions)
         .order_by(Message.id)
         .limit(500)
-        .with_for_update(of=Message, skip_locked=True)
     )
+    return candidates.with_for_update(of=Message, skip_locked=True) if lock else candidates
 
 
 async def evict_replica_history_batch(
@@ -197,6 +199,20 @@ async def evict_replica_history_batch(
     if not selected:
         return False
     retained_ids = set(message_ids).intersection(selected)
+    await session.execute(
+        delete(GuildHistoryStagedMessage).where(
+            GuildHistoryStagedMessage.message_domain == guild.origin_domain,
+            GuildHistoryStagedMessage.message_id.in_(selected),
+        )
+    )
+    await discard_replica_messages(session, guild, retained_ids, selected[-1])
+    return True
+
+
+async def discard_replica_messages(
+    session: AsyncSession, guild: Guild, retained_ids: set[int], boundary: int
+) -> None:
+    """Release charges for locked candidates and record the history gap."""
     if retained_ids:
         refs = [(identifier, guild.origin_domain) for identifier in retained_ids]
         attachment_refs = select(Attachment.id, Attachment.origin_domain).where(
@@ -220,23 +236,16 @@ async def evict_replica_history_batch(
         await session.execute(
             delete(Message).where(tuple_(Message.id, Message.origin_domain).in_(refs))
         )
-    await session.execute(
-        delete(GuildHistoryStagedMessage).where(
-            GuildHistoryStagedMessage.message_domain == guild.origin_domain,
-            GuildHistoryStagedMessage.message_id.in_(selected),
-        )
-    )
     # Cache maintenance must not manufacture a new authoritative guild version.
     await session.execute(
         update(Guild)
         .where(Guild.id == guild.id, Guild.origin_domain == guild.origin_domain)
         .values(
-            replica_evicted_through_id=max(guild.replica_evicted_through_id or 0, selected[-1]),
+            replica_evicted_through_id=max(guild.replica_evicted_through_id or 0, boundary),
             updated_at=Guild.updated_at,
         )
     )
     await session.flush()
-    return True
 
 
 async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaStorageUsage:

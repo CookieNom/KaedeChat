@@ -2113,6 +2113,21 @@ async def interaction_create_dispatch_outbox_drain() -> int:
         await engine.dispose()
 
 
+@broker.task(task_name="federation.guild_cache_sweep", schedule=[{"cron": "*/5 * * * *"}])
+@observed_job("federation.guild_cache_sweep")
+async def federation_guild_cache_sweep() -> int:
+    """Trim opted-in remote guild history after a live read proves recovery."""
+    from app.federation.rolling_cache import sweep
+
+    settings = get_settings()
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    try:
+        async with sessionmaker() as session:
+            return await sweep(session, settings)
+    finally:
+        await engine.dispose()
+
+
 @broker.task(task_name="federation.dm_cache_sweep", schedule=[{"cron": "*/5 * * * *"}])
 @observed_job("federation.dm_cache_sweep")
 async def federation_dm_cache_sweep() -> int:

@@ -21,6 +21,7 @@ TASK_ROLES = {
     "email.outbox_sweep": "email",
     "federation.deliver": "federation",
     "federation.dm_cache_sweep": "federation",
+    "federation.guild_cache_sweep": "federation",
     "federation.guild_sync": "federation",
     "federation.guild_sync_sweep": "federation",
     "federation.history_revocation_sweep": "federation",

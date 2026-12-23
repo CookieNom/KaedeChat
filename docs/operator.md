@@ -918,10 +918,45 @@ charges, not average message length:
 
 When a change crosses a limit, the oldest replaceable remote messages in that
 guild are evicted locally, aiming for 5% headroom. Local messages, pins,
-bookmarks, and thread starters are kept. Evicted history can't be scrolled
-back to or re-imported. If not enough can be freed, the guild pauses with
+bookmarks and thread starters are kept. Bulk imports skip evicted ranges.
+Readers can page back only while the authority supports interactive reads
+and authorizes the channel and reader. If cleanup frees too little, the guild pauses with
 `KAED_FED_REPLICA_QUOTA_EXCEEDED` until you raise the limit; review the
 origin before raising it much.
+
+#### Optional rolling guild caches
+
+Use `kaede replica-policy` in the backend container. Each rule sets targets
+for **each** matching remote guild. The smallest age, message count and
+message byte targets apply. A denial at any scope wins. Instance-wide and
+per-origin aggregate quotas above still apply separately.
+
+```sh
+kaede replica-policy '*' '{"max_days":90,"max_messages":100000}'
+kaede replica-policy chat.example '{"max_bytes":1073741824,"bulk":false}'
+kaede replica-policy 42@chat.example '{"rolling":true,"max_days":30}'
+kaede replica-policy 42@chat.example remove
+```
+
+Each command previews a replacement or removal. Inspect the effective rules,
+candidate counts, verified counts and recoverable message charges for the
+next batches. The preview contacts eligible authorities. Repeat the command
+with `--confirm TOKEN` using the returned `confirm` value to save. A changed
+impact requires a fresh preview. Saving does not delete messages.
+
+By default no proactive eviction runs. Set `rolling` to true to opt in.
+Every five minutes the federation worker samples up to four opted-in guilds
+and verifies one page of up to 50 candidates per guild. It keeps protected
+rows, attachments, encrypted messages and interactive state. Only messages
+returned with matching IDs, authors and text for an authorized local member
+can expire. An offline peer, missing permission or missing capability leaves
+those rows intact. A later revocation or deletion prevents future reads.
+These targets can stay exceeded when eligible history runs out.
+
+Set `bulk` to false to block history imports or `media` to false to prevent
+new remote attachment cache fills. Existing cache entries expire normally.
+Uncached files are unavailable while fills are blocked. Enabling either
+option leaves the authority's grants and instance safeguards in force.
 
 #### Physical storage pressure
 
