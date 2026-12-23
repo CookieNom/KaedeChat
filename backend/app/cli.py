@@ -247,6 +247,47 @@ def retire_key(
     asyncio.run(run())
 
 
+@cli.command("worker-status")
+def worker_health(
+    require_legacy_drained: Annotated[bool, typer.Option("--require-legacy-drained")] = False,
+) -> None:
+    """Inspect worker leases, stream backlogs and scheduler routing without reading tasks."""
+    from redis.exceptions import RedisError
+
+    from app.core.worker_health import worker_status
+    from app.core.worker_roles import WorkerRouting
+
+    async def run() -> dict[str, object]:
+        settings = get_settings()
+        routing = WorkerRouting.resolve(settings.task_routes, settings.task_enabled_roles)
+        async with Redis.from_url(
+            settings.dragonfly_url.get_secret_value(), decode_responses=True
+        ) as client:
+            return await worker_status(client, routing)
+
+    try:
+        report = asyncio.run(asyncio.wait_for(run(), timeout=15))
+    except (RedisError, TimeoutError, ValueError):
+        report = {"ready": False, "legacy_drained": False, "error": "worker_status_unavailable"}
+    typer.echo(json.dumps(report, sort_keys=True))
+    if not report["ready"] or (require_legacy_drained and not report["legacy_drained"]):
+        raise typer.Exit(code=1)
+
+
+@cli.command("scanner-status")
+def scanner_health(max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] = 48) -> None:
+    """Check the private ClamAV daemon and UTC signature database timestamp."""
+    from app.media.clamav_health import scanner_status
+
+    settings = get_settings()
+    report = asyncio.run(
+        scanner_status(settings.media_clamav_host, settings.media_clamav_port, max_age_hours)
+    )
+    typer.echo(json.dumps(report, sort_keys=True))
+    if not report["ready"] or report["signatures"] != "fresh":
+        raise typer.Exit(code=1)
+
+
 @cli.command("replica-usage")
 def replica_usage(
     guild_rows: Annotated[int | None, typer.Option(min=1)] = None,

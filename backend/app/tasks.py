@@ -257,6 +257,17 @@ _worker_snowflake: SnowflakeGenerator | None = None
 _video_loop: asyncio.Task[None] | None = None
 
 
+def worker_ready() -> bool:
+    return (
+        _worker_snowflake is not None
+        and _worker_snowflake.available
+        and (_video_loop is None or not _video_loop.done())
+    )
+
+
+broker.ready_check = worker_ready
+
+
 @broker.on_event(TaskiqEvents.WORKER_STARTUP)
 async def acquire_worker_snowflake(_state: TaskiqState) -> None:
     """Lease one collision-safe Snowflake worker for this Taskiq process."""

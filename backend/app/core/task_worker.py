@@ -3,20 +3,23 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import resource
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from contextlib import suppress
 from typing import Any, cast
 
 from redis.asyncio import Redis
-from redis.exceptions import ResponseError
+from redis.exceptions import RedisError, ResponseError
 from taskiq import AckableMessage, NoResultError, SimpleRetryMiddleware, TaskiqMessage, TaskiqResult
 from taskiq.message import BrokerMessage
 from taskiq_redis import RedisStreamBroker
 
 from app.core.retry import retry_delay
+from app.core.worker_health import HEARTBEAT_SECONDS
 from app.core.worker_roles import TASK_ROLES, WorkerRouting
 
 logger = logging.getLogger(__name__)
@@ -40,6 +43,7 @@ _SCHEDULE_ONCE = """
 local current = redis.call('GET', KEYS[2])
 if current and current ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[2], ARGV[1], 'EX', 15)
+redis.call('SET', KEYS[4], ARGV[3], 'EX', 100)
 local minute = math.floor(tonumber(redis.call('TIME')[1]) / 60)
 if tonumber(redis.call('GET', KEYS[3])) == minute then return 0 end
 redis.call('XADD', KEYS[1], '*', 'data', ARGV[2])
@@ -58,6 +62,8 @@ class WorkerBroker(RedisStreamBroker):
         **kwargs: Any,
     ) -> None:
         self.routing = routing or WorkerRouting.resolve()
+        self._health_task: asyncio.Task[None] | None = None
+        self.ready_check: Callable[[], bool] = lambda: True
         self.prefix = queue_name
         self.streams = self.routing.streams(queue_name)
         super().__init__(
@@ -67,6 +73,52 @@ class WorkerBroker(RedisStreamBroker):
             additional_streams=dict.fromkeys(self.streams[1:], ">"),
             **kwargs,
         )
+
+    @property
+    def readiness_key(self) -> str:
+        return f"{self.prefix}:ready:{self.consumer_name}"
+
+    async def _refresh_readiness(self) -> None:
+        payload = json.dumps(
+            {
+                "roles": sorted(self.routing.roles),
+                "legacy": self.routing.consume_legacy,
+                "publish_roles": self.routing.publish_roles,
+                "consume_roles": self.routing.consume_roles,
+            }
+        )
+        async with Redis(connection_pool=self.connection_pool) as client:
+            if self.ready_check():
+                await client.set(self.readiness_key, payload, ex=3 * HEARTBEAT_SECONDS)
+            else:
+                await client.delete(self.readiness_key)
+
+    async def _heartbeat(self) -> None:
+        while True:
+            await asyncio.sleep(HEARTBEAT_SECONDS)
+            try:
+                await self._refresh_readiness()
+            except RedisError:
+                logger.warning("worker readiness lease unavailable")
+
+    async def startup(self) -> None:
+        await super().startup()
+        if self.is_worker_process and self._health_task is None:
+            await self._refresh_readiness()
+            self._health_task = asyncio.create_task(self._heartbeat())
+
+    async def shutdown(self) -> None:
+        if self._health_task is not None:
+            self._health_task.cancel()
+            await asyncio.gather(self._health_task, return_exceptions=True)
+            self._health_task = None
+            with suppress(RedisError, TimeoutError):
+                async with (
+                    asyncio.timeout(2),
+                    Redis(connection_pool=self.connection_pool) as client,
+                ):
+                    await client.delete(self.readiness_key)
+        await super().shutdown()
 
     async def _declare_consumer_group(self) -> None:
         # Producers can run before consumers. Start at the beginning, never at
@@ -98,12 +150,14 @@ class WorkerBroker(RedisStreamBroker):
                     Awaitable[int],
                     client.eval(
                         _SCHEDULE_ONCE,
-                        3,
+                        4,
                         stream,
                         f"{self.prefix}:scheduler",
                         f"{self.prefix}:scheduled:{message.task_name}",
+                        f"{self.prefix}:last-scheduler-route",
                         self.consumer_name,
                         cast(Any, message.message),
+                        "roles" if self.routing.publish_roles else "legacy",
                     ),
                 )
             else:

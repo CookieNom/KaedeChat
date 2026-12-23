@@ -146,6 +146,7 @@ async def test_split_reclaim_and_merge_streams(redis_scope):
 
     from taskiq.message import BrokerMessage
 
+    from app.core.worker_health import worker_status
     from app.core.worker_roles import WorkerRouting
 
     redis, prefix = redis_scope
@@ -192,16 +193,22 @@ async def test_split_reclaim_and_merge_streams(redis_scope):
             assert await redis.xlen(prefix + ":role:chat") == 0
             assert await redis.xlen(prefix + ":role:email") == 1
             assert await redis.xlen(prefix) == 1
+            combined.is_worker_process = True
             await combined.startup()
+            report = await worker_status(redis, combined.routing, prefix)
+            assert report["ready"] and report["scheduler_route"] == "roles"
+            assert not report["legacy_drained"]
             merged = combined.listen()
             for _ in range(2):
                 message = await anext(merged)
                 await message.ack()
             await merged.aclose()
+            assert (await worker_status(redis, combined.routing, prefix))["legacy_drained"]
             assert await redis.xlen(prefix) == await redis.xlen(prefix + ":role:email") == 0
     finally:
         for broker in (combined, split, replacement):
             await broker.shutdown()
+    assert not (await worker_status(redis, combined.routing, prefix))["ready"]
 
 
 def test_pool_preflight_uses_only_assigned_role_credentials():
@@ -228,3 +235,31 @@ def test_pool_preflight_uses_only_assigned_role_credentials():
     ):
         with pytest.raises(ValueError, match=failure):
             production_settings(worker_roles="chat," + role, **common)
+
+
+async def test_scanner_readiness_does_not_imply_fresh_signatures(monkeypatch):
+    from datetime import UTC, datetime, timedelta
+
+    from app.media import clamav_health
+
+    today = datetime.now(UTC)
+    recent = today - timedelta(hours=1)
+    stale = today - timedelta(hours=50)
+    version = "ClamAV 1.5.3/28000/"
+    command = AsyncMock(
+        side_effect=[
+            "PONG",
+            "COMMAND UNAVAILABLE",
+            "PONG",
+            version + recent.strftime("%a %b %d %H:%M:%S %Y"),
+            "PONG",
+            version + stale.strftime("%a %b %d %H:%M:%S %Y"),
+            TimeoutError(),
+        ]
+    )
+    monkeypatch.setattr(clamav_health, "_command", command)
+    for expected in ("unknown", "fresh", "stale"):
+        report = await clamav_health.scanner_status("clamav", 3310, 48)
+        assert report["ready"] and report["signatures"] == expected
+    report = await clamav_health.scanner_status("clamav", 3310, 48)
+    assert not report["ready"] and report["signatures"] == "unknown"

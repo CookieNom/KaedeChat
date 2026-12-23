@@ -337,6 +337,11 @@ pool consumes the roles listed in its `workers` entry. Give the `video` pool
 enough scratch space for its concurrent encodes. Only `push` workers need
 relay provider keys. Keep one scheduler running.
 
+Run `kaede worker-status` inside the API container. It reports live consumer
+counts, missing roles, queue lengths, pending claims and the most recent
+scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
+route means no scheduled delivery was observed in the last 100 seconds.
+
 When changing pools, start the new consumers first. Confirm they can claim
 and finish jobs before stopping retiring workers. Taskiq uses the same
 `taskiq:role:<role>` stream and `taskiq` group across pool changes. Check
@@ -347,7 +352,10 @@ For a legacy handover, keep a combined consumer on `taskiq` until all
 producers, including scheduler and retrying workers, publish to role streams
 and the old queue and pending list are empty. A combined worker with
 `KAEDE_TASK_ROUTES=roles` and `KAEDE_WORKER_DRAIN_LEGACY=true` can consume
-both during this transition. On rollback retain compatible consumers for
+both during this transition. Confirm that all old producers have stopped, then
+run `kaede worker-status --require-legacy-drained`. It exits unsuccessfully if
+workers are missing, legacy worker or scheduler activity is detected, or
+shared work remains. On rollback retain compatible consumers for
 every stream holding work. Use maintenance if the handlers are incompatible.
 
 ### Video playback copies
@@ -430,6 +438,11 @@ unavailable.
 
 Deploy the API, worker, media proxy, and client updates together after
 migrations.
+
+Run `kaede scanner-status` inside the API container to check ClamAV independently
+of the workers. It checks connectivity and the UTC database timestamp. The
+default freshness window is 48 hours. Set `--max-age-hours` to adjust it.
+Missing, stale and unparseable signature dates fail the check.
 
 ### What gets checked
 
