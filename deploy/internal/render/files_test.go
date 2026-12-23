@@ -1,0 +1,117 @@
+package render
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+
+	cfg "github.com/CookieNom/KaedeChat/deploy/internal/config"
+)
+
+func TestMountedPools(t *testing.T) {
+	s, err := cfg.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"KAEDE_PHOTODNA_SCANNER_TOKEN", "KAEDE_PHOTODNA_SUBSCRIPTION_KEY", "KAEDE_PUSH_RELAY_APNS_KEY_B64"} {
+		if err := s.SetSecret(key, "synthetic-value-"+key); err != nil {
+			t.Fatal(err)
+		}
+	}
+	data, err := s.Config.YAML()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = append(data, []byte(`
+workers:
+  general:
+    roles: [chat, bots, maintenance, email, federation, safety]
+    replicas: 1
+  notify:
+    roles: [push]
+    replicas: 2
+  media:
+    roles: [media, image, animation, video]
+    replicas: 3
+    concurrency: 4
+scanners:
+  photodna:
+    mode: dedicated
+    replicas: 2
+  clamav:
+    replicas: 2
+`)...)
+	data = []byte(strings.Replace(string(data), "settings:\n", "settings:\n  KAEDE_PHOTODNA_ENABLED: true\n  PHOTODNA_EDGEHASHGENERATOR: /srv/vendor\n", 1))
+	s.Config, err = cfg.Parse(data)
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := KubernetesWithFiles(s, Options{Namespace: "test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	workloads := map[string]object{}
+	secrets := map[string]settings{}
+	for _, item := range list["items"].([]object) {
+		name := item["metadata"].(object)["name"].(string)
+		switch item["kind"] {
+		case "Secret":
+			secrets[name] = item["data"].(settings)
+		case "Deployment", "StatefulSet", "Job":
+			workloads[name] = item["spec"].(object)
+		}
+	}
+	for _, name := range []string{"api", "gateway", "worker-notify", "worker-general", "worker-media", "photodna", "scheduler", "migrate", "preflight", "storage-init"} {
+		if workloads[name] == nil {
+			t.Fatalf("missing %s", name)
+		}
+		pod := workloads[name]["template"].(object)["spec"].(object)
+		container := pod["containers"].([]object)[0]
+		if _, ok := container["envFrom"]; ok {
+			t.Fatalf("legacy secrets for %s", name)
+		}
+		raw, err := json.Marshal(pod)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, secret := range s.Secrets {
+			if strings.Contains(string(raw), secret) {
+				t.Fatalf("exposed credential in %s", name)
+			}
+		}
+		var files settings
+		sdk := false
+		for _, vol := range pod["volumes"].([]object) {
+			if vol["name"] == "photodna" {
+				sdk = true
+			}
+			if vol["name"] == "credentials" {
+				files = secrets[vol["secret"].(object)["secretName"].(string)]
+			}
+		}
+		if len(files) == 0 {
+			t.Fatalf("missing mounted files on %s", name)
+		}
+		for _, env := range container["env"].([]object) {
+			key, value := env["name"].(string), env["value"].(string)
+			if strings.HasSuffix(key, "_FILE") && files[strings.TrimPrefix(value, "/run/secrets/")] == "" {
+				t.Fatalf("%s missing %s", name, key)
+			}
+		}
+		if sdk != (name == "photodna") || (files["kaede_photodna_subscription_key"] != "") != (name == "photodna") {
+			t.Fatalf("wrong SDK access on %s", name)
+		}
+		if (files["kaede_push_relay_apns_key_b64"] != "") != (name == "worker-notify") {
+			t.Fatalf("wrong push access on %s", name)
+		}
+		if name == "worker-notify" && files["kaede_media_s3_secret_key"] != "" {
+			t.Fatal("push pool can read media key")
+		}
+		if name == "worker-media" && files["kaede_media_s3_secret_key"] == "" {
+			t.Fatal("media pool has no storage")
+		}
+	}
+	if workloads["worker-media"]["replicas"] != 3 || workloads["photodna"]["replicas"] != 2 || workloads["clamav"]["volumeClaimTemplates"] == nil {
+		t.Fatal("replica configuration lost")
+	}
+}

@@ -39,7 +39,14 @@ func (r *renderer) dataServices() {
 			mounts: []mount{cfg, pvc("meta", "garage-meta", "/var/lib/garage/meta"), pvc("data", "garage-data", "/var/lib/garage/data")}})
 	}
 	if r.value("KAEDE_MEDIA_SCAN_ENABLED", "true") == "true" {
-		r.add(workload{name: "clamav", stateful: true, ports: []int{3310}, mounts: []mount{pvc("data", "clamav-data", "/var/lib/clamav")}})
+		scanner := r.add(workload{name: "clamav", stateful: true, ports: []int{3310}, mounts: []mount{pvc("data", "clamav-data", "/var/lib/clamav")}})
+		if r.snapshot != nil && r.snapshot.Config.Scanners["clamav"].Replicas > 1 {
+			// A single RWO claim cannot be shared between scanner nodes.
+			delete(r.claims, "clamav-data")
+			delete(scanner.pod, "volumes")
+			scanner.spec["replicas"] = r.snapshot.Config.Scanners["clamav"].Replicas
+			scanner.spec["volumeClaimTemplates"] = []object{{"metadata": object{"name": "data"}, "spec": r.claimSpec()}}
+		}
 	}
 	if r.search {
 		r.add(workload{name: "meilisearch", stateful: true, ports: []int{7700},
@@ -49,17 +56,29 @@ func (r *renderer) dataServices() {
 func (r *renderer) application() {
 	reload := r.Development && !r.DisableReload
 	v := r.values
-	for _, role := range []string{"api", "gateway", "worker", "scheduler", "migrate", "preflight", "storage-init"} {
-		env := catalog.LegacyEnvironment(role, v)
-		w := workload{name: role, image: r.Backend, hardened: true, env: env}
+	for _, name := range r.applications() {
+		role := name
+		pool := r.roles(name)
+		if len(pool.Roles) > 0 {
+			role = "worker"
+		}
+		w := workload{name: name, image: r.Backend, hardened: true}
+		if r.snapshot != nil {
+			if err := r.roleFiles(&w, role, pool.Roles); err != nil {
+				r.err = err
+				return
+			}
+		} else {
+			w.env = catalog.LegacyEnvironment(role, v)
+		}
+		env := w.env
 		if role == "api" && v["KAEDE_VENDOR_DIR"] != "" {
 			env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
 			w.mounts = append(w.mounts, host("extensions", "/opt/kaede/extensions", v["KAEDE_VENDOR_DIR"], "Directory"))
 		}
-		photo := v["KAEDE_PHOTODNA_ENABLED"] == "true" && v["PHOTODNA_EDGEHASHGENERATOR"] != "" && (role == "api" || role == "worker" || role == "preflight")
+		photo := !r.dedicated && env["KAEDE_PHOTODNA_SCANNER_URL"] == "" && catalog.Needs(pool.Roles, "photodna") && v["KAEDE_PHOTODNA_ENABLED"] == "true" && v["PHOTODNA_EDGEHASHGENERATOR"] != "" && (role == "api" || role == "worker" || role == "preflight")
 		if photo {
-			env["PHOTODNA_EDGEHASHGENERATOR"] = "/opt/photodna"
-			w.mounts = append(w.mounts, host("photodna", "/opt/photodna", v["PHOTODNA_EDGEHASHGENERATOR"], "Directory"))
+			r.sdk(&w)
 		}
 		switch role {
 		case "api", "gateway":
@@ -80,11 +99,16 @@ func (r *renderer) application() {
 				w.command = []string{"watchfiles", "--filter", "python", "taskiq scheduler app.scheduler:scheduler", "/workspace/app"}
 			}
 		case "worker":
-			w.mounts = append(w.mounts, pvc("models", "rembg-models", "/models/rembg"))
+			if catalog.Needs(pool.Roles, "background-removal") {
+				w.mounts = append(w.mounts, pvc("models", "rembg-models", "/models/rembg"))
+			}
 			maps.Copy(env, settings{"REMBG_HOME": "/models/rembg", "VIPS_CONCURRENCY": "2", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
 			workers := "2"
 			if r.Development {
 				workers = "1"
+			}
+			if pool.Concurrency > 0 {
+				workers = strconv.Itoa(pool.Concurrency)
 			}
 			w.command = []string{"taskiq", "worker", "app.tasks:broker", "--workers", workers, "--max-async-tasks", "8", "--max-prefetch", "2"}
 			if reload {
@@ -108,12 +132,10 @@ func (r *renderer) application() {
 			obj.spec["minReadySeconds"] = 10
 		}
 		if photo {
-			sc, ok := obj.pod["securityContext"].(object)
-			if !ok {
-				sc = object{}
-				obj.pod["securityContext"] = sc
-			}
-			sc["supplementalGroups"] = []int{r.integer("OPERATOR_ENV_GID", 1000)}
+			r.sdkGroup(obj)
+		}
+		if pool.Replicas > 0 {
+			obj.spec["replicas"] = pool.Replicas
 		}
 		if role == "worker" && !r.Development {
 			obj.container["resources"] = object{"requests": object{"cpu": "500m", "memory": "1Gi"}, "limits": object{"cpu": "4", "memory": "4Gi"}}

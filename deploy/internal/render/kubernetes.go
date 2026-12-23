@@ -14,6 +14,7 @@ import (
 	"strconv"
 	"strings"
 
+	cfg "github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/legacy"
 )
 
@@ -42,6 +43,8 @@ var images = settings{
 }
 
 type renderer struct {
+	snapshot  *cfg.Snapshot
+	dedicated bool
 	Options
 	values                    settings
 	items                     []object
@@ -71,6 +74,9 @@ func (r *renderer) integer(key string, fallback int) int {
 // Kubernetes returns the legacy Kubernetes List, including Secret objects.
 // Never print the result in diagnostics or plan output.
 func Kubernetes(input settings, opt Options) (object, error) {
+	return kubernetes(input, opt, nil)
+}
+func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, error) {
 	if !namespace.MatchString(opt.Namespace) {
 		return nil, errors.New("namespace must be a Kubernetes DNS label")
 	}
@@ -81,6 +87,8 @@ func Kubernetes(input settings, opt Options) (object, error) {
 	values := settings{"KAEDE_MEDIA_STORAGE_BACKEND": "garage", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900"}
 	maps.Copy(values, input)
 	r := renderer{Options: opt, values: values, claims: map[string]bool{}, stateful: map[string]bool{}}
+	r.snapshot = snapshot
+	r.dedicated = snapshot != nil && snapshot.Config.Scanners["photodna"].Mode == "dedicated"
 	r.voice = values["KAEDE_VOICE_ENABLED"] == "true"
 	r.monitoring = values["KAEDE_OBSERVABILITY_ENABLED"] == "true" || slices.Contains(strings.Split(values["COMPOSE_PROFILES"], ","), "observability")
 	if opt.Development {
@@ -119,6 +127,9 @@ func Kubernetes(input settings, opt Options) (object, error) {
 	r.resource("Namespace", opt.Namespace, nil)
 	r.dataServices()
 	r.application()
+	if r.dedicated {
+		r.scanner()
+	}
 	r.edge()
 	if r.voice {
 		r.livekit()
@@ -185,6 +196,7 @@ func host(name, path, src, kind string) mount {
 }
 
 type workload struct {
+	files                   settings
 	name, image             string
 	ports                   []int
 	command                 []string
@@ -200,7 +212,9 @@ func (r *renderer) add(w workload) rendered {
 	if len(w.command) > 0 {
 		c["command"] = w.command
 	}
-	if len(w.env) > 0 {
+	if w.files != nil {
+		r.fileMounts(&w, c)
+	} else if len(w.env) > 0 {
 		c["envFrom"] = []object{{"secretRef": object{"name": r.versioned("Secret", name+"-env", w.env)}}}
 	}
 	pod := object{"automountServiceAccountToken": false, "enableServiceLinks": false, "terminationGracePeriodSeconds": 120, "containers": []object{c}}
@@ -290,7 +304,7 @@ func (r *renderer) storageAndPolicies() {
 	}
 	sort.Strings(claims)
 	for _, claim := range claims {
-		r.resource("PersistentVolumeClaim", claim, object{"spec": object{"accessModes": []string{"ReadWriteOnce"}, "storageClassName": r.StorageClass, "resources": object{"requests": object{"storage": r.StorageSize}}}})
+		r.resource("PersistentVolumeClaim", claim, object{"spec": r.claimSpec()})
 	}
 	r.resource("NetworkPolicy", "private-data", object{"spec": object{"podSelector": selector([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav"}), "policyTypes": []string{"Ingress"}, "ingress": []object{}}})
 	for _, rule := range []struct {
@@ -301,7 +315,7 @@ func (r *renderer) storageAndPolicies() {
 		{"postgres", 5432, "api gateway worker migrate"}, {"dragonfly", 6379, "api gateway worker scheduler"}, {"garage", 3900, "api worker caddy storage-init"}, {"clamav", 3310, "api worker"}, {"meilisearch", 7700, "api worker"}, {"garage", 3901, "garage"},
 	} {
 		if r.stateful[rule.target] {
-			r.policy(rule.target, rule.port, strings.Fields(rule.roles), "", "")
+			r.policy(rule.target, rule.port, r.consumers(rule.target, strings.Fields(rule.roles)), "", "")
 		}
 	}
 }
@@ -317,4 +331,8 @@ func (r *renderer) policy(target string, port int, roles []string, sourceNamespa
 		name = fmt.Sprintf("%s-ingress-%d", target, port)
 	}
 	r.resource("NetworkPolicy", name, object{"spec": object{"podSelector": object{"matchLabels": object{"app": target}}, "policyTypes": []string{"Ingress"}, "ingress": []object{{"from": []object{source}, "ports": []object{{"protocol": "TCP", "port": port}}}}}})
+}
+
+func (r *renderer) claimSpec() object {
+	return object{"accessModes": []string{"ReadWriteOnce"}, "storageClassName": r.StorageClass, "resources": object{"requests": object{"storage": r.StorageSize}}}
 }

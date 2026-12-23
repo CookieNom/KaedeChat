@@ -27,7 +27,11 @@ fields = {k: "string" for k in keys}
 for node in ast.parse(
     (DEPLOY.parent / "backend/app/core/settings.py").read_text()
 ).body:
-    if isinstance(node, ast.ClassDef) and node.name in ("Settings", "StorageSettings"):
+    if isinstance(node, ast.ClassDef) and node.name in (
+        "Settings",
+        "StorageSettings",
+        "PhotoDNASettings",
+    ):
         for field in node.body:
             if not isinstance(field, ast.AnnAssign):
                 continue

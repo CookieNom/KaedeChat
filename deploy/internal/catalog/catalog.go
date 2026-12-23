@@ -48,6 +48,9 @@ func RoleEnvironment(role string, values, credentials map[string]string) (map[st
 		return nil, nil, fmt.Errorf("unknown service role")
 	}
 	env, mounts := map[string]string{}, map[string]string{}
+	if role == "preflight" {
+		keys = append(append([]string{}, keys...), "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
+	}
 	for _, key := range keys {
 		dest := key
 		if role == "gateway" && key == "KAEDE_SECRET_KEY" {
@@ -79,11 +82,14 @@ func RoleEnvironment(role string, values, credentials map[string]string) (map[st
 		}
 	}
 	switch role {
-	case "storage-init", "scheduler":
+	case "storage-init", "scheduler", "photodna":
 	case "migrate":
 		env["KAEDE_SERVICE_ROLE"] = "migration"
 	default:
 		env["KAEDE_SERVICE_ROLE"] = role
+	}
+	if role == "api" || role == "worker" || role == "migrate" || role == "preflight" {
+		env["KAEDE_MEDIA_CLAMAV_HOST"] = "clamav"
 	}
 	if role == "api" {
 		env["KAEDE_PUSH_RELAY_VOIP_AVAILABLE"] = strconv.FormatBool(credentials["KAEDE_PUSH_RELAY_APNS_KEY_B64"] != "")

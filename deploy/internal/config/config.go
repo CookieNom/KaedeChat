@@ -20,7 +20,12 @@ type Config struct {
 	Profile, Domain       string
 	Settings, Credentials map[string]string
 	Workers               map[string]Pool
+	Scanners              map[string]Scanner
 	doc                   *yaml.Node
+}
+type Scanner struct {
+	Mode     string
+	Replicas int
 }
 type Pool struct {
 	Roles       []string
@@ -155,6 +160,12 @@ func (c *Config) walk(n *yaml.Node, prefix string) error {
 	for i := 0; i < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		p := prefix + k.Value
+		if p == "scanners" {
+			if err := c.scanners(v); err != nil {
+				return err
+			}
+			continue
+		}
 		if p == "workers" {
 			if err := c.pools(v); err != nil {
 				return err
@@ -295,8 +306,16 @@ func (c *Config) Validate() error {
 	if err := c.validatePublic(); err != nil {
 		return err
 	}
+	if c.Scanners["photodna"].Mode == "dedicated" {
+		if c.Settings["KAEDE_PHOTODNA_ENABLED"] != "true" || c.Settings["PHOTODNA_EDGEHASHGENERATOR"] == "" || c.Credentials["KAEDE_PHOTODNA_SCANNER_TOKEN"] == "" || c.Credentials["KAEDE_PHOTODNA_SUBSCRIPTION_KEY"] == "" {
+			return errors.New("dedicated scanner requires PhotoDNA, SDK, subscription and scanner credentials")
+		}
+	}
 	if len(c.Workers) > 0 {
 		optional := map[string]string{"push": "KAEDE_PUSH_ENABLED", "search": "KAEDE_SEARCH_ENABLED", "voice": "KAEDE_VOICE_ENABLED", "background-removal": "KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED"}
+		if c.Settings["KAEDE_PUSH_RELAY_ENABLED"] != "false" || c.Settings["KAEDE_PUSH_RELAY_SERVICE_ENABLED"] == "true" {
+			delete(optional, "push")
+		}
 		assigned := map[string]bool{}
 		for _, p := range c.Workers {
 			for _, r := range p.Roles {
@@ -420,5 +439,47 @@ func Schema() ([]byte, error) {
 	}
 	count := object{"type": "integer", "minimum": 1}
 	root["properties"].(object)["workers"] = object{"type": "object", "propertyNames": object{"pattern": poolName.String()}, "additionalProperties": object{"type": "object", "required": []string{"replicas", "roles"}, "additionalProperties": false, "properties": object{"roles": object{"type": "array", "items": object{"enum": roleNames}, "uniqueItems": true, "minItems": 1}, "replicas": count, "concurrency": count}}}
+	root["properties"].(object)["scanners"] = object{"type": "object", "additionalProperties": false, "properties": object{
+		"clamav":   object{"type": "object", "additionalProperties": false, "properties": object{"replicas": count}},
+		"photodna": object{"type": "object", "additionalProperties": false, "properties": object{"mode": object{"enum": []string{"embedded", "dedicated"}}, "replicas": count}},
+	}}
 	return json.MarshalIndent(root, "", "  ")
+}
+
+func (c *Config) scanners(n *yaml.Node) error {
+	if n.Kind != yaml.MappingNode {
+		return invalid(n, "scanners")
+	}
+	c.Scanners = map[string]Scanner{}
+	for i := 0; i < len(n.Content); i += 2 {
+		name, o := n.Content[i].Value, n.Content[i+1]
+		if (name != "clamav" && name != "photodna") || o.Kind != yaml.MappingNode {
+			return invalid(o, "scanner")
+		}
+		s := Scanner{Replicas: 1}
+		for j := 0; j < len(o.Content); j += 2 {
+			field, v := o.Content[j].Value, o.Content[j+1]
+			switch field {
+			case "mode":
+				if name != "photodna" || v.Tag != "!!str" || (v.Value != "dedicated" && v.Value != "embedded") {
+					return invalid(v, "scanner mode")
+				}
+				s.Mode = v.Value
+			case "replicas":
+				raw, ok := scalar(v, "integer")
+				value, err := strconv.Atoi(raw)
+				if !ok || err != nil || value < 1 {
+					return invalid(v, "scanner replicas")
+				}
+				s.Replicas = value
+			default:
+				return invalid(v, "scanner field")
+			}
+		}
+		if name == "photodna" && s.Mode != "dedicated" && s.Replicas > 1 {
+			return invalid(o, "embedded scanner replicas")
+		}
+		c.Scanners[name] = s
+	}
+	return nil
 }
