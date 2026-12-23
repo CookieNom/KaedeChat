@@ -7,6 +7,9 @@ func (b *builder) capacity() {
 	svc := b.service("capacity", "backend")
 	b.network(svc, "broker")
 	svc["user"] = runtimeUser()
+	// Forward SIGTERM to Python during backup instead of waiting for the
+	// full writer timeout before Docker kills the reporter as PID 1.
+	svc["init"] = true
 	svc["read_only"] = true
 	svc["security_opt"] = []string{"no-new-privileges:true"}
 	svc["cap_drop"] = []string{"ALL"}

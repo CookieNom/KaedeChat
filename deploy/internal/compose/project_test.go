@@ -165,6 +165,7 @@ func TestComposeConfig(t *testing.T) {
 			var result struct {
 				Name     string
 				Services map[string]struct {
+					Init        bool
 					Ports       []any
 					Environment settings
 					Secrets     []object
@@ -175,6 +176,9 @@ func TestComposeConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			probe := result.Services["capacity"]
+			if !probe.Init {
+				t.Fatal("capacity reporter needs an init process for prompt backup shutdown")
+			}
 			if len(probe.Secrets) != 1 || probe.Environment["KAEDE_DRAGONFLY_URL_FILE"] == "" || result.Services["worker"].Environment["KAEDE_CAPACITY_PROTECTION_ENABLED"] != "true" {
 				t.Fatal("missing broker-only capacity probe")
 			}
