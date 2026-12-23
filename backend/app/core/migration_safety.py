@@ -49,7 +49,7 @@ IMPORTS = {
 
 def sources(root: Path) -> dict[str, str]:
     return {
-        str(path.relative_to(root)): path.read_text()
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((root / PREFIX).rglob("*.py"))
     }
 
@@ -294,7 +294,7 @@ def online_revisions(previous: str | None, files: dict[str, str]) -> list[str]:
 def migration_plan(previous: str, directory: Path) -> dict[str, object]:
     """Analyze only migrations bundled in this image. Never execute candidate source."""
     files = {
-        PREFIX + path.relative_to(directory).as_posix(): path.read_text()
+        PREFIX + path.relative_to(directory).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted(directory.rglob("*.py"))
     }
     report: dict[str, object] = {
