@@ -118,28 +118,29 @@ type Evidence struct {
 	Checks    map[string]Status `json:"checks"`
 }
 type Request struct {
-	K3sSHA256    string   `json:"k3s_sha256,omitempty"`
-	CiliumSHA256 string   `json:"cilium_sha256,omitempty"`
-	Version      int      `json:"version"`
-	Provider     string   `json:"provider"`
-	Stack        string   `json:"stack"`
-	Stage        string   `json:"stage"`
-	HA           bool     `json:"ha"`
-	Voice        bool     `json:"voice"`
-	ClusterUID   string   `json:"cluster_uid,omitempty"`
-	Namespace    string   `json:"namespace,omitempty"`
-	StorageClass string   `json:"storage_class,omitempty"`
-	Region       string   `json:"region,omitempty"`
-	Size         string   `json:"size,omitempty"`
-	Image        string   `json:"image,omitempty"`
-	Network      string   `json:"network,omitempty"`
-	Subnets      []string `json:"subnets,omitempty"`
-	Gateway      string   `json:"gateway,omitempty"`
-	Firewall     string   `json:"firewall,omitempty"`
-	SSHKey       string   `json:"ssh_key,omitempty"`
-	PodCIDR      string   `json:"pod_cidr,omitempty"`
-	ServiceCIDR  string   `json:"service_cidr,omitempty"`
-	Resources    []Node   `json:"resources,omitempty"`
+	Addressing   *Addressing `json:"addressing,omitempty"`
+	K3sSHA256    string      `json:"k3s_sha256,omitempty"`
+	CiliumSHA256 string      `json:"cilium_sha256,omitempty"`
+	Version      int         `json:"version"`
+	Provider     string      `json:"provider"`
+	Stack        string      `json:"stack"`
+	Stage        string      `json:"stage"`
+	HA           bool        `json:"ha"`
+	Voice        bool        `json:"voice"`
+	ClusterUID   string      `json:"cluster_uid,omitempty"`
+	Namespace    string      `json:"namespace,omitempty"`
+	StorageClass string      `json:"storage_class,omitempty"`
+	Region       string      `json:"region,omitempty"`
+	Size         string      `json:"size,omitempty"`
+	Image        string      `json:"image,omitempty"`
+	Network      string      `json:"network,omitempty"`
+	Subnets      []string    `json:"subnets,omitempty"`
+	Gateway      string      `json:"gateway,omitempty"`
+	Firewall     string      `json:"firewall,omitempty"`
+	SSHKey       string      `json:"ssh_key,omitempty"`
+	PodCIDR      string      `json:"pod_cidr,omitempty"`
+	ServiceCIDR  string      `json:"service_cidr,omitempty"`
+	Resources    []Node      `json:"resources,omitempty"`
 }
 type Input struct {
 	Request  Request  `json:"request"`
@@ -358,28 +359,14 @@ func (i Input) Review() (Report, error) {
 		if !digest.MatchString(r.K3sSHA256) || !digest.MatchString(r.CiliumSHA256) {
 			return Report{}, errors.New("pin the staged K3s binary and Cilium chart digests")
 		}
-		for _, node := range e.Inventory {
-			if !netip.MustParseAddr(node.Addresses[0]).Is4() {
-				return Report{}, errors.New("K3s bootstrap requires IPv4 node addresses")
-			}
-		}
-		if err := validateCIDRs([]string{r.PodCIDR}, []string{r.ServiceCIDR}, nil); err != nil {
+		if err := r.validateAddressing(e.Inventory); err != nil {
 			return Report{}, err
 		}
-		for _, node := range e.Inventory {
-			for _, ip := range node.Addresses {
-				for _, cidr := range []string{r.PodCIDR, r.ServiceCIDR} {
-					if netip.MustParsePrefix(cidr).Contains(netip.MustParseAddr(ip)) {
-						return Report{}, errors.New("node address overlaps pod or service range")
-					}
-				}
-			}
+		if r.Addressing != nil && r.Addressing.ULA != "" {
+			check("dual_stack", e.Checks["dual_stack"])
 		}
 		for _, key := range []string{"clean_hosts", "k3s_binary", "cilium", "recovery"} {
 			check(key, e.Checks[key])
-		}
-		if !netip.MustParsePrefix(r.PodCIDR).Addr().Is4() || !netip.MustParsePrefix(r.ServiceCIDR).Addr().Is4() {
-			return Report{}, errors.New("new K3s bootstrap requires IPv4 service and pod ranges")
 		}
 		result.Resources = len(e.Inventory)
 	}

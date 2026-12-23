@@ -579,6 +579,14 @@ contents in the JSON. Select an existing stack in the matching
 `kaede-provision` or `kaede-platform` project via `PULUMI_BACKEND_URL`. Store
 its encrypted state and recovery material outside the managed cluster.
 
+For a new cluster, use `kaedectl infra network --reserved 10.0.0.0/16`
+with the actual occupied LAN, VPN and cloud ranges. Add `--dual-stack`
+once during initial allocation if every node has an IPv6 address. Preserve
+the generated `addressing`, `pod_cidr` and `service_cidr` in the request.
+The generated ULA belongs to this installation. Keep existing clusters on
+their working ranges. Test public IPv6 separately before publishing AAAA
+records.
+
 For host bootstrap, use stage `platform` and an independently verified
 `observed.inventory`. Each node needs a unique name, SSH user, public
 `host_key` in OpenSSH format without a comment, IP addresses, /dev disk paths,

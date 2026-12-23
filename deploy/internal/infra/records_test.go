@@ -160,3 +160,28 @@ func TestRejectUnverifiedHelper(t *testing.T) {
 		t.Fatalf("unsigned program reached execution %v", err)
 	}
 }
+
+func TestDualStackProposal(t *testing.T) {
+	r, err := ProposeNetwork(true, 23, []string{"192.168.0.0/16"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	pods, services, id := r.Networks()
+	if id != 23 || !strings.Contains(pods, ",fd") || !strings.Contains(services, ",fd") || !strings.HasSuffix(services, "/112") {
+		t.Fatal("incomplete dual-stack allocation")
+	}
+	node := host(t, 1)
+	if err = r.validateAddressing([]Node{node}); err == nil {
+		t.Fatal("missing node IPv6 accepted")
+	}
+	node.Addresses = append(node.Addresses, "2001:db8::1")
+	if err = r.validateAddressing([]Node{node}); err != nil {
+		t.Fatal(err)
+	}
+	for _, reserved := range []string{r.Addressing.ULA, "10.240.1.0/24", "10.101.1.0/24", "10.201.0.0/16"} {
+		r.Addressing.Reserved = []string{reserved}
+		if err = r.validateAddressing(nil); err == nil {
+			t.Fatal("overlap accepted")
+		}
+	}
+}

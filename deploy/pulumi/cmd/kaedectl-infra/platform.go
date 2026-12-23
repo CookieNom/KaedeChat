@@ -39,11 +39,17 @@ func bootstrap(r infra.Request, node infra.Node, primary string) string {
 	first := node.Addresses[0] == primary
 	server := slices.Contains(node.Roles, "server")
 	unit := "k3s-agent"
+	pods, services, clusterID := r.Networks()
+	dual := r.Addressing != nil && r.Addressing.ULA != ""
+	address := node.Addresses[0]
+	if dual {
+		address += "," + node.Addresses[1]
+	}
 	var config strings.Builder
-	fmt.Fprintf(&config, "node-name: %s\nnode-ip: %s\n", node.Name, node.Addresses[0])
+	fmt.Fprintf(&config, "node-name: %s\nnode-ip: %s\n", node.Name, address)
 	if server {
 		unit = "k3s"
-		fmt.Fprintf(&config, "cluster-cidr: %s\nservice-cidr: %s\n", r.PodCIDR, r.ServiceCIDR)
+		fmt.Fprintf(&config, "cluster-cidr: %s\nservice-cidr: %s\n", pods, services)
 		config.WriteString("flannel-backend: none\ndisable-network-policy: true\ndisable-kube-proxy: true\ndisable: [traefik, servicelb]\nsecrets-encryption: true\n")
 		if first && r.HA {
 			config.WriteString("cluster-init: true\n")
@@ -71,9 +77,9 @@ grep -q '^K10[0-9a-f]\{64\}::' /etc/rancher/k3s/join
 	script += "systemctl enable --now " + unit + " >/dev/null\n"
 	if first {
 		script += fmt.Sprintf(`export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-helm install cilium /opt/kaede/cilium.tgz --namespace kube-system --set kubeProxyReplacement=true --set k8sServiceHost=%s --set k8sServicePort=6443 --set ipam.mode=kubernetes --wait --timeout=10m >/dev/null
+helm install cilium /opt/kaede/cilium.tgz --namespace kube-system --set kubeProxyReplacement=true --set k8sServiceHost=%s --set k8sServicePort=6443 --set ipam.mode=kubernetes --set gatewayAPI.enabled=false --set operator.replicas=1 --set cluster.id=%d --set cluster.name=%s --set ipv6.enabled=%t --wait --timeout=10m >/dev/null
 /usr/local/bin/k3s kubectl wait node/%s --for=condition=Ready --timeout=5m >/dev/null
-`, primary, node.Name)
+`, primary, clusterID, r.Stack, dual, node.Name)
 	}
 	return script
 }
@@ -110,6 +116,14 @@ func platform(ctx *p.Context, in infra.Input) error {
 		}
 		previous, err = remote(ctx, first, "verify-"+node.Name, "/usr/local/bin/k3s kubectl wait node/"+node.Name+" --for=condition=Ready --timeout=5m", nil, joined)
 		if err != nil {
+			return err
+		}
+	}
+	if in.Request.HA {
+		script := fmt.Sprintf(`echo "%s  /opt/kaede/cilium.tgz" | sha256sum -c - >/dev/null
+export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
+helm upgrade cilium /opt/kaede/cilium.tgz --namespace kube-system --reuse-values --set operator.replicas=2 --wait --timeout=10m >/dev/null`, in.Request.CiliumSHA256)
+		if _, err = remote(ctx, first, "scale-cilium-operator", script, nil, previous); err != nil {
 			return err
 		}
 	}
