@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import anyio
 import httpx
@@ -1068,3 +1068,84 @@ async def test_video_announcement_only_reaches_upgraded_peers_and_updates_once(
         await announce("origin.example")
         assert asset.variants == {"poster": {}, "h264": {"size": 120, "content_type": "video/mp4"}}
         publish.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_guild_page_media_rechecks_after_remote_authorization(monkeypatch):
+    """A cached image must not outlive a revoked channel grant."""
+    from datetime import UTC, datetime, timedelta
+    from urllib.parse import parse_qsl, urlsplit
+
+    from fastapi import Response
+
+    from app.core.types import EntityRef
+    from app.db.models import Channel
+    from app.federation import guild_pages
+    from app.federation.dm_history import history_media_path
+
+    from .test_settings import settings
+
+    configured = settings()
+    path = history_media_path(
+        configured,
+        conversation_ref=(1, "home.example"),
+        message_ref=(2, "home.example"),
+        attachment_ref=(3, "files.example"),
+        guild_channel=True,
+    )
+    params = dict(parse_qsl(urlsplit(path).query))
+    channel = Channel(id=1, origin_domain="home.example", guild_id=10, guild_domain="home.example")
+    cached = RemoteMediaCache(
+        origin_domain="files.example",
+        attachment_id=3,
+        variant="original",
+        object_key="remote/3",
+        size=128,
+        content_type="image/png",
+        scan_status="clean",
+        expires_at=datetime.now(UTC) + timedelta(hours=1),
+    )
+
+    async def get(model, key, **kwargs):
+        if model is Channel:
+            return channel
+        if model is RemoteMediaCache:
+            return cached
+        return None
+
+    session = SimpleNamespace(get=get, scalar=AsyncMock(return_value=None), commit=AsyncMock())
+    access = SimpleNamespace(channel=channel, guild=SimpleNamespace(origin_domain="home.example"))
+    monkeypatch.setattr(media_api, "load_channel_access", AsyncMock(return_value=access))
+    monkeypatch.setattr(media_api, "signed_request", AsyncMock(return_value=httpx.Response(204)))
+    presign = Mock(return_value="https://objects.example/signed")
+    monkeypatch.setattr(media_api.S3Storage, "presign", presign)
+    allowed = [{"id": "2", "attachments": [{"id": "3", "origin_domain": "files.example"}]}]
+    monkeypatch.setattr(
+        guild_pages,
+        "read_gap",
+        AsyncMock(side_effect=[allowed, HTTPException(status_code=403), allowed, allowed]),
+    )
+
+    async def fetch():
+        return await media_api.authorized_guild_history_media(
+            EntityRef("1@home.example"),
+            EntityRef("2@home.example"),
+            EntityRef("3@files.example"),
+            Response(),
+            expires=int(params["expires"]),
+            token=params["token"],
+            variant="original",
+            auth=SimpleNamespace(user=SimpleNamespace(id=9, origin_domain=configured.domain)),
+            session=session,
+            redis=object(),
+            settings=configured,
+        )
+
+    with pytest.raises(HTTPException) as revoked:
+        await fetch()
+    assert revoked.value.status_code == 403
+    presign.assert_not_called()
+    response = await fetch()
+    assert response.status_code == 302
+    assert response.headers["Cache-Control"] == "private, no-store"
+    presign.assert_called_once()

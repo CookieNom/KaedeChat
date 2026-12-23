@@ -1258,6 +1258,16 @@ Local rows remain readable during outages. An incomplete response carries
 `history_page_error_code=FEDERATED_GUILD_HISTORY_UNAVAILABLE` on the oldest
 local row or returns 503 with that code when the requested gap has no local rows.
 
+For remote attachments the receiver generates its own same-origin
+`/api/v1/channels/{channel}/history-media/{message}/{attachment}/{variant}`
+link. Before retrieval and again before issuing a temporary object URL, it
+rechecks the member's access and the exact file reference on the guild home.
+The separate signed media authorization and fetch requests carry
+`guild_history=true`, the channel as the conversation reference, the message
+and the requester. Existing scan, deletion and remote object quota checks
+apply. Cache hits also require fresh permission. A page never reinstates
+message or attachment rows on the receiver.
+
 ## 6. Direct messages
 
 Relationship state is stored independently at each user's home. Cross-instance
