@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"sort"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
@@ -106,42 +105,10 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		plan.Services = p.Services
 		return plan, nil
 	}
-	if f.subnets != "" || f.port != 0 || f.publicTLS || f.gateway != "" {
-		return plan, errors.New("Community edge options cannot apply to Kubernetes")
-	}
-	var client *kubernetes.Client
-	if f.cluster != "" {
-		raw, err := os.ReadFile(f.cluster)
-		if err != nil {
-			return plan, err
-		}
-		var t kubernetes.Target
-		if json.Unmarshal(raw, &t) != nil || f.namespace != "" && f.namespace != t.Namespace {
-			return plan, errors.New("invalid or mismatched Kubernetes target")
-		}
-		if s.Config.ClusterUID != "" && (t.ClusterUID != s.Config.ClusterUID || t.Namespace != s.Config.Settings["KAEDE_NAMESPACE"]) {
-			return plan, errors.New("cluster or namespace differs from the saved installation")
-		}
-		if !filepath.IsAbs(t.Kubeconfig) && t.Kubeconfig != "" {
-			t.Kubeconfig = filepath.Join(filepath.Dir(f.cluster), t.Kubeconfig)
-		}
-		f.namespace = t.Namespace
-		client, err = kubernetes.Connect(ctx, t)
-		if err != nil {
-			return plan, err
-		}
-	}
-	if f.namespace == "" {
-		f.namespace = s.Config.Settings["KAEDE_NAMESPACE"]
-	}
-	if f.namespace == "" {
-		return plan, errors.New("select a namespace or a pinned cluster")
-	}
-	list, err := render.KubernetesWithFiles(s, render.Options{Namespace: f.namespace, Backend: images["backend"], Frontend: images["frontend"], Images: images, Development: plan.Profile == "development"})
+	client, items, err := f.kubernetes(ctx, s, images)
 	if err != nil {
 		return plan, err
 	}
-	items := list["items"].([]kubernetes.Object)
 	for _, item := range items {
 		switch item["kind"] {
 		case "Deployment", "StatefulSet", "Job":
@@ -154,10 +121,15 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		if err != nil {
 			return plan, err
 		}
+		var saved []kubernetes.Object
 		if installed != nil {
-			return plan, errors.New("existing release requires a verified previous inventory before upgrade")
+			digest, err := kubernetes.Fingerprint(items)
+			if err != nil || installed["inventory"] != digest {
+				return plan, errors.New("existing release requires a verified previous inventory before upgrade")
+			}
+			saved = items
 		}
-		plan.Changes, err = client.Preview(ctx, nil, items)
+		plan.Changes, err = client.Preview(ctx, saved, items)
 		if err != nil {
 			return plan, err
 		}
@@ -194,4 +166,39 @@ func (o *options) plan() *cobra.Command {
 		}}
 	flags.bind(cmd)
 	return cmd
+}
+
+func (f targetFlags) kubernetes(ctx context.Context, s *config.Snapshot, images map[string]string) (*kubernetes.Client, []kubernetes.Object, error) {
+	if f.subnets != "" || f.port != 0 || f.publicTLS || f.gateway != "" {
+		return nil, nil, errors.New("Community edge options cannot apply to Kubernetes")
+	}
+	var client *kubernetes.Client
+	if f.cluster != "" {
+		var err error
+		client, err = kubernetes.OpenTarget(ctx, f.cluster)
+		if err != nil {
+			return nil, nil, err
+		}
+		t := client.Target()
+		if f.namespace != "" && f.namespace != t.Namespace {
+			return nil, nil, errors.New("mismatched Kubernetes namespace")
+		}
+		if s.Config.ClusterUID != "" && (t.ClusterUID != s.Config.ClusterUID || t.Namespace != s.Config.Settings["KAEDE_NAMESPACE"]) {
+			return nil, nil, errors.New("cluster or namespace differs from the saved installation")
+		}
+		f.namespace = t.Namespace
+	}
+	if f.namespace == "" {
+		f.namespace = s.Config.Settings["KAEDE_NAMESPACE"]
+	}
+	if f.namespace == "" {
+		return nil, nil, errors.New("select a namespace or a pinned cluster")
+	}
+	list, err := render.KubernetesWithFiles(s, render.Options{Namespace: f.namespace, Backend: images["backend"], Frontend: images["frontend"], Images: images, Development: s.Config.Profile == "development"})
+	if err != nil {
+		return nil, nil, err
+	}
+	items := list["items"].([]kubernetes.Object)
+
+	return client, items, nil
 }

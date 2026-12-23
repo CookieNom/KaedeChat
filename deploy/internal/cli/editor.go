@@ -60,7 +60,7 @@ func (o *options) home(cmd *cobra.Command, _ []string) error {
 	if err != nil {
 		return err
 	}
-	if err = o.inspect(cmd, false); err != nil {
+	if err = o.inspect(cmd, false, ""); err != nil {
 		return err
 	}
 	action, err := u.Choose(s.Config.Domain+"   "+s.Config.Profile, "Review your installation or manage its configuration.", "Configure", "Review changes", "Run diagnostics", "Exit")
@@ -73,7 +73,7 @@ func (o *options) home(cmd *cobra.Command, _ []string) error {
 	case 1:
 		return o.showSettings(cmd, s)
 	case 2:
-		return o.inspect(cmd, true)
+		return o.inspect(cmd, true, "")
 	}
 	return nil
 }

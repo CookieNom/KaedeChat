@@ -56,3 +56,15 @@ func TestRejectCrossNamespace(t *testing.T) {
 		t.Fatal("cross-namespace workload accepted")
 	}
 }
+
+func TestEmptyIngressIsOmittedByAPI(t *testing.T) {
+	empty := Object{"podSelector": Object{}, "ingress": []any{}}
+	live := Object{"podSelector": Object{}}
+	if !projected(empty, live) {
+		t.Fatal("empty ingress reported as drift")
+	}
+	live["ingress"] = []any{Object{}}
+	if projected(empty, live) {
+		t.Fatal("unexpected allow rule ignored")
+	}
+}

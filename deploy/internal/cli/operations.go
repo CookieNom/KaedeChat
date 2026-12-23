@@ -1,12 +1,14 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
 	"github.com/spf13/cobra"
 )
 
@@ -23,7 +25,43 @@ func (o *options) deploy() *cobra.Command {
 				return err
 			}
 			if s.Config.Profile != "community" {
-				return errors.New("Kubernetes rollout requires a pinned cluster and release inventory")
+				client, items, err := f.kubernetes(cmd.Context(), s, images)
+				if err != nil {
+					return err
+				}
+				if client == nil {
+					return errors.New("Kubernetes rollout requires --cluster with the pinned target")
+				}
+				digest, err := kubernetes.Fingerprint(items)
+				if err != nil {
+					return err
+				}
+				version := f.version
+				if f.local != "" {
+					version = "local"
+				}
+				d := config.Deployment{Revision: s.Revision, Version: version, Profile: s.Config.Profile, Digest: digest, Phase: "kubernetes", Project: client.Identity()}
+				for _, pending := range []bool{false, true} {
+					old, err := config.ReadDeployment(o.path, pending)
+					if err != nil {
+						return err
+					}
+					if old != nil && (old.Project != d.Project || old.Profile != d.Profile || old.Digest != digest) {
+						return errors.New("deployment target or inventory changed, reconcile the previous release first")
+					}
+				}
+				record := map[string]string{"revision": s.Revision, "version": version, "backend": images["backend"], "frontend": images["frontend"]}
+				if err = d.Record(o.path); err != nil {
+					return err
+				}
+				if err = client.Install(cmd.Context(), items, record); err != nil {
+					return err
+				}
+				d.Phase = ""
+				if err = d.Record(o.path); err != nil {
+					return err
+				}
+				return o.report(cmd, s, "Deployed")
 			}
 			if f.cluster != "" || f.namespace != "" {
 				return errors.New("Kubernetes options cannot apply to Community")
@@ -59,7 +97,7 @@ type summary struct {
 	Issues     []string                   `json:"issues,omitempty"`
 }
 
-func (o *options) inspect(cmd *cobra.Command, diagnose bool) error {
+func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) error {
 	s, err := config.Open(o.path)
 	if err != nil {
 		return err
@@ -78,11 +116,38 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool) error {
 	if state.Operation != nil {
 		state.Issues = append(state.Issues, "Interrupted during "+state.Operation.Phase+". Verify services before retrying the same release.")
 	}
+	var p interface {
+		Ready(context.Context) bool
+		Probe(context.Context, string) (json.RawMessage, error)
+	}
 	if d != nil && d.Profile == "community" {
-		p, err := compose.Installed(o.path, *d)
+		if cluster != "" {
+			return errors.New("Kubernetes target cannot apply to Community")
+		}
+		p, err = compose.Installed(o.path, *d)
 		if err != nil {
 			return err
 		}
+	} else if d != nil && cluster != "" {
+		client, err := kubernetes.OpenTarget(cmd.Context(), cluster)
+		if err != nil {
+			return err
+		}
+		if d.Project != client.Identity() {
+			return errors.New("target differs from installed cluster or namespace")
+		}
+		current, err := client.Release(cmd.Context())
+		if err != nil {
+			return err
+		}
+		if current["inventory"] != d.Digest || current["revision"] != d.Revision {
+			return errors.New("cluster release differs from recorded deployment")
+		}
+		p = client
+	} else if d != nil && diagnose {
+		return errors.New("supply --cluster for Kubernetes diagnostics")
+	}
+	if p != nil {
 		ready := p.Ready(cmd.Context())
 		state.Ready = &ready
 		if !ready {
@@ -131,8 +196,14 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool) error {
 	return nil
 }
 func (o *options) status() *cobra.Command {
-	return &cobra.Command{Use: "status", Short: "Check the saved and deployed revisions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, false) }}
+	var cluster string
+	cmd := &cobra.Command{Use: "status", Short: "Check the saved and deployed revisions", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, false, cluster) }}
+	cmd.Flags().StringVar(&cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
+	return cmd
 }
 func (o *options) doctor() *cobra.Command {
-	return &cobra.Command{Use: "doctor", Short: "Check API readiness, replica budgets, workers and scanners", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, true) }}
+	var cluster string
+	cmd := &cobra.Command{Use: "doctor", Short: "Check API readiness, replica budgets, workers and scanners", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, true, cluster) }}
+	cmd.Flags().StringVar(&cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
+	return cmd
 }

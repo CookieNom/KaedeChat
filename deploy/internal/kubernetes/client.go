@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
@@ -85,4 +86,60 @@ func (c *Client) Release(ctx context.Context) (map[string]string, error) {
 		}
 	}
 	return cm.Data, nil
+}
+
+func OpenTarget(ctx context.Context, path string) (*Client, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	data, err := os.ReadFile(abs)
+	if err != nil {
+		return nil, err
+	}
+	var t Target
+	if json.Unmarshal(data, &t) != nil {
+		return nil, errors.New("invalid Kubernetes target")
+	}
+	if !filepath.IsAbs(t.Kubeconfig) && t.Kubeconfig != "" {
+		t.Kubeconfig = filepath.Join(filepath.Dir(abs), t.Kubeconfig)
+	}
+	return Connect(ctx, t)
+}
+
+func (c *Client) Target() Target { return c.target }
+
+// Identity binds the local operation journal to the same namespace even when
+// the operator moves the kubeconfig or renames the context.
+func (c *Client) Identity() string { return c.target.ClusterUID + "/" + c.target.Namespace }
+
+func (c *Client) Ready(ctx context.Context) bool {
+	if c.verify(ctx) != nil {
+		return false
+	}
+	var api struct {
+		Metadata struct{ Generation int64 }
+		Status   struct {
+			ObservedGeneration int64
+			ReadyReplicas      int
+		}
+	}
+	ok, err := c.get(ctx, "deployment", "api", &api)
+	return err == nil && ok && api.Status.ObservedGeneration >= api.Metadata.Generation && api.Status.ReadyReplicas > 0
+}
+
+func (c *Client) Probe(ctx context.Context, name string) (json.RawMessage, error) {
+	switch name {
+	case "replica-usage", "worker-status", "scanner-status":
+	default:
+		return nil, errors.New("unknown diagnostic")
+	}
+	if err := c.verify(ctx); err != nil {
+		return nil, err
+	}
+	data, err := c.run(ctx, nil, "exec", "deployment/api", "--", "kaede", name)
+	if len(data) > 8<<20 || !json.Valid(data) {
+		return nil, errors.New("diagnostic unavailable")
+	}
+	return data, err
 }

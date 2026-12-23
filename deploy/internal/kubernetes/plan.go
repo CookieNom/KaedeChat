@@ -86,8 +86,14 @@ func projected(want, live any) bool {
 		if !ok {
 			return false
 		}
+		// NetworkPolicySpec omits empty rule lists when read back.
 		for key, value := range v {
 			actual, present := got[key]
+			if !present && (key == "ingress" || key == "egress") && v["podSelector"] != nil {
+				if rules, ok := value.([]any); ok && len(rules) == 0 {
+					continue
+				}
+			}
 			if !present || !projected(value, actual) {
 				return false
 			}
