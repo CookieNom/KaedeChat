@@ -52,6 +52,25 @@ func TestChannelPersistsFloorAndRevocations(t *testing.T) {
 	if err := check(m); err != nil {
 		t.Fatal(err)
 	}
+	prior := m
+	prior.Version = "1.9.0"
+	prior.Digest = hash([]byte("prior"))
+	prior.Revoked = map[string]bool{}
+	installed := m
+	installed.Version = "1.10.0"
+	installed.Revoked = map[string]bool{}
+	policy := Policy{Installer: "1.0.0"}
+	if err := ObserveTransition(path, &installed, &prior, true, policy); err != nil {
+		t.Fatal(err)
+	}
+	if check(installed) == nil {
+		t.Fatal("rollback lowered the channel floor")
+	}
+	prior.Artifacts = map[string]string{"kaede.schema.json": digest, "helper": denied}
+	if ObserveTransition(path, &installed, &prior, true, policy) == nil {
+		t.Fatal("manual rollback bypassed saved withdrawal")
+	}
+
 }
 
 func TestTimerRestrictsDurationsAndEscapesPaths(t *testing.T) {

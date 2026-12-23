@@ -139,6 +139,31 @@ func (m Mirror) Fetch(ctx context.Context, dir, version string, policy Policy) (
 // Observe is called under the installation lock. A deliberate application
 // rollback cannot also roll back the security state of the release channel.
 func Observe(configPath, installed string, m *Manifest) error {
+	return observe(configPath, installed, m, false)
+}
+
+// ObserveTransition checks both signed releases against every withdrawal
+// known locally. A manual rollback can target an older release without
+// lowering the minimum version for future automatic updates.
+func ObserveTransition(path string, installed, candidate *Manifest, rollback bool, policy Policy) error {
+	newer, other := candidate, installed
+	if rollback {
+		newer, other = installed, candidate
+	}
+	for digest := range other.Revoked {
+		newer.Revoked[digest] = true
+	}
+	if err := observe(path, installed.Version, newer, rollback); err != nil {
+		return err
+	}
+	policy.Revoked = newer.Revoked
+	if policy.Revoked[other.Digest] || policy.Revoked[other.ChannelDigest] || other.Check(policy) != nil {
+		return errors.New("transition includes a withdrawn release or artifact")
+	}
+	return nil
+}
+
+func observe(configPath, installed string, m *Manifest, rollback bool) error {
 	path := filepath.Join(filepath.Dir(configPath), ".kaede", "state", "channel.json")
 	var seen struct {
 		Version string          `json:"version"`
@@ -147,7 +172,7 @@ func Observe(configPath, installed string, m *Manifest) error {
 	}
 	raw, err := os.ReadFile(path)
 	if err == nil {
-		if json.Unmarshal(raw, &seen) != nil || !sha256hex.MatchString(seen.Digest) || seen.Revoked == nil || !atLeast(m.Version, seen.Version) || m.Version == seen.Version && seen.Digest != m.Digest {
+		if json.Unmarshal(raw, &seen) != nil || !sha256hex.MatchString(seen.Digest) || seen.Revoked == nil || (!rollback && !atLeast(m.Version, seen.Version)) || m.Version == seen.Version && seen.Digest != m.Digest {
 			return errors.New("stale or conflicting signed channel")
 		}
 	} else if !os.IsNotExist(err) {
@@ -168,7 +193,10 @@ func Observe(configPath, installed string, m *Manifest) error {
 	if err = m.Check(Policy{Installer: "999999999.999999999.999999999", Revoked: m.Revoked}); err != nil {
 		return err
 	}
-	seen.Version, seen.Digest, seen.Revoked = m.Version, m.Digest, m.Revoked
+	if seen.Version == "" || atLeast(m.Version, seen.Version) {
+		seen.Version, seen.Digest = m.Version, m.Digest
+	}
+	seen.Revoked = m.Revoked
 	f, err := os.CreateTemp(filepath.Dir(path), ".channel-*")
 	if err != nil {
 		return err
