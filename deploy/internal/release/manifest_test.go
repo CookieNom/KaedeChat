@@ -1,0 +1,49 @@
+package release
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestReleaseMetadata(t *testing.T) {
+	prev := []byte("installed manifest")
+	digest := hash([]byte("schema"))
+	image := "ghcr.io/cookienom/kaedechat/backend@sha256:" + hash([]byte("image"))
+	policy := Policy{Installer: "1.10.0"}
+	m := Manifest{Format: 1, Version: "1.12.0", Source: strings.Repeat("f", 40), MinimumInstaller: "1.9.0", MinimumUpgrade: "1.2.3",
+		Images: map[string]string{"backend": image, "frontend": image}, SettingsSHA256: digest, MigrationSHA256: hash(prev),
+		Paths: []MigrationPath{{hash(prev), hash(prev), []string{}}}, Artifacts: map[string]string{"kaede.schema.json": digest}}
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = decodeManifest(data, m.Version, policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = decodeManifest(data, "1.11.0", policy); err == nil {
+		t.Fatal("wrong release accepted")
+	}
+	if m.Check(Policy{Installer: "1.8.9"}) == nil {
+		t.Fatal("old installer accepted")
+	}
+	if m.Check(Policy{Installer: policy.Installer, Revoked: map[string]bool{hash([]byte("image")): true}}) == nil {
+		t.Fatal("revoked image accepted")
+	}
+	if m.VerifyAsset("kaede.schema.json", []byte("changed")) == nil {
+		t.Fatal("changed asset accepted")
+	}
+	report := []byte(`{"version":1,"baseline_sha256":"` + hash(prev) + `","target_sha256":"` + hash(prev) + `","revisions":[],"mode":"online","reason":""}`)
+	if err := m.UpgradePath("1.10.0", prev, report); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"1.2.2", "1.12.0", "1.13.0", "not-version"} {
+		if m.UpgradePath(bad, prev, report) == nil {
+			t.Fatal("accepted invalid upgrade path")
+		}
+	}
+	m.Images["backend"] = "registry.example/backend:latest"
+	if m.Check(policy) == nil {
+		t.Fatal("accepted mutable image")
+	}
+}

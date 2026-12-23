@@ -1,0 +1,179 @@
+package release
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"time"
+)
+
+// Manifest is the signed contract between server-release.yml and kaedectl.
+// Versions are stable server tags without the server-v prefix.
+type Manifest struct {
+	Format           int               `json:"format"`
+	Version          string            `json:"version"`
+	Source           string            `json:"source"`
+	MinimumInstaller string            `json:"minimum_installer"`
+	MinimumUpgrade   string            `json:"minimum_upgrade"`
+	Images           map[string]string `json:"images"`
+	Artifacts        map[string]string `json:"artifacts"`
+	SettingsSHA256   string            `json:"settings_sha256"`
+	MigrationSHA256  string            `json:"migration_sha256"`
+	Paths            []MigrationPath   `json:"paths"`
+}
+
+type Policy struct {
+	Installer string
+	Revoked   map[string]bool
+}
+
+var stable = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
+var sha256hex = regexp.MustCompile(`^[a-f0-9]{64}$`)
+var source = regexp.MustCompile(`^[a-f0-9]{40}$`)
+var artifact = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]*$`)
+var imageRef = regexp.MustCompile(`^[a-z0-9][a-z0-9.:/_-]*@sha256:([0-9a-f]{64})$`)
+
+func atLeast(version, minimum string) bool {
+	if !stable.MatchString(version) || !stable.MatchString(minimum) {
+		return false
+	}
+	var a, b [3]int
+	fmt.Sscanf(version, "%d.%d.%d", &a[0], &a[1], &a[2])
+	fmt.Sscanf(minimum, "%d.%d.%d", &b[0], &b[1], &b[2])
+	for i := range a {
+		if a[i] != b[i] {
+			return a[i] > b[i]
+		}
+	}
+	return true
+}
+
+func (m Manifest) Check(policy Policy) error {
+	if m.Format != 1 || !source.MatchString(m.Source) || !atLeast(m.Version, m.MinimumUpgrade) || !atLeast(policy.Installer, m.MinimumInstaller) {
+		return errors.New("unsupported release or installer version")
+	}
+	if !sha256hex.MatchString(m.MigrationSHA256) || !sha256hex.MatchString(m.SettingsSHA256) || m.Artifacts["kaede.schema.json"] != m.SettingsSHA256 {
+		return errors.New("missing migration or settings metadata")
+	}
+	if m.Images["backend"] == "" || m.Images["frontend"] == "" {
+		return errors.New("missing application images")
+	}
+	for key, image := range m.Images {
+		matches := imageRef.FindStringSubmatch(image)
+		if !artifact.MatchString(key) || len(matches) != 2 || policy.Revoked[matches[1]] {
+			return errors.New("unpinned or withdrawn release image")
+		}
+	}
+	for name, digest := range m.Artifacts {
+		if !artifact.MatchString(name) || !sha256hex.MatchString(digest) || policy.Revoked[digest] {
+			return errors.New("invalid or withdrawn release asset")
+		}
+	}
+	seen := map[string]bool{}
+	for _, p := range m.Paths {
+		if !sha256hex.MatchString(p.Baseline) || seen[p.Baseline] || p.Target != m.MigrationSHA256 || p.Revisions == nil {
+			return errors.New("inconsistent migration paths")
+		}
+		seen[p.Baseline] = true
+		ids := map[string]bool{}
+		for _, id := range p.Revisions {
+			if !artifact.MatchString(id) || ids[id] {
+				return errors.New("invalid migration chain")
+			}
+			ids[id] = true
+		}
+	}
+	return nil
+}
+
+// Verify reads the manifest exactly once and supplies those same bytes to the
+// verifier. The signer and expected tag are independent of untrusted metadata.
+func Verify(ctx context.Context, path, version string, policy Policy) (*Manifest, error) {
+	if !stable.MatchString(version) {
+		return nil, errors.New("expected a stable server version")
+	}
+	raw, err := limitedFile(path, 8<<20)
+	if err != nil {
+		return nil, err
+	}
+	if policy.Revoked[hash(raw)] {
+		return nil, errors.New("withdrawn release manifest")
+	}
+	bundle, err := limitedFile(path+".sigstore.json", 2<<20)
+	if err != nil {
+		return nil, err
+	}
+	dir, err := os.MkdirTemp("", "kaede-verify-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	blob := filepath.Join(dir, "release.json")
+	if err = os.WriteFile(blob, raw, 0600); err != nil {
+		return nil, err
+	}
+	if err = os.WriteFile(blob+".bundle", bundle, 0600); err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	identity := "https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@refs/tags/server-v" + version
+	cmd := exec.CommandContext(ctx, "cosign", "verify-blob", "--bundle", blob+".bundle", "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com", blob)
+	if err = cmd.Run(); err != nil {
+		return nil, errors.New("release signature verification failed, check cosign and the expected server version")
+	}
+	return decodeManifest(raw, version, policy)
+}
+
+func limitedFile(path string, limit int64) ([]byte, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, limit+1))
+	if err != nil || int64(len(data)) > limit || len(data) == 0 {
+		return nil, errors.New("invalid release metadata size")
+	}
+	return data, nil
+}
+
+func decodeManifest(raw []byte, version string, policy Policy) (*Manifest, error) {
+	var m Manifest
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.DisallowUnknownFields()
+	if dec.Decode(&m) != nil || dec.Decode(new(any)) != io.EOF || m.Version != version {
+		return nil, errors.New("unexpected server release manifest")
+	}
+	if err := m.Check(policy); err != nil {
+		return nil, err
+	}
+	return &m, nil
+}
+
+func (m Manifest) UpgradePath(installed string, previous, report []byte) error {
+	if !atLeast(installed, m.MinimumUpgrade) || atLeast(installed, m.Version) {
+		return errors.New("unsupported upgrade source or downgrade")
+	}
+	for _, p := range m.Paths {
+		if p.Baseline == hash(previous) {
+			return p.CheckOnline(previous, report)
+		}
+	}
+	return errors.New("no signed migration path from this installation")
+}
+
+func (m Manifest) VerifyAsset(name string, content []byte) error {
+	if !artifact.MatchString(name) || !strings.EqualFold(m.Artifacts[name], hash(content)) {
+		return errors.New("missing asset or checksum mismatch")
+	}
+	return nil
+}

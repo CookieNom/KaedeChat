@@ -22,6 +22,7 @@ type object = map[string]any
 type settings = map[string]string
 
 type Options struct {
+	Images                                                                   map[string]string
 	Namespace, Backend, Frontend, StorageClass, StorageSize, ImagePullSecret string
 	Development, DisableReload                                               bool
 	EdgePort, APIPort                                                        int
@@ -208,7 +209,23 @@ type rendered struct{ spec, pod, container object }
 
 func (r *renderer) add(w workload) rendered {
 	name := w.name
-	c := object{"name": name, "image": cmp.Or(w.image, images[name]), "imagePullPolicy": "IfNotPresent", "resources": object{"requests": object{"cpu": "25m", "memory": "64Mi"}}}
+	image := cmp.Or(w.image, images[name])
+	if r.Images != nil {
+		key := name
+		switch image {
+		case r.Backend:
+			key = "backend"
+		case r.Frontend:
+			key = "frontend"
+		case images["caddy"]:
+			key = "caddy"
+		}
+		image = r.Images[key]
+		if image == "" {
+			r.err = fmt.Errorf("release is missing the %s image", key)
+		}
+	}
+	c := object{"name": name, "image": image, "imagePullPolicy": "IfNotPresent", "resources": object{"requests": object{"cpu": "25m", "memory": "64Mi"}}}
 	if len(w.command) > 0 {
 		c["command"] = w.command
 	}

@@ -43,7 +43,7 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.PersistentFlags().StringVar(&o.output, "output", "text", "text or json")
 	root.PersistentFlags().BoolVar(&o.nonInteractive, "non-interactive", false, "never prompt")
 	root.PersistentFlags().BoolVar(&o.yes, "yes", false, "confirm validated changes")
-	root.AddCommand(o.initialize(), o.configuration())
+	root.AddCommand(o.initialize(), o.configuration(), o.plan())
 	if err := root.Execute(); err != nil {
 		if o.output == "json" {
 			_ = json.NewEncoder(stdout).Encode(map[string]string{"error": err.Error()})

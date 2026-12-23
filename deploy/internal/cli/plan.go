@@ -1,0 +1,191 @@
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
+	"github.com/CookieNom/KaedeChat/deploy/internal/render"
+	"github.com/spf13/cobra"
+)
+
+// Set by the native release build.
+var installerVersion = "0.0.0"
+
+type targetFlags struct {
+	manifest, version, local, cluster, namespace, gateway string
+	publicTLS                                             bool
+	port                                                  int
+}
+
+func (f *targetFlags) bind(cmd *cobra.Command) {
+	flags := cmd.Flags()
+	flags.StringVar(&f.manifest, "release", "", "path to release.json and its adjacent signature bundle")
+	flags.StringVar(&f.version, "server-version", "", "expected server version (X.Y.Z)")
+	flags.StringVar(&f.local, "local-images", "", "explicit unsigned image map for local rehearsals")
+	flags.StringVar(&f.cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
+	flags.StringVar(&f.namespace, "namespace", "", "Kubernetes namespace for offline planning")
+	flags.StringVar(&f.gateway, "docker-gateway", "", "private Docker gateway for voice")
+	flags.BoolVar(&f.publicTLS, "public-tls", false, "use the public Community TLS edge")
+	flags.IntVar(&f.port, "edge-port", 0, "override the Community loopback proxy port")
+}
+
+func (f targetFlags) images(ctx context.Context) (map[string]string, error) {
+	if f.local != "" {
+		if f.manifest != "" || f.version != "" || f.publicTLS {
+			return nil, errors.New("local rehearsal cannot select a signed release or public TLS")
+		}
+		data, err := os.ReadFile(f.local)
+		if err != nil {
+			return nil, err
+		}
+		var images map[string]string
+		if json.Unmarshal(data, &images) != nil || images["backend"] == "" || images["frontend"] == "" {
+			return nil, errors.New("invalid local image map")
+		}
+		return images, nil
+	}
+	if f.manifest == "" || f.version == "" {
+		return nil, errors.New("select --release and --server-version or a local rehearsal with --local-images")
+	}
+	m, err := release.Verify(ctx, f.manifest, f.version, release.Policy{Installer: installerVersion})
+	if err != nil {
+		return nil, err
+	}
+	schema, err := config.Schema()
+	if err != nil {
+		return nil, err
+	}
+	if err = m.VerifyAsset("kaede.schema.json", schema); err != nil {
+		return nil, err
+	}
+	return m.Images, nil
+}
+
+type overview struct {
+	Profile  string              `json:"profile"`
+	Revision string              `json:"revision"`
+	Verified bool                `json:"signed_release"`
+	Live     bool                `json:"live_checked"`
+	Services []string            `json:"services"`
+	Changes  []kubernetes.Change `json:"changes,omitempty"`
+}
+
+func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) {
+	var plan overview
+	s, err := config.Open(o.path)
+	if err != nil {
+		return plan, err
+	}
+	images, err := f.images(ctx)
+	if err != nil {
+		return plan, err
+	}
+	plan.Profile = s.Config.Profile
+	plan.Revision = s.Revision
+	plan.Verified = f.local == ""
+	if plan.Profile == "community" {
+		if f.cluster != "" || f.namespace != "" {
+			return plan, errors.New("Kubernetes options cannot apply to Community")
+		}
+		p, err := compose.Plan(s, compose.Options{ConfigPath: o.path, Images: images, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: !plan.Verified})
+		if err != nil {
+			return plan, err
+		}
+		plan.Services = p.Services
+		return plan, nil
+	}
+	if f.port != 0 || f.publicTLS || f.gateway != "" {
+		return plan, errors.New("Community edge options cannot apply to Kubernetes")
+	}
+	var client *kubernetes.Client
+	if f.cluster != "" {
+		raw, err := os.ReadFile(f.cluster)
+		if err != nil {
+			return plan, err
+		}
+		var t kubernetes.Target
+		if json.Unmarshal(raw, &t) != nil || f.namespace != "" && f.namespace != t.Namespace {
+			return plan, errors.New("invalid or mismatched Kubernetes target")
+		}
+		if !filepath.IsAbs(t.Kubeconfig) && t.Kubeconfig != "" {
+			t.Kubeconfig = filepath.Join(filepath.Dir(f.cluster), t.Kubeconfig)
+		}
+		f.namespace = t.Namespace
+		client, err = kubernetes.Connect(ctx, t)
+		if err != nil {
+			return plan, err
+		}
+	}
+	if f.namespace == "" {
+		f.namespace = s.Config.Settings["KAEDE_NAMESPACE"]
+	}
+	if f.namespace == "" {
+		return plan, errors.New("select a namespace or a pinned cluster")
+	}
+	list, err := render.KubernetesWithFiles(s, render.Options{Namespace: f.namespace, Backend: images["backend"], Frontend: images["frontend"], Images: images, Development: plan.Profile == "development"})
+	if err != nil {
+		return plan, err
+	}
+	items := list["items"].([]kubernetes.Object)
+	for _, item := range items {
+		switch item["kind"] {
+		case "Deployment", "StatefulSet", "Job":
+			plan.Services = append(plan.Services, item["metadata"].(kubernetes.Object)["name"].(string))
+		}
+	}
+	sort.Strings(plan.Services)
+	if client != nil {
+		installed, err := client.Release(ctx)
+		if err != nil {
+			return plan, err
+		}
+		if installed != nil {
+			return plan, errors.New("existing release requires a verified previous inventory before upgrade")
+		}
+		plan.Changes, err = client.Preview(ctx, nil, items)
+		if err != nil {
+			return plan, err
+		}
+		plan.Live = true
+	}
+	return plan, nil
+}
+
+func (o *options) plan() *cobra.Command {
+	var flags targetFlags
+	cmd := &cobra.Command{Use: "plan", Short: "Review target services and check a pinned cluster for conflicts", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			plan, err := o.preview(cmd.Context(), flags)
+			if err != nil {
+				return err
+			}
+			if o.output == "json" {
+				return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
+			}
+			cmd.Printf("%s revision %s\n", plan.Profile, plan.Revision)
+			if !plan.Verified {
+				cmd.Println("Local rehearsal with unsigned images.")
+			}
+			if !plan.Live {
+				cmd.Println("Offline preview. Live resources and readiness remain unchecked.")
+			}
+			for _, service := range plan.Services {
+				cmd.Printf("  %s\n", service)
+			}
+			for _, change := range plan.Changes {
+				fmt.Fprintf(cmd.OutOrStdout(), "%s %s/%s\n", change.Action, change.Kind, change.Name)
+			}
+			return nil
+		}}
+	flags.bind(cmd)
+	return cmd
+}

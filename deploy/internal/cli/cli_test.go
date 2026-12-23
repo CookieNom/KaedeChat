@@ -55,3 +55,44 @@ func TestOfflineConfiguration(t *testing.T) {
 		t.Fatal("invalid editor schema")
 	}
 }
+
+func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
+	root := t.TempDir()
+	images := map[string]string{}
+	for _, k := range strings.Fields("backend frontend postgres caddy garage dragonfly clamav meilisearch nginx livekit grafana prometheus loki") {
+		images[k] = k + ":developer-build"
+	}
+	data, _ := json.Marshal(images)
+	file := filepath.Join(root, "images.json")
+	if err := os.WriteFile(file, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, profile := range []string{"community", "production"} {
+		t.Run(profile, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, "kaede.yaml")
+			var out bytes.Buffer
+			if Run([]string{"--config", path, "init", "--profile", profile, "--domain", "test.example.org", "--yes"}, &out, &out) != 0 {
+				t.Fatal(out.String())
+			}
+			out.Reset()
+			args := []string{"--config", path, "plan", "--output", "json", "--local-images", file}
+			if profile == "production" {
+				args = append(args, "--namespace", "example")
+			}
+			if Run(args, &out, &out) != 0 {
+				t.Fatal(out.String())
+			}
+			var result overview
+			if json.Unmarshal(out.Bytes(), &result) != nil || result.Verified || result.Live || len(result.Services) < 6 {
+				t.Fatal("incorrect offline plan")
+			}
+			if _, err := os.Stat(filepath.Join(dir, ".kaede", "state", "project")); !os.IsNotExist(err) {
+				t.Fatal("plan changed project state")
+			}
+			if strings.Contains(out.String(), "SECRET") || strings.Contains(out.String(), "developer-build") {
+				t.Fatal("raw configuration in plan")
+			}
+		})
+	}
+}
