@@ -1,0 +1,88 @@
+// Package kubernetes talks to an explicitly selected cluster through kubectl.
+package kubernetes
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"os/exec"
+	"path/filepath"
+	"regexp"
+	"time"
+)
+
+// Target is compatible with the pinned identity in .kaede-kubernetes.json.
+type Target struct {
+	Kubeconfig string `json:"kubeconfig"`
+	Context    string `json:"context"`
+	Namespace  string `json:"namespace"`
+	ClusterUID string `json:"cluster_uid"`
+}
+
+type Client struct {
+	target Target
+	run    func(context.Context, []byte, ...string) ([]byte, error)
+}
+
+var label = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+func Connect(ctx context.Context, t Target) (*Client, error) {
+	if !filepath.IsAbs(t.Kubeconfig) || t.Context == "" || t.ClusterUID == "" || !label.MatchString(t.Namespace) {
+		return nil, errors.New("provide an absolute kubeconfig, context, namespace and cluster UID")
+	}
+	c := &Client{target: t}
+	c.run = func(ctx context.Context, data []byte, args ...string) ([]byte, error) {
+		ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		base := []string{"--kubeconfig=" + t.Kubeconfig, "--context=" + t.Context, "--namespace=" + t.Namespace, "--request-timeout=25s"}
+		cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
+		cmd.Stdin = bytes.NewReader(data)
+		out, err := cmd.Output()
+		// kubectl can include values and raw manifests in either stream.
+		if err != nil {
+			return nil, errors.New("kubectl request failed, check context, connectivity and permissions")
+		}
+		return out, nil
+	}
+	if err := c.verify(ctx); err != nil {
+		return nil, err
+	}
+	return c, nil
+}
+
+func (c *Client) verify(ctx context.Context) error {
+	result, err := c.run(ctx, nil, "get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")
+	if err != nil {
+		return err
+	}
+	if string(result) != c.target.ClusterUID {
+		return errors.New("cluster identity differs from setup")
+	}
+	return nil
+}
+
+func (c *Client) get(ctx context.Context, kind, name string, dst any) (bool, error) {
+	raw, err := c.run(ctx, nil, "get", kind, name, "--ignore-not-found", "-o", "json")
+	if err != nil || len(raw) == 0 {
+		return false, err
+	}
+	if json.Unmarshal(raw, dst) != nil {
+		return false, errors.New("invalid Kubernetes resource response")
+	}
+	return true, nil
+}
+
+func (c *Client) Release(ctx context.Context) (map[string]string, error) {
+	var cm struct{ Data map[string]string }
+	exists, err := c.get(ctx, "configmap", "kaede-release", &cm)
+	if err != nil || !exists {
+		return nil, err
+	}
+	for _, key := range []string{"revision", "schema", "infrastructure", "migration_manifest", "backend", "frontend"} {
+		if cm.Data[key] == "" {
+			return nil, errors.New("incomplete release record, reconcile under maintenance")
+		}
+	}
+	return cm.Data, nil
+}
