@@ -2,6 +2,7 @@ package config
 
 import (
 	"bytes"
+	"encoding/base64"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	"os"
 	"path/filepath"
@@ -91,6 +92,15 @@ func TestSnapshot(t *testing.T) {
 	}
 	if err = s.Save(path); err != nil {
 		t.Fatal(err)
+	}
+	for _, ref := range []string{"application_key", "gateway_key"} {
+		raw, err := base64.RawURLEncoding.DecodeString(s.Secrets[ref])
+		if err != nil || len(raw) != 32 {
+			t.Fatal("invalid generated application key")
+		}
+	}
+	if s.Secrets["application_key"] == s.Secrets["gateway_key"] {
+		t.Fatal("shared application and gateway keys")
 	}
 	first := s.Revision
 	if err = s.Save(path); err != nil || first != s.Revision {

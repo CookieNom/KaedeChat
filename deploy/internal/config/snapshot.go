@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,7 +34,8 @@ func random(n int) (string, error) {
 }
 func New(profile, domain string) (*Snapshot, error) {
 	values := map[string]string{
-		"KAEDE_DOMAIN": domain, "KAEDE_APP_URL": "https://" + domain,
+		"KAEDE_EMAIL_BACKEND": "disabled",
+		"KAEDE_DOMAIN":        domain, "KAEDE_APP_URL": "https://" + domain,
 		"KAEDE_ENVIRONMENT": "production", "KAEDE_MEDIA_STORAGE_BACKEND": "garage",
 		"KAEDE_MEDIA_S3_REGION": "kaede", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900", "KAEDE_MEDIA_S3_ADDRESSING_STYLE": "path", "KAEDE_MEDIA_S3_CREATE_BUCKETS": "true", "KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media." + domain,
 	}
@@ -43,7 +45,14 @@ func New(profile, domain string) (*Snapshot, error) {
 	if profile == "development" {
 		values["KAEDE_ENVIRONMENT"] = "development"
 	}
-	for _, key := range strings.Fields("KAEDE_SECRET_KEY KAEDE_GATEWAY_SECRET_KEY KAEDE_SAFETY_EVIDENCE_KEY KAEDE_EDGE_SECRET KAEDE_PROXY_SECRET POSTGRES_PASSWORD DRAGONFLY_PASSWORD GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN KAEDE_MEDIA_S3_SECRET_KEY") {
+	for _, key := range []string{"KAEDE_SECRET_KEY", "KAEDE_GATEWAY_SECRET_KEY"} {
+		var raw [32]byte
+		if _, err := rand.Read(raw[:]); err != nil {
+			return nil, err
+		}
+		values[key] = base64.RawURLEncoding.EncodeToString(raw[:])
+	}
+	for _, key := range strings.Fields("KAEDE_SAFETY_EVIDENCE_KEY KAEDE_EDGE_SECRET KAEDE_PROXY_SECRET POSTGRES_PASSWORD DRAGONFLY_PASSWORD GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN KAEDE_MEDIA_S3_SECRET_KEY") {
 		v, err := random(32)
 		if err != nil {
 			return nil, err
