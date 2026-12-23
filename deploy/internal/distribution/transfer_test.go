@@ -29,7 +29,7 @@ func TestVerifyBeforeImport(t *testing.T) {
 	digest := hash(body)
 	version := "1.0.0"
 	m := release.Manifest{Format: 1, Version: version, Source: strings.Repeat("a", 40), MinimumInstaller: version, MinimumUpgrade: version,
-		MigrationSHA256: digest, SettingsSHA256: digest, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest},
+		MigrationSHA256: digest, SettingsSHA256: digest, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest, "pulumi-cli": digest},
 		Images: map[string]string{"backend": "ghcr.io/app/backend@" + pin, "frontend": "ghcr.io/app/frontend@" + pin}}
 	raw, _ := json.Marshal(m)
 	channel, _ := json.Marshal(map[string]any{"format": 1, "source": m.Source, "version": version, "manifest_sha256": hash(raw), "revoked": []string{}})
@@ -49,13 +49,20 @@ func TestVerifyBeforeImport(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	opts := Options{Policy: release.Policy{Installer: version, TrustedRoot: trust}}
 	run := func(verify bool) error {
-		_, err := Import(context.Background(), bundle, version, mirrors, release.Policy{Installer: version, TrustedRoot: trust}, verify, false)
+		opts.VerifyOnly = verify
+		_, err := Import(context.Background(), bundle, version, mirrors, opts)
 		return err
 	}
 	if err := run(true); err != nil {
 		t.Fatal(err)
 	}
+	opts.IncludeInfra = true
+	if err := run(true); err == nil || !strings.Contains(err.Error(), "pulumi-cli") {
+		t.Fatal("missing requested infrastructure accepted", err)
+	}
+	opts.IncludeInfra = false
 	write(t, filepath.Join(bundle, "images", "frontend", blob(layer)), []byte("changed"))
 	if err := run(false); err == nil || !strings.Contains(err.Error(), layer) {
 		t.Fatal("corrupt image accepted", err)

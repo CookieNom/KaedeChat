@@ -41,7 +41,15 @@ func asset(src, dst, name string, max int64) error {
 	return closed
 }
 
-func assets(ctx context.Context, src, dst, version string, policy release.Policy) (*release.Manifest, error) {
+type Options struct {
+	Policy       release.Policy
+	IncludeInfra bool
+	VerifyOnly   bool
+	Docker       bool
+}
+
+func assets(ctx context.Context, src, dst, version string, opts Options) (*release.Manifest, error) {
+	policy := opts.Policy
 	if policy.TrustedRoot != "" {
 		if err := release.Independent(policy.TrustedRoot, src); err != nil {
 			return nil, err
@@ -57,6 +65,12 @@ func assets(ctx context.Context, src, dst, version string, policy release.Policy
 		return nil, err
 	}
 	for _, name := range append(sortedKeys(m.Artifacts), "SHA256SUMS") {
+		if !opts.IncludeInfra && (strings.HasPrefix(name, "pulumi-") || strings.HasPrefix(name, "kaedectl-infra-")) {
+			// Count only selected assets in the transfer receipt. Keep every
+			// signed byte of release.json intact for subsequent verification.
+			delete(m.Artifacts, name)
+			continue
+		}
 		if !filepath.IsLocal(name) {
 			return nil, errors.New("unsafe asset name")
 		}
@@ -94,7 +108,7 @@ func canonical(ref string) (repo, digest string) {
 	return
 }
 
-func Export(ctx context.Context, manifest, dir, version, mirrors string, policy release.Policy) (*release.Manifest, error) {
+func Export(ctx context.Context, manifest, dir, version, mirrors string, opts Options) (*release.Manifest, error) {
 	if filepath.Base(manifest) != "release.json" {
 		return nil, errors.New("select release.json")
 	}
@@ -107,7 +121,7 @@ func Export(ctx context.Context, manifest, dir, version, mirrors string, policy 
 		return nil, err
 	}
 	defer os.RemoveAll(stage)
-	m, err := assets(ctx, filepath.Dir(manifest), stage, version, policy)
+	m, err := assets(ctx, filepath.Dir(manifest), stage, version, opts)
 	if err != nil {
 		return nil, err
 	}
@@ -134,8 +148,9 @@ func Export(ctx context.Context, manifest, dir, version, mirrors string, policy 
 	return m, nil
 }
 
-func Import(ctx context.Context, dir, version, mirrors string, policy release.Policy, verify, docker bool) (*release.Manifest, error) {
-	if policy.TrustedRoot == "" {
+func Import(ctx context.Context, dir, version, mirrors string, opts Options) (*release.Manifest, error) {
+	verify, docker := opts.VerifyOnly, opts.Docker
+	if opts.Policy.TrustedRoot == "" {
 		return nil, errors.New("select --trusted-root outside the offline bundle")
 	}
 	if verify && docker || !verify && docker == (mirrors != "") {
@@ -146,7 +161,7 @@ func Import(ctx context.Context, dir, version, mirrors string, policy release.Po
 			return nil, errors.New("supply operator-controlled --mirrors outside the bundle")
 		}
 	}
-	m, err := assets(ctx, dir, dir, version, policy)
+	m, err := assets(ctx, dir, dir, version, opts)
 	if err != nil {
 		return nil, err
 	}

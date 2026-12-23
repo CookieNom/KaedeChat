@@ -582,6 +582,52 @@ deployment. Keep the local revision for verification and recovery.
    workloads. During handover, keep both old and new destinations until the
    new workloads are healthy. Never give both controllers the same destination.
 
+### Offline server releases
+
+On the connected host install ORAS 1.3 and cosign with Sigstore bundle
+support. Download the exact release assets, including `SHA256SUMS` and
+adjacent `.sigstore.json` signatures. You can omit files starting with
+`pulumi-` and `kaedectl-infra-` unless provisioning infrastructure. To
+transfer and verify these optional tools, add `--include-infra` to both
+commands. Export to a fresh directory. Repeat for the previous release
+to retain rollback material.
+
+```sh
+kaedectl images export --server-version "$VERSION" \
+  --release downloaded/release.json --bundle "server-v$VERSION"
+```
+
+Transfer the entire directory. Independently provision the expected
+version, trusted installer, cosign and Sigstore trusted root JSON on the
+destination. Keep the root outside the transfer and refresh it through
+your trusted channel. Make the transfer read-only during verification.
+
+```sh
+kaedectl images import --server-version "$VERSION" --bundle "server-v$VERSION" \
+  --trusted-root /etc/kaede/trusted_root.json --verify-only
+```
+
+Verification checks asset signatures, hashes and all image layers for
+Linux amd64 and arm64 before any import. Review the destination and
+replace `--verify-only` with one of the following options.
+
+- For Community use `--docker --yes` with the intended Docker context
+  and containerd image store. The importer requires Docker to retain
+  the signed index digest.
+- For an internal registry use `--mirrors /etc/kaede/mirrors.json --yes`
+  with ORAS and scoped write access. Supply a separate JSON object mapping
+  every key in `release.json`'s `images` to a distinct repository such as
+  `registry.example.org:5000/kaede/backend`. Omit credentials, tags and
+  digests. The importer writes digest-specific tags. Deployment retains
+  the signed digests and any required upstream version tags.
+
+Run `plan` and `deploy` with the same `--trusted-root`, version and
+`--release "server-v$VERSION/release.json"`. For a registry also pass
+the same `--mirrors` file and configure pull access on every host.
+Keep those flags for upgrades, rollback and update checks. A failed
+transfer can leave a partial cache. Resolve the reported error and
+repeat the import before changing any workloads.
+
 ### Optional infrastructure helper
 
 Use `kaedectl provider list --output json` for the target IDs and checks.

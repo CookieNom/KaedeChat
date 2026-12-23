@@ -103,6 +103,11 @@ func (u updateOptions) validate() error {
 			return errors.New("use absolute paths for update checks")
 		}
 	}
+	if u.mirror != "" && u.target.trustedRoot != "" {
+		if err := release.Independent(u.target.trustedRoot, u.mirror); err != nil {
+			return err
+		}
+	}
 	if u.hook != "" {
 		info, err := os.Lstat(u.hook)
 		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0111 == 0 || info.Mode().Perm()&0022 != 0 {
