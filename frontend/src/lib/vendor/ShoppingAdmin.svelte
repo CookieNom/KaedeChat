@@ -256,7 +256,10 @@
                     </label>
                   {/if}
                 </div>
-                <p>Direct links take priority. Lower numbers come first within each link type.</p>
+                <p>
+                  Higher earnings per click come first. Ties favor direct links, then lower priority
+                  numbers.
+                </p>
                 {#if preset.discovery}
                   <h4>Merchant discovery</h4>
                   <div class="columns">
@@ -332,6 +335,9 @@
             {#if !account.credential || !profiles.some((item) => item.key === account?.credential)}
               <p>Select server credentials in Account settings to sync.</p>
             {:else if dirty}<p>Save changes before syncing.</p>{/if}
+            {#if account.earnings_status && !account.error && !identityChanged && account.status === 'success'}
+              <p>{account.earnings_status}</p>
+            {/if}
             {#if account.error}<p class="error" role="alert">{account.error}</p>{/if}
           {/if}
         </fieldset>

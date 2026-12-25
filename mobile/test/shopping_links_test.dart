@@ -21,7 +21,7 @@ void main() {
           expected);
       if (Uri.parse(original).host != Uri.parse(expected).host) {
         expect(shoppingDestination(original, rules, ShoppingMode.privacy),
-            original);
+            item['privacyExpected'] ?? original);
       }
     }
   });

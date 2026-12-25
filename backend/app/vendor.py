@@ -26,6 +26,7 @@ class LinkRule(BaseModel):
     replacement_host: str | None = None
     redirect_template: str | None = None
     kind: Literal["direct", "redirect"] = "direct"
+    payout_rank: int = Field(default=0, ge=0)
     priority: int = Field(default=100, ge=0, le=999)
     attribution: list[Parameter] = Field(default_factory=list)
 

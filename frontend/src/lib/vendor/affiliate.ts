@@ -49,6 +49,8 @@ export const platforms = {
 export interface Merchant extends LinkSettings {
   name: string;
   program_id: string;
+  reported_epc_usd?: number | null;
+  epc_usd?: number | null;
   paths: string[];
   regions: string[];
   restrictions: string[];
@@ -70,6 +72,7 @@ export interface Account {
   publisher_id: string;
   credential: string;
   sync_hours: number;
+  earnings_status?: string;
   last_sync: string | null;
   status: 'never' | 'running' | 'success' | 'error';
   error: string;

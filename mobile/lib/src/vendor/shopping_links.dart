@@ -125,6 +125,7 @@ String shoppingDestination(
     if (!_publicHost(uri.host) || _tracker.hasMatch(uri.host)) return raw;
     final keys = <String>{};
     Map<String, Object?>? rule;
+    var bestRank = -1;
     for (final item in rules) {
       if (item['host'] != uri.host) continue;
       final attribution = (item['attribution'] as List<Object?>).cast<String>();
@@ -138,11 +139,16 @@ String shoppingDestination(
           item['priority'] is! int) {
         continue;
       }
+      final rank = item['payout_rank'] ?? 0;
+      if (rank is! int || rank < 0) continue;
       if (rule == null ||
-          (kind == rule['kind']
-              ? (item['priority'] as int) < (rule['priority'] as int)
-              : kind == 'direct')) {
+          rank > bestRank ||
+          (rank == bestRank &&
+              (kind == rule['kind']
+                  ? (item['priority'] as int) < (rule['priority'] as int)
+                  : kind == 'direct'))) {
         rule = item;
+        bestRank = rank;
       }
     }
     if (rule == null || !_publicDestination(uri, keys)) return raw;

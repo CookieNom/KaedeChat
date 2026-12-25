@@ -8,13 +8,13 @@ describe('shopping link destinations', () => {
 
   it.each(cases.changes)(
     'applies just one eligible rule to $original',
-    ({ original, mode, expected }) => {
+    ({ original, mode, expected, privacyExpected }) => {
       expect(shoppingDestination(original, rules, mode as ShoppingMode)).toBe(expected);
       expect(shoppingDestination(original, rules, 'disabled')).toBe(original);
       expect(shoppingDestination(original, [], 'extended')).toBe(original);
       expect(shoppingDestination(expected, rules, 'extended')).toBe(expected);
       if (new URL(original).hostname !== new URL(expected).hostname)
-        expect(shoppingDestination(original, rules, 'privacy')).toBe(original);
+        expect(shoppingDestination(original, rules, 'privacy')).toBe(privacyExpected ?? original);
     }
   );
 

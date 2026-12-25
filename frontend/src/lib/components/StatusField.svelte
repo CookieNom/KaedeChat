@@ -56,6 +56,7 @@
   }
 
   let choice = $state<ClearChoice>('none');
+  let textareaEl = $state<HTMLTextAreaElement>();
   let customPanel = $state<HTMLDivElement>();
   let customMode = $state<CustomMode>('duration');
   let customAmount = $state('2');
@@ -245,11 +246,22 @@
     writeOutput(evaluated.minutes, evaluated.error);
   }
 
+  function syncTextareaHeight() {
+    if (!textareaEl) return;
+    textareaEl.style.height = 'auto';
+    textareaEl.style.height = `${Math.min(textareaEl.scrollHeight, 108)}px`;
+  }
+
   $effect(() => {
     if (value !== last) {
       last = value;
       ({ emoji, text } = splitStatus(value));
     }
+  });
+
+  $effect(() => {
+    void text;
+    void tick().then(syncTextareaHeight);
   });
 
   $effect(() => {
@@ -282,6 +294,15 @@
     } else {
       syncOutputs();
     }
+  }
+
+  function clearStatus() {
+    if (disabled) return;
+    emoji = '';
+    text = '';
+    picking = false;
+    update();
+    textareaEl?.focus();
   }
 
   async function revealCustomPanel() {
@@ -342,38 +363,213 @@
 </script>
 
 <div class="status-field">
-  <label for={id}>{$t('ui_custom_status_ad05b1c0')}</label>
-  <div class="entry">
-    <button
-      type="button"
-      aria-label={$t('status_emoji')}
-      aria-expanded={picking}
-      {disabled}
-      onclick={() => (picking = !picking)}>{emoji || '☺'}</button
-    >
-    <textarea
-      {id}
-      autocomplete="off"
-      rows="2"
-      placeholder={$t('status_placeholder')}
-      {disabled}
-      value={text}
-      oninput={(event) => {
-        text = event.currentTarget.value;
-        update();
-      }}
-      maxlength={128 - (emoji ? emoji.length + 1 : 0)}></textarea>
-    {#if emoji}<button
+  <label class="field-count" for={id}>
+    <span>{$t('ui_custom_status_ad05b1c0')}</span>
+    <small class:over-limit={value.length > 128}>{value.length}/128</small>
+  </label>
+  <div class="status-box" class:is-disabled={disabled}>
+    <div class="entry">
+      <button
         type="button"
-        aria-label={$t('status_remove_emoji')}
-        title={$t('status_remove_emoji')}
+        class="emoji-btn"
+        aria-label={$t('status_emoji')}
+        title={$t('status_emoji')}
+        aria-expanded={picking}
         {disabled}
-        onclick={() => {
-          emoji = '';
+        onclick={() => (picking = !picking)}>{emoji || '☺'}</button
+      >
+      <textarea
+        bind:this={textareaEl}
+        {id}
+        autocomplete="off"
+        rows="1"
+        placeholder={$t('status_placeholder')}
+        {disabled}
+        value={text}
+        oninput={(event) => {
+          text = event.currentTarget.value;
           update();
-        }}>×</button
-      >{/if}
+          syncTextareaHeight();
+        }}
+        maxlength={128 - (emoji ? emoji.length + 1 : 0)}></textarea>
+      {#if emoji || text}
+        <button
+          type="button"
+          class="clear-btn"
+          aria-label={$t('profile_clear_status')}
+          title={$t('profile_clear_status')}
+          {disabled}
+          onclick={clearStatus}
+        >
+          <Icon name="x" size={16} />
+        </button>
+      {/if}
+    </div>
+
+    <div class="duration-row">
+      <label class="duration-label" for={clearId}>
+        <Icon name="clock" size={14} />
+        <span>{$t('status_clear_after')}</span>
+      </label>
+      <div class="select-wrap clear-select">
+        <select
+          id={clearId}
+          value={choice}
+          disabled={disabled || !value.trim()}
+          onchange={(event) => selectChoice(event.currentTarget.value as ClearChoice)}
+        >
+          {#if expires}<option value="-1"
+              >{$t('status_keep_until', {
+                time: new Date(expires).toLocaleString($activeLocale, {
+                  month: 'short',
+                  day: 'numeric',
+                  hour: 'numeric',
+                  minute: '2-digit'
+                })
+              })}</option
+            >{/if}
+          <option value="none">{$t('status_keep')}</option>
+          <option value="30">{$t('ui_30_minutes_f01a042b')}</option>
+          <option value="60">{$t('ui_1_hour_f8b8883f')}</option>
+          <option value="240">{$t('ui_4_hours_e5bc9927')}</option>
+          <option value="today">{$t('status_today')}</option>
+          <option value="custom">{$t('ui_custom_494ca78f')}</option>
+        </select>
+        <span class="select-chevron" aria-hidden="true">
+          <Icon name="chevron-down" size={14} />
+        </span>
+      </div>
+    </div>
+
+    {#if choice === 'custom' && value.trim()}
+      <div
+        bind:this={customPanel}
+        class="custom-panel"
+        role="group"
+        aria-label={$t('status_custom_clear')}
+      >
+        <div class="custom-mode-tabs" role="tablist" aria-label={$t('status_custom_mode')}>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={customMode === 'duration'}
+            class:active={customMode === 'duration'}
+            {disabled}
+            onclick={() => switchCustomMode('duration')}
+          >
+            {$t('ui_duration_4fc52a3c')}
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={customMode === 'time'}
+            class:active={customMode === 'time'}
+            {disabled}
+            onclick={() => switchCustomMode('time')}
+          >
+            {$t('status_specific')}
+          </button>
+        </div>
+
+        {#if customMode === 'duration'}
+          <div class="custom-controls-row">
+            <div class="stepper">
+              <button
+                type="button"
+                class="step-btn"
+                aria-label={$t('status_decrease')}
+                disabled={disabled || parsedDurationAmount <= 1}
+                onclick={() => stepAmount(-1)}>−</button
+              >
+              <input
+                type="number"
+                inputmode="numeric"
+                min="1"
+                max={maxForCurrentUnit}
+                aria-label={$t('status_amount')}
+                {disabled}
+                value={customAmount}
+                oninput={(event) => {
+                  customAmount = event.currentTarget.value;
+                  syncOutputs();
+                }}
+              />
+              <button
+                type="button"
+                class="step-btn"
+                aria-label={$t('status_increase')}
+                disabled={disabled || parsedDurationAmount >= maxForCurrentUnit}
+                onclick={() => stepAmount(1)}>+</button
+              >
+            </div>
+            <div class="select-wrap unit-select">
+              <select
+                aria-label={$t('status_unit')}
+                value={customUnit}
+                {disabled}
+                onchange={(event) => selectUnit(event.currentTarget.value as DurationUnit)}
+              >
+                <option value="minutes"
+                  >{$t('status_unit_minutes', { count: parsedDurationAmount })}</option
+                >
+                <option value="hours"
+                  >{$t('status_unit_hours', { count: parsedDurationAmount })}</option
+                >
+                <option value="days"
+                  >{$t('status_unit_days', { count: parsedDurationAmount })}</option
+                >
+              </select>
+              <span class="select-chevron" aria-hidden="true">
+                <Icon name="chevron-down" size={14} />
+              </span>
+            </div>
+          </div>
+        {:else}
+          <div class="custom-controls-row">
+            <div class="select-wrap day-select">
+              <select
+                aria-label={$t('status_clear_day')}
+                value={String(dayOptions.findIndex((day) => day.timestamp === selectedDay))}
+                {disabled}
+                onchange={(event) => {
+                  selectedDay = dayOptions[Number(event.currentTarget.value)].timestamp;
+                  syncOutputs();
+                }}
+              >
+                {#each dayOptions as day (day.offset)}
+                  <option value={String(day.offset)}>{day.label}</option>
+                {/each}
+              </select>
+              <span class="select-chevron" aria-hidden="true">
+                <Icon name="chevron-down" size={14} />
+              </span>
+            </div>
+            <input
+              class="time-input"
+              type="time"
+              aria-label={$t('status_clear_time')}
+              {disabled}
+              value={customTime}
+              oninput={(event) => {
+                customTime = event.currentTarget.value;
+                syncOutputs();
+              }}
+            />
+          </div>
+        {/if}
+
+        {#if customEvaluation.error}
+          <p class="custom-hint error" role="alert">{customEvaluation.error}</p>
+        {:else if customEvaluation.summary}
+          <p class="custom-hint">
+            <Icon name="clock" size={13} />
+            <span>{customEvaluation.summary}</span>
+          </p>
+        {/if}
+      </div>
+    {/if}
   </div>
+
   {#if picking}
     <EmojiPicker
       inline
@@ -389,214 +585,101 @@
   {#if value.length > 128}<small class="length-alert" role="alert"
       >{$t('settings_status_too_long')}</small
     >{/if}
-
-  <div class="duration-row">
-    <label for={clearId}>{$t('status_clear_after')}</label>
-    <div class="select-wrap clear-select">
-      <select
-        id={clearId}
-        value={choice}
-        disabled={disabled || !value.trim()}
-        onchange={(event) => selectChoice(event.currentTarget.value as ClearChoice)}
-      >
-        {#if expires}<option value="-1"
-            >{$t('status_keep_until', {
-              time: new Date(expires).toLocaleString($activeLocale, {
-                month: 'short',
-                day: 'numeric',
-                hour: 'numeric',
-                minute: '2-digit'
-              })
-            })}</option
-          >{/if}
-        <option value="none">{$t('status_keep')}</option>
-        <option value="30">{$t('ui_30_minutes_f01a042b')}</option>
-        <option value="60">{$t('ui_1_hour_f8b8883f')}</option>
-        <option value="240">{$t('ui_4_hours_e5bc9927')}</option>
-        <option value="today">{$t('status_today')}</option>
-        <option value="custom">{$t('ui_custom_494ca78f')}</option>
-      </select>
-      <span class="select-chevron" aria-hidden="true">
-        <Icon name="chevron-down" size={15} />
-      </span>
-    </div>
-  </div>
-
-  {#if choice === 'custom' && value.trim()}
-    <div
-      bind:this={customPanel}
-      class="custom-panel"
-      role="group"
-      aria-label={$t('status_custom_clear')}
-    >
-      <div class="custom-mode-tabs" role="tablist" aria-label={$t('status_custom_mode')}>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={customMode === 'duration'}
-          class:active={customMode === 'duration'}
-          {disabled}
-          onclick={() => switchCustomMode('duration')}
-        >
-          {$t('ui_duration_4fc52a3c')}
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={customMode === 'time'}
-          class:active={customMode === 'time'}
-          {disabled}
-          onclick={() => switchCustomMode('time')}
-        >
-          {$t('status_specific')}
-        </button>
-      </div>
-
-      {#if customMode === 'duration'}
-        <div class="custom-controls-row">
-          <div class="stepper">
-            <button
-              type="button"
-              class="step-btn"
-              aria-label={$t('status_decrease')}
-              disabled={disabled || parsedDurationAmount <= 1}
-              onclick={() => stepAmount(-1)}>−</button
-            >
-            <input
-              type="number"
-              inputmode="numeric"
-              min="1"
-              max={maxForCurrentUnit}
-              aria-label={$t('status_amount')}
-              {disabled}
-              value={customAmount}
-              oninput={(event) => {
-                customAmount = event.currentTarget.value;
-                syncOutputs();
-              }}
-            />
-            <button
-              type="button"
-              class="step-btn"
-              aria-label={$t('status_increase')}
-              disabled={disabled || parsedDurationAmount >= maxForCurrentUnit}
-              onclick={() => stepAmount(1)}>+</button
-            >
-          </div>
-          <div class="select-wrap unit-select">
-            <select
-              aria-label={$t('status_unit')}
-              value={customUnit}
-              {disabled}
-              onchange={(event) => selectUnit(event.currentTarget.value as DurationUnit)}
-            >
-              <option value="minutes"
-                >{$t('status_unit_minutes', { count: parsedDurationAmount })}</option
-              >
-              <option value="hours"
-                >{$t('status_unit_hours', { count: parsedDurationAmount })}</option
-              >
-              <option value="days">{$t('status_unit_days', { count: parsedDurationAmount })}</option
-              >
-            </select>
-            <span class="select-chevron" aria-hidden="true">
-              <Icon name="chevron-down" size={15} />
-            </span>
-          </div>
-        </div>
-      {:else}
-        <div class="custom-controls-row">
-          <div class="select-wrap day-select">
-            <select
-              aria-label={$t('status_clear_day')}
-              value={String(dayOptions.findIndex((day) => day.timestamp === selectedDay))}
-              {disabled}
-              onchange={(event) => {
-                selectedDay = dayOptions[Number(event.currentTarget.value)].timestamp;
-                syncOutputs();
-              }}
-            >
-              {#each dayOptions as day (day.offset)}
-                <option value={String(day.offset)}>{day.label}</option>
-              {/each}
-            </select>
-            <span class="select-chevron" aria-hidden="true">
-              <Icon name="chevron-down" size={15} />
-            </span>
-          </div>
-          <input
-            class="time-input"
-            type="time"
-            aria-label={$t('status_clear_time')}
-            {disabled}
-            value={customTime}
-            oninput={(event) => {
-              customTime = event.currentTarget.value;
-              syncOutputs();
-            }}
-          />
-        </div>
-      {/if}
-
-      {#if customEvaluation.error}
-        <p class="custom-hint error" role="alert">{customEvaluation.error}</p>
-      {:else if customEvaluation.summary}
-        <p class="custom-hint">
-          <Icon name="clock" size={13} />
-          <span>{customEvaluation.summary}</span>
-        </p>
-      {/if}
-    </div>
-  {/if}
 </div>
 
 <style>
   .status-field {
     display: grid;
-    gap: 8px;
+    gap: var(--space-xs);
     min-width: 0;
-    font-size: 0.84rem;
-    font-weight: 600;
+  }
+  .field-count small.over-limit {
+    color: var(--danger);
+    font-weight: var(--weight-semibold);
+  }
+  .status-box {
+    display: grid;
+    min-width: 0;
+    background: var(--surface-subtle);
+    border: 1px solid var(--line);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    transition: border-color 120ms ease;
+  }
+  .status-box:hover:not(.is-disabled) {
+    border-color: var(--line-strong);
+  }
+  .status-box:focus-within {
+    border-color: var(--accent);
   }
   .entry {
     display: flex;
     align-items: flex-start;
-    background: var(--surface-subtle);
-    border: 1px solid var(--line);
-    border-radius: 12px;
-    padding: 4px;
-    transition: border-color 120ms ease;
+    gap: 6px;
+    padding: 5px 6px;
+    min-width: 0;
   }
-  .entry:focus-within {
-    border-color: var(--accent);
-  }
-  .entry button {
-    background: transparent;
-    border: none;
-    color: var(--text-soft);
-    border-radius: 9px;
-    cursor: pointer;
-    font-size: 22px;
-    min-width: 38px;
-    height: 40px;
+  .emoji-btn,
+  .clear-btn {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 34px;
+    height: 34px;
+    min-height: 34px;
     padding: 0;
+    border: 1px solid transparent;
+    border-radius: 8px;
+    background: transparent;
+    cursor: pointer;
+    transition:
+      background-color 120ms ease,
+      border-color 120ms ease,
+      color 120ms ease;
   }
-  .entry button:hover:not(:disabled) {
+  .emoji-btn {
+    color: var(--text-soft);
+    font-size: 1.2rem;
+    line-height: 1;
+  }
+  .emoji-btn[aria-expanded='true'] {
     background: var(--surface-hover);
+    border-color: var(--line);
+    color: var(--text);
+  }
+  .clear-btn {
+    color: var(--text-muted);
+  }
+  .emoji-btn:hover:not(:disabled),
+  .clear-btn:hover:not(:disabled) {
+    background: var(--surface-hover);
+    color: var(--text);
+  }
+  .emoji-btn:disabled,
+  .clear-btn:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
   }
   .entry textarea {
-    resize: vertical;
-    padding: 8px 4px;
-    min-height: 54px;
+    resize: none;
+    field-sizing: content;
+    padding: 6.5px 2px;
+    min-height: 34px;
+    max-height: 108px;
+    overflow-y: auto;
     flex: 1;
     min-width: 0;
-    background: none;
+    background: transparent;
     border: 0;
+    border-radius: 0;
     outline: none;
     box-shadow: none;
     color: var(--text);
     font: inherit;
+    font-size: 0.9rem;
     font-weight: 400;
+    line-height: 1.45;
   }
   .length-alert {
     color: var(--danger);
@@ -609,11 +692,18 @@
     align-items: center;
     justify-content: space-between;
     gap: 8px;
+    padding: 6px 8px 6px 12px;
+    border-top: 1px solid var(--line-soft);
+    background: var(--surface);
   }
-  .duration-row > label {
+  .duration-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
     color: var(--text-muted);
-    font-size: 0.84rem;
-    font-weight: 600;
+    font-size: 0.8rem;
+    font-weight: 500;
+    line-height: 1.2;
   }
   .select-wrap {
     position: relative;
@@ -625,15 +715,15 @@
   .select-wrap select {
     appearance: none;
     width: 100%;
-    min-height: 38px;
-    height: 38px;
-    border-radius: 10px;
+    min-height: 32px;
+    height: 32px;
+    border-radius: 8px;
     color: var(--text);
     background: var(--surface-subtle);
     border: 1px solid var(--line);
-    padding: 6px 32px 6px 11px;
+    padding: 4px 28px 4px 10px;
     font: inherit;
-    font-size: 0.84rem;
+    font-size: 0.8rem;
     font-weight: 500;
     line-height: 1.25;
     cursor: pointer;
@@ -649,12 +739,12 @@
     background: var(--surface-hover);
   }
   .select-wrap select:disabled {
-    opacity: 0.55;
+    opacity: 0.5;
     cursor: not-allowed;
   }
   .select-chevron {
     position: absolute;
-    right: 10px;
+    right: 8px;
     display: inline-flex;
     align-items: center;
     color: var(--text-muted);
@@ -663,10 +753,9 @@
   .custom-panel {
     display: grid;
     gap: 9px;
-    padding: 10px;
-    border-radius: 12px;
+    padding: 10px 12px;
+    border-top: 1px solid var(--line-soft);
     background: var(--surface-subtle);
-    border: 1px solid var(--line);
   }
   :global(.settings-content) .custom-panel {
     scroll-margin-block: 5rem 6rem;
@@ -783,6 +872,11 @@
     flex: 1.2 1 124px;
   }
   .custom-panel .select-wrap select {
+    min-height: 38px;
+    height: 38px;
+    border-radius: 10px;
+    padding: 6px 30px 6px 11px;
+    font-size: 0.84rem;
     background: var(--surface-raised);
   }
   .custom-panel .select-wrap select:hover:not(:disabled) {

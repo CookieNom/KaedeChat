@@ -96,6 +96,17 @@
       "kind": "redirect",
       "priority": 1,
       "attribution": []
+    },
+    {
+      "host": "shop.test",
+      "paths": ["/en/sale"],
+      "parameters": {},
+      "replacement_host": null,
+      "redirect_template": "https://redirect.viglink.com/?key=abc&u={url}",
+      "kind": "redirect",
+      "priority": 999,
+      "attribution": ["existing_code"],
+      "payout_rank": 1
     }
   ],
   "changes": [
@@ -148,6 +159,12 @@
       "mode": "extended",
       "original": "https://games.test/item",
       "expected": "https://network.test/program/987/https%3A%2F%2Fgames.test%2Fitem"
+    },
+    {
+      "mode": "extended",
+      "original": "https://shop.test/en/sale",
+      "expected": "https://redirect.viglink.com/?key=abc&u=https%3A%2F%2Fshop.test%2Fen%2Fsale",
+      "privacyExpected": "https://shop.test/en/sale?ref=kaede&partner_key=store"
     }
   ],
   "unchanged": [
@@ -188,6 +205,7 @@
     "https://shop.test/en/item?cuid=private",
     "https://www.awin1.com/cread.php?awinmid=1",
     "https://af.gog.com/game/item",
-    "/item"
+    "/item",
+    "https://shop.test/en/sale?partner_key=other"
   ]
 }

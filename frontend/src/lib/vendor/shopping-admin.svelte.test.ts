@@ -166,6 +166,11 @@ it('derives the eBay rotation ID from imported and edited markets and resets app
     .find((l) => l.textContent?.trim().startsWith('eBay marketplace'))!
     .querySelector('select')!;
   expect(select.value).toBe('ebay.co.uk');
+  const earnings = input('Estimated earnings');
+  earnings.value = '0.125';
+  earnings.dispatchEvent(new Event('input', { bubbles: true }));
+  await tick();
+  expect(input('I verified').checked).toBe(true);
   select.value = 'ebay.ca';
   select.dispatchEvent(new Event('change', { bubbles: true }));
   await tick();
@@ -177,6 +182,7 @@ it('derives the eBay rotation ID from imported and edited markets and resets app
     enabled: false,
     authorized: false,
     hosts: ['www.ebay.ca', 'ebay.ca'],
+    epc_usd: 0.125,
     parameters: { ...uk.parameters, mkrid: 'CA' }
   });
   await tick();

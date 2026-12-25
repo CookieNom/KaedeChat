@@ -172,7 +172,9 @@ def permitted_rules(rules: list[LinkRule], mode: Mode) -> list[LinkRule]:
         # Existing attribution from a different network still prevents conversion.
         names = sorted(attribution[rule.host].difference(rule.parameters))
         allowed.append(rule.model_copy(update={"attribution": names}))
-    return sorted(allowed, key=lambda rule: (rule.kind != "direct", rule.priority))
+    return sorted(
+        allowed, key=lambda rule: (-rule.payout_rank, rule.kind != "direct", rule.priority)
+    )
 
 
 # Each API process caches only public rules. Checking the monotonically increasing
