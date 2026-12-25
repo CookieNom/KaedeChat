@@ -2,7 +2,7 @@
 set -euo pipefail
 
 retry="$GITHUB_WORKSPACE/.github/scripts/retry-network.sh"
-# Fresh NoMac images may lack rustup or its Cargo proxies on PATH.
+# Fresh Mac runner images may lack rustup or its Cargo proxies on PATH.
 if ! command -v rustup >/dev/null 2>&1; then
   export PATH="$HOME/.cargo/bin:$PATH"
   if ! command -v rustup >/dev/null 2>&1; then

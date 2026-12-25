@@ -1,3 +1,5 @@
+from pathlib import Path
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -22,6 +24,18 @@ class DesktopInputTests(unittest.TestCase):
             ]) as api:
                 self.assertEqual(desktop_input.lookup(key, repo), "sha256:" + digest if valid else None)
                 api.assert_called_with("runs/2/artifacts")
+
+    def test_intel_cross_build_selects_the_intel_decoder(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            with patch.dict("os.environ", INPUT_KIND="decoder", GITHUB_REPOSITORY="owner/project",
+                            RUST_VERSION="1", PUBLISH="false", KAEDE_CROSS_MAC_INTEL="1",
+                            GITHUB_OUTPUT=str(output)), \
+                    patch("subprocess.check_output", return_value="host: aarch64-apple-darwin\n"), \
+                    patch.object(desktop_input, "fingerprint", return_value="a" * 64), \
+                    patch.object(desktop_input, "lookup", return_value=None):
+                desktop_input.main()
+            self.assertIn("binary=kaede-hevc-x86_64-apple-darwin\n", output.read_text())
 
     def test_runner_and_compiler_changes_invalidate_decoders(self):
         with patch.dict("os.environ", RUST_VERSION="1", ImageOS="macos", ImageVersion="1"), \

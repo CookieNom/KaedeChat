@@ -62,7 +62,7 @@ runs:
       if: inputs.kind == 'decoder' && steps.restore.outputs.hit != 'true' && runner.os != 'Windows'
       shell: bash
       run: |
-        if [[ "$RUNNER_OS" == macOS && $(uname -m) == x86_64 ]] && ! command -v nasm; then brew install nasm; fi
+        if [[ "$RUNNER_OS" == macOS && ( $(uname -m) == x86_64 || ${KAEDE_CROSS_MAC_INTEL:-} == 1 ) ]] && ! command -v nasm; then brew install nasm; fi
         bash desktop/tool/hevc/build.sh
     - name: Compile Windows decoder
       if: inputs.kind == 'decoder' && steps.restore.outputs.hit != 'true' && runner.os == 'Windows'

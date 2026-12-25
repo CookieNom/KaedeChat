@@ -33,10 +33,12 @@ jobs:
           - { os: ubuntu-24.04, kind: rpm }
           - { os: ubuntu-24.04, kind: decoder }
           - { os: windows-2025, kind: decoder }
-          - { os: macos-26, kind: decoder }
-          - { os: macos-15-intel, kind: decoder }
+          - { os: kaede-mac, kind: decoder }
+          - { os: kaede-mac, kind: decoder, intel: true }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
+    env:
+      KAEDE_CROSS_MAC_INTEL: ${{ matrix.intel && '1' || '0' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
         with: { persist-credentials: false }

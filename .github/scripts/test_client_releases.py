@@ -109,6 +109,7 @@ fi
                         env=os.environ | {"PATH": f"{root}:{os.environ['PATH']}",
                             "TEST_ROOT": str(root), "TEST_FAILURES": str(failures),
                             "TEST_MESSAGE": message, "RUST_VERSION": "test",
+                            "MAC_TARGET": "test-apple-darwin",
                             "APPLE_API_KEY_PATH": str(root / "key.p8"),
                             "GITHUB_WORKSPACE": str(WORKFLOW.parents[2])})
                     self.assertEqual(result.returncode, expected_status, result.stderr)

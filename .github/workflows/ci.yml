@@ -290,7 +290,7 @@ jobs:
   mobile-ios:
     if: ${{ !inputs.reuse_main || needs.mobile-webrtc-ios.outputs.cache_hit != 'true' }}
     needs: [mobile-check, mobile-webrtc-ios]
-    runs-on: nomac
+    runs-on: kaede-mac
     timeout-minutes: 60
     env:
       COCOAPODS_VERSION: "1.16.2"
@@ -436,7 +436,7 @@ jobs:
         include:
           - os: ubuntu-24.04
           - os: windows-2025
-          - os: nomac
+          - os: kaede-mac
           - os: nomac
             target: x86_64-apple-darwin
     runs-on: ${{ matrix.os }}
