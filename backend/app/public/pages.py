@@ -20,6 +20,8 @@ from app.public.http import (
     CSRF_COOKIE,
     CSS,
     CSS_PATH,
+    FONT,
+    FONT_PATH,
     SECURITY_HEADERS,
     SHOPPING_COOKIE,
     Page,
@@ -39,6 +41,7 @@ from app.public.service import usable_invite
 from app.public.shopping import is_amazon, public_rules, shopping_destination
 from app.public.visibility import (
     DISCOVER_MINIMUM_TOPICS,
+    FALLBACK_NAME,
     cursor_time,
     decode_cursor,
     discover_available,
@@ -153,26 +156,50 @@ def tag_names(item: Row) -> list[tuple[str, str]]:
     return [(tag, names[tag]) for tag in item["applied_tag_ids"] or [] if names.get(tag)]
 
 
-def topic_card(page: Page, item: Row, *, place: bool = True) -> Markup:
-    path = topic_path(item["guild_slug"], item["forum_slug"], item["id"])
-    where = (
-        Markup("<span>{} · {}</span>").format(item["guild_name"], item["forum_name"])
-        if place
-        else ""
+def initial(name: str, kind: str = "icon") -> Markup:
+    """A letter standing in for a picture."""
+    letter = next((char for char in name if char.isalnum()), "#").upper()
+    return Markup('<span class="{} letter" aria-hidden="true">{}</span>').format(kind, letter)
+
+
+def icon_image(path: str | None, name: str) -> Markup:
+    if path is None:
+        return initial(name)
+    return Markup('<img class="icon" src="{}" alt="" width="96" height="96">').format(path)
+
+
+def topic_list(page: Page, items: Sequence[Row], *, guild: bool, forum: bool) -> Markup:
+    """Rows for several topics, naming only the places the page doesn't already show."""
+    if not items:
+        return Markup("")
+    return Markup('<div class="rows">{}</div>').format(
+        Markup("").join(topic_row(page, item, guild=guild, forum=forum) for item in items)
     )
+
+
+def topic_row(page: Page, item: Row, *, guild: bool, forum: bool) -> Markup:
+    path = topic_path(item["guild_slug"], item["forum_slug"], item["id"])
+    facts = [
+        Markup("<span>{}</span>").format(value)
+        for value, shown in (
+            (item["byline"], item["byline"] != FALLBACK_NAME),
+            (date(page, item["published_at"]), True),
+            (item["guild_name"], guild),
+            (item["forum_name"], forum),
+        )
+        if shown
+    ]
     return Markup(
-        '<article class="card"><h3><a href="{}">{}</a></h3>'
-        '<div class="meta"><span>{}</span>{}{}{}</div><p>{}</p></article>'
+        '<article class="row link"><h3><a href="{}">{}</a></h3><p>{}</p>'
+        '<div class="meta">{}{}</div></article>'
     ).format(
         path,
         item["title"],
-        page.t("by", name=item["byline"]),
-        date(page, item["published_at"]),
-        where,
+        summary(item["content"]),
+        Markup("").join(facts),
         Markup("").join(
             Markup('<span class="tag">{}</span>').format(name) for _, name in tag_names(item)
         ),
-        summary(item["content"]),
     )
 
 
@@ -238,6 +265,15 @@ async def stylesheet() -> Response:
     )
 
 
+@router.get(FONT_PATH)
+async def font() -> Response:
+    return Response(
+        FONT,
+        media_type="font/woff2",
+        headers={**SECURITY_HEADERS, "Cache-Control": "public, max-age=31536000, immutable"},
+    )
+
+
 @router.get("/communities")
 @router.get("/communities/")
 @router.get("/discover/")
@@ -298,7 +334,7 @@ async def discover(request: Request) -> Response:
                 query.get("cursor"),
                 offset_page,
             )
-            cards = [topic_card(page, item) for item in topics]
+            cards = [topic_row(page, item, guild=True, forum=True) for item in topics]
             indexable = all_indexable(topics)
             if position:
                 step = {"page" if search else "cursor": position}
@@ -324,7 +360,7 @@ async def discover(request: Request) -> Response:
         ).format(name, label, options)
 
     form = Markup(
-        '<form action="/discover" method="get" role="search" class="filters">'
+        '<form action="/discover" method="get" role="search" class="card filters">'
         '<div class="full"><label for="q">{label}</label>'
         '<input type="search" id="q" name="q" value="{q}" maxlength="100"></div>'
         '{kind}{category}{language}<div><label for="tag">{tag}</label>'
@@ -368,7 +404,7 @@ async def discover(request: Request) -> Response:
     )
     results = (
         Markup('<div class="{}">{}</div>').format(
-            "grid" if kind == "communities" else "list", Markup("").join(cards)
+            "grid" if kind == "communities" else "rows", Markup("").join(cards)
         )
         if cards
         else Markup('<p class="card">{}</p>').format(page.t(f"none_{kind}"))
@@ -397,6 +433,7 @@ async def discover(request: Request) -> Response:
         path="/discover",
         description=page.t("discover_intro"),
         index=plain and bool(cards) and indexable,
+        wide=True,
     )
 
 
@@ -437,12 +474,10 @@ async def community_cards(
         )
         cards.append(
             Markup(
-                '<article class="card"><div class="title">{}<h3><a href="{}">{}</a></h3></div>'
-                '<p>{}</p><div class="meta"><span class="tag">{}</span>{}</div></article>'
+                '<article class="card link"><div class="title">{}<h3><a href="{}">{}</a></h3></div>'
+                '<p>{}</p><div class="meta"><span class="tag main">{}</span>{}</div></article>'
             ).format(
-                Markup('<img class="icon" src="{}" alt="" width="64" height="64">').format(icon)
-                if icon
-                else "",
+                icon_image(icon, item["name"]),
                 guild_path(item["slug"]),
                 item["name"],
                 summary(item["description"]),
@@ -567,35 +602,37 @@ async def community(request: Request, guild_slug: str) -> Response:
     path = guild_path(profile["slug"])
     join = (
         Markup(
-            '<div class="actions"><a class="button" rel="nofollow" href="{}/join">{}</a></div>'
-            '<p class="soft">{}</p>'
-        ).format(path, page.t("join"), page.t("join_note"))
+            '<div class="join"><a class="button" rel="nofollow" href="{}/join" title="{}">{}</a>'
+            "</div>"
+        ).format(path, page.t("join_note"), page.t("join"))
         if joinable
         else ""
     )
 
-    def section(title: str, content: Markup) -> Markup:
-        return Markup("<h2>{}</h2>{}").format(title, content) if content else Markup("")
+    def section(title: str, content: Markup, kind: str = "") -> Markup:
+        if not content:
+            return Markup("")
+        return Markup("<section{}><h2>{}</h2>{}</section>").format(
+            Markup(' class="{}"').format(kind) if kind else "", title, content
+        )
 
     forum_cards = Markup("").join(
-        Markup('<article class="card"><h3><a href="{}">{}</a></h3><p>{}</p></article>').format(
+        Markup('<article class="row link"><h3><a href="{}">{}</a></h3><p>{}</p></article>').format(
             forum_path(profile["slug"], item["slug"]), item["name"], summary(item["description"])
         )
         for item in forums
     )
     body = Markup(
-        '{banner}<div class="title">{icon}<h1>{name}</h1></div>'
-        '<div class="meta"><span class="tag">{category}</span>{tags}</div>'
-        '{notice}<div class="body">{description}</div>{join}{featured}{forums}{recent}{rules}'
+        '<header class="hero">{banner}<div class="about">{icon}<div class="names"><h1>{name}</h1>'
+        '</div>{join}<div class="body">{description}</div>'
+        '<div class="meta"><span class="tag main">{category}</span>{tags}</div></div></header>'
+        '{notice}<div class="columns">{forums}<div class="topics">{featured}{recent}</div>{rules}'
+        "</div>"
     ).format(
-        banner=Markup('<img class="banner" src="{}" alt="">').format(images["banner"])
+        banner=Markup('<img class="cover" src="{}" alt="">').format(images["banner"])
         if images.get("banner")
-        else "",
-        icon=Markup('<img class="icon" src="{}" alt="" width="64" height="64">').format(
-            images["icon"]
-        )
-        if images.get("icon")
-        else "",
+        else Markup('<div class="cover"></div>'),
+        icon=icon_image(images.get("icon"), profile["name"]),
         name=profile["name"],
         category=words.category_name(profile["category"], page.language),
         tags=Markup("").join(
@@ -605,20 +642,28 @@ async def community(request: Request, guild_slug: str) -> Response:
         description=description,
         join=join,
         featured=section(
-            page.t("featured"), Markup("").join(topic_card(page, item) for item in featured)
+            page.t("featured"), topic_list(page, featured, guild=False, forum=len(forums) > 1)
         ),
         forums=section(
             page.t("forums"),
-            Markup('<div class="grid">{}</div>').format(forum_cards)
+            Markup('<div class="rows">{}</div>').format(forum_cards)
             if forums
             else Markup('<p class="card">{}</p>').format(page.t("none_yet")),
+            "side",
         ),
         recent=section(
-            page.t("recent"), Markup("").join(topic_card(page, item) for item in recent)
+            page.t("recent"),
+            topic_list(page, recent, guild=False, forum=len(forums) > 1)
+            or (
+                Markup('<p class="card">{}</p>').format(page.t("none_yet"))
+                if forums and not featured
+                else Markup("")
+            ),
         ),
         rules=section(
             page.t("rules"),
             Markup('<div class="card body">{}</div>').format(rules) if rules else Markup(""),
+            "side",
         ),
     )
     return document(
@@ -635,6 +680,7 @@ async def community(request: Request, guild_slug: str) -> Response:
             and not request.url.query
         ),
         report=address("/discover/report", guild=profile["slug"]),
+        wide=True,
     )
 
 
@@ -716,7 +762,7 @@ async def forum_page(request: Request, guild_slug: str, forum_slug: str) -> Resp
         )
         if available
         else "",
-        Markup("").join(topic_card(page, item, place=False) for item in topics)
+        topic_list(page, topics, guild=False, forum=False)
         or Markup('<p class="card">{}</p>').format(page.t("none_yet")),
         pager(
             page,
@@ -806,7 +852,10 @@ async def topic_page(request: Request, guild_slug: str, forum_slug: str, post_id
         )
 
     def byline(item: RowMapping) -> Markup:
-        return Markup('<div class="meta"><strong>{}</strong>{}{}{}</div>').format(
+        return Markup(
+            '<div class="author">{}<div class="meta"><strong>{}</strong>{}{}{}</div></div>'
+        ).format(
+            initial(item["byline"], "face"),
             item["byline"],
             date(page, item["published_at"]),
             Markup("<span>{}</span>").format(page.t("edited")) if item["edited_at"] else "",
@@ -832,7 +881,7 @@ async def topic_page(request: Request, guild_slug: str, forum_slug: str, post_id
     share = page.base + path
     body = Markup(
         "{crumbs}<h1>{title}</h1>{tags}{notice}"
-        '<article class="card post" id="{id}">{byline}{first}</article>'
+        '<article class="card post first" id="{id}">{byline}{first}</article>'
         '<div class="share field"><label for="share">{share_label}</label>'
         '<input type="text" id="share" readonly value="{share}"></div>'
         "<h2>{replies_label}</h2>{members}{replies}{pager}"

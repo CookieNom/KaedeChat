@@ -21,7 +21,10 @@ from app.core.settings import Settings, get_settings
 from app.public import text as words
 from app.public.models import PublicSite
 
-CSS = (Path(__file__).parent / "style.css").read_text(encoding="utf-8")
+FOLDER = Path(__file__).parent
+FONT = (FOLDER / "fonts/bricolage-grotesque.woff2").read_bytes()
+FONT_PATH = f"/discover/font-{hashlib.sha256(FONT).hexdigest()[:12]}.woff2"
+CSS = (FOLDER / "style.css").read_text(encoding="utf-8").replace("FONT_PATH", FONT_PATH)
 CSS_PATH = f"/discover/style-{hashlib.sha256(CSS.encode()).hexdigest()[:12]}.css"
 CHALLENGE = "https://challenges.cloudflare.com"
 CSRF_COOKIE = "kaede_public_form"
@@ -37,7 +40,7 @@ SECURITY_HEADERS = {
 
 def csp(*, challenge: bool = False) -> str:
     policy = (
-        "default-src 'none'; style-src 'self'; img-src 'self'; media-src 'self'; "
+        "default-src 'none'; style-src 'self'; font-src 'self'; img-src 'self'; media-src 'self'; "
         "form-action 'self'; base-uri 'none'; frame-ancestors 'none'"
     )
     if challenge:
@@ -108,6 +111,7 @@ def document(
     challenge: bool = False,
     report: str = "/discover/report",
     article: bool = False,
+    wide: bool = False,
 ) -> HTMLResponse:
     head = [Markup("<title>{}</title>").format(f"{title} · {page.host}")]
     if path is not None:
@@ -148,9 +152,12 @@ def document(
         '<meta name="referrer" content="same-origin">'
         '<link rel="icon" href="/favicon.ico"><link rel="stylesheet" href="{css}">{head}</head>'
         '<body><a class="skip" href="#main">{skip}</a><header class="top"><div class="wrap">'
-        '<a class="brand" href="/">{host}</a><a href="/discover">{discover}</a>'
-        '<a class="push" href="/login" rel="nofollow">{sign_in}</a></div></header>'
-        '<main id="main" class="wrap">{body}</main>'
+        '<a class="brand" href="/" aria-label="{host}">'
+        '<span class="mark" aria-hidden="true">K</span>'
+        '<span class="host">{host}</span></a><a href="/discover">{discover}</a>'
+        '<a class="push signin" href="/login" rel="nofollow">{sign_in}</a>'
+        '<a class="button" href="/register" rel="nofollow">{create_account}</a></div></header>'
+        '<main id="main" class="wrap"><div{width}>{body}</div></main>'
         '<footer><div class="wrap"><nav aria-label="{host}">{links}</nav>'
         '<p class="soft">{rights}</p></div></footer></body></html>'
     ).format(
@@ -161,6 +168,8 @@ def document(
         host=page.host,
         discover=page.t("discover_short"),
         sign_in=page.t("sign_in"),
+        create_account=page.t("create_account"),
+        width="" if wide else Markup(' class="read"'),
         body=body,
         links=Markup("").join(
             Markup('<a href="{}" rel="nofollow">{}</a>').format(href, label)

@@ -102,6 +102,9 @@ async def test_a_topic_page_shows_only_public_replies(site) -> None:
     assert "default-src 'none'" in policy and "script-src" not in policy
     assert page.headers["Cache-Control"] == "no-store"
     assert (await site.client.head(site.topic)).status_code == 200
+    style = await site.client.get(http.CSS_PATH)
+    assert http.FONT_PATH in style.text and "font-src 'self'" in policy
+    assert (await site.client.get(http.FONT_PATH)).headers["Content-Type"] == "font/woff2"
 
 
 async def test_search_engines_need_every_choice(site) -> None:
