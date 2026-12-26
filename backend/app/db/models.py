@@ -5513,6 +5513,7 @@ class InstanceBlock(Base):
 
 # Keep extension models registered when callers import this canonical module.
 from app.db import bot_models as bot_models  # noqa: E402, F401
+from app.public import models as public_models  # noqa: E402, F401
 from app.safety import models as safety_models  # noqa: E402, F401
 
 ALL_MODEL_TABLES = tuple(Base.metadata.tables)

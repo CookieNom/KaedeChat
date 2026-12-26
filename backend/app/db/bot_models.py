@@ -2196,10 +2196,13 @@ class AbuseReport(Base, TimestampMixin):
             ["reporter_id", "reporter_domain", "reporter_is_local"],
             ["users.id", "users.origin_domain", "users.is_local"],
         ),
-        CheckConstraint("source IN ('user','photodna')", name="abuse_report_source_value"),
+        CheckConstraint("source IN ('user','guest','photodna')", name="abuse_report_source_value"),
         CheckConstraint(
             "(source = 'user' AND reporter_id IS NOT NULL AND reporter_domain IS NOT NULL "
-            "AND reporter_is_local IS NOT NULL) OR (source = 'photodna' AND reporter_id IS NULL "
+            "AND reporter_is_local IS NOT NULL) OR (source = 'guest' AND reporter_id IS NULL "
+            "AND reporter_domain IS NULL AND reporter_is_local IS NULL "
+            "AND target_type IN ('message','guild')) "
+            "OR (source = 'photodna' AND reporter_id IS NULL "
             "AND reporter_domain IS NULL AND reporter_is_local IS NULL "
             "AND target_type = 'attachment' AND category = 'illegal_content' "
             "AND encryption_mode = 'plaintext')",
@@ -2211,7 +2214,7 @@ class AbuseReport(Base, TimestampMixin):
             name="abuse_report_target_type_value",
         ),
         CheckConstraint(
-            "category IN ('spam','harassment','hate','sexual_content','revenge_porn','unsolicited_sexual_content','violence','self_harm','impersonation','privacy','malware','illegal_content','csam','other')",  # noqa: E501
+            "category IN ('spam','harassment','hate','sexual_content','revenge_porn','unsolicited_sexual_content','violence','self_harm','impersonation','privacy','copyright','malware','illegal_content','csam','other')",  # noqa: E501
             name="abuse_report_category_value",
         ),
         CheckConstraint(

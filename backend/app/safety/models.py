@@ -55,7 +55,7 @@ class ChildSafetyCase(Base, TimestampMixin):
     disposed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
     __table_args__ = (
-        CheckConstraint("source IN ('user','photodna')", name="source_value"),
+        CheckConstraint("source IN ('user','guest','photodna')", name="source_value"),
         CheckConstraint("status IN ('pending','confirmed','dismissed')", name="status_value"),
         CheckConstraint(
             "completed_submission_at IS NULL OR (retain_until IS NOT NULL AND "
