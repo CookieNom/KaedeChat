@@ -64,7 +64,6 @@ _CAMREF_TEMPLATE = re.compile(
 _TEMPLATE_TARGET = re.compile(r"[?&][\w-]+=\{url\}(?:&|\Z)|/\{url\}\Z", re.A)
 _TARGET_NAME = re.compile(r"url|murl|u|ued|ul|dest|destination|a8redirect")
 _PREFIX = re.compile(r"/[\w./~-]{0,255}", re.A)
-_INTEGER_KEY = re.compile(r"0|[1-9][0-9]{0,8}")
 _MAX_SAFE_INTEGER = 2**53 - 1
 
 
@@ -170,6 +169,11 @@ def _matches_path(path: str, prefixes: Sequence[str]) -> bool:
     )
 
 
+def _property_order(key: str) -> int:
+    limit = 2**32 - 1
+    return min(int(key), limit) if re.fullmatch(r"0|[1-9][0-9]{0,9}", key) else limit
+
+
 def _convert(raw: str, rules: Sequence[LinkRule], mode: Mode) -> str:
     link = _LINK.match(raw)
     # Whitespace, control characters and unescaped Unicode are where parsers disagree most.
@@ -237,7 +241,7 @@ def _convert(raw: str, rules: Sequence[LinkRule], mode: Mode) -> str:
     # JavaScript lists integer-like keys first, in ascending order.
     parameters = sorted(
         rule.parameters.items(),
-        key=lambda item: int(item[0]) if _INTEGER_KEY.fullmatch(item[0]) else float("inf"),
+        key=lambda item: _property_order(item[0]),
     )
     added = "&".join(f"{key}={value}" for key, value in parameters)
     return target + separator + added + hash_mark + fragment

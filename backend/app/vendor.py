@@ -29,6 +29,8 @@ class LinkRule(BaseModel):
     payout_rank: int = Field(default=0, ge=0)
     priority: int = Field(default=100, ge=0, le=999)
     attribution: list[Parameter] = Field(default_factory=list)
+    # Groups the rules of one program for administration counts. Never sent to clients.
+    program: str = Field(default="", exclude=True)
 
     @model_validator(mode="before")
     @classmethod
@@ -54,6 +56,9 @@ class Extension:
     worker: Callable[[async_sessionmaker[AsyncSession], str], Coroutine[Any, Any, None]] | None = (
         None
     )
+    # Rules approved for signed-out public pages on the given publishing hostname.
+    # Approval for chat (link_rules) must not be treated as approval here.
+    public_link_rules: Callable[[Rows, str], list[LinkRule]] | None = None
 
 
 def load_extensions(directory: Path) -> dict[str, Extension]:
