@@ -50,6 +50,7 @@ import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
 import 'package:kaede_mobile/src/features/chat/message_code.dart';
 import 'package:kaede_mobile/src/features/chat/message_formatting.dart';
 import 'package:kaede_mobile/src/features/chat/message_references.dart';
+import 'package:kaede_mobile/src/features/chat/public_forum_posting.dart';
 import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
 import 'package:kaede_mobile/src/features/chat/software_video.dart';
 import 'package:kaede_mobile/src/features/chat/spotify_preview.dart';
@@ -1671,9 +1672,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                               final item = pending[pending.length - index - 1];
                               return _PendingMessageTile(
                                 item: item,
-                                onRetry: () => ref
-                                    .read(mobileControllerProvider.notifier)
-                                    .retrySend(item.nonce),
+                                onRetry: () =>
+                                    _retryPending(channel, item.nonce),
                                 onDiscard: () => ref
                                     .read(mobileControllerProvider.notifier)
                                     .discardSend(item.nonce),
@@ -1956,6 +1956,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
               onNativeThread: _insertNativeThreadCommand,
               onSelected: _insertCommand,
             ),
+          PublicForumNotice(channel: channel),
           if (!canSend)
             _PermissionNotice(
               message: systemConversation
@@ -3216,9 +3217,13 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     if (!mounted || poll == null) return;
     setState(() => _sending = true);
     try {
-      await ref
-          .read(mobileControllerProvider.notifier)
-          .createPoll(channel.ref, poll);
+      final created = await postWithPublicConfirmation(
+        context,
+        _controller,
+        channel,
+        () => _controller.createPoll(channel.ref, poll),
+      );
+      if (created == null) return;
       if (channel.slowModeSeconds > 0) {
         _startSlowMode(channel, Duration(seconds: channel.slowModeSeconds));
       }
@@ -3264,9 +3269,31 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     ));
   }
 
+  Future<void> _retryPending(KaedeChannel channel, String nonce) async {
+    if (!await confirmPublicPosting(context, _controller, channel,
+        refresh: _controller.needsPublicConfirmation(nonce))) {
+      return;
+    }
+    await _controller.retrySend(nonce);
+  }
+
+  /// The server refuses a public post it has no confirmation for. The message
+  /// is still queued, so ask now and send it again; cancelling leaves it there.
+  Future<void> _confirmRefusedSend(
+    KaedeChannel channel,
+    ({String nonce, String? deliveryStatus})? sent,
+  ) async {
+    if (sent == null ||
+        !mounted ||
+        !_controller.needsPublicConfirmation(sent.nonce)) {
+      return;
+    }
+    await _retryPending(channel, sent.nonce);
+  }
+
   Future<void> _sendQuickMessage(
     KaedeChannel channel,
-    Future<void> Function() send,
+    Future<({String nonce, String? deliveryStatus})?> Function() send,
     String errorSummary,
   ) async {
     final remaining = _slowModeRemaining(channel);
@@ -3281,7 +3308,11 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
     setState(() => _sending = true);
     try {
-      await send();
+      if (!await confirmPublicPosting(context, _controller, channel) ||
+          !mounted) {
+        return;
+      }
+      await _confirmRefusedSend(channel, await send());
       if (channel.slowModeSeconds > 0) {
         _startSlowMode(channel, Duration(seconds: channel.slowModeSeconds));
       }
@@ -3320,8 +3351,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         _composerChannel != channel.ref) {
       return;
     }
-    await _sendQuickMessage(channel, () async {
-      await ref.read(mobileControllerProvider.notifier).send(
+    await _sendQuickMessage(channel, () {
+      return _controller.send(
         channel.ref,
         '',
         stickerIds: <EntityRef>[sticker.ref],
@@ -3348,11 +3379,11 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       _showGifUnavailable();
       return;
     }
-    await _sendQuickMessage(channel, () async {
-      await ref
-          .read(mobileControllerProvider.notifier)
-          .send(channel.ref, gif.url.toString());
-    }, 'Could not send that GIF');
+    await _sendQuickMessage(
+      channel,
+      () => _controller.send(channel.ref, gif.url.toString()),
+      'Could not send that GIF',
+    );
   }
 
   bool _canAddAttachment(EntityRef target) {
@@ -3607,7 +3638,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
             durationSecs: recording.durationSecs,
             waveform: recording.waveform,
           );
-      await controller.send(
+      final sent = await controller.send(
         channel.ref,
         '',
         attachments: <EntityRef>[attachment],
@@ -3623,6 +3654,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           if (_reply == reply) _reply = null;
         });
       }
+      await _confirmRefusedSend(channel, sent);
       if (channel.slowModeSeconds > 0) {
         _startSlowMode(channel, Duration(seconds: channel.slowModeSeconds));
       }
@@ -3826,6 +3858,12 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         await _openApplicationCommandComposer(command);
         return;
       }
+      if (!mounted ||
+          !await confirmPublicPosting(context, controller, channel) ||
+          !mounted ||
+          _composerChannel != channel.ref) {
+        return;
+      }
       final uploaded = <EntityRef>[];
       final encryptedAttachments = <Map<String, Object?>>[];
       for (final item in pendingUploads) {
@@ -3848,7 +3886,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           ));
         }
       }
-      await controller.send(
+      final sent = await controller.send(
         channel.ref,
         outgoingContent,
         attachments: uploaded,
@@ -3872,6 +3910,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       for (final upload in pendingUploads) {
         unawaited(upload.deleteIfTemporary());
       }
+      await _confirmRefusedSend(channel, sent);
       if (channel.slowModeSeconds > 0) {
         _startSlowMode(channel, Duration(seconds: channel.slowModeSeconds));
       }
@@ -5561,7 +5600,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           }
           break;
         case 'edit':
-          final edited = await _editDialog(message.content ?? '');
+          final edited = await _editDialog(message.content ?? '', channel);
           if (edited != null) {
             await controller.replaceMessage(
                 message, expandSpoilerCommand(edited));
@@ -5593,19 +5632,28 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
   }
 
-  Future<String?> _editDialog(String original) {
+  Future<String?> _editDialog(String original, KaedeChannel channel) {
     final input = MessageEditingController(text: original);
     return showDialog<String>(
       context: context,
       builder: (context) => AlertDialog(
         title: Text(L10n.of(context).ui_edit_message_bfeb2eea),
-        content: TextField(
-          controller: input,
-          autofocus: true,
-          minLines: 2,
-          maxLines: 8,
-          contextMenuBuilder: (context, field) =>
-              composerContextMenu(context, field, onPasteImage: null),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            PublicEditReminder(controller: _controller, channel: channel),
+            Flexible(
+              child: TextField(
+                controller: input,
+                autofocus: true,
+                minLines: 2,
+                maxLines: 8,
+                contextMenuBuilder: (context, field) =>
+                    composerContextMenu(context, field, onPasteImage: null),
+              ),
+            ),
+          ],
         ),
         actions: [
           ActionButton(
@@ -6452,7 +6500,7 @@ final class _PendingMessageTile extends StatelessWidget {
   });
 
   final OutboxItem item;
-  final VoidCallback onRetry;
+  final Future<void> Function() onRetry;
   final VoidCallback onDiscard;
 
   @override

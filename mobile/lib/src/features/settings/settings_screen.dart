@@ -20,6 +20,7 @@ import 'package:kaede_mobile/src/features/presence/presence_schedules_sheet.dart
 import 'package:kaede_mobile/src/features/settings/debug_settings.dart';
 import 'package:kaede_mobile/src/features/settings/developer_portal_screen.dart';
 import 'package:kaede_mobile/src/features/settings/instance_administration_screen.dart';
+import 'package:kaede_mobile/src/features/settings/public_posts_screen.dart';
 import 'package:kaede_mobile/src/features/settings/reports_screen.dart';
 import 'package:kaede_mobile/src/features/settings/shopping_options.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
@@ -1263,6 +1264,16 @@ final class _SettingsScreenState extends ConsumerState<SettingsScreen> {
             divider: true,
             onTap: () => Navigator.of(context).push(
               MaterialPageRoute<void>(builder: (_) => MyReportsScreen()),
+            ),
+          ),
+          SettingsRow.chevron(
+            title: L10n.of(context).public_posts_title,
+            subtitle: L10n.of(context).public_posts_subtitle,
+            leading: _LeadingIcon(Icons.public_rounded),
+            divider: true,
+            onTap: () => Navigator.of(context).push(
+              MaterialPageRoute<void>(
+                  builder: (_) => const MyPublicPostsScreen()),
             ),
           ),
           SettingsChoiceRow(

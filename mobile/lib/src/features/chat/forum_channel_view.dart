@@ -19,6 +19,7 @@ import 'package:kaede_mobile/src/features/chat/clipboard_image.dart';
 import 'package:kaede_mobile/src/features/chat/composer_pickers.dart';
 import 'package:kaede_mobile/src/features/chat/link_privacy.dart';
 import 'package:kaede_mobile/src/features/chat/message_formatting.dart';
+import 'package:kaede_mobile/src/features/chat/public_forum_posting.dart';
 import 'package:kaede_mobile/src/features/shared/action_feedback.dart';
 import 'package:kaede_mobile/src/features/shared/attachment_picker.dart';
 import 'package:kaede_mobile/src/features/shared/content_report.dart';
@@ -482,6 +483,7 @@ final class _ForumChannelViewState extends ConsumerState<ForumChannelView> {
             ],
           ),
         ),
+        PublicForumNotice(channel: widget.channel),
         if (canReadHistory && widget.channel.availableTags.isNotEmpty)
           SizedBox(
             height: 48,
@@ -1132,6 +1134,11 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
         if (mounted) Navigator.pop(context, thread);
         return;
       }
+      if (!await confirmPublicPosting(context, controller, forum) ||
+          !mounted ||
+          !_authorized) {
+        return;
+      }
       final uploaded = <EntityRef>[];
       for (final attachment in _attachments) {
         if (!_authorized) return;
@@ -1153,14 +1160,19 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
           )) {
         return;
       }
-      final created = await controller.createThread(
-        parent: current,
-        name: title,
-        content: message,
-        appliedTagIds: sortedTags,
-        attachments: uploaded,
+      final created = await postWithPublicConfirmation(
+        context,
+        controller,
+        current,
+        () => controller.createThread(
+          parent: current,
+          name: title,
+          content: message,
+          appliedTagIds: sortedTags,
+          attachments: uploaded,
+        ),
       );
-      if (mounted) Navigator.pop(context, created);
+      if (created != null && mounted) Navigator.pop(context, created);
     } on Object catch (error) {
       if (mounted) {
         setState(() => _error = userFacingError(error,
@@ -1278,6 +1290,10 @@ final class _NewForumPostSheetState extends ConsumerState<_NewForumPostSheet> {
                 ),
               ],
               SizedBox(height: 14),
+              PublicForumNotice(
+                channel: channel,
+                padding: const EdgeInsets.only(bottom: 12),
+              ),
               TextField(
                 key: ValueKey('forum-post-title'),
                 controller: _title,

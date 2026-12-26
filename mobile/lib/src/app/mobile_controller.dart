@@ -10,6 +10,7 @@ import 'package:kaede_mobile/src/api/announcement_repository.dart';
 import 'package:kaede_mobile/src/api/api_client.dart';
 import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/api/media_urls.dart';
+import 'package:kaede_mobile/src/api/public_forum_repository.dart';
 import 'package:kaede_mobile/src/app/message_store.dart';
 import 'package:kaede_mobile/src/app/providers.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
@@ -23,6 +24,7 @@ import 'package:kaede_mobile/src/domain/guild_navigation.dart';
 import 'package:kaede_mobile/src/domain/message_permissions.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/domain/presence_control.dart';
+import 'package:kaede_mobile/src/domain/public_forums.dart';
 import 'package:kaede_mobile/src/domain/reaction_emoji.dart';
 import 'package:kaede_mobile/src/domain/reaction_management.dart';
 import 'package:kaede_mobile/src/domain/rich_content.dart';
@@ -1513,6 +1515,71 @@ final class MobileController extends StateNotifier<MobileState> {
     return null;
   }
 
+  /// Public forum details by account and channel, for the composer notices and
+  /// for every request that creates a topic or reply.
+  final publicForumStatuses =
+      ValueNotifier<Map<(String, EntityRef), PublicForumStatus>>(const {});
+  final _publicForumRequests =
+      <(String, EntityRef), Future<PublicForumStatus>>{};
+  final _publicConfirmationNonces = <String>{};
+
+  PublicForumStatus? publicForumStatus(EntityRef channel) =>
+      publicForumStatuses.value[(api.tokens?.accountKey ?? '', channel)];
+
+  /// Fetches the current status. Simultaneous callers share one request.
+  Future<PublicForumStatus> loadPublicForumStatus(KaedeChannel channel) {
+    final accountKey = api.tokens?.accountKey;
+    final parent =
+        channel.parentRef == null ? null : _channel(channel.parentRef!);
+    if (accountKey == null || !mayBePublicForum(channel, parent)) {
+      return Future.value(PublicForumStatus.notPublic);
+    }
+    final key = (accountKey, channel.ref);
+    return _publicForumRequests[key] ??=
+        _fetchPublicForumStatus(key).whenComplete(() {
+      _publicForumRequests.remove(key);
+    });
+  }
+
+  Future<PublicForumStatus> _fetchPublicForumStatus(
+    (String, EntityRef) key,
+  ) async {
+    final status = await repository
+        .publicForumStatus(key.$2)
+        .timeout(const Duration(seconds: 10));
+    _storePublicForumStatus(key, status);
+    return status;
+  }
+
+  Future<PublicForumStatus> confirmPublicForum(
+    EntityRef channel, {
+    required PublicForumStatus shown,
+    String? alias,
+  }) async {
+    final accountKey = api.tokens?.accountKey;
+    if (accountKey == null) throw StateError('No active session');
+    final status = await repository.confirmPublicForum(channel,
+        shown: shown, alias: alias);
+    _storePublicForumStatus((accountKey, channel), status);
+    return status;
+  }
+
+  void _storePublicForumStatus(
+    (String, EntityRef) key,
+    PublicForumStatus status,
+  ) {
+    if (!mounted || api.tokens?.accountKey != key.$1) return;
+    publicForumStatuses.value =
+        Map.unmodifiable({...publicForumStatuses.value, key: status});
+  }
+
+  bool _publicAcknowledged(EntityRef channel) =>
+      publicForumStatus(channel)?.acknowledged ?? false;
+
+  /// Whether the server refused this queued message until its author confirms.
+  bool needsPublicConfirmation(String nonce) =>
+      _publicConfirmationNonces.contains(nonce);
+
   Future<MobileE2EEClient> e2eeClient() {
     final user = state.user;
     if (user == null) throw StateError('No active encryption account.');
@@ -2795,6 +2862,7 @@ final class MobileController extends StateNotifier<MobileState> {
       mentionUsers: content == null
           ? const <EntityRef>[]
           : _threadMentionReferences(content),
+      publicAcknowledged: _publicAcknowledged(parent.ref),
     );
     _upsertThread(created);
     return _ensureRequiredThreadEncryption(created);
@@ -4188,6 +4256,7 @@ final class MobileController extends StateNotifier<MobileState> {
         'sticker_ids': stickerIds.map((item) => item.wire).toList(),
       if (tts) 'tts': true,
       if (voiceMessage) 'voice_message': true,
+      if (_publicAcknowledged(channel)) 'public_acknowledged': true,
     };
     await database.enqueue(
       nonce: nonce,
@@ -4236,7 +4305,11 @@ final class MobileController extends StateNotifier<MobileState> {
       await _acceptRichMessage(message);
       return message;
     }
-    final message = await repository.createPollMessage(channel, poll);
+    final message = await repository.createPollMessage(
+      channel,
+      poll,
+      publicAcknowledged: _publicAcknowledged(channel),
+    );
     await _acceptRichMessage(message);
     return message;
   }
@@ -4432,12 +4505,27 @@ final class MobileController extends StateNotifier<MobileState> {
   }
 
   Future<void> retrySend(String nonce) async {
+    // The author may have confirmed the forum since this message was queued.
+    final item = state.outbox.where((item) => item.nonce == nonce).firstOrNull;
+    if (item != null) {
+      final status = publicForumStatus(EntityRef.parse(item.channelRef));
+      if (status != null &&
+          status.acknowledged !=
+              (item.payload['public_acknowledged'] == true)) {
+        await database.updateOutboxPayload(nonce, <String, Object?>{
+          ...item.payload,
+          'public_acknowledged': status.acknowledged,
+        });
+      }
+    }
+    _publicConfirmationNonces.remove(nonce);
     await database.retryOutboxNow(nonce);
     await _syncOutbox();
     await _flushOutbox();
   }
 
   Future<void> discardSend(String nonce) async {
+    _publicConfirmationNonces.remove(nonce);
     await database.deleteOutbox(nonce);
     await _syncOutbox();
   }
@@ -8712,6 +8800,7 @@ final class MobileController extends StateNotifier<MobileState> {
         nonce: item.nonce,
         tts: payload['tts'] == true,
         voiceMessage: payload['voice_message'] == true,
+        publicAcknowledged: payload['public_acknowledged'] == true,
       );
       if (!_sessionIsCurrent(activeAccount, activeGeneration)) return null;
       if (_removedGuildChannels.containsKey(channel)) {
@@ -8747,7 +8836,11 @@ final class MobileController extends StateNotifier<MobileState> {
           error.status < 500 &&
           error.status != 408 &&
           error.status != 429;
-      final message = userFacingError(error);
+      final unconfirmed = needsPublicForumConfirmation(error);
+      if (unconfirmed) _publicConfirmationNonces.add(item.nonce);
+      final message = unconfirmed
+          ? L10n.current.public_forum_retry_to_confirm
+          : userFacingError(error);
       if (permanent) {
         await database.failOutbox(item.nonce, message);
       } else {

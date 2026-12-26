@@ -28,6 +28,7 @@ import 'package:kaede_mobile/src/features/chat/dm_bot_e2ee_participation_screen.
 import 'package:kaede_mobile/src/features/chat/dm_encryption_consent.dart';
 import 'package:kaede_mobile/src/features/chat/forum_channel_view.dart';
 import 'package:kaede_mobile/src/features/chat/message_search_screen.dart';
+import 'package:kaede_mobile/src/features/chat/public_forum_posting.dart';
 import 'package:kaede_mobile/src/features/chat/read_inbox_screen.dart';
 import 'package:kaede_mobile/src/features/chat/shopping_links.dart';
 import 'package:kaede_mobile/src/features/guild/announcement_management_tab.dart';
@@ -1984,6 +1985,10 @@ final class _ThreadDetailsSheetState
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
+              PublicEditReminder(
+                controller: ref.read(mobileControllerProvider.notifier),
+                channel: thread,
+              ),
               TextField(
                 controller: name,
                 autofocus: true,
