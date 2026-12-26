@@ -83,6 +83,8 @@
   import GuildMemberPicker from '$lib/components/GuildMemberPicker.svelte';
   import GuildMemberManagement from '$lib/components/GuildMemberManagement.svelte';
   import GuildSafetyTools from '$lib/components/GuildSafetyTools.svelte';
+  import GuildPublicPages from '$lib/components/GuildPublicPages.svelte';
+  import PublicForumVisibility from '$lib/components/PublicForumVisibility.svelte';
   import AnnouncementFollowers from '$lib/components/AnnouncementFollowers.svelte';
   import ImageUploadField from '$lib/components/ImageUploadField.svelte';
   import Toast from '$lib/components/Toast.svelte';
@@ -398,6 +400,7 @@
   let updatingGlobalDmPrivacy = $state(false);
   let onboarding = $state<ReturnType<typeof GuildOnboarding>>();
   let safetyTools = $state<ReturnType<typeof GuildSafetyTools>>();
+  let publicPages = $state<ReturnType<typeof GuildPublicPages>>();
   let savingAllChanges = $state(false);
   let leaveAttempted = $state(false);
   let attentionNonce = $state(0);
@@ -693,6 +696,7 @@
   });
 
   const isGuildOwner = $derived(isQualifiedGuildOwner(guild, currentUserRef));
+  const canManagePublicPages = $derived(isGuildOwner && isLocalGuild);
 
   function hasPermission(permission: bigint): boolean {
     return hasGuildPermissionOrOwnership(
@@ -1290,10 +1294,17 @@
           changedEmojis.length > 0 ||
           changedStickers.length > 0 ||
           !!onboarding?.hasChanges() ||
-          !!safetyTools?.hasChanges())
+          !!safetyTools?.hasChanges() ||
+          !!publicPages?.hasChanges())
   );
   const actionsBusy = $derived(
-    busy || emojiBusy || stickerBusy || roleIconBusy || reorderingRoles || !!safetyTools?.isBusy()
+    busy ||
+      emojiBusy ||
+      stickerBusy ||
+      roleIconBusy ||
+      reorderingRoles ||
+      !!safetyTools?.isBusy() ||
+      !!publicPages?.isBusy()
   );
   const invalidReason = $derived.by(() => {
     if (!hasUnsavedChanges) return '';
@@ -1337,7 +1348,7 @@
         const reason = stickerValidation(sticker);
         if (reason) return reason;
       }
-      return safetyTools?.invalidReason() ?? '';
+      return safetyTools?.invalidReason() || publicPages?.invalidReason() || '';
     }
     return '';
   });
@@ -1898,6 +1909,10 @@
           error = await safetyTools.save();
           if (error) return;
         }
+        if (publicPages?.hasChanges()) {
+          error = await publicPages.save();
+          if (error) return;
+        }
       }
       if (hasUnsavedChanges || error) return;
       leaveAttempted = false;
@@ -1934,6 +1949,7 @@
     if (changedWebhooks.length) initializeWebhookDrafts(webhooks);
     if (onboarding?.hasChanges()) onboarding.discard();
     if (safetyTools?.hasChanges()) safetyTools.discard();
+    if (publicPages?.hasChanges()) publicPages.discard();
     if (selectedChannel && channelDirty) setChannelDetails(selectedChannel);
     if (overwriteDirty) {
       if (canManageOverwriteTarget()) selectOverwriteTarget(overwriteTarget, true);
@@ -4615,6 +4631,12 @@
                 icon: 'mail',
                 label: $t('ui_invites_f212a985'),
                 visible: canAccessInvites
+              },
+              {
+                href: '#public-pages',
+                icon: 'globe',
+                label: $t('public_pages'),
+                visible: canManagePublicPages
               }
             ]
           },
@@ -5316,6 +5338,13 @@
                           disabled={busy}></textarea>
                       </label>
                       {#if selectedChannel.type === 15}
+                        {#if canManagePublicPages}
+                          <PublicForumVisibility
+                            guildRef={entityRef(guild)}
+                            channelRef={entityRef(selectedChannel)}
+                            disabled={busy || savingAllChanges}
+                          />
+                        {/if}
                         <fieldset class="forum-settings-group">
                           <legend>{$t('ui_tags_1331275b')}</legend>
                           <small
@@ -7653,6 +7682,26 @@
             </div>
           {/if}
         </section>
+      {/if}
+
+      {#if !channelOnly && canManagePublicPages}
+        {#key entityKey(guild)}
+          <GuildPublicPages
+            bind:this={publicPages}
+            guildRef={entityRef(guild)}
+            iconUrl={guild.icon_hash ? assetUrl(guild.icon_hash, 'thumbnail_128', guild) : ''}
+            invites={invites.filter(
+              (invite) =>
+                !invite.target_type &&
+                !invite.scheduled_event_id &&
+                !invite.target_user_count &&
+                !invite.temporary &&
+                (!invite.max_uses || (invite.uses ?? 0) < invite.max_uses) &&
+                (!invite.expires_at || Date.parse(invite.expires_at) > Date.now())
+            )}
+            disabled={savingAllChanges}
+          />
+        {/key}
       {/if}
 
       {#if !channelOnly}

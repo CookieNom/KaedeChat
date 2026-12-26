@@ -118,8 +118,17 @@
       <p>{$t('ui_the_web_app_uses_http_only_authentication_coo_dc754f17')}</p>
     </section>
 
+    <section id="public-forums">
+      <h2>{$t('privacy_public_title')}</h2>
+      <p>{$t('privacy_public_who')}</p>
+      <p>{$t('privacy_public_posts')}</p>
+      <p>{$t('privacy_public_withdraw')}</p>
+      <p>{$t('privacy_public_visitors')}</p>
+    </section>
+
     <section id="shopping-links">
-      <h2>Optional shopping affiliate links</h2>
+      <h2>{$t('privacy_shopping_title')}</h2>
+      <h3>{$t('privacy_shopping_chat_title')}</h3>
       <p>
         Shopping links are disabled by default. If you opt in, your device adds a shared code only
         when you open an eligible link. Your home instance may receive a commission at no extra cost
@@ -135,6 +144,9 @@
         adds no personal, device or conversation information to the link. You can change your choice
         in Settings at any time.
       </p>
+      <h3>{$t('privacy_shopping_public_title')}</h3>
+      <p>{$t('privacy_shopping_public_body')}</p>
+      <p>{$t('privacy_shopping_public_choice')}</p>
     </section>
 
     <section>

@@ -36,6 +36,8 @@
   import Icon from './Icon.svelte';
   import ForumTagEmoji from './ForumTagEmoji.svelte';
   import UploadPreviewTray from './UploadPreviewTray.svelte';
+  import PublicForumNotice from './PublicForumNotice.svelte';
+  import type { PublicStatus } from '$lib/chat/public-forums.svelte';
 
   let {
     guild,
@@ -51,6 +53,7 @@
     busy = false,
     uploads = [],
     compact = false,
+    publicStatus = null,
     onCreate,
     onFiltersChange,
     onLoadMore,
@@ -71,11 +74,13 @@
     busy?: boolean;
     uploads?: PendingUpload[];
     compact?: boolean;
+    publicStatus?: PublicStatus | null;
+    /** Resolves to false when nothing was posted and the draft should stay. */
     onCreate: (draft: {
       name: string;
       content: string;
       appliedTagIds: string[];
-    }) => Promise<void> | void;
+    }) => Promise<boolean | void> | boolean | void;
     onFiltersChange?: (filters: {
       query: string;
       selectedTagIds: string[];
@@ -168,12 +173,12 @@
       !uploadReady
     )
       return;
-    await onCreate({
+    const created = await onCreate({
       name: title.trim(),
       content: expandSpoilerCommand(message.trim()),
       appliedTagIds: postTags
     });
-    if (error) return;
+    if (error || created === false) return;
     title = '';
     message = '';
     postTags = [];
@@ -367,6 +372,8 @@
   onscroll={forumScrolled}
   oncontextmenu={openForumBoardMenu}
 >
+  <!-- The open topic beside a compact list already shows its own notice. -->
+  {#if composerOpen || !compact}<PublicForumNotice status={publicStatus} />{/if}
   {#if !composerOpen}
     <div class="forum-toolbar">
       <label class="forum-search">

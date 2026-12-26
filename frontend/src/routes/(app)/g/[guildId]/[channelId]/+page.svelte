@@ -224,6 +224,9 @@
   import ForwardMessageDialog from '$lib/components/ForwardMessageDialog.svelte';
   import ForumTagEmoji from '$lib/components/ForumTagEmoji.svelte';
   import ForumView from '$lib/components/ForumView.svelte';
+  import PublicForumConfirmation from '$lib/components/PublicForumConfirmation.svelte';
+  import PublicForumNotice from '$lib/components/PublicForumNotice.svelte';
+  import { PublicPostCancelled, PublicPosting } from '$lib/chat/public-forums.svelte';
   import { createMemberMenu } from '$lib/chat/member-menu.svelte';
   import DirectMessageContextMenu from '$lib/components/DirectMessageContextMenu.svelte';
   import GuildMemberRoster from '$lib/components/GuildMemberRoster.svelte';
@@ -587,6 +590,7 @@
     }
   );
   const pendingSends = new SvelteMap<string, PendingMessageSend>();
+  const publicPosting = new PublicPosting();
   const collapsedCategories = new SvelteSet<string>();
   let manualUnreadPaused = $state(false);
   const readAcknowledgements = new ReadAcknowledgementQueue<Message & { read_version?: number }>({
@@ -679,6 +683,37 @@
   });
 
   const forumParent = $derived(isForumChannel(parentChannel) ? parentChannel : null);
+  // Only unencrypted forums on this instance can be public.
+  const publicForumRef = $derived.by(() => {
+    const forum = isForumChannel(channel) ? channel : forumParent;
+    return forum &&
+      forum.encryption_mode !== 'e2ee' &&
+      currentUser &&
+      forum.origin_domain === currentUser.origin_domain
+      ? entityRef(forum)
+      : '';
+  });
+  const publicTopicRef = $derived(
+    publicForumRef && channel && isThreadChannel(channel) && channel.encryption_mode !== 'e2ee'
+      ? entityRef(channel)
+      : ''
+  );
+  const publicForumStatus = $derived(publicForumRef ? publicPosting.status(publicForumRef) : null);
+  const publicTopicStatus = $derived(publicTopicRef ? publicPosting.status(publicTopicRef) : null);
+  $effect(() => {
+    for (const ref of [publicForumRef, publicTopicRef]) {
+      // Posting checks again, so a failed lookup only delays the notice.
+      if (ref) untrack(() => void publicPosting.load(ref, true).catch(() => undefined));
+    }
+  });
+
+  /** Runs a write to the open conversation, asking for consent first if it would be public. */
+  function postInConversation<T>(post: (acknowledgement: object) => Promise<T>): Promise<T> {
+    if (!publicTopicRef) return post({});
+    return publicPosting.run(publicTopicRef, 'reply', (acknowledged) =>
+      post(acknowledged ? { public_acknowledged: true } : {})
+    );
+  }
   const headerChannel = $derived(forumParent ?? channel);
   const threadDirectoryParent = $derived(
     channel && (channel.type === 0 || channel.type === 5)
@@ -3665,6 +3700,7 @@
       // Members belong to the guild; channel changes reuse its existing subscription.
       resetUploads();
       resetForumUploads();
+      publicPosting.settle(null);
       activeDraftKey = targetAccount ? draftKey(targetAccount, targetChannel) : null;
       content = activeDraftKey ? readDraft(activeDraftKey) : '';
       applicationCommands = [];
@@ -4445,7 +4481,7 @@
   async function createForumPost(
     forum: Channel,
     draft: { name: string; content: string; appliedTagIds: string[] }
-  ) {
+  ): Promise<boolean | void> {
     if (!guild || forumPostBusy) return;
     const generation = loadGeneration;
     forumError = '';
@@ -4593,11 +4629,19 @@
         }
         return;
       }
-      const created = await createThread(forum, {
-        ...draft,
-        attachmentIds,
-        autoArchiveDuration: forum.default_auto_archive_duration ?? 1440
-      });
+      const clientNonce = crypto.randomUUID();
+      const create = (publicAcknowledged: boolean) =>
+        createThread(forum, {
+          ...draft,
+          attachmentIds,
+          clientNonce,
+          publicAcknowledged,
+          autoArchiveDuration: forum.default_auto_archive_duration ?? 1440
+        });
+      const created =
+        publicForumRef === entityRef(forum)
+          ? await publicPosting.run(publicForumRef, 'topic', create)
+          : await create(false);
       if (generation !== loadGeneration) return;
       let createdChannel: Channel = {
         ...created.channel,
@@ -4616,6 +4660,7 @@
         window.location.assign(guildChannelPath(guild, createdChannel));
       }
     } catch (caught) {
+      if (caught instanceof PublicPostCancelled) return false;
       if (generation === loadGeneration)
         forumError = userErrorMessage(
           caught,
@@ -5451,6 +5496,12 @@
         retry ? (retry.content ?? '') : outgoingText,
         currentUser ? entityRef(currentUser) : 'anonymous'
       );
+      // Ask before the draft leaves the composer.
+      if (publicTopicRef && privacyGeneration === loadGeneration)
+        await publicPosting.prepare(publicTopicRef, 'reply');
+    } catch (caught) {
+      if (!(caught instanceof PublicPostCancelled)) throw caught;
+      return;
     } finally {
       if (privacyGeneration === loadGeneration) busy = false;
     }
@@ -5622,21 +5673,24 @@
           : null;
       if (channel.encryption_mode === 'e2ee' && !encrypted)
         throw new Error($t('ui_encryption_is_unavailable_on_this_device_cc08d0c6'));
-      const saved = await api<Message | { status: 'queued'; client_nonce: string }>(
-        `/channels/${encodeURIComponent(targetChannel)}/messages`,
-        {
-          method: 'POST',
-          body: JSON.stringify({
-            content: encrypted ? null : draft.content,
-            e2ee: encrypted,
-            client_nonce: nonce,
-            attachment_ids: draft.attachmentIds,
-            mention_user_ids: draft.mentionUserIds,
-            referenced_message_id: draft.referencedMessageId,
-            sticker_ids: encrypted ? [] : draft.stickerIds,
-            tts: draft.tts
-          })
-        }
+      const saved = await postInConversation((acknowledgement) =>
+        api<Message | { status: 'queued'; client_nonce: string }>(
+          `/channels/${encodeURIComponent(targetChannel)}/messages`,
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              content: encrypted ? null : draft.content,
+              e2ee: encrypted,
+              client_nonce: nonce,
+              attachment_ids: draft.attachmentIds,
+              mention_user_ids: draft.mentionUserIds,
+              referenced_message_id: draft.referencedMessageId,
+              sticker_ids: encrypted ? [] : draft.stickerIds,
+              tts: draft.tts,
+              ...acknowledgement
+            })
+          }
+        )
       );
       if (generation !== loadGeneration || routeChannel !== channelId) return;
       if ('status' in saved) {
@@ -5674,11 +5728,13 @@
       const stillPending = messages.some((item) => item.client_nonce === nonce && item.pending);
       const timeoutFailure = caught instanceof ApiError && caught.code === 'MEMBER_TIMED_OUT';
       const slowmodeFailure = caught instanceof ApiError && caught.code === 'SLOWMODE_RATE_LIMITED';
-      if (slowmodeFailure) {
-        const retryAfter = Number(caught.detail.retry_after_ms);
-        startSlowmode(
-          Number.isFinite(retryAfter) ? retryAfter : channel.rate_limit_per_user * 1000
-        );
+      if (slowmodeFailure || caught instanceof PublicPostCancelled) {
+        if (slowmodeFailure) {
+          const retryAfter = Number(caught.detail.retry_after_ms);
+          startSlowmode(
+            Number.isFinite(retryAfter) ? retryAfter : channel.rate_limit_per_user * 1000
+          );
+        }
         pendingSends.delete(nonce);
         setMessages(
           existing
@@ -6337,12 +6393,11 @@
     if (target.encryption_mode === 'e2ee' && !encrypted) {
       throw new Error($t('ui_encryption_is_unavailable_on_this_device_cc08d0c6'));
     }
-    const saved = await api<Message>(
-      `/channels/${encodeURIComponent(entityRef(target))}/messages`,
-      {
+    const saved = await postInConversation((acknowledgement) =>
+      api<Message>(`/channels/${encodeURIComponent(entityRef(target))}/messages`, {
         method: 'POST',
-        body: JSON.stringify(encrypted ? { e2ee: encrypted } : { poll })
-      }
+        body: JSON.stringify(encrypted ? { e2ee: encrypted } : { poll, ...acknowledgement })
+      })
     );
     if (generation !== loadGeneration) return;
     const verified = client
@@ -7479,6 +7534,7 @@
         customEmojis={pickerEmojis}
         busy={forumPostBusy}
         uploads={forumUploads}
+        publicStatus={publicForumStatus}
         onCreate={(draft) => createForumPost(channel, draft)}
         onFiltersChange={(filters) => reloadForumPosts(channel, filters)}
         onLoadMore={() => loadMoreForumPosts(channel)}
@@ -7508,6 +7564,7 @@
             busy={forumPostBusy}
             uploads={forumUploads}
             compact
+            publicStatus={publicForumStatus}
             onCreate={(draft) => createForumPost(forumParent, draft)}
             onFiltersChange={(filters) => reloadForumPosts(forumParent, filters)}
             onLoadMore={() => loadMoreForumPosts(forumParent)}
@@ -7558,6 +7615,7 @@
               {threadMembers}
               guildMembers={members}
               availableTags={forumParent?.available_tags ?? []}
+              isPublic={publicTopicStatus?.topic_public === true}
               customEmojis={pickerEmojis}
               onMembership={changeThreadMembership}
               onNotifications={changeThreadNotifications}
@@ -7854,6 +7912,7 @@
           </div>
           <footer class="composer-wrap">
             <span class="typing-line">{typing}</span>
+            <PublicForumNotice status={publicTopicStatus} topic />
             {#if replyingMessage}
               <div class="reply-banner">
                 <span>
@@ -7879,7 +7938,10 @@
               <div class="editing-banner">
                 <span
                   >{$t('ui_editing_message_7dbfd44a')}
-                  <small>{$t('ui_your_draft_and_attachments_are_saved_88ba9911')}</small></span
+                  <small>{$t('ui_your_draft_and_attachments_are_saved_88ba9911')}</small>
+                  {#if publicTopicStatus?.topic_public}
+                    <small>{$t('public_forum_edit_reminder')}</small>
+                  {/if}</span
                 >
                 <button type="button" onclick={finishEditing}>{$t('ui_cancel_19766ed6')}</button>
               </div>
@@ -8181,6 +8243,10 @@
     onCreate={createPollMessage}
     onClose={() => (pollDialogOpen = false)}
   />
+{/if}
+
+{#if publicPosting.pending}
+  {#key publicPosting.pending}<PublicForumConfirmation posting={publicPosting} />{/key}
 {/if}
 
 {#if forwardingMessage}

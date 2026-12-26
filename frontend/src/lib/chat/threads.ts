@@ -34,6 +34,7 @@ export interface CreateThreadRequest {
   autoArchiveDuration?: number;
   clientNonce?: string;
   starterReservationNonce?: string;
+  publicAcknowledged?: boolean;
 }
 
 export interface ForumFilters {
@@ -341,6 +342,7 @@ export async function createThread(
         applied_tag_ids: request.appliedTagIds ?? [],
         auto_archive_duration:
           request.autoArchiveDuration ?? parent.default_auto_archive_duration ?? 1440,
+        ...(request.publicAcknowledged ? { public_acknowledged: true } : {}),
         ...(request.starterReservationNonce
           ? { starter_reservation_nonce: request.starterReservationNonce }
           : {}),

@@ -12,6 +12,11 @@ import {
 
 const network = vi.hoisted(() => ({ api: vi.fn() }));
 vi.mock('$lib/api/client', () => network);
+const publicPages = vi.hoisted(() => ({
+  fetchAdminPublicPages: vi.fn(),
+  savePublicShopping: vi.fn()
+}));
+vi.mock('$lib/admin/public-pages', () => publicPages);
 
 const provider: Preset = {
   id: 'awin',
@@ -73,6 +78,8 @@ afterEach(async () => {
   if (component) await unmount(component);
   document.body.replaceChildren();
   network.api.mockReset();
+  publicPages.fetchAdminPublicPages.mockReset();
+  publicPages.savePublicShopping.mockReset();
   vi.useRealTimers();
 });
 
@@ -267,4 +274,33 @@ it('lets an operator disable all accounts during sync without deleting merchant 
     }))
   );
   await tick();
+});
+
+it('hides the public shopping switch when unsupported, but always lets it be turned off', async () => {
+  const config = (enabled: boolean, available = false) => ({
+    version: 4,
+    can_manage_shopping: true,
+    shopping: { available, enabled, programs: 0, reason: null }
+  });
+  const name = 'Use shopping links on all public pages';
+  publicPages.fetchAdminPublicPages.mockResolvedValue(config(true));
+  publicPages.savePublicShopping.mockResolvedValue(config(false));
+  component = mount(ShoppingAdmin, { target: document.body, props: { pane: pane() } });
+  await vi.waitFor(() => expect(document.body.textContent).toContain(name));
+  input(name).click();
+  await vi.waitFor(() => expect(document.body.textContent).not.toContain(name));
+  expect(publicPages.savePublicShopping).toHaveBeenCalledExactlyOnceWith(4, false);
+});
+
+it('approves an account for public pages on this hostname only', async () => {
+  const config = pane();
+  config.records[0].public_hosts = [];
+  network.api.mockResolvedValue({ records: config.records, version: 3 });
+  component = mount(ShoppingAdmin, { target: document.body, props: { pane: config } });
+  input('Approved for public pages on').click();
+  await tick();
+  button('Save changes').click();
+  expect(JSON.parse(network.api.mock.calls[0][1].body).records[0].public_hosts).toEqual([
+    location.hostname
+  ]);
 });

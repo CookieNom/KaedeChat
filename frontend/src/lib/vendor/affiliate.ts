@@ -77,6 +77,8 @@ export interface Account {
   status: 'never' | 'running' | 'success' | 'error';
   error: string;
   merchants: Merchant[];
+  /** Hostnames whose public pages may use this account. Missing on older extensions. */
+  public_hosts?: string[];
 }
 
 export interface AffiliatePane extends BasePane {

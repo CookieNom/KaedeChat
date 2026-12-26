@@ -1240,6 +1240,39 @@ progress {
   margin-top: 1.9rem;
 }
 
+.cl-discover {
+  display: grid;
+  flex: 0 0 100%;
+  /* Matches the button and one line of help, so filling it doesn't move the account buttons. */
+  min-height: calc(56px + 0.5rem + 1.5rem);
+  justify-items: center;
+  align-content: start;
+  gap: 0.5rem;
+}
+
+.cl-discover .primary-button {
+  min-height: 56px;
+  padding-inline: 1.75rem;
+  font-size: 1.08rem;
+}
+
+.cl-discover p {
+  color: var(--text-soft);
+  font-size: 0.92rem;
+  line-height: 1.5rem;
+}
+
+.cl-cta .cl-register-outline {
+  border-color: var(--line-strong);
+  background: transparent;
+}
+
+.cl-cta .cl-signin-link {
+  color: var(--accent-text);
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
 .cl-download-link {
   display: inline-flex;
   align-items: center;
@@ -1679,6 +1712,19 @@ progress {
 @media (max-width: 640px) {
   .cl-grid {
     grid-template-columns: 1fr;
+  }
+
+  .cl-discover .primary-button {
+    width: 100%;
+  }
+
+  .cl-discover {
+    justify-items: stretch;
+  }
+
+  .cl-cta-discover > a {
+    flex: 1 1 0;
+    padding-inline: 0.75rem;
   }
 
   .cl-principles {

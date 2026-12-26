@@ -5,8 +5,58 @@
   import { operatorLegalConfig } from '$lib/branding/landing';
   import Icon from '$lib/components/Icon.svelte';
   import Downloads from './Downloads.svelte';
+  import { onMount } from 'svelte';
 
   const year = new Date().getFullYear();
+
+  // Hold the button's space while checking, unless the last visit found nothing to discover.
+  let discover = $state<'checking' | 'shown' | 'hidden'>(rememberedDiscover());
+  let actions: HTMLElement;
+
+  function rememberedDiscover() {
+    try {
+      return localStorage.getItem('kaede.discover') === '0' ? 'hidden' : 'checking';
+    } catch {
+      return 'checking';
+    }
+  }
+
+  /** Wait until nobody is about to press an account button before moving it. */
+  async function actionsIdle(signal: AbortSignal) {
+    while (!signal.aborted && actions.matches(':is(:hover, :active, :focus-within)'))
+      await new Promise((done) => setTimeout(done, 250));
+  }
+
+  onMount(() => {
+    const controller = new AbortController();
+    void (async () => {
+      let available: boolean | null = null;
+      try {
+        // Signed-out request. The app client would try to refresh a session.
+        const response = await fetch('/api/v1/public/status', {
+          credentials: 'omit',
+          signal: AbortSignal.any([controller.signal, AbortSignal.timeout(6000)])
+        });
+        if (response.ok) available = (await response.json()).discover_available === true;
+      } catch {
+        // The account buttons still work without discovery.
+      }
+      if (controller.signal.aborted) return;
+      const next = available ? 'shown' : 'hidden';
+      if (available !== null) {
+        try {
+          localStorage.setItem('kaede.discover', available ? '1' : '0');
+        } catch {
+          // Only the reserved space depends on this.
+        }
+      }
+      // Filling the reserved space moves nothing. Adding or removing it does.
+      if (next !== discover && !(discover === 'checking' && next === 'shown'))
+        await actionsIdle(controller.signal);
+      if (!controller.signal.aborted) discover = next;
+    })();
+    return () => controller.abort();
+  });
 
   let features = $derived([
     {
@@ -75,6 +125,10 @@
   <header class="landing-nav cl-nav">
     <a class="wordmark" href={resolve('')}><span>K</span>{$t('ui_kaede_chat_8f3c1776')}</a>
     <nav aria-label={$t('ui_page_0a30a815')}>
+      {#if discover === 'shown'}
+        <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Public pages are served outside this app. -->
+        <a href="/discover" data-sveltekit-reload>{$t('public_discover')}</a>
+      {/if}
       <a href="#features">{$t('ui_features_5697d03d')}</a>
       <a href="#how-we-run">{$t('ui_what_to_know_8248a6c6')}</a>
       <a href="#downloads">Download</a>
@@ -89,13 +143,44 @@
     <span class="landing-pill"><i></i>{$t('ui_federated_community_chat_194534b4')}</span>
     <h1>{$t('ui_a_place_for_a8c902c5')} <em>our</em> conversations.</h1>
     <p>{$t('ui_kaede_brings_text_channels_direct_messages_fi_d2c15c22')}</p>
-    <div class="welcome-actions cl-cta">
-      <a class="primary-button large-button" href={resolve('register')}>
+    <div
+      bind:this={actions}
+      class="welcome-actions cl-cta"
+      class:cl-cta-discover={discover !== 'hidden'}
+    >
+      {#if discover !== 'hidden'}
+        <div class="cl-discover">
+          {#if discover === 'shown'}
+            <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Public pages are served outside this app. -->
+            <a
+              class="primary-button large-button"
+              href="/discover"
+              data-sveltekit-reload
+              aria-describedby="discover-help"
+            >
+              <Icon name="globe" size={20} />
+              {$t('public_discover_communities')}
+            </a>
+            <p id="discover-help">{$t('public_discover_help')}</p>
+          {/if}
+        </div>
+      {/if}
+      <a
+        class={[
+          'large-button',
+          discover === 'shown' ? 'secondary-button cl-register-outline' : 'primary-button'
+        ]}
+        href={resolve('register')}
+      >
         {$t('ui_create_an_account_86033f75')}
         <Icon name="chevron-right" size={18} />
       </a>
-      <a class="secondary-button large-button" href={resolve('login')}
-        >{$t('ui_sign_in_bfd402b2')}</a
+      <a
+        class={[
+          'large-button',
+          discover === 'shown' ? 'quiet-button cl-signin-link' : 'secondary-button'
+        ]}
+        href={resolve('login')}>{$t('ui_sign_in_bfd402b2')}</a
       >
     </div>
     <a class="cl-download-link" href="#downloads"
