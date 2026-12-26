@@ -11,7 +11,15 @@ import {
   taskbarUnreadCount
 } from './counts';
 
-const guild = { id: '1', origin_domain: 'home.test' } as Guild;
+const guild = {
+  id: '1',
+  origin_domain: 'home.test',
+  channels: [
+    { id: '10', origin_domain: 'home.test', type: 0 },
+    { id: '11', origin_domain: 'home.test', type: 4 },
+    { id: '12', origin_domain: 'home.test', type: 11 }
+  ]
+} as Guild;
 
 function state(overrides: Partial<ReadStateStatus>): ReadStateStatus {
   return {
@@ -53,13 +61,14 @@ describe('rail notification counts', () => {
       guildMentionCount(
         [
           state({ mention_count: 2 }),
-          state({ channel_id: '11', mention_count: 0 }),
+          state({ channel_id: '12', mention_count: 1 }),
+          state({ channel_id: '13', can_read_history: false, mention_count: 5 }),
           state({ guild_id: '2', mention_count: 7 }),
           state({ guild_domain: 'remote.test', mention_count: 9 })
         ],
         guild
       )
-    ).toBe(2);
+    ).toBe(3);
   });
 
   it('counts unread DM conversations even without an explicit mention', () => {
@@ -100,6 +109,26 @@ describe('rail notification counts', () => {
     expect(compactBadgeCount(99)).toBe('99');
     expect(compactBadgeCount(100)).toBe('99+');
     expect(compactBadgeCount(125)).toBe('99+');
+  });
+
+  it('clears the guild dot when the last listed channel is read, even with unread threads', () => {
+    const otherStates = [
+      state({ channel_id: '11' }), // category
+      state({ channel_id: '12' }), // thread loaded alongside its parent
+      state({ channel_id: '13' }), // forum post absent from the channel list
+      state({ channel_domain: 'remote.test' })
+    ];
+    expect(guildHasUnread([state({}), ...otherStates], guild)).toBe(true);
+    const remaining = [state({ unread: false }), ...otherStates];
+    expect(guildHasUnread(remaining, guild)).toBe(false);
+    expect(guildHasAnyUnreadOrMention(remaining, guild)).toBe(true);
+  });
+
+  it('hides unread dots when the channel history cannot be read', () => {
+    const inaccessible = state({ can_read_history: false });
+    expect(guildHasUnread([inaccessible], guild)).toBe(false);
+    expect(channelUnreadPresentation(inaccessible).showUnreadDot).toBe(false);
+    expect(guildHasAnyUnreadOrMention([inaccessible], guild)).toBe(false);
   });
 
   it('shows the guild unread pill only when unmuted while keeping Mark Server Read accurate', () => {
