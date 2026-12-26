@@ -4,24 +4,36 @@ from __future__ import annotations
 
 import re
 from contextlib import asynccontextmanager
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 
 import httpx
 import pytest
 import pytest_asyncio
 from fastapi import FastAPI
+from pydantic import SecretStr
 from sqlalchemy import select, text
 
-from app.api.dependencies import AuthenticatedUser, get_redis, get_session, require_user
+from app.admin.auth import AdminPrincipal, require_admin
+from app.api.admin_portal import router as reports_router
+from app.api.dependencies import (
+    AuthenticatedUser,
+    get_redis,
+    get_session,
+    get_snowflake,
+    require_user,
+)
 from app.core.settings import get_settings
 from app.db.bot_models import AbuseReport
 from app.db.models import Attachment, GuildMember
 from app.media.storage import ObjectMetadata
 from app.public import http, media, pages
+from app.public.admin_api import router as staff_router
 from app.public.api import router as owner_router
-from app.public.jobs import intake_guest_reports, update_scores
-from app.public.models import PublicForum, PublicMedia, PublicPost
+from app.public.cloudflare import PurgeFailed
+from app.public.jobs import intake_guest_reports, process_purges, update_scores
+from app.public.models import PublicCachePurge, PublicForum, PublicMedia, PublicPost
 from app.public.service import PublicPermission, publish
 from app.vendor import LinkRule
 from tests.test_public_forums_postgres import DOMAIN, URL, message, world  # noqa: F401
@@ -87,6 +99,9 @@ async def test_a_topic_page_shows_only_public_replies(site) -> None:
 
 
 async def test_search_engines_need_every_choice(site) -> None:
+    async def listing(path: str) -> bool:
+        return "X-Robots-Tag" not in (await site.client.get(path)).headers
+
     async def indexed() -> tuple[bool, bool]:
         await site.world.session.flush()
         page = await site.client.get(site.topic)
@@ -95,11 +110,17 @@ async def test_search_engines_need_every_choice(site) -> None:
 
     posts = list(await site.world.session.scalars(select(PublicPost)))
     site.world.community.indexable = site.world.period.indexable = True
-    posts[0].indexable = True
-    # One reply whose author did not agree keeps the whole page out.
+    starter, reply = sorted(posts, key=lambda post: not post.starter)
+    reply.indexable = True
+    # One author who did not agree keeps the topic, and every page that lists it, out.
     assert await indexed() == (False, False)
-    posts[1].indexable = True
+    assert not await listing(site.forum) and not await listing("/communities/guild-0001")
+    starter.indexable = True
     assert await indexed() == (True, True)
+    assert await listing(site.forum) and await listing("/communities/guild-0001")
+    reply.indexable = False
+    assert await indexed() == (False, False)
+    reply.indexable = True
     site.world.community.indexable = False
     assert await indexed() == (False, False)
 
@@ -365,6 +386,146 @@ async def test_authors_can_only_withdraw_their_own_posts(controls) -> None:
     assert [item["id"] for item in listed] == [starter]
     assert (await controls.client.delete(f"/users/@me/public-posts/{starter}")).status_code == 204
     assert (await controls.site.client.get(controls.site.topic)).status_code == 410
+
+
+@pytest_asyncio.fixture
+async def staff(site):
+    """The staff routes, acting as an operator who may do everything."""
+    app = FastAPI()
+    app.include_router(staff_router)
+    app.include_router(reports_router)
+    principal = AdminPrincipal(site.world.owner, frozenset({"owner"}), frozenset({"*"}))
+    settings = site.settings.model_copy(update={"legal_contact_email": "legal@site.example"})
+    holder = SimpleNamespace(settings=settings, minted=5000)
+
+    async def mint() -> int:
+        holder.minted += 1
+        return holder.minted
+
+    app.dependency_overrides = {
+        get_session: lambda: site.world.session,
+        get_redis: lambda: None,
+        get_settings: lambda: holder.settings,
+        get_snowflake: lambda: SimpleNamespace(mint=mint),
+        require_admin: lambda: principal,
+    }
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app), base_url=f"{BASE}/api/v1/administration"
+    ) as client:
+        holder.client = client
+        yield holder
+
+
+def interface_keys(name: str) -> set[str]:
+    """Top-level fields the web app declares for a staff response."""
+    source = Path(__file__).parents[2] / "frontend/src/lib/admin/public-pages.ts"
+    body = re.search(rf"export interface {name} \{{\n(.*?)\n\}}", source.read_text(), re.S)[1]
+    return set(re.findall(r"^  (\w+)\??:", body, re.M))
+
+
+async def test_staff_switch_needs_a_contact_and_the_latest_version(site, staff) -> None:
+    current = (await staff.client.get("/public-pages")).json()
+    assert set(current) == interface_keys("AdminPublicPages")
+    assert set(current["communities"][0]["forums"][0]) == interface_keys("AdminPublicForum")
+    assert (current["counts"]["forums"], current["counts"]["posts"]) == (1, 2)
+
+    async def save(**values: object) -> httpx.Response:
+        version = (await staff.client.get("/public-pages")).json()["version"]
+        body = {"version": version, "enabled": True, "discover_enabled": True} | values
+        return await staff.client.put("/public-pages", json=body)
+
+    assert code(await save(version=current["version"] + 5)) == (409, "PUBLIC_PAGES_STALE")
+    off = await save(enabled=False)
+    assert off.json()["enabled"] is False and off.json()["discover_enabled"] is False
+    assert (await site.client.get(site.topic)).status_code == 404
+    ready, staff.settings = (
+        staff.settings,
+        site.settings.model_copy(update={"legal_contact_email": None}),
+    )
+    assert code(await save()) == (409, "PUBLIC_PAGES_NOT_READY")
+    staff.settings = ready
+    assert (await save()).json()["discover_enabled"] is True
+    assert (await site.client.get(site.topic)).status_code == 200
+
+
+async def test_staff_can_suspend_and_restore_each_kind(site, staff) -> None:
+    for kind, target in (
+        ("guild", f"10@{DOMAIN}"),
+        ("forum", "forum"),
+        ("post", site.starter.id),
+        ("post", f"22@{DOMAIN}"),
+        ("author", f"2@{DOMAIN}"),
+    ):
+
+        async def save(suspended: bool, reason: str = "Spam", kind=kind, target=target):
+            return await staff.client.post(
+                "/public-pages/suspensions",
+                json={
+                    "target_type": kind,
+                    "target": target,
+                    "suspended": suspended,
+                    "reason": reason,
+                },
+            )
+
+        assert code(await save(True, " ")) == (422, "PUBLIC_SUSPENSION_REASON_REQUIRED")
+        assert (await save(True)).status_code == 200, kind
+        assert (await site.client.get(site.topic)).status_code == 404, kind
+        assert (await save(False, "")).status_code == 200
+        assert (await site.client.get(site.topic)).status_code == 200, kind
+
+
+async def test_staff_can_work_on_guest_reports(site, staff) -> None:
+    form = await site.client.get(f"/discover/report?post={site.starter.id}")
+    token = re.search(r'name="form" value="([0-9a-f]+)"', form.text)[1]
+    sent = await site.client.post(
+        "/api/v1/public/reports",
+        data={"form": token, "post": site.starter.id, "reason": "copyright"},
+        headers={"Origin": BASE},
+    )
+    assert sent.status_code == 200
+    for path in ("/reports", "/reports/queue?category=copyright"):
+        found = (await staff.client.get(path)).json()
+        report = (found if isinstance(found, list) else found["items"])[0]
+        assert (report["id"], report["source"], report["reporter_ref"]) == ("9001", "guest", None)
+    changed = await staff.client.patch("/reports/9001", json={"status": "in_review"})
+    assert changed.status_code == 200 and changed.json()["status"] == "in_review"
+
+
+async def test_removed_media_is_purged_twice_and_failures_wait(site, monkeypatch) -> None:
+    session = site.world.session
+    settings = site.settings.model_copy(
+        update={"cloudflare_zone_id": "0" * 32, "cloudflare_purge_token": SecretStr("t" * 40)}
+    )
+    await attach(site)
+    site.starter.withdrawn_at = datetime.now(UTC)
+    await session.flush()
+    purged: list[list[str]] = []
+    failing = True
+
+    async def purge(_settings: object, paths: list[str]) -> None:
+        if failing:
+            raise PurgeFailed("http_429")
+        purged.append(paths)
+
+    async def due() -> PublicCachePurge | None:
+        return await session.scalar(select(PublicCachePurge).execution_options(populate_existing=1))
+
+    monkeypatch.setattr("app.public.jobs.purge_prefixes", purge)
+    assert await process_purges(session, settings) == 0
+    waiting = await due()
+    assert (waiting.attempts, waiting.last_error) == (1, "http_429")
+    assert waiting.next_attempt_at > datetime.now(UTC)
+    failing = False
+    for stage in (1, None):
+        waiting.next_attempt_at = datetime.now(UTC) - timedelta(seconds=1)
+        await session.flush()
+        assert await process_purges(session, settings) == 1
+        waiting = await due()
+        assert (waiting.stage if waiting else None) == stage
+        if waiting:
+            assert waiting.next_attempt_at > datetime.now(UTC) + timedelta(seconds=300)
+    assert purged == [[f"/media/public/{site.starter.id}/"]] * 2
 
 
 async def test_popular_counts_people_not_messages(site) -> None:

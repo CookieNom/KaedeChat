@@ -112,6 +112,11 @@ class Links:
         )
 
 
+def all_indexable(items: Sequence[Row]) -> bool:
+    """A page listing several authors' topics may be indexed only if they all agreed."""
+    return all(item["can_index"] for item in items)
+
+
 def date(page: Page, value: Any) -> Markup:
     return Markup('<time datetime="{}">{}</time>').format(
         value.isoformat(), words.show_date(value, page.language)
@@ -276,7 +281,7 @@ async def discover(request: Request) -> Response:
             raise PublicError(404)
         links = await Links.load(page, session, site)
         if kind == "communities":
-            cards, more = await community_cards(
+            cards, more, indexable = await community_cards(
                 session, page, where, values, search, sort, offset_page
             )
             if more:
@@ -294,6 +299,7 @@ async def discover(request: Request) -> Response:
                 offset_page,
             )
             cards = [topic_card(page, item) for item in topics]
+            indexable = all_indexable(topics)
             if position:
                 step = {"page" if search else "cursor": position}
                 following = address("/discover", kind=kind, sort=sort, **shared, **step)
@@ -390,7 +396,7 @@ async def discover(request: Request) -> Response:
         body,
         path="/discover",
         description=page.t("discover_intro"),
-        index=plain and bool(cards),
+        index=plain and bool(cards) and indexable,
     )
 
 
@@ -402,7 +408,7 @@ async def community_cards(
     search: str,
     sort: str,
     number: int,
-) -> tuple[list[Markup], bool]:
+) -> tuple[list[Markup], bool, bool]:
     order = "max(t.score)" if sort == "popular" else "max(first.enabled_at)"
     matched = ""
     parameters = {**values, "limit": PAGE_SIZE + 1, "offset": number * PAGE_SIZE}
@@ -449,7 +455,11 @@ async def community_cards(
                 ),
             )
         )
-    return cards, len(found) > PAGE_SIZE and number + 1 < MAX_PAGES
+    return (
+        cards,
+        len(found) > PAGE_SIZE and number + 1 < MAX_PAGES,
+        all(item["indexable"] for item in found[:PAGE_SIZE]),
+    )
 
 
 async def find_topics(
@@ -618,7 +628,12 @@ async def community(request: Request, guild_slug: str) -> Response:
         path=path,
         description=summary(profile["description"]),
         image=images.get("banner") or images.get("icon"),
-        index=profile["listed"] and profile["indexable"],
+        index=(
+            profile["listed"]
+            and profile["indexable"]
+            and all_indexable([*featured, *recent])
+            and not request.url.query
+        ),
         report=address("/discover/report", guild=profile["slug"]),
     )
 
@@ -715,7 +730,12 @@ async def forum_page(request: Request, guild_slug: str, forum_slug: str) -> Resp
         body,
         path=path,
         description=summary(forum["description"]),
-        index=forum["indexable"] and forum["listed"] and not request.url.query,
+        index=(
+            forum["indexable"]
+            and forum["listed"]
+            and all_indexable(topics)
+            and not request.url.query
+        ),
         report=address("/discover/report", forum=forum_slug),
     )
 
