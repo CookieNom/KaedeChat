@@ -20,7 +20,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "PUBLIC_FORUM_NOT_ELIGIBLE": "This forum can't be public. Public forums must be readable by every member and can't be encrypted or age restricted.",
     "PUBLIC_INVITE_INVALID": "That invite has expired or belongs to another community. Choose another one.",
     "PUBLIC_POST_NOT_FOUND": "That public post no longer exists.",
-    "PUBLIC_SUSPENSION_REASON_REQUIRED": "Add a reason so the owner or author knows why this was hidden.",
+    "PUBLIC_SUSPENSION_REASON_REQUIRED": "Add a reason. Community owners can see it, so keep private details out.",
     "PUBLIC_TARGET_NOT_FOUND": "That public page no longer exists. Reload the list and try again.",
     "PUBLIC_CDN_NOT_CONFIGURED": "Cloudflare caching isn't set up on this server.",
     "PUBLIC_CDN_TEST_FAILED": "Cloudflare didn't accept the test purge. Check the zone ID and token, then try again.",
