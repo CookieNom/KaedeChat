@@ -176,6 +176,33 @@ def persistent(name: str, path: str) -> dict:
     return {"path": path, "persistentVolumeClaim": {"claimName": name}}
 
 
+def public_affiliate_profiles(raw: str) -> str:
+    """Affiliate profiles with every credential blanked out.
+
+    The extension only shows synced programs while their profile still exists and
+    its public IDs match. Signed-out pages need that check, not the API secrets.
+    """
+    try:
+        profiles = json.loads(raw)
+    except ValueError:
+        return ""
+    if not isinstance(profiles, dict):
+        return ""
+    visible = {"provider", "publisher_id", "channel_id"}
+    return json.dumps(
+        {
+            name: {
+                key: "redacted"
+                if isinstance(value, str) and value.strip() and key not in visible
+                else value
+                for key, value in profile.items()
+            }
+            for name, profile in profiles.items()
+            if isinstance(profile, dict)
+        }
+    )
+
+
 def role_environment(values: dict, role: str) -> dict:
     result = (
         dict(values)
@@ -186,6 +213,18 @@ def role_environment(values: dict, role: str) -> dict:
         result["KAEDE_SERVICE_ROLE"] = {"migrate": "migration"}.get(role, role)
     if role == "gateway":
         result["KAEDE_SECRET_KEY"] = values["KAEDE_GATEWAY_SECRET_KEY"]
+    if role == "public":
+        # Settings requires a key. Derive one that protects no stored data, so
+        # this anonymous-facing process never holds the instance or gateway key.
+        seed = b"kaede-public-role:" + values["KAEDE_GATEWAY_SECRET_KEY"].encode()
+        result["KAEDE_SECRET_KEY"] = base64.urlsafe_b64encode(
+            hashlib.sha256(seed).digest()
+        ).decode()
+        profiles = public_affiliate_profiles(
+            values.get("KAEDE_AFFILIATE_CREDENTIALS", "")
+        )
+        if profiles:
+            result["KAEDE_AFFILIATE_CREDENTIALS"] = profiles
     if role in {"api", "worker", "migrate", "preflight"}:
         result["KAEDE_VOICE_API_KEY"] = values.get("LIVEKIT_API_KEY", "")
         result["KAEDE_VOICE_API_SECRET"] = values.get("LIVEKIT_API_SECRET", "")
@@ -362,6 +401,7 @@ def render(
     for role in (
         "api",
         "gateway",
+        "public",
         "worker",
         "scheduler",
         "migrate",
@@ -370,7 +410,7 @@ def render(
     ):
         env = role_environment(values, role)
         volumes = {}
-        if role == "api" and values.get("KAEDE_VENDOR_DIR"):
+        if role in {"api", "public"} and values.get("KAEDE_VENDOR_DIR"):
             env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
             volumes["extensions"] = {
                 "path": "/opt/kaede/extensions", "readOnly": True,
@@ -400,9 +440,12 @@ def render(
                 MKL_NUM_THREADS="1",
                 MALLOC_ARENA_MAX="2",
             )
-        ports = [8000] if role == "api" else [8001] if role == "gateway" else []
+        module, *ports = {
+            "api": ("app.main:app", 8000),
+            "gateway": ("app.gateway:app", 8001),
+            "public": ("app.public_app:app", 8002),
+        }.get(role, ("",))
         if ports:
-            module = "app.main:app" if role == "api" else "app.gateway:app"
             command = [
                 "uvicorn",
                 module,
@@ -420,6 +463,10 @@ def render(
                 command += ["--reload"]
             elif role == "api":
                 command += ["--workers", values.get("KAEDE_API_WORKERS", "4")]
+            elif role == "public":
+                # The media stream cap is per process, so one worker makes it a
+                # hard total for the pod.
+                command += ["--workers", "1"]
         else:
             command = {
                 "worker": ["taskiq", "worker", "app.tasks:broker"],
@@ -460,7 +507,7 @@ def render(
             obj["spec"]["template"]["spec"].setdefault("securityContext", {})[
                 "supplementalGroups"
             ] = [int(values.get("OPERATOR_ENV_GID", "1000"))]
-        if role in {"api", "gateway", "worker", "scheduler"}:
+        if role in {"api", "gateway", "public", "worker", "scheduler"}:
             # A briefly started process must not evict healthy old replicas.
             obj["spec"]["minReadySeconds"] = 10
         container = obj["spec"]["template"]["spec"]["containers"][0]
@@ -756,11 +803,11 @@ def render(
         )
     )
     consumers = {
-        "postgres": (5432, ["api", "gateway", "worker", "migrate"]),
-        "dragonfly": (6379, ["api", "gateway", "worker", "scheduler"]),
-        "garage": (3900, ["api", "worker", "caddy", "storage-init"]),
+        "postgres": (5432, ["api", "gateway", "public", "worker", "migrate"]),
+        "dragonfly": (6379, ["api", "gateway", "public", "worker", "scheduler"]),
+        "garage": (3900, ["api", "public", "worker", "caddy", "storage-init"]),
         "clamav": (3310, ["api", "worker"]),
-        "meilisearch": (7700, ["api", "worker"]),
+        "meilisearch": (7700, ["api", "public", "worker"]),
     }
     deployed = {
         obj["metadata"]["name"] for obj in items if obj["kind"] == "StatefulSet"

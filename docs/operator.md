@@ -168,7 +168,8 @@ without the master key.
 `KAEDE_KLIPY_ENABLED=true` with a private `KAEDE_KLIPY_API_KEY` enables the
 GIF picker. `KAEDE_TURNSTILE_ENABLED=true`, `KAEDE_TURNSTILE_SITE_KEY`, and
 the private `TURNSTILE_SECRET` require Turnstile at registration and after a
-failed sign-in. Keep the API key and secret in backend environments only.
+failed sign-in. Signed-out reports on [public forums](#public-forums) use it
+too. Keep the API key and secret in backend environments only.
 
 ### Stickers
 
@@ -218,6 +219,11 @@ Each role gets its own Secret rather than the whole `.env`:
   voice routing settings.
 - API and worker processes get LiveKit credentials, but no Garage admin or
   host-edge secrets.
+- The `public` service, which handles signed-out visitors, gets the database,
+  Dragonfly, storage, search, and Turnstile credentials. It never receives
+  `KAEDE_SECRET_KEY`; its placeholder key is derived from the gateway's and
+  protects nothing stored. Shopping extension profiles reach it with their API
+  credentials blanked out.
 - The preflight Job gets the complete configuration.
 - The `storage-init` Job gets only the object-store settings and credentials.
 
@@ -492,8 +498,8 @@ different data.
 
 A deployment runs preflight, then the migration Job (which creates and
 bootstraps the schema on first run) before any new writer starts, then
-`storage-init`, then readiness-gated worker, API, gateway, scheduler, edge, and
-frontend. A preflight or storage-init failure stops before any new application
+`storage-init`, then readiness-gated worker, API, gateway, public, scheduler,
+edge, and frontend. A preflight or storage-init failure stops before any new application
 starts. Application rollouts leave the loopback bridges and stateful services
 running. The topology targets a single node with local-path volumes; watch free
 disk yourself.
@@ -516,8 +522,8 @@ port; `kubectl exec` backups can use the pod's local socket.
 For a consistent maintenance backup:
 
 1. Put host nginx in maintenance mode.
-2. Scale the API, gateway, worker, and scheduler to zero, and wait for their
-   pods to terminate.
+2. Scale the API, gateway, public, worker, and scheduler deployments to zero,
+   and wait for their pods to terminate.
 3. Dump PostgreSQL.
 4. Snapshot Dragonfly before stopping it.
 5. Stop Garage, then snapshot its metadata and data together. A live copy of
@@ -920,6 +926,145 @@ service and rebuild rather than editing message rows.
 Only plaintext channels are indexed. Switching a channel to `e2ee` removes
 its documents. Remote guild search returns only messages in the local replica
 and reports partial coverage.
+
+## Public forums
+
+Guild owners can publish whole forums that anyone can read without an account.
+The feature is off after an upgrade, and nothing becomes public until you turn
+it on and an owner then publishes a forum.
+
+Signed-out traffic goes to its own `public` service, which handles `/discover`,
+`/communities`, `/media/public`, `/api/v1/public`, `robots.txt`, and
+`sitemap.xml`. Chat stays on the API, so a rush of visitors can't use up its
+workers.
+
+### Turning it on
+
+1. Complete the [operator policies](#public-landing-and-operator-policies),
+   including `KAEDE_LEGAL_CONTACT_EMAIL`. Publishing needs a working contact.
+2. Consider [Turnstile](#gif-search-and-turnstile). When it's on, signed-out
+   reports require it. Without it, only rate limits protect the report form.
+3. If you installed nginx from an older template, merge in the new
+   `/media/public/` and public page locations and their `limit_*_zone` lines.
+   Then run `nginx -t` and reload. Public pages work without this, but
+   downloads may be buffered to disk and have no limits of their own.
+4. Run `make deploy` and check that `public` is ready in `make status`.
+5. Open **Administration → Public pages** and turn them on. Discover has its
+   own switch there.
+
+Someone also needs to watch the report queue, since posts go live without
+review.
+
+### Limits
+
+| Limit | Value | Where |
+| --- | --- | --- |
+| Media downloads at once, whole instance | 64 | `KAEDE_PUBLIC_MEDIA_MAX_STREAMS` |
+| Media requests per address | 20 per second, 24 at once | nginx |
+| Page and report requests per address | 10 per second, 20 at once | nginx |
+
+When every download slot is taken, visitors get a 503 and can retry. The
+`public` service runs one process so that the cap covers the whole instance;
+don't add replicas or workers. During a rolling update the old and new pods
+overlap, and each has its own cap.
+
+nginx streams public media straight through and drops a client that stops
+reading for 30 seconds. It can't also limit bandwidth per download, because
+`limit_rate` has no effect while buffering is off. Lower the stream cap if
+public downloads crowd your uplink.
+
+Set `KAEDE_PUBLIC_VIDEO_ENABLED=false` to leave video out of public pages. Do
+this if a CDN proxies your host and its terms don't cover video. Skipping the
+CDN's cache isn't enough, because the bytes still pass through it.
+
+### Behind Cloudflare
+
+nginx limits each address, so it must see visitors' real addresses. Otherwise
+everyone behind one Cloudflare server shares a budget, for chat as well as
+public pages. Add one line per range from
+[Cloudflare's published list](https://www.cloudflare.com/ips/) to nginx's
+`http` context and keep the list current:
+
+```nginx
+set_real_ip_from <Cloudflare range>;
+real_ip_header CF-Connecting-IP;
+```
+
+Never trust a wider range. Anyone inside it could forge their address.
+
+Caching public media at Cloudflare is optional and off by default. A cached
+file can outlive its withdrawal by a few minutes, so leave caching off if you
+need Kaede to check every read. To set it up:
+
+1. Create an API token limited to your zone, with only the Cache Purge
+   permission.
+2. Add a cache rule for your chat hostname and paths starting with
+   `/media/public/`. Make them eligible for cache, use the origin's
+   cache-control header, and bypass the cache when there isn't one. Turn off
+   serving stale content. Never cache the whole zone.
+3. Set these in `.env` and run `make deploy`:
+
+   ```env
+   KAEDE_PUBLIC_MEDIA_CDN_ENABLED=true
+   KAEDE_CLOUDFLARE_ZONE_ID=<zone ID>
+   KAEDE_CLOUDFLARE_PURGE_TOKEN=<purge token>
+   ```
+
+4. Run the purge test in **Administration → Public pages**.
+
+Only the API and worker receive the token. The same page shows how many purges are
+waiting, how old the oldest is, and the last error.
+
+#### Purging by hand
+
+If purges stall, first set `KAEDE_PUBLIC_MEDIA_CDN_ENABLED=false` and deploy,
+or disable the cache rule, so nothing new is cached. Then clear all public
+media. The prefix has no `https://`:
+
+```sh
+curl --fail-with-body -X POST \
+  "https://api.cloudflare.com/client/v4/zones/$KAEDE_CLOUDFLARE_ZONE_ID/purge_cache" \
+  -H "Authorization: Bearer $KAEDE_CLOUDFLARE_PURGE_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data '{"prefixes":["chat.example.com/media/public/"]}'
+```
+
+Wait five minutes and purge once more to catch downloads that were still
+running. Purging can't recall files people saved or remove search engine
+copies.
+
+### Restoring a backup with public forums
+
+A backup remembers what was public when it was taken. Restore it as is, and
+posts withdrawn since then go live again. Block public paths before you start
+the restored instance by putting this above the other locations in the main
+nginx server:
+
+```nginx
+location ~ ^/(discover|communities|media/public|api/v1/public)(/|$)|^/sitemap\.xml$ {
+    return 503;
+}
+```
+
+Start Kaede, sign in, and turn off **Administration → Public pages**.
+Repeat any withdrawals, suspensions, and account deletions made after the
+backup, let the worker catch up, and purge Cloudflare if you use it. Then turn
+public pages back on and remove the block.
+
+The same block works as an emergency stop when the administration panel is
+unavailable. Purge Cloudflare too, since it can answer without reaching nginx.
+
+### Rolling back past public forums
+
+1. Turn off public pages, then wait until that page shows no pending purges.
+   Purge by hand if they're stuck.
+2. Block the public paths in nginx as above.
+3. Deploy the older release with `make deploy MAINTENANCE=1`, which also
+   removes the `public` service. An ordinary deploy leaves it running.
+
+Follow [manual upgrade and rollback](#manual-upgrade-and-rollback) for the
+schema. Leave the public forum tables in place, because a downgrade would lose
+the record of who agreed to publish and what they withdrew.
 
 ## Federated retained history
 

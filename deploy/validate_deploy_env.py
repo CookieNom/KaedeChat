@@ -38,6 +38,7 @@ SENSITIVE_NAMES = {
     "GRAFANA_ADMIN_PASSWORD",
     "KAEDE_ADMIN_TOKEN",
     "KAEDE_AFFILIATE_CREDENTIALS",
+    "KAEDE_CLOUDFLARE_PURGE_TOKEN",
     "KAEDE_DATABASE_URL",
     "KAEDE_DRAGONFLY_URL",
     "KAEDE_EDGE_SECRET",
@@ -535,9 +536,36 @@ def _validate_federation_budgets(values: dict[str, str]) -> None:
             raise DeploymentConfigurationError(f"{lower_name} must be below {upper_name}")
 
 
+def _validate_public_pages(values: dict[str, str]) -> None:
+    streams = values.get("KAEDE_PUBLIC_MEDIA_MAX_STREAMS", "64").strip()
+    if not re.fullmatch(r"[0-9]+", streams) or not 1 <= int(streams) <= 10_000:
+        raise DeploymentConfigurationError(
+            "KAEDE_PUBLIC_MEDIA_MAX_STREAMS must be an integer from 1 through 10000"
+        )
+    for name, default in (
+        ("KAEDE_PUBLIC_VIDEO_ENABLED", "true"),
+        ("KAEDE_PUBLIC_MEDIA_CDN_ENABLED", "false"),
+    ):
+        if values.get(name, default).strip().lower() not in {"true", "false"}:
+            raise DeploymentConfigurationError(f"{name} must be true or false")
+    zone = values.get("KAEDE_CLOUDFLARE_ZONE_ID", "").strip()
+    if zone and not re.fullmatch(r"[0-9a-f]{32}", zone):
+        raise DeploymentConfigurationError(
+            "KAEDE_CLOUDFLARE_ZONE_ID must be the 32-character ID on the zone's overview page"
+        )
+    if values.get("KAEDE_PUBLIC_MEDIA_CDN_ENABLED", "false").strip().lower() == "true" and (
+        not zone or not values.get("KAEDE_CLOUDFLARE_PURGE_TOKEN", "").strip()
+    ):
+        raise DeploymentConfigurationError(
+            "KAEDE_CLOUDFLARE_ZONE_ID and KAEDE_CLOUDFLARE_PURGE_TOKEN are required when "
+            "KAEDE_PUBLIC_MEDIA_CDN_ENABLED is true, so withdrawn media can be purged"
+        )
+
+
 def validate_values(values: dict[str, str], *, observability: bool) -> None:
     _validate_auto_update(values)
     _validate_federation_budgets(values)
+    _validate_public_pages(values)
     environment = values.get("KAEDE_ENVIRONMENT", "production").strip().lower()
     allow_nonproduction = values.get("ALLOW_NONPRODUCTION_DEPLOYMENT", "").lower() == "true"
     if environment != "production":

@@ -274,6 +274,7 @@ def deploy(
     writers = {obj["metadata"]["name"] for obj in live} & {
         "api",
         "gateway",
+        "public",
         "worker",
         "scheduler",
     }
@@ -409,8 +410,16 @@ def deploy(
         # Maintenance patches own replicas as Update operations, separately from
         # Apply even with the same manager name. Reclaim the desired app specs.
         # Upgrade consumers before producers enqueue work with a new payload.
+        # Public pages must be ready before the edge routes to them.
         # Frontend goes last so new controls reach users after the API is ready.
-        order = {"worker": 0, "api": 1, "gateway": 2, "scheduler": 3, "frontend": 5}
+        order = {
+            "worker": 0,
+            "api": 1,
+            "gateway": 2,
+            "public": 2,
+            "scheduler": 3,
+            "frontend": 5,
+        }
         for obj in sorted(apps, key=lambda o: order.get(o["metadata"]["name"], 4)):
             apply(cfg, [obj], force_conflicts=maintenance)
             wait_workload(cfg, obj)

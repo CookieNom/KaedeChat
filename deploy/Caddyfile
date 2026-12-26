@@ -9,16 +9,28 @@ http://{$KAEDE_DOMAIN} {
 	encode zstd gzip
 	header {
 		-Server
-		# SvelteKit emits the build-specific hash-based resource policy in the
-		# static HTML. frame-ancestors cannot be enforced from a meta tag, so the
-		# edge retains that directive (plus duplicate document restrictions) as a
-		# response header without overriding the generated bootstrap hash.
-		Content-Security-Policy "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
 		Permissions-Policy "camera=(self), microphone=(self), display-capture=(self), geolocation=()"
 		Referrer-Policy "no-referrer"
 		Strict-Transport-Security "max-age=31536000; includeSubDomains"
 		X-Content-Type-Options "nosniff"
 		X-Frame-Options "DENY"
+	}
+	# SvelteKit emits the build-specific hash-based resource policy in the
+	# static HTML. frame-ancestors cannot be enforced from a meta tag, so the
+	# edge retains that directive (plus duplicate document restrictions) as a
+	# response header without overriding the generated bootstrap hash.
+	@not_public_pages not path /discover /discover/* /communities /communities/* /media/public/* /robots.txt /sitemap.xml /api/v1/public /api/v1/public/*
+	header @not_public_pages {
+		defer
+		Content-Security-Policy "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
+	}
+	# Public pages send their own stricter policy. Add the edge policy beside it
+	# instead of replacing it; browsers enforce both. Keep these paths identical
+	# to @public below.
+	@public_pages path /discover /discover/* /communities /communities/* /media/public/* /robots.txt /sitemap.xml /api/v1/public /api/v1/public/*
+	header @public_pages {
+		defer
+		+Content-Security-Policy "base-uri 'none'; object-src 'none'; frame-ancestors 'none'; form-action 'self'"
 	}
 
 	# Keep proxy and SPA fallback order literal. Without route, Caddy sorts
@@ -27,6 +39,16 @@ http://{$KAEDE_DOMAIN} {
 		# The edge credential authenticates nginx to Caddy only. Remove it from
 		# the live request before proxying or access-log serialization.
 		request_header -X-Kaede-Edge-Secret
+
+		# Signed-out pages, media, and reports run in their own process. These paths
+		# overlap @api, so they must stay first.
+		@public path /discover /discover/* /communities /communities/* /media/public/* /robots.txt /sitemap.xml /api/v1/public /api/v1/public/*
+		reverse_proxy @public public:8002 {
+			header_up X-Kaede-Proxy-Secret {$KAEDE_PROXY_SECRET}
+			header_up X-Forwarded-For {http.request.header.X-Forwarded-For}
+			header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}
+			header_up -X-Kaede-Edge-Secret
+		}
 
 		@api path /api/* /media/* /_kaede/* /.well-known/kaede/* /.well-known/assetlinks.json /.well-known/apple-app-site-association
 		reverse_proxy @api api:8000 {

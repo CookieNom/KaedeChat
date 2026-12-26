@@ -54,7 +54,9 @@ loopback-only high port. The setup wizard can render the host nginx
 configuration.
 
 The edge sends REST, media authorization, federation, and well-known requests
-to the API, and `/gateway` to gateway replicas. Everything else goes to the
+to the API, and `/gateway` to gateway replicas. Signed-out pages, public media,
+and public reports go to a separate single-process `public` service, so
+anonymous traffic can't exhaust the API's workers. Everything else goes to the
 frontend service, which serves the current SPA build and is replaced by a
 rolling update. `/livekit` returns 404 unless `KAEDE_VOICE_ENABLED=true`, in
 which case the edge proxies it to the host-networked LiveKit service.
@@ -71,7 +73,8 @@ only from the services that need them.
 The SPA carries a SvelteKit-generated hash CSP for its inline bootstrap. The
 edge adds header-only protections such as `frame-ancestors` but no second
 `script-src` that would override the hash. The frontend check hashes every
-inline script in the built fallback and rejects CSP drift.
+inline script in the built fallback and rejects CSP drift. Public pages send
+their own CSP, and the edge adds its header beside it so browsers enforce both.
 
 ### Worker ID leases
 
@@ -90,7 +93,9 @@ causing an identify stampede.
 Gateway processes get a separate, non-authoritative configuration key instead
 of `KAEDE_SECRET_KEY`, so a gateway compromise can't decrypt the federation
 signing key or TOTP material. In production Kubernetes the gateway also has no
-administrator credential. Only the email worker and the configuration
+administrator credential. The `public` service follows the same rule with its
+own derived key, and gets no administrator, evidence, or cache-purge credential.
+Only the email worker and the configuration
 preflight receive email delivery credentials. The scheduler gets just the
 Dragonfly broker URL and log level.
 

@@ -598,6 +598,26 @@ class DeploymentEnvironmentValidationTests(unittest.TestCase):
                 observability=False,
             )
 
+    def test_public_media_settings(self) -> None:
+        cdn = {
+            "KAEDE_PUBLIC_MEDIA_CDN_ENABLED": "true",
+            "KAEDE_CLOUDFLARE_ZONE_ID": "0123456789abcdef" * 2,
+            "KAEDE_CLOUDFLARE_PURGE_TOKEN": "zone-scoped-purge-credential",
+        }
+        validate_values(self.production | cdn, observability=False)
+        for override, message in (
+            ({"KAEDE_CLOUDFLARE_PURGE_TOKEN": ""}, "PURGE_TOKEN"),
+            ({"KAEDE_CLOUDFLARE_ZONE_ID": ""}, "ZONE_ID"),
+            ({"KAEDE_CLOUDFLARE_ZONE_ID": "example.org"}, "ZONE_ID"),
+            ({"KAEDE_PUBLIC_MEDIA_MAX_STREAMS": "0"}, "MAX_STREAMS"),
+            ({"KAEDE_PUBLIC_VIDEO_ENABLED": "yes"}, "VIDEO_ENABLED"),
+        ):
+            with (
+                self.subTest(override=override),
+                self.assertRaisesRegex(DeploymentConfigurationError, message),
+            ):
+                validate_values(self.production | cdn | override, observability=False)
+
     def test_observability_requires_an_independent_password(self) -> None:
         with self.assertRaisesRegex(DeploymentConfigurationError, "at least 20"):
             validate_values(self.production, observability=True)

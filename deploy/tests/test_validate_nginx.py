@@ -112,5 +112,50 @@ class NginxVoiceRoutingTests(unittest.TestCase):
         )
 
 
+class NginxPublicPagesTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.config = re.sub(r"(?m)#.*$", "", NGINX_EXAMPLE.read_text(encoding="utf-8"))
+        media = re.search(r"location /media/public/ \{(.*?)\n    \}", cls.config, re.S)
+        cls.media = directives(re.sub(r"limit_except[^{]*\{[^{}]*\}", "", media.group(1)))
+        cls.page_pattern, page = re.search(
+            r"location ~ (\S*discover\S*) \{([^{}]*)\}", cls.config
+        ).groups()
+        cls.pages = directives(page)
+
+    def test_media_streams_without_disk_and_drops_stalled_clients(self) -> None:
+        for directive in (
+            ["proxy_buffering", "off"],
+            ["proxy_max_temp_file_size", "0"],
+            ["proxy_cache", "off"],
+            ["send_timeout", "30s"],
+        ):
+            self.assertIn(directive, self.media)
+
+    def test_locations_keep_trusted_headers_and_inherited_security_headers(self) -> None:
+        for policy in (self.media, self.pages):
+            for name, value in (
+                ("X-Forwarded-For", "$remote_addr"),
+                ("X-Forwarded-Proto", "https"),
+                ("X-Kaede-Edge-Secret", "replace-with-kaede-edge-secret"),
+            ):
+                self.assertIn(["proxy_set_header", name, value], policy)
+            # One add_header here would drop every server-level security header.
+            self.assertNotIn("add_header", [item[0] for item in policy])
+
+    def test_limits_are_separate_from_other_traffic(self) -> None:
+        for policy in (self.media, self.pages):
+            connection = next(item[1] for item in policy if item[0] == "limit_conn")
+            request = next(item[1] for item in policy if item[0] == "limit_req")
+            self.assertEqual(len(re.findall(rf"limit_conn {connection} ", self.config)), 1)
+            self.assertEqual(len(re.findall(rf"limit_req {request} ", self.config)), 1)
+
+    def test_page_limits_do_not_cover_signed_in_routes(self) -> None:
+        for path in ("/discover", "/communities/a", "/api/v1/public/reports"):
+            self.assertIsNotNone(re.search(self.page_pattern, path))
+        for path in ("/api/v1/publications", "/api/v1/users", "/discovery", "/"):
+            self.assertIsNone(re.search(self.page_pattern, path))
+
+
 if __name__ == "__main__":
     unittest.main()

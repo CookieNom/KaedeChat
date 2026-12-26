@@ -30,6 +30,12 @@ limit_conn_zone $binary_remote_addr zone=kaede_federation_connections:10m;
 limit_req_zone $binary_remote_addr zone=kaede_federation_upgrades:10m rate=2r/s;
 limit_conn_zone $binary_remote_addr zone=kaede_media_connections:10m;
 limit_req_zone $binary_remote_addr zone=kaede_media_requests:10m rate=30r/s;
+# Signed-out visitors get their own budgets, so public traffic never spends the
+# allowance for chat or private media.
+limit_conn_zone $binary_remote_addr zone=kaede_public_media_connections:10m;
+limit_req_zone $binary_remote_addr zone=kaede_public_media_requests:10m rate=20r/s;
+limit_conn_zone $binary_remote_addr zone=kaede_public_page_connections:10m;
+limit_req_zone $binary_remote_addr zone=kaede_public_page_requests:10m rate=10r/s;
 
 # Deliberately omit the query string and request headers (including Referer):
 # one-time and presigned credentials must never be copied into host access logs.
@@ -185,6 +191,51 @@ server {
         proxy_read_timeout 3600s;
         proxy_send_timeout 3600s;
         proxy_buffering off;
+    }
+
+    # Public forum media. Stream it without a disk cache or temporary files, and
+    # drop clients that stop reading. Over HTTP/2, limit_conn counts each
+    # simultaneous request. Nothing here limits bandwidth: nginx ignores
+    # limit_rate while proxy_buffering is off. The security headers above are
+    # inherited: adding an add_header here would drop all of them.
+    location /media/public/ {
+        limit_conn kaede_public_media_connections 24;
+        limit_conn_status 429;
+        limit_req zone=kaede_public_media_requests burst=60 nodelay;
+        limit_req_status 429;
+        limit_except GET { deny all; }
+
+        proxy_pass http://kaede_caddy;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Kaede-Edge-Secret replace-with-kaede-edge-secret;
+        proxy_set_header Connection "";
+
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+        proxy_cache off;
+        send_timeout 30s;
+    }
+
+    # Public pages and signed-out reports.
+    location ~ ^/(discover|communities|api/v1/public)(/|$) {
+        limit_conn kaede_public_page_connections 20;
+        limit_conn_status 429;
+        limit_req zone=kaede_public_page_requests burst=30 nodelay;
+        limit_req_status 429;
+        client_max_body_size 64k;
+
+        proxy_pass http://kaede_caddy;
+        proxy_http_version 1.1;
+        proxy_set_header Host $host;
+        proxy_set_header X-Real-IP $remote_addr;
+        proxy_set_header X-Forwarded-For $remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_set_header X-Kaede-Edge-Secret replace-with-kaede-edge-secret;
+        proxy_set_header Connection "";
     }
 
     location / {

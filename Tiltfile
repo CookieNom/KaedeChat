@@ -41,6 +41,6 @@ for ns in metadata['namespaces']:
     k8s_resource('preflight-' + ns)
     k8s_resource('migrate-' + ns, resource_deps=['preflight-' + ns, 'postgres-' + ns, 'dragonfly-' + ns])
     k8s_resource('storage-init-' + ns, resource_deps=['preflight-' + ns])
-    for role in ['api', 'gateway', 'worker', 'scheduler']:
+    for role in ['api', 'gateway', 'public', 'worker', 'scheduler']:
         k8s_resource(role + '-' + ns, resource_deps=['migrate-' + ns, 'storage-init-' + ns])
-    k8s_resource('caddy-' + ns, resource_deps=['api-' + ns, 'gateway-' + ns, 'frontend-' + ns])
+    k8s_resource('caddy-' + ns, resource_deps=['api-' + ns, 'gateway-' + ns, 'public-' + ns, 'frontend-' + ns])
