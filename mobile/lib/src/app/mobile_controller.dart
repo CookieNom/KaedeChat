@@ -2677,6 +2677,11 @@ final class MobileController extends StateNotifier<MobileState> {
         hasMore: false,
       );
     }
+    final previousPosts = {
+      if (parentChannel.isForum)
+        for (final thread in state.threads)
+          if (thread.parentRef == parent) thread.ref: thread,
+    };
     final page = await repository.threads(
       parent,
       archived: archived,
@@ -2698,11 +2703,21 @@ final class MobileController extends StateNotifier<MobileState> {
         hasMore: false,
       );
     }
-    final decorated = page.threads
-        .map((thread) => _withMyThreadMembership(thread, page.members))
-        .toList(growable: false);
-    for (final thread in decorated) {
-      _upsertThread(thread);
+    final decorated = <KaedeChannel>[];
+    for (final thread in page.threads) {
+      // A live event may have edited, removed or hidden this post in flight.
+      final current = parentChannel.isForum ? _channel(thread.ref) : null;
+      if (!identical(current, previousPosts[thread.ref])) {
+        if (current != null &&
+            current.parentRef == parent &&
+            canReadRetainedChannelHistory(current)) {
+          decorated.add(current);
+        }
+        continue;
+      }
+      final updated = _withMyThreadMembership(thread, page.members);
+      _upsertThread(updated);
+      decorated.add(updated);
     }
     return ThreadPage(
       threads: decorated,

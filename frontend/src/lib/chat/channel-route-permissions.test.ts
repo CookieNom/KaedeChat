@@ -124,16 +124,12 @@ const message = {
 } as unknown as Message;
 const dispatch = (t: string, d: unknown) =>
   authenticatedGateway.client.dispatchEvent(new CustomEvent('dispatch', { detail: { t, d } }));
-async function render() {
+async function render(
+  selector = [2, 13].includes(guild.channels![0].type) ? '.voice-panel' : 'textarea'
+) {
   component = mount(Route, { target: document.body });
   flushSync();
-  await vi.waitFor(() =>
-    expect(
-      document.querySelector(
-        [2, 13].includes(guild.channels![0].type) ? '.voice-panel' : 'textarea'
-      )
-    ).not.toBeNull()
-  );
+  await vi.waitFor(() => expect(document.querySelector(selector)).not.toBeNull());
   await tick();
 }
 beforeEach(() => {
@@ -217,6 +213,107 @@ afterEach(async () => {
 });
 
 describe('live channel route permissions', () => {
+  it('keeps the reader on older forum posts until they scroll back to the top', async () => {
+    const forum = guild.channels![0];
+    forum.type = 15;
+    const post = {
+      ...forum,
+      id: '11',
+      type: 11,
+      parent_id: forum.id,
+      parent_domain: forum.origin_domain
+    };
+    const older = {
+      ...post,
+      id: '10',
+      name: 'Older post',
+      starter_message: { ...message, channel_id: '10', content: 'Older preview' }
+    };
+    const incoming = { ...post, id: '12', name: 'New post' };
+    const originalApi = network.api.getMockImplementation()!;
+    let latest = post;
+    network.api.mockImplementation(async (path: string, ...args: unknown[]) => {
+      if (path.startsWith(`${room}/threads?`)) {
+        if (path.includes('cursor=next')) return { threads: [older], has_more: false };
+        return { threads: [latest], has_more: true, next_cursor: 'next' };
+      }
+      return originalApi(path, ...args);
+    });
+    await render('.forum-posts a');
+    const view = document.querySelector<HTMLElement>('.forum-view')!;
+    const scroll = (top: number) => {
+      view.scrollTop = top;
+      flushSync(() => view.dispatchEvent(new Event('scroll')));
+    };
+    scroll(500);
+    await vi.waitFor(() => expect(view.textContent).toContain(older.name));
+    vi.useFakeTimers();
+    try {
+      latest = incoming;
+      dispatch('THREAD_LIST_SYNC', { threads: [incoming, post] });
+      dispatch('THREAD_CREATE', incoming);
+      await tick();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(view.textContent).toContain(older.name);
+      expect(view.textContent).not.toContain(incoming.name);
+      expect(view.textContent).toContain('Older preview');
+      dispatch('MESSAGE_DELETE', older.starter_message);
+      await tick();
+      expect(view.textContent).not.toContain('Older preview');
+      scroll(0);
+      await vi.advanceTimersByTimeAsync(500);
+      expect(view.querySelector('.post-title')?.textContent).toContain(incoming.name);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps a forum search usable when a new post arrives during the request', async () => {
+    const forum = guild.channels![0];
+    forum.type = 15;
+    const post = {
+      ...forum,
+      type: 11,
+      id: '12',
+      name: 'Gardening',
+      parent_id: forum.id,
+      parent_domain: forum.origin_domain
+    };
+    const originalApi = network.api.getMockImplementation()!;
+    let finishSearch!: () => void;
+    const pending = new Promise<void>((resolve) => (finishSearch = resolve));
+    const queries: string[] = [];
+    network.api.mockImplementation(async (path: string, ...args: unknown[]) => {
+      if (path.startsWith(`${room}/threads?`)) {
+        const query = new URL(path, network.page.url).searchParams.get('query');
+        if (!query) return { threads: [] };
+        queries.push(query);
+        if (queries.length === 1) await pending;
+        return { threads: [post] };
+      }
+      return originalApi(path, ...args);
+    });
+    await render('.forum-search input');
+    const search = document.querySelector<HTMLInputElement>('.forum-search input')!;
+    vi.useFakeTimers();
+    try {
+      search.value = 'garden';
+      flushSync(() => search.dispatchEvent(new Event('input')));
+      await vi.advanceTimersByTimeAsync(300);
+      dispatch('THREAD_CREATE', post);
+      await tick();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(queries).toEqual(['garden']);
+      finishSearch();
+      await vi.advanceTimersByTimeAsync(500);
+      expect(queries).toEqual(['garden', 'garden']);
+      expect(document.querySelector('.post-title')?.textContent).toContain(post.name);
+      expect(search.value).toBe('garden');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it.each(['profile', 'roster'])(
     'keeps the selected member when an owner opens a ban confirmation from the %s',
     async (source) => {

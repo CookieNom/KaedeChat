@@ -298,6 +298,7 @@ export async function fetchThreads(
     query?: string;
     tagIds?: readonly string[];
     sort?: ForumSortOrder;
+    signal?: AbortSignal;
     cursor?: string;
     /** Legacy timestamp cursor accepted by the server for older clients. */
     before?: string;
@@ -315,7 +316,9 @@ export async function fetchThreads(
   if (options.limit) query.set('limit', String(options.limit));
   const suffix = query.size ? `?${query.toString()}` : '';
   return parseThreadPage(
-    await api<unknown>(`/channels/${encodeURIComponent(entityRef(parent))}/threads${suffix}`)
+    await api<unknown>(`/channels/${encodeURIComponent(entityRef(parent))}/threads${suffix}`, {
+      signal: options.signal
+    })
   );
 }
 
@@ -445,10 +448,11 @@ export async function setThreadMember(
   );
 }
 
-export function mergeThreadIntoChannels(channels: Channel[], thread: Channel): Channel[] {
-  const key = entityKey(thread);
-  const existing = channels.some((channel) => entityKey(channel) === key);
-  return existing
-    ? channels.map((channel) => (entityKey(channel) === key ? { ...channel, ...thread } : channel))
-    : [...channels, thread];
+export function mergeThreadsIntoChannels(channels: Channel[], threads: Channel[]): Channel[] {
+  const merged = new Map(channels.map((channel) => [entityKey(channel), channel]));
+  for (const thread of threads) {
+    const key = entityKey(thread);
+    merged.set(key, { ...merged.get(key), ...thread });
+  }
+  return [...merged.values()];
 }

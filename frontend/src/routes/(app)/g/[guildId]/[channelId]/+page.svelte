@@ -19,6 +19,7 @@
   import { createUploadQueue } from '$lib/media/upload-queue';
   import { trapDialogFocus } from '$lib/ui/focus';
   import { page } from '$app/state';
+  import { goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
   import { apiErrorMessage } from '$lib/api/errors';
@@ -163,7 +164,7 @@
     isForumChannel,
     isThreadChannel,
     isThreadParentChannel,
-    mergeThreadIntoChannels,
+    mergeThreadsIntoChannels,
     ordinaryGuildChannels,
     parseNativeThreadCommand,
     parseCreatedThread,
@@ -299,7 +300,7 @@
     type VoiceOccupant,
     type VoiceStateUpdate
   } from '$lib/voice/occupancy';
-  import { onMount, setContext, tick, untrack } from 'svelte';
+  import { getAbortSignal, onMount, setContext, tick, untrack } from 'svelte';
   import { SvelteMap, SvelteSet } from 'svelte/reactivity';
 
   let nativeThreadOptions = $derived([
@@ -420,7 +421,8 @@
     sort: 'recent_activity' | 'creation_date';
   }>({ query: '', selectedTagIds: [], sort: 'recent_activity' });
   let forumRequestSequence = 0;
-  let forumRefreshTimer: number | null = null;
+  let forumAtTop = $state(true);
+  let pendingForumRefresh = $state(0);
   let forumPostBusy = $state(false);
   let threadMembers = $state<ThreadMember[]>([]);
   let threadActionBusy = $state(false);
@@ -736,17 +738,14 @@
     const starter = channel.starter_message;
     return messages.some((message) => entityKey(message) === entityKey(starter)) ? null : starter;
   });
+  function isOwnThreadMember(member: ThreadMember) {
+    if (!currentUser) return false;
+    if (member.user) return entityKey(member.user) === entityKey(currentUser);
+    return member.user_id === currentUser.id && member.user_domain === currentUser.origin_domain;
+  }
   const currentThreadMember = $derived.by(() => {
     if (!channel || !isThreadChannel(channel) || !currentUser) return null;
-    if (channel.member) return channel.member;
-    return (
-      threadMembers.find((member) => {
-        if (member.user) return entityKey(member.user) === entityKey(currentUser);
-        return (
-          member.user_id === currentUser.id && member.user_domain === currentUser.origin_domain
-        );
-      }) ?? null
-    );
+    return channel.member ?? threadMembers.find(isOwnThreadMember) ?? null;
   });
   const currentThreadJoined = $derived(Boolean(currentThreadMember));
   const currentThreadNotificationLevel = $derived(
@@ -1348,8 +1347,7 @@
     selfModerationRetryTimer = null;
     if (slowmodeTimer !== null) window.clearInterval(slowmodeTimer);
     slowmodeTimer = null;
-    if (forumRefreshTimer !== null) window.clearTimeout(forumRefreshTimer);
-    forumRefreshTimer = null;
+    pendingForumRefresh = 0;
     readAcknowledgements.reset();
     resetTyping();
     resetUploads();
@@ -2721,6 +2719,14 @@
     scheduleForumRefreshForChannel(update.channel_id, update.channel_domain);
   }
 
+  // Starter edits and removals must reach visible cards even when a feed
+  // refresh is waiting for the reader to return to the top.
+  function loadedThread(id: string, domain: string) {
+    // A regular thread can reference a starter from its parent channel.
+    if (!forumPosts.length || isCurrentChannel(id, domain)) return channel;
+    return forumPosts.find((post) => post.id === id && post.origin_domain === domain);
+  }
+
   function applyDispatch(dispatch: Dispatch, decryptedUpdate = false) {
     if (dispatch.t === 'MESSAGE_CREATE') {
       const message = dispatch.d as Message;
@@ -2817,10 +2823,11 @@
       pinnedMessages = pinnedMessages.map((item) =>
         mergeMessageUpdate(item, update, decryptedUpdate)
       );
-      if (channel?.starter_message && entityKey(channel.starter_message) === entityKey(update)) {
+      const thread = loadedThread(update.channel_id, update.channel_domain);
+      if (thread?.starter_message && entityKey(thread.starter_message) === entityKey(update)) {
         rememberThread({
-          ...channel,
-          starter_message: mergeMessageUpdate(channel.starter_message, update, decryptedUpdate)
+          ...thread,
+          starter_message: mergeMessageUpdate(thread.starter_message, update, decryptedUpdate)
         });
       }
       scheduleForumRefreshForChannel(update.channel_id, update.channel_domain);
@@ -2847,16 +2854,17 @@
             : item
         )
       );
+      const thread = loadedThread(update.channel_id, update.channel_domain);
       if (
-        channel?.starter_message &&
-        channel.starter_message.id === update.message_id &&
-        channel.starter_message.origin_domain === update.message_domain
+        thread?.starter_message &&
+        thread.starter_message.id === update.message_id &&
+        thread.starter_message.origin_domain === update.message_domain
       ) {
         rememberThread({
-          ...channel,
+          ...thread,
           starter_message: {
-            ...channel.starter_message,
-            attachments: channel.starter_message.attachments?.map((attachment) =>
+            ...thread.starter_message,
+            attachments: thread.starter_message.attachments?.map((attachment) =>
               attachment.id === update.attachment.id &&
               attachment.origin_domain === update.attachment.origin_domain
                 ? update.attachment
@@ -2886,15 +2894,12 @@
           (item) => item.id !== deleted.id || item.origin_domain !== deleted.origin_domain
         );
       }
-      if (
-        channel?.starter_message &&
-        entityKey(channel.starter_message) ===
-          entityKey({ id: deleted.id, origin_domain: deleted.origin_domain })
-      ) {
+      const thread = loadedThread(deleted.channel_id, deleted.channel_domain);
+      if (thread?.starter_message && entityKey(thread.starter_message) === entityKey(deleted)) {
         rememberThread({
-          ...channel,
+          ...thread,
           starter_message: {
-            ...tombstoneMessage(channel.starter_message),
+            ...tombstoneMessage(thread.starter_message),
             content_unavailable: true
           }
         });
@@ -2902,26 +2907,29 @@
       scheduleForumRefreshForChannel(deleted.channel_id, deleted.channel_domain);
     } else if (dispatch.t === 'MESSAGE_DELETE_BULK') {
       const update = dispatch.d as MessageBulkDeleteUpdate;
+      if (typeof update.channel_id !== 'string' || typeof update.channel_domain !== 'string')
+        return;
+      const deleted = bulkDeletedMessageKeys(update);
+      const deletedAt = new Date().toISOString();
       if (
         channel &&
         update.channel_id === channel.id &&
         update.channel_domain === channel.origin_domain
       ) {
-        const deletedAt = new Date().toISOString();
-        const deleted = bulkDeletedMessageKeys(update);
         setMessages(applyBulkMessageDelete(messages, update, deletedAt));
         pinnedMessages = pinnedMessages.filter((item) => !deleted.has(entityKey(item)));
-        if (channel.starter_message && deleted.has(entityKey(channel.starter_message))) {
-          rememberThread({
-            ...channel,
-            starter_message: {
-              ...tombstoneMessage(channel.starter_message, deletedAt),
-              content_unavailable: true
-            }
-          });
-        }
-        scheduleForumRefreshForChannel(channel.id, channel.origin_domain);
       }
+      const thread = loadedThread(update.channel_id, update.channel_domain);
+      if (thread?.starter_message && deleted.has(entityKey(thread.starter_message))) {
+        rememberThread({
+          ...thread,
+          starter_message: {
+            ...tombstoneMessage(thread.starter_message, deletedAt),
+            content_unavailable: true
+          }
+        });
+      }
+      scheduleForumRefreshForChannel(update.channel_id, update.channel_domain);
     } else if (dispatch.t === 'MESSAGE_SEND_REJECTED') {
       const rejected = dispatch.d as {
         channel_id: string;
@@ -2957,10 +2965,11 @@
     } else if (dispatch.t === 'THREAD_CREATE') {
       try {
         const created = parseCreatedThread(dispatch.d);
-        rememberThread({
-          ...created.channel,
-          starter_message: created.starter_message ?? created.channel.starter_message
-        });
+        rememberThread(
+          created.starter_message
+            ? { ...created.channel, starter_message: created.starter_message }
+            : created.channel
+        );
         scheduleForumRefreshForThread(created.channel);
       } catch {
         // Ignore a malformed projection; the next guild/channel snapshot repairs it.
@@ -2999,23 +3008,24 @@
     } else if (dispatch.t === 'THREAD_LIST_SYNC') {
       const update = dispatch.d as { threads?: Channel[]; members?: ThreadMember[] };
       const syncedMembers = update.members ?? [];
-      for (const thread of update.threads ?? []) {
+      const syncedThreads = (update.threads ?? []).map((thread) => {
         const member = syncedMembers.find(
           (item) =>
             item.id === thread.id &&
             (!item.thread_domain || item.thread_domain === thread.origin_domain)
         );
-        rememberThread({
-          ...thread,
-          member: member ?? null
-        });
-      }
-      if (channel && isThreadChannel(channel)) {
-        threadMembers = syncedMembers.filter(
-          (member) =>
-            member.id === channel.id &&
-            (!member.thread_domain || member.thread_domain === channel.origin_domain)
-        );
+        return { ...thread, member: member ?? null };
+      });
+      rememberThreads(syncedThreads);
+      scheduleForumRefreshForThread(...syncedThreads);
+      // A parent-scoped sync describes only our own memberships. Keep the
+      // rest of the open thread's roster.
+      const current = syncedThreads.find((thread) =>
+        matchesEntityRef(channelId, thread, localDomain)
+      );
+      if (current && currentUser) {
+        threadMembers = threadMembers.filter((member) => !isOwnThreadMember(member));
+        if (current.member) threadMembers.push(current.member);
       }
     } else if (dispatch.t === 'THREAD_MEMBER_UPDATE') {
       const member = dispatch.d as ThreadMember & { thread_domain?: string };
@@ -3088,13 +3098,7 @@
           });
           if (targetIsCurrent) {
             if (removesCurrentUser && currentUser) {
-              threadMembers = threadMembers.filter((member) => {
-                if (member.user) return entityKey(member.user) !== entityKey(currentUser);
-                return !(
-                  member.user_id === currentUser.id &&
-                  member.user_domain === currentUser.origin_domain
-                );
-              });
+              threadMembers = threadMembers.filter((member) => !isOwnThreadMember(member));
             } else {
               void fetchThreadMembers(target).then((members) => {
                 if (matchesEntityRef(channelId, target, localDomain)) threadMembers = members;
@@ -3227,12 +3231,13 @@
         channel_domain: string;
         permissions: string;
       };
-      if (guild) {
+      const target = guild?.channels?.find(
+        (item) => item.id === updated.channel_id && item.origin_domain === updated.channel_domain
+      );
+      if (target && target.permissions !== updated.permissions) {
         setCurrentChannels(
-          (guild.channels ?? []).map((item) =>
-            item.id === updated.channel_id && item.origin_domain === updated.channel_domain
-              ? { ...item, permissions: updated.permissions }
-              : item
+          (guild?.channels ?? []).map((item) =>
+            item === target ? { ...item, permissions: updated.permissions } : item
           )
         );
       }
@@ -3258,6 +3263,9 @@
         );
         setCurrentChannels(remaining);
         if (deletedId && deletedDomain) {
+          forumPosts = forumPosts.filter(
+            (item) => item.id !== deletedId || item.origin_domain !== deletedDomain
+          );
           entities.removeChannel({ id: deletedId, origin_domain: deletedDomain });
         }
         if (revokedCurrent) {
@@ -3583,8 +3591,6 @@
       selfModerationExpiryTimer = null;
       if (selfModerationRetryTimer !== null) window.clearTimeout(selfModerationRetryTimer);
       selfModerationRetryTimer = null;
-      if (forumRefreshTimer !== null) window.clearTimeout(forumRefreshTimer);
-      forumRefreshTimer = null;
       resetUploads();
       resetForumUploads();
     };
@@ -3767,8 +3773,8 @@
       forumCursor = '';
       forumFilterState = { query: '', selectedTagIds: [], sort: 'recent_activity' };
       forumRequestSequence += 1;
-      if (forumRefreshTimer !== null) window.clearTimeout(forumRefreshTimer);
-      forumRefreshTimer = null;
+      forumAtTop = true;
+      pendingForumRefresh = 0;
       forumPostBusy = false;
       threadMembers = [];
       threadActionBusy = false;
@@ -3944,14 +3950,15 @@
         targetChannel !== channelId
       )
         return;
-      for (const thread of activeGuildThreads.threads) {
-        loadedGuild.channels = mergeThreadIntoChannels(loadedGuild.channels ?? [], thread);
-      }
+      loadedGuild.channels = mergeThreadsIntoChannels(
+        loadedGuild.channels ?? [],
+        activeGuildThreads.threads
+      );
       let loadedChannel =
         loadedGuild.channels?.find((item) => matchesEntityRef(targetChannel, item, localDomain)) ??
         routeChannel;
       if (loadedChannel && isThreadChannel(loadedChannel)) {
-        loadedGuild.channels = mergeThreadIntoChannels(loadedGuild.channels ?? [], loadedChannel);
+        loadedGuild.channels = mergeThreadsIntoChannels(loadedGuild.channels, [loadedChannel]);
       }
       loadedGuild = preserveHistorySync(loadedGuild);
       entities.ingestGuilds([loadedGuild]);
@@ -4037,9 +4044,7 @@
           forumHasMore = feed.has_more;
           forumCursor = feed.next_cursor ?? '';
           threadMembers = feed.members;
-          for (const thread of forumPosts) {
-            loadedGuild.channels = mergeThreadIntoChannels(loadedGuild.channels ?? [], thread);
-          }
+          loadedGuild.channels = mergeThreadsIntoChannels(loadedGuild.channels ?? [], feed.threads);
           guild = preserveHistorySync(loadedGuild);
         } catch (caught) {
           forumError = userErrorMessage(
@@ -4066,9 +4071,10 @@
             forumFilterState = { query: '', selectedTagIds: [], sort: initialSort };
             forumHasMore = feed.has_more;
             forumCursor = feed.next_cursor ?? '';
-            for (const thread of feed.threads) {
-              loadedGuild.channels = mergeThreadIntoChannels(loadedGuild.channels ?? [], thread);
-            }
+            loadedGuild.channels = mergeThreadsIntoChannels(
+              loadedGuild.channels ?? [],
+              feed.threads
+            );
             guild = preserveHistorySync(loadedGuild);
           } catch (caught) {
             forumError = userErrorMessage(
@@ -4087,7 +4093,7 @@
             if (routeGeneration !== loadGeneration || targetChannel !== channelId) return;
             loadedChannel = updated;
             loadedRouteChannel = updated;
-            loadedGuild.channels = mergeThreadIntoChannels(loadedGuild.channels ?? [], updated);
+            loadedGuild.channels = mergeThreadsIntoChannels(loadedGuild.channels ?? [], [updated]);
             guild = preserveHistorySync(loadedGuild);
             e2eeClient = client;
             threadEncryptionStatus = 'End-to-end encryption is active for replies.';
@@ -4392,19 +4398,30 @@
   }
 
   function rememberThread(thread: Channel) {
+    rememberThreads([thread]);
+  }
+
+  function rememberThreads(threads: Channel[]) {
+    const current = guild;
+    if (!current) return;
+    const guildThreads = threads.filter(
+      (thread) => thread.guild_id === current.id && thread.guild_domain === current.origin_domain
+    );
+    if (!guildThreads.length) return;
+    // The gateway sends all active siblings when a new post becomes visible.
+    // Publish the guild channel list once for the whole batch.
+    for (const thread of guildThreads) updateThreadViews(thread);
+    setCurrentChannels(mergeThreadsIntoChannels(current.channels ?? [], guildThreads));
+  }
+
+  function updateThreadViews(thread: Channel) {
     loadedRouteChannel = matchesEntityRef(channelId, thread, localDomain)
       ? { ...loadedRouteChannel, ...thread }
       : loadedRouteChannel;
-    const threadParent = guild?.channels?.find(
-      (item) => item.id === thread.parent_id && item.origin_domain === thread.parent_domain
-    );
-    if (isForumChannel(threadParent)) {
-      forumPosts = forumPosts.some((item) => entityKey(item) === entityKey(thread))
-        ? forumPosts.map((item) =>
-            entityKey(item) === entityKey(thread) ? { ...item, ...thread } : item
-          )
-        : [...forumPosts, thread];
-    }
+    // Syncs can include other forums and unloaded pages. Only the ordered,
+    // filtered forum endpoint should insert cards into the feed.
+    const index = forumPosts.findIndex((item) => entityKey(item) === entityKey(thread));
+    if (index !== -1) forumPosts[index] = { ...forumPosts[index], ...thread };
     if (
       threadDirectoryParent &&
       thread.parent_id === threadDirectoryParent.id &&
@@ -4428,7 +4445,6 @@
         threadDirectoryActive = mergeDirectory(threadDirectoryActive);
       }
     }
-    if (guild) setCurrentChannels(mergeThreadIntoChannels(guild.channels ?? [], thread));
   }
 
   async function activateRequiredThread(
@@ -4625,7 +4641,7 @@
         pendingEncryptedForumStarter = null;
         resetForumUploads();
         if (generation === loadGeneration) {
-          window.location.assign(guildChannelPath(guild, createdChannel));
+          await goto(guildChannelPath(guild, createdChannel));
         }
         return;
       }
@@ -4657,7 +4673,7 @@
         }
       }
       if (generation === loadGeneration) {
-        window.location.assign(guildChannelPath(guild, createdChannel));
+        await goto(guildChannelPath(guild, createdChannel));
       }
     } catch (caught) {
       if (caught instanceof PublicPostCancelled) return false;
@@ -4674,26 +4690,32 @@
   async function reloadForumPosts(
     forum: Channel,
     filters: { query: string; selectedTagIds: string[]; sort: 'recent_activity' | 'creation_date' },
-    silent = false
+    refreshSignal?: AbortSignal
   ) {
     const generation = loadGeneration;
-    const requestSequence = ++forumRequestSequence;
+    const requestSequence = refreshSignal ? forumRequestSequence : ++forumRequestSequence;
+    const isCurrent = () =>
+      generation === loadGeneration && requestSequence === forumRequestSequence;
     const forumKey = entityKey(forum);
-    forumFilterState = filters;
-    if (!silent) forumLoading = true;
-    forumLoadingMore = false;
-    if (!silent) forumError = '';
+    if (!refreshSignal) {
+      pendingForumRefresh = 0;
+      forumFilterState = filters;
+      forumLoading = true;
+      forumLoadingMore = false;
+      forumError = '';
+    }
     try {
-      const options = {
+      const feed = await fetchThreads(forum, {
         query: filters.query,
         tagIds: filters.selectedTagIds,
-        sort: filters.sort
-      } as const;
-      const feed = await fetchThreads(forum, { ...options, includeArchived: true });
+        sort: filters.sort,
+        includeArchived: true,
+        signal: refreshSignal
+      });
       const activeForum = isForumChannel(channel) ? channel : forumParent;
       if (
-        generation !== loadGeneration ||
-        requestSequence !== forumRequestSequence ||
+        refreshSignal?.aborted ||
+        !isCurrent() ||
         !activeForum ||
         entityKey(activeForum) !== forumKey
       )
@@ -4701,16 +4723,15 @@
       forumPosts = feed.threads;
       forumHasMore = feed.has_more;
       forumCursor = feed.next_cursor ?? '';
-      for (const thread of forumPosts) rememberThread(thread);
+      rememberThreads(feed.threads);
     } catch (caught) {
-      if (!silent && generation === loadGeneration && requestSequence === forumRequestSequence)
+      if (!refreshSignal && isCurrent())
         forumError = userErrorMessage(
           caught,
           $t('ui_could_not_search_forum_posts_try_again_d1cd004a')
         );
     } finally {
-      if (!silent && generation === loadGeneration && requestSequence === forumRequestSequence)
-        forumLoading = false;
+      if (!refreshSignal && isCurrent()) forumLoading = false;
     }
   }
 
@@ -4721,22 +4742,31 @@
     if (thread && isThreadChannel(thread)) scheduleForumRefreshForThread(thread);
   }
 
-  function scheduleForumRefreshForThread(thread: {
-    parent_id?: string | null;
-    parent_domain?: string | null;
-  }) {
+  function scheduleForumRefreshForThread(
+    ...threads: { parent_id?: string | null; parent_domain?: string | null }[]
+  ) {
     const forum = isForumChannel(channel) ? channel : forumParent;
-    if (!forum || thread.parent_id !== forum.id || thread.parent_domain !== forum.origin_domain)
-      return;
-    if (forumRefreshTimer !== null) window.clearTimeout(forumRefreshTimer);
-    const forumKey = entityKey(forum);
-    forumRefreshTimer = window.setTimeout(() => {
-      forumRefreshTimer = null;
-      const activeForum = isForumChannel(channel) ? channel : forumParent;
-      if (!activeForum || entityKey(activeForum) !== forumKey) return;
-      void reloadForumPosts(activeForum, forumFilterState, true);
-    }, 180);
+    if (
+      forum &&
+      threads.some(
+        (thread) => thread.parent_id === forum.id && thread.parent_domain === forum.origin_domain
+      )
+    )
+      pendingForumRefresh += 1;
   }
+
+  // Replacing the feed with page one while reading would drop older pages.
+  // Cancel even an in-flight refresh if the reader scrolls away from the top.
+  $effect(() => {
+    if (!pendingForumRefresh || !forumAtTop || forumLoading || forumLoadingMore) return;
+    const signal = getAbortSignal();
+    const timer = window.setTimeout(async () => {
+      const activeForum = isForumChannel(channel) ? channel : forumParent;
+      if (activeForum) await reloadForumPosts(activeForum, forumFilterState, signal);
+      if (!signal.aborted) pendingForumRefresh = 0;
+    }, 180);
+    return () => window.clearTimeout(timer);
+  });
 
   async function loadMoreForumPosts(forum: Channel) {
     if (forumLoading || forumLoadingMore || !forumHasMore) return;
@@ -4773,7 +4803,7 @@
       ];
       forumHasMore = page.has_more;
       forumCursor = page.next_cursor ?? '';
-      for (const thread of appended) rememberThread(thread);
+      rememberThreads(appended);
     } catch (caught) {
       if (generation === loadGeneration && requestSequence === forumRequestSequence)
         forumError = userErrorMessage(
@@ -7525,6 +7555,7 @@
         {guild}
         forum={channel}
         posts={forumPosts}
+        bind:atTop={forumAtTop}
         loading={forumLoading}
         loadingMore={forumLoadingMore}
         hasMore={forumHasMore}
@@ -7554,6 +7585,7 @@
             {guild}
             forum={forumParent}
             posts={forumPosts}
+            bind:atTop={forumAtTop}
             loading={forumLoading}
             loadingMore={forumLoadingMore}
             hasMore={forumHasMore}

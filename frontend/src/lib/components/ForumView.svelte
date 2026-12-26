@@ -43,6 +43,7 @@
     guild,
     forum,
     posts,
+    atTop = $bindable(true),
     loading = false,
     loadingMore = false,
     hasMore = false,
@@ -64,6 +65,7 @@
     guild: Guild;
     forum: Channel;
     posts: Channel[];
+    atTop?: boolean;
     loading?: boolean;
     loadingMore?: boolean;
     hasMore?: boolean;
@@ -234,8 +236,9 @@
   }
 
   function forumScrolled(event: Event) {
-    if (!hasMore || loading || loadingMore || !onLoadMore) return;
     const target = event.currentTarget as HTMLElement;
+    atTop = target.scrollTop <= 0;
+    if (!hasMore || loading || loadingMore || !onLoadMore) return;
     if (target.scrollHeight - target.scrollTop - target.clientHeight < 360) void onLoadMore();
   }
 

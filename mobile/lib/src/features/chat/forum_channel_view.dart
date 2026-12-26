@@ -68,6 +68,31 @@ List<KaedeChannel> mergeForumPostPages(
   ]);
 }
 
+// Keep the loaded order while reading, but never retain removed or hidden posts.
+@visibleForTesting
+List<KaedeChannel> updateLoadedForumPosts(
+  Iterable<KaedeChannel> posts,
+  Iterable<KaedeChannel> threads,
+  EntityRef forum, {
+  String query = '',
+  Set<String> tags = const {},
+}) {
+  final needle = query.trim().toLowerCase();
+  final readable = {
+    for (final thread in threads)
+      if (thread.parentRef == forum &&
+          canReadRetainedChannelHistory(thread) &&
+          (needle.isEmpty ||
+              (thread.name ?? '').toLowerCase().contains(needle)) &&
+          (tags.isEmpty || thread.appliedTagIds.any(tags.contains)))
+        thread.ref: thread,
+  };
+  return [
+    for (final post in posts)
+      if (readable[post.ref] case final updated?) updated,
+  ];
+}
+
 @visibleForTesting
 String forumThreadFeedRevision(
   Iterable<KaedeChannel> threads,
@@ -80,9 +105,11 @@ String forumThreadFeedRevision(
   return children
       .map((thread) => [
             thread.ref.wire,
+            canReadRetainedChannelHistory(thread),
             thread.version ?? '',
             thread.messageCount,
             thread.flags,
+            thread.appliedTagIds.join(','),
             thread.archived,
             thread.locked,
             thread.name ?? '',
@@ -123,6 +150,8 @@ final class _ForumChannelViewState extends ConsumerState<ForumChannelView> {
   var _viewMode = ForumViewMode.list;
   var _loading = true;
   var _loadingMore = false;
+  var _liveReloadPending = false;
+  var _refreshing = false;
   var _requestGeneration = 0;
   String? _error;
 
@@ -145,20 +174,26 @@ final class _ForumChannelViewState extends ConsumerState<ForumChannelView> {
     super.didUpdateWidget(oldWidget);
     final couldRead = canReadRetainedChannelHistory(oldWidget.channel);
     final canRead = canReadRetainedChannelHistory(widget.channel);
-    if (couldRead && !canRead) {
+    final changedForum = oldWidget.channel.ref != widget.channel.ref;
+    if (changedForum || (couldRead && !canRead)) {
+      _liveReloadDebounce?.cancel();
+      _searchDebounce?.cancel();
       _requestGeneration += 1;
       _posts = const [];
       _hasMore = false;
       _cursor = null;
-      _loading = false;
+      _loading = canRead;
       _loadingMore = false;
+      _liveReloadPending = false;
+      _refreshing = false;
       _error = null;
     } else if (!couldRead && canRead) {
       unawaited(_load());
     }
-    if (oldWidget.channel.ref != widget.channel.ref) {
+    if (changedForum) {
       _selectedTags.clear();
       _search.clear();
+      _searchDebounce?.cancel();
       _sortOrder = widget.channel.defaultSortOrder ?? 0;
       _viewMode = widget.channel.defaultForumLayout == 2
           ? ForumViewMode.gallery
@@ -181,9 +216,11 @@ final class _ForumChannelViewState extends ConsumerState<ForumChannelView> {
   }
 
   Future<void> _restorePreferencesAndLoad() async {
+    final forum = widget.channel.ref;
     final preferences = await SharedPreferences.getInstance();
+    if (!mounted || widget.channel.ref != forum) return;
     final saved = preferences.getStringList(_preferenceKey);
-    if (saved != null && saved.length == 2 && mounted) {
+    if (saved != null && saved.length == 2) {
       setState(() {
         _sortOrder = int.tryParse(saved[0]) ?? _sortOrder;
         _viewMode = saved[1] == ForumViewMode.gallery.name
@@ -200,13 +237,14 @@ final class _ForumChannelViewState extends ConsumerState<ForumChannelView> {
   }
 
   void _scrollChanged() {
-    if (!_scroll.hasClients ||
-        _scroll.position.extentAfter > 280 ||
-        _loading ||
-        _loadingMore) {
-      return;
+    if (!_scroll.hasClients || _loading || _loadingMore) return;
+    if (_liveReloadPending && !_scrolledDown) {
+      _scheduleLiveReload();
+    } else if (_scroll.position.extentAfter <= 280 &&
+        _hasMore &&
+        _cursor != null) {
+      unawaited(_load(append: true));
     }
-    unawaited(_loadMore());
   }
 
   Future<void> _savePreferences() async {
@@ -217,87 +255,90 @@ final class _ForumChannelViewState extends ConsumerState<ForumChannelView> {
     );
   }
 
+  bool get _scrolledDown =>
+      _scroll.hasClients && _scroll.position.extentBefore > 0;
+
   void _scheduleLiveReload() {
-    if (_loading) return;
+    _liveReloadPending = true;
     _liveReloadDebounce?.cancel();
-    _liveReloadDebounce = Timer(
-      Duration(milliseconds: 180),
-      () => unawaited(_load(silent: true)),
-    );
+    _liveReloadDebounce = Timer(Duration(milliseconds: 180), () {
+      if (!_liveReloadPending) return;
+      final threads = ref.read(mobileControllerProvider).threads;
+      setState(() {
+        _posts = updateLoadedForumPosts(
+          _posts,
+          threads,
+          widget.channel.ref,
+          query: _search.text,
+          tags: _selectedTags,
+        );
+      });
+      if ((_posts.isEmpty || !_scrolledDown) &&
+          !_loadingMore &&
+          !_loading &&
+          !_refreshing) {
+        unawaited(_load(silent: true));
+      }
+    });
   }
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> _load({bool silent = false, bool append = false}) async {
     if (!canReadRetainedChannelHistory(widget.channel)) return;
     final generation = ++_requestGeneration;
-    if (mounted && !silent) {
+    final pending = append && (_liveReloadPending || _refreshing);
+    _liveReloadPending = pending;
+    _refreshing = silent;
+    if (!silent) {
       setState(() {
-        _loading = true;
+        _loading = !append;
+        _loadingMore = append;
         _error = null;
       });
     }
     try {
       final controller = ref.read(mobileControllerProvider.notifier);
+      final before = ref.read(mobileControllerProvider).threads;
       final page = await controller.loadThreads(
         widget.channel.ref,
         includeArchived: true,
+        cursor: append ? _cursor : null,
         sortOrder: _sortOrder,
         tagIds: _selectedTags.toList(growable: false),
         query: _search.text,
       );
       if (!mounted || generation != _requestGeneration) return;
-      setState(() {
-        _posts = page.threads;
-        _hasMore = page.hasMore;
-        _cursor = page.nextCursor;
-        _loading = false;
-      });
-    } on Object catch (error) {
-      if (!mounted || generation != _requestGeneration) return;
-      if (!silent) {
-        setState(() {
-          _loading = false;
-          _error = userFacingError(error,
-              summary: L10n.of(context).ui_could_not_load_posts_6050ecea);
-        });
+      if (silent && _scrolledDown) {
+        _liveReloadPending = true;
+        return;
       }
-    }
-  }
 
-  Future<void> _loadMore() async {
-    if (!canReadRetainedChannelHistory(widget.channel) ||
-        _loadingMore ||
-        !_hasMore ||
-        _cursor == null) {
-      return;
-    }
-    final generation = _requestGeneration;
-    setState(() => _loadingMore = true);
-    try {
-      final controller = ref.read(mobileControllerProvider.notifier);
-      final page = await controller.loadThreads(
-        widget.channel.ref,
-        includeArchived: true,
-        cursor: _cursor,
-        sortOrder: _sortOrder,
-        tagIds: _selectedTags.toList(growable: false),
-        query: _search.text,
-      );
-      if (!mounted || generation != _requestGeneration) return;
-      setState(() {
-        _posts = mergeForumPostPages(_posts, page.threads);
-        _hasMore = page.hasMore && page.threads.isNotEmpty;
-        _cursor = page.nextCursor;
-      });
-    } on Object catch (error) {
-      if (mounted && generation == _requestGeneration) {
-        setState(() => _error = userFacingError(
-              error,
-              summary: L10n.of(context).ui_could_not_load_more_posts_9c18b04d,
-            ));
+      // loadThreads publishes its own results. Only unrelated changes during
+      // the request need another refresh.
+      if (_liveReloadPending && !pending) {
+        final forum = widget.channel.ref;
+        final expected = mergeForumPostPages(page.threads, before);
+        final current = ref.read(mobileControllerProvider).threads;
+        _liveReloadPending = forumThreadFeedRevision(expected, forum) !=
+            forumThreadFeedRevision(current, forum);
       }
+      _posts =
+          append ? mergeForumPostPages(_posts, page.threads) : page.threads;
+      _hasMore = page.hasMore && page.threads.isNotEmpty;
+      _cursor = page.nextCursor;
+    } on Object catch (error) {
+      if (!mounted || generation != _requestGeneration || silent) return;
+      _error = userFacingError(error,
+          summary: append
+              ? L10n.of(context).ui_could_not_load_more_posts_9c18b04d
+              : L10n.of(context).ui_could_not_load_posts_6050ecea);
     } finally {
       if (mounted && generation == _requestGeneration) {
-        setState(() => _loadingMore = false);
+        setState(() {
+          _loading = false;
+          _loadingMore = false;
+          _refreshing = false;
+        });
+        if (_liveReloadPending) _scheduleLiveReload();
       }
     }
   }
