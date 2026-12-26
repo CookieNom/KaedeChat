@@ -415,10 +415,9 @@ To install the latest compatible update by hand, run:
 make auto-update-run
 ```
 
-Additive migrations and application changes roll out online. Other schema or
-infrastructure changes stop the updater before the running services
-change; after a
-verified backup, deploy them with:
+Compatible application changes and [eligible database migrations](docs/operator.md#online-migrations)
+roll out online. If the updater stops for maintenance, verify your backup
+before deploying the update.
 
 ```sh
 make deploy MAINTENANCE=1

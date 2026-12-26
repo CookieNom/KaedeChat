@@ -10,7 +10,7 @@ KUBE_ARGS := --env-file "$(ENV_FILE)" $(if $(KUBE_CONFIG),--config "$(KUBE_CONFI
 .PHONY: dev-logs dev-federation-logs dev-prune dev-federation-prune
 .PHONY: help setup tools deploy status logs exec dev dev-cluster dev-down dev-federation dev-federation-down kubernetes-check env-check legacy-down
 .PHONY: hooks lock generate search-rebuild auto-update-enable auto-update-disable auto-update-status auto-update-run auto-update-check update-notices
-.PHONY: check test audit osv-audit migration migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check nginx-check
+.PHONY: check test audit osv-audit migration migration-safety migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check nginx-check
 .PHONY: mobile-check desktop-codecs desktop-check desktop-lint desktop-test desktop-build desktop-dev
 help:
 	@echo "setup                 Configure production Kubernetes, storage, and host nginx"
@@ -32,6 +32,7 @@ help:
 	@echo "check / test / audit  Run application checks in disposable k3d clusters"
 	@echo "osv-audit             Scan Python, JavaScript, Rust, and Dart lockfiles (Docker + network)"
 	@echo "migration             Generate a migration with m='description'"
+	@echo "migration-safety      Check migrations for automatic deployment (BASE=HEAD)"
 	@echo "migration-check / identity-check / chat-check / media-check / voice-check"
 	@echo "release-check / federation-check / federation-tls-check"
 	@echo "legacy-down           Stop a named legacy Compose project (PROJECT=name); keep volumes"
@@ -106,6 +107,9 @@ check test audit migration-check identity-check chat-check media-check voice-che
 migration:
 	@test -n "$(m)" || { echo 'usage: make migration m="describe the change"' >&2; exit 2; }
 	REVISION_MESSAGE="$(m)" python3 deploy/kubernetes/check.py migration
+
+migration-safety:
+	@python3 deploy/kubernetes/check_migration_safety.py --base="$${BASE:-HEAD}"
 
 dev:
 	python3 deploy/kubernetes/dev.py up --env-file "$(ENV_FILE)"

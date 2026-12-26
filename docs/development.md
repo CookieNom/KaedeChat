@@ -134,6 +134,61 @@ Lockfile tooling runs as the invoking UID/GID. Native client build
 requirements are in the [desktop](../desktop/README.md) and
 [mobile](../mobile/README.md) READMEs.
 
+## Writing migrations for automatic updates
+
+Run `make migration-safety` to check local migration changes against `HEAD`,
+including untracked files. Use `make migration-safety BASE=origin/main` to
+include commits on your branch. This runs the deployment checker without a
+database or cluster. It exits nonzero if maintenance is needed. CI reports a
+warning on pull requests and pushes to main so intentional maintenance can
+still ship. Production checks every revision since the last successful deploy.
+
+Use ordinary Alembic calls with literal arguments in `upgrade()`. The checker
+reads the source without running it. Helpers, loops, computed SQL and edits
+to deployed revisions require maintenance. Create indexes and seed a singleton
+in the same revision as the new table. The recognized seed form is
+`op.execute("INSERT INTO site (id) VALUES (1)")`. On existing tables, add
+nullable columns or use constant defaults.
+
+For a check on a new nullable column with no default, quote the column name
+and use a simple comparison with a number or boolean. Old writers leave it
+null, which passes the check.
+
+```python
+op.add_column("items", sa.Column("weight", sa.Integer(), nullable=True))
+op.create_check_constraint(
+    op.f("ck_items_weight"), "items", '"weight" >= 0', postgresql_not_valid=True
+)
+```
+
+Validate in a separate revision so the table scan runs after the first
+transaction releases its locks. Make this the only operation in `upgrade()`.
+
+```python
+op.execute("ALTER TABLE items VALIDATE CONSTRAINT ck_items_weight")
+```
+
+### Reviewing changes that affect existing writes
+
+For a replacement check, add it under a new name with `postgresql_not_valid=True`
+while the old one remains. Validate it separately. In a third revision, call
+`op.drop_constraint(op.f("old_name"), "items", type_="check")` followed by
+`op.execute("ALTER TABLE items RENAME CONSTRAINT new_name TO old_name")`.
+The first and last revisions need review. PostgreSQL enforces new checks
+immediately on inserts and updates, even before validation.
+
+For triggers, put each literal `CREATE FUNCTION` and `CREATE TRIGGER ... AFTER`
+in its own reviewed revision using `op.execute`. Check that the previous app
+can still write, read and roll back at each stage. Keep new data formats and
+publication features disabled through the rollback window.
+
+After review, record each eligible revision ID and its file's SHA-256
+(`sha256sum backend/migrations/versions/<file>.py` on Linux with LF endings)
+in [`REVIEWED_STAGES`](../deploy/kubernetes/migration_safety.py) with a comment
+explaining compatibility. Changing the file invalidates the review. Only the
+recognized stages qualify. For examples, see the
+[migration safety tests](../deploy/tests/test_migration_safety.py).
+
 ## Acceptance checks
 
 Run `make tools` first, then run these from the repository root. Each target

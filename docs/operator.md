@@ -612,12 +612,13 @@ rolled back automatically.
 
 #### Online migrations
 
-Unattended updates accept additive migrations: new tables and their indexes,
-nullable columns, and columns with constant defaults. Every pending revision
-must qualify, even across skipped releases. Anything else needs maintenance,
-including changed migration history, unrecognized Python or SQL, backfills,
-indexes on existing tables, constraint changes, and stateful or host-network
-infrastructure. The first deployment of the migration runner also needs
+Unattended updates accept new tables with their indexes and initial settings
+row, nullable columns, columns with constant defaults, and
+[specific staged checks and reviewed triggers](development.md#writing-migrations-for-automatic-updates).
+Every pending revision must qualify, even across skipped releases. Changes to
+migration history, unrecognized Python or SQL, backfills, indexes on existing
+tables, and changes to stateful or host-network infrastructure still need
+maintenance. The first deployment of the migration runner also needs
 maintenance to record its baseline.
 
 Online migrations run one transaction per revision with a 1-second lock
