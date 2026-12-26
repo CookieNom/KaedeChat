@@ -14,6 +14,8 @@ export interface PublicForumSettings {
   suspended: boolean;
   suspend_reason: string | null;
   enabled_at: string | null;
+  /** Posts from before the forum was public that the owner can still publish. */
+  older_posts: number;
 }
 
 export interface PublicProfile {
@@ -64,7 +66,8 @@ export function savePublicPages(
 
 export function savePublicForum(
   guildRef: string,
-  forum: Pick<PublicForumSettings, 'channel_ref' | 'version' | 'public' | 'listed' | 'indexable'>
+  forum: Pick<PublicForumSettings, 'channel_ref' | 'version' | 'public' | 'listed' | 'indexable'>,
+  includeOlder = false
 ): Promise<PublicPages> {
   return api<PublicPages>(`${path(guildRef)}/forums/${encodeURIComponent(forum.channel_ref)}`, {
     method: 'PUT',
@@ -72,7 +75,8 @@ export function savePublicForum(
       version: forum.version,
       public: forum.public,
       listed: forum.listed,
-      indexable: forum.indexable
+      indexable: forum.indexable,
+      include_older: includeOlder
     })
   });
 }

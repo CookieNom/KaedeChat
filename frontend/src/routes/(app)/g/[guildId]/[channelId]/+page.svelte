@@ -7912,7 +7912,13 @@
           </div>
           <footer class="composer-wrap">
             <span class="typing-line">{typing}</span>
-            <PublicForumNotice status={publicTopicStatus} topic />
+            {#key publicTopicRef}
+              <PublicForumNotice
+                status={publicTopicStatus}
+                topic
+                onPublishOlder={() => publicPosting.publishOlder(publicTopicRef)}
+              />
+            {/key}
             {#if replyingMessage}
               <div class="reply-banner">
                 <span>

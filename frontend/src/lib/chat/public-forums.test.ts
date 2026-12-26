@@ -21,6 +21,7 @@ const status = (change: Partial<PublicStatus> = {}): PublicStatus => ({
   topic_public: true,
   author_eligible: true,
   confirmed: false,
+  older_posts: 0,
   forum_id: 'forum',
   indexable: false,
   shopping: false,
@@ -90,4 +91,20 @@ it('leaves unrelated errors to the composer', async () => {
   const post = vi.fn().mockRejectedValue(new network.ApiError('SLOWMODE_RATE_LIMITED'));
   await expect(new PublicPosting().run(topic, 'reply', post)).rejects.toThrow('SLOWMODE');
   expect(post).toHaveBeenCalledOnce();
+});
+
+it('publishes older posts only after asking, even with an earlier confirmation', async () => {
+  const before = status({ confirmed: true, topic_public: false, older_posts: 2 });
+  const after = status({ confirmed: true, topic_public: true });
+  network.api.mockResolvedValueOnce(before).mockResolvedValueOnce(after);
+  const posting = new PublicPosting();
+  const attempt = posting.publishOlder(topic);
+  await vi.waitFor(() => expect(posting.pending?.kind).toBe('older'));
+  expect(network.api).toHaveBeenCalledOnce();
+  posting.settle(before);
+  await attempt;
+  expect(network.api).toHaveBeenLastCalledWith(expect.stringContaining('/public-posts'), {
+    method: 'POST'
+  });
+  expect(posting.status(topic)).toEqual(after);
 });

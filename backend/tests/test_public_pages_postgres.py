@@ -26,15 +26,21 @@ from app.api.dependencies import (
 )
 from app.core.settings import get_settings
 from app.db.bot_models import AbuseReport
-from app.db.models import Attachment, GuildMember
+from app.db.models import Attachment, Channel, GuildMember, User
 from app.media.storage import ObjectMetadata
 from app.public import http, media, pages
 from app.public.admin_api import router as staff_router
 from app.public.api import router as owner_router
 from app.public.cloudflare import PurgeFailed
 from app.public.jobs import intake_guest_reports, process_purges, update_scores
-from app.public.models import PublicCachePurge, PublicForum, PublicMedia, PublicPost
-from app.public.service import PublicPermission, publish
+from app.public.models import (
+    PublicAuthorSuspension,
+    PublicCachePurge,
+    PublicForum,
+    PublicMedia,
+    PublicPost,
+)
+from app.public.service import OWNER_PUBLISHED, PublicPermission, publish
 from app.vendor import LinkRule
 from tests.test_public_forums_postgres import DOMAIN, URL, message, world  # noqa: F401
 
@@ -375,6 +381,136 @@ async def test_confirming_must_match_what_was_shown(controls) -> None:
     assert code(changed) == (409, "PUBLIC_FORUM_CHANGED")
     saved = await controls.client.put(path, json=shown | {"alias": " Kit\u202e "})
     assert saved.json()["confirmed"] and saved.json()["alias"] == "Kit"
+
+
+async def older_topic(world, *extra) -> datetime:  # noqa: F811
+    """A topic by the author with an owner reply, written before the forum was public."""
+    written = datetime.now(UTC) - timedelta(days=400)
+    topic = Channel(
+        **{
+            column.key: getattr(world.topic, column.key)
+            for column in Channel.__table__.columns
+            if column.key not in {"id", "name", "created_floor_id"}
+        }
+        | {"starter_message_id": 50, "starter_message_domain": DOMAIN},
+        id=50,
+        name="Older topic",
+        created_floor_id=50,
+    )
+    world.session.add(topic)
+    await world.session.flush()
+    posts = [
+        message(50, topic, world.author, "Older first"),
+        message(51, topic, world.owner, "Older reply"),
+        *(message(number, topic, author) for number, author in extra),
+    ]
+    for post in posts:
+        post.created_at = written
+    world.session.add_all(posts)
+    await world.session.flush()
+    return written
+
+
+async def published(controls) -> dict[int, PublicPost]:
+    found = await controls.world.session.scalars(
+        select(PublicPost).where(PublicPost.message_id >= 50)
+    )
+    return {post.message_id: post for post in found}
+
+
+async def test_authors_publish_only_their_own_older_posts(controls) -> None:
+    world, acting = controls.world, controls.acting  # noqa: F811
+    written = await older_topic(world)
+    acting.channel = await world.session.get(Channel, (50, DOMAIN))
+    path = f"/channels/50@{DOMAIN}"
+    # A reply cannot be public before its topic is.
+    status = (await controls.client.get(f"{path}/public-status")).json()
+    assert (status["topic_public"], status["older_posts"]) == (False, 0)
+    acting.user = world.author
+    status = (await controls.client.get(f"{path}/public-status")).json()
+    assert status["older_posts"] == 1
+    refused = await controls.client.post(f"{path}/public-posts")
+    assert code(refused) == (409, "PUBLIC_FORUM_CONFIRMATION_REQUIRED")
+    shown = {"forum_id": status["forum_id"], "indexable": False, "shopping": False}
+    await controls.client.put(f"{path}/public-confirmation", json=shown | {"alias": "Kit"})
+    done = (await controls.client.post(f"{path}/public-posts")).json()
+    assert (done["topic_public"], done["older_posts"]) == (True, 0)
+    posts = await published(controls)
+    assert set(posts) == {50}
+    assert (posts[50].alias, posts[50].published_at) == ("Kit", written)
+    page = await controls.site.client.get(done["url"].removeprefix(BASE))
+    assert "Older first" in page.text and "Older reply" not in page.text
+    acting.user = world.owner
+    assert (await controls.client.get(f"{path}/public-status")).json()["older_posts"] == 1
+
+
+async def test_owner_can_publish_older_posts_but_not_undo_a_withdrawal(controls) -> None:
+    world, session = controls.world, controls.world.session  # noqa: F811
+    people = [
+        User(
+            id=number,
+            origin_domain=DOMAIN,
+            is_local=True,
+            account_type="human",
+            username=f"member{number}",
+            email=f"member{number}@{DOMAIN}",
+            password_hash="unused",
+            password_kdf_version=2,
+            password_auth_salt=bytes(16),
+            e2ee_vault_salt=bytes(16),
+        )
+        for number in (3, 4)
+    ]
+    session.add_all(people)
+    await session.flush()
+    session.add(PublicAuthorSuspension(user_id=3, user_domain=DOMAIN, reason="Spam"))
+    withdrawn = message(60, world.topic, people[1])
+    session.add(withdrawn)
+    await session.flush()
+    await publish(
+        session, PublicPermission("forum", None, False, False), withdrawn, [], starter=False
+    )
+    gone = await session.scalar(select(PublicPost).where(PublicPost.message_id == 60))
+    gone.withdrawn_at = datetime.now(UTC)
+    await older_topic(world, (52, people[0]), (53, people[1]))
+    session.add(
+        Attachment(
+            id=702,
+            origin_domain=DOMAIN,
+            message_id=50,
+            message_domain=DOMAIN,
+            uploader_id=2,
+            uploader_domain=DOMAIN,
+            filename="old",
+            content_type="image/png",
+            size=4,
+            object_key="old",
+        )
+    )
+    await session.flush()
+    path = f"/guilds/10@{DOMAIN}/public-pages/forums/21@{DOMAIN}"
+    saved = await controls.client.put(path, json={"version": 1, "public": True})
+    assert saved.json()["forums"][0]["older_posts"] == 2
+    assert set(await published(controls)) == {60}
+    world.community.indexable = True
+    choice = {"version": 2, "public": True, "indexable": True, "include_older": True}
+    saved = await controls.client.put(path, json=choice)
+    assert saved.json()["forums"][0]["older_posts"] == 0
+    posts = await published(controls)
+    assert set(posts) == {50, 51, 60} and posts[60].withdrawn_at is not None
+    assert not posts[50].indexable and posts[50].policy_version == OWNER_PUBLISHED
+    files = await session.scalars(
+        select(PublicMedia.attachment_id).where(PublicMedia.post_id == posts[50].id)
+    )
+    assert list(files) == [702]
+    # A new public period can include older posts, but nothing that was public before.
+    off = await controls.client.put(path, json={"version": 3, "public": False})
+    assert off.status_code == 200
+    again = await controls.client.put(
+        path, json={"version": 0, "public": True, "include_older": True}
+    )
+    assert again.status_code == 200
+    assert {post.forum_id for post in (await published(controls)).values()} == {"forum"}
 
 
 async def test_authors_can_only_withdraw_their_own_posts(controls) -> None:

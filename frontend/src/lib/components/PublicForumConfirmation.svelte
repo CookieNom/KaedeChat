@@ -13,6 +13,7 @@
   let { posting }: { posting: PublicPosting } = $props();
 
   const request = untrack(() => posting.pending!);
+  const older = request.kind === 'older';
   let status = $state.raw(request.status);
   let alias = $state(request.status.alias ?? '');
   let busy = $state(false);
@@ -53,8 +54,8 @@
 </script>
 
 <ConfirmDialog
-  title={$t('public_forum_confirm_title')}
-  confirmLabel={$t('public_forum_confirm_action')}
+  title={$t(older ? 'public_older_mine_title' : 'public_forum_confirm_title')}
+  confirmLabel={$t(older ? 'public_older_mine_confirm' : 'public_forum_confirm_action')}
   {busy}
   {error}
   onConfirm={() => void confirm()}
@@ -62,7 +63,12 @@
     if (posting.pending === request) posting.settle(null);
   }}
 >
-  <p>{$t('public_forum_confirm_body')}</p>
+  {#if older}
+    <p>{$t('public_older_mine_body', { count: status.older_posts })}</p>
+    <p>{$t('public_older_mine_new')}</p>
+  {:else}
+    <p>{$t('public_forum_confirm_body')}</p>
+  {/if}
   <ul>
     <li>{status.indexable ? $t('public_forum_indexed') : $t('public_forum_not_indexed')}</li>
     <li>{status.shopping ? $t('public_forum_shopping') : $t('public_forum_no_shopping')}</li>

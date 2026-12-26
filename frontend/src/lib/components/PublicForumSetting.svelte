@@ -30,7 +30,8 @@
 
   let busy = $state(false);
   let error = $state('');
-  let asking = $state<'publish' | 'unpublish' | null>(null);
+  let asking = $state<'publish' | 'unpublish' | 'older' | null>(null);
+  let includeOlder = $state(false);
   let listed = $state(false);
   let indexable = $state(false);
 
@@ -49,19 +50,20 @@
   const canIndex = $derived(pages.indexable && pages.listed);
   const locked = $derived(busy || disabled);
 
-  function ask(action: 'publish' | 'unpublish') {
+  function ask(action: 'publish' | 'unpublish' | 'older') {
+    includeOlder = false;
     listed = forum.listed;
     indexable = forum.indexable && canIndex;
     error = '';
     asking = action;
   }
 
-  async function save(change: Partial<PublicForumSettings>) {
+  async function save(change: Partial<PublicForumSettings>, older = false) {
     if (locked) return;
     busy = true;
     error = '';
     try {
-      onUpdate(await savePublicForum(guildRef, { ...forum, ...change }));
+      onUpdate(await savePublicForum(guildRef, { ...forum, ...change }, older));
       asking = null;
     } catch (caught) {
       error = isStalePublicPages(caught)
@@ -170,6 +172,17 @@
         />
       </label>
     </div>
+    {#if forum.older_posts > 0}
+      <div class="older">
+        <p class="field-hint">{$t('public_older_count', { count: forum.older_posts })}</p>
+        <button
+          class="secondary-button small-button"
+          type="button"
+          disabled={locked || forum.suspended}
+          onclick={() => ask('older')}>{$t('public_older_publish')}</button
+        >
+      </div>
+    {/if}
   {/if}
   {#if error && !asking}<p class="form-error" role="alert">{error}</p>{/if}
 </div>
@@ -180,12 +193,13 @@
     confirmLabel={$t('public_forum_make_public')}
     {busy}
     {error}
-    onConfirm={() => void save({ public: true, listed, indexable: indexable && listed })}
+    onConfirm={() =>
+      void save({ public: true, listed, indexable: indexable && listed }, includeOlder)}
     onClose={() => (asking = null)}
   >
     <ul>
       <li>{$t('public_forum_publish_new')}</li>
-      <li>{$t('public_forum_publish_old')}</li>
+      <li>{$t(includeOlder ? 'public_older_included' : 'public_forum_publish_old')}</li>
       <li>{$t('public_forum_publish_authors')}</li>
     </ul>
     <div class="toggle-list">
@@ -196,6 +210,13 @@
           ></span
         >
         <input type="checkbox" bind:checked={listed} disabled={busy} />
+      </label>
+      <label class="toggle-row">
+        <span
+          ><strong>{$t('public_older_include')}</strong><small>{$t('public_older_members')}</small
+          ></span
+        >
+        <input type="checkbox" bind:checked={includeOlder} disabled={busy} />
       </label>
       {#if canIndex && listed}
         <label class="toggle-row">
@@ -208,6 +229,22 @@
         </label>
       {/if}
     </div>
+  </ConfirmDialog>
+{:else if asking === 'older'}
+  <ConfirmDialog
+    title={$t('public_older_title', { name: forum.name })}
+    confirmLabel={$t('public_older_publish')}
+    {busy}
+    {error}
+    onConfirm={() => void save({}, true)}
+    onClose={() => (asking = null)}
+  >
+    <ul>
+      <li>{$t('public_older_included')}</li>
+      <li>{$t('public_older_members')}</li>
+      <li>{$t('public_older_search')}</li>
+      <li>{$t('public_older_undo')}</li>
+    </ul>
   </ConfirmDialog>
 {:else if asking === 'unpublish'}
   <ConfirmDialog
@@ -237,8 +274,15 @@
     gap: 0.4rem 0.7rem;
     min-width: 0;
   }
-  .heading {
+  .heading,
+  .older {
     justify-content: space-between;
+  }
+  .older {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem 0.7rem;
   }
   strong {
     overflow-wrap: anywhere;

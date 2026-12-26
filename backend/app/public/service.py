@@ -23,10 +23,64 @@ from app.public.models import (
     PublicPost,
     PublicSearchOutbox,
 )
-from app.public.visibility import row
+from app.public.visibility import live, row, rows
 
 # Raise this when what authors agree to changes. Everyone then confirms again.
 POLICY_VERSION = 1
+# Marks an older post that the guild owner made public without asking its author.
+OWNER_PUBLISHED = 0
+
+# Messages written before their topic was public. A reply counts only when its topic is
+# public or would become public too. Anything published before never comes back.
+OLDER_POSTS = """, withdrew AS (
+    -- An owner cannot publish for someone who took a post down in this guild.
+    SELECT DISTINCT p.author_id AS user_id, p.author_domain AS user_domain
+    FROM public_posts p
+    JOIN public_forums f ON f.id = p.forum_id
+        AND f.guild_id = :guild AND f.guild_domain = :guild_domain
+    JOIN messages m ON m.id = p.message_id AND m.origin_domain = p.message_domain
+        AND m.deleted_at IS NULL AND m.e2ee IS NULL
+    WHERE p.withdrawn_at IS NOT NULL
+), candidates AS (
+    SELECT m.id, m.origin_domain, m.author_id, m.author_domain, m.created_at,
+        t.id AS topic_id, t.origin_domain AS topic_domain, lf.id AS forum_id,
+        (m.id, m.origin_domain) IS NOT DISTINCT FROM
+            (t.starter_message_id, t.starter_message_domain) AS starter
+    FROM live_forums lf
+    JOIN channels t ON t.parent_id = lf.channel_id AND t.parent_domain = lf.channel_domain
+        AND t.type = 11 AND NOT t.unavailable AND t.encryption_mode = 'plaintext'
+    JOIN messages m ON m.channel_id = t.id AND m.channel_domain = t.origin_domain
+        AND m.deleted_at IS NULL AND m.safety_state IS NULL AND m.e2ee IS NULL
+        AND m.forwarded_message_id IS NULL AND m.webhook_id IS NULL
+        AND m.application_id IS NULL AND m.message_type IN (0, 19)
+    JOIN users u ON u.id = m.author_id AND u.origin_domain = m.author_domain
+        AND u.is_local AND u.account_type = 'human'
+        AND u.deleted_at IS NULL AND u.disabled_at IS NULL
+    WHERE lf.guild_id = :guild AND lf.guild_domain = :guild_domain
+      AND (CAST(:forum AS varchar) IS NULL OR lf.id = :forum)
+      AND (CAST(:topic AS bigint) IS NULL
+           OR (t.id = :topic AND t.origin_domain = :topic_domain))
+      AND NOT EXISTS (
+          SELECT FROM public_posts p
+          WHERE p.message_id = m.id AND p.message_domain = m.origin_domain
+      )
+      AND NOT EXISTS (
+          SELECT FROM public_author_suspensions s
+          WHERE s.user_id = m.author_id AND s.user_domain = m.author_domain
+      )
+      AND (CAST(:author AS bigint) IS NULL
+           OR (m.author_id = :author AND m.author_domain = :author_domain))
+      AND (CAST(:author AS bigint) IS NOT NULL
+           OR (m.author_id, m.author_domain) NOT IN (SELECT user_id, user_domain FROM withdrew))
+), older AS (
+    SELECT c.* FROM candidates c
+    WHERE c.starter OR (c.topic_id, c.topic_domain) IN (
+        SELECT topic_id, topic_domain FROM candidates WHERE starter
+        UNION ALL
+        SELECT topic_id, topic_domain FROM live_topics
+        WHERE guild_id = :guild AND guild_domain = :guild_domain
+    )
+)"""
 
 
 def public_id() -> str:
@@ -164,6 +218,81 @@ async def publish(
     await session.execute(
         insert(PublicSearchOutbox).values(post_id=post.id).on_conflict_do_nothing()
     )
+
+
+def older_scope(
+    guild: tuple[int, str],
+    *,
+    forum_id: str | None = None,
+    topic: Channel | None = None,
+    author: User | None = None,
+) -> dict[str, object]:
+    return {
+        "guild": guild[0],
+        "guild_domain": guild[1],
+        "forum": forum_id,
+        "topic": topic.id if topic else None,
+        "topic_domain": topic.origin_domain if topic else None,
+        "author": author.id if author else None,
+        "author_domain": author.origin_domain if author else None,
+    }
+
+
+async def count_older_posts(session: AsyncSession, scope: dict[str, object]) -> dict[str, int]:
+    """Older posts that could be made public, by public forum ID."""
+    found = await rows(
+        session,
+        f"{OLDER_POSTS} SELECT forum_id, count(*) AS total FROM older GROUP BY forum_id",  # noqa: S608
+        scope,
+    )
+    return {item["forum_id"]: item["total"] for item in found}
+
+
+async def publish_older_posts(
+    session: AsyncSession, scope: dict[str, object], permission: PublicPermission | None
+) -> int:
+    """Publish matching older posts, dated when they were written.
+
+    ``permission`` is the author's own. Without it the guild owner is deciding for other
+    people, so a public name they chose still applies but search engines and shopping links
+    stay off. Callers hold the guild mutation lock.
+    """
+    await session.flush()
+    published = await session.execute(
+        live(
+            f"""{OLDER_POSTS}, added AS (
+    INSERT INTO public_posts (id, forum_id, topic_id, topic_domain, starter, message_id,
+        message_domain, author_id, author_domain, alias, indexable, shopping,
+        policy_version, published_at)
+    SELECT substr(md5(gen_random_uuid()::text), 1, 16), o.forum_id, o.topic_id,
+        o.topic_domain, o.starter, o.id, o.origin_domain, o.author_id, o.author_domain,
+        consent.alias, :indexable, :shopping, :policy, o.created_at
+    FROM older o
+    LEFT JOIN public_consents consent ON consent.forum_id = o.forum_id
+        AND consent.user_id = o.author_id AND consent.user_domain = o.author_domain
+    ON CONFLICT (message_id, message_domain) DO NOTHING
+    RETURNING id, message_id, message_domain
+), media AS (
+    INSERT INTO public_media (id, post_id, attachment_id, attachment_domain)
+    SELECT substr(md5(gen_random_uuid()::text), 1, 16), added.id, a.id, a.origin_domain
+    FROM added
+    JOIN attachments a ON a.message_id = added.message_id
+        AND a.message_domain = added.message_domain AND a.deleted_at IS NULL
+    ON CONFLICT DO NOTHING
+), queued AS (
+    INSERT INTO public_search_outbox (post_id) SELECT id FROM added
+    ON CONFLICT (post_id) DO NOTHING
+)
+SELECT count(*) FROM added"""  # noqa: S608
+        ),
+        {
+            **scope,
+            "indexable": permission is not None and permission.indexable,
+            "shopping": permission is not None and permission.shopping,
+            "policy": OWNER_PUBLISHED if permission is None else POLICY_VERSION,
+        },
+    )
+    return int(published.scalar_one())
 
 
 async def bind_media(

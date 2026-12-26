@@ -7,6 +7,8 @@ export interface PublicStatus {
   topic_public: boolean | null;
   author_eligible: boolean;
   confirmed: boolean;
+  /** This account's own messages in the topic that are not public yet. */
+  older_posts: number;
   forum_id: string | null;
   indexable: boolean;
   shopping: boolean;
@@ -15,7 +17,7 @@ export interface PublicStatus {
   url: string | null;
 }
 
-export type PublicWrite = 'topic' | 'reply';
+export type PublicWrite = 'topic' | 'reply' | 'older';
 
 export const PUBLIC_ALIAS_MAX_LENGTH = 50;
 
@@ -32,11 +34,11 @@ export class PublicPostCancelled extends Error {
   }
 }
 
-/** Whether this account's next topic or reply would appear on the public web. */
+/** Whether this account's next topic or reply, or its older posts, can be on the public web. */
 export function postsPublicly(status: PublicStatus | null | undefined, kind: PublicWrite): boolean {
-  return Boolean(
-    status?.forum_public && status.author_eligible && (kind === 'topic' || status.topic_public)
-  );
+  if (!status?.forum_public || !status.author_eligible) return false;
+  if (kind === 'older') return status.older_posts > 0;
+  return kind === 'topic' || Boolean(status.topic_public);
 }
 
 const channelPath = (channelRef: string) => `/channels/${encodeURIComponent(channelRef)}`;
@@ -136,6 +138,19 @@ export class PublicPosting {
           : false;
       }
     }
+  }
+
+  /** Make public what this account already wrote in a topic. Always asks first. */
+  async publishOlder(channelRef: string): Promise<void> {
+    const status = await this.load(channelRef, true);
+    if (!postsPublicly(status, 'older')) return;
+    if (!(await this.#confirm(channelRef, 'older', status))) return;
+    const request = api<PublicStatus>(`${channelPath(channelRef)}/public-posts`, {
+      method: 'POST'
+    });
+    const saved = await request;
+    this.#requests.set(channelRef, request);
+    this.#statuses.set(channelRef, saved);
   }
 
   async #confirm(channelRef: string, kind: PublicWrite, status: PublicStatus): Promise<boolean> {

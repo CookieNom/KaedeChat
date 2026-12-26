@@ -13,7 +13,8 @@ The first launch covers whole forums only. The rules are simple:
 - The guild owner makes a whole forum public with one switch.
 - Everyone confirms that a forum is public before their first post there.
 - Posts go live immediately. There's no approval queue.
-- Anything posted before the forum became public stays private.
+- Anything posted before the forum became public stays private unless its author or the
+  guild owner chooses to publish it.
 
 Everything ships together: discovery, publishing, withdrawal, reporting, media
 and the optional shopping integration. All of it starts switched off after an
@@ -121,12 +122,25 @@ duplicate submissions and reject stale settings changes.
 ### Making a forum public
 
 Before turning the switch on, show the owner what will change: new topics and replies
-become public, while everything already there stays private. Record the time it was
+become public, while everything already there stays private by default. Record the time it was
 turned on.
 
 Topics created before then stay members only, including any new replies to them. Label
 those topics so nobody mistakes them for public ones. Editing an old topic doesn't make
 it public.
+
+Older posts can be published in two ways:
+
+- Authors choose **Make my posts public** inside a topic. This covers their own messages
+  there, after the usual confirmation. Replies need a topic that's already public.
+- The owner includes existing posts when making the forum public, or later with **Make
+  older posts public**. Other members aren't asked or notified, so the dialog says so.
+  These posts are never indexed and never carry shopping links, because their authors
+  didn't agree to either.
+
+Older posts keep their original dates. Skip anything that was public before, and skip
+authors who have taken down a post in that guild when the owner publishes. The usual
+eligibility rules still apply.
 
 Turning the switch off removes all the forum's public pages immediately. Turning it on
 again starts fresh: old pages and URLs don't come back.
@@ -190,8 +204,8 @@ that header. Warn authors that copies on other sites may survive withdrawal.
 When an author confirms, record the audience, byline, policy version, indexing and
 commercial-use permission. If the owner later widens the audience, turns on indexing or
 adds commercial use, ask again before that person's next post. Their earlier posts keep
-the permission they were published with. Guild membership or a later change by
-the owner never counts as permission.
+the permission they were published with. Guild membership never counts as permission.
+Older posts published by the owner are recorded as having no author permission.
 
 ### Live edits
 
@@ -587,7 +601,7 @@ works on the deployed versions.
   missed trigger events.
 - [ ] Test the first-post confirmation, rejected posts from older apps, and members-only
   posts from remote accounts, bots and webhooks. Check that topics from before the switch
-  stay private, including their new replies, and that turning a forum off and on restores
+  stay private until published, including their new replies, and that turning a forum off and on restores
   nothing.
 - [ ] Test withdrawal, ownership transfer and reversal, role changes, encryption, safety
   holds, old clients, crossposts and bulk deletion.

@@ -32,13 +32,17 @@ from app.public.models import (
 )
 from app.public.service import (
     POLICY_VERSION,
+    PublicPermission,
     author_eligible,
     consent_covers,
+    count_older_posts,
     disable_forums,
     live_forum,
     live_topic_id,
+    older_scope,
     public_id,
     public_slug,
+    publish_older_posts,
     refresh_search,
     usable_invite,
     withdraw_author,
@@ -125,6 +129,8 @@ class ForumPut(RequestModel):
     public: StrictBool
     listed: StrictBool = True
     indexable: StrictBool = False
+    # Also publish what members wrote before the forum was public.
+    include_older: StrictBool = False
 
 
 class ConfirmationPut(RequestModel):
@@ -213,6 +219,11 @@ async def pages_payload(session: AsyncSession, settings: Settings, guild: Guild)
         parameters,
     )
     live_ids = {item["id"] for item in live}
+    older = (
+        await count_older_posts(session, older_scope((guild.id, guild.origin_domain)))
+        if live_ids
+        else {}
+    )
     shopping = (
         local and (await public_shopping_capability(session, settings.domain, settings.domain))[0]
     )
@@ -244,6 +255,7 @@ async def pages_payload(session: AsyncSession, settings: Settings, guild: Guild)
                 "suspended": suspended,
                 "suspend_reason": forum.suspend_reason if forum and suspended else None,
                 "enabled_at": forum.enabled_at.isoformat() if forum and public else None,
+                "older_posts": older.get(forum.id, 0) if forum else 0,
             }
         )
     shown = (
@@ -388,17 +400,25 @@ async def save_public_forum(
             # Turning a forum off and on must not undo a staff decision.
             raise error(409, "PUBLIC_PAGES_SUSPENDED")
         await require_publishable(session, settings, guild, channel)
-        session.add(
-            PublicForum(
-                id=public_id(),
-                channel_id=channel.id,
-                channel_domain=channel.origin_domain,
-                guild_id=guild.id,
-                guild_domain=guild.origin_domain,
-                slug=public_slug(channel.name or "", "forum"),
-                listed=payload.listed,
-                indexable=payload.indexable,
-            )
+        current = PublicForum(
+            id=public_id(),
+            channel_id=channel.id,
+            channel_domain=channel.origin_domain,
+            guild_id=guild.id,
+            guild_domain=guild.origin_domain,
+            slug=public_slug(channel.name or "", "forum"),
+            listed=payload.listed,
+            indexable=payload.indexable,
+        )
+        session.add(current)
+    if payload.public and payload.include_older and current is not None:
+        await session.flush()
+        if await live_forum(session, channel.id, channel.origin_domain) is None:
+            raise error(409, "PUBLIC_FORUM_UNAVAILABLE")
+        await publish_older_posts(
+            session,
+            older_scope((guild.id, guild.origin_domain), forum_id=current.id),
+            None,
         )
     await session.commit()
     return await pages_payload(session, settings, guild)
@@ -441,6 +461,16 @@ async def visible_channel(
     return access.channel
 
 
+def own_older_scope(channel: Channel, auth: AuthenticatedUser, forum_id: str) -> dict[str, object]:
+    assert channel.guild_id is not None and channel.guild_domain is not None  # noqa: S101
+    return older_scope(
+        (channel.guild_id, channel.guild_domain),
+        forum_id=forum_id,
+        topic=channel,
+        author=auth.user,
+    )
+
+
 async def status_payload(
     session: AsyncSession, settings: Settings, auth: AuthenticatedUser, channel: Channel
 ) -> dict[str, Any]:
@@ -458,6 +488,12 @@ async def status_payload(
     post_id = (
         await live_topic_id(session, channel.id, channel.origin_domain) if forum and topic else None
     )
+    eligible = await author_eligible(session, auth.user)
+    older = (
+        await count_older_posts(session, own_older_scope(channel, auth, forum.id))
+        if forum and topic and eligible
+        else {}
+    )
     path = None
     if forum and topic:
         path = topic_path(forum.guild_slug, forum.slug, post_id) if post_id else None
@@ -466,7 +502,8 @@ async def status_payload(
     return {
         "forum_public": forum is not None,
         "topic_public": post_id is not None if forum and topic else None,
-        "author_eligible": await author_eligible(session, auth.user),
+        "author_eligible": eligible,
+        "older_posts": sum(older.values()),
         "confirmed": forum is not None and consent_covers(consent, forum),
         "forum_id": forum.id if forum else None,
         "indexable": bool(forum and forum.indexable),
@@ -520,6 +557,40 @@ async def confirm_public_forum(
             **values,
         )
         .on_conflict_do_update(index_elements=["forum_id", "user_id", "user_domain"], set_=values)
+    )
+    await session.commit()
+    return await status_payload(session, settings, auth, channel)
+
+
+@router.post("/channels/{channel_ref}/public-posts")
+async def publish_own_older_posts(
+    channel_ref: EntityRef, auth: Auth, session: Session, redis: RedisClient, settings: Config
+) -> dict[str, Any]:
+    """Make public what this author wrote in a topic before it was public."""
+    channel = await visible_channel(session, redis, settings, auth, channel_ref)
+    if (
+        channel.type != 11
+        or channel.parent_id is None
+        or channel.parent_domain is None
+        or channel.guild_id is None
+        or channel.guild_domain is None
+    ):
+        raise error(409, "PUBLIC_FORUM_UNAVAILABLE")
+    await lock_terminal_room(session, "guild", channel.guild_id, channel.guild_domain)
+    forum = await live_forum(session, channel.parent_id, channel.parent_domain)
+    if forum is None or not await author_eligible(session, auth.user):
+        raise error(409, "PUBLIC_FORUM_UNAVAILABLE")
+    consent = await session.get(
+        PublicConsent,
+        (forum.id, auth.user.id, auth.user.origin_domain),
+        populate_existing=True,
+    )
+    if consent is None or not consent_covers(consent, forum):
+        raise error(409, "PUBLIC_FORUM_CONFIRMATION_REQUIRED")
+    await publish_older_posts(
+        session,
+        own_older_scope(channel, auth, forum.id),
+        PublicPermission(forum.id, consent.alias, forum.indexable, forum.shopping),
     )
     await session.commit()
     return await status_payload(session, settings, auth, channel)

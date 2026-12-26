@@ -1,9 +1,38 @@
 <script lang="ts">
-  import type { PublicStatus } from '$lib/chat/public-forums.svelte';
+  import {
+    postsPublicly,
+    PublicPostCancelled,
+    type PublicStatus
+  } from '$lib/chat/public-forums.svelte';
+  import { userErrorMessage } from '$lib/api/client';
   import { t } from '$lib/ui/locale';
   import Icon from './Icon.svelte';
 
-  let { status, topic = false }: { status: PublicStatus | null; topic?: boolean } = $props();
+  let {
+    status,
+    topic = false,
+    onPublishOlder
+  }: {
+    status: PublicStatus | null;
+    topic?: boolean;
+    onPublishOlder?: () => Promise<void>;
+  } = $props();
+  let busy = $state(false);
+  let error = $state('');
+
+  async function publishOlder() {
+    if (busy || !onPublishOlder) return;
+    busy = true;
+    error = '';
+    try {
+      await onPublishOlder();
+    } catch (caught) {
+      if (!(caught instanceof PublicPostCancelled))
+        error = userErrorMessage(caught, $t('public_older_failed'));
+    } finally {
+      busy = false;
+    }
+  }
   const membersOnly = $derived(topic && status?.topic_public === false);
 </script>
 
@@ -25,6 +54,16 @@
         >{$t('public_view_page')}</a
       >
     {/if}
+    {#if onPublishOlder && postsPublicly(status, 'older')}
+      <button
+        class="secondary-button small-button"
+        type="button"
+        disabled={busy}
+        onclick={() => void publishOlder()}
+        >{busy ? $t('public_working') : $t('public_older_mine')}</button
+      >
+    {/if}
+    {#if error}<p class="form-error" role="alert">{error}</p>{/if}
   </div>
 {/if}
 
