@@ -390,16 +390,17 @@ class AdaptiveVideo {
   static const topic = 'kaede.video.v1';
   static VideoPublishOptions publishOptions(
       Room room, TrackSource source, MobileMediaQuality quality,
-      {AdaptiveVideo? controller}) {
+      {AdaptiveVideo? controller, String? variantCodec}) {
     final options = room.roomOptions.defaultVideoPublishOptions;
     bool h264Allowed() =>
         room.e2eeManager == null ||
         (controller != null &&
             identical(controller.room, room) &&
             controller._h264Allowed);
-    final initialCodec = options.videoCodec == 'h264' && !h264Allowed()
-        ? 'vp8'
-        : options.videoCodec;
+    final initialCodec = variantCodec ??
+        (options.videoCodec == 'h264' && !h264Allowed()
+            ? 'vp8'
+            : options.videoCodec);
     final sourceName =
         source == TrackSource.screenShareVideo ? 'screen_share' : 'camera';
     return options.copyWith(
@@ -1320,11 +1321,9 @@ class AdaptiveVideo {
           }
           replacementPublication = await local.publishVideoTrack(
             replacement,
-            publishOptions:
-                publishOptions(room, source, quality(), controller: this)
-                    .copyWith(
-              name: '$topic:$sourceName:$preferredFallback',
-              videoCodec: preferredFallback,
+            publishOptions: publishOptions(room, source, quality(),
+                    controller: this, variantCodec: preferredFallback)
+                .copyWith(
               simulcast: !videoCodecPolicy[preferredFallback]!.scalable,
               scalabilityMode: 'L1T1',
             ),
@@ -1344,7 +1343,10 @@ class AdaptiveVideo {
           original = replacementPublication;
           track = replacement;
           _baselineChanged[source] = now;
-        } catch (_) {
+        } on Object catch (error) {
+          DebugLog.instance.record(DebugEvent.voiceVideoCheckFailed,
+              step: 'replace_${sourceName}_${_safeCodec(preferredFallback)}',
+              error: error);
           if (replacementPublication != null &&
               local.trackPublications.containsKey(replacementPublication.sid)) {
             if (!local.trackPublications.containsKey(original!.sid)) {
@@ -1434,11 +1436,9 @@ class AdaptiveVideo {
             await clone.stop();
             continue;
           }
-          final options =
-              publishOptions(room, source, quality(), controller: this)
-                  .copyWith(
-            name: '$topic:$sourceName:$variantCodec',
-            videoCodec: variantCodec,
+          final options = publishOptions(room, source, quality(),
+                  controller: this, variantCodec: variantCodec)
+              .copyWith(
             simulcast: false,
             scalabilityMode: 'L1T1',
             backupVideoCodec: const BackupVideoCodec(enabled: false),

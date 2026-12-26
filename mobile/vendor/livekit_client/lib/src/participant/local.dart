@@ -69,6 +69,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
   // Serializes publish operations to prevent duplicate tracks from concurrent calls
   final _publishRunner = SerialRunner<LocalTrackPublication?>();
+  final _microphoneRunner = SerialRunner<LocalTrackPublication?>();
 
   LocalParticipant._({
     required Room room,
@@ -307,6 +308,19 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
       throw TrackPublishException('track already exists');
     }
 
+    try {
+      return await _publishNewVideoTrack(track, publishOptions);
+    } catch (_) {
+      // Capture starts before encoding preparation, which can itself fail.
+      if (!track.isActive) await track.stop();
+      rethrow;
+    }
+  }
+
+  Future<LocalTrackPublication<LocalVideoTrack>> _publishNewVideoTrack(
+    LocalVideoTrack track,
+    VideoPublishOptions? publishOptions,
+  ) async {
     // Use defaultPublishOptions if options is null
     publishOptions ??= track.lastPublishOptions ?? room.roomOptions.defaultVideoPublishOptions;
 
@@ -410,13 +424,22 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
 
     logger.fine('Video layers: ${layers.map((e) => e)}');
 
+    final publisher = room.engine.publisher;
+    if (publisher == null) throw UnexpectedConnectionState('publisher is closed');
+    final e2ee = room.e2eeManager;
+    rtc.RTCRtpSender? newSender;
+
     Future<lk_models.TrackInfo> negotiate(VideoPublishOptions options) async {
+      if (publisher.isDisposed || room.engine.publisher != publisher) {
+        throw UnexpectedConnectionState('publisher changed');
+      }
       track.transceiver = await room.engine.createTransceiverRTCRtpSender(
         track,
         options,
         encodings,
       );
 
+      newSender = track.sender;
       track.codec = options.videoCodec;
       if (lkBrowser() != BrowserType.firefox) {
         await room.engine.setPreferredCodec(
@@ -430,9 +453,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         options.degradationPreference ?? getDefaultDegradationPreference(track.source),
       );
 
-      if (kIsWeb && lkBrowser() == BrowserType.firefox && track.kind == TrackType.AUDIO) {
-        //TOOD:
-      } else if (isVideoCodec(options.videoCodec) && encodings?.first.maxBitrate != null) {
+      if (isVideoCodec(options.videoCodec) && encodings?.first.maxBitrate != null) {
         // Apply start bitrate for all video codecs to prevent initial blurriness
         final targetBitrate = computeStartTargetBitrate(
           options.videoCodec,
@@ -440,7 +461,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
           encodings,
         );
         if (targetBitrate > 0) {
-          room.engine.publisher?.setTrackBitrateInfo(
+          publisher.setTrackBitrateInfo(
             TrackBitrateInfo(
               cid: track.getCid(),
               transceiver: track.transceiver,
@@ -452,13 +473,27 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         }
       }
 
-      final cryptor = await room.e2eeManager?.addRtpSender(
+      final cryptor = await e2ee?.addRtpSender(
         sender: track.sender!,
         identity: identity,
         sid: track.getCid(),
       );
       if (kIsWeb) await cryptor?.updateCodec(options.videoCodec);
-      await room.engine.negotiate();
+      if (publisher.isDisposed || room.engine.publisher != publisher) {
+        throw UnexpectedConnectionState('publisher changed');
+      }
+      // A codec handoff may remove the other sender as soon as this returns.
+      await room.engine.negotiate(waitForAnswer: true);
+      if (videoTrackPublications.any((p) => p.source == track.source)) {
+        // An answer may reject just the new m-line. Re-read the transceiver
+        // after negotiation because Apple assigns its ID from the new MID.
+        final transceivers = await publisher.pc.getTransceivers();
+        final current = transceivers.where((t) => t.sender.senderId == newSender!.senderId).firstOrNull;
+        final direction = await current?.getCurrentDirection();
+        if (direction != rtc.TransceiverDirection.SendOnly && direction != rtc.TransceiverDirection.SendRecv) {
+          throw NegotiationError('Replacement video sender was not accepted');
+        }
+      }
 
       return lk_models.TrackInfo();
     }
@@ -490,95 +525,71 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         ..addAll(layers);
     }
     late lk_models.TrackInfo trackInfo;
-    if (room.engine.enabledPublishCodecs?.isNotEmpty ?? false) {
-      final rets = await Future.wait<lk_models.TrackInfo>([
-        room.engine.addTrack(req),
-        negotiate(publishOptions),
-      ]);
-      trackInfo = rets[0];
-    } else {
-      trackInfo = await room.engine.addTrack(req);
+    try {
+      if (room.engine.enabledPublishCodecs?.isNotEmpty ?? false) {
+        final rets = await Future.wait<lk_models.TrackInfo>([
+          room.engine.addTrack(req),
+          negotiate(publishOptions),
+        ]);
+        trackInfo = rets[0];
+      } else {
+        trackInfo = await room.engine.addTrack(req);
 
-      String? primaryCodecMime;
-      for (var codec in trackInfo.codecs) {
-        primaryCodecMime ??= codec.mimeType;
-      }
+        String? primaryCodecMime;
+        for (var codec in trackInfo.codecs) {
+          primaryCodecMime ??= codec.mimeType;
+        }
 
-      if (primaryCodecMime != null) {
-        final updatedCodec = mimeTypeToVideoCodecString(primaryCodecMime);
-        if (updatedCodec != publishOptions.videoCodec) {
-          logger.fine(
-            'requested a different codec than specified by serverRequested: ${publishOptions.videoCodec}, server: ${updatedCodec}',
-          );
-          publishOptions = publishOptions.copyWith(videoCodec: updatedCodec);
-          // recompute encodings since bitrates/etc could have changed
-          encodings = Utils.computeVideoEncodings(
-            isScreenShare: track.source == TrackSource.screenShareVideo,
-            dimensions: dimensions,
-            options: publishOptions,
-            codec: publishOptions.videoCodec,
-          );
-          if (encodings != null) {
-            await publishOptions.configureEncodings?.call(track, encodings, publishOptions.videoCodec);
+        if (primaryCodecMime != null) {
+          final updatedCodec = mimeTypeToVideoCodecString(primaryCodecMime);
+          if (updatedCodec != publishOptions.videoCodec) {
+            logger.fine(
+              'requested a different codec than specified by serverRequested: ${publishOptions.videoCodec}, server: ${updatedCodec}',
+            );
+            publishOptions = publishOptions.copyWith(videoCodec: updatedCodec);
+            // recompute encodings since bitrates/etc could have changed
+            encodings = Utils.computeVideoEncodings(
+              isScreenShare: track.source == TrackSource.screenShareVideo,
+              dimensions: dimensions,
+              options: publishOptions,
+              codec: publishOptions.videoCodec,
+            );
+            if (encodings != null) {
+              await publishOptions.configureEncodings?.call(track, encodings, publishOptions.videoCodec);
+            }
           }
         }
+
+        await negotiate(publishOptions);
       }
-
-      final transceiverInit = rtc.RTCRtpTransceiverInit(
-        direction: rtc.TransceiverDirection.SendOnly,
-        sendEncodings: encodings,
-      );
-
-      logger.fine('publishVideoTrack publisher: ${room.engine.publisher}');
-
-      track.transceiver = await room.engine.publisher?.pc.addTransceiver(
-        track: track.mediaStreamTrack,
-        kind: rtc.RTCRtpMediaType.RTCRtpMediaTypeVideo,
-        init: transceiverInit,
-      );
-
-      track.codec = publishOptions.videoCodec;
-      if (lkBrowser() != BrowserType.firefox) {
-        await room.engine.setPreferredCodec(
-          track.transceiver!,
-          'video',
-          publishOptions.videoCodec,
-        );
+      if (publisher.isDisposed || room.engine.publisher != publisher || isDisposed) {
+        throw UnexpectedConnectionState('publisher changed');
       }
-
-      await track.setDegradationPreference(
-        publishOptions.degradationPreference ?? getDefaultDegradationPreference(track.source),
-      );
-
-      if (kIsWeb && lkBrowser() == BrowserType.firefox && track.kind == TrackType.AUDIO) {
-        //TOOD:
-      } else if (isVideoCodec(publishOptions.videoCodec) && encodings?.first.maxBitrate != null) {
-        // Apply start bitrate for all video codecs to prevent initial blurriness
-        final targetBitrate = computeStartTargetBitrate(
-          publishOptions.videoCodec,
-          publishOptions,
-          encodings,
-        );
-        if (targetBitrate > 0) {
-          room.engine.publisher?.setTrackBitrateInfo(
-            TrackBitrateInfo(
-              cid: track.getCid(),
-              transceiver: track.transceiver,
-              codec: publishOptions.videoCodec,
-              maxbr: targetBitrate ~/ 1000,
-              isScreenShare: track.source == TrackSource.screenShareVideo,
-            ),
+    } catch (_) {
+      // No publication exists yet, so removePublishedTrack cannot roll back
+      // the provisional sender or its pre-negotiation encryption state.
+      final sender = newSender;
+      if (sender != null) {
+        try {
+          await e2ee?.discardUnpublishedSender(
+            sender: sender,
+            identity: identity,
+            sid: req.cid,
+            peerClosing: publisher.closing,
           );
+        } catch (error) {
+          logger.warning('Failed to discard unpublished video cryptor: ${error.runtimeType}');
         }
       }
-
-      final cryptor = await room.e2eeManager?.addRtpSender(
-        sender: track.sender!,
-        identity: identity,
-        sid: track.getCid(),
-      );
-      if (kIsWeb) await cryptor?.updateCodec(publishOptions.videoCodec);
-      await room.engine.negotiate();
+      if (sender != null && !publisher.isDisposed) {
+        try {
+          await publisher.pc.removeTrack(sender);
+          if (room.engine.publisher == publisher && !publisher.isDisposed) await room.engine.negotiate();
+        } catch (error) {
+          logger.warning('Failed to remove unpublished video sender: ${error.runtimeType}');
+        }
+      }
+      rethrow;
     }
 
     logger.fine('publishVideoTrack engine.addTrack response: ${trackInfo}');
@@ -894,7 +905,7 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
     ScreenShareCaptureOptions? screenShareCaptureOptions,
     VideoPublishOptions? videoPublishOptions,
   }) {
-    return _publishRunner.run(() async {
+    Future<LocalTrackPublication?> update() async {
       if (TrackSource.screenShareVideo == source && lkPlatformIsWebMobile()) {
         throw TrackCreateException(
           'Screen sharing is not supported on mobile devices',
@@ -1001,6 +1012,14 @@ class LocalParticipant extends Participant<LocalTrackPublication> {
         }
       }
       return null;
+    }
+
+    if (source != TrackSource.microphone) return _publishRunner.run(update);
+    // Mute and push-to-talk release must not wait for a camera answer.
+    // Keep mic changes ordered and serialize new senders with all publications.
+    return _microphoneRunner.run(() {
+      if (getTrackPublicationBySource(source) != null) return update();
+      return _publishRunner.run(update);
     });
   }
 

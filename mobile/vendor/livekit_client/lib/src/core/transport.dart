@@ -27,6 +27,7 @@ import '../logger.dart';
 import '../options.dart';
 import '../support/disposable.dart';
 import '../support/platform.dart';
+import '../support/serial_runner.dart';
 import '../types/other.dart';
 import '../utils.dart';
 
@@ -205,7 +206,7 @@ void applyVideoStartBitrate(Map<String, dynamic> media, int codecPayload, int st
   media['fmtp'] = fmtpList;
 }
 
-typedef TransportOnOffer = void Function(rtc.RTCSessionDescription offer);
+typedef TransportOnOffer = void Function(rtc.RTCSessionDescription offer, int offerId);
 typedef TransportOnNegotiationError = void Function(Object error);
 typedef PeerConnectionCreate =
     Future<rtc.RTCPeerConnection> Function(Map<String, dynamic> configuration, [Map<String, dynamic> constraints]);
@@ -213,6 +214,8 @@ typedef PeerConnectionCreate =
 /// a wrapper around PeerConnection
 class Transport extends Disposable {
   final rtc.RTCPeerConnection pc;
+  Future<void>? _closing;
+  Future<void>? get closing => _closing;
   final List<rtc.RTCIceCandidate> _pendingCandidates = [];
   final List<TrackBitrateInfo> _bitrateTrackers = [];
 
@@ -231,6 +234,12 @@ class Transport extends Disposable {
 
   bool restartingIce = false;
   bool renegotiate = false;
+  // Keep an answer for an earlier offer from confirming a newly added sender.
+  final _descriptions = SerialRunner<void>();
+  int _offerSequence = 0;
+  int? _outstandingOfferId;
+  Completer<void>? _nextAnswer;
+  Completer<void>? _pendingAnswer;
   TransportOnOffer? onOffer;
   TransportOnNegotiationError? onNegotiationError;
   void Function(NegotiationStep)? onNegotiationStep;
@@ -243,6 +252,8 @@ class Transport extends Disposable {
     onDispose(() async {
       _cancelDebounce?.call();
       _cancelDebounce = null;
+      onOffer = null;
+      _failNegotiation('Transport closed');
 
       // Ensure callbacks won't fire any more
       pc.onRenegotiationNeeded = null;
@@ -267,7 +278,8 @@ class Transport extends Disposable {
         }
       }
 
-      await pc.close();
+      _closing = pc.close();
+      await _closing;
       await pc.dispose();
     });
   }
@@ -300,6 +312,60 @@ class Transport extends Disposable {
     wait: connectOptions.timeouts.debounce,
   );
 
+  /// TrackPublished acknowledges AddTrack, which can arrive before the offer
+  /// even leaves this device. Wait for the answer covering this change.
+  Future<void> negotiateAndWaitForAnswer() async {
+    if (isDisposed || onOffer == null) throw NegotiationError('Publisher unavailable');
+    final answer = _nextAnswer ??= Completer<void>();
+    negotiate(null);
+    try {
+      await answer.future.timeout(
+        connectOptions.timeouts.publish,
+        onTimeout: () {
+          if (_pendingAnswer == answer || (_nextAnswer == answer && _pendingAnswer == null)) {
+            final id = _outstandingOfferId;
+            unawaited(_descriptions.run(() => _rollbackOffer(id)));
+          }
+          throw NegotiationError('Publisher answer timed out');
+        },
+      );
+    } finally {
+      if (_nextAnswer == answer) _nextAnswer = null;
+      if (_pendingAnswer == answer) _pendingAnswer = null;
+    }
+  }
+
+  void _failNegotiation(String reason) {
+    _pendingAnswer?.completeError(NegotiationError(reason));
+    _pendingAnswer = null;
+    _nextAnswer?.completeError(NegotiationError(reason));
+    _nextAnswer = null;
+  }
+
+  // A failed answer leaves the publisher in have-local-offer. Restore the
+  // previous negotiated tracks before trying to negotiate removal of the clone.
+  Future<void> _rollbackOffer(int? id) async {
+    if (isDisposed || id == null || _outstandingOfferId != id) return;
+    _outstandingOfferId = null;
+    renegotiate = false;
+    final failedRestart = restartingIce;
+    if (failedRestart) {
+      restartingIce = false;
+      _pendingCandidates.clear();
+    }
+    try {
+      if (await pc.getSignalingState() == rtc.RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+        await pc.setLocalDescription(rtc.RTCSessionDescription('', 'rollback'));
+      }
+    } catch (_) {
+      if (!isDisposed) onNegotiationError?.call(NegotiationError('Publisher rollback failed'));
+      return;
+    }
+    if (failedRestart && !isDisposed) {
+      onNegotiationError?.call(NegotiationError('Publisher ICE restart failed'));
+    }
+  }
+
   /// The debouncer and the offer deferred until the answer arrives have no caller that handles
   /// errors, so a failure here would surface as an unhandled error. Hand it to
   /// [onNegotiationError] instead. Direct [createAndSendOffer] callers still get the error.
@@ -312,20 +378,43 @@ class Transport extends Disposable {
     }
   }
 
-  Future<void> setRemoteDescription(rtc.RTCSessionDescription sd) async {
+  Future<void> setRemoteDescription(rtc.RTCSessionDescription sd, {int offerId = 0}) =>
+      _descriptions.run(() => _setRemoteDescription(sd, offerId));
+
+  Future<void> _setRemoteDescription(rtc.RTCSessionDescription sd, int offerId) async {
     if (isDisposed) {
       logger.warning('[$objectId] setRemoteDescription() already disposed');
       return;
     }
 
+    // Older signaling servers do not echo IDs. For those answers native
+    // signaling state and the single outstanding offer determine the match.
+    if (sd.type == 'answer') {
+      if (offerId != 0 && offerId != _outstandingOfferId) return;
+      // A duplicate received between offers must not fail the next debounced negotiation.
+      if (_outstandingOfferId == null &&
+          await pc.getSignalingState() != rtc.RTCSignalingState.RTCSignalingStateHaveLocalOffer) {
+        return;
+      }
+    }
     try {
       await pc.setRemoteDescription(sd);
-      if (sd.type == 'answer') onNegotiationStep?.call(NegotiationStep.remoteAnswerApplied);
+      if (sd.type == 'answer') {
+        _outstandingOfferId = null;
+        _pendingAnswer?.complete();
+        _pendingAnswer = null;
+        onNegotiationStep?.call(NegotiationStep.remoteAnswerApplied);
+      }
     } catch (e) {
+      if (sd.type == 'answer') {
+        await _rollbackOffer(_outstandingOfferId);
+        _failNegotiation('Publisher answer rejected');
+      }
       onNegotiationStep?.call(
         sd.type == 'answer' ? NegotiationStep.remoteAnswerRejected : NegotiationStep.remoteOfferRejected,
       );
       logger.warning('[$objectId] setRemoteDescription() failed with error: $e');
+      return;
     }
 
     for (final candidate in _pendingCandidates) {
@@ -340,15 +429,34 @@ class Transport extends Disposable {
       // The signal listener that awaits this call has no reconnect handling, so a failed deferred
       // offer is reported to [onNegotiationError] like a debounced one. Without a handler the
       // error propagates to the caller instead of being dropped.
-      if (onNegotiationError == null) {
-        await createAndSendOffer();
-      } else {
-        await _createAndSendOfferReportingErrors();
+      try {
+        await _createAndSendOffer();
+      } catch (error) {
+        if (onNegotiationError == null) rethrow;
+        onNegotiationError?.call(error);
       }
     }
   }
 
-  Future<void> createAndSendOffer([RTCOfferOptions? options]) async {
+  Future<void> createAndSendOffer([RTCOfferOptions? options]) => _descriptions.run(() => _createAndSendOffer(options));
+
+  Future<void> _createAndSendOffer([RTCOfferOptions? options]) async {
+    try {
+      await _offer(options);
+    } catch (_) {
+      if (_pendingAnswer != null && !restartingIce) {
+        // The video publisher owns cleanup. A failed provisional sender
+        // should leave an established audio connection intact.
+        await _rollbackOffer(_outstandingOfferId);
+        _failNegotiation('Publisher offer failed');
+        return;
+      }
+      _failNegotiation('Publisher offer failed');
+      rethrow;
+    }
+  }
+
+  Future<void> _offer(RTCOfferOptions? options) async {
     if (isDisposed) {
       logger.warning('[$objectId] createAndSendOffer() already disposed');
       return;
@@ -384,6 +492,14 @@ class Transport extends Disposable {
 
     // actually negotiate
     logger.fine('starting to negotiate');
+    // Only changes scheduled before createOffer are covered by this SDP.
+    if (_nextAnswer != null) {
+      _pendingAnswer?.completeError(NegotiationError('Publisher offer superseded'));
+      _pendingAnswer = _nextAnswer;
+      _nextAnswer = null;
+    }
+    final offerId = ++_offerSequence;
+    _outstandingOfferId = offerId;
     final rtc.RTCSessionDescription offer;
     try {
       offer = await pc.createOffer(options?.toMap() ?? <String, dynamic>{});
@@ -417,7 +533,7 @@ class Transport extends Disposable {
     if (appliedVideoStartBitrate && offer.sdp == mungedSdp) {
       _hasAppliedVideoStartBitrate = true;
     }
-    onOffer?.call(offer);
+    onOffer?.call(offer, offerId);
   }
 
   (String?, bool) _prepareVideoOffer(String sdp) {
