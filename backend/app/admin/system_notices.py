@@ -33,6 +33,7 @@ _REPORT_CATEGORY_LABELS = {
     "self_harm": "Glorifying or encouraging self-harm",
     "impersonation": "Impersonation",
     "privacy": "Privacy",
+    "copyright": "Copyright",
     "malware": "Malware",
     "illegal_content": "Illegal content",
     "other": "Other",

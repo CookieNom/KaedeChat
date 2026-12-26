@@ -4725,3 +4725,45 @@ async def delete_account_content() -> int:
     finally:
         await redis.aclose()
         await engine.dispose()
+
+
+@broker.task(task_name="public_pages.sync", schedule=[{"cron": "* * * * *"}])
+@observed_job("public_pages.sync")
+async def public_pages_sync() -> dict[str, int]:
+    """Clear caches and update search soon after public posts change."""
+    from app.public.jobs import intake_guest_reports, process_purges, refresh_visibility
+    from app.public.search import process_outbox
+
+    settings = get_settings()
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    try:
+        async with sessionmaker() as session:
+            changed = await refresh_visibility(session)
+            purged = await process_purges(session, settings)
+            reports = (
+                await intake_guest_reports(session, settings, _worker_snowflake)
+                if _worker_snowflake is not None
+                else 0
+            )
+            indexed = await process_outbox(session, settings)
+        return {"changed": changed, "purged": purged, "reports": reports, "indexed": indexed}
+    finally:
+        await engine.dispose()
+
+
+@broker.task(task_name="public_pages.reconcile", schedule=[{"cron": "*/5 * * * *"}])
+@observed_job("public_pages.reconcile")
+async def public_pages_reconcile() -> int:
+    """Withdraw anything the database triggers missed and update Popular."""
+    from app.public.jobs import reconcile_removals, update_scores
+
+    engine, sessionmaker = create_engine_and_sessionmaker(
+        get_settings().database_url.get_secret_value()
+    )
+    try:
+        async with sessionmaker() as session:
+            missed = await reconcile_removals(session)
+            await update_scores(session)
+        return missed
+    finally:
+        await engine.dispose()

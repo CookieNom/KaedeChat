@@ -10,11 +10,11 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from fastapi import HTTPException
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import Attachment, Channel, Message, User
+from app.db.models import Attachment, Channel, Invite, Message, User
 from app.public.models import (
     PublicAuthorSuspension,
     PublicConsent,
@@ -268,3 +268,23 @@ async def withdraw_author(session: AsyncSession, user: User, *, erase: bool = Fa
                 PublicConsent.user_id == user.id, PublicConsent.user_domain == user.origin_domain
             )
         )
+
+
+async def usable_invite(session: AsyncSession, guild_id: int, domain: str, code: str) -> bool:
+    """A plain, unexpired invite. Never one that grants roles or targets people."""
+    invite = await session.scalar(
+        select(Invite).where(
+            Invite.code == code,
+            Invite.guild_id == guild_id,
+            Invite.guild_domain == domain,
+            Invite.revoked_at.is_(None),
+            or_(Invite.expires_at.is_(None), Invite.expires_at > datetime.now(UTC)),
+            or_(Invite.max_uses.is_(None), Invite.uses < Invite.max_uses),
+        )
+    )
+    return (
+        invite is not None
+        and not invite.role_ids
+        and not invite.target_user_ids
+        and invite.target_user_id is None
+    )

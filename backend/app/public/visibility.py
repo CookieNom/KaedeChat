@@ -6,7 +6,9 @@ change to permissions, encryption or ownership hides content everywhere at once.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import TextClause, text
@@ -61,23 +63,26 @@ INELIGIBLE_REASON = f"""CASE
 END"""
 
 LIVE_CTES = f"""
+live_guilds AS NOT MATERIALIZED (
+    SELECT pg.*, site.discover_enabled, site.shopping_enabled FROM public_guilds pg
+    JOIN public_site site ON site.id = 1 AND site.enabled
+    JOIN guilds g ON g.id = pg.guild_id AND g.origin_domain = pg.guild_domain
+    WHERE pg.published AND pg.suspended_at IS NULL AND NOT g.unavailable
+      AND pg.owner_id = g.owner_id AND pg.owner_domain = g.owner_domain
+),
 live_forums AS NOT MATERIALIZED (
     SELECT f.id, f.slug, f.channel_id, f.channel_domain, f.guild_id, f.guild_domain,
         f.enabled_at, c.name, c.topic AS description, c.available_tags, c.position,
         pg.slug AS guild_slug, pg.name AS guild_name, pg.category, pg.language, pg.tags,
         pg.listed AS guild_listed, pg.listed AND f.listed AS listed,
         pg.indexable AND f.indexable AS indexable, pg.allow_shopping AS shopping,
-        site.discover_enabled
+        pg.discover_enabled
     FROM public_forums f
-    JOIN public_site site ON site.id = 1 AND site.enabled
-    JOIN public_guilds pg ON pg.guild_id = f.guild_id AND pg.guild_domain = f.guild_domain
-    JOIN guilds g ON g.id = f.guild_id AND g.origin_domain = f.guild_domain
+    JOIN live_guilds pg ON pg.guild_id = f.guild_id AND pg.guild_domain = f.guild_domain
     JOIN channels c ON c.id = f.channel_id AND c.origin_domain = f.channel_domain
-        AND c.guild_id = g.id AND c.guild_domain = g.origin_domain
+        AND c.guild_id = f.guild_id AND c.guild_domain = f.guild_domain
     {CHANNEL_JOINS}
     WHERE f.disabled_at IS NULL AND f.suspended_at IS NULL
-      AND pg.published AND pg.suspended_at IS NULL AND NOT g.unavailable
-      AND pg.owner_id = g.owner_id AND pg.owner_domain = g.owner_domain
       AND ({INELIGIBLE_REASON}) IS NULL
 ),
 live_messages AS NOT MATERIALIZED (
@@ -159,3 +164,26 @@ async def discover_available(session: AsyncSession) -> bool:
             {"minimum": DISCOVER_MINIMUM_TOPICS},
         )
     )
+
+
+EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
+CURSOR = re.compile(r"(-?[0-9]{1,18}(?:\.[0-9]{1,18})?)_([0-9a-f]{16})")
+
+
+def encode_cursor(value: datetime | float, identifier: str) -> str:
+    if isinstance(value, datetime):
+        return f"{(value - EPOCH) // timedelta(microseconds=1)}_{identifier}"
+    return f"{value!r}_{identifier}"
+
+
+def decode_cursor(cursor: str | None) -> tuple[str, str] | None:
+    """Return the position as text, or None for a missing or malformed cursor."""
+    match = CURSOR.fullmatch(cursor or "")
+    return (match[1], match[2]) if match else None
+
+
+def cursor_time(position: str) -> datetime:
+    try:
+        return EPOCH + timedelta(microseconds=int(position))
+    except (OverflowError, ValueError):
+        return EPOCH

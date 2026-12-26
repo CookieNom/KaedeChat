@@ -398,11 +398,24 @@ class S3Storage:
             raise StorageError("object GET request failed") from exc
         return b"".join(chunks)
 
-    async def open_get(self, bucket: str, key: str, *, max_bytes: int) -> ObjectStream:
-        """Open a bounded streaming GET without retaining the object in memory."""
+    async def open_get(
+        self,
+        bucket: str,
+        key: str,
+        *,
+        max_bytes: int,
+        byte_range: tuple[int, int] | None = None,
+    ) -> ObjectStream:
+        """Open a bounded streaming GET without retaining the object in memory.
+
+        ``byte_range`` holds the first and last byte. The store must return exactly that
+        part, since a full object sent as a partial response would corrupt playback.
+        """
 
         target = _target(self.endpoint, bucket, key, self.addressing_style)
-        client = httpx.AsyncClient(timeout=30, follow_redirects=False, trust_env=False)
+        client = httpx.AsyncClient(
+            timeout=httpx.Timeout(30, connect=10), follow_redirects=False, trust_env=False
+        )
         response: httpx.Response | None = None
         try:
             request = client.build_request(
@@ -411,10 +424,15 @@ class S3Storage:
                 headers={
                     **self._headers("GET", target, b""),
                     "Accept-Encoding": "identity",
+                    **(
+                        {"Range": f"bytes={byte_range[0]}-{byte_range[1]}"}
+                        if byte_range is not None
+                        else {}
+                    ),
                 },
             )
             response = await client.send(request, stream=True)
-            if response.status_code != 200:
+            if response.status_code != (200 if byte_range is None else 206):
                 raise StorageError(f"object GET failed with status {response.status_code}")
             if response.headers.get("Content-Encoding", "identity").lower() != "identity":
                 raise StorageError("object store returned an encoded object")
@@ -429,6 +447,11 @@ class S3Storage:
                     raise StorageError("object store returned invalid metadata")
                 if size > max_bytes:
                     raise StorageError("object exceeds the configured size limit")
+            if byte_range is not None:
+                first, last = byte_range
+                returned = response.headers.get("Content-Range", "")
+                if not returned.startswith(f"bytes {first}-{last}/") or size != last - first + 1:
+                    raise StorageError("object store returned a different range")
             return ObjectStream(client, response, max_bytes, size)
         except BaseException:
             with suppress(Exception):
