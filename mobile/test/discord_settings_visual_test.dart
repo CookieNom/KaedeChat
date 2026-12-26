@@ -1040,6 +1040,8 @@ void main() {
     expect(
         find.text('Suspended · Unavailable · Guilds · Private conversations'),
         findsOneWidget);
+    await tester.ensureVisible(find.text('Tasks'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Tasks'));
     await tester.pumpAndSettle();
 
