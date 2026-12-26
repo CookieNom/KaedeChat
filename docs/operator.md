@@ -981,9 +981,11 @@ CDN's cache isn't enough, because the bytes still pass through it.
 
 nginx limits each address, so it must see visitors' real addresses. Otherwise
 everyone behind one Cloudflare server shares a budget, for chat as well as
-public pages. Add one line per range from
-[Cloudflare's published list](https://www.cloudflare.com/ips/) to nginx's
-`http` context and keep the list current:
+public pages. Uncomment the Cloudflare lines in the
+[nginx template](../deploy/nginx/kaede.conf.example), or in the file `setup.sh`
+generated from it. For an older config, add one line per range to nginx's `http`
+context. Keep the ranges in step with
+[Cloudflare's published list](https://www.cloudflare.com/ips/):
 
 ```nginx
 set_real_ip_from <Cloudflare range>;
