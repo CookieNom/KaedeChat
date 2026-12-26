@@ -127,7 +127,10 @@
     <nav aria-label={$t('ui_page_0a30a815')}>
       {#if discover === 'shown'}
         <!-- eslint-disable-next-line svelte/no-navigation-without-resolve -- Public pages are served outside this app. -->
-        <a href="/discover" data-sveltekit-reload>{$t('public_discover')}</a>
+        <a class="cl-nav-discover" href="/discover" data-sveltekit-reload>
+          <Icon name="globe" size={17} />
+          {$t('public_discover')}
+        </a>
       {/if}
       <a href="#features">{$t('ui_features_5697d03d')}</a>
       <a href="#how-we-run">{$t('ui_what_to_know_8248a6c6')}</a>
@@ -158,8 +161,8 @@
               data-sveltekit-reload
               aria-describedby="discover-help"
             >
-              <Icon name="globe" size={20} />
-              {$t('public_discover_communities')}
+              <Icon name="globe" size={26} />
+              <span class="cl-rainbow">{$t('public_discover_communities')}</span>
             </a>
             <p id="discover-help">{$t('public_discover_help')}</p>
           {/if}

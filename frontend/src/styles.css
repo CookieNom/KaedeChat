@@ -29,6 +29,10 @@
   --accent-soft: #f4ddd6;
   --accent-text: #922916;
   --on-accent: #fffaf3;
+  --discover-bg: #262220;
+  --discover-bg-hover: #37312e;
+  --discover-icon: #f2a093;
+  --discover-rainbow: #f2a093, #efbd85, #dfd08a, #a3d3a5, #93c8dc, #b3b4ec, #dfa9d6;
   --pine: #25624f;
   --pine-soft: #dcece6;
   --on-pine: #fffaf3;
@@ -101,6 +105,10 @@
   --accent-soft: #4b2c26;
   --accent-text: #ff9b85;
   --on-accent: #231f1b;
+  --discover-bg: #f6efe5;
+  --discover-bg-hover: #fffaf2;
+  --discover-icon: #a63d2f;
+  --discover-rainbow: #a63d2f, #96500f, #74600a, #35703f, #1f6a80, #5355a8, #8d3f82;
   --pine: #68b69b;
   --pine-soft: #203f35;
   --on-pine: #16211d;
@@ -147,6 +155,10 @@
     --accent-soft: #4b2c26;
     --accent-text: #ff9b85;
     --on-accent: #231f1b;
+    --discover-bg: #f6efe5;
+    --discover-bg-hover: #fffaf2;
+    --discover-icon: #a63d2f;
+    --discover-rainbow: #a63d2f, #96500f, #74600a, #35703f, #1f6a80, #5355a8, #8d3f82;
     --pine: #68b69b;
     --pine-soft: #203f35;
     --on-pine: #16211d;
@@ -1199,6 +1211,25 @@ progress {
   color: var(--text);
 }
 
+.landing-nav.cl-nav nav > .cl-nav-discover {
+  display: inline-flex;
+  min-height: 44px;
+  align-items: center;
+  gap: 0.45rem;
+  border: 1px solid color-mix(in srgb, var(--accent) 55%, transparent);
+  border-radius: 999px;
+  padding: 0 1rem;
+  color: var(--accent-text);
+  background: var(--accent-soft);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.landing-nav.cl-nav nav > .cl-nav-discover:hover {
+  border-color: var(--accent);
+  color: var(--accent-text);
+}
+
 .cl-nav nav .cl-signin {
   color: var(--text);
   font-weight: 700;
@@ -1244,21 +1275,51 @@ progress {
   display: grid;
   flex: 0 0 100%;
   /* Matches the button and one line of help, so filling it doesn't move the account buttons. */
-  min-height: calc(56px + 0.5rem + 1.5rem);
+  min-height: calc(68px + 0.75rem + 1.5rem);
   justify-items: center;
   align-content: start;
-  gap: 0.5rem;
+  gap: 0.75rem;
+  margin-bottom: 0.6rem;
 }
 
+/* The button takes the opposite tone to the page, so the muted rainbow stays readable on it. */
 .cl-discover .primary-button {
-  min-height: 56px;
-  padding-inline: 1.75rem;
-  font-size: 1.08rem;
+  min-height: 68px;
+  gap: 0.75rem;
+  border-radius: var(--radius-lg);
+  padding-inline: 2.5rem;
+  color: var(--discover-icon);
+  background: var(--discover-bg);
+  font-family: var(--font-display);
+  font-size: 1.4rem;
+  font-weight: 800;
+  letter-spacing: -0.01em;
+  box-shadow: 0 12px 32px -8px color-mix(in srgb, var(--accent) 45%, transparent);
+}
+
+.cl-discover .primary-button:hover {
+  background: var(--discover-bg-hover);
+  box-shadow: 0 16px 38px -8px color-mix(in srgb, var(--accent) 60%, transparent);
+}
+
+.cl-rainbow {
+  /* Room for descenders, which the text-shaped background would otherwise cut off. */
+  padding-block: 0.15em;
+  color: transparent;
+  background: linear-gradient(90deg, var(--discover-rainbow));
+  background-clip: text;
+}
+
+@media (forced-colors: active) {
+  .cl-rainbow {
+    color: inherit;
+    background: none;
+  }
 }
 
 .cl-discover p {
-  color: var(--text-soft);
-  font-size: 0.92rem;
+  color: var(--text);
+  font-size: 1rem;
   line-height: 1.5rem;
 }
 
@@ -1267,8 +1328,10 @@ progress {
   background: transparent;
 }
 
-.cl-cta .cl-signin-link {
-  color: var(--accent-text);
+/* Only Discover uses the accent colour here, so it stands out from the account links. */
+.cl-cta .cl-signin-link,
+.cl-cta-discover ~ .cl-download-link {
+  color: var(--text);
   text-decoration: underline;
   text-underline-offset: 0.2em;
 }
@@ -1698,8 +1761,14 @@ progress {
   }
 }
 
+@media (max-width: 1040px) {
+  .cl-nav nav > a[href^='#'] {
+    display: none;
+  }
+}
+
 @media (max-width: 860px) {
-  .cl-nav nav {
+  .cl-nav nav > :not(.cl-nav-discover) {
     display: none;
   }
 
@@ -1716,6 +1785,8 @@ progress {
 
   .cl-discover .primary-button {
     width: 100%;
+    padding-inline: 1rem;
+    font-size: clamp(1.15rem, 5.6vw, 1.4rem);
   }
 
   .cl-discover {
