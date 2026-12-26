@@ -6996,7 +6996,7 @@
       <span>{$t('ui_events_8d14f6e7')}</span>
     </button>
     <div class="sidebar-section-heading">
-      <p class="sidebar-section-label">{$t('ui_channels_4c8906cf')}</p>
+      <h2>{$t('ui_channels_4c8906cf')}</h2>
       {#if canManageChannels}
         <button
           type="button"

@@ -2579,8 +2579,17 @@ progress {
   padding: 0.8rem 0.85rem 0.35rem;
 }
 
-.sidebar-section-label,
-.sidebar-section-heading p,
+.sidebar-section-heading {
+  padding-inline-start: 1rem;
+}
+
+.sidebar-section-heading h2 {
+  color: var(--text-soft);
+  font-size: 1.0625rem;
+  font-weight: 750;
+  line-height: 1.25;
+}
+
 .home-sidebar-heading > span {
   margin: 0;
   color: var(--text-muted);
@@ -2938,10 +2947,6 @@ progress {
 
 .channel-tree {
   flex: 1;
-}
-
-.channel-sidebar > .sidebar-section-label {
-  padding: 1rem 0.85rem 0.35rem;
 }
 
 .home-dm-list > p {
