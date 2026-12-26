@@ -568,6 +568,9 @@ class MessageCreate(RequestModel):
     allowed_mentions: AllowedMentions | None = None
     mention_user_ids: list[EntityRef] = Field(default_factory=list, max_length=100)
     attachment_ids: list[WireSnowflake] = Field(default_factory=list, max_length=10)
+    # Set by apps that told the author this forum is public. Apps that omit it are too
+    # old to show that notice.
+    public_acknowledged: bool | None = Field(default=None, exclude=True)
 
     @field_validator("expression_actor_intents")
     @classmethod

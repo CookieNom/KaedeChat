@@ -302,6 +302,8 @@ from app.federation.typing import (
 from app.media.payloads import federation_attachment_payload
 from app.media.service import attachments_for_messages, discard_attachment, finalize_attachment
 from app.media.tombstones import lock_media_tombstone_ref, queue_terminal_attachment_tombstone
+from app.public.service import bind_edited_media, public_permission
+from app.public.service import publish as publish_public_post
 from app.safety.enforcement import ensure_message_mutable, protect_bound_attachments
 from app.tasks import (
     SET_LATEST_MESSAGE_SCRIPT,
@@ -6257,6 +6259,24 @@ async def create_message(
         )
         if existing is not None:
             return await render_message_payload(session, existing, auth.user)
+    publication = (
+        await public_permission(
+            session,
+            auth.user,
+            forum_id=channel.parent_id,
+            forum_domain=channel.parent_domain,
+            topic=None if admission_options.mark_thread_starter else channel,
+            acknowledged=payload.public_acknowledged,
+        )
+        if channel.type == 11
+        and access.guild is not None
+        and access.guild.origin_domain == settings.domain
+        and admission_options.webhook_id is None
+        and application_ref is None
+        and poll_result_source is None
+        and payload.forwarded_message_id is None
+        else None
+    )
     referenced: Message | None = None
     referenced_ref: tuple[int, str] | None = None
     if payload.referenced_message_id is not None:
@@ -6815,6 +6835,14 @@ async def create_message(
         attachment.message_id = message.id
         attachment.message_domain = message.origin_domain
     await protect_bound_attachments(session, settings, message, message_attachments)
+    if publication is not None:
+        await publish_public_post(
+            session,
+            publication,
+            message,
+            message_attachments,
+            starter=admission_options.mark_thread_starter,
+        )
     remote_destinations: set[str] = set()
     if access.guild is None:
         conversation = dm_conversation
@@ -7940,6 +7968,8 @@ async def edit_message(
     message.encryption_policy_generation = channel.encryption_policy_generation
     message.encryption_epoch = channel.encryption_epoch
     message.edited_at = datetime.now(UTC)
+    if access.guild is not None and channel.type == 11:
+        await bind_edited_media(session, message)
     announcement_effects: AnnouncementSyncEffects | None = None
     if access.guild is not None and int(getattr(message, "flags", 0) or 0) & (
         MESSAGE_FLAG_CROSSPOSTED

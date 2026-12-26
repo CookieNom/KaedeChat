@@ -7,6 +7,23 @@ from http import HTTPStatus
 # what the user can do next without exposing database, storage, or federation
 # implementation details.
 ERROR_MESSAGES: dict[str, str] = {
+    "PUBLIC_FORUM_APP_UPDATE_REQUIRED": "Update your app to post in this public forum. You can still read it and post in its members-only topics.",
+    "PUBLIC_FORUM_CONFIRMATION_REQUIRED": "Anyone on the internet can read this forum. Confirm that you want your posts here to be public, then try again.",
+    "PUBLIC_FORUM_CHANGED": "This forum's public settings just changed. Check them again before you confirm.",
+    "PUBLIC_FORUM_UNAVAILABLE": "This forum isn't public right now. Reload it and try again.",
+    "PUBLIC_PAGES_STALE": "Someone else changed these settings. Reload them and try again.",
+    "PUBLIC_PAGES_OWNER_REQUIRED": "Only the owner can change public pages.",
+    "PUBLIC_PAGES_UNAVAILABLE": "Public pages are turned off on this server.",
+    "PUBLIC_PAGES_SUSPENDED": "Staff suspended this public page. Contact the server operator if you want to appeal.",
+    "PUBLIC_PAGES_NOT_READY": "Set up the operator policies and a contact address before turning on public pages.",
+    "PUBLIC_PAGES_NOT_PUBLISHED": "Publish your community page before making a forum public.",
+    "PUBLIC_FORUM_NOT_ELIGIBLE": "This forum can't be public. Public forums must be readable by every member and can't be encrypted or age restricted.",
+    "PUBLIC_INVITE_INVALID": "That invite has expired or belongs to another community. Choose another one.",
+    "PUBLIC_POST_NOT_FOUND": "That public post no longer exists.",
+    "PUBLIC_TARGET_NOT_FOUND": "That public page no longer exists. Reload the list and try again.",
+    "PUBLIC_CDN_NOT_CONFIGURED": "Cloudflare caching isn't set up on this server.",
+    "PUBLIC_CDN_TEST_FAILED": "Cloudflare didn't accept the test purge. Check the zone ID and token, then try again.",
+    "PUBLIC_SHOPPING_UNAVAILABLE": "Shopping links aren't available for public pages yet.",
     "PRESENCE_SCHEDULES_CHANGED": "Your schedules changed on another device. Reload them before saving.",
     "GUILD_OWNER": "You still own one or more guilds. Transfer ownership of each guild to another member, or delete those guilds, before deleting your account. You do not need to leave guilds you do not own.",
     "APPLICATION_OWNER": "You still own a developer team or application. Transfer ownership or delete the teams and applications you own before deleting your account.",

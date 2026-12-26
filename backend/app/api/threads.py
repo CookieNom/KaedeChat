@@ -122,6 +122,7 @@ from app.federation.security import (
     require_guild_federation_access,
 )
 from app.media.service import finalize_attachment
+from app.public.service import public_permission
 from app.tasks import media_process
 
 router = APIRouter(prefix="/api/v1", tags=["threads and forums"])
@@ -174,6 +175,7 @@ class ThreadCreate(RequestModel):
     referenced_message_id: EntityRef | None = None
     mention_user_ids: list[EntityRef] = Field(default_factory=list, max_length=100)
     attachment_ids: list[WireSnowflake] = Field(default_factory=list, max_length=10)
+    public_acknowledged: bool | None = Field(default=None, exclude=True)
 
     @field_validator("name")
     @classmethod
@@ -1337,6 +1339,18 @@ async def create_thread_service(
                 existing_result["message"] = existing_result.get("starter_message")
             return existing_result
 
+    if parent.type == 15 and starter_payload is not None:
+        starter_payload.public_acknowledged = payload.public_acknowledged
+        if starter_options.webhook_id is None:
+            # Reject before AutoMod, slow mode or the thread itself takes effect.
+            await public_permission(
+                session,
+                auth.user,
+                forum_id=parent.id,
+                forum_domain=parent.origin_domain,
+                topic=None,
+                acknowledged=payload.public_acknowledged,
+            )
     await require_active_thread_capacity(session, guild)
     starter_automod_post_commit = None
     if starter_payload is not None and starter_options.webhook_id is None:
