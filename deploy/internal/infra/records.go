@@ -124,18 +124,20 @@ type ProxmoxTemplate struct {
 // Evidence is strictly observational. Requested service settings must never
 // turn an unknown observation into a successful check.
 type Evidence struct {
-	Template  *ProxmoxTemplate  `json:"proxmox_template,omitempty"`
-	Version   int               `json:"version"`
-	Provider  string            `json:"provider"`
-	Target    string            `json:"target"`
-	Inventory []Node            `json:"inventory,omitempty"`
-	Cluster   *Cluster          `json:"cluster,omitempty"`
-	Storage   []Storage         `json:"storage,omitempty"`
-	Network   *Network          `json:"network,omitempty"`
-	Platform  *Platform         `json:"platform,omitempty"`
-	Checks    map[string]Status `json:"checks"`
+	SubnetZones map[string]string `json:"subnet_zones,omitempty"`
+	Template    *ProxmoxTemplate  `json:"proxmox_template,omitempty"`
+	Version     int               `json:"version"`
+	Provider    string            `json:"provider"`
+	Target      string            `json:"target"`
+	Inventory   []Node            `json:"inventory,omitempty"`
+	Cluster     *Cluster          `json:"cluster,omitempty"`
+	Storage     []Storage         `json:"storage,omitempty"`
+	Network     *Network          `json:"network,omitempty"`
+	Platform    *Platform         `json:"platform,omitempty"`
+	Checks      map[string]Status `json:"checks"`
 }
 type Request struct {
+	EKSVersion    string      `json:"eks_version,omitempty"`
 	EKSRole       string      `json:"eks_role_arn,omitempty"`
 	OperatorGroup string      `json:"operator_security_group,omitempty"`
 	Proxmox       *ProxmoxVM  `json:"proxmox,omitempty"`
@@ -384,6 +386,17 @@ func (i Input) Review() (Report, error) {
 			return Report{}, errors.New("Proxmox sizing and template observations require the Proxmox provider")
 		}
 		if p.ID == "aws" {
+			zones := map[string]bool{}
+			for _, subnet := range r.Subnets {
+				zone := e.SubnetZones[subnet]
+				if !strings.HasPrefix(zone, r.Region) || !regexp.MustCompile(`^[a-z]$`).MatchString(strings.TrimPrefix(zone, r.Region)) {
+					return Report{}, errors.New("record each subnet's availability zone in observed.subnet_zones")
+				}
+				zones[zone] = true
+			}
+			if len(zones) < 2 || (r.HA && len(zones) < 3) {
+				return Report{}, errors.New("verify two distinct EKS availability zones or three for HA")
+			}
 			result.Resources = 2
 		}
 		if err := r.provision(); err != nil {
@@ -428,8 +441,8 @@ func (r Request) provision() error {
 			!regexp.MustCompile(`^sg-([0-9a-f]{8}|[0-9a-f]{17})$`).MatchString(r.OperatorGroup) {
 			return errors.New("select an EKS creation role ARN and the operator host security group")
 		}
-		if r.HA && len(r.Subnets) < 3 {
-			return errors.New("HA EKS needs subnets in at least three distinct availability zones")
+		if !regexp.MustCompile(`^ami-[0-9a-f]{17}$`).MatchString(r.Image) || !regexp.MustCompile(`^1\.[1-9][0-9]$`).MatchString(r.EKSVersion) {
+			return errors.New("pin the EKS Kubernetes minor version and a matching regional node AMI")
 		}
 		if !strings.HasPrefix(r.Network, "vpc-") || !name.MatchString(r.Network) || !name.MatchString(r.Size) || len(r.Subnets) < 2 || !unique(r.Subnets) || len(r.Resources) != 0 {
 			return bad

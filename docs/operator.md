@@ -705,6 +705,8 @@ unsupported prerequisite blocks the operation.
     "stack": "chat-lab",
     "stage": "provision",
     "region": "eu-west-1",
+    "eks_version": "1.35",
+    "image": "ami-0123456789abcdef0",
     "eks_role_arn": "arn:aws:iam::123456789012:role/kaede-lab",
     "operator_security_group": "sg-0123456789abcdef0",
     "network": "vpc-example",
@@ -715,6 +717,7 @@ unsupported prerequisite blocks the operation.
     "version": 1,
     "provider": "aws",
     "target": "chat-lab",
+    "subnet_zones": {"subnet-first": "eu-west-1a", "subnet-second": "eu-west-1b"},
     "checks": {
       "nlb": "unknown",
       "ebs_csi": "unknown",
@@ -724,6 +727,11 @@ unsupported prerequisite blocks the operation.
   }
 }
 ```
+
+Replace the example image with an EKS-optimized node AMI for the selected
+Kubernetes minor version, instance architecture and region. Record each
+subnet's observed availability zone. Install the AWS CLI in `/usr/bin` or
+`/usr/local/bin` on the helper host.
 
 For new EKS clusters, select a dedicated creation role that your source
 credentials can assume. The role receives cluster administrator access

@@ -56,6 +56,10 @@ func setup(t *testing.T, id, stage string) Input {
 		r.OperatorGroup = "sg-12345678"
 		r.Subnets = []string{"subnet-1", "subnet-2"}
 		r.Network = "vpc-demo"
+		r.Region = "eu-west-1"
+		r.EKSVersion = "1.35"
+		r.Image = "ami-0123456789abcdef0"
+		e.SubnetZones = map[string]string{"subnet-1": "eu-west-1a", "subnet-2": "eu-west-1b"}
 		r.Resources = nil
 	case "hcloud":
 		r.Network = "10.3.0.0/16"
@@ -87,10 +91,23 @@ func TestBootstrapAddress(t *testing.T) {
 }
 
 func TestEKSAccess(t *testing.T) {
+	ha := setup(t, "aws", "provision")
+	ha.Request.HA = true
+	ha.Request.Subnets = append(ha.Request.Subnets, "subnet-3")
+	ha.Observed.SubnetZones["subnet-3"] = "eu-west-1a"
+	if _, err := ha.Review(); err == nil {
+		t.Fatal("three subnets in two zones qualified for HA")
+	}
+	ha.Observed.SubnetZones["subnet-3"] = "eu-west-1c"
+	if _, err := ha.Review(); err != nil {
+		t.Fatal(err)
+	}
 	for _, change := range []func(*Request){
 		func(r *Request) { r.EKSRole = "arn:aws:iam::123456789012:root" },
 		func(r *Request) { r.OperatorGroup = "0.0.0.0/0" },
 		func(r *Request) { r.HA = true },
+		func(r *Request) { r.Image = "latest" },
+		func(r *Request) { r.EKSVersion = "" },
 	} {
 		in := setup(t, "aws", "provision")
 		change(&in.Request)

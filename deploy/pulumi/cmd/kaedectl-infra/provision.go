@@ -49,6 +49,8 @@ func provision(ctx *p.Context, r infra.Request) error {
 		inputs := p.Map{"name": p.String(r.Stack), "vpcId": p.String(r.Network), "privateSubnetIds": p.ToStringArray(r.Subnets), "instanceType": p.String(r.Size), "minSize": p.Int(count), "desiredCapacity": p.Int(count), "maxSize": p.Int(count + 1), "endpointPrivateAccess": p.Bool(true), "endpointPublicAccess": p.Bool(false), "nodeRootVolumeEncrypted": p.Bool(true), "deletionProtection": p.Bool(true)}
 		// The pinned component grants cluster admin to the creating role.
 		// Use AWS access entries so bootstrap does not need aws-auth writes.
+		inputs["version"] = p.String(r.EKSVersion)
+		inputs["nodeAmiId"] = p.String(r.Image)
 		inputs["authenticationMode"] = p.String("API")
 		inputs["providerCredentialOpts"] = p.Map{"roleArn": p.String(r.EKSRole)}
 		inputs["tags"] = labels

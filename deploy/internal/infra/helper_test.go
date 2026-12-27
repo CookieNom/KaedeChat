@@ -27,6 +27,9 @@ func TestHelperCredentialScope(t *testing.T) {
 			}
 			got[k] = v
 		}
+		if strings.Contains(got["PATH"], "/usr/local/bin") != (tc.stage == "provision" && tc.provider == "aws") || strings.Contains(got["PATH"], "/ambient") {
+			t.Fatal("unexpected AWS CLI search path")
+		}
 		if got["HOME"] != "/private" || got["PULUMI_HOME"] != "/private" || got["PULUMI_BACKEND_URL"] != tc.backend {
 			t.Fatal("invalid workspace")
 		}

@@ -38,6 +38,8 @@ func TestProvisionAdapters(t *testing.T) {
 			m := new(monitor)
 			r := infra.Request{Stack: "kaede-test", Provider: id, Region: "default", Image: "125", Subnets: []string{"10.3.1.0/24"}, Network: "10.3.0.0/16", Gateway: "10.3.1.1", Firewall: "15", Resources: []infra.Node{{Name: "server", Addresses: []string{"10.3.1.10"}}}}
 			if id == "aws" {
+				r.Image = "ami-0123456789abcdef0"
+				r.EKSVersion = "1.35"
 				r.OperatorGroup = "sg-12345678"
 				r.EKSRole = "arn:aws:iam::123456789012:role/demo"
 			}
@@ -70,6 +72,9 @@ func TestProvisionAdapters(t *testing.T) {
 				}
 				switch a.TypeToken {
 				case "eks:index:Cluster":
+					if a.Inputs["version"].StringValue() != r.EKSVersion || a.Inputs["nodeAmiId"].StringValue() != r.Image {
+						t.Fatal("unpinned EKS nodes")
+					}
 					if a.Inputs["authenticationMode"].StringValue() != "API" || a.Inputs["endpointPublicAccess"].BoolValue() || a.Inputs["providerCredentialOpts"].ObjectValue()["roleArn"].StringValue() != r.EKSRole {
 						t.Fatal("invalid private cluster access")
 					}

@@ -97,7 +97,11 @@ func helperEnvironment(r Request, dir string, environ []string) []string {
 			values[k] = v
 		}
 	}
-	env := []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=" + filepath.Join(dir, "bin") + ":/usr/bin:/bin", "PULUMI_HOME=" + dir, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true", "PULUMI_IGNORE_AMBIENT_PLUGINS=true"}
+	path := filepath.Join(dir, "bin") + ":/usr/bin:/bin"
+	if r.Provider == "aws" && r.Stage == "provision" {
+		path += ":/usr/local/bin"
+	}
+	env := []string{"HOME=" + dir, "TMPDIR=" + dir, "PATH=" + path, "PULUMI_HOME=" + dir, "PULUMI_DISABLE_AUTOMATIC_PLUGIN_ACQUISITION=true", "PULUMI_SKIP_UPDATE_CHECK=true", "PULUMI_IGNORE_AMBIENT_PLUGINS=true"}
 	allow := func(keys ...string) {
 		for _, k := range keys {
 			if v, ok := values[k]; ok {
