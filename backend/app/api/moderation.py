@@ -46,6 +46,7 @@ from app.chat.guild_revision import (
     queue_guild_access_revocation,
     queue_guild_instance_access_revocation,
     queue_guild_mutation,
+    removing_guild_member,
     wake_queued_guild_federation,
 )
 from app.chat.hierarchy import (
@@ -733,54 +734,6 @@ async def stage_kick_member(
     if target_user is None:
         raise HTTPException(status_code=404, detail={"code": "USER_NOT_FOUND"})
     e2ee_policy_channels: list[Channel] = []
-    revoked_installations = await revoke_installations_for_guild_member(
-        session,
-        guild_id=guild.id,
-        guild_domain=guild.origin_domain,
-        user_id=user_number,
-        user_domain=user_domain,
-    )
-    e2ee_policy_channels.extend(
-        await revoke_bot_e2ee_access(
-            session,
-            redis,
-            settings,
-            installation_ids=(item.id for item in revoked_installations),
-        )
-    )
-    deleted_role_refs = await cleanup_installation_roles(
-        session,
-        settings,
-        guild,
-        auth.user,
-        revoked_installations,
-    )
-    if record_kick_audit:
-        await add_audit_entry(
-            session,
-            snowflake,
-            guild,
-            auth.user,
-            20,
-            target_type="member",
-            target_ref={"id": str(user_number), "origin_domain": user_domain},
-            reason=normalize_audit_reason(reason),
-        )
-    removed_thread_members = await cleanup_guild_member_threads(
-        session,
-        settings,
-        guild,
-        auth.user,
-        [(user_number, user_domain)],
-    )
-    await clear_tracker_assignees(
-        session,
-        settings,
-        guild,
-        auth.user,
-        [(user_number, user_domain)],
-    )
-    await session.delete(member)
     await queue_guild_access_revocation(
         session,
         settings,
@@ -789,6 +742,55 @@ async def stage_kick_member(
         user_domain=user_domain,
         reason="member_kicked",
     )
+    with removing_guild_member(guild, user_number, user_domain):
+        revoked_installations = await revoke_installations_for_guild_member(
+            session,
+            guild_id=guild.id,
+            guild_domain=guild.origin_domain,
+            user_id=user_number,
+            user_domain=user_domain,
+        )
+        e2ee_policy_channels.extend(
+            await revoke_bot_e2ee_access(
+                session,
+                redis,
+                settings,
+                installation_ids=(item.id for item in revoked_installations),
+            )
+        )
+        deleted_role_refs = await cleanup_installation_roles(
+            session,
+            settings,
+            guild,
+            auth.user,
+            revoked_installations,
+        )
+        if record_kick_audit:
+            await add_audit_entry(
+                session,
+                snowflake,
+                guild,
+                auth.user,
+                20,
+                target_type="member",
+                target_ref={"id": str(user_number), "origin_domain": user_domain},
+                reason=normalize_audit_reason(reason),
+            )
+        removed_thread_members = await cleanup_guild_member_threads(
+            session,
+            settings,
+            guild,
+            auth.user,
+            [(user_number, user_domain)],
+        )
+        await clear_tracker_assignees(
+            session,
+            settings,
+            guild,
+            auth.user,
+            [(user_number, user_domain)],
+        )
+        await session.delete(member)
     await queue_guild_mutation(
         session,
         settings,
@@ -918,222 +920,7 @@ async def stage_ban_member(
         raise HTTPException(status_code=403, detail={"code": "OWNER_IMMUNE"})
     reason = normalize_audit_reason(header_reason or payload.reason)
     expires_at = future_expiry(payload.expires_at, code="BAN_EXPIRY")
-    revoked_installations = await revoke_installations_for_guild_member(
-        session,
-        guild_id=guild.id,
-        guild_domain=guild.origin_domain,
-        user_id=user_number,
-        user_domain=user_domain,
-    )
-    e2ee_policy_channels.extend(
-        await revoke_bot_e2ee_access(
-            session,
-            redis,
-            settings,
-            installation_ids=(item.id for item in revoked_installations),
-        )
-    )
-    deleted_role_refs = await cleanup_installation_roles(
-        session,
-        settings,
-        guild,
-        auth.user,
-        revoked_installations,
-    )
-    purged_local_attachments: list[Attachment] = []
-    media_delivery_wakes: set[str] = set()
-    purged_threads: list[Channel] = []
-    removed_thread_members = []
-    await session.execute(
-        pg_insert(Ban)
-        .values(
-            guild_id=guild.id,
-            guild_domain=guild.origin_domain,
-            user_id=user_number,
-            user_domain=user_domain,
-            reason=reason,
-            actor_id=auth.user.id,
-            actor_domain=auth.user.origin_domain,
-            expires_at=expires_at,
-        )
-        .on_conflict_do_update(
-            index_elements=["guild_id", "guild_domain", "user_id", "user_domain"],
-            set_={
-                "reason": reason,
-                "actor_id": auth.user.id,
-                "actor_domain": auth.user.origin_domain,
-                "expires_at": expires_at,
-            },
-        )
-    )
-    await queue_guild_mutation(
-        session,
-        settings,
-        guild,
-        auth.user,
-        "guild.ban.add",
-        {
-            "user": {"id": str(user_number), "origin_domain": user_domain},
-            "expires_at": expires_at.isoformat() if expires_at else None,
-        },
-    )
-    if payload.delete_message_seconds:
-        cutoff = datetime.now(UTC) - timedelta(seconds=payload.delete_message_seconds)
-        deleted_at = datetime.now(UTC)
-        channel_ids = select(Channel.id).where(
-            Channel.guild_id == guild.id, Channel.guild_domain == guild.origin_domain
-        )
-        affected_message_statement = select(Message).where(
-            Message.channel_id.in_(channel_ids),
-            Message.channel_domain == guild.origin_domain,
-            Message.author_id == user_number,
-            Message.author_domain == user_domain,
-            Message.created_at >= cutoff,
-            Message.deleted_at.is_(None),
-        )
-        affected_refs = set(
-            (
-                await session.execute(
-                    select(Message.id, Message.origin_domain).where(
-                        Message.channel_id.in_(channel_ids),
-                        Message.channel_domain == guild.origin_domain,
-                        Message.author_id == user_number,
-                        Message.author_domain == user_domain,
-                        Message.created_at >= cutoff,
-                        Message.deleted_at.is_(None),
-                    )
-                )
-            ).tuples()
-        )
-        affected_attachments = await attachments_for_messages(session, affected_refs)
-        for attachment in sorted(
-            (item for rows in affected_attachments.values() for item in rows),
-            key=lambda item: (item.origin_domain, item.id),
-        ):
-            await lock_media_tombstone_ref(session, attachment.id, attachment.origin_domain)
-        affected_messages = list(
-            await session.scalars(affected_message_statement.with_for_update())
-        )
-        affected_by_ref = {
-            (message.id, message.origin_domain): message for message in affected_messages
-        }
-        for message in affected_messages:
-            message.content = None
-            message.e2ee = None
-            message.deleted_at = deleted_at
-        await session.flush()
-        affected_thread_refs = {
-            (message.channel_id, message.channel_domain) for message in affected_messages
-        }
-        if affected_thread_refs:
-            affected_threads = list(
-                await session.scalars(
-                    select(Channel)
-                    .where(
-                        tuple_(Channel.id, Channel.origin_domain).in_(affected_thread_refs),
-                        Channel.type.in_({10, 11, 12}),
-                    )
-                    .with_for_update()
-                )
-            )
-            messages_by_thread: dict[tuple[int, str], list[Message]] = {}
-            for message in affected_messages:
-                messages_by_thread.setdefault(
-                    (message.channel_id, message.channel_domain), []
-                ).append(message)
-            for thread in affected_threads:
-                deleted_replies = sum(
-                    (message.id, message.origin_domain)
-                    != (thread.starter_message_id, thread.starter_message_domain)
-                    for message in messages_by_thread.get((thread.id, thread.origin_domain), [])
-                )
-                thread.message_count = max(
-                    0,
-                    int(thread.message_count or 0) - deleted_replies,
-                )
-                if (thread.last_message_id, thread.last_message_domain) in {
-                    (message.id, message.origin_domain)
-                    for message in messages_by_thread.get((thread.id, thread.origin_domain), [])
-                }:
-                    await refresh_thread_last_message_after_delete(session, thread)
-            purged_threads = affected_threads
-        for message_ref, attachments in affected_attachments.items():
-            affected_message = affected_by_ref.get(message_ref)
-            if affected_message is None:
-                continue
-            for attachment in attachments:
-                if attachment.origin_domain == settings.domain:
-                    purged_local_attachments.append(attachment)
-                    media_delivery_wakes.update(
-                        await queue_terminal_attachment_tombstone(
-                            session,
-                            settings,
-                            attachment,
-                        )
-                    )
-                else:
-                    destination = await queue_guild_media_delete_request(
-                        session,
-                        settings,
-                        guild=guild,
-                        message=affected_message,
-                        attachment=attachment,
-                        deleted_at=deleted_at,
-                    )
-                    if destination is not None:
-                        media_delivery_wakes.add(destination)
-        await session.execute(
-            update(Message)
-            .where(
-                Message.channel_id.in_(channel_ids),
-                Message.channel_domain == guild.origin_domain,
-                Message.author_id == user_number,
-                Message.author_domain == user_domain,
-                Message.created_at >= cutoff,
-                Message.deleted_at.is_(None),
-            )
-            .values(content=None, e2ee=None, deleted_at=deleted_at)
-        )
-        await queue_guild_mutation(
-            session,
-            settings,
-            guild,
-            auth.user,
-            "guild.message.purge",
-            {
-                "author": {"id": str(user_number), "origin_domain": user_domain},
-                "created_after": cutoff.isoformat(),
-                "deleted_at": deleted_at.isoformat(),
-            },
-        )
-        for thread in purged_threads:
-            # The purge event performs the replica-side decrement first; this
-            # complete state then fences counters and the surviving cursor.
-            await queue_guild_mutation(
-                session,
-                settings,
-                guild,
-                auth.user,
-                "guild.channel.update",
-                {"channel": federation_channel_state(thread)},
-                channel=thread,
-            )
     if member is not None:
-        removed_thread_members = await cleanup_guild_member_threads(
-            session,
-            settings,
-            guild,
-            auth.user,
-            [(user_number, user_domain)],
-        )
-        await clear_tracker_assignees(
-            session,
-            settings,
-            guild,
-            auth.user,
-            [(user_number, user_domain)],
-        )
-        await session.delete(member)
         await queue_guild_access_revocation(
             session,
             settings,
@@ -1142,17 +929,234 @@ async def stage_ban_member(
             user_domain=user_domain,
             reason="member_banned",
         )
+    with removing_guild_member(guild, user_number, user_domain):
+        revoked_installations = await revoke_installations_for_guild_member(
+            session,
+            guild_id=guild.id,
+            guild_domain=guild.origin_domain,
+            user_id=user_number,
+            user_domain=user_domain,
+        )
+        e2ee_policy_channels.extend(
+            await revoke_bot_e2ee_access(
+                session,
+                redis,
+                settings,
+                installation_ids=(item.id for item in revoked_installations),
+            )
+        )
+        deleted_role_refs = await cleanup_installation_roles(
+            session,
+            settings,
+            guild,
+            auth.user,
+            revoked_installations,
+        )
+        purged_local_attachments: list[Attachment] = []
+        media_delivery_wakes: set[str] = set()
+        purged_threads: list[Channel] = []
+        removed_thread_members = []
+        await session.execute(
+            pg_insert(Ban)
+            .values(
+                guild_id=guild.id,
+                guild_domain=guild.origin_domain,
+                user_id=user_number,
+                user_domain=user_domain,
+                reason=reason,
+                actor_id=auth.user.id,
+                actor_domain=auth.user.origin_domain,
+                expires_at=expires_at,
+            )
+            .on_conflict_do_update(
+                index_elements=["guild_id", "guild_domain", "user_id", "user_domain"],
+                set_={
+                    "reason": reason,
+                    "actor_id": auth.user.id,
+                    "actor_domain": auth.user.origin_domain,
+                    "expires_at": expires_at,
+                },
+            )
+        )
         await queue_guild_mutation(
             session,
             settings,
             guild,
             auth.user,
-            "guild.member.remove",
-            {"user": {"id": str(user_number), "origin_domain": user_domain}},
-            snapshot_required=True,
-            e2ee_policy_channels=e2ee_policy_channels,
-            pause_e2ee=user.account_type != "bot",
+            "guild.ban.add",
+            {
+                "user": {"id": str(user_number), "origin_domain": user_domain},
+                "expires_at": expires_at.isoformat() if expires_at else None,
+            },
         )
+        if payload.delete_message_seconds:
+            cutoff = datetime.now(UTC) - timedelta(seconds=payload.delete_message_seconds)
+            deleted_at = datetime.now(UTC)
+            channel_ids = select(Channel.id).where(
+                Channel.guild_id == guild.id, Channel.guild_domain == guild.origin_domain
+            )
+            affected_message_statement = select(Message).where(
+                Message.channel_id.in_(channel_ids),
+                Message.channel_domain == guild.origin_domain,
+                Message.author_id == user_number,
+                Message.author_domain == user_domain,
+                Message.created_at >= cutoff,
+                Message.deleted_at.is_(None),
+            )
+            affected_refs = set(
+                (
+                    await session.execute(
+                        select(Message.id, Message.origin_domain).where(
+                            Message.channel_id.in_(channel_ids),
+                            Message.channel_domain == guild.origin_domain,
+                            Message.author_id == user_number,
+                            Message.author_domain == user_domain,
+                            Message.created_at >= cutoff,
+                            Message.deleted_at.is_(None),
+                        )
+                    )
+                ).tuples()
+            )
+            affected_attachments = await attachments_for_messages(session, affected_refs)
+            for attachment in sorted(
+                (item for rows in affected_attachments.values() for item in rows),
+                key=lambda item: (item.origin_domain, item.id),
+            ):
+                await lock_media_tombstone_ref(session, attachment.id, attachment.origin_domain)
+            affected_messages = list(
+                await session.scalars(affected_message_statement.with_for_update())
+            )
+            affected_by_ref = {
+                (message.id, message.origin_domain): message for message in affected_messages
+            }
+            for message in affected_messages:
+                message.content = None
+                message.e2ee = None
+                message.deleted_at = deleted_at
+            await session.flush()
+            affected_thread_refs = {
+                (message.channel_id, message.channel_domain) for message in affected_messages
+            }
+            if affected_thread_refs:
+                affected_threads = list(
+                    await session.scalars(
+                        select(Channel)
+                        .where(
+                            tuple_(Channel.id, Channel.origin_domain).in_(affected_thread_refs),
+                            Channel.type.in_({10, 11, 12}),
+                        )
+                        .with_for_update()
+                    )
+                )
+                messages_by_thread: dict[tuple[int, str], list[Message]] = {}
+                for message in affected_messages:
+                    messages_by_thread.setdefault(
+                        (message.channel_id, message.channel_domain), []
+                    ).append(message)
+                for thread in affected_threads:
+                    deleted_replies = sum(
+                        (message.id, message.origin_domain)
+                        != (thread.starter_message_id, thread.starter_message_domain)
+                        for message in messages_by_thread.get((thread.id, thread.origin_domain), [])
+                    )
+                    thread.message_count = max(
+                        0,
+                        int(thread.message_count or 0) - deleted_replies,
+                    )
+                    if (thread.last_message_id, thread.last_message_domain) in {
+                        (message.id, message.origin_domain)
+                        for message in messages_by_thread.get((thread.id, thread.origin_domain), [])
+                    }:
+                        await refresh_thread_last_message_after_delete(session, thread)
+                purged_threads = affected_threads
+            for message_ref, attachments in affected_attachments.items():
+                affected_message = affected_by_ref.get(message_ref)
+                if affected_message is None:
+                    continue
+                for attachment in attachments:
+                    if attachment.origin_domain == settings.domain:
+                        purged_local_attachments.append(attachment)
+                        media_delivery_wakes.update(
+                            await queue_terminal_attachment_tombstone(
+                                session,
+                                settings,
+                                attachment,
+                            )
+                        )
+                    else:
+                        destination = await queue_guild_media_delete_request(
+                            session,
+                            settings,
+                            guild=guild,
+                            message=affected_message,
+                            attachment=attachment,
+                            deleted_at=deleted_at,
+                        )
+                        if destination is not None:
+                            media_delivery_wakes.add(destination)
+            await session.execute(
+                update(Message)
+                .where(
+                    Message.channel_id.in_(channel_ids),
+                    Message.channel_domain == guild.origin_domain,
+                    Message.author_id == user_number,
+                    Message.author_domain == user_domain,
+                    Message.created_at >= cutoff,
+                    Message.deleted_at.is_(None),
+                )
+                .values(content=None, e2ee=None, deleted_at=deleted_at)
+            )
+            await queue_guild_mutation(
+                session,
+                settings,
+                guild,
+                auth.user,
+                "guild.message.purge",
+                {
+                    "author": {"id": str(user_number), "origin_domain": user_domain},
+                    "created_after": cutoff.isoformat(),
+                    "deleted_at": deleted_at.isoformat(),
+                },
+            )
+            for thread in purged_threads:
+                # The purge event performs the replica-side decrement first; this
+                # complete state then fences counters and the surviving cursor.
+                await queue_guild_mutation(
+                    session,
+                    settings,
+                    guild,
+                    auth.user,
+                    "guild.channel.update",
+                    {"channel": federation_channel_state(thread)},
+                    channel=thread,
+                )
+        if member is not None:
+            removed_thread_members = await cleanup_guild_member_threads(
+                session,
+                settings,
+                guild,
+                auth.user,
+                [(user_number, user_domain)],
+            )
+            await clear_tracker_assignees(
+                session,
+                settings,
+                guild,
+                auth.user,
+                [(user_number, user_domain)],
+            )
+            await session.delete(member)
+            await queue_guild_mutation(
+                session,
+                settings,
+                guild,
+                auth.user,
+                "guild.member.remove",
+                {"user": {"id": str(user_number), "origin_domain": user_domain}},
+                snapshot_required=True,
+                e2ee_policy_channels=e2ee_policy_channels,
+                pause_e2ee=user.account_type != "bot",
+            )
     await add_audit_entry(
         session,
         snowflake,

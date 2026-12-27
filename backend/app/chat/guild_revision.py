@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from typing import Any
 
 from sqlalchemy import select
@@ -50,20 +52,35 @@ async def wake_queued_guild_federation(guild: Guild) -> None:
         await enqueue_best_effort(federation_deliver, destination)
 
 
+_departing_member: ContextVar[tuple[Guild, int, str] | None] = ContextVar(
+    "departing_guild_member", default=None
+)
+
+
+@contextmanager
+def removing_guild_member(guild: Guild, user_id: int, user_domain: str) -> Iterator[None]:
+    """Exclude a departing member from fan-out while cleanup still needs its FK."""
+    token = _departing_member.set((guild, user_id, user_domain))
+    try:
+        yield
+    finally:
+        _departing_member.reset(token)
+
+
 async def remote_guild_destinations(
     session: AsyncSession, settings: Settings, guild: Guild
 ) -> set[str]:
-    return set(
-        await session.scalars(
-            select(GuildMember.user_domain)
-            .where(
-                GuildMember.guild_id == guild.id,
-                GuildMember.guild_domain == guild.origin_domain,
-                GuildMember.user_domain != settings.domain,
-            )
-            .distinct()
-        )
+    peers = select(GuildMember.user_domain).where(
+        GuildMember.guild_id == guild.id,
+        GuildMember.guild_domain == guild.origin_domain,
+        GuildMember.user_domain != settings.domain,
     )
+    departing = _departing_member.get()
+    if departing is not None and departing[0] is guild:
+        peers = peers.where(
+            (GuildMember.user_id != departing[1]) | (GuildMember.user_domain != departing[2])
+        )
+    return set(await session.scalars(peers.distinct()))
 
 
 def federation_channel_state(channel: Channel) -> dict[str, object]:

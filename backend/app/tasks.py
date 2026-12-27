@@ -4220,8 +4220,11 @@ async def federation_guild_sync(origin: str, guild_id: int) -> int:
             guild = await session.get(Guild, (guild_id, origin))
             if guild is None:
                 return 0
+            revoked_user_ids: list[int] = []
             async with asyncio.timeout(30):
-                messages = await synchronize_guild(session, settings, guild)
+                messages = await synchronize_guild(
+                    session, settings, guild, revoked_user_ids=revoked_user_ids
+                )
             tombstone_destinations: set[str] = set()
             terminal_attachment_refs = await terminal_attachment_refs_for_messages(
                 session,
@@ -4270,6 +4273,15 @@ async def federation_guild_sync(origin: str, guild_id: int) -> int:
                 await redis.delete(
                     *(f"channel:last_message:{origin}:{channel_id}" for channel_id in channel_ids)
                 )
+            if revoked_user_ids:
+                for user_id in revoked_user_ids:
+                    await publish_dispatch(
+                        redis,
+                        user_topic(settings.domain, user_id),
+                        "GUILD_DELETE",
+                        {"id": str(guild_id), "origin_domain": origin},
+                    )
+                return 0
             await publish_dispatch(
                 redis,
                 guild_topic(origin, guild_id),

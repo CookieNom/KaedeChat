@@ -9,6 +9,7 @@ from datetime import UTC, datetime, timedelta
 from graphlib import CycleError, TopologicalSorter
 from typing import Any, cast
 
+import httpx
 from fastapi import HTTPException
 from sqlalchemy import delete, exists, func, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
@@ -5278,6 +5279,17 @@ def proxy_event(
     }
 
 
+class GuildMembershipDenied(RuntimeError):
+    """The home explicitly reports no membership for this instance."""
+
+
+def _membership_denied(response: httpx.Response) -> bool:
+    if response.status_code != 403:
+        return False
+    error = decode_federation_response_json(response)
+    return isinstance(error, dict) and error.get("code") == "NOT_A_GUILD_MEMBER"
+
+
 async def fetch_guild_snapshot(
     session: AsyncSession,
     settings: Settings,
@@ -5324,6 +5336,8 @@ async def fetch_guild_snapshot(
         )
         if time.monotonic() >= stop_at:
             raise RuntimeError("guild snapshot exceeded its duration limit")
+        if _membership_denied(response):
+            raise GuildMembershipDenied("guild snapshot access revoked")
         if response.status_code != 200:
             raise RuntimeError("guild full resynchronization failed")
         payload = decode_federation_response_json(response)
@@ -5410,7 +5424,11 @@ async def fetch_guild_snapshot(
 
 
 async def synchronize_guild(
-    session: AsyncSession, settings: Settings, guild: Guild
+    session: AsyncSession,
+    settings: Settings,
+    guild: Guild,
+    *,
+    revoked_user_ids: list[int] | None = None,
 ) -> list[Message]:
     """Bring a replica current within one bounded background work quantum.
 
@@ -5458,14 +5476,57 @@ async def synchronize_guild(
     # Preserve only validated body changes within the existing work limits.
     retained: list[dict[str, Any]] = []
 
-    async def recover_from_snapshot(*, replay_messages: bool = False) -> list[Message]:
-        snapshot = await fetch_guild_snapshot(
+    async def confirm_revocation() -> list[Message]:
+        # Discard partial pages. Confirm under the same lock as snapshot installation
+        # so a response predating a successful rejoin cannot purge a new replica.
+        await session.rollback()
+        await lock_terminal_room(session, "guild", guild_id, guild_origin)
+        current = await session.get(Guild, (guild_id, guild_origin), with_for_update=True)
+        if current is None:
+            raise RuntimeError("guild disappeared during access check")
+
+        async def check_join() -> None:
+            intents = await _locked_remote_membership_intents(
+                session, settings, guild_id=guild_id, guild_domain=guild_origin
+            )
+            if any(intent.state == REMOTE_GUILD_JOINING for intent in intents.values()):
+                raise RuntimeError("guild join in progress")
+
+        await check_join()
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise TimeoutError
+        confirmation = await signed_request(
             session,
             settings,
+            "GET",
             guild_origin,
-            guild_id,
-            deadline=deadline,
+            f"/_kaede/v1/guilds/{guild_id}/events",
+            query={"after_seq": str(current.last_event_seq)},
+            request_timeout=min(remaining, 5.0),
+            max_response_bytes=16384,
         )
+        if not _membership_denied(confirmation):
+            raise RuntimeError("guild membership denial was not confirmed")
+        await check_join()
+        removed = await apply_guild_instance_access_revocation(
+            session, settings, current, target_domain=settings.domain
+        )
+        if revoked_user_ids is not None:
+            revoked_user_ids.extend(removed)
+        return []
+
+    async def recover_from_snapshot(*, replay_messages: bool = False) -> list[Message]:
+        try:
+            snapshot = await fetch_guild_snapshot(
+                session,
+                settings,
+                guild_origin,
+                guild_id,
+                deadline=deadline,
+            )
+        except GuildMembershipDenied:
+            return await confirm_revocation()
         try:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -5598,6 +5659,8 @@ async def synchronize_guild(
             return await quarantine_and_recover()
         if response.status_code == 410:
             return await quarantine_and_recover()
+        if _membership_denied(response):
+            return await confirm_revocation()
         if response.status_code != 200:
             raise RuntimeError("guild gap fill failed")
         # A remote response is not itself a serialization point. Re-enter the

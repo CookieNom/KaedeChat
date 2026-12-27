@@ -697,6 +697,9 @@ async def test_authority_leave_skips_mutations_when_member_is_already_missing(mo
     )
     revoke = AsyncMock(return_value=[installation])
     cleanup = AsyncMock(return_value=[(90, guild.origin_domain)])
+    order = Mock()
+    order.attach_mock(queue_revocation, "revocation")
+    order.attach_mock(cleanup, "cleanup")
     monkeypatch.setattr(federation, "queue_guild_access_revocation", queue_revocation)
     monkeypatch.setattr(federation, "queue_guild_mutation", queue_mutation)
     monkeypatch.setattr(federation, "revoke_installations_for_guild_member", revoke)
@@ -731,6 +734,7 @@ async def test_authority_leave_skips_mutations_when_member_is_already_missing(mo
         owner,
         [installation],
     )
+    assert [call[0] for call in order.mock_calls] == ["revocation", "cleanup"]
     queue_revocation.assert_awaited_once()
     queue_mutation.assert_awaited_once()
     clear_assignees.assert_awaited_once_with(

@@ -18,6 +18,7 @@ from app.chat.guild_revision import (
     federation_channel_state,
     queue_guild_access_revocation,
     queue_guild_mutation,
+    removing_guild_member,
     wake_queued_guild_federation,
 )
 from app.chat.payloads import channel_payload
@@ -101,29 +102,30 @@ async def remove_remote_user_from_local_guilds(
         )
         if member is None:
             continue
-        thread_members = await cleanup_guild_member_threads(
-            session,
-            settings,
-            guild,
-            actor,
-            [(target.id, target.origin_domain)],
-        )
-        await clear_tracker_assignees(
-            session,
-            settings,
-            guild,
-            actor,
-            [(target.id, target.origin_domain)],
-        )
-        await session.delete(member)
         await queue_guild_access_revocation(
             session,
             settings,
             guild,
             user_id=target.id,
             user_domain=target.origin_domain,
-            reason="instance_user_banned",
+            reason="member_banned",
         )
+        with removing_guild_member(guild, target.id, target.origin_domain):
+            thread_members = await cleanup_guild_member_threads(
+                session,
+                settings,
+                guild,
+                actor,
+                [(target.id, target.origin_domain)],
+            )
+            await clear_tracker_assignees(
+                session,
+                settings,
+                guild,
+                actor,
+                [(target.id, target.origin_domain)],
+            )
+            await session.delete(member)
         e2ee_policy_channels: list[Channel] = []
         await queue_guild_mutation(
             session,

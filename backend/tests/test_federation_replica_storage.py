@@ -1322,3 +1322,77 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
             await guilds.apply_guild_message_event(session, quota_settings(), guild, create) is None
         )
         assert guild.last_event_seq == 5 and guild.sync_status == "ready"
+
+
+@pytest.mark.asyncio
+async def test_last_member_revocation_requires_confirmed_home_denial(
+    postgres_schema, migrate_to, monkeypatch
+):
+    import httpx
+    from sqlalchemy import text
+
+    from app.api.federation import replica_access_ended
+    from app.chat.guild_revision import remote_guild_destinations, removing_guild_member
+    from app.federation import guilds
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at) "
+            "VALUES (42,'remote.example',7,'local.example',now())"
+        )
+    )
+    local = quota_settings().model_copy(update={"domain": "local.example"})
+    home = local.model_copy(update={"domain": "remote.example"})
+    denied = httpx.Response(403, json={"code": "NOT_A_GUILD_MEMBER"})
+    forbidden = httpx.Response(403, json={"code": "FORBIDDEN"})
+    removed: list[int] = []
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        with removing_guild_member(guild, 7, "local.example"):
+            assert await remote_guild_destinations(session, home, guild) == set()
+        with removing_guild_member(guild, 8, "local.example"):
+            assert await remote_guild_destinations(session, home, guild) == {"local.example"}
+        assert await remote_guild_destinations(session, home, guild) == {"local.example"}
+        for replies in ([forbidden], [denied, forbidden], [denied, httpx.Response(200, json={})]):
+            monkeypatch.setattr(guilds, "signed_request", AsyncMock(side_effect=replies))
+            with pytest.raises(RuntimeError):
+                await guilds.synchronize_guild(session, local, guild, revoked_user_ids=removed)
+            await session.rollback()
+            await session.refresh(guild)
+            assert not await replica_access_ended(session, local, guild)
+            assert await session.scalar(text("SELECT count(*) FROM messages")) == 11
+            assert not removed
+
+        await session.execute(
+            text(
+                "INSERT INTO remote_guild_membership_intents "
+                "(guild_id,guild_domain,user_id,user_domain,state) "
+                "VALUES (42,'remote.example',7,'local.example','joining')"
+            )
+        )
+        await session.commit()
+        request = AsyncMock(return_value=denied)
+        monkeypatch.setattr(guilds, "signed_request", request)
+        with pytest.raises(RuntimeError, match="join in progress"):
+            await guilds.synchronize_guild(session, local, guild, revoked_user_ids=removed)
+        assert request.await_count == 1 and not removed
+        await session.execute(text("DELETE FROM remote_guild_membership_intents"))
+        guild.sync_status = "failed"
+        guild.unavailable = True
+        await session.commit()
+        assert not await replica_access_ended(session, local, guild)
+        assert await guilds.synchronize_guild(session, local, guild, revoked_user_ids=removed) == []
+        await session.commit()
+        assert [call.args[4].split("/")[-1] for call in request.await_args_list] == [
+            "events",
+            "snapshot",
+            "events",
+        ]
+        assert removed == [7]
+        assert await replica_access_ended(session, local, guild)
+        # The local attachment must retain its inaccessible FK anchor.
+        assert list(await session.scalars(text("SELECT id FROM messages"))) == [107]
+        assert await session.scalar(text("SELECT unavailable FROM channels WHERE id=10"))

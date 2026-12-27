@@ -250,6 +250,7 @@ from app.chat.guild_revision import (
     guild_event_uses_decimal_volume,
     queue_guild_access_revocation,
     queue_guild_mutation,
+    removing_guild_member,
     wake_queued_guild_federation,
 )
 from app.chat.interaction_metadata import validate_interaction_metadata
@@ -2691,35 +2692,6 @@ async def _apply_authoritative_guild_leave(
             detail={"code": "OWNER_MUST_TRANSFER_OR_DELETE_GUILD"},
         )
     owner = await guild_authority_owner(session, settings, guild)
-    revoked_installations = await revoke_installations_for_guild_member(
-        session,
-        guild_id=guild.id,
-        guild_domain=guild.origin_domain,
-        user_id=user_id,
-        user_domain=user_domain,
-    )
-    deleted_role_refs = await cleanup_installation_roles(
-        session,
-        settings,
-        guild,
-        owner,
-        revoked_installations,
-    )
-    removed_thread_members = await cleanup_guild_member_threads(
-        session,
-        settings,
-        guild,
-        owner,
-        [(user_id, user_domain)],
-    )
-    await clear_tracker_assignees(
-        session,
-        settings,
-        guild,
-        owner,
-        [(user_id, user_domain)],
-    )
-    await session.delete(member)
     await queue_guild_access_revocation(
         session,
         settings,
@@ -2728,6 +2700,36 @@ async def _apply_authoritative_guild_leave(
         user_domain=user_domain,
         reason="member_left",
     )
+    with removing_guild_member(guild, user_id, user_domain):
+        revoked_installations = await revoke_installations_for_guild_member(
+            session,
+            guild_id=guild.id,
+            guild_domain=guild.origin_domain,
+            user_id=user_id,
+            user_domain=user_domain,
+        )
+        deleted_role_refs = await cleanup_installation_roles(
+            session,
+            settings,
+            guild,
+            owner,
+            revoked_installations,
+        )
+        removed_thread_members = await cleanup_guild_member_threads(
+            session,
+            settings,
+            guild,
+            owner,
+            [(user_id, user_domain)],
+        )
+        await clear_tracker_assignees(
+            session,
+            settings,
+            guild,
+            owner,
+            [(user_id, user_domain)],
+        )
+        await session.delete(member)
     leaving_user = await session.get(User, (user_id, user_domain))
     if leaving_user is not None:
         await audit_membership(session, snowflake, guild, leaving_user, MEMBER_LEAVE)
@@ -2765,6 +2767,26 @@ async def remote_guild_snapshot_is_pending(
             .limit(1)
         )
         is not None
+    )
+
+
+async def replica_access_ended(session: AsyncSession, settings: Settings, guild: Guild) -> bool:
+    """Acknowledge obsolete home events without rebuilding a purged replica."""
+    if not guild.unavailable or guild.origin_domain == settings.domain:
+        return False
+    if await remote_guild_snapshot_is_pending(session, settings, guild.id, guild.origin_domain):
+        return False
+    return (
+        await session.scalar(
+            select(GuildMember.user_id)
+            .where(
+                GuildMember.guild_id == guild.id,
+                GuildMember.guild_domain == guild.origin_domain,
+                GuildMember.user_domain == settings.domain,
+            )
+            .limit(1)
+        )
+        is None
     )
 
 
@@ -5553,86 +5575,89 @@ async def process_event(
                 ):
                     raise FederationResyncRetry
                 raise ValueError("guild snapshot is required before live events")
-            raw_flags = raw_message.get("flags")
-            crosspost_flag = bool(
-                isinstance(raw_flags, int)
-                and not isinstance(raw_flags, bool)
-                and raw_flags & MESSAGE_FLAG_IS_CROSSPOST
-            )
-            valid_crosspost_actor = authority_attested_guild_crosspost_actor(
-                envelope.type,
-                envelope.content,
-                envelope.context,
-                expected_authority=envelope.origin,
-                expected_guild_id=replicated_guild.id,
-                expected_owner=(
-                    replicated_guild.owner_id,
-                    replicated_guild.owner_domain,
-                ),
-                actor=(
-                    database_snowflake(envelope.actor.id, "guild crosspost actor id"),
-                    envelope.actor.domain,
-                ),
-            )
-            if crosspost_flag and not valid_crosspost_actor:
-                raise ValueError("announcement copy authority binding is invalid")
-            if envelope.type == "guild.message.committed" and (
-                database_snowflake(envelope.actor.id, "guild commit actor id"),
-                envelope.actor.domain,
-            ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
-                raise ValueError("guild message was not signed for the guild owner")
-            try:
-                replicated_guild_message = await apply_guild_message_event(
-                    session,
-                    settings,
-                    replicated_guild,
-                    envelope.model_dump(mode="json"),
+            if await replica_access_ended(session, settings, replicated_guild):
+                replicated_guild = None
+            else:
+                raw_flags = raw_message.get("flags")
+                crosspost_flag = bool(
+                    isinstance(raw_flags, int)
+                    and not isinstance(raw_flags, bool)
+                    and raw_flags & MESSAGE_FLAG_IS_CROSSPOST
                 )
-            except GuildSequenceGap as exc:
-                raise FederationResyncRetry from exc
-            if replicated_guild_message is None:
-                replicated_guild_message = await session.get(
-                    Message,
-                    (
-                        database_snowflake(raw_message.get("id"), "guild message id"),
-                        normalize_domain(str(raw_message.get("origin_domain", ""))),
+                valid_crosspost_actor = authority_attested_guild_crosspost_actor(
+                    envelope.type,
+                    envelope.content,
+                    envelope.context,
+                    expected_authority=envelope.origin,
+                    expected_guild_id=replicated_guild.id,
+                    expected_owner=(
+                        replicated_guild.owner_id,
+                        replicated_guild.owner_domain,
+                    ),
+                    actor=(
+                        database_snowflake(envelope.actor.id, "guild crosspost actor id"),
+                        envelope.actor.domain,
                     ),
                 )
-            if replicated_guild_message is None:
-                raise RuntimeError("replicated guild message disappeared")
-            replicated_message_channel = await session.get(
-                Channel,
-                (
-                    replicated_guild_message.channel_id,
-                    replicated_guild_message.channel_domain,
-                ),
-            )
-            if (
-                replicated_message_channel is not None
-                and replicated_message_channel.type in {10, 11, 12}
-                and envelope.content.get("thread_starter") is not True
-            ):
-                replicated_thread_message = replicated_message_channel
-            terminal_attachment_refs = await terminal_attachment_refs_for_messages(
-                session,
-                settings,
-                {
+                if crosspost_flag and not valid_crosspost_actor:
+                    raise ValueError("announcement copy authority binding is invalid")
+                if envelope.type == "guild.message.committed" and (
+                    database_snowflake(envelope.actor.id, "guild commit actor id"),
+                    envelope.actor.domain,
+                ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
+                    raise ValueError("guild message was not signed for the guild owner")
+                try:
+                    replicated_guild_message = await apply_guild_message_event(
+                        session,
+                        settings,
+                        replicated_guild,
+                        envelope.model_dump(mode="json"),
+                    )
+                except GuildSequenceGap as exc:
+                    raise FederationResyncRetry from exc
+                if replicated_guild_message is None:
+                    replicated_guild_message = await session.get(
+                        Message,
+                        (
+                            database_snowflake(raw_message.get("id"), "guild message id"),
+                            normalize_domain(str(raw_message.get("origin_domain", ""))),
+                        ),
+                    )
+                if replicated_guild_message is None:
+                    raise RuntimeError("replicated guild message disappeared")
+                replicated_message_channel = await session.get(
+                    Channel,
                     (
-                        replicated_guild_message.id,
-                        replicated_guild_message.origin_domain,
-                    )
-                },
-            )
-            for attachment_ref in terminal_attachment_refs:
-                terminal_attachment = await session.get(Attachment, attachment_ref)
-                if terminal_attachment is not None:
-                    delivery_wakes.update(
-                        await queue_terminal_attachment_tombstone(
-                            session,
-                            settings,
-                            terminal_attachment,
+                        replicated_guild_message.channel_id,
+                        replicated_guild_message.channel_domain,
+                    ),
+                )
+                if (
+                    replicated_message_channel is not None
+                    and replicated_message_channel.type in {10, 11, 12}
+                    and envelope.content.get("thread_starter") is not True
+                ):
+                    replicated_thread_message = replicated_message_channel
+                terminal_attachment_refs = await terminal_attachment_refs_for_messages(
+                    session,
+                    settings,
+                    {
+                        (
+                            replicated_guild_message.id,
+                            replicated_guild_message.origin_domain,
                         )
-                    )
+                    },
+                )
+                for attachment_ref in terminal_attachment_refs:
+                    terminal_attachment = await session.get(Attachment, attachment_ref)
+                    if terminal_attachment is not None:
+                        delivery_wakes.update(
+                            await queue_terminal_attachment_tombstone(
+                                session,
+                                settings,
+                                terminal_attachment,
+                            )
+                        )
         elif envelope.type == "guild.member.add":
             guild_id = database_snowflake(envelope.context.get("guild_id"), "guild id")
             guild_domain = str(envelope.context.get("guild_domain"))
@@ -5645,35 +5670,42 @@ async def process_event(
                 ):
                     raise FederationResyncRetry
                 raise ValueError("guild snapshot is required before live events")
-            if (
-                database_snowflake(envelope.actor.id, "guild member event actor id"),
-                envelope.actor.domain,
-            ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
-                raise ValueError("guild member event was not signed for the guild owner")
-            try:
-                applied_member = await apply_guild_member_event(
-                    session,
-                    settings,
-                    replicated_guild,
-                    envelope.model_dump(mode="json"),
-                )
-            except GuildSequenceGap as exc:
-                raise FederationResyncRetry from exc
-            if applied_member is not None and applied_member[1]:
-                replicated_guild_member = applied_member[0]
-                raw_role_refs = envelope.content.get("role_ids", [])
-                if not isinstance(raw_role_refs, list) or any(
-                    not isinstance(item, dict) or not isinstance(item.get("id"), str)
-                    for item in raw_role_refs
-                ):
-                    raise RuntimeError("validated guild member roles lost their wire projection")
-                replicated_guild_member_role_ids = [item["id"] for item in raw_role_refs]
-                if replicated_guild_member.account_type != "bot":
-                    paused = await pause_guild_e2ee_for_membership_change(session, replicated_guild)
-                    known = {(item.id, item.origin_domain) for item in e2ee_policy_channels}
-                    e2ee_policy_channels.extend(
-                        item for item in paused if (item.id, item.origin_domain) not in known
+            if await replica_access_ended(session, settings, replicated_guild):
+                replicated_guild = None
+            else:
+                if (
+                    database_snowflake(envelope.actor.id, "guild member event actor id"),
+                    envelope.actor.domain,
+                ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
+                    raise ValueError("guild member event was not signed for the guild owner")
+                try:
+                    applied_member = await apply_guild_member_event(
+                        session,
+                        settings,
+                        replicated_guild,
+                        envelope.model_dump(mode="json"),
                     )
+                except GuildSequenceGap as exc:
+                    raise FederationResyncRetry from exc
+                if applied_member is not None and applied_member[1]:
+                    replicated_guild_member = applied_member[0]
+                    raw_role_refs = envelope.content.get("role_ids", [])
+                    if not isinstance(raw_role_refs, list) or any(
+                        not isinstance(item, dict) or not isinstance(item.get("id"), str)
+                        for item in raw_role_refs
+                    ):
+                        raise RuntimeError(
+                            "validated guild member roles lost their wire projection"
+                        )
+                    replicated_guild_member_role_ids = [item["id"] for item in raw_role_refs]
+                    if replicated_guild_member.account_type != "bot":
+                        paused = await pause_guild_e2ee_for_membership_change(
+                            session, replicated_guild
+                        )
+                        known = {(item.id, item.origin_domain) for item in e2ee_policy_channels}
+                        e2ee_policy_channels.extend(
+                            item for item in paused if (item.id, item.origin_domain) not in known
+                        )
         elif envelope.type == "guild.leave.request":
             guild_id = database_snowflake(envelope.context.get("guild_id"), "guild id")
             guild_domain = normalize_domain(str(envelope.context.get("guild_domain", "")))
@@ -5724,62 +5756,72 @@ async def process_event(
                 ):
                     raise FederationResyncRetry
                 raise ValueError("guild snapshot is required before live mutations")
-            mutation_sequence = database_snowflake(
-                envelope.context.get("seq"), "guild mutation sequence"
-            )
-            if (
-                guild_event_requires_snapshot(envelope.model_dump(mode="json"))
-                and replicated_guild.last_event_seq < mutation_sequence
-            ):
-                replicated_guild.sync_status = "stale"
-                raise FederationResyncRetry
-            if envelope.type == "guild.event.redacted":
-                if (
-                    database_snowflake(envelope.actor.id, "guild redaction actor id"),
-                    envelope.actor.domain,
-                ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
-                    raise ValueError("guild redaction was not signed for the guild owner")
-                try:
-                    fresh = replicated_guild.last_event_seq < mutation_sequence
-                    replicated_guild_message = await apply_guild_redaction_event(
-                        session,
-                        replicated_guild,
-                        envelope.model_dump(mode="json"),
-                    )
-                    if fresh and "invalidate_id" in envelope.content:
-                        row = await session.get(
-                            Message,
-                            (
-                                database_snowflake(
-                                    envelope.content["invalidate_id"], "invalidated message"
-                                ),
-                                guild_domain,
-                            ),
-                        )
-                        if row and row.history_checkpoint:
-                            host = await session.get(Channel, (row.channel_id, row.channel_domain))
-                            if host and (host.guild_id, host.guild_domain) == (
-                                guild_id,
-                                guild_domain,
-                            ):
-                                replicated_guild_dispatch = ("MESSAGE_UPDATE", message_payload(row))
-                except GuildSequenceGap as exc:
-                    raise FederationResyncRetry from exc
+            if await replica_access_ended(session, settings, replicated_guild):
+                replicated_guild = None
             else:
-                try:
-                    replicated_guild_dispatch = await apply_guild_mutation_event(
-                        session,
-                        settings,
-                        replicated_guild,
-                        envelope.model_dump(mode="json"),
-                        e2ee_policy_channels=e2ee_policy_channels,
-                    )
-                    replicated_tracker_dispatch_queued = (
-                        envelope.type == "guild.tracker.board.invalidate"
-                    )
-                    history_access_changed = envelope.type in HISTORY_ACCESS_MUTATION_EVENT_TYPES
-                except GuildSequenceGap as exc:
-                    raise FederationResyncRetry from exc
+                mutation_sequence = database_snowflake(
+                    envelope.context.get("seq"), "guild mutation sequence"
+                )
+                if (
+                    guild_event_requires_snapshot(envelope.model_dump(mode="json"))
+                    and replicated_guild.last_event_seq < mutation_sequence
+                ):
+                    replicated_guild.sync_status = "stale"
+                    raise FederationResyncRetry
+                if envelope.type == "guild.event.redacted":
+                    if (
+                        database_snowflake(envelope.actor.id, "guild redaction actor id"),
+                        envelope.actor.domain,
+                    ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
+                        raise ValueError("guild redaction was not signed for the guild owner")
+                    try:
+                        fresh = replicated_guild.last_event_seq < mutation_sequence
+                        replicated_guild_message = await apply_guild_redaction_event(
+                            session,
+                            replicated_guild,
+                            envelope.model_dump(mode="json"),
+                        )
+                        if fresh and "invalidate_id" in envelope.content:
+                            row = await session.get(
+                                Message,
+                                (
+                                    database_snowflake(
+                                        envelope.content["invalidate_id"], "invalidated message"
+                                    ),
+                                    guild_domain,
+                                ),
+                            )
+                            if row and row.history_checkpoint:
+                                host = await session.get(
+                                    Channel, (row.channel_id, row.channel_domain)
+                                )
+                                if host and (host.guild_id, host.guild_domain) == (
+                                    guild_id,
+                                    guild_domain,
+                                ):
+                                    replicated_guild_dispatch = (
+                                        "MESSAGE_UPDATE",
+                                        message_payload(row),
+                                    )
+                    except GuildSequenceGap as exc:
+                        raise FederationResyncRetry from exc
+                else:
+                    try:
+                        replicated_guild_dispatch = await apply_guild_mutation_event(
+                            session,
+                            settings,
+                            replicated_guild,
+                            envelope.model_dump(mode="json"),
+                            e2ee_policy_channels=e2ee_policy_channels,
+                        )
+                        replicated_tracker_dispatch_queued = (
+                            envelope.type == "guild.tracker.board.invalidate"
+                        )
+                        history_access_changed = (
+                            envelope.type in HISTORY_ACCESS_MUTATION_EVENT_TYPES
+                        )
+                    except GuildSequenceGap as exc:
+                        raise FederationResyncRetry from exc
         elif envelope.type == "guild.access.revoked":
             guild_id = database_snowflake(envelope.context.get("guild_id"), "guild id")
             guild_domain = str(envelope.context.get("guild_domain"))
@@ -5893,7 +5935,9 @@ async def process_event(
             required_snapshot_seq = database_snowflake(
                 envelope.context.get("snapshot_seq"), "required snapshot sequence"
             )
-            if replicated_guild.last_event_seq < required_snapshot_seq:
+            if await replica_access_ended(session, settings, replicated_guild):
+                replicated_guild = None
+            elif replicated_guild.last_event_seq < required_snapshot_seq:
                 raise FederationResyncRetry
         elif envelope.type == "guild.proxy.message.create":
             if queued_proxy_request_value is None:
