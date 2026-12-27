@@ -2329,19 +2329,20 @@ async def deliver_topic_event(
     topics: list[str],
     cursors: dict[str, int],
     sequence: int,
+    gateway_session_id: str,
 ) -> int:
     topic_sequence = int(event.get("topic_seq", 0))
     if topic_sequence <= cursors.get(topic, 0):
         return sequence
     if interaction_response_dispatch_expired(event):
         cursors[topic] = topic_sequence
+        await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
         return sequence
     guild_ref = parse_guild_topic(topic)
     guild_key = guild_ref.resolve(settings.domain) if guild_ref is not None else None
     before = set(visibility.channels.get(guild_key, set())) if guild_key is not None else set()
     visible, member = await event_visibility(sessionmaker, redis, user, visibility, topic, event)
     after = set(visibility.channels.get(guild_key, set())) if guild_key is not None else set()
-    cursors[topic] = topic_sequence
     if not member and topic in topics:
         await pubsub.unsubscribe(f"dispatch:{topic}")
         topics.remove(topic)
@@ -2349,6 +2350,8 @@ async def deliver_topic_event(
     async def send(event_type: str, data: dict[str, object]) -> None:
         nonlocal sequence
         sequence += 1
+        # The peer can disconnect immediately after receiving this sequence.
+        await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
         await websocket.send_json(
             {"op": GatewayOp.DISPATCH, "t": event_type, "d": data, "s": sequence}
         )
@@ -2424,9 +2427,11 @@ async def deliver_topic_event(
                         "permissions": str(int(permissions)),
                     },
                 )
+    # Keep the previous cursor during derived permission dispatches.
+    cursors[topic] = topic_sequence
     if not visible:
+        await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
         return sequence
-    await send(str(event["t"]), cast(dict[str, object], event["d"]))
     await apply_user_topic_control(
         pubsub,
         redis,
@@ -2438,6 +2443,7 @@ async def deliver_topic_event(
         topics,
         cursors,
     )
+    await send(str(event["t"]), cast(dict[str, object], event["d"]))
     return sequence
 
 
@@ -2453,6 +2459,7 @@ async def deliver_with_gap_recovery(
     topics: list[str],
     cursors: dict[str, int],
     sequence: int,
+    gateway_session_id: str,
 ) -> tuple[int, bool]:
     topic_sequence = int(event.get("topic_seq", 0))
     current = cursors.get(topic, 0)
@@ -2479,6 +2486,7 @@ async def deliver_with_gap_recovery(
             topics,
             cursors,
             sequence,
+            gateway_session_id,
         )
     return sequence, True
 
@@ -2495,6 +2503,7 @@ async def deliver_ephemeral_topic_event(
     topics: list[str],
     cursors: dict[str, int],
     sequence: int,
+    gateway_session_id: str,
 ) -> int:
     """Deliver live-only state without changing a durable topic cursor."""
     if interaction_response_dispatch_expired(event):
@@ -2504,16 +2513,8 @@ async def deliver_ephemeral_topic_event(
         await pubsub.unsubscribe(f"dispatch:{topic}")
         topics.remove(topic)
     if not visible:
+        await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
         return sequence
-    sequence += 1
-    await websocket.send_json(
-        {
-            "op": GatewayOp.DISPATCH,
-            "t": event["t"],
-            "d": event["d"],
-            "s": sequence,
-        }
-    )
     await apply_user_topic_control(
         pubsub,
         redis,
@@ -2524,6 +2525,16 @@ async def deliver_ephemeral_topic_event(
         event,
         topics,
         cursors,
+    )
+    sequence += 1
+    await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
+    await websocket.send_json(
+        {
+            "op": GatewayOp.DISPATCH,
+            "t": event["t"],
+            "d": event["d"],
+            "s": sequence,
+        }
     )
     return sequence
 
@@ -2841,6 +2852,7 @@ async def fanout_loop(
                     topics,
                     cursors,
                     sequence,
+                    gateway_session_id,
                 )
             else:
                 sequence, recovered = await deliver_with_gap_recovery(
@@ -2855,11 +2867,11 @@ async def fanout_loop(
                     topics,
                     cursors,
                     sequence,
+                    gateway_session_id,
                 )
                 if not recovered:
                     await websocket.send_json({"op": GatewayOp.INVALID_SESSION, "d": False})
                     return
-            await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
 
 
 @app.websocket("/gateway")
@@ -3026,6 +3038,7 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
                     topics,
                     cursors,
                     sequence,
+                    gateway_session_id,
                 )
             sequence, _private_replayed = await replay_private_interaction_responses(
                 websocket,
@@ -3047,6 +3060,7 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
             }
             if presence_state is not None:
                 resumed_data["presence_state"] = presence_state
+            await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
             await websocket.send_json(
                 {
                     "op": GatewayOp.DISPATCH,
@@ -3055,7 +3069,6 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
                     "d": resumed_data,
                 }
             )
-            await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
         else:
             topics = list(current_topics)
             gateway_session_id = secrets.token_urlsafe(24)
@@ -3171,6 +3184,7 @@ async def gateway(websocket: WebSocket, v: int = PROTOCOL_VERSION, encoding: str
                     topics,
                     cursors,
                     sequence,
+                    gateway_session_id,
                 )
             sequence, _private_replayed = await replay_private_interaction_responses(
                 websocket,

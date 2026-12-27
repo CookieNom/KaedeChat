@@ -774,6 +774,7 @@ async def test_ephemeral_delivery_does_not_advance_durable_cursor(
         del args
 
     monkeypatch.setattr(gateway, "event_visibility", visible)
+    monkeypatch.setattr(gateway, "persist_gateway_progress", AsyncMock())
     monkeypatch.setattr(gateway, "apply_user_topic_control", no_control)
     socket = Socket()
     cursors = {"guild:alpha.test:42": 9}
@@ -802,6 +803,7 @@ async def test_ephemeral_delivery_does_not_advance_durable_cursor(
         ["guild:alpha.test:42"],
         cursors,
         3,
+        "test-session",
     )
 
     assert sequence == 4
@@ -1017,9 +1019,45 @@ async def test_invite_events_require_manage_channels_on_the_event_channel(
 
 
 @pytest.mark.asyncio
+async def test_disconnect_during_gap_replay_can_resume_after_last_received_message(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    topic = "dm:alpha.test:42"
+    events = [(topic, {"topic_seq": i, "t": "MESSAGE_CREATE", "d": {"id": i}}) for i in (10, 11)]
+    monkeypatch.setattr(gateway, "replay_topic_events", AsyncMock(return_value=events))
+    monkeypatch.setattr(gateway, "event_visibility", AsyncMock(return_value=(True, True)))
+    saved = AsyncMock()
+    monkeypatch.setattr(gateway, "persist_gateway_progress", saved)
+    redis = AsyncMock()
+
+    class Socket:
+        async def send_json(self, payload: dict[str, Any]) -> None:
+            assert payload["s"] == 4 and payload["d"]["id"] == 10
+            saved.assert_awaited_once_with(redis, "session", 4, {topic: 10}, [topic])
+            raise gateway.WebSocketDisconnect()
+
+    with pytest.raises(gateway.WebSocketDisconnect):
+        await gateway.deliver_with_gap_recovery(
+            Socket(),  # type: ignore[arg-type]
+            AsyncMock(),
+            redis,
+            AsyncMock(),
+            User(id=7, origin_domain="alpha.test"),
+            gateway.VisibilitySummary(set(), {}),
+            topic,
+            events[-1][1],
+            [topic],
+            {topic: 9},
+            3,
+            "session",
+        )
+
+
+@pytest.mark.asyncio
 async def test_live_interaction_delivery_is_hidden_from_human_guild_members(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    monkeypatch.setattr(gateway, "persist_gateway_progress", AsyncMock())
     monkeypatch.setattr(gateway, "current_acl_fence", AsyncMock(return_value=(3, 7)))
 
     class Socket:
@@ -1071,6 +1109,7 @@ async def test_live_interaction_delivery_is_hidden_from_human_guild_members(
         ["guild:alpha.test:42"],
         cursors,
         4,
+        "session",
     )
 
     assert sequence == 4
