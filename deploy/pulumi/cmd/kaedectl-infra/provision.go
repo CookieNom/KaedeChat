@@ -70,11 +70,19 @@ func provision(ctx *p.Context, r infra.Request) error {
 		case "proxmoxve":
 			token = "proxmoxve:index/vmLegacy:VmLegacy"
 			template, _ := strconv.Atoi(r.Image)
-			args["clone"] = p.Map{"vmId": p.Int(template), "full": p.Bool(true), "nodeName": p.String(r.Region)}
+			vm := r.Proxmox
+			if vm == nil {
+				return errors.New("missing Proxmox VM sizing")
+			}
+			store := p.String(vm.Datastore)
+			args["clone"] = p.Map{"vmId": p.Int(template), "full": p.Bool(true), "nodeName": p.String(r.Region), "datastoreId": store}
+			args["cpu"] = p.Map{"cores": p.Int(vm.Cores), "sockets": p.Int(1), "type": p.String(vm.CPUType)}
+			args["memory"] = p.Map{"dedicated": p.Int(vm.MemoryMiB)}
+			args["disks"] = p.Array{p.Map{"interface": p.String(vm.Interface), "size": p.Int(vm.DiskGiB), "datastoreId": store}}
 			args["nodeName"] = p.String(n.Zone)
 			args["networkDevices"] = p.Array{p.Map{"bridge": p.String(r.Network), "firewall": p.Bool(true)}}
 			bits := netip.MustParsePrefix(r.Subnets[0]).Bits()
-			args["initialization"] = p.Map{"userAccount": p.Map{"username": p.String(n.User), "keys": p.StringArray{p.String(r.SSHKey)}}, "ipConfigs": p.Array{p.Map{"ipv4": p.Map{"address": p.String(fmt.Sprintf("%s/%d", n.Addresses[0], bits)), "gateway": p.String(r.Gateway)}}}}
+			args["initialization"] = p.Map{"datastoreId": store, "userAccount": p.Map{"username": p.String(n.User), "keys": p.StringArray{p.String(r.SSHKey)}}, "ipConfigs": p.Array{p.Map{"ipv4": p.Map{"address": p.String(fmt.Sprintf("%s/%d", n.Addresses[0], bits)), "gateway": p.String(r.Gateway)}}}}
 			args["protection"] = p.Bool(true)
 			args["agent"] = p.Map{"enabled": p.Bool(true)}
 		case "openstack":

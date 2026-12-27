@@ -104,9 +104,26 @@ type Platform struct {
 	Services       []string `json:"services"`
 }
 
+type ProxmoxVM struct {
+	Cores     int    `json:"cores"`
+	CPUType   string `json:"cpu_type"`
+	MemoryMiB int    `json:"memory_mib"`
+	DiskGiB   int    `json:"disk_gib"`
+	Interface string `json:"interface"`
+	Datastore string `json:"datastore"`
+}
+
+type ProxmoxTemplate struct {
+	Image     string `json:"image"`
+	Node      string `json:"node"`
+	Interface string `json:"interface"`
+	DiskGiB   int    `json:"disk_gib"`
+}
+
 // Evidence is strictly observational. Requested service settings must never
 // turn an unknown observation into a successful check.
 type Evidence struct {
+	Template  *ProxmoxTemplate  `json:"proxmox_template,omitempty"`
 	Version   int               `json:"version"`
 	Provider  string            `json:"provider"`
 	Target    string            `json:"target"`
@@ -118,6 +135,7 @@ type Evidence struct {
 	Checks    map[string]Status `json:"checks"`
 }
 type Request struct {
+	Proxmox      *ProxmoxVM  `json:"proxmox,omitempty"`
 	Addressing   *Addressing `json:"addressing,omitempty"`
 	K3sSHA256    string      `json:"k3s_sha256,omitempty"`
 	CiliumSHA256 string      `json:"cilium_sha256,omitempty"`
@@ -147,6 +165,7 @@ type Input struct {
 	Observed Evidence `json:"observed"`
 }
 type Report struct {
+	Proxmox   *ProxmoxVM        `json:"proxmox,omitempty"`
 	Version   int               `json:"version"`
 	Provider  string            `json:"provider"`
 	Digest    string            `json:"digest"`
@@ -338,6 +357,23 @@ func (i Input) Review() (Report, error) {
 		}
 	}
 	if r.Stage == "provision" {
+		if p.ID == "proxmoxve" {
+			vm, template := r.Proxmox, e.Template
+			if r.Size != "" || vm == nil {
+				return Report{}, errors.New("specify request.proxmox and omit size for Proxmox clones")
+			}
+			if vm.Cores < 1 || vm.MemoryMiB < 1 || vm.DiskGiB < 1 ||
+				!name.MatchString(vm.Datastore) || !name.MatchString(vm.CPUType) ||
+				!regexp.MustCompile(`^(scsi([0-9]|[12][0-9]|30)|sata[0-5]|virtio([0-9]|1[0-5]))$`).MatchString(vm.Interface) {
+				return Report{}, errors.New("invalid Proxmox CPU, memory, disk, datastore or interface")
+			}
+			if template == nil || template.Image != r.Image || template.Node != r.Region || template.Interface != vm.Interface || template.DiskGiB <= 0 || template.DiskGiB > vm.DiskGiB {
+				return Report{}, errors.New("verify the Proxmox template ID, source node and boot disk interface and request at least the template disk size")
+			}
+			result.Proxmox = vm
+		} else if r.Proxmox != nil || e.Template != nil {
+			return Report{}, errors.New("Proxmox sizing and template observations require the Proxmox provider")
+		}
 		if p.ID == "aws" {
 			result.Resources = 1
 		}

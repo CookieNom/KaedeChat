@@ -73,6 +73,9 @@ func (o *options) infra() *cobra.Command {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 			}
 			cmd.Printf("%s   %s   %d resources\n", plan.Provider, in.Request.Stage, plan.Resources)
+			if vm := plan.Proxmox; vm != nil {
+				cmd.Printf("Each VM uses %d %s cores, %d MiB RAM and a %d GiB %s disk on %s\n", vm.Cores, vm.CPUType, vm.MemoryMiB, vm.DiskGiB, vm.Interface, vm.Datastore)
+			}
 			if plan.Charges != "" {
 				cmd.Printf("Potential charges include %s\n", plan.Charges)
 			}

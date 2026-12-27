@@ -36,6 +36,12 @@ func TestProvisionAdapters(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			m := new(monitor)
 			r := infra.Request{Stack: "kaede-test", Provider: id, Region: "default", Image: "125", Subnets: []string{"10.3.1.0/24"}, Network: "10.3.0.0/16", Gateway: "10.3.1.1", Firewall: "15", Resources: []infra.Node{{Name: "server", Addresses: []string{"10.3.1.10"}}}}
+			if id == "proxmoxve" {
+				r.Network = "vmbr0"
+				r.Resources[0].Zone = "lab"
+				r.Resources[0].User = "operator"
+				r.Proxmox = &infra.ProxmoxVM{Cores: 6, CPUType: "host", MemoryMiB: 18432, DiskGiB: 90, Interface: "scsi0", Datastore: "pool"}
+			}
 			err := p.RunErr(func(ctx *p.Context) error { return provision(ctx, r) }, p.WithMocks("kaede-provision", r.Stack, m))
 			if err != nil {
 				t.Fatal(err)
@@ -45,6 +51,18 @@ func TestProvisionAdapters(t *testing.T) {
 				t.Fatalf("got %d resources", len(m.resources))
 			}
 			for _, a := range m.resources {
+				if id == "proxmoxve" {
+					cpu := a.Inputs["cpu"].ObjectValue()
+					disk := a.Inputs["disks"].ArrayValue()[0].ObjectValue()
+					if cpu["cores"].NumberValue() != 6 || cpu["sockets"].NumberValue() != 1 || cpu["type"].StringValue() != "host" || a.Inputs["memory"].ObjectValue()["dedicated"].NumberValue() != 18432 || disk["interface"].StringValue() != "scsi0" || disk["size"].NumberValue() != 90 {
+						t.Fatal("clone changed VM sizing")
+					}
+					for _, block := range []res.PropertyMap{disk, a.Inputs["clone"].ObjectValue(), a.Inputs["initialization"].ObjectValue()} {
+						if block["datastoreId"].StringValue() != "pool" {
+							t.Fatal("clone uses a default datastore")
+						}
+					}
+				}
 				if !a.RegisterRPC.GetProtect() || a.RegisterRPC.GetVersion() == "" {
 					t.Fatal("resource unprotected or plugin not pinned")
 				}

@@ -742,7 +742,21 @@ the selected provider's environment credentials. Set
 `PULUMI_CONFIG_PASSPHRASE_FILE` for passphrase-backed state. S3 backends
 also receive AWS credentials. Use `SSH_AUTH_SOCK` for host bootstrap.
 Provision one IPv4 address per new VM. Proxmox templates need a working
-QEMU guest agent. Check the encrypted stack's `inventory` output against
+QEMU guest agent. For a full clone set `request.image` to the template ID,
+`request.region` to its source node and each resource's `zone` to the
+destination node. Omit `size`. Supply both of the following objects.
+
+- Set `request.proxmox` to the per-VM allocation, for example
+  `{"cores":6,"cpu_type":"host","memory_mib":18432,"disk_gib":90,"interface":"scsi0","datastore":"pool"}`.
+  Confirm the CPU type works on every target. The datastore must have space
+  for all full clones and their cloud-init disks.
+- Inspect the template in Proxmox and record `observed.proxmox_template`,
+  for example `{"image":"125","node":"pve1","interface":"scsi0","disk_gib":32}`.
+  Use the boot disk's actual interface and round its size up to whole GiB.
+  The offline check compares that evidence with the request. Refresh it
+  before applying if the template changed.
+
+Check the encrypted stack's `inventory` output against
 the actual hosts before populating `observed.inventory`. For EKS the
 secret `connection` output stays in the stack. Verify access through the
 private endpoint independently.

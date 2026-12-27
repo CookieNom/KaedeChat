@@ -45,6 +45,9 @@ func setup(t *testing.T, id, stage string) Input {
 	}
 	switch id {
 	case "proxmoxve":
+		r.Size = ""
+		r.Proxmox = &ProxmoxVM{Cores: 6, CPUType: "host", MemoryMiB: 18432, DiskGiB: 90, Interface: "scsi0", Datastore: "pool"}
+		e.Template = &ProxmoxTemplate{Image: r.Image, Node: r.Region, Interface: "scsi0", DiskGiB: 32}
 		r.Subnets = []string{"10.3.1.0/24"}
 		r.Gateway = "10.3.1.1"
 		r.SSHKey = host(t, 4).HostKey
@@ -57,6 +60,36 @@ func setup(t *testing.T, id, stage string) Input {
 		r.Subnets = []string{"10.3.1.0/24"}
 	}
 	return Input{Request: r, Observed: e}
+}
+
+func TestProxmoxSizing(t *testing.T) {
+	in := setup(t, "proxmoxve", "provision")
+	plan, err := in.Review()
+	if err != nil || plan.Proxmox == nil || *plan.Proxmox != *in.Request.Proxmox {
+		t.Fatal("missing reviewed VM sizing", err)
+	}
+	in.Request.Proxmox.Cores--
+	if changed, err := in.Review(); err != nil || changed.Digest == plan.Digest {
+		t.Fatal("VM sizing must be covered by approval")
+	}
+	for _, change := range []func(*Input){
+		func(i *Input) { i.Request.Size = "small" },
+		func(i *Input) { i.Request.Proxmox = nil },
+		func(i *Input) { i.Request.Proxmox.Cores = 0 },
+		func(i *Input) { i.Request.Proxmox.MemoryMiB = -1 },
+		func(i *Input) { i.Request.Proxmox.Datastore = "" },
+		func(i *Input) { i.Request.Proxmox.DiskGiB = 31 },
+		func(i *Input) { i.Observed.Template = nil },
+		func(i *Input) { i.Observed.Template.Image = "102" },
+		func(i *Input) { i.Observed.Template.Node = "other" },
+		func(i *Input) { i.Observed.Template.Interface = "virtio0" },
+	} {
+		in := setup(t, "proxmoxve", "provision")
+		change(&in)
+		if _, err := in.Review(); err == nil {
+			t.Fatal("unsafe clone accepted")
+		}
+	}
 }
 
 func TestProviderRecords(t *testing.T) {
