@@ -51,13 +51,14 @@ func Lookup(id string) (Provider, bool) {
 }
 
 type Node struct {
-	Name      string   `json:"name"`
-	User      string   `json:"user"`
-	HostKey   string   `json:"host_key"`
-	Addresses []string `json:"addresses"`
-	Disks     []string `json:"disks"`
-	Zone      string   `json:"zone"`
-	Roles     []string `json:"roles"`
+	SSHAddress string   `json:"ssh_address,omitempty"`
+	Name       string   `json:"name"`
+	User       string   `json:"user"`
+	HostKey    string   `json:"host_key"`
+	Addresses  []string `json:"addresses"`
+	Disks      []string `json:"disks"`
+	Zone       string   `json:"zone"`
+	Roles      []string `json:"roles"`
 }
 type Cluster struct {
 	Context     string   `json:"context"`
@@ -275,6 +276,12 @@ func inventory(nodes []Node, ha, observed bool) error {
 				return errors.New("expected a unique routable node IP")
 			}
 			addresses[ip] = true
+		}
+		if n.SSHAddress != "" {
+			if !observed || !validIP(n.SSHAddress) || (addresses[n.SSHAddress] && !slices.Contains(n.Addresses, n.SSHAddress)) {
+				return errors.New("provide a distinct routable SSH address only in observed inventory")
+			}
+			addresses[n.SSHAddress] = true
 		}
 		for _, role := range n.Roles {
 			if !slices.Contains([]string{"server", "agent", "media"}, role) {

@@ -63,6 +63,22 @@ func TestProvisionAdapters(t *testing.T) {
 						}
 					}
 				}
+				switch a.TypeToken {
+				case "hcloud:index/network:Network", "hcloud:index/server:Server", "openstack:compute/instance:Instance":
+					key := res.PropertyKey("labels")
+					if id == "openstack" {
+						key = "metadata"
+					}
+					labels := a.Inputs[key].ObjectValue()
+					if labels["managed-by"].StringValue() != "kaedectl" || labels["kaede-stack"].StringValue() != r.Stack {
+						t.Fatal("missing ownership labels")
+					}
+				case "proxmoxve:index/vmLegacy:VmLegacy":
+					tags := a.Inputs["tags"].ArrayValue()
+					if tags[0].StringValue() != "kaede-stack-"+r.Stack || tags[1].StringValue() != "managed-by-kaedectl" {
+						t.Fatal("missing ownership tags")
+					}
+				}
 				if !a.RegisterRPC.GetProtect() || a.RegisterRPC.GetVersion() == "" {
 					t.Fatal("resource unprotected or plugin not pinned")
 				}
@@ -76,7 +92,7 @@ func TestProvisionAdapters(t *testing.T) {
 
 func TestBootstrap(t *testing.T) {
 	m := new(monitor)
-	in := infra.Input{Request: infra.Request{Stack: "kaede-test", PodCIDR: "10.8.0.0/16", ServiceCIDR: "10.9.0.0/16"}, Observed: infra.Evidence{Inventory: []infra.Node{{Name: "first", Addresses: []string{"10.0.1.2"}, Roles: []string{"server"}, HostKey: "host-public-key"}, {Name: "media", Addresses: []string{"10.0.1.3"}, Roles: []string{"media"}, HostKey: "second-host-key"}}}}
+	in := infra.Input{Request: infra.Request{Stack: "kaede-test", PodCIDR: "10.8.0.0/16", ServiceCIDR: "10.9.0.0/16"}, Observed: infra.Evidence{Inventory: []infra.Node{{Name: "first", Addresses: []string{"10.0.1.2"}, Roles: []string{"server"}, HostKey: "host-public-key"}, {Name: "media", SSHAddress: "192.0.2.31", Addresses: []string{"10.0.1.3"}, Roles: []string{"media"}, HostKey: "second-host-key"}}}}
 	err := p.RunErr(func(ctx *p.Context) error { return platform(ctx, in) }, p.WithMocks("kaede-platform", "kaede-test", m))
 	if err != nil {
 		t.Fatal(err)
@@ -88,6 +104,9 @@ func TestBootstrap(t *testing.T) {
 		script := a.Inputs["create"].StringValue()
 		if strings.Contains(script, "DO_NOT_PRINT") || a.Inputs["logging"].StringValue() != "none" || a.Inputs["connection"].ObjectValue()["hostKey"].StringValue() == "" {
 			t.Fatal("unsafe bootstrap")
+		}
+		if a.Name == "join-media" && (a.Inputs["connection"].ObjectValue()["host"].StringValue() != "192.0.2.31" || strings.Contains(script, "192.0.2.31") || !strings.Contains(script, "node-ip: 10.0.1.3") || !strings.Contains(script, "10.0.1.2")) {
+			t.Fatal("SSH transport and cluster addresses were confused")
 		}
 		if a.Name == "join-media" && !a.Inputs["stdin"].IsSecret() {
 			t.Fatal("agent join credential must be secret")

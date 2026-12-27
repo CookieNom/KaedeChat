@@ -62,6 +62,28 @@ func setup(t *testing.T, id, stage string) Input {
 	return Input{Request: r, Observed: e}
 }
 
+func TestBootstrapAddress(t *testing.T) {
+	in := setup(t, "hcloud", "platform")
+	base, err := in.Review()
+	if err != nil {
+		t.Fatal(err)
+	}
+	in.Observed.Inventory[0].SSHAddress = "192.0.2.31"
+	plan, err := in.Review()
+	if err != nil || plan.Digest == base.Digest {
+		t.Fatal("SSH target missing from approval", err)
+	}
+	in.Observed.Inventory[0].SSHAddress = "127.0.0.1"
+	if _, err := in.Review(); err == nil {
+		t.Fatal("loopback SSH accepted")
+	}
+	in = setup(t, "hcloud", "provision")
+	in.Request.Resources[0].SSHAddress = "192.0.2.31"
+	if _, err := in.Review(); err == nil {
+		t.Fatal("unobserved SSH override accepted")
+	}
+}
+
 func TestProxmoxSizing(t *testing.T) {
 	in := setup(t, "proxmoxve", "provision")
 	plan, err := in.Review()

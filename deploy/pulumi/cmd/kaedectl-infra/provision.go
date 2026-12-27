@@ -15,6 +15,7 @@ import (
 type resource struct {
 	p.CustomResourceState
 	Networks         p.ArrayOutput  `pulumi:"networks"`
+	IPv4Address      p.StringOutput `pulumi:"ipv4Address"`
 	IPv4Addresses    p.ArrayOutput  `pulumi:"ipv4Addresses"`
 	Location         p.StringOutput `pulumi:"location"`
 	AvailabilityZone p.StringOutput `pulumi:"availabilityZone"`
@@ -50,9 +51,10 @@ func provision(ctx *p.Context, r infra.Request) error {
 		ctx.Export("connection", p.ToSecret(cluster.Connection))
 		return nil
 	}
+	labels := p.StringMap{"managed-by": p.String("kaedectl"), "kaede-stack": p.String(r.Stack)}
 	var subnet *resource
 	if r.Provider == "hcloud" {
-		network, err := register(ctx, "hcloud", "hcloud:index/network:Network", r.Stack, p.Map{"ipRange": p.String(r.Network), "name": p.String(r.Stack), "deleteProtection": p.Bool(true)})
+		network, err := register(ctx, "hcloud", "hcloud:index/network:Network", r.Stack, p.Map{"labels": labels, "ipRange": p.String(r.Network), "name": p.String(r.Stack), "deleteProtection": p.Bool(true)})
 		if err != nil {
 			return err
 		}
@@ -75,6 +77,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 				return errors.New("missing Proxmox VM sizing")
 			}
 			store := p.String(vm.Datastore)
+			args["tags"] = p.ToStringArray([]string{"kaede-stack-" + r.Stack, "managed-by-kaedectl"})
 			args["clone"] = p.Map{"vmId": p.Int(template), "full": p.Bool(true), "nodeName": p.String(r.Region), "datastoreId": store}
 			args["cpu"] = p.Map{"cores": p.Int(vm.Cores), "sockets": p.Int(1), "type": p.String(vm.CPUType)}
 			args["memory"] = p.Map{"dedicated": p.Int(vm.MemoryMiB)}
@@ -87,6 +90,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 			args["agent"] = p.Map{"enabled": p.Bool(true)}
 		case "openstack":
 			token = "openstack:compute/instance:Instance"
+			args["metadata"] = labels
 			args["imageId"] = p.String(r.Image)
 			args["region"] = p.String(r.Region)
 			args["flavorId"] = p.String(r.Size)
@@ -98,6 +102,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 			token = "hcloud:index/server:Server"
 			firewall, _ := strconv.Atoi(r.Firewall)
 			args["location"] = p.String(n.Zone)
+			args["labels"] = labels
 			args["serverType"] = p.String(r.Size)
 			args["image"] = p.String(r.Image)
 			args["sshKeys"] = p.StringArray{p.String(r.SSHKey)}
@@ -123,6 +128,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 			observed["zone"] = node.AvailabilityZone
 			observed["interfaces"] = node.Networks
 		case "hcloud":
+			observed["ssh_address"] = node.IPv4Address
 			observed["zone"] = node.Location
 			observed["interfaces"] = node.Networks
 		}

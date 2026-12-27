@@ -761,6 +761,21 @@ the actual hosts before populating `observed.inventory`. For EKS the
 secret `connection` output stays in the stack. Verify access through the
 private endpoint independently.
 
+For Hetzner, keep the private network IP first in each node's `addresses`.
+When the operator machine cannot route to it, verify the public IPv4
+address from the encrypted inventory against the server console, then set
+`ssh_address` in that node's `observed.inventory` entry. Pin the host key
+from the console. Allow SSH from the operator's address only. K3s still
+uses the private IP for node traffic and joins. If access requires a jump
+host, run the helper on a trusted administration host attached to the
+private network and omit `ssh_address`. The helper does not read SSH
+ProxyJump configuration.
+
+For inventory reconciliation, look for `managed-by=kaedectl` and
+`kaede-stack=<stack>` on Hetzner networks and servers and in OpenStack
+instance metadata. Proxmox uses tags `managed-by-kaedectl` and
+`kaede-stack-<stack>`. Confirm IDs against the saved stack before cleanup.
+
 For a new cluster, use `kaedectl infra network --reserved 10.0.0.0/16`
 with the actual occupied LAN, VPN and cloud ranges. Add `--dual-stack`
 once during initial allocation if every node has an IPv6 address. Preserve

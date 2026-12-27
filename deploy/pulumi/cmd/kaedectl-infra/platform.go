@@ -18,8 +18,12 @@ type command struct {
 // The SSH agent stays on the operator's host. Secrets returned by K3s are
 // encrypted in state and transported to the next command exclusively on stdin.
 func remote(ctx *p.Context, node infra.Node, name, script string, stdin p.Input, after p.Resource) (*command, error) {
+	host := node.SSHAddress
+	if host == "" {
+		host = node.Addresses[0]
+	}
 	args := p.Map{
-		"connection": p.Map{"host": p.String(node.Addresses[0]), "hostKey": p.String(node.HostKey), "user": p.String(node.User)},
+		"connection": p.Map{"host": p.String(host), "hostKey": p.String(node.HostKey), "user": p.String(node.User)},
 		"create":     p.String("sudo -n sh -eu -c '" + strings.ReplaceAll(script, "'", "'\\''") + "'"),
 		"logging":    p.String("none"), "addPreviousOutputInEnv": p.Bool(false),
 	}
