@@ -667,10 +667,14 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
     await postgres_schema.execute(
         text(
             "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,"
-            "created_floor_id) VALUES (11,'remote.example',42,'remote.example',0,'other',1)"
+            "created_floor_id) VALUES (11,'remote.example',42,'remote.example',0,'other',1),"
+            "(12,'remote.example',42,'remote.example',0,'blocked',1)"
         )
     )
     await postgres_schema.execute(text("UPDATE messages SET channel_id=11 WHERE id IN (108,109)"))
+    await postgres_schema.execute(text("UPDATE messages SET channel_id=12 WHERE id=102"))
+    clock = SimpleNamespace(now=lambda tz: datetime.fromtimestamp(300, tz))
+    monkeypatch.setattr(rolling_cache, "datetime", clock)
     async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
         settings = quota_settings().model_copy(update={"domain": "local.example"})
         guild = await session.get(Guild, (42, "remote.example"))
@@ -689,6 +693,11 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
             ), batch
 
         monkeypatch.setattr(rolling_cache, "prove", prove)
+        preview = await rolling_cache.preview_batch(session, settings, guild, limits, current=True)
+        assert preview["status"] == "recovery_unverified"
+        assert attempts == [10]
+        attempts.clear()
+        clock.now = lambda tz: datetime.fromtimestamp(600, tz)
         preview = await rolling_cache.preview_batch(session, settings, guild, limits, current=True)
         token = preview["cleanup_command"].split()[-1]
         assert await rolling_cache.sweep_guild(session, settings, guild, confirm=token) == 1

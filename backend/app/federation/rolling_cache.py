@@ -69,7 +69,7 @@ async def candidates(
     limits: Limits,
     *,
     lock: bool = False,
-    skip_channel: int | None = None,
+    only_channel: int | None = None,
 ) -> list[Candidate]:
     if (
         not limits.rolling
@@ -125,8 +125,8 @@ async def candidates(
             for child in (Attachment, Poll, Reaction, MessageView)
         ),
     )
-    if skip_channel is not None:
-        query = query.where(Message.channel_id != skip_channel)
+    if only_channel is not None:
+        query = query.where(Message.channel_id == only_channel)
     cutoff = datetime.now(UTC) - timedelta(days=limits.max_days or 0)
     if not extra and not over:
         query = query.where(Message.created_at < cutoff)
@@ -242,12 +242,38 @@ async def recoverable_batch(
     batch = await candidates(session, settings, guild, limits)
     proof = await prove(session, settings, guild, batch)
     if batch and not proof and await peer_advertises(session, guild.origin_domain, CAPABILITY):
-        # A private channel can occupy the whole oldest batch. Try one other
-        # channel, even when the guild is only one message over its target.
-        skipped = batch[0].channel_id
-        alternate = await candidates(session, settings, guild, limits, skip_channel=skipped)
-        if alternate and (proof := await prove(session, settings, guild, alternate)):
-            return alternate, proof, skipped
+        # Rotate the fallback across channels, without sorting message history
+        # or issuing an unbounded number of network requests. Keep previews
+        # stable within a window. A changed batch needs fresh confirmation.
+        window = int(datetime.now(UTC).timestamp() // 300)
+        fallback = (
+            select(
+                Channel.id,
+                func.row_number().over(order_by=Channel.id).label("position"),
+                func.count().over().label("total"),
+            )
+            .where(
+                Channel.guild_id == guild.id,
+                Channel.guild_domain == guild.origin_domain,
+                Channel.origin_domain == guild.origin_domain,
+                Channel.id != batch[0].channel_id,
+                Channel.encryption_mode == "plaintext",
+                Channel.unavailable.is_(False),
+                exists().where(
+                    Message.channel_id == Channel.id,
+                    Message.channel_domain == Channel.origin_domain,
+                    Message.deleted_at.is_(None),
+                ),
+            )
+            .subquery()
+        )
+        channel = await session.scalar(
+            select(fallback.c.id).where(fallback.c.position == 1 + window % fallback.c.total)
+        )
+        if channel is not None:
+            alternate = await candidates(session, settings, guild, limits, only_channel=channel)
+            if alternate and (proof := await prove(session, settings, guild, alternate)):
+                return alternate, proof, channel
     return batch, proof, None
 
 
@@ -263,7 +289,7 @@ async def sweep_guild(
 ) -> int:
     limits = await effective_limits(session, guild)
     sequence = guild.last_event_seq
-    _, proof, skipped = await recoverable_batch(session, settings, guild, limits)
+    _, proof, channel = await recoverable_batch(session, settings, guild, limits)
     if not proof:
         return 0
     page, confirmed = proof
@@ -288,7 +314,7 @@ async def sweep_guild(
     except HTTPException:
         return 0
     eligible = set(
-        await candidates(session, settings, live, limits, lock=True, skip_channel=skipped)
+        await candidates(session, settings, live, limits, lock=True, only_channel=channel)
     )
     verified = [item for item in confirmed if item in eligible]
     if confirm is not None and confirm != cleanup_token(live, limits, verified):
