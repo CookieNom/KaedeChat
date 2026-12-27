@@ -556,6 +556,12 @@ revisions for rollback. Changes to storage, shared internal credentials,
 pool assignments or the deployment target need a separate migration. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 
+If the first Community install stops at `preflight`, correct the settings
+or mirror selection, review the plan and retry the same release and project.
+Deployment verifies that no project containers or volumes remain before
+accepting the change. Once storage starts, retry the exact saved revision.
+Never remove data volumes to bypass a failed preflight.
+
 To undo saved edits before a rollout starts, preview the deployed settings
 with `kaedectl config discard --dry-run`, then use `kaedectl config discard
 --yes`. This reselects the deployed settings and credentials, keeps both

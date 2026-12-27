@@ -133,6 +133,18 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		if err != nil {
 			return plan, err
 		}
+		if before == nil {
+			pending, e := config.ReadDeployment(o.path, true)
+			if e != nil {
+				return plan, e
+			}
+			if pending != nil {
+				target := config.Deployment{Revision: s.Revision, Profile: s.Config.Profile, Version: f.installedVersion(), Project: p.Name, Digest: p.Digest}
+				if e = p.CheckInstall(*pending, target); e != nil {
+					return plan, e
+				}
+			}
+		}
 		if oldSettings != nil {
 			previous, e := compose.Plan(oldSettings, f.community(o.path, images))
 			if e != nil {

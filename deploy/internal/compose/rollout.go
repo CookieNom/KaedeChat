@@ -90,8 +90,18 @@ func (p *Project) start(ctx context.Context, services ...string) error {
 	return p.run(ctx, "startup", args...)
 }
 
-// Install initializes a fresh project. Retry only the exact staged revision,
-// without tearing down data or recreating credentials after interruption.
+// CheckInstall allows corrected inputs only before a first install starts
+// storage. Install also checks the daemon before accepting a new revision.
+func (p *Project) CheckInstall(pending, target config.Deployment) error {
+	if pending.Phase == "preflight" && pending.Profile == "community" &&
+		pending.Project == p.Name && target.Project == p.Name &&
+		pending.ArchiveSHA256 == "" && pending.RecoverySHA256 == "" {
+		pending.Revision, pending.Digest = target.Revision, target.Digest
+	}
+	return pending.CheckInstall(target)
+}
+
+// Install initializes a fresh project.
 func (p *Project) Install(ctx context.Context, path string, d config.Deployment, local bool) error {
 	previous, err := config.ReadDeployment(path, false)
 	if err != nil {
@@ -101,9 +111,14 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 	if err != nil {
 		return err
 	}
+	correcting := false
 	if pending != nil {
 		if err := pending.CheckInstall(d); err != nil {
-			return err
+			if previous == nil && p.CheckInstall(*pending, d) == nil {
+				correcting = true
+			} else {
+				return err
+			}
 		}
 	}
 	if previous != nil {
@@ -122,15 +137,27 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 		}
 		return nil
 	}
-	if pending == nil {
+	if pending == nil || correcting {
 		out, err := p.Command(ctx, "ps", "--all", "--quiet").Output()
 		if err != nil || len(out) != 0 {
 			return errors.New("could not establish an empty Compose project")
 		}
 	}
+	if correcting {
+		// Older installers rewrote the checkpoint on every retry, even
+		// after volumes had been created. Never repurpose those volumes.
+		cmd := exec.CommandContext(ctx, "docker", "volume", "ls", "--quiet", "--filter", "label=com.docker.compose.project="+p.Name)
+		cmd.Env = p.Command(ctx).Env
+		out, err := cmd.Output()
+		if err != nil || len(out) != 0 {
+			return errors.New("cannot correct initial preflight without confirming the Compose project has no volumes")
+		}
+	}
 	checkpoint := func(phase string) error { d.Phase = phase; return d.Record(path) }
-	if err = checkpoint("preflight"); err != nil {
-		return err
+	if pending == nil || correcting {
+		if err = checkpoint("preflight"); err != nil {
+			return err
+		}
 	}
 	if !local {
 		if err = p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {

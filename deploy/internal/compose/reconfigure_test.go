@@ -194,6 +194,79 @@ func TestPreviewRotatedApplicationCredential(t *testing.T) {
 	}
 }
 
+func TestCorrectInitialPreflight(t *testing.T) {
+	s, opt := fixture(t)
+	initial, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	docker := filepath.Join(dir, "docker")
+	script := `#!/bin/sh
+case "$*" in
+  *"run --no-deps --rm -T preflight"*) exit 1 ;;
+  *"status"*) echo '{}' ;;
+esac
+`
+	write := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(docker, []byte(body), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(script)
+	ctx := context.Background()
+	if err := initial.Install(ctx, opt.ConfigPath, deployment(initial), true); !errors.Is(err, config.ErrPreflight) {
+		t.Fatal("expected failed preflight", err)
+	}
+	if err := s.Config.Set("settings.KAEDE_CADDY_HOST_PORT", "19876"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.revisionID == initial.revisionID || next.Digest == initial.Digest {
+		t.Fatal("expected changed settings")
+	}
+	target := deployment(next)
+	write("#!/bin/sh\nif [ \"$1\" = volume ]; then echo data; fi\n")
+	if err := next.Install(ctx, opt.ConfigPath, target, true); err == nil || !strings.Contains(err.Error(), "volumes") {
+		t.Fatal("ignored persistent storage", err)
+	}
+	write("#!/bin/sh\ncase \"$*\" in *status*) echo '{}' ;; esac\n")
+	if err := next.Install(ctx, opt.ConfigPath, target, true); err != nil {
+		t.Fatal(err)
+	}
+	if installed, err := config.ReadDeployment(opt.ConfigPath, false); err != nil || installed == nil || *installed != target {
+		t.Fatal("corrected deployment missing", err)
+	}
+}
+
+func TestLaterRetryPreservesStorageCheckpoint(t *testing.T) {
+	s, opt := fixture(t)
+	p, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deployment(p)
+	d.Phase = "storage-init"
+	if err := d.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", t.TempDir())
+	if err := p.Install(context.Background(), opt.ConfigPath, deployment(p), true); !errors.Is(err, config.ErrPreflight) {
+		t.Fatal(err)
+	}
+	if saved, err := config.ReadDeployment(opt.ConfigPath, true); err != nil || saved == nil || *saved != d {
+		t.Fatal("retry rewound durable checkpoint", err)
+	}
+}
+
 func TestInstallRefusesIsolatedRecovery(t *testing.T) {
 	s, opt := fixture(t)
 	p, err := Prepare(s, opt)
