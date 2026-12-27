@@ -812,6 +812,17 @@ systemd units, Helm and `/opt/kaede/cilium.tgz` on clean hosts. Pin
 Verify the nodes, firewall, address allocation and recovery facilities before
 reporting `clean_hosts`, `k3s_binary`, `cilium` and `recovery` as verified.
 
+For a new HA K3s cluster, set `request.k3s_api_ip` to a stable IPv4 address
+on an independent, redundant TCP load balancer. Forward port 6443 without
+TLS termination to healthy K3s servers. Keep this address distinct from
+node and SSH addresses and outside the pod, Service and Cilium address
+pools. Check routing from every host, including the first server, and
+confirm the balancer can forward to a single healthy backend during
+bootstrap. Record `observed.checks.api_load_balancer` as `verified` after
+these checks. The servers include this address in their certificates.
+Cilium, joins and the exported endpoint all use it. This setting does
+not migrate an existing cluster. Leave it unset for single-node installs.
+
 Only after reviewing the live preview, use `kaedectl infra apply` with the
 same input and release flags, `--approve DIGEST --yes`. The helper previews
 again and blocks changes to the approved goals. It permits creation and

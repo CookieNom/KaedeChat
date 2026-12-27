@@ -183,9 +183,20 @@ func TestHostPinAndFailureDomains(t *testing.T) {
 	in := setup(t, "bare-metal", "platform")
 	in.Request.HA = true
 	in.Observed.Inventory = append(in.Observed.Inventory, host(t, 1), host(t, 2))
+	for _, address := range []string{"", "127.0.0.1", "10.42.0.3", "10.43.0.3", in.Observed.Inventory[0].Addresses[0]} {
+		in.Request.K3sAPIIP = address
+		if _, err := in.Review(); err == nil {
+			t.Fatal("invalid HA API endpoint accepted", address)
+		}
+	}
+	in.Request.K3sAPIIP = "10.3.1.100"
+	if plan, err := in.Review(); err != nil || len(plan.Blockers) == 0 {
+		t.Fatal("unverified load balancer accepted", err)
+	}
+	in.Observed.Checks["api_load_balancer"] = Verified
 	result, err := in.Review()
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(result.Blockers) > 0 {
+		t.Fatal(err, result.Blockers)
 	}
 	raw, _ := json.Marshal(result)
 	n := &in.Observed.Inventory[2]

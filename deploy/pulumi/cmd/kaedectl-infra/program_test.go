@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"sync"
 	"testing"
@@ -132,6 +133,42 @@ func TestBootstrap(t *testing.T) {
 		if a.Name == "bootstrap-first" && (!strings.Contains(script, "flannel-backend: none") || !strings.Contains(script, "secrets-encryption: true") || !strings.Contains(script, "helm install cilium")) {
 			t.Fatal("incomplete K3s configuration")
 		}
+	}
+}
+
+func TestHARegistration(t *testing.T) {
+	in := infra.Input{Request: infra.Request{Stack: "lab", HA: true, K3sAPIIP: "10.3.1.100", PodCIDR: "10.42.0.0/16", ServiceCIDR: "10.43.0.0/16"}}
+	for i, name := range []string{"first", "second", "third", "worker"} {
+		role := "server"
+		if name == "worker" {
+			role = "agent"
+		}
+		in.Observed.Inventory = append(in.Observed.Inventory, infra.Node{Name: name, Roles: []string{role}, Addresses: []string{fmt.Sprintf("10.3.1.%d", 11+i)}})
+	}
+	m := new(monitor)
+	if err := p.RunErr(func(ctx *p.Context) error { return platform(ctx, in) }, p.WithMocks("kaede-platform", "lab", m)); err != nil {
+		t.Fatal(err)
+	}
+	seen := 0
+	for _, a := range m.resources {
+		if !strings.HasPrefix(a.Name, "join-") && a.Name != "bootstrap-first" {
+			continue
+		}
+		seen++
+		script := a.Inputs["create"].StringValue()
+		if strings.Contains(script, "tls-san: [10.3.1.100]") != (a.Name != "join-worker") {
+			t.Fatalf("wrong server certificate for %s", a.Name)
+		}
+		if a.Name == "bootstrap-first" {
+			if !strings.Contains(script, "k8sServiceHost=10.3.1.100 ") || !strings.Contains(script, "cluster-init: true") || strings.Contains(script, "server: https://") {
+				t.Fatal("unsafe first server configuration")
+			}
+		} else if !strings.Contains(script, "server: https://10.3.1.100:6443") || strings.Contains(script, "cluster-init: true") {
+			t.Fatalf("unsafe registration for %s", a.Name)
+		}
+	}
+	if seen != 4 {
+		t.Fatalf("configured %d of 4 hosts", seen)
 	}
 }
 

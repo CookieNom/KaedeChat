@@ -137,6 +137,7 @@ type Evidence struct {
 	Checks      map[string]Status `json:"checks"`
 }
 type Request struct {
+	K3sAPIIP      string      `json:"k3s_api_ip,omitempty"`
 	EKSVersion    string      `json:"eks_version,omitempty"`
 	EKSRole       string      `json:"eks_role_arn,omitempty"`
 	OperatorGroup string      `json:"operator_security_group,omitempty"`
@@ -419,6 +420,9 @@ func (i Input) Review() (Report, error) {
 		}
 		if err := r.validateAddressing(e.Inventory); err != nil {
 			return Report{}, err
+		}
+		if r.HA {
+			check("api_load_balancer", e.Checks["api_load_balancer"])
 		}
 		if r.Addressing != nil && r.Addressing.ULA != "" {
 			check("dual_stack", e.Checks["dual_stack"])

@@ -39,8 +39,7 @@ func remote(ctx *p.Context, node infra.Node, name, script string, stdin p.Input,
 	return &cmd, err
 }
 
-func bootstrap(r infra.Request, node infra.Node, primary string) string {
-	first := node.Addresses[0] == primary
+func bootstrap(r infra.Request, node infra.Node, endpoint string, first bool) string {
 	server := slices.Contains(node.Roles, "server")
 	unit := "k3s-agent"
 	pods, services, clusterID := r.Networks()
@@ -55,6 +54,9 @@ func bootstrap(r infra.Request, node infra.Node, primary string) string {
 		unit = "k3s"
 		fmt.Fprintf(&config, "cluster-cidr: %s\nservice-cidr: %s\n", pods, services)
 		config.WriteString("flannel-backend: none\ndisable-network-policy: true\ndisable-kube-proxy: true\ndisable: [traefik, servicelb]\nsecrets-encryption: true\n")
+		if r.HA {
+			fmt.Fprintf(&config, "tls-san: [%s]\n", endpoint)
+		}
 		if first && r.HA {
 			config.WriteString("cluster-init: true\n")
 		}
@@ -69,7 +71,7 @@ echo "%s  /usr/local/bin/k3s" | sha256sum -c - >/dev/null
 install -d -m 0700 /etc/rancher/k3s
 `, r.K3sSHA256)
 	if !first {
-		fmt.Fprintf(&config, "server: https://%s:6443\ntoken-file: /etc/rancher/k3s/join\n", primary)
+		fmt.Fprintf(&config, "server: https://%s:6443\ntoken-file: /etc/rancher/k3s/join\n", endpoint)
 		script += `cat > /etc/rancher/k3s/join
 chmod 0600 /etc/rancher/k3s/join
 grep -q '^K10[0-9a-f]\{64\}::' /etc/rancher/k3s/join
@@ -83,7 +85,7 @@ grep -q '^K10[0-9a-f]\{64\}::' /etc/rancher/k3s/join
 		script += fmt.Sprintf(`export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 helm install cilium /opt/kaede/cilium.tgz --namespace kube-system --set kubeProxyReplacement=true --set k8sServiceHost=%s --set k8sServicePort=6443 --set ipam.mode=kubernetes --set gatewayAPI.enabled=false --set operator.replicas=1 --set cluster.id=%d --set cluster.name=%s --set ipv6.enabled=%t --wait --timeout=10m >/dev/null
 /usr/local/bin/k3s kubectl wait node/%s --for=condition=Ready --timeout=5m >/dev/null
-`, primary, clusterID, r.Stack, dual, node.Name)
+`, endpoint, clusterID, r.Stack, dual, node.Name)
 	}
 	return script
 }
@@ -100,8 +102,11 @@ func platform(ctx *p.Context, in infra.Input) error {
 		return errors.New("missing primary server")
 	}
 	first := servers[0]
-	primary := first.Addresses[0]
-	previous, err := remote(ctx, first, "bootstrap-"+first.Name, bootstrap(in.Request, first, primary), nil, nil)
+	endpoint := first.Addresses[0]
+	if in.Request.HA {
+		endpoint = in.Request.K3sAPIIP
+	}
+	previous, err := remote(ctx, first, "bootstrap-"+first.Name, bootstrap(in.Request, first, endpoint, true), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -114,7 +119,7 @@ func platform(ctx *p.Context, in infra.Input) error {
 		if err != nil {
 			return err
 		}
-		joined, err := remote(ctx, node, "join-"+node.Name, bootstrap(in.Request, node, primary), token.Stdout, token)
+		joined, err := remote(ctx, node, "join-"+node.Name, bootstrap(in.Request, node, endpoint, false), token.Stdout, token)
 		if err != nil {
 			return err
 		}
@@ -131,6 +136,6 @@ helm upgrade cilium /opt/kaede/cilium.tgz --namespace kube-system --reuse-values
 			return err
 		}
 	}
-	ctx.Export("endpoint", p.String("https://"+primary+":6443"))
+	ctx.Export("endpoint", p.String("https://"+endpoint+":6443"))
 	return nil
 }

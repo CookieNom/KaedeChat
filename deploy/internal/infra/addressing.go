@@ -91,6 +91,16 @@ func (r Request) validateAddressing(nodes []Node) error {
 			}
 		}
 	}
+	if r.HA || r.K3sAPIIP != "" {
+		if !r.HA || !validIP(r.K3sAPIIP) || !netip.MustParseAddr(r.K3sAPIIP).Is4() {
+			return errors.New("HA bootstrap requires a separate IPv4 address for the K3s API load balancer")
+		}
+		for _, cidr := range planned {
+			if netip.MustParsePrefix(cidr).Contains(netip.MustParseAddr(r.K3sAPIIP)) {
+				return errors.New("K3s API address overlaps a workload range")
+			}
+		}
+	}
 	for _, node := range nodes {
 		if !netip.MustParseAddr(node.Addresses[0]).Is4() {
 			return errors.New("K3s bootstrap requires IPv4 node addresses")
@@ -98,7 +108,13 @@ func (r Request) validateAddressing(nodes []Node) error {
 		if a != nil && a.ULA != "" && (len(node.Addresses) < 2 || !netip.MustParseAddr(node.Addresses[1]).Is6()) {
 			return errors.New("dual stack requires an IPv6 address after each node IPv4 address")
 		}
+		if r.HA && node.SSHAddress == r.K3sAPIIP {
+			return errors.New("use a dedicated K3s API address separate from SSH")
+		}
 		for _, ip := range node.Addresses {
+			if ip == r.K3sAPIIP {
+				return errors.New("K3s API load balancer cannot be a node address")
+			}
 			for _, cidr := range planned {
 				if netip.MustParsePrefix(cidr).Contains(netip.MustParseAddr(ip)) {
 					return errors.New("node address overlaps a reserved workload range")
