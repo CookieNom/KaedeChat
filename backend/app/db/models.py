@@ -1688,6 +1688,7 @@ class MemberRole(Base):
 
 class Channel(Base, FederatedIdMixin, TimestampMixin):
     __tablename__ = "channels"
+    replica_evicted_through_id: Mapped[int | None] = mapped_column(BigInteger)
     federation_delivery: Mapped[str | None] = mapped_column(String(16))
     remote_history_reads: Mapped[bool] = mapped_column(
         Boolean, server_default=false(), nullable=False

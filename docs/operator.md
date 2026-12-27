@@ -1506,7 +1506,11 @@ charges, not average message length:
 
 When a change crosses a limit, the oldest replaceable remote messages in that
 guild are evicted locally, aiming for 5% headroom. Local messages, pins,
-bookmarks and thread starters are kept. Bulk imports skip evicted ranges.
+bookmarks and thread starters are kept. Bulk imports skip evicted ranges
+in the affected channel. Older guild-wide eviction boundaries still apply
+to every channel because earlier versions did not record which channels
+lost messages. Downgrading combines channel boundaries into one guild-wide
+boundary again.
 Readers can page back only while the authority supports interactive reads
 and authorizes the channel and reader. If cleanup frees too little, the guild pauses with
 `KAED_FED_REPLICA_QUOTA_EXCEEDED` until you raise the limit; review the

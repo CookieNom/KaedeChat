@@ -83,6 +83,7 @@ from app.federation.network import (
 from app.federation.replica_storage import (
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
+    eviction_floor,
     mark_replica_quota_paused,
     reconcile_replica_storage,
 )
@@ -1850,7 +1851,7 @@ async def _stage_history_pages(
             raise ValueError("historical channel grant changed while resuming")
         while not channel_state.complete:
             await check_import_capacity(settings)
-            cache_floor = guild.replica_evicted_through_id
+            cache_floor = eviction_floor(guild, channel)
             if cache_floor is not None and (
                 upper_bound <= cache_floor
                 or (recent_first and channel_state.next_before_id <= cache_floor)
@@ -1869,7 +1870,7 @@ async def _stage_history_pages(
             else:
                 after = max(
                     int(channel_state.next_after_id or 0),
-                    int(guild.replica_evicted_through_id or 0),
+                    int(eviction_floor(guild, channel) or 0),
                 )
                 query = {"after": str(after)}
             response = await signed_request(
@@ -1967,7 +1968,7 @@ async def _stage_history_pages(
                     timestamp_upper_bound_ms=_history_timestamp_ceiling(settings),
                     attachment_max_bytes=settings.media_max_attachment_bytes,
                 )
-                if message_id > (guild.replica_evicted_through_id or 0):
+                if message_id > (eviction_floor(guild, channel) or 0):
                     await session.execute(
                         pg_insert(GuildHistoryStagedMessage)
                         .values(
@@ -2030,7 +2031,7 @@ async def _stage_history_pages(
             if not recent_first:
                 channel_state.next_after_id = last
             if recent_first and parsed_next is not None:
-                complete = complete or parsed_next <= (guild.replica_evicted_through_id or 0)
+                complete = complete or parsed_next <= (eviction_floor(guild, channel) or 0)
             if complete:
                 channel_state.complete = True
                 await admit_replica_storage(session, settings, guild)
@@ -2572,8 +2573,27 @@ async def _merge_history_import_batch(
     guild = locked_guild
     imported = 0
     latest_by_channel: dict[tuple[int, str], int] = {}
+    floors = (
+        dict(
+            (
+                await session.execute(
+                    select(Channel.id, Channel.replica_evicted_through_id).where(
+                        Channel.guild_id == guild.id,
+                        Channel.guild_domain == guild.origin_domain,
+                        Channel.id.in_({row.channel_id for row in staged_rows}),
+                    )
+                )
+            )
+            .tuples()
+            .all()
+        )
+        if staged_rows
+        else {}
+    )
     for staged in staged_rows:
-        if staged.message_id <= (guild.replica_evicted_through_id or 0):
+        if staged.message_id <= max(
+            guild.replica_evicted_through_id or 0, floors.get(staged.channel_id) or 0
+        ):
             continue
         raw = await _revalidate_staged_history_message(
             session,

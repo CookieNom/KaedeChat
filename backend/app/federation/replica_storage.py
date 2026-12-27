@@ -4,7 +4,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import and_, delete, exists, func, select, tuple_, update
+from sqlalchemy import and_, case, delete, exists, func, select, tuple_, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
@@ -200,18 +200,33 @@ async def evict_replica_history_batch(
     if not selected:
         return False
     retained_ids = set(message_ids).intersection(selected)
-    await session.execute(
-        delete(GuildHistoryStagedMessage).where(
+    removed = await session.execute(
+        delete(GuildHistoryStagedMessage)
+        .where(
             GuildHistoryStagedMessage.message_domain == guild.origin_domain,
             GuildHistoryStagedMessage.message_id.in_(selected),
         )
+        .returning(GuildHistoryStagedMessage.channel_id, GuildHistoryStagedMessage.message_id)
     )
-    await discard_replica_messages(session, guild, retained_ids, selected[-1])
+    boundaries: dict[int, int] = {}
+    for channel_id, identifier in removed:
+        boundaries[channel_id] = max(boundaries.get(channel_id, 0), identifier)
+    await discard_replica_messages(session, guild, retained_ids, boundaries)
     return True
 
 
+def eviction_floor(guild: Guild, channel: Channel) -> int | None:
+    return (
+        max(
+            guild.replica_evicted_through_id or 0,
+            getattr(channel, "replica_evicted_through_id", None) or 0,
+        )
+        or None
+    )
+
+
 async def discard_replica_messages(
-    session: AsyncSession, guild: Guild, retained_ids: set[int], boundary: int
+    session: AsyncSession, guild: Guild, retained_ids: set[int], boundaries: dict[int, int]
 ) -> None:
     """Release charges for locked candidates and record the history gap."""
     if retained_ids:
@@ -234,18 +249,34 @@ async def discard_replica_messages(
             await session.execute(
                 delete(model).where(tuple_(model.message_id, model.message_domain).in_(refs))
             )
-        await session.execute(
-            delete(Message).where(tuple_(Message.id, Message.origin_domain).in_(refs))
+        deleted = await session.execute(
+            delete(Message)
+            .where(tuple_(Message.id, Message.origin_domain).in_(refs))
+            .returning(Message.channel_id, Message.id)
         )
-    # Cache maintenance must not manufacture a new authoritative guild version.
-    await session.execute(
-        update(Guild)
-        .where(Guild.id == guild.id, Guild.origin_domain == guild.origin_domain)
-        .values(
-            replica_evicted_through_id=max(guild.replica_evicted_through_id or 0, boundary),
-            updated_at=Guild.updated_at,
+        for channel_id, identifier in deleted:
+            boundaries[channel_id] = max(boundaries.get(channel_id, 0), identifier)
+    if boundaries:
+        # Refresh any loaded Channel objects without manufacturing a new
+        # authoritative channel timestamp.
+        updated = await session.scalars(
+            update(Channel)
+            .where(
+                Channel.guild_id == guild.id,
+                Channel.guild_domain == guild.origin_domain,
+                Channel.id.in_(boundaries),
+            )
+            .values(
+                replica_evicted_through_id=func.greatest(
+                    Channel.replica_evicted_through_id,
+                    case(boundaries, value=Channel.id),
+                ),
+                updated_at=Channel.updated_at,
+            )
+            .returning(Channel)
+            .execution_options(populate_existing=True)
         )
-    )
+        updated.all()
     await session.flush()
 
 

@@ -135,6 +135,7 @@ from app.federation.replica_storage import (
     REPLICA_REMOVALS,
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
+    eviction_floor,
     grows_replica,
     mark_replica_capacity_paused,
     mark_replica_quota_paused,
@@ -1039,10 +1040,8 @@ async def apply_guild_message_event(
             raise ValueError("guild message reference has a non-authoritative origin")
         referenced = await session.get(Message, (candidate_id, candidate_domain))
         # Authority-attested references inside the evicted prefix remain opaque.
-        evicted_reference = (
-            referenced is None
-            and guild.replica_evicted_through_id is not None
-            and candidate_id <= guild.replica_evicted_through_id
+        evicted_reference = referenced is None and candidate_id <= (
+            eviction_floor(guild, channel) or 0
         )
         if referenced is not None:
             if (referenced.channel_id, referenced.channel_domain) != (
@@ -1204,7 +1203,7 @@ async def apply_guild_message_event(
             raise ValueError("guild message create contains mutable poll results")
     if (
         stale_replay
-        and message_id <= (guild.replica_evicted_through_id or 0)
+        and message_id <= (eviction_floor(guild, channel) or 0)
         and await session.get(Message, (message_id, message_origin)) is None
     ):
         return None

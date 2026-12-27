@@ -637,7 +637,13 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
         assert unchanged["unchanged"] and "confirm" not in unchanged
 
         async def prove(session, settings, guild, batch):
-            expected = [102, 108] if guild.replica_evicted_through_id is None else [108]
+            expected = (
+                [102, 108]
+                if not await session.scalar(
+                    text("SELECT replica_evicted_through_id FROM channels WHERE id=10")
+                )
+                else [108]
+            )
             assert [item.id for item in batch] == expected
             return Page(
                 42, 10, "remote.example", 7, "local.example", "after", 101, 2, "nonce"
@@ -647,7 +653,13 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
         monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
         monkeypatch.setattr(Page, "authorize", AsyncMock())
         assert await rolling_cache.sweep(session, configured) == 1
-        assert guild.replica_evicted_through_id == 102
+        assert guild.replica_evicted_through_id is None
+        assert (
+            await session.scalar(
+                text("SELECT replica_evicted_through_id FROM channels WHERE id=10")
+            )
+            == 102
+        )
         assert (await replica_storage_usage(session, guild)).guild_bytes < before.guild_bytes
         assert list(await session.scalars(text("SELECT id FROM messages ORDER BY id"))) == [
             100,
@@ -728,6 +740,15 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
         token = preview["cleanup_command"].split()[-1]
         clock.now = lambda tz: datetime.fromtimestamp(900, tz)
         assert await rolling_cache.sweep_guild(session, settings, guild, confirm=token) == 1
+        assert guild.replica_evicted_through_id is None
+        assert list(
+            await session.execute(
+                text(
+                    "SELECT id, replica_evicted_through_id FROM channels "
+                    "WHERE id IN (10,11,12) ORDER BY id"
+                )
+            )
+        ) == [(10, None), (11, 108), (12, None)]
         assert attempts == [10, 11, 10, 11]
         assert list(
             await session.scalars(text("SELECT id FROM messages WHERE id IN (101,108)"))
@@ -773,7 +794,13 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
         assert await session.scalar(text("SELECT count(*) FROM federated_history_messages")) == 0
         assert list(await session.scalars(text("SELECT id FROM attachments"))) == [1]
         assert guild.last_event_seq == 500
-        assert guild.replica_evicted_through_id == 109
+        assert guild.replica_evicted_through_id is None
+        assert (
+            await session.scalar(
+                text("SELECT replica_evicted_through_id FROM channels WHERE id=10")
+            )
+            == 109
+        )
         assert list(await session.scalars(text("SELECT id FROM messages ORDER BY id"))) == [
             103,
             104,

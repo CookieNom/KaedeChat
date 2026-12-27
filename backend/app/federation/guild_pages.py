@@ -30,6 +30,7 @@ from app.federation.network import (
     decode_federation_response_json,
     peer_advertises,
 )
+from app.federation.replica_storage import eviction_floor
 from app.federation.replication import profile_from_user
 from app.media.service import attachments_for_messages
 
@@ -310,14 +311,13 @@ def validate_page(
 
 
 def needs_page(
-    guild: Guild,
+    boundary: int | None,
     local: list[dict[str, object]],
     direction: Direction,
     cursor: int | None,
     limit: int,
 ) -> bool:
     ids = [int(str(item["id"])) for item in local]
-    boundary = guild.replica_evicted_through_id
     if direction == "around" and cursor not in ids:
         return True
     if boundary is not None and (
@@ -390,6 +390,7 @@ async def read_gap(
             )
         )
     )
+    floor = eviction_floor(guild, channel)
     # Only an empty follow-up at a known, ready anchor is a live-end
     # probe. A snapshot can have skipped events between two stored rows.
     if (
@@ -402,12 +403,12 @@ async def read_gap(
         and not missing_anchor
         and channel.last_message_domain == guild.origin_domain
         and channel.last_message_id == cursor
-        and (guild.replica_evicted_through_id is None or cursor > guild.replica_evicted_through_id)
+        and (floor is None or cursor > floor)
     ):
         return []
     renew = mode == "selective" and direction == "latest" and channel.encryption_mode == "plaintext"
     if not (renew or had_checkpoints or missing_anchor) and not needs_page(
-        guild, local, direction, cursor, limit
+        floor, local, direction, cursor, limit
     ):
         # A short live tail can be followed by uncached history. Defer the
         # network round trip until the user explicitly scrolls back.
@@ -421,11 +422,7 @@ async def read_gap(
     if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
         if mode == "proxy":
             return unavailable([])
-        if (
-            direction == "latest"
-            and guild.replica_evicted_through_id is None
-            and channel.last_message_id is None
-        ):
+        if direction == "latest" and floor is None and channel.last_message_id is None:
             return local
         return unavailable(local)
     page = Page(
@@ -485,7 +482,7 @@ async def read_gap(
             and response.status_code == 409
             and mode != "proxy"
             and direction == "latest"
-            and guild.replica_evicted_through_id is None
+            and floor is None
             and channel.last_message_id is None
         ):
             return local
