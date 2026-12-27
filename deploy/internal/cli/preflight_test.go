@@ -95,9 +95,9 @@ func TestBackendPreflight(t *testing.T) {
 					cmd := exec.Command(python, "-B", "-c", `
 import sys
 from pathlib import Path
-from app.core import credentials
+from app.core import credential_file, credentials
 from app.core.settings import Settings, StorageSettings
-credentials.ROOT = Path(sys.argv[1])
+credential_file.ROOT = Path(sys.argv[1])
 role = sys.argv[2]
 if role == "scheduler":
     from app.scheduler import scheduler
