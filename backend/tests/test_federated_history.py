@@ -1523,6 +1523,44 @@ async def test_interactive_history_old_peer_preserves_local_rows(monkeypatch):
     assert not session.mock_calls
 
 
+@pytest.mark.asyncio
+async def test_interactive_history_live_end_is_not_a_gap(monkeypatch):
+    from app.core.types import EntityRef
+    from app.federation import guild_pages
+
+    from .test_settings import settings
+
+    capability = AsyncMock(return_value=False)
+    monkeypatch.setattr(guild_pages, "peer_advertises", capability)
+    session = AsyncMock()
+    session.scalar.return_value = True
+    guild = Guild(id=42, origin_domain="home.example", replica_evicted_through_id=90)
+    channel = Channel(id=30, last_message_id=102, last_message_domain="home.example")
+    args = (
+        session,
+        settings(),
+        guild,
+        channel,
+        SimpleNamespace(id=7, origin_domain="reader.example"),
+    )
+    latest = EntityRef("102@home.example")
+    previous = EntityRef("101@home.example")
+    tail = [{"id": "102", "origin_domain": "home.example"}]
+    assert await guild_pages.read_gap(*args, [], None, latest, None, 1) == []
+    assert await guild_pages.read_gap(*args, tail, None, previous, None, 50) == tail
+    around = [*tail, {"id": "101", "origin_domain": "home.example"}]
+    assert await guild_pages.read_gap(*args, around, None, None, latest, 3) == around
+    capability.assert_not_awaited()
+    session.scalar.return_value = False
+    with pytest.raises(HTTPException) as exc:
+        await guild_pages.read_gap(*args, [], None, latest, None, 1)
+    assert exc.value.status_code == 503
+    session.scalar.return_value = True
+    guild.replica_evicted_through_id = 101
+    page = await guild_pages.read_gap(*args, tail, None, previous, None, 50)
+    assert page[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
+
+
 async def seed_interactive_history(postgres_schema, migrate_to):
     from sqlalchemy import text
 

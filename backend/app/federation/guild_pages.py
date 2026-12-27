@@ -390,6 +390,28 @@ async def read_gap(
             )
         )
     )
+    # A short newer half is normal at the live end. In particular the web
+    # client's one-row "after" probe must return [] even for older peers.
+    # A missing anchor, an eviction inside this range or a checkpoint still
+    # requires the authority, regardless of where the local tail ends.
+    if (
+        direction in {"after", "around"}
+        and cursor is not None
+        and mode is None
+        and not had_checkpoints
+        and not missing_anchor
+        and channel.last_message_domain == guild.origin_domain
+    ):
+        ids = [int(str(item["id"])) for item in local]
+        floor = guild.replica_evicted_through_id
+        if (
+            (floor is None or min([cursor, *ids]) > floor)
+            and max([cursor, *ids]) == channel.last_message_id
+            and (
+                direction == "after" or cursor in ids and sum(i < cursor for i in ids) >= limit // 2
+            )
+        ):
+            return local
     renew = mode == "selective" and direction == "latest" and channel.encryption_mode == "plaintext"
     if not (renew or had_checkpoints or missing_anchor) and not needs_page(
         guild, local, direction, cursor, limit
