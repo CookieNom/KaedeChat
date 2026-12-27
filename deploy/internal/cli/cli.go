@@ -81,7 +81,7 @@ func exitCode(command, path string, cause error) int {
 		return 3
 	}
 	switch command {
-	case "deploy", "cutover", "upgrade", "rollback", "first-signed":
+	case "deploy", "cutover", "upgrade", "rollback", "first-signed", "update-signed":
 		pending, err := config.ReadDeployment(path, true)
 		if err != nil {
 			return 6

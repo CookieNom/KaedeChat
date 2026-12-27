@@ -39,7 +39,7 @@ func (o *options) migrate() *cobra.Command {
 	fromSetup.Flags().StringVar(&expected, "reviewed", "", "reviewed inventory fingerprint")
 	fromSetup.Flags().BoolVar(&rehearsal, "rehearsal-verified", false, "confirm isolated rehearsal and recovery verification")
 	fromSetup.Flags().BoolVar(&stopped, "old-updater-stopped", false, "confirm all old timer and cron entry points are disabled")
-	root.AddCommand(fromSetup, o.moveToKubernetes(), o.handoff(), o.fromCompose())
+	root.AddCommand(fromSetup, o.moveToKubernetes(), o.handoff(false), o.handoff(true), o.fromCompose())
 	return root
 }
 

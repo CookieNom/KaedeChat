@@ -32,3 +32,37 @@ func TestFirstSignedReleaseRejectsUnverifiedMigration(t *testing.T) {
 		t.Fatal("signed compatible path refused")
 	}
 }
+
+func TestAdoptedSignedTransition(t *testing.T) {
+	digest := fmt.Sprintf("%x", sha256.Sum256([]byte("baseline")))
+	current := adoption.Record{Release: map[string]string{
+		"legacy_job_image": "original", "migration_manifest": "baseline",
+		"version": "1.0.0", "backend": "old", "frontend": "web",
+	}}
+	previous := release.Manifest{Version: "1.0.0", MigrationSHA256: digest, QueueProtocol: 1,
+		Images: map[string]string{"backend": "old", "frontend": "web", "postgres": "db"}}
+	next := release.Manifest{Version: "1.0.1", MinimumUpgrade: "1.0.0", MigrationSHA256: digest, QueueProtocol: 1, Source: "next",
+		Images: map[string]string{"backend": "new", "frontend": "web2", "postgres": "db"},
+		Paths:  []release.MigrationPath{{Baseline: digest, Target: digest, Revisions: []string{}}}}
+	if err := adoptedTransition(&previous, &next, current); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range []func(*release.Manifest){
+		func(m *release.Manifest) { m.Version = previous.Version },
+		func(m *release.Manifest) { m.QueueProtocol++ },
+		func(m *release.Manifest) { m.Images = map[string]string{"postgres": "other"} },
+		func(m *release.Manifest) {
+			m.Paths = []release.MigrationPath{{Baseline: digest, Target: digest, Revisions: []string{"migration"}}}
+		},
+	} {
+		bad := next
+		change(&bad)
+		if adoptedTransition(&previous, &bad, current) == nil {
+			t.Fatal("unsafe adopted transition accepted")
+		}
+	}
+	current.Release["backend"] = "different"
+	if adoptedTransition(&previous, &next, current) == nil {
+		t.Fatal("drifted baseline accepted")
+	}
+}

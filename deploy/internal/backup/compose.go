@@ -214,16 +214,16 @@ func (c cluster) database(in io.Reader, out io.Writer, args ...string) error {
 func (c cluster) checkStopped() error { return c.CheckQuiesced(c.Context) }
 
 func Create(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client) (Receipt, error) {
-	return CreateWithHandoff(ctx, path, destination, recipient, offsite, stayStopped, client, nil)
+	return CreateWithHandoff(ctx, path, destination, recipient, offsite, stayStopped, client, nil, nil)
 }
 
 // CreateWithHandoff runs handoff under the same installation lock and
 // Kubernetes lease, before any stopped writer is allowed to restart.
-func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, handoff func(context.Context, Receipt) error) (Receipt, error) {
+func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
 	err := config.WithSnapshot(path, func(s *config.Snapshot) error {
 		var err error
-		receipt, err = createLocked(ctx, s, path, destination, recipient, offsite, stayStopped, client, nil, handoff)
+		receipt, err = createLocked(ctx, s, path, destination, recipient, offsite, stayStopped, client, prepare, handoff)
 		return err
 	})
 	return receipt, err

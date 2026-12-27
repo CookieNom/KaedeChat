@@ -1050,8 +1050,13 @@ and checks identity in the signed backend before changing application images.
 Storage, networking and Secret references stay in place. Leave traffic closed
 after an interruption until you reconcile the release record and workload
 state. Use `updates check --notify` with the adopted cluster for notices.
-The first signed handoff retains the old workload layout. Before installing
-another release, restore a final backup into a new native installation at
+The first signed handoff retains the old workload layout. For a later
+application-only update, use `kaedectl migrate update-signed --from-release
+OLD/release.json` with the same preview and maintenance flags, pointing
+`--release` and `--server-version` at the new version. Keep the previous
+signed bundle. This requires a compatible queue protocol, unchanged settings
+and infrastructure images, and an explicit path with no migrations.
+For changes outside that scope, restore a final backup into a new native installation at
 the same signed version and follow [verified cutover](#activating-a-verified-restore).
 Re-enable only one updater after verification.
 
