@@ -98,9 +98,9 @@ func (p project) restart(services []string) error {
 				rows = append(rows, row)
 			}
 		}
-		ready := true
+		var pending []string
 		for _, name := range services {
-			found := false
+			found, ready := false, true
 			for _, row := range rows {
 				if row.Service == name {
 					found = true
@@ -109,28 +109,38 @@ func (p project) restart(services []string) error {
 					}
 				}
 			}
-			if !found {
-				ready = false
+			if !found || !ready {
+				pending = append(pending, name)
 			}
 		}
-		if ready {
+		if len(pending) == 0 {
 			return nil
+		}
+		if !slices.Contains(pending, "api") {
+			return fmt.Errorf("check restarted services not yet ready: %s", strings.Join(pending, ", "))
 		}
 		select {
 		case <-ctx.Done():
-			return errors.New("timed out waiting for restarted Compose services")
+			return fmt.Errorf("timed out waiting for restarted services: %s", strings.Join(pending, ", "))
 		case <-time.After(time.Second):
 		}
 	}
 }
 
-func (p project) withStoppedWriters(stay bool, capture func(adapter) error) (result error) {
+func (p project) withStoppedWriters(stay bool, receipt *Receipt, before func([]string) error, capture func(adapter) error) (result error) {
 	services, err := p.running()
 	if err != nil {
 		return err
 	}
 	if !stay && !slices.Contains(services, "api") {
 		return errors.New("API already stopped, recover the installation before retrying or explicitly use --stay-stopped")
+	}
+	if !stay {
+		for _, name := range []string{"caddy", "limits", "tls"} {
+			if slices.Contains(p.Services, name) && !slices.Contains(services, name) {
+				return fmt.Errorf("edge service %s already stopped, check the source fence before recovery", name)
+			}
+		}
 	}
 	var writers, edge []string
 	for _, name := range services {
@@ -140,6 +150,11 @@ func (p project) withStoppedWriters(stay bool, capture func(adapter) error) (res
 			edge = append(edge, name)
 		default:
 			writers = append(writers, name)
+		}
+	}
+	if before != nil {
+		if err := before(slices.Concat(writers, edge)); err != nil {
+			return err
 		}
 	}
 	// A stop can partially succeed. Restore only the previously active groups
@@ -152,8 +167,10 @@ func (p project) withStoppedWriters(stay bool, capture func(adapter) error) (res
 			p.Context = ctx
 			for i := len(attempted) - 1; i >= 0; i-- {
 				if err := p.restart(attempted[i]); err != nil {
-					result = errors.Join(result, err)
-					return
+					receipt.RestartWarnings = append(receipt.RestartWarnings, fmt.Sprintf("Restart group %s: %v", strings.Join(attempted[i], ", "), err))
+					if result != nil {
+						result = errors.Join(result, err)
+					}
 				}
 			}
 		}()
@@ -256,6 +273,25 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 	return err
 }
 
+func (state Status) finish(path string, receipt Receipt, offsite string, result error) error {
+	state.RestartWarnings = receipt.RestartWarnings
+	state.State = "failed"
+	if result == nil {
+		state.SHA256 = receipt.SHA256
+		state.State = "complete"
+		now := time.Now().UTC()
+		state.Completed = &now
+		if offsite != "" {
+			result = Copy(receipt, offsite)
+			state.Copied = result == nil
+			if result != nil {
+				state.State = "copy_failed"
+			}
+		}
+	}
+	return errors.Join(result, state.record(path))
+}
+
 func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
 	err := func() (result error) {
@@ -263,23 +299,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 		if err := state.record(path); err != nil {
 			return err
 		}
-		defer func() {
-			state.State = "failed"
-			if result == nil {
-				state.SHA256 = receipt.SHA256
-				state.State = "complete"
-				now := time.Now().UTC()
-				state.Completed = &now
-				if offsite != "" {
-					result = Copy(receipt, offsite)
-					state.Copied = result == nil
-					if result != nil {
-						state.State = "copy_failed"
-					}
-				}
-			}
-			result = errors.Join(result, state.record(path))
-		}()
+		defer func() { result = state.finish(path, receipt, offsite, result) }()
 		d, err := config.ReadDeployment(path, false)
 		if err != nil || d == nil || d.Profile != s.Config.Profile || s.Revision != d.Revision {
 			return errors.New("select the matching deployed revision")
@@ -384,7 +404,10 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			return err
 		}
 		p := project{target, ctx}
-		return p.withStoppedWriters(stayStopped, capture)
+		return p.withStoppedWriters(stayStopped, &receipt, func(names []string) error {
+			state.ActiveBeforeStop = names
+			return state.record(path)
+		}, capture)
 	}()
 	return receipt, err
 }

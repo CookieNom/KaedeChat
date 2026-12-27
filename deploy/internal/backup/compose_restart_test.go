@@ -2,11 +2,13 @@ package backup
 
 import (
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -35,7 +37,17 @@ services:
       interval: 1s
       timeout: 2s
       retries: 5
-  worker: *stub
+  worker:
+    <<: *stub
+    healthcheck:
+      test: ["CMD", "false"]
+      interval: 1s
+      retries: 1
+  scheduler:
+    <<: *stub
+    entrypoint: ["sh","-ec","test ! -f /tmp/started && touch /tmp/started && exec sleep 300"]
+  limits: *stub
+  tls: *stub
   caddy: *stub
   postgres: *stub
   dragonfly: *stub
@@ -49,21 +61,66 @@ services:
 			t.Errorf("clean up %s: %v", p.Name, err)
 		}
 	}()
-	if err := p.run("create", nil, nil, "up", "--wait", "--pull", "never"); err != nil {
+	if err := p.run("create", nil, nil, "up", "-d", "--pull", "never"); err != nil {
 		t.Fatal(err)
 	}
 	if err := p.run("disable", nil, nil, "stop", "inactive"); err != nil {
 		t.Fatal(err)
 	}
 	active, err := p.running()
-	if err != nil || len(active) != 5 {
+	if err != nil || len(active) != 8 {
 		t.Fatal("unexpected initial state", active, err)
+	}
+	p.Services = slices.Clone(active)
+	root := t.TempDir()
+	file := filepath.Join(root, "kaede.yaml")
+	if err := os.MkdirAll(filepath.Join(root, ".kaede", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	var receipt Receipt
+	status := Status{Started: time.Now()}
+	err = p.withStoppedWriters(false, &receipt, nil, func(adapter) error {
+		body := []byte("synthetic archive")
+		receipt = Receipt{Path: filepath.Join(root, "set.age"), SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
+		return os.WriteFile(receipt.Path, body, 0600)
+	})
+	if err = status.finish(file, receipt, t.TempDir(), err); err != nil {
+		t.Fatal(err)
+	}
+	saved := Health(file)
+	if saved.State != "complete" || !saved.Copied || saved.SHA256 != receipt.SHA256 {
+		t.Fatal(saved)
+	}
+	for _, name := range []string{"worker", "scheduler"} {
+		if !strings.Contains(strings.Join(saved.RestartWarnings, " "), name) {
+			t.Fatal(saved)
+		}
+	}
+	active = slices.DeleteFunc(active, func(name string) bool { return name == "scheduler" })
+	live, err := p.running()
+	slices.Sort(live)
+	slices.Sort(active)
+	if err != nil || !slices.Equal(active, live) {
+		t.Fatal(live, err)
+	}
+	if err = p.run("fence", nil, nil, "stop", "tls"); err != nil {
+		t.Fatal(err)
+	}
+	if err = p.withStoppedWriters(false, &receipt, nil, func(adapter) error { t.Fatal("missing edge accepted"); return nil }); err == nil {
+		t.Fatal("missing edge accepted")
+	}
+	if err = p.run("restore", nil, nil, "start", "tls"); err != nil {
+		t.Fatal(err)
 	}
 	failure := errors.New("out of space")
 	for _, stay := range []bool{false, true} {
-		err = p.withStoppedWriters(stay, func(adapter) error { return failure })
-		if err == nil || err.Error() != failure.Error() {
+		var receipt Receipt
+		err = p.withStoppedWriters(stay, &receipt, nil, func(adapter) error { return failure })
+		if err == nil || !errors.Is(err, failure) {
 			t.Fatalf("unexpected capture or restart error: %v", err)
+		}
+		if !stay && !strings.Contains(strings.Join(receipt.RestartWarnings, " "), "worker") {
+			t.Fatal("missing unhealthy worker warning")
 		}
 		live, err := p.running()
 		slices.Sort(live)
@@ -72,7 +129,7 @@ services:
 			t.Fatalf("unexpected running services %v, %v", live, err)
 		}
 	}
-	if err = p.withStoppedWriters(false, func(adapter) error { t.Fatal("ordinary backup proceeded after stopped source"); return nil }); err == nil {
+	if err = p.withStoppedWriters(false, &Receipt{}, nil, func(adapter) error { t.Fatal("ordinary backup proceeded after stopped source"); return nil }); err == nil {
 		t.Fatal("accepted stopped source")
 	}
 }

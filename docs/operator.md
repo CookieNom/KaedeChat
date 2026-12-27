@@ -920,7 +920,11 @@ requires a dedicated namespace and a pinned target. The temporary recovery
 Job needs access to the broker PVC and permission to read its snapshot files.
 Ordinary backups require a running API and attempt to restart previously
 active workloads even if capture fails or you interrupt the command. Allow
-cleanup to finish. Use `--stay-stopped` for moves to keep writers fenced,
+cleanup to finish. Community also requires the configured edge services to
+be running. After capture it waits up to five minutes for the API, then tries
+to reopen the previously active edge even if a service failed to recover.
+Check `restart_warnings` in the receipt and diagnostics. A completed archive
+and verified copy can coexist with a service outage. Use `--stay-stopped` for moves to keep writers fenced,
 including after failure. A lost deployment lease, failed helper cleanup or
 abrupt process exit can leave services stopped. Check the edge, workloads,
 active Jobs and backup status before retrying. Never restart a fenced source

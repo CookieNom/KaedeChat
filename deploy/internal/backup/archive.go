@@ -36,9 +36,10 @@ type Manifest struct {
 	Files      map[string]checksum `json:"files"`
 }
 type Receipt struct {
-	Path     string   `json:"path"`
-	SHA256   string   `json:"sha256"`
-	Manifest Manifest `json:"manifest"`
+	RestartWarnings []string `json:"restart_warnings,omitempty"`
+	Path            string   `json:"path"`
+	SHA256          string   `json:"sha256"`
+	Manifest        Manifest `json:"manifest"`
 }
 
 func Keygen(path string) (string, error) {
@@ -166,7 +167,7 @@ func publish(path, recipient string, manifest Manifest, sources map[string]produ
 	if err = os.Link(file.Name(), path); err != nil {
 		return result, err
 	}
-	return Receipt{path, hex.EncodeToString(h.Sum(nil)), manifest}, nil
+	return Receipt{Path: path, SHA256: hex.EncodeToString(h.Sum(nil)), Manifest: manifest}, nil
 }
 
 type credentials struct{ Secrets, Quarantine map[string]string }

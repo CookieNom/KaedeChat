@@ -189,6 +189,7 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	}
 	if diagnose {
 		health := backup.Health(o.path)
+		state.Issues = append(state.Issues, health.RestartWarnings...)
 		raw, err := json.Marshal(health)
 		if err != nil {
 			return err

@@ -9,11 +9,13 @@ import (
 )
 
 type Status struct {
-	State     string     `json:"state"`
-	Started   time.Time  `json:"started"`
-	Completed *time.Time `json:"completed,omitempty"`
-	SHA256    string     `json:"sha256,omitempty"`
-	Copied    bool       `json:"independent_copy_checked"`
+	RestartWarnings  []string   `json:"restart_warnings,omitempty"`
+	ActiveBeforeStop []string   `json:"active_before_stop,omitempty"`
+	State            string     `json:"state"`
+	Started          time.Time  `json:"started"`
+	Completed        *time.Time `json:"completed,omitempty"`
+	SHA256           string     `json:"sha256,omitempty"`
+	Copied           bool       `json:"independent_copy_checked"`
 }
 
 func statusPath(path string) string {
