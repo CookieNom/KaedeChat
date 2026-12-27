@@ -21,6 +21,7 @@ import (
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	"github.com/pulumi/pulumi/sdk/v3/go/common/apitype"
+	resprop "github.com/pulumi/pulumi/sdk/v3/go/common/resource"
 	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
@@ -230,6 +231,25 @@ func reviewPlan(raw []byte, digest, backend, release string) (string, error) {
 		}
 		if !strings.HasPrefix(string(res.Goal.Type), "pulumi:") && !res.Goal.Protect {
 			return "", invalid
+		}
+		// The command provider marks connection inputs secret, giving the
+		// same host a fresh ciphertext on every preview. The request digest
+		// already binds the entire inventory (including user and host key).
+		// Join stdin is a generated token from the preceding command. Keep
+		// its dependency, the command and all other goal fields bound. Only
+		// normalize the digest copy, never the plan passed to Pulumi.
+		if res.Goal.Type == "command:remote:Command" {
+			adds := res.Goal.InputDiff.Adds
+			for _, field := range []string{"connection", "stdin"} {
+				if field == "stdin" && !strings.HasPrefix(res.Goal.Name, "join-") {
+					continue
+				}
+				envelope, _ := adds[field].(map[string]any)
+				ciphertext, _ := envelope["ciphertext"].(string)
+				if len(envelope) == 2 && envelope[resprop.SigKey] == resprop.SecretSig && ciphertext != "" {
+					envelope["ciphertext"] = ""
+				}
+			}
 		}
 		res.Seed = nil
 		res.Outputs = nil

@@ -102,3 +102,29 @@ func TestPlanPolicy(t *testing.T) {
 		t.Fatal("unprotected resource accepted")
 	}
 }
+
+func TestCommandApprovalBindsInventoryAndScriptAcrossReencryption(t *testing.T) {
+	digest := func(input, script, ciphertext, field string) string {
+		goal := map[string]any{"type": "command:remote:Command", "name": "bootstrap-node", "protect": true,
+			"inputDiff": map[string]any{"adds": map[string]any{
+				"create": script, field: map[string]any{res.SigKey: res.SecretSig, "ciphertext": ciphertext},
+			}},
+		}
+		plan, _ := json.Marshal(map[string]any{"resourcePlans": map[string]any{"node": map[string]any{"goal": goal, "steps": []string{"create"}}}})
+		d, err := reviewPlan(plan, input, "backend", "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	first := digest("inventory", "script", "one", "connection")
+	if first != digest("inventory", "script", "two", "connection") {
+		t.Fatal("approval changed on re-encryption")
+	}
+	if first == digest("changed", "script", "one", "connection") || first == digest("inventory", "changed", "one", "connection") {
+		t.Fatal("approval failed to bind host or script")
+	}
+	if digest("inventory", "script", "one", "other") == digest("inventory", "script", "two", "other") {
+		t.Fatal("unrelated secret ignored")
+	}
+}
