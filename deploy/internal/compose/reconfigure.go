@@ -24,20 +24,9 @@ func staged(path string, d config.Deployment) (*Project, error) {
 	if privateDir(root) != nil || privateDir(dir) != nil {
 		return nil, errors.New("unsafe Compose release directory")
 	}
-	entries, err := os.ReadDir(dir)
+	files, err := releaseFiles(dir, d.Digest)
 	if err != nil {
 		return nil, err
-	}
-	files := map[string][]byte{}
-	for _, e := range entries {
-		data, err := readFile(filepath.Join(dir, e.Name()))
-		if err != nil {
-			return nil, errors.New("unsafe staged Compose asset")
-		}
-		files[e.Name()] = data
-	}
-	if filesDigest(files, false) != d.Digest {
-		return nil, errors.New("staged Compose assets changed")
 	}
 	p := &Project{Name: d.Project, File: filepath.Join(dir, "compose.yaml"), YAML: files["compose.yaml"], Digest: d.Digest, configPath: path, revisionID: d.Revision, auxiliaryDigest: filesDigest(files, true)}
 	m, err := p.model()
@@ -216,4 +205,23 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 	}
 	record.Phase = ""
 	return record.Record(path)
+}
+
+func releaseFiles(dir, digest string) (map[string][]byte, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return nil, err
+	}
+	files := map[string][]byte{}
+	for _, e := range entries {
+		data, err := readFile(filepath.Join(dir, e.Name()))
+		if err != nil {
+			return nil, errors.New("unsafe staged Compose asset")
+		}
+		files[e.Name()] = data
+	}
+	if filesDigest(files, false) != digest {
+		return nil, errors.New("staged Compose assets changed")
+	}
+	return files, nil
 }

@@ -83,13 +83,11 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
 					return errors.New("Kubernetes options cannot apply to Community")
 				}
-				opts := compose.Options{ConfigPath: o.path, Images: old.Images, SubnetPool: f.subnets, PublicTLS: f.publicTLS || s.Config.PublicTLS, EdgePort: f.port, DockerGateway: f.gateway}
-				previous, err := compose.Stage(s, opts)
+				previous, err := compose.Installed(o.path, *d)
 				if err != nil {
 					return err
 				}
-				opts.Images = next.Images
-				target, err := compose.Stage(s, opts)
+				target, err := previous.StageApplication(old.Images, next.Images)
 				if err != nil {
 					return err
 				}

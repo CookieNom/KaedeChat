@@ -5,13 +5,67 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
+	"go.yaml.in/yaml/v3"
 )
+
+// StageApplication preserves the installed template and its companion files.
+// Only the two signed application image references may change. In particular,
+// a new installer must not silently replace edge rules or storage options.
+func (p *Project) StageApplication(source, target map[string]string) (*Project, error) {
+	dir := filepath.Dir(p.File)
+	files, err := releaseFiles(dir, p.Digest)
+	if err != nil {
+		return nil, err
+	}
+	var doc object
+	if err = yaml.Unmarshal(files["compose.yaml"], &doc); err != nil {
+		return nil, err
+	}
+	services, ok := doc["services"].(object)
+	if !ok || !slices.Equal(keys(services), p.Services) {
+		return nil, errors.New("invalid installed service inventory")
+	}
+	for name, item := range services {
+		svc, ok := item.(object)
+		role := name
+		switch name {
+		case "capacity", "api", "gateway", "scheduler", "preflight", "migrate", "storage-init", "photodna", "worker":
+			role = "backend"
+		case "tls":
+			role = "caddy"
+		case "limits":
+			role = "nginx"
+		default:
+			if strings.HasPrefix(name, "worker-") {
+				role = "backend"
+			}
+		}
+		if !ok || !pinned.MatchString(source[role]) || svc["image"] != source[role] || !pinned.MatchString(target[role]) || svc["pull_policy"] == "never" {
+			return nil, fmt.Errorf("installed service %s does not match the signed release", name)
+		}
+		if role != "backend" && role != "frontend" && target[role] != source[role] {
+			return nil, config.ErrMaintenance
+		}
+		svc["image"] = target[role]
+	}
+	data, err := yaml.Marshal(doc)
+	if err != nil {
+		return nil, err
+	}
+	files["compose.yaml"] = data
+	next := *p
+	next.YAML = data
+	next.Digest = filesDigest(files, false)
+	next.File = filepath.Join(filepath.Dir(dir), p.revisionID+"-"+next.Digest, "compose.yaml")
+	return stageRelease(&next, files)
+}
 
 func (p *Project) switchApplication(ctx context.Context) error {
 	var workers []string
@@ -34,8 +88,7 @@ func (p *Project) switchApplication(ctx context.Context) error {
 	return p.requireHealthy(ctx)
 }
 
-// Upgrade changes application images only. Both projects have been recreated
-// from signed image maps against the exact same saved settings. A failed
+// Upgrade changes application images only, preserving the verified project. A failed
 // migration never starts a new writer or attempts to downgrade the database.
 func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before, after config.Deployment, target *release.Manifest, baseline []byte, rollback bool) error {
 	if old.Name != p.Name || old.Name != before.Project || old.Digest != before.Digest || !slices.Equal(old.Services, p.Services) || before.Revision != after.Revision {

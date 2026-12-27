@@ -6,6 +6,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -256,5 +257,52 @@ esac
 	}
 	if d, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || d == nil || *d != after {
 		t.Fatal("rollback was not recorded", e)
+	}
+}
+
+func TestApplicationSwitchPreservesInstalledAssets(t *testing.T) {
+	s, opt := fixture(t)
+	opt.EdgePort = 19111
+	old, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Simulate a different installer template and companion file.
+	dir := filepath.Dir(old.File)
+	files, err := releaseFiles(dir, old.Digest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	files["Caddyfile"] = append(files["Caddyfile"], []byte("\n# previous installer\n")...)
+	installed := *old
+	installed.Digest = filesDigest(files, false)
+	installed.File = filepath.Join(filepath.Dir(dir), s.Revision+"-"+installed.Digest, "compose.yaml")
+	if _, err = stageRelease(&installed, files); err != nil {
+		t.Fatal(err)
+	}
+	prior, err := Installed(opt.ConfigPath, deployment(&installed))
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := maps.Clone(opt.Images)
+	images["backend"] = "backend@sha256:" + strings.Repeat("c", 64)
+	images["frontend"] = "frontend@sha256:" + strings.Repeat("d", 64)
+	if _, err := prior.StageApplication(images, opt.Images); err == nil {
+		t.Fatal("accepted wrong source images")
+	}
+	next, err := prior.StageApplication(opt.Images, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.Digest == prior.Digest || next.auxiliaryDigest != prior.auxiliaryDigest {
+		t.Fatal("application switch lost installed configuration")
+	}
+	restored, err := next.StageApplication(images, opt.Images)
+	if err != nil || restored.Digest != prior.Digest {
+		t.Fatalf("failed round trip %v", err)
+	}
+	images["postgres"] = "postgres@sha256:" + strings.Repeat("c", 64)
+	if _, err = prior.StageApplication(opt.Images, images); !errors.Is(err, config.ErrMaintenance) {
+		t.Fatal("infrastructure switch accepted", err)
 	}
 }

@@ -270,8 +270,15 @@ func Stage(current *config.Snapshot, opt Options) (*Project, error) {
 			return nil, closeErr
 		}
 	}
+	return stageRelease(p, b.files)
+}
+
+func stageRelease(p *Project, files map[string][]byte) (*Project, error) {
+	dest := filepath.Dir(p.File)
+	parent := filepath.Dir(dest)
+	var err error
 	if err = privateDir(dest); err == nil {
-		for k, expected := range b.files {
+		for k, expected := range files {
 			actual, e := readFile(filepath.Join(dest, k))
 			if e != nil || !bytes.Equal(actual, expected) {
 				return nil, errors.New("staged Compose assets changed")
@@ -286,7 +293,7 @@ func Stage(current *config.Snapshot, opt Options) (*Project, error) {
 		return nil, err
 	}
 	defer os.RemoveAll(tmp)
-	for k, v := range b.files {
+	for k, v := range files {
 		if err = os.WriteFile(filepath.Join(tmp, k), v, 0600); err != nil {
 			return nil, err
 		}

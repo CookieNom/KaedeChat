@@ -1115,7 +1115,10 @@ same `.env` and stop the old project first so its ports are free.
 Keep the installed release directory including its signed channel and
 `migrations.json`. Apply pending edits first. For a compatible application
 update, supply a verified backup of the installed revision from the past
-24 hours. Include the same target, mirror and network flags used at install.
+24 hours. Include the same target and mirror flags used at install. Community
+switches only the application images in the verified saved Compose project.
+Keep the entire `.kaede/releases` directory. Network and proxy settings stay
+as deployed, including any configuration from an earlier installer.
 
 ```sh
 kaedectl upgrade --from-release "$CURRENT/release.json" \
