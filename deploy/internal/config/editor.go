@@ -337,6 +337,11 @@ func (s *Snapshot) Retarget(profile, uid, namespace string) error {
 			put(doc, "network.cluster_uid", str(uid))
 		}
 	}
+	if copy.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
+		const token = "KAEDE_MEDIA_S3_SESSION_TOKEN"
+		remove("credentials", token)
+		delete(copy.Secrets, copy.Config.Credentials[token])
+	}
 	data, err := copy.Config.YAML()
 	if err != nil {
 		return err
@@ -345,6 +350,31 @@ func (s *Snapshot) Retarget(profile, uid, namespace string) error {
 	if err != nil {
 		return err
 	}
-	s.Config = c
+	copy.Config = c
+	if copy.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
+		local, err := New("community", copy.Config.Domain)
+		if err != nil {
+			return err
+		}
+		edits := map[string]string{}
+		for _, name := range strings.Fields("KAEDE_MEDIA_STORAGE_BACKEND KAEDE_MEDIA_PUBLIC_BASE_URL KAEDE_MEDIA_S3_ENDPOINT KAEDE_MEDIA_S3_REGION KAEDE_MEDIA_S3_ADDRESSING_STYLE KAEDE_MEDIA_S3_CREATE_BUCKETS") {
+			edits["settings."+name] = local.Config.Settings[name]
+		}
+		if err = copy.Config.SetFields(edits); err != nil {
+			return err
+		}
+		for _, name := range strings.Fields("KAEDE_MEDIA_S3_ACCESS_KEY KAEDE_MEDIA_S3_SECRET_KEY GARAGE_ADMIN_TOKEN GARAGE_RPC_SECRET") {
+			if err = copy.SetSecret(name, local.Secrets[local.Config.Credentials[name]]); err != nil {
+				return err
+			}
+		}
+	}
+	if err = copy.ValidateFeatures(); err != nil {
+		return err
+	}
+	if _, err = copy.Environment(); err != nil {
+		return err
+	}
+	s.Config, s.Secrets = copy.Config, copy.Secrets
 	return nil
 }

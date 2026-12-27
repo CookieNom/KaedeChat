@@ -580,24 +580,6 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	if err = s.Retarget(profile, uid, ns); err != nil {
 		return "", err
 	}
-	if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
-		local, err := config.New("community", s.Config.Domain)
-		if err != nil {
-			return "", err
-		}
-		edits := map[string]string{}
-		for _, name := range strings.Fields("KAEDE_MEDIA_STORAGE_BACKEND KAEDE_MEDIA_S3_ENDPOINT KAEDE_MEDIA_S3_REGION KAEDE_MEDIA_S3_ADDRESSING_STYLE KAEDE_MEDIA_S3_CREATE_BUCKETS") {
-			edits["settings."+name] = local.Config.Settings[name]
-		}
-		if err = s.Config.SetFields(edits); err != nil {
-			return "", err
-		}
-		for _, name := range strings.Fields("KAEDE_MEDIA_S3_ACCESS_KEY KAEDE_MEDIA_S3_SECRET_KEY GARAGE_ADMIN_TOKEN GARAGE_RPC_SECRET") {
-			if err = s.SetSecret(name, local.Secrets[local.Config.Credentials[name]]); err != nil {
-				return "", err
-			}
-		}
-	}
 	if err = os.Mkdir(parent, 0700); err != nil {
 		return "", err
 	}

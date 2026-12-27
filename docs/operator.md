@@ -951,7 +951,10 @@ scratch storage on its parent filesystem large enough for the decrypted
 components. It uses new volumes, verifies the original domain and keys,
 checks stored evidence, reads objects back and compares pending queue counts.
 The restored services stay isolated. External S3 objects are copied to a
-fresh bundled Garage for rehearsals. No public traffic or federation delivery
+fresh bundled Garage. Allow space for a full local copy of the objects.
+Restore replaces the S3 credentials and public media URL. Before cutover,
+configure DNS, TLS and the proxy for `media.<domain>` and verify downloads.
+No public traffic or federation delivery
 starts. Rehearse login, attachments and messaging on a private edge before
 any separately supervised cutover. Keep the original source fenced.
 

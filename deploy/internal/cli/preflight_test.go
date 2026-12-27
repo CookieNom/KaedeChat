@@ -21,18 +21,46 @@ func TestBackendPreflight(t *testing.T) {
 	if python == "" {
 		t.Skip("requires backend dependencies")
 	}
-	for _, profile := range []string{"community", "production"} {
+	for _, profile := range []string{"community", "production", "restore-s3"} {
 		t.Run(profile, func(t *testing.T) {
 			d := t.TempDir()
 			path := filepath.Join(d, "kaede.yaml")
-			if Run([]string{"init", "--profile", profile, "--config", path, "--domain", "chat.example.org", "--yes"}, io.Discard, io.Discard) != 0 {
+			roles := []string{"preflight", "api", "gateway", "worker", "scheduler", "migrate", "storage-init"}
+			if profile == "restore-s3" {
+				roles = []string{"preflight", "storage-init"}
+				source, err := config.New("community", "chat.example.org")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = source.Config.SetFields(map[string]string{
+					"settings.KAEDE_MEDIA_STORAGE_BACKEND": "s3",
+					"settings.KAEDE_MEDIA_PUBLIC_BASE_URL": "https://cdn.example.org",
+					"settings.KAEDE_MEDIA_S3_ENDPOINT":     "https://storage.example.org",
+				}); err != nil {
+					t.Fatal(err)
+				}
+				const key = "KAEDE_MEDIA_S3_SESSION_TOKEN"
+				if err = source.SetSecret(key, "temporary-session-token"); err != nil {
+					t.Fatal(err)
+				}
+				ref := source.Config.Credentials[key]
+				if err = source.Retarget("production", "test-cluster", "kaede"); err != nil {
+					t.Fatal(err)
+				}
+				if source.Config.Credentials[key] != "" || source.Secrets[ref] != "" || source.Config.Settings["KAEDE_MEDIA_PUBLIC_BASE_URL"] != "https://media.chat.example.org" {
+					t.Fatal("restore retained external storage settings")
+				}
+				if err = source.Save(path); err != nil {
+					t.Fatal(err)
+				}
+			} else if Run([]string{"init", "--profile", profile, "--config", path, "--domain", "chat.example.org", "--yes"}, io.Discard, io.Discard) != 0 {
 				t.Fatal("init failed")
 			}
 			s, err := config.Open(path)
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, role := range []string{"preflight", "api", "gateway", "worker", "scheduler", "migrate", "storage-init"} {
+			for _, role := range roles {
 				t.Run(role, func(t *testing.T) {
 					env, _, err := catalog.RoleEnvironment(role, s.Config.Settings, s.Config.Credentials)
 					if err != nil {
