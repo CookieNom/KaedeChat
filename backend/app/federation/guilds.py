@@ -189,14 +189,22 @@ HISTORY_ACCESS_MUTATION_EVENT_TYPES = frozenset(
     }
 )
 
-SNAPSHOT_NEUTRAL_GUILD_EVENTS = frozenset(
+# Structural snapshots omit these mutations. Unlike toggle events, they
+# have terminal state or a timestamp that can safely resolve a replay.
+MESSAGE_CREATIONS = frozenset({"guild.message.create", "guild.message.committed"})
+REPLAYABLE_MESSAGE_MUTATIONS = frozenset(
     {
-        "guild.message.create",
-        "guild.message.committed",
         "guild.message.update",
         "guild.message.delete",
         "guild.message.bulk_delete",
         "guild.message.purge",
+    }
+)
+
+SNAPSHOT_NEUTRAL_GUILD_EVENTS = frozenset(
+    {
+        *MESSAGE_CREATIONS,
+        *REPLAYABLE_MESSAGE_MUTATIONS,
         "guild.reaction.add",
         "guild.reaction.remove",
         "guild.reaction.clear",
@@ -1270,6 +1278,20 @@ async def apply_guild_message_event(
     if inserted is None:
         existing = await session.get(Message, (message_id, message_origin))
         if (
+            stale_replay
+            and existing is not None
+            and (
+                existing.deleted_at is not None
+                or existing.edited_at is not None
+                or existing.safety_state == "removed"
+            )
+            and (existing.author_id, existing.author_domain, existing.created_at)
+            == (author.id, author.origin_domain, created_at)
+            and (existing.channel_id, existing.channel_domain)
+            == (channel.id, channel.origin_domain)
+        ):
+            return None
+        if (
             existing is None
             or replicated_message_create_fingerprint(
                 channel_id=existing.channel_id,
@@ -1457,7 +1479,7 @@ async def apply_guild_message_event(
     raw_thread_starter = event["content"].get("thread_starter", False)
     if not isinstance(raw_thread_starter, bool):
         raise ValueError("guild message thread starter marker is invalid")
-    if channel.type in {10, 11, 12}:
+    if channel.type in {10, 11, 12} and not stale_replay:
         if raw_thread_starter:
             if channel.starter_message_id is not None and (
                 channel.starter_message_id,
@@ -3126,7 +3148,9 @@ async def _apply_message_bulk_delete_mutation(
     guild: Guild,
     content: dict[str, Any],
     context: dict[str, Any],
-) -> tuple[str, dict[str, object]]:
+    *,
+    replay: bool = False,
+) -> tuple[str, dict[str, object]] | None:
     raw_messages = content.get("messages")
     if not isinstance(raw_messages, list) or not 2 <= len(raw_messages) <= 100:
         raise ValueError("message bulk deletion references an invalid message list")
@@ -3138,6 +3162,8 @@ async def _apply_message_bulk_delete_mutation(
         raise ValueError("message bulk deletion timestamp is invalid")
     channel_ref = _event_context_channel_ref(context, "message bulk deletion")
     channel = await session.get(Channel, channel_ref)
+    if replay and channel is None:
+        return None
     if channel is None or (channel.guild_id, channel.guild_domain) != (
         guild.id,
         guild.origin_domain,
@@ -3150,21 +3176,24 @@ async def _apply_message_bulk_delete_mutation(
     )
     if any((message.channel_id, message.channel_domain) != channel_ref for message in messages):
         raise ValueError("message bulk deletion references the wrong channel")
+    if replay and all(message.deleted_at is not None for message in messages):
+        return None
     for message in messages:
         require_unprotected(message)
     active_deleted_count = 0
     for message in messages:
-        if message.deleted_at is None and (
-            channel.type not in {10, 11, 12}
-            or (message.id, message.origin_domain)
-            != (channel.starter_message_id, channel.starter_message_domain)
+        if message.deleted_at is not None:
+            continue
+        if channel.type not in {10, 11, 12} or (message.id, message.origin_domain) != (
+            channel.starter_message_id,
+            channel.starter_message_domain,
         ):
             active_deleted_count += 1
         message.content = None
         message.e2ee = None
         message.deleted_at = deleted_at
     if channel.type in {10, 11, 12}:
-        if active_deleted_count:
+        if active_deleted_count and not replay:
             channel.message_count = max(
                 0,
                 int(channel.message_count or 0) - active_deleted_count,
@@ -3541,9 +3570,12 @@ async def apply_guild_mutation_event(
         optional=True,
     )
     seq = database_snowflake(context.get("seq"), "guild sequence")
-    if seq <= locked.last_event_seq:
+    # Snapshots advance the structural sequence and include thread counts,
+    # but omit message bodies. A queued deletion can still be outstanding.
+    replay = seq <= locked.last_event_seq
+    if replay and event_type not in REPLAYABLE_MESSAGE_MUTATIONS:
         return None
-    if seq != locked.last_event_seq + 1:
+    if not replay and seq != locked.last_event_seq + 1:
         locked.sync_status = "stale"
         raise GuildSequenceGap(locked.last_event_seq + 1, seq)
     content = event.get("content")
@@ -4646,15 +4678,23 @@ async def apply_guild_mutation_event(
             )
         dispatch = {**dispatch, "user_id": str(user_ref[0]), "user_domain": user_ref[1]}
     elif event_type == "guild.message.bulk_delete":
-        dispatch_type, dispatch = await _apply_message_bulk_delete_mutation(
+        bulk_dispatch = await _apply_message_bulk_delete_mutation(
             session,
             locked,
             content,
             context,
+            replay=replay,
         )
+        if bulk_dispatch is None:
+            return None
+        dispatch_type, dispatch = bulk_dispatch
     elif event_type in {"guild.message.update", "guild.message.delete"}:
         message_ref = _event_ref(content.get("message"), "message")
         message = await session.get(Message, message_ref)
+        if replay and (
+            message is None or message.deleted_at is not None or message.safety_state == "removed"
+        ):
+            return None
         if message is not None:
             channel = await session.get(Channel, (message.channel_id, message.channel_domain))
             if channel is None or (channel.guild_id, channel.guild_domain) != (
@@ -4668,6 +4708,19 @@ async def apply_guild_mutation_event(
                 raw_message = content.get("message")
                 if not isinstance(raw_message, dict):
                     raise ValueError("message update is invalid")
+                if replay:
+                    edited = _event_datetime(
+                        raw_message.get("edited_at"), "message edit", optional=True
+                    )
+                    if edited is None or (
+                        message.edited_at is not None and edited <= message.edited_at
+                    ):
+                        return None
+                    if any(
+                        content.get(flag)
+                        for flag in ("thread_attached", "thread_detached", "announcement_published")
+                    ):
+                        return None
                 thread_attached = content.get("thread_attached", False)
                 thread_detached = content.get("thread_detached", False)
                 if (
@@ -4958,7 +5011,7 @@ async def apply_guild_mutation_event(
                     message.content = None
                     message.e2ee = None
                     message.deleted_at = deleted_at
-                if was_counted_thread_reply:
+                if was_counted_thread_reply and not replay:
                     channel.message_count = max(0, int(channel.message_count or 0) - 1)
                 if (
                     channel.type in {10, 11, 12}
@@ -5001,33 +5054,22 @@ async def apply_guild_mutation_event(
         deleted_at = _event_datetime(content.get("deleted_at"), "message purge")
         if cutoff is None or deleted_at is None:
             raise ValueError("message purge timestamps are invalid")
+        # A delayed purge must not remove messages sent after a later rejoin.
+        window = [Message.created_at >= cutoff]
+        if replay:
+            window.append(Message.created_at <= deleted_at)
         channel_ids = select(Channel.id).where(
             Channel.guild_id == locked.id, Channel.guild_domain == locked.origin_domain
         )
         affected_threads = list(
-            await session.scalars(
-                select(Channel)
-                .join(
-                    Message,
-                    (Message.channel_id == Channel.id)
-                    & (Message.channel_domain == Channel.origin_domain),
-                )
-                .where(
-                    Channel.guild_id == locked.id,
-                    Channel.guild_domain == locked.origin_domain,
-                    Channel.type.in_({10, 11, 12}),
-                    Message.author_id == author_ref[0],
-                    Message.author_domain == author_ref[1],
-                    Message.created_at >= cutoff,
-                    Message.deleted_at.is_(None),
-                    Message.safety_state.is_(None),
-                )
-                .distinct()
-            )
-        )
-        purged_thread_counts = list(
             await session.execute(
-                select(Channel, func.count(Message.id))
+                select(
+                    Channel,
+                    func.count(Message.id).filter(
+                        Message.id.is_distinct_from(Channel.starter_message_id)
+                        | Message.origin_domain.is_distinct_from(Channel.starter_message_domain)
+                    ),
+                )
                 .join(
                     Message,
                     (Message.channel_id == Channel.id)
@@ -5039,13 +5081,9 @@ async def apply_guild_mutation_event(
                     Channel.type.in_({10, 11, 12}),
                     Message.author_id == author_ref[0],
                     Message.author_domain == author_ref[1],
-                    Message.created_at >= cutoff,
+                    *window,
                     Message.deleted_at.is_(None),
                     Message.safety_state.is_(None),
-                    ~(
-                        (Message.id == Channel.starter_message_id)
-                        & (Message.origin_domain == Channel.starter_message_domain)
-                    ),
                 )
                 .group_by(Channel.id, Channel.origin_domain)
             )
@@ -5057,23 +5095,16 @@ async def apply_guild_mutation_event(
                 Message.channel_domain == locked.origin_domain,
                 Message.author_id == author_ref[0],
                 Message.author_domain == author_ref[1],
-                Message.created_at >= cutoff,
+                *window,
                 Message.deleted_at.is_(None),
                 Message.safety_state.is_(None),
             )
             .values(content=None, e2ee=None, deleted_at=deleted_at)
         )
         await session.flush()
-        purged_count_by_ref = {
-            (thread.id, thread.origin_domain): int(purged_count)
-            for thread, purged_count in purged_thread_counts
-        }
-        for thread in affected_threads:
-            thread.message_count = max(
-                0,
-                int(thread.message_count or 0)
-                - purged_count_by_ref.get((thread.id, thread.origin_domain), 0),
-            )
+        for thread, deleted_replies in affected_threads:
+            if not replay:
+                thread.message_count = max(0, int(thread.message_count or 0) - deleted_replies)
             await refresh_replicated_thread_cursor(session, thread)
         # The authority does not publish a singular message-delete dispatch for
         # a ban purge. Replicas must mirror that behavior instead of inventing
@@ -5133,6 +5164,11 @@ async def apply_guild_mutation_event(
             event,
             actor_ref,
         )
+
+    if replay:
+        # Permission generations, sync health and public guild versions
+        # already describe a later point on the authority timeline.
+        return None if event_type == "guild.message.purge" else (dispatch_type, dispatch)
 
     raw_permission_generation = context.get("permission_generation")
     if raw_permission_generation is not None:
@@ -5418,7 +5454,11 @@ async def synchronize_guild(
         await session.commit()
         return []
 
-    async def recover_from_snapshot() -> list[Message]:
+    # A structural fence rolls back even earlier pages in this transaction.
+    # Preserve only validated body changes within the existing work limits.
+    retained: list[dict[str, Any]] = []
+
+    async def recover_from_snapshot(*, replay_messages: bool = False) -> list[Message]:
         snapshot = await fetch_guild_snapshot(
             session,
             settings,
@@ -5431,13 +5471,54 @@ async def synchronize_guild(
             if remaining <= 0:
                 raise TimeoutError
             async with asyncio.timeout(remaining):
-                await apply_guild_snapshot(
+                if replay_messages and retained:
+                    await lock_terminal_room(session, "guild", guild_id, guild_origin)
+                    refs = {ref for event in retained for ref in message_attachment_refs(event)}
+                    for ref in sorted(refs, key=lambda ref: (ref[1], ref[0])):
+                        await lock_media_tombstone_ref(session, *ref)
+                restored = await apply_guild_snapshot(
                     session,
                     settings,
                     snapshot,
                     expected_origin=guild_origin,
                     expected_guild_id=guild_id,
                 )
+                if replay_messages and retained:
+                    for mutation in retained:
+                        if (
+                            database_snowflake(mutation["context"]["seq"], "guild sequence")
+                            > restored.last_event_seq
+                        ):
+                            raise ValueError("snapshot predates retained mutation")
+                        if mutation["type"] in MESSAGE_CREATIONS:
+                            # A later delete must leave a tombstone even
+                            # when the create never arrived live.
+                            context = mutation["context"]
+                            if (
+                                database_snowflake(context.get("guild_id"), "guild id"),
+                                context.get("guild_domain"),
+                            ) != (guild_id, guild_origin):
+                                raise ValueError("retained message references the wrong guild")
+                            channel_ref = guild_event_channel_ref(mutation)
+                            if channel_ref is None:
+                                raise ValueError("missing retained message channel")
+                            channel = await session.get(Channel, channel_ref)
+                            if (
+                                channel is None
+                                or channel.unavailable
+                                or channel.federation_delivery == "proxy"
+                            ):
+                                continue
+                            await apply_guild_message_event(session, settings, restored, mutation)
+                        else:
+                            await apply_guild_mutation_event(session, settings, restored, mutation)
+                    await admit_replica_storage(
+                        session,
+                        settings,
+                        restored,
+                        growing=any(event["type"] in MESSAGE_CREATIONS for event in retained),
+                        removals_only=all(event["type"] in REPLICA_REMOVALS for event in retained),
+                    )
         except FederationReplicaQuotaExceeded as exc:
             return await pause_for_quota(exc)
         except (FederationIdentityQuotaExceeded, FederationInstanceQuotaExceeded) as exc:
@@ -5454,7 +5535,7 @@ async def synchronize_guild(
             return []
         return []
 
-    async def quarantine_and_recover() -> list[Message]:
+    async def quarantine_and_recover(*, replay_messages: bool = False) -> list[Message]:
         # An event applier may have changed several rows before rejecting the
         # event. Roll the page back completely, persist the quarantine marker,
         # then start the independently verifiable snapshot transaction.
@@ -5471,7 +5552,7 @@ async def synchronize_guild(
             quarantined.sync_error = None
         await session.commit()
         try:
-            return await recover_from_snapshot()
+            return await recover_from_snapshot(replay_messages=replay_messages)
         except Exception:
             await session.rollback()
             quarantined = await session.get(Guild, (guild_id, guild_origin))
@@ -5491,6 +5572,7 @@ async def synchronize_guild(
     total_events = 0
     total_bytes = 0
     advertised_latest = guild.last_event_seq
+    fence_cursor: int | None = None
     for _page in range(MAX_GUILD_SYNC_PAGES):
         remaining_time = deadline - time.monotonic()
         remaining_bytes = MAX_GUILD_SYNC_BYTES - total_bytes
@@ -5498,14 +5580,14 @@ async def synchronize_guild(
             return await quarantine_and_recover()
         if remaining_bytes <= 0:
             return await quarantine_and_recover()
-        page_start_seq = guild.last_event_seq
+        page_start_seq = guild.last_event_seq if fence_cursor is None else fence_cursor
         response = await signed_request(
             session,
             settings,
             "GET",
             guild_origin,
             f"/_kaede/v1/guilds/{guild_id}/events",
-            query={"after_seq": str(guild.last_event_seq)},
+            query={"after_seq": str(page_start_seq)},
             request_timeout=min(10.0, remaining_time),
             max_response_bytes=remaining_bytes,
         )
@@ -5538,7 +5620,7 @@ async def synchronize_guild(
         if terminal_receipt is not None or live_guild is None:
             return []
         guild = live_guild
-        requires_snapshot = False
+        requires_snapshot = fence_cursor is not None
         try:
             payload = decode_federation_response_json(response)
             if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
@@ -5565,7 +5647,30 @@ async def synchronize_guild(
                 )
                 event = envelope.model_dump(mode="json")
                 validated_events.append(event)
+                if (
+                    event["type"] in REPLAYABLE_MESSAGE_MUTATIONS
+                    or event["type"] in MESSAGE_CREATIONS
+                ):
+                    retained.append(event)
                 page_attachment_refs.update(message_attachment_refs(event))
+            # Continue through later pages even after a structural fence.
+            # Never write this fetch cursor into the replica before recovery.
+            if requires_snapshot or any(guild_event_requires_snapshot(e) for e in validated_events):
+                requires_snapshot = True
+                for expected, event in enumerate(validated_events, start=page_start_seq + 1):
+                    context = event["context"]
+                    if (
+                        database_snowflake(context["seq"], "guild sequence") != expected
+                        or database_snowflake(context["guild_id"], "guild id") != guild_id
+                        or context["guild_domain"] != guild_origin
+                        or expected > latest_seq
+                    ):
+                        raise ValueError("inconsistent fenced event page")
+                fence_cursor = page_start_seq + len(validated_events)
+                if page_start_seq < fence_cursor < latest_seq:
+                    continue
+                validated_events = []
+                page_attachment_refs.clear()
             for attachment_id, attachment_domain in sorted(
                 page_attachment_refs, key=lambda ref: (ref[1], ref[0])
             ):
@@ -5573,23 +5678,17 @@ async def synchronize_guild(
             for event in validated_events:
                 growing = growing or grows_replica(event["type"], event["content"])
                 removals_only = removals_only and event["type"] in REPLICA_REMOVALS
-                if event.get("type") in {"guild.message.create", "guild.message.committed"}:
+                if event.get("type") in MESSAGE_CREATIONS:
                     message = await apply_guild_message_event(session, settings, guild, event)
                     if message is not None:
                         applied.append(message)
                 elif event.get("type") == "guild.member.add":
                     await apply_guild_member_event(session, settings, guild, event)
                 elif event.get("type") == "guild.event.redacted":
-                    if guild_event_requires_snapshot(event):
-                        requires_snapshot = True
-                        break
                     checkpoint = await apply_guild_redaction_event(session, guild, event)
                     if checkpoint is not None:
                         applied.append(checkpoint)
                 elif event.get("type") in GUILD_MUTATION_EVENT_TYPES:
-                    if guild_event_requires_snapshot(event):
-                        requires_snapshot = True
-                        break
                     await apply_guild_mutation_event(session, settings, guild, event)
                 else:
                     raise ValueError("guild gap fill returned an unsupported event type")
@@ -5607,7 +5706,7 @@ async def synchronize_guild(
         ):
             return await quarantine_and_recover()
         if requires_snapshot:
-            return await quarantine_and_recover()
+            return await quarantine_and_recover(replay_messages=True)
         if guild.last_event_seq >= latest_seq:
             guild.sync_status = "ready"
             guild.unavailable = False

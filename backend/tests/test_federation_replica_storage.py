@@ -1101,3 +1101,224 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     assert departed["content"] == {"original_type": "guild.message.create"}
     member = SimpleNamespace(joined_at=datetime.now(UTC))
     assert await deliver(webhook) == departed
+
+
+@pytest.mark.asyncio
+async def test_snapshot_does_not_swallow_queued_moderation(postgres_schema, migrate_to):
+    from datetime import timedelta
+
+    from sqlalchemy import text
+
+    from app.federation.guilds import apply_guild_mutation_event
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    domain = "remote.example"
+    now = datetime.now(UTC)
+    # The structural snapshot already includes the surviving thread count.
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,"
+            "type,name,created_floor_id) "
+            "VALUES (11,'remote.example',42,'remote.example',0,'parent',1)"
+        )
+    )
+    await postgres_schema.execute(
+        text(
+            "UPDATE channels SET type=11,parent_id=11,parent_domain='remote.example',"
+            "owner_id=99,owner_domain='remote.example',archived=false,locked=false,"
+            "auto_archive_duration=60,archive_timestamp=now(),last_activity_at=now(),"
+            "message_count=2,total_message_sent=11,member_count=1 WHERE id=10"
+        )
+    )
+    await postgres_schema.execute(
+        text("UPDATE messages SET created_at=:future WHERE id=110"),
+        {"future": now + timedelta(seconds=5)},
+    )
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        guild = await session.get(Guild, (42, domain))
+        assert guild is not None
+        guild.last_event_seq = 22
+        guild.next_event_seq = 23
+        guild.permission_generation = 4
+        guild.sync_status = "stale"
+        settings = quota_settings()
+
+        def ref(number):
+            return {"id": str(number), "origin_domain": domain}
+
+        async def apply(seq, kind, **content):
+            return await apply_guild_mutation_event(
+                session,
+                settings,
+                guild,
+                {
+                    "type": "guild.message." + kind,
+                    "ts": int(now.timestamp() * 1000),
+                    "actor": {"id": "99", "domain": domain},
+                    "context": {
+                        "guild_id": "42",
+                        "guild_domain": domain,
+                        "seq": str(seq),
+                        "channel_id": "10",
+                        "channel_domain": domain,
+                        "permission_generation": "2",
+                    },
+                    "content": content,
+                },
+            )
+
+        edit = ref(102) | {
+            "content": "corrected",
+            "flags": 0,
+            "edited_at": now.isoformat(),
+            "channel_id": "10",
+            "channel_domain": domain,
+        }
+        assert await apply(14, "update", message=edit)
+        assert not await apply(
+            13,
+            "update",
+            message=edit
+            | {"content": "older", "edited_at": (now - timedelta(seconds=1)).isoformat()},
+        )
+        await session.flush()
+        assert (
+            await session.scalar(text("SELECT content FROM messages WHERE id=102")) == "corrected"
+        )
+        assert await apply(15, "delete", message=ref(102), deleted_at=now.isoformat())
+        assert not await apply(14, "update", message=edit)
+        assert not await apply(15, "delete", message=ref(102), deleted_at=now.isoformat())
+        assert await apply(
+            16, "bulk_delete", messages=[ref(100), ref(101)], deleted_at=now.isoformat()
+        )
+        await session.flush()
+        assert (
+            await session.scalar(
+                text(
+                    "SELECT count(*) FROM messages WHERE id BETWEEN 100 AND 102 "
+                    "AND content IS NULL AND deleted_at IS NOT NULL"
+                )
+            )
+            == 3
+        )
+        await apply(
+            18,
+            "purge",
+            author=ref(99),
+            created_after=(now - timedelta(days=1)).isoformat(),
+            deleted_at=now.isoformat(),
+        )
+        assert list(
+            await session.scalars(
+                text("SELECT id FROM messages WHERE deleted_at IS NULL ORDER BY id")
+            )
+        ) == [103, 110]
+        assert await session.scalar(text("SELECT message_count FROM channels WHERE id=10")) == 2
+        assert (
+            guild.last_event_seq,
+            guild.next_event_seq,
+            guild.permission_generation,
+            guild.sync_status,
+        ) == (22, 23, 4, "stale")
+
+
+@pytest.mark.asyncio
+async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
+    postgres_schema, migrate_to, monkeypatch
+):
+    import httpx
+    from sqlalchemy import text
+
+    from app.core.snowflake import EPOCH_MS
+    from app.federation import guilds
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    domain = "remote.example"
+
+    def event(seq, kind, **extra):
+        return {
+            "type": "guild." + kind,
+            "actor": {"id": "99", "domain": domain},
+            "context": {
+                "guild_id": "42",
+                "guild_domain": domain,
+                "seq": str(seq),
+                "channel_id": "10",
+                "channel_domain": domain,
+                **extra,
+            },
+            "content": {
+                "message": {"id": str(99 + seq), "origin_domain": domain},
+                "deleted_at": datetime.now(UTC).isoformat(),
+            },
+        }
+
+    created = datetime.fromtimestamp(EPOCH_MS / 1000, UTC)
+    create = event(4, "message.create")
+    create["ts"] = EPOCH_MS
+    create["content"] = {
+        "author": {"id": "99", "origin_domain": domain, "username": "owner"},
+        "message": {
+            "id": "112",
+            "origin_domain": domain,
+            "channel_id": "10",
+            "channel_domain": domain,
+            "author_id": "99",
+            "author_domain": domain,
+            "content": "during snapshot",
+            "flags": 0,
+            "created_at": created.isoformat(),
+        },
+    }
+    deleted = event(5, "message.delete")
+    deleted["content"]["message"]["id"] = "112"
+    pages = [
+        [event(1, "message.delete")],
+        [
+            event(2, "role.update", snapshot_required=True),
+            event(3, "message.delete"),
+            create,
+        ],
+        [deleted],
+    ]
+
+    async def validated(_session, _settings, origin, raw, **kwargs):
+        assert origin == domain
+        return SimpleNamespace(model_dump=lambda **kwargs: raw)
+
+    async def snapshot(session, *args, **kwargs):
+        row = await session.get(Guild, (42, domain))
+        row.last_event_seq = 5
+        row.next_event_seq = 6
+        row.sync_status = "ready"
+        row.unavailable = False
+        return row
+
+    monkeypatch.setattr(
+        guilds,
+        "signed_request",
+        AsyncMock(
+            side_effect=[
+                httpx.Response(200, json={"latest_seq": "5", "events": page}) for page in pages
+            ]
+        ),
+    )
+    monkeypatch.setattr(guilds, "validated_event_envelope", validated)
+    monkeypatch.setattr(
+        guilds, "fetch_guild_snapshot", AsyncMock(return_value={"snapshot_seq": "5"})
+    )
+    monkeypatch.setattr(guilds, "apply_guild_snapshot", snapshot)
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        guild = await session.get(Guild, (42, domain))
+        assert await guilds.synchronize_guild(session, quota_settings(), guild) == []
+        assert list(
+            await session.scalars(
+                text("SELECT id FROM messages WHERE deleted_at IS NOT NULL ORDER BY id")
+            )
+        ) == [100, 102, 112]
+        assert (
+            await guilds.apply_guild_message_event(session, quota_settings(), guild, create) is None
+        )
+        assert guild.last_event_seq == 5 and guild.sync_status == "ready"
