@@ -234,14 +234,16 @@ async def delivery_envelope(
         # Webhook execution can outlive its creator's membership. Subscribers
         # require a member author for a checkpoint. Keep a plain redaction
         # when that binding is no longer available.
-        member_author = not raw.get("webhook") or await session.get(
-            GuildMember,
-            (
-                guild_id,
-                settings.domain,
-                database_snowflake(raw.get("author_id"), "author"),
-                raw.get("author_domain"),
-            ),
+        member_author = not raw.get("webhook") or bool(
+            await session.get(
+                GuildMember,
+                (
+                    guild_id,
+                    settings.domain,
+                    database_snowflake(raw.get("author_id"), "author"),
+                    raw.get("author_domain"),
+                ),
+            )
         )
         if not raw.get("e2ee") and not content.get("e2ee_control") and member_author:
             notice["checkpoint"] = {key: raw[key] for key in CHECKPOINT_FIELDS if key in raw}
