@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      rehearse_server_images:
+        description: Build, smoke test and scan both Linux server architectures without publishing
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       reuse_main:
@@ -30,6 +35,30 @@ env:
   RUST_VERSION: "1.97.1"
 
 jobs:
+  rehearse-server-images:
+    if: github.event_name == 'workflow_dispatch' && inputs.rehearse_server_images
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069
+      - id: images
+        run: bash .github/scripts/server-images.sh rehearse
+      - uses: ./.github/actions/server-image-scan
+        with:
+          backend: ${{ steps.images.outputs.backend }}
+          frontend: ${{ steps.images.outputs.frontend }}
+        env:
+          TRIVY_IMAGE_SRC: docker
+
   windows-credential-store:
     runs-on: windows-2025
     timeout-minutes: 10

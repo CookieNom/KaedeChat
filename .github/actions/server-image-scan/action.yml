@@ -1,0 +1,47 @@
+name: Scan server runtime images
+description: Require OS and language inventory and reject high and critical findings.
+inputs:
+  backend:
+    description: Backend runtime image
+    required: true
+  frontend:
+    description: Frontend runtime image
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+      if: ${{ !cancelled() }}
+      with:
+        image-ref: ${{ inputs.backend }}
+        format: json
+        output: backend-scan.json
+        list-all-pkgs: true
+        severity: HIGH,CRITICAL
+        exit-code: "1"
+    - uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
+      if: ${{ !cancelled() }}
+      with:
+        image-ref: ${{ inputs.frontend }}
+        format: json
+        output: frontend-scan.json
+        list-all-pkgs: true
+        severity: HIGH,CRITICAL
+        exit-code: "1"
+    - name: Confirm OS and language packages were scanned
+      shell: bash
+      run: |
+        for role in backend frontend; do
+          jq -e '.Results as $results | all(["os-pkgs", "lang-pkgs"][]; . as $class |
+            any($results[]; .Class == $class and (.Packages | length) > 0))' "$role-scan.json"
+        done
+    - name: Report affected packages
+      if: always()
+      shell: bash
+      run: |
+        for report in backend-scan.json frontend-scan.json; do
+          if [[ -f "$report" ]]; then
+            echo "$report"
+            jq -r '.Results[]?.Vulnerabilities[]? | [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' "$report"
+          fi
+        done

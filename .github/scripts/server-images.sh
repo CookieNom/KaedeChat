@@ -7,18 +7,27 @@ platform_check() {
     (index("amd64") != null and index("arm64") != null)' >/dev/null
 }
 case "$1" in
-  native)
+  native|rehearse)
     case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 2 ;; esac
-    mkdir -p refs
+    if [[ "$1" == native ]]; then
+      mkdir -p refs
+      version=${GITHUB_REF_NAME#server-v}
+    else
+      version=0.0.0
+    fi
     for role in frontend backend; do
-      name="ghcr.io/cookienom/kaedechat/$role"
-      tag="$name:$GITHUB_REF_NAME-$arch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-      docker buildx build --platform "linux/$arch" --target runtime --push \
-        --sbom=true --provenance=mode=max --metadata-file metadata.json \
-        --build-arg "KAEDE_SOFTWARE_VERSION=${GITHUB_REF_NAME#server-v}" -t "$tag" "$role"
-      pin="$name@$(jq -er '."containerimage.digest"' metadata.json)"
-      echo "$pin" > "refs/$role-$arch"
-      docker pull "$pin"
+      build=(docker buildx build --platform "linux/$arch" --target runtime --build-arg "KAEDE_SOFTWARE_VERSION=$version")
+      if [[ "$1" == native ]]; then
+        name="ghcr.io/cookienom/kaedechat/$role"
+        tag="$name:$GITHUB_REF_NAME-$arch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        "${build[@]}" --push --sbom=true --provenance=mode=max --metadata-file metadata.json -t "$tag" "$role"
+        pin="$name@$(jq -er '."containerimage.digest"' metadata.json)"
+        echo "$pin" > "refs/$role-$arch"
+        docker pull "$pin"
+      else
+        pin="kaede-rehearsal-$role:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+        "${build[@]}" --load -t "$pin" "$role"
+      fi
       if [[ "$role" == backend ]]; then
         docker run --rm --network none "$pin" ffmpeg -version
         docker run --rm --network none "$pin" python -c '
@@ -27,7 +36,7 @@ assert os.environ["KAEDE_SOFTWARE_VERSION"] == sys.argv[1]
 assert pyvips.Image.black(4, 4).pngsave_buffer().startswith(b"\x89PNG")
 assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
 assert callable(rembg.remove)
-' "${GITHUB_REF_NAME#server-v}"
+' "$version"
       else
         docker run --rm --network none "$pin" caddy validate --config /etc/caddy/Caddyfile
       fi

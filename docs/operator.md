@@ -659,6 +659,11 @@ pinned reference. Review every digest change before renewing the approval.
 Copies go to `ghcr.io/cookienom/kaedechat-upstream` and preserve the
 original index digest.
 
+To check server images before tagging, run CI manually on the candidate branch
+and enable `rehearse_server_images`. The two Linux runners build version
+`0.0.0`, run the release smoke tests and scan their local images. This
+check skips registry pushes, signing and publication.
+
 Update Linux Pulumi executable versions and archive checksums in
 `deploy/pulumi/archives.json` together with `deploy/internal/infra/records.go`.
 The native release jobs compare the helper's required files with both sets
