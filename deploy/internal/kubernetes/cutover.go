@@ -166,11 +166,12 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 					}
 					checked = true
 				}
-				if err := c.write(op, "create", desired[r]); err != nil {
-					return err
-				}
-				if r.Kind == "Deployment" {
+				created, err := c.createRestored(op, desired[r])
+				if created && r.Kind == "Deployment" {
 					started = append(started, r)
+				}
+				if err != nil {
+					return err
 				}
 				if r.Kind == "Deployment" || r.Kind == "StatefulSet" {
 					if err := c.wait(op, r); err != nil {
@@ -181,7 +182,7 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 			if !checked {
 				return errors.New("missing recovered application edge")
 			}
-			if err := c.write(op, "create", c.record("kaede-release", record)); err != nil {
+			if _, err := c.createRestored(op, c.record("kaede-release", record)); err != nil {
 				return err
 			}
 			d.Phase, d.NamespaceUID, d.ArchiveSHA256, d.RecoverySHA256 = "", "", "", ""

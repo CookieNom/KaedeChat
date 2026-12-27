@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"os/exec"
 	"slices"
 	"sort"
@@ -278,6 +279,66 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 	})
 }
 
+// createRestored preserves create-only semantics even if another resource
+// appears after the preview. For mutable workloads, kubectl migrates the
+// saved create configuration to server-side apply on the first apply.
+// Without that migration, the Update manager conflicts on future upgrades
+// even if both operations use the same manager name. Never annotate Secrets.
+func (c *Client) createRestored(ctx context.Context, obj Object) (bool, error) {
+	kind, _ := obj["kind"].(string)
+	meta, _ := obj["metadata"].(Object)
+	name, _ := meta["name"].(string)
+	if kind != "Deployment" && kind != "StatefulSet" && !(kind == "ConfigMap" && name == "kaede-release") {
+		err := c.write(ctx, "create", obj)
+		return err == nil, err
+	}
+	if err := c.verify(ctx); err != nil {
+		return false, err
+	}
+	raw, err := json.Marshal(obj)
+	if err != nil {
+		return false, err
+	}
+	uid, err := c.run(ctx, raw, "create", "--field-manager=kaede", "--save-config", "-f", "-", "-o", "jsonpath={.metadata.uid}")
+	if err != nil {
+		return false, fmt.Errorf("create restored %s/%s: %w", kind, name, err)
+	}
+	if len(uid) == 0 {
+		return true, errors.New("cannot identify created recovery object")
+	}
+	pinned := maps.Clone(obj)
+	pinned["metadata"] = maps.Clone(meta)
+	pinned["metadata"].(Object)["uid"] = string(uid)
+	if err := c.write(ctx, "apply", pinned); err != nil {
+		return true, err
+	}
+	// Older clients can return success while retaining the conflicting owner.
+	fields, err := c.run(ctx, nil, "get", kind, name, "--show-managed-fields", "-o", "json")
+	var live struct {
+		Metadata struct {
+			UID           string
+			ManagedFields []struct{ Manager, Operation, Subresource string }
+		}
+	}
+	if err != nil || json.Unmarshal(fields, &live) != nil || live.Metadata.UID != string(uid) {
+		return true, errors.New("cannot verify recovered field ownership")
+	}
+	applied := false
+	for _, entry := range live.Metadata.ManagedFields {
+		if entry.Manager != "kaede" || entry.Subresource != "" {
+			continue
+		}
+		if entry.Operation != "Apply" {
+			return true, fmt.Errorf("kubectl did not migrate %s/%s ownership", kind, name)
+		}
+		applied = true
+	}
+	if !applied {
+		return true, fmt.Errorf("missing field ownership on %s/%s", kind, name)
+	}
+	return true, nil
+}
+
 func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load func(context.Context, func() error) error) error {
 	objects, err := index(c.target.Namespace, items)
 	if err != nil {
@@ -321,7 +382,7 @@ func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load 
 			if objects[r] == nil {
 				return fmt.Errorf("missing %s", name)
 			}
-			if err := c.write(op, "create", objects[r]); err != nil {
+			if _, err := c.createRestored(op, objects[r]); err != nil {
 				return err
 			}
 			return c.wait(op, r)

@@ -17,7 +17,7 @@ import (
 
 // Simulate the API, including server dry runs, without a kubeconfig or daemon.
 func TestVerifiedCutover(t *testing.T) {
-	for _, failure := range []string{"namespace", "data", "scanner", ""} {
+	for _, failure := range []string{"namespace", "data", "scanner", "ownership", ""} {
 		t.Run("failure-"+failure, func(t *testing.T) {
 			path := filepath.Join(t.TempDir(), "kaede.yaml")
 			s, e := config.New("production", "chat.example.org")
@@ -88,7 +88,21 @@ func TestVerifiedCutover(t *testing.T) {
 					return nil, nil
 				case "apply":
 					if !slices.Contains(args, "--dry-run=server") {
-						t.Fatal("unexpected mutation")
+						var obj Object
+						if json.Unmarshal(raw, &obj) != nil {
+							t.Fatal("invalid apply")
+						}
+						meta := obj["metadata"].(Object)
+						r := Resource{obj["kind"].(string), meta["name"].(string)}
+						if resources[r] == nil || meta["uid"] != "created-"+r.Name || slices.Contains(args, "--force-conflicts") {
+							t.Fatal("unprotected recovery write", r)
+						}
+						op := "Apply"
+						if failure == "ownership" && r.Name == "api" {
+							op = "Update"
+						}
+						meta["managedFields"] = []Object{{"operation": op, "manager": "kaede"}}
+						resources[r]["metadata"] = meta
 					}
 					return raw, nil
 				case "create", "replace":
@@ -116,6 +130,12 @@ func TestVerifiedCutover(t *testing.T) {
 					n := spec["replicas"]
 					obj["status"] = Object{"readyReplicas": n, "availableReplicas": n, "updatedReplicas": n, "replicas": n, "conditions": []Object{{"type": "Complete", "status": "True"}}}
 					resources[r] = obj
+					if slices.Contains(args, "--save-config") {
+						if r.Kind == "Secret" {
+							t.Fatal("copied secret data into annotation")
+						}
+						return []byte("created-" + name), nil
+					}
 					return nil, nil
 				case "delete":
 					events = append(events, "delete "+args[2])
@@ -126,6 +146,7 @@ func TestVerifiedCutover(t *testing.T) {
 					}
 					return json.Marshal(map[string]string{"schema": strings.Repeat("0", 64), "migration_manifest": "{}"})
 				case "scale":
+					events = append(events, "stop "+args[1])
 					return nil, nil
 				}
 				return nil, errors.New("unexpected request")
@@ -144,7 +165,10 @@ func TestVerifiedCutover(t *testing.T) {
 				if failure == "scanner" && !errors.Is(err, config.ErrRecovery) {
 					t.Fatal(err)
 				}
-				if failure != "scanner" && slices.Contains(events, "delete recovery-only") {
+				if failure == "ownership" && (!errors.Is(err, config.ErrRecovery) || !slices.Contains(events, "stop deployment/api")) {
+					t.Fatal("unfenced workload", err, events)
+				}
+				if failure != "scanner" && failure != "ownership" && slices.Contains(events, "delete recovery-only") {
 					t.Fatal("opened before verification")
 				}
 				return
