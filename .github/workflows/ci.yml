@@ -684,7 +684,7 @@ jobs:
             -e KAEDE_DOMAIN=ci.localhost \
             -e KAEDE_EDGE_SECRET=ci-edge-secret \
             -e KAEDE_PROXY_SECRET=ci-proxy-secret \
-            caddy:2.11.4-alpine caddy adapt --config /etc/caddy/Caddyfile --validate > /dev/null
+            caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 caddy adapt --config /etc/caddy/Caddyfile --validate > /dev/null
       - run: sh deploy/tests/test_caddy_routes.sh
       - run: make auto-update-check
 

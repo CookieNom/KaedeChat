@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 FROM ghcr.io/astral-sh/uv:0.11.8 AS uv
-FROM python:3.12.13-slim AS tooling
+FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS tooling
 COPY --from=uv /uv /uvx /bin/
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ffmpeg libvips42 util-linux \
@@ -23,7 +23,7 @@ COPY pyproject.toml uv.lock ./
 COPY app app
 RUN uv sync --locked --no-dev --no-editable
 
-FROM python:3.12.13-slim AS runtime
+FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ffmpeg libvips42 util-linux \
     && rm -rf /var/lib/apt/lists/*

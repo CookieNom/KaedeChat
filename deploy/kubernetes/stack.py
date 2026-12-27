@@ -26,7 +26,7 @@ IMAGES = {
     "garage": "dxflrs/garage:v2.3.0",
     "clamav": "clamav/clamav:1.5.3",
     "meilisearch": "getmeili/meilisearch:v1.51.0",
-    "caddy": "caddy:2.11.4-alpine",
+    "caddy": "caddy:2.11.9-alpine",
     "livekit": "livekit/livekit-server:v1.13.3",
     "prometheus": "prom/prometheus:v3.13.1",
     "grafana": "grafana/grafana:13.1.0",

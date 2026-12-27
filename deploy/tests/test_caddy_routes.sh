@@ -7,7 +7,7 @@ docker run --rm --network=none \
   -e KAEDE_DOMAIN=ci.localhost \
   -e KAEDE_EDGE_SECRET=synthetic-edge-credential \
   -e KAEDE_PROXY_SECRET=synthetic-proxy-credential \
-  --entrypoint /bin/sh caddy:2.11.4-alpine -ec '
+  --entrypoint /bin/sh caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 -ec '
     caddy run --config /etc/caddy/Caddyfile >/tmp/log 2>&1 &
     server=$!
     trap "kill $server" EXIT
