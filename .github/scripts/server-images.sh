@@ -15,20 +15,31 @@ case "$1" in
     else
       version=0.0.0
     fi
-    for role in frontend backend; do
+    for role in frontend backend capacity; do
       build=(docker buildx build --platform "linux/$arch" --target runtime --build-arg "KAEDE_SOFTWARE_VERSION=$version")
-      if [[ "$1" == native ]]; then
+      context=$role
+      if [[ "$role" == capacity ]]; then
+        context=backend
+        build=(docker buildx build --platform "linux/$arch" -f backend/Dockerfile.capacity)
+      fi
+      if [[ "$role" == capacity && "$1" == native && -n "${CAPACITY_IMAGE:-}" ]]; then
+        pin=$CAPACITY_IMAGE
+        docker pull "$pin"
+        echo "$pin" > "refs/$role-$arch"
+      elif [[ "$1" == native ]]; then
         name="ghcr.io/cookienom/kaedechat/$role"
         tag="$name:$GITHUB_REF_NAME-$arch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-        "${build[@]}" --push --sbom=true --provenance=mode=max --metadata-file metadata.json -t "$tag" "$role"
+        "${build[@]}" --push --sbom=true --provenance=mode=max --metadata-file metadata.json -t "$tag" "$context"
         pin="$name@$(jq -er '."containerimage.digest"' metadata.json)"
         echo "$pin" > "refs/$role-$arch"
         docker pull "$pin"
       else
         pin="kaede-rehearsal-$role:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-        "${build[@]}" --load -t "$pin" "$role"
+        "${build[@]}" --load -t "$pin" "$context"
       fi
-      if [[ "$role" == backend ]]; then
+      if [[ "$role" == capacity ]]; then
+        docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help
+      elif [[ "$role" == backend ]]; then
         docker run --rm --network none "$pin" ffmpeg -version
         docker run --rm --network none "$pin" python -c '
 import os, sys, pyvips, rembg, onnxruntime
@@ -45,13 +56,20 @@ assert callable(rembg.remove)
     ;;
   index)
     : > image-pins
-    for role in frontend backend; do
+    for role in frontend backend capacity; do
       name="ghcr.io/cookienom/kaedechat/$role"
-      docker buildx imagetools create --tag "$name:$GITHUB_REF_NAME" \
-        "$(cat "refs/$role-amd64")" "$(cat "refs/$role-arm64")"
-      digest=$(docker buildx imagetools inspect "$name:$GITHUB_REF_NAME" --format '{{.Manifest.Digest}}')
-      [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-      pin="$name@$digest"
+      if [[ "$role" == capacity && -n "${CAPACITY_IMAGE:-}" ]]; then
+        pin=$CAPACITY_IMAGE
+        test "$(cat refs/capacity-amd64)" = "$pin"
+        test "$(cat refs/capacity-arm64)" = "$pin"
+        digest=${pin##*@}
+      else
+        docker buildx imagetools create --tag "$name:$GITHUB_REF_NAME" \
+          "$(cat "refs/$role-amd64")" "$(cat "refs/$role-arm64")"
+        digest=$(docker buildx imagetools inspect "$name:$GITHUB_REF_NAME" --format '{{.Manifest.Digest}}')
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        pin="$name@$digest"
+      fi
       platform_check "$pin"
       echo "$role=$digest" >> "$GITHUB_OUTPUT"
       cosign sign --yes "$pin"

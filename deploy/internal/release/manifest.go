@@ -306,6 +306,16 @@ func (m Manifest) Withdrawn(deny map[string]bool) bool {
 // two releases contain the same migration set. A downgrade can only undo a
 // compatible application rollout and must never run a database downgrade.
 func Transition(installed, candidate *Manifest, rollback bool) error {
+	return transition(installed, candidate, rollback, false)
+}
+
+// TransitionWithReporterChange is for targets that do not run the Kubernetes
+// sidecar or will check its precise StatefulSet diff under maintenance.
+func TransitionWithReporterChange(installed, candidate *Manifest, rollback bool) error {
+	return transition(installed, candidate, rollback, true)
+}
+
+func transition(installed, candidate *Manifest, rollback, reporter bool) error {
 	if candidate.installedOnly || candidate.Withdrawn(installed.Revoked) || candidate.Withdrawn(candidate.Revoked) {
 		return errors.New("transition target is withdrawn or verified for comparison only")
 	}
@@ -324,7 +334,7 @@ func Transition(installed, candidate *Manifest, rollback bool) error {
 	}
 	for _, pair := range [][2]*Manifest{{older, newer}, {newer, older}} {
 		for k, image := range pair[0].Images {
-			if k != "backend" && k != "frontend" && pair[1].Images[k] != image {
+			if k != "backend" && k != "frontend" && !(reporter && k == "capacity") && pair[1].Images[k] != image {
 				return errors.New("data or infrastructure image changes require maintenance")
 			}
 		}

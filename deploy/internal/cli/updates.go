@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
+	"github.com/CookieNom/KaedeChat/deploy/internal/capacity"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -242,7 +243,11 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		block = next.Check(policy)
 	}
 	if block == nil {
-		block = release.Transition(old, next, false)
+		transition := release.Transition
+		if d.Profile == "community" || d.Version != currentVersion {
+			transition = release.TransitionWithReporterChange
+		}
+		block = transition(old, next, false)
 		if block != nil {
 			notice.Maintenance = "required"
 			notice.Reasons = []string{"deployment"}
@@ -263,7 +268,7 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		} else {
 			block = notice.adoptedReview(old, next, current)
 		}
-	} else if block == nil && d.Profile == "production" && u.target.platform == "" && old.Images["backend"] != next.Images["backend"] {
+	} else if block == nil && d.Profile == "production" && u.target.platform == "" && capacity.Image(old.Images) != capacity.Image(next.Images) {
 		block = errors.New("bundled capacity reporters require a supervised maintenance upgrade")
 		notice.Maintenance = "required"
 		notice.Reasons = []string{"infrastructure"}

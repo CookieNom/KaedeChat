@@ -690,6 +690,14 @@ pinned reference. Review every digest change before renewing the approval.
 Copies go to `ghcr.io/cookienom/kaedechat-upstream` and preserve the
 original index digest.
 
+The `capacity` image runs beside bundled Kubernetes data services. When its
+inputs are unchanged, the workflow verifies the preceding signed release,
+rescans the same digest on both architectures and signs it for the new tag.
+To refresh its base packages, update the pinned base in
+`backend/Dockerfile.capacity`. Keep the Redis wheel version and hash aligned
+with `backend/uv.lock`. A reporter change restarts the affected storage pods
+and requires maintenance. An application-only change keeps their image pins.
+
 To check server images before tagging, run CI manually on the candidate branch
 and enable `rehearse_server_images`. The two Linux runners build version
 `0.0.0`, run the release smoke tests and scan their local images. This

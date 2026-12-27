@@ -77,6 +77,7 @@ jobs:
         with:
           backend: ${{ steps.images.outputs.backend }}
           frontend: ${{ steps.images.outputs.frontend }}
+          capacity: ${{ steps.images.outputs.capacity }}
         env:
           TRIVY_IMAGE_SRC: docker
 

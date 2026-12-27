@@ -30,3 +30,11 @@ func Command(volumes []Volume) []string {
 	}
 	return command
 }
+
+// Image keeps pre-sidecar releases and local image maps reproducible.
+func Image(images map[string]string) string {
+	if pin := images["capacity"]; pin != "" {
+		return pin
+	}
+	return images["backend"]
+}

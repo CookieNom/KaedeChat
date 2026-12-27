@@ -18,7 +18,7 @@ from redis.asyncio import Redis
 from redis.exceptions import RedisError
 
 from app.core import capacity
-from app.core.credentials import read_credential
+from app.core.credential_file import read_credential
 
 ACCOUNT = Path("/etc/kaede/api")
 KUBELET_CA = Path("/etc/kaede/kubelet/ca.crt")

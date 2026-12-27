@@ -7,6 +7,9 @@ inputs:
   backend:
     description: Backend runtime image
     required: false
+  capacity:
+    description: Storage capacity sidecar image
+    required: false
   frontend:
     description: Frontend runtime image
     required: false
@@ -17,6 +20,7 @@ runs:
       shell: bash
       env:
         VENDORS: ${{ inputs.vendors }}
+        CAPACITY: ${{ inputs.capacity }}
         BACKEND: ${{ inputs.backend }}
         FRONTEND: ${{ inputs.frontend }}
       run: |
@@ -36,11 +40,12 @@ runs:
           exec bash "$GITHUB_WORKSPACE/.github/scripts/scan-server-vendors.sh" \
             "$GITHUB_WORKSPACE/deploy/server-images.json" "$platform"
         fi
-        test -n "$BACKEND" && test -n "$FRONTEND" || exit 1
+        test -n "$BACKEND" && test -n "$FRONTEND" && test -n "$CAPACITY" || exit 1
         failed=0
-        for role in backend frontend; do
+        for role in backend frontend capacity; do
           image=$BACKEND
           if [[ "$role" == frontend ]]; then image=$FRONTEND; fi
+          if [[ "$role" == capacity ]]; then image=$CAPACITY; fi
           echo "Scanning $role"
           ./trivy image --skip-version-check --timeout 12m --format json --output "$role.json" \
             --list-all-pkgs --severity HIGH,CRITICAL --exit-code 1 "$image" || failed=1

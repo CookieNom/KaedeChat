@@ -10,11 +10,12 @@ import (
 	"sort"
 	"strconv"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/capacity"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
-// A backend update can also replace the read-only capacity reporter attached
+// A maintenance update can replace the read-only capacity reporter attached
 // to a data PVC. Never treat that pod restart as an online application rollout.
 type Maintenance struct {
 	Previous, Desired []Object
@@ -56,7 +57,7 @@ func (m Maintenance) inventory(ns string) (map[Resource]Object, []Resource, erro
 	var order []Resource
 	for r, item := range next {
 		if r.Kind == "StatefulSet" && before[r] != nil && !reflect.DeepEqual(before[r], item) {
-			if !capacityOnly(before[r], item, m.Source.Images["backend"], m.Target.Images["backend"]) {
+			if !capacityOnly(before[r], item, capacity.Image(m.Source.Images), capacity.Image(m.Target.Images)) {
 				return nil, nil, fmt.Errorf("unsupported data changes to %s", r.Name)
 			}
 			before[r] = item

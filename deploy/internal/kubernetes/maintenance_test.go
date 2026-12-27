@@ -22,6 +22,26 @@ func TestBundledMaintenance(t *testing.T) {
 		}
 		return &release.Manifest{Images: images}, list["items"].([]Object)
 	}
+	// New releases keep the sidecar pinned while changing both application images.
+	stable := func(version string) map[Resource]Object {
+		images := map[string]string{"backend": "backend:" + version, "frontend": "frontend:" + version, "capacity": "reporter:stable"}
+		for _, role := range []string{"postgres", "garage", "dragonfly", "clamav", "caddy"} {
+			images[role] = role + ":stable"
+		}
+		list, err := render.KubernetesWithFiles(s, render.Options{Namespace: "test", Backend: images["backend"], Frontend: images["frontend"], Images: images})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := index("test", list["items"].([]Object))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
+	}
+	updates, _, err := applicationChanges(stable("old"), stable("new"), false)
+	if err != nil || len(updates) == 0 {
+		t.Fatalf("backend-only release restarted storage: %v", err)
+	}
 	var m Maintenance
 	m.Source, m.Previous = inventory("old")
 	m.Target, m.Desired = inventory("new")

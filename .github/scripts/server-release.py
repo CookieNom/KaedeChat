@@ -34,7 +34,7 @@ def assemble(args):
     if not re.fullmatch("[0-9a-f]{40}", args.source):
         raise ValueError("invalid source revision")
     images = json.loads(args.images.read_text())
-    required = {"backend", "frontend", "postgres", "clamav", "garage", "caddy", "dragonfly",
+    required = {"backend", "frontend", "capacity", "postgres", "clamav", "garage", "caddy", "dragonfly",
                 "nginx", "meilisearch", "livekit", "grafana", "loki", "prometheus", "cnpg-postgres"}
     if set(images) != required or not all(PIN.fullmatch(ref) for ref in images.values()):
         raise ValueError("incomplete platform image pins")

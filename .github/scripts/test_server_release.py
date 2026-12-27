@@ -2,6 +2,7 @@ import hashlib
 import importlib.util
 import json
 import tempfile
+import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,6 +18,16 @@ spec.loader.exec_module(server)
 
 
 class ServerReleaseTests(unittest.TestCase):
+    def test_reporter_uses_audited_redis_wheel(self):
+        backend = server.ROOT / "backend"
+        packages = tomllib.loads((backend / "uv.lock").read_text())["package"]
+        redis, = [package for package in packages if package["name"] == "redis"]
+        wheel, = [w for w in redis["wheels"] if w["url"].endswith("py3-none-any.whl")]
+        self.assertIn(
+            f"redis=={redis['version']} --hash={wheel['hash']}",
+            (backend / "Dockerfile.capacity").read_text(),
+        )
+
     def test_only_explicitly_approved_digests_and_licenses_can_be_mirrored(self):
         pins = {"server": "repo:1@sha256:" + "a" * 64}
         grant = {"source": pins["server"], "license": "Example"}
@@ -73,7 +84,7 @@ class ServerReleaseTests(unittest.TestCase):
                 (assets / name).write_text("{}")
             images = root / "images.json"
             base = json.loads((server.ROOT / "deploy/server-images.json").read_text())
-            for role in ("frontend", "backend"):
+            for role in ("frontend", "backend", "capacity"):
                 base[role] = "test/" + role + "@sha256:" + "e" * 64
             images.write_text(json.dumps(base))
             previous = root / "server-v1.2.3/migrations.json"

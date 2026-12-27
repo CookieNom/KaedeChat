@@ -1,14 +1,13 @@
 """Read mounted credentials without putting their contents in the process environment."""
 
 import os
-from pathlib import Path
 from typing import Any, get_args
 
 from pydantic import SecretStr
 from pydantic.fields import FieldInfo
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 
-ROOT = Path("/run/secrets")
+from app.core.credential_file import read_credential
 
 
 def credential_files(model: type[BaseSettings]) -> dict[str, str]:
@@ -19,21 +18,6 @@ def credential_files(model: type[BaseSettings]) -> dict[str, str]:
         for name, field in model.model_fields.items()
         if field.annotation is SecretStr or SecretStr in get_args(field.annotation)
     }
-
-
-def read_credential(key: str, raw: str) -> str:
-    try:
-        path = Path(raw)
-        if path.parent != ROOT or not path.resolve(strict=True).is_relative_to(ROOT):
-            raise ValueError
-        if not path.is_file():
-            raise ValueError
-        data = path.read_bytes()
-        if not data or b"\0" in data:
-            raise ValueError
-        return data.decode("utf-8")
-    except (OSError, RuntimeError, ValueError):
-        raise ValueError(f"{key} requires a readable nonempty file under /run/secrets") from None
 
 
 class MountedCredentials(PydanticBaseSettingsSource):

@@ -14,11 +14,11 @@ func (r *renderer) capacity(name string, pod object) {
 	}
 	image := r.Backend
 	if r.Images != nil {
-		image = r.Images["backend"]
+		image = capacity.Image(r.Images)
 	}
 	url := r.values["KAEDE_DRAGONFLY_URL"]
 	if url == "" || image == "" {
-		r.err = fmt.Errorf("capacity reporter requires backend image and broker credential")
+		r.err = fmt.Errorf("capacity reporter requires a reporter image and broker credential")
 		return
 	}
 	// This Secret is mounted only by the non-root sidecar. Avoid setting

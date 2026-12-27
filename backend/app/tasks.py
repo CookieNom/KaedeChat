@@ -65,7 +65,7 @@ from app.chat.presence_control import (
 )
 from app.core.cache_warmup import warm_identify_cache
 from app.core.capacity import imports_paused, scratch_paused, search_paused
-from app.core.credentials import read_credential
+from app.core.credential_file import read_credential
 from app.core.logging import configure_logging
 from app.core.metrics import observed_job
 from app.core.permissions import Permission

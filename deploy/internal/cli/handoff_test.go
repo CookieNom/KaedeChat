@@ -43,7 +43,7 @@ func TestAdoptedSignedTransition(t *testing.T) {
 	previous := release.Manifest{Version: "1.0.0", MigrationSHA256: digest, QueueProtocol: 1,
 		Images: map[string]string{"backend": "old", "frontend": "web", "postgres": "db"}}
 	next := release.Manifest{Version: "1.0.1", MinimumUpgrade: "1.0.0", MigrationSHA256: digest, QueueProtocol: 1, Source: "next",
-		Images: map[string]string{"backend": "new", "frontend": "web2", "postgres": "db"},
+		Images: map[string]string{"backend": "new", "frontend": "web2", "postgres": "db", "capacity": "reporter"},
 		Paths:  []release.MigrationPath{{Baseline: digest, Target: digest, Revisions: []string{}}}}
 	if err := adoptedTransition(&previous, &next, current); err != nil {
 		t.Fatal(err)

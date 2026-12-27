@@ -107,7 +107,14 @@ func TestUpgradeAndRollbackBarriers(t *testing.T) {
 		t.Fatal("unsafe queue rollback")
 	}
 	next.QueueProtocol--
+	next.Images["capacity"] = "new-reporter"
+	if Transition(&prev, &next, false) == nil || TransitionWithReporterChange(&prev, &next, false) != nil || TransitionWithReporterChange(&next, &prev, true) != nil {
+		t.Fatal("capacity image change did not require explicit maintenance")
+	}
 	next.Images["postgres"] = "different"
+	if TransitionWithReporterChange(&prev, &next, false) == nil {
+		t.Fatal("reporter maintenance allowed database image replacement")
+	}
 	if Transition(&prev, &next, false) == nil {
 		t.Fatal("stateful upgrade")
 	}

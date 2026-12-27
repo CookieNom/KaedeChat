@@ -37,7 +37,7 @@ func adoptedTransition(previous, next *release.Manifest, current adoption.Record
 		record["backend"] != previous.Images["backend"] || record["frontend"] != previous.Images["frontend"] {
 		return errors.New("signed baseline differs from the adopted application")
 	}
-	if err := release.Transition(previous, next, false); err != nil {
+	if err := release.TransitionWithReporterChange(previous, next, false); err != nil {
 		return err
 	}
 	if previous.MigrationSHA256 != next.MigrationSHA256 || !compatibleHandoff(next, current) {

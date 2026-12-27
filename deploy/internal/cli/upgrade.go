@@ -66,7 +66,11 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if old.Withdrawn(old.Revoked) || old.Withdrawn(next.Revoked) {
 				cmd.PrintErrln("Warning: the installed release or an artifact was withdrawn. Only the verified destination is eligible for installation.")
 			}
-			if err = release.Transition(old, next, rollback); err != nil {
+			transition := release.Transition
+			if maintenance || d.Profile == "community" {
+				transition = release.TransitionWithReporterChange
+			}
+			if err = transition(old, next, rollback); err != nil {
 				return err
 			}
 			if err = release.Remap(f.mirrors, old, next); err != nil {
