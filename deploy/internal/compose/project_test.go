@@ -219,3 +219,19 @@ func TestComposeConfig(t *testing.T) {
 		})
 	}
 }
+
+func TestStartupNetworkDiagnostic(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "docker")
+	t.Setenv("PATH", dir)
+	p := &Project{Name: "test", File: filepath.Join(dir, "compose.yaml")}
+	for _, message := range []string{"all predefined address pools have been fully subnetted", "unrelated failure"} {
+		if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'sensitive "+message+"' >&2\nexit 1\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		err := p.run(context.Background(), "startup", "up", "-d")
+		if err == nil || strings.Contains(err.Error(), "sensitive") || strings.Contains(err.Error(), "--subnet-pool") != strings.HasPrefix(message, "all predefined") {
+			t.Fatalf("unexpected diagnostic %v", err)
+		}
+	}
+}

@@ -1,10 +1,12 @@
 package compose
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
@@ -28,7 +30,20 @@ func Installed(path string, d config.Deployment) (*Project, error) {
 func (p *Project) run(ctx context.Context, phase string, args ...string) error {
 	op, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
-	if err := p.Command(op, args...).Run(); err != nil {
+	cmd := p.Command(op, args...)
+	var err error
+	if phase == "startup" {
+		// Detached Compose writes daemon errors to stderr. Output retains
+		// bounded stderr on failure. Never echo the raw diagnostic.
+		_, err = cmd.Output()
+	} else {
+		err = cmd.Run()
+	}
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && bytes.Contains(exit.Stderr, []byte("all predefined address pools have been fully subnetted")) {
+			return fmt.Errorf("Docker has no default subnets left for %s. For a fresh installation use --subnet-pool with an unused private range. Keep the same network settings when retrying an interrupted deployment", p.Name)
+		}
 		return fmt.Errorf("Compose %s failed, inspect %s with docker compose ps", phase, p.Name)
 	}
 	return nil

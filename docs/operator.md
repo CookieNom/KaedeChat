@@ -521,6 +521,13 @@ integrations. Saving creates `kaede.yaml`, `kaede.schema.json` and a private
 `.kaede/` directory. Keep these together and protect backups of the entire
 directory. Services change only through a separate deployment.
 
+On a Docker host with limited default network space, choose an unused private
+range before the first Community deployment. For example, pass
+`--subnet-pool 10.228.224.0/21` only if it does not overlap host, VPN or
+container networks. Each Compose network uses a /26. Repeat the same range
+on subsequent deployments. An interrupted install requires the original
+network settings even when Docker ran out of addresses.
+
 Use `kaedectl configure integrations` to enable or disable GIF search, email,
 Turnstile or mobile push. Existing credentials stay hidden. Removing an
 integration key from a new revision leaves previous backups and revisions
