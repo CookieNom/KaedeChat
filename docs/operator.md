@@ -900,9 +900,13 @@ and captures PostgreSQL, Dragonfly and the three private S3 buckets. Keep any
 external upload path or independent writers fenced throughout. Production
 requires a dedicated namespace and a pinned target. The temporary recovery
 Job needs access to the broker PVC and permission to read its snapshot files.
-An interrupted capture can leave writers stopped. Check the edge, workloads,
-active Jobs and backup status before resuming. Use `--stay-stopped` for
-moves. The default resumes previously active workloads after capture.
+Ordinary backups require a running API and attempt to restart previously
+active workloads even if capture fails or you interrupt the command. Allow
+cleanup to finish. Use `--stay-stopped` for moves to keep writers fenced,
+including after failure. A lost deployment lease, failed helper cleanup or
+abrupt process exit can leave services stopped. Check the edge, workloads,
+active Jobs and backup status before retrying. Never restart a fenced source
+while a destination can accept writes.
 
 ```sh
 kaedectl backup create --maintenance --yes --offsite-dir /mnt/independent

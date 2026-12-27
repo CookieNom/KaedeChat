@@ -61,10 +61,13 @@ func (p project) running() ([]string, error) {
 	}
 	return strings.Fields(out.String()), nil
 }
-func (p project) quiesce() (func() error, error) {
+func (p project) withStoppedWriters(stay bool, capture func(adapter) error) (result error) {
 	services, err := p.running()
 	if err != nil {
-		return nil, err
+		return err
+	}
+	if !stay && !slices.Contains(services, "api") {
+		return errors.New("API already stopped, recover the installation before retrying or explicitly use --stay-stopped")
 	}
 	var writers, edge []string
 	for _, name := range services {
@@ -76,26 +79,35 @@ func (p project) quiesce() (func() error, error) {
 			writers = append(writers, name)
 		}
 	}
+	// A stop can partially succeed. Restore only the previously active groups
+	// we attempted, including on capture failure or caller cancellation.
+	var attempted [][]string
+	if !stay {
+		defer func() {
+			ctx, cancel := context.WithTimeout(context.WithoutCancel(p.Context), 11*time.Minute)
+			defer cancel()
+			p.Context = ctx
+			for i := len(attempted) - 1; i >= 0; i-- {
+				args := append([]string{"start", "--wait", "--wait-timeout", "300"}, attempted[i]...)
+				if err := p.run("resume", nil, nil, args...); err != nil {
+					result = errors.Join(result, err)
+					return
+				}
+			}
+		}()
+	}
 	for _, group := range [][]string{edge, writers} {
 		if len(group) > 0 {
+			attempted = append(attempted, group)
 			if err = p.run("stop writers", nil, nil, append([]string{"stop", "--timeout", "180"}, group...)...); err != nil {
-				return nil, err
+				return err
 			}
 		}
 	}
 	if err = p.checkStopped(); err != nil {
-		return nil, err
+		return err
 	}
-	return func() error {
-		for _, group := range [][]string{writers, edge} {
-			if len(group) > 0 {
-				if err := p.run("resume", nil, nil, append([]string{"start"}, group...)...); err != nil {
-					return err
-				}
-			}
-		}
-		return nil
-	}, nil
+	return capture(p)
 }
 func (p project) checkStopped() error {
 	active, err := p.running()
@@ -294,14 +306,13 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				secrets = catalog.LegacyEnvironment("api", raw)
 				revision, digest = record.Release["revision"], record.Release["inventory"]
 			}
+			var afterCapture func(context.Context) error
+			if handoff != nil {
+				afterCapture = func(op context.Context) error { return handoff(op, receipt) }
+			}
 			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, prepare, func(op context.Context) error {
 				return capture(cluster{client, op})
-			}, func(op context.Context) error {
-				if handoff != nil {
-					return handoff(op, receipt)
-				}
-				return nil
-			})
+			}, afterCapture)
 		}
 		if d.Profile != "community" || handoff != nil {
 			return errors.New("Production requires --cluster")
@@ -311,17 +322,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			return err
 		}
 		p := project{target, ctx}
-		resume, err := p.quiesce()
-		if err != nil {
-			return err
-		}
-		if err = capture(p); err != nil {
-			return err
-		}
-		if !stayStopped {
-			return resume()
-		}
-		return nil
+		return p.withStoppedWriters(stayStopped, capture)
 	}()
 	return receipt, err
 }

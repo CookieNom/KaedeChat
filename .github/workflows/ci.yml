@@ -642,6 +642,11 @@ jobs:
       - name: Check Go deployment compatibility
         run: go test -count=1 ./...
         working-directory: deploy
+      - name: Exercise backup failure recovery on isolated Compose services
+        working-directory: deploy
+        run: |
+          docker pull postgres:16.14-alpine
+          KAEDE_REHEARSAL_COMPOSE_STOP=1 go test -count=1 -run '^TestComposeBackupRestart$' ./internal/backup
       - run: make nginx-check
       - name: Validate media access gate configuration
         run: |

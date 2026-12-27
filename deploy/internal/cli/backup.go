@@ -5,7 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
@@ -57,7 +59,9 @@ func (o *options) backup() *cobra.Command {
 				return err
 			}
 		}
-		rec, err := backup.Create(cmd.Context(), o.path, filepath.Join(path, name), recipient, offsite, stopped, client)
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
+		defer stop()
+		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, offsite, stopped, client)
 		if err != nil {
 			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
 		}

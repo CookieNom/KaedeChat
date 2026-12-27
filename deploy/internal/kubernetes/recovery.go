@@ -157,7 +157,7 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 		if pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" || pod.Metadata.Labels["kaede-recovery"] == "true" {
 			continue
 		}
-		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "loki"}, pod.Metadata.Labels["app"]) {
+		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "grafana", "loki"}, pod.Metadata.Labels["app"]) {
 			return errors.New("writers have not stopped")
 		}
 	}
@@ -165,7 +165,21 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 }
 
 func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
-	return c.WithLease(ctx, func(op context.Context) error {
+	// Keep renewing the lease during ordinary cancellation cleanup. Losing
+	// the lease itself must still cancel both capture and restart immediately.
+	ordinary := !stay && handoff == nil && prepare == nil
+	leaseCtx := ctx
+	if ordinary {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		leaseCtx = context.WithoutCancel(ctx)
+	}
+	return c.WithLease(leaseCtx, func(held context.Context) (result error) {
+		op, cancelWork := context.WithCancel(held)
+		defer cancelWork()
+		stop := context.AfterFunc(ctx, cancelWork)
+		defer stop()
 		release, err := c.Release(op)
 		if err != nil || release["revision"] != revision || release["inventory"] != digest || revision == "" {
 			return errors.New("cluster release differs from deployed snapshot")
@@ -193,6 +207,9 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 				writers = append(writers, d)
 			}
 		}
+		if ordinary && api.Spec.Replicas == 0 {
+			return errors.New("API already stopped, recover the installation before retrying or explicitly use --stay-stopped")
+		}
 		job, secret, err := recoveryTemplate(c.target.Namespace, api, true)
 		if err != nil || api.Spec.Template.Spec.Containers[0].Image != release["backend"] {
 			return errors.New("unexpected live API deployment")
@@ -209,13 +226,38 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		sort.Slice(writers, func(i, j int) bool {
 			return priority(Resource{"Deployment", writers[i].Metadata.Name}) > priority(Resource{"Deployment", writers[j].Metadata.Name})
 		})
-		scale := func(d deployment, from, to int) error {
-			return c.change(op, "scale", "deployment/"+d.Metadata.Name, "--current-replicas="+strconv.Itoa(from), "--replicas="+strconv.Itoa(to))
-		}
+		var stopped []deployment
+		defer func() {
+			if stay || len(stopped) == 0 || (result != nil && !ordinary) {
+				return
+			}
+			// The helper uses the API label. Never start services while its
+			// deletion is outstanding or the lease is no longer valid.
+			if held.Err() != nil {
+				result = errors.Join(result, errors.New("deployment lease lost before restart"))
+				return
+			}
+			if exists, err := c.get(held, "job", recoveryJob, &Object{}); err != nil || exists {
+				result = errors.Join(result, errors.New("cannot confirm recovery helper removal, inspect stopped workloads"))
+				return
+			}
+			for i := len(stopped) - 1; i >= 0; i-- {
+				d := stopped[i]
+				err := c.change(held, "scale", "deployment/"+d.Metadata.Name, "--current-replicas=0", "--replicas="+strconv.Itoa(d.Spec.Replicas))
+				if err == nil {
+					err = c.wait(held, Resource{"Deployment", d.Metadata.Name})
+				}
+				if err != nil {
+					result = errors.Join(result, fmt.Errorf("resume %s: %w", d.Metadata.Name, err))
+					return
+				}
+			}
+		}()
 		for _, d := range writers {
-			if err := scale(d, d.Spec.Replicas, 0); err != nil {
+			if err := c.change(op, "scale", "deployment/"+d.Metadata.Name, "--current-replicas="+strconv.Itoa(d.Spec.Replicas), "--replicas=0"); err != nil {
 				return err
 			}
+			stopped = append(stopped, d)
 		}
 		wait, cancel := context.WithTimeout(op, 5*time.Minute)
 		defer cancel()
@@ -229,23 +271,8 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		if err = c.withHelper(op, job, work); err != nil {
 			return err
 		}
-		// The helper shares the API label for network access. Its foreground
-		// deletion must complete before any Service or probe selects API pods.
 		if handoff != nil {
-			if err = handoff(op); err != nil {
-				return err
-			}
-		}
-		if !stay {
-			for i := len(writers) - 1; i >= 0; i-- {
-				d := writers[i]
-				if err = scale(d, 0, d.Spec.Replicas); err != nil {
-					return err
-				}
-				if err = c.wait(op, Resource{"Deployment", d.Metadata.Name}); err != nil {
-					return err
-				}
-			}
+			return handoff(op)
 		}
 		return nil
 	})
