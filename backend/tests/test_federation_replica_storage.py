@@ -844,6 +844,7 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(
     from app.federation.cache_policy import Limits
     from app.federation.guilds import (
         GuildSequenceGap,
+        apply_guild_message_event,
         apply_guild_mutation_event,
         apply_guild_redaction_event,
     )
@@ -928,17 +929,34 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(
         assert not await session.scalar(
             text("SELECT count(*) FROM poll_votes WHERE message_id=111")
         )
-        if delivery == "selective":
-            context["seq"] = "4"
-            edit = event | {
-                "type": "guild.message.update",
-                "ts": int(datetime.now(UTC).timestamp() * 1000),
+        context["seq"] = "4"
+        edit = event | {
+            "type": "guild.message.update",
+            "ts": int(datetime.now(UTC).timestamp() * 1000),
+            "content": {
+                "message": ref
+                | notice
+                | {"channel_domain": "remote.example", "content": "edited", "tts": True}
+            },
+        }
+        if delivery == "proxy":
+            with pytest.raises(ValueError, match="cannot accept a durable update"):
+                await apply_guild_mutation_event(session, quota_settings(), guild, edit)
+            create = edit | {
+                "type": "guild.message.create",
                 "content": {
-                    "message": ref
-                    | notice
-                    | {"channel_domain": "remote.example", "content": "edited", "tts": True}
+                    "message": edit["content"]["message"]
+                    | {"id": "112", "attachments": [{"id": "999"}]}
                 },
             }
+            with pytest.raises(ValueError, match="cannot accept a durable message"):
+                await apply_guild_message_event(session, quota_settings(), guild, create)
+            await session.flush()
+            await session.refresh(row)
+            assert row.history_checkpoint and row.content is None and guild.last_event_seq == 3
+            assert not await session.scalar(text("SELECT count(*) FROM messages WHERE id=112"))
+            assert not await session.scalar(text("SELECT count(*) FROM attachments WHERE id=999"))
+        else:
             assert await apply_guild_mutation_event(session, quota_settings(), guild, edit) == (
                 "MESSAGE_UPDATE",
                 ref

@@ -848,25 +848,6 @@ async def apply_guild_message_event(
         guild.sync_status = "stale"
         raise GuildSequenceGap(expected, seq)
     raw = safety_projection(event["content"]["message"])
-    # Authority events carry a strict federation profile alongside the rendered
-    # client message. The embedded client author intentionally serializes
-    # revision counters as decimal strings, so it is not a RemoteUserProfile.
-    # Retain the embedded fallback only for legacy events without the sibling
-    # federation projection.
-    author_raw = event["content"].get("author") or raw.get("author")
-    if not isinstance(author_raw, dict):
-        raise ValueError("guild message author profile is missing")
-    author = await resolve_delegated_profile(
-        session,
-        settings,
-        RemoteUserProfile.model_validate(author_raw),
-        authority_origin=guild.origin_domain,
-    )
-    if (str(author.id), author.origin_domain) != (
-        str(raw["author_id"]),
-        str(raw["author_domain"]),
-    ):
-        raise ValueError("guild event author mismatch")
     message_id = database_snowflake(raw.get("id"), "message id")
     channel_id = database_snowflake(raw.get("channel_id"), "channel id")
     message_origin = str(raw.get("origin_domain"))
@@ -886,6 +867,25 @@ async def apply_guild_message_event(
         raise ValueError("guild message channel does not belong to the guild")
     if getattr(channel, "federation_delivery", None) == "proxy":
         raise ValueError("proxy channel cannot accept a durable message")
+    # Authority events carry a strict federation profile alongside the rendered
+    # client message. The embedded client author intentionally serializes
+    # revision counters as decimal strings, so it is not a RemoteUserProfile.
+    # Retain the embedded fallback only for legacy events without the sibling
+    # federation projection.
+    author_raw = event["content"].get("author") or raw.get("author")
+    if not isinstance(author_raw, dict):
+        raise ValueError("guild message author profile is missing")
+    author = await resolve_delegated_profile(
+        session,
+        settings,
+        RemoteUserProfile.model_validate(author_raw),
+        authority_origin=guild.origin_domain,
+    )
+    if (str(author.id), author.origin_domain) != (
+        str(raw["author_id"]),
+        str(raw["author_domain"]),
+    ):
+        raise ValueError("guild event author mismatch")
     message_type = raw.get("message_type", 0)
     if isinstance(message_type, bool) or not isinstance(message_type, int) or message_type < 0:
         raise ValueError("guild message type is invalid")
