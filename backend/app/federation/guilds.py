@@ -580,16 +580,18 @@ def replicated_guild_sync_candidates(
     local_domain: str,
     *,
     limit: int = 100,
+    paused: bool = False,
 ) -> Select[tuple[str, int]]:
-    """Select stale replicas that still serve at least one local account."""
+    """Keep capacity retries separate so they cannot starve gap recovery."""
 
+    query = select(Guild.origin_domain, Guild.id).where(
+        Guild.origin_domain != local_domain,
+        local_guild_membership_exists(local_domain),
+    )
+    if paused:
+        return query.where(Guild.sync_status == "quota_paused").order_by(func.random()).limit(limit)
     return (
-        select(Guild.origin_domain, Guild.id)
-        .where(
-            Guild.origin_domain != local_domain,
-            Guild.sync_status.in_(("stale", "failed")),
-            local_guild_membership_exists(local_domain),
-        )
+        query.where(Guild.sync_status.in_(("stale", "failed")))
         .order_by(Guild.origin_domain, Guild.id)
         .limit(limit)
     )
@@ -5479,9 +5481,9 @@ async def synchronize_guild(
                 await session.commit()
             raise
 
-    if guild.sync_status == "quota_paused":
-        return []
-    if guild.sync_status == "failed":
+    # Retry paused replicas through the same signed and quota-checked
+    # transaction. A quarantined snapshot must still recover as a snapshot.
+    if guild.sync_status == "failed" or (guild.sync_status == "quota_paused" and guild.unavailable):
         return await recover_from_snapshot()
 
     total_events = 0

@@ -4385,9 +4385,13 @@ async def federation_guild_sync_sweep() -> int:
                 .tuples()
                 .all()
             )
-        for origin, guild_id in replicas:
+            paused = await session.execute(
+                replicated_guild_sync_candidates(settings.domain, limit=4, paused=True)
+            )
+            targets = dict.fromkeys([*replicas, *paused.tuples().all()])
+        for origin, guild_id in targets:
             await enqueue_best_effort(federation_guild_sync, origin, guild_id)
-        return len(replicas)
+        return len(targets)
     finally:
         await engine.dispose()
 

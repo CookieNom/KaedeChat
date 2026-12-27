@@ -28,7 +28,7 @@ from sqlalchemy import (
     true,
 )
 from sqlalchemy.dialects.postgresql import JSONB
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy.orm import Mapped, mapped_column, validates
 
 from app.core.permissions import ALL_PERMISSIONS
 from app.db.base import Base
@@ -1203,6 +1203,16 @@ class Guild(Base, FederatedIdMixin, TimestampMixin):
     snapshot_generation: Mapped[int] = mapped_column(BigInteger, server_default="1", nullable=False)
     sync_error_code: Mapped[str | None] = mapped_column(String(64))
     sync_error: Mapped[str | None] = mapped_column(String(500))
+
+    @validates("sync_status")
+    def _clear_resolved_sync_error(self, _key: str, status: str) -> str:
+        # A live event or snapshot can autoflush before quota admission.
+        # Clear both parts of a resolved pause in the same transaction.
+        if status in {"ready", "stale", "syncing"}:
+            self.sync_error_code = None
+            self.sync_error = None
+        return status
+
     unavailable: Mapped[bool] = mapped_column(Boolean, server_default=false(), nullable=False)
     __table_args__ = (
         PrimaryKeyConstraint("id", "origin_domain"),

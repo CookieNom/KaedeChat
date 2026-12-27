@@ -510,6 +510,60 @@ def test_strictest_cache_limits_win() -> None:
 
 
 @pytest.mark.asyncio
+async def test_paused_guild_retries_through_storage_admission(
+    postgres_schema, migrate_to, monkeypatch
+):
+    import httpx
+    from sqlalchemy import text
+
+    from app.federation import guilds
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        settings = quota_settings().model_copy(update={"domain": "local.example"})
+        query = guilds.replicated_guild_sync_candidates(settings.domain, paused=True)
+        request = AsyncMock(
+            return_value=httpx.Response(200, json={"events": [], "latest_seq": "0"})
+        )
+        monkeypatch.setattr(guilds, "signed_request", request)
+        for code in (REPLICA_QUOTA_ERROR_CODE, "FEDERATION_IDENTITY_STORAGE_QUOTA_EXCEEDED"):
+            await mark_replica_capacity_paused(
+                session,
+                settings,
+                guild.id,
+                guild.origin_domain,
+                error_code=code,
+                internal_error="capacity",
+            )
+            await session.flush()
+            if code == REPLICA_QUOTA_ERROR_CODE:
+                assert not (await session.execute(query)).all()
+                await session.execute(
+                    text(
+                        "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain,"
+                        "joined_at) VALUES(42,'remote.example',7,'local.example',now())"
+                    )
+                )
+                await session.commit()
+                tight = settings.model_copy(update={"federation_replica_max_rows_per_guild": 1})
+                assert await guilds.synchronize_guild(session, tight, guild) == []
+                await session.refresh(guild)
+                assert guild.sync_status == "quota_paused"
+                assert guild.sync_error_code == REPLICA_QUOTA_ERROR_CODE
+                assert guild.last_event_seq == 0
+            assert (await session.execute(query)).all() == [("remote.example", 42)]
+            assert await guilds.synchronize_guild(session, settings, guild) == []
+            await session.flush()
+            assert guild.sync_status == "ready"
+            assert guild.sync_error_code is None and guild.sync_error is None
+            assert not (await session.execute(query)).all()
+        assert request.await_count == 3
+
+
+@pytest.mark.asyncio
 async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
     postgres_schema,
     migrate_to,

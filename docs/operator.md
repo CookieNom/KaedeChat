@@ -1410,6 +1410,8 @@ the request wasn't delivered. Identity and namespace limits return
 `FEDERATION_INSTANCE_STORAGE_QUOTA_EXCEEDED` (HTTP 507) locally and
 `KAED_FED_*` codes to peers. Affected DM opens and writes fail visibly, and a
 remote guild replica pauses as `quota_paused` until capacity returns.
+The minute sweep samples up to four paused replicas with local members for
+a fresh synchronization attempt. Replicas still over capacity may pause again.
 
 Daily retention removes up to
 `KAEDE_FEDERATION_REMOTE_IDENTITY_GC_BATCH_SIZE` (default 5,000) unreferenced
