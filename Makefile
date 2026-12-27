@@ -202,4 +202,4 @@ nginx-check:
 	docker run --rm \
 		-v "$(CURDIR)/deploy/nginx/kaede.conf.example:/etc/nginx/conf.d/kaede.conf:ro" \
 		-v "$$tmp:/etc/letsencrypt/live/chat.example.com:ro" \
-		nginx:1.29.0-alpine nginx -t
+		nginx:1.31.11-alpine nginx -t

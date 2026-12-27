@@ -252,7 +252,7 @@ def run_check(action: str) -> None:
                 livekit = workload(
                     "livekit-validation",
                     cfg["namespace"],
-                    "livekit/livekit-server:v1.13.3",
+                    "livekit/livekit-server:v1.14.1",
                     ports=[7880],
                     env={
                         "LIVEKIT_CONFIG": json.dumps(
@@ -447,7 +447,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         edge = workload(
             "tls-edge",
             "kaede-alpha",
-            "nginx:1.29.0-alpine",
+            "nginx:1.31.11-alpine",
             ports=[443],
             volumes={
                 "config": config_volume("tls-edge", "/etc/nginx/conf.d"),

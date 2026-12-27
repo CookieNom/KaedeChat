@@ -37,7 +37,7 @@ var images = settings{
 	"clamav":      "clamav/clamav:1.5.3",
 	"meilisearch": "getmeili/meilisearch:v1.51.0",
 	"caddy":       "caddy:2.11.9-alpine",
-	"livekit":     "livekit/livekit-server:v1.13.3",
+	"livekit":     "livekit/livekit-server:v1.14.1",
 	"prometheus":  "prom/prometheus:v3.13.1",
 	"grafana":     "grafana/grafana:13.1.0",
 	"loki":        "grafana/loki:3.7.3",
