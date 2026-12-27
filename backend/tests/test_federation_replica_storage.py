@@ -602,6 +602,49 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
 
 
 @pytest.mark.asyncio
+async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrate_to, monkeypatch):
+    from sqlalchemy import text
+
+    from app.federation import rolling_cache
+    from app.federation.cache_policy import Limits
+    from app.federation.guild_pages import Page
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,"
+            "created_floor_id) VALUES (11,'remote.example',42,'remote.example',0,'other',1)"
+        )
+    )
+    await postgres_schema.execute(text("UPDATE messages SET channel_id=11 WHERE id IN (108,109)"))
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        settings = quota_settings().model_copy(update={"domain": "local.example"})
+        guild = await session.get(Guild, (42, "remote.example"))
+        limits = Limits(max_messages=10, rolling=True, media=False, bulk=False)
+        monkeypatch.setattr(rolling_cache, "effective_limits", AsyncMock(return_value=limits))
+        monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
+        monkeypatch.setattr(Page, "authorize", AsyncMock())
+        attempts = []
+
+        async def prove(session, settings, guild, batch):
+            attempts.append(batch[0].channel_id)
+            if batch[0].channel_id == 10:
+                return None
+            return Page(
+                42, 11, "remote.example", 7, "local.example", "after", 107, 1, "nonce"
+            ), batch
+
+        monkeypatch.setattr(rolling_cache, "prove", prove)
+        preview = await rolling_cache.preview_batch(session, settings, guild, limits, current=True)
+        token = preview["cleanup_command"].split()[-1]
+        assert await rolling_cache.sweep_guild(session, settings, guild, confirm=token) == 1
+        assert attempts == [10, 11, 10, 11]
+        assert list(
+            await session.scalars(text("SELECT id FROM messages WHERE id IN (101,108)"))
+        ) == [101]
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("quota_scope", ["guild", "origin", "instance"])
 async def test_replica_quota_evicts_old_history_and_preserves_anchors(
     postgres_schema,

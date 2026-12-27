@@ -63,7 +63,13 @@ class Candidate:
 
 
 async def candidates(
-    session: AsyncSession, settings: Settings, guild: Guild, limits: Limits, *, lock: bool = False
+    session: AsyncSession,
+    settings: Settings,
+    guild: Guild,
+    limits: Limits,
+    *,
+    lock: bool = False,
+    skip_channel: int | None = None,
 ) -> list[Candidate]:
     if (
         not limits.rolling
@@ -119,6 +125,8 @@ async def candidates(
             for child in (Attachment, Poll, Reaction, MessageView)
         ),
     )
+    if skip_channel is not None:
+        query = query.where(Message.channel_id != skip_channel)
     cutoff = datetime.now(UTC) - timedelta(days=limits.max_days or 0)
     if not extra and not over:
         query = query.where(Message.created_at < cutoff)
@@ -228,6 +236,21 @@ async def prove(
     return (page, confirmed) if confirmed else None
 
 
+async def recoverable_batch(
+    session: AsyncSession, settings: Settings, guild: Guild, limits: Limits
+) -> tuple[list[Candidate], tuple[Page, list[Candidate]] | None, int | None]:
+    batch = await candidates(session, settings, guild, limits)
+    proof = await prove(session, settings, guild, batch)
+    if batch and not proof and await peer_advertises(session, guild.origin_domain, CAPABILITY):
+        # A private channel can occupy the whole oldest batch. Try one other
+        # channel, even when the guild is only one message over its target.
+        skipped = batch[0].channel_id
+        alternate = await candidates(session, settings, guild, limits, skip_channel=skipped)
+        if alternate and (proof := await prove(session, settings, guild, alternate)):
+            return alternate, proof, skipped
+    return batch, proof, None
+
+
 def cleanup_token(guild: Guild, limits: Limits, selected: list[Candidate]) -> str:
     # Bind the confirmation to the actual rows, including their text and authors.
     # Never expose those fields to the operator.
@@ -240,8 +263,7 @@ async def sweep_guild(
 ) -> int:
     limits = await effective_limits(session, guild)
     sequence = guild.last_event_seq
-    batch = await candidates(session, settings, guild, limits)
-    proof = await prove(session, settings, guild, batch)
+    _, proof, skipped = await recoverable_batch(session, settings, guild, limits)
     if not proof:
         return 0
     page, confirmed = proof
@@ -265,7 +287,9 @@ async def sweep_guild(
         await page.authorize(session, settings, actor)
     except HTTPException:
         return 0
-    eligible = set(await candidates(session, settings, live, limits, lock=True))
+    eligible = set(
+        await candidates(session, settings, live, limits, lock=True, skip_channel=skipped)
+    )
     verified = [item for item in confirmed if item in eligible]
     if confirm is not None and confirm != cleanup_token(live, limits, verified):
         raise ValueError("cleanup candidates changed, review the latest preview")
@@ -314,8 +338,7 @@ async def preview_batch(
     session: AsyncSession, settings: Settings, guild: Guild, limits: Limits, *, current: bool
 ) -> dict[str, object]:
     usage = await session.get(FederationReplicaUsage, (guild.id, guild.origin_domain))
-    batch = await candidates(session, settings, guild, limits)
-    proof = await prove(session, settings, guild, batch)
+    batch, proof, _ = await recoverable_batch(session, settings, guild, limits)
     confirmed = proof[1] if proof else []
     scope = scopes(guild)[2]
     if not limits.rolling:
