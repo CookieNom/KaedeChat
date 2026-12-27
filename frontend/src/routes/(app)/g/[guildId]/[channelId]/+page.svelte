@@ -965,6 +965,9 @@
     channel?.federation_delivery === 'proxy' || loadedRouteChannel?.federation_delivery === 'proxy'
   );
   let proxyText = $state('');
+  // A lost response can follow a committed send. Keep the idempotency key
+  // for retries in this composer only, without persisting a pending message.
+  let proxyNonce: string | undefined;
   const canSendMessages = $derived(
     Boolean(
       channel &&
@@ -3729,6 +3732,7 @@
       if (!guild || !matchesEntityRef(targetGuild, guild, localDomain)) guild = null;
       loadedRouteChannel = null;
       proxyText = '';
+      proxyNonce = undefined;
       editVersions.clear();
       refreshCheckpoint = false;
       selfModeration = null;
@@ -5336,11 +5340,12 @@
     try {
       const saved = await api<Message>(`/channels/${encodeURIComponent(channelId)}/messages`, {
         method: 'POST',
-        body: JSON.stringify({ content: text, client_nonce: crypto.randomUUID() })
+        body: JSON.stringify({ content: text, client_nonce: (proxyNonce ??= crypto.randomUUID()) })
       });
       if (generation !== loadGeneration) return;
       if (!saved.history_transient || !saved.id) throw new Error(historyUnavailable);
       proxyText = '';
+      proxyNonce = undefined;
       reconcile(saved);
       if (channel.rate_limit_per_user > 0 && !canBypassSlowmode)
         startSlowmode(channel.rate_limit_per_user * 1000);
@@ -8058,6 +8063,7 @@
                     spellcheck="false"
                     use:autosizeTextarea={{ value: proxyText, maxHeight: 180 }}
                     bind:value={proxyText}
+                    oninput={() => (proxyNonce = undefined)}
                     aria-label={`Message ${channel?.name ?? 'channel'}`}
                     placeholder={`Message #${channel?.name ?? 'channel'}`}
                     disabled={!channelReady || busy || Boolean(timeoutGuidance)}

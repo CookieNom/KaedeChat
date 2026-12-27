@@ -1031,13 +1031,28 @@ it('sends proxy text once without saving a draft or leaving a pending message', 
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   form.dispatchEvent(new Event('submit', { cancelable: true }));
   await tick();
-  expect(
-    network.api.mock.calls.filter(
-      ([path, options]) => path === room + '/messages' && options?.method === 'POST'
-    )
-  ).toHaveLength(1);
+  const nonces = () =>
+    network.api.mock.calls
+      .filter(([path, options]) => path === room + '/messages' && options?.method === 'POST')
+      .map(([, options]) => JSON.parse(options.body).client_nonce);
+  expect(nonces()).toHaveLength(1);
+  const [first] = nonces();
+  expect(first).toBeTruthy();
+  const retry = async () => {
+    network.api.mockRejectedValueOnce(new Error('Response lost'));
+    form.dispatchEvent(new Event('submit', { cancelable: true }));
+    await tick();
+  };
+  await retry();
+  expect(nonces()).toEqual([first, first]);
   expect(field.value).toBe('Ephemeral draft');
   expect(chatEntities.messages.values.some((m) => m.pending || m.content === field.value)).toBe(
     false
   );
+  field.value = 'Edited message';
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await tick();
+  await retry();
+  expect(nonces()).toHaveLength(3);
+  expect(nonces()[2]).not.toBe(first);
 });
