@@ -12,10 +12,10 @@
     "linux-arm64": "60462f9c1fac23422688ade3a60d928d8f372ffb6543b7ff4723dd871dfbdaf2"
   },
   "pulumi-eks": {
-    "version": "4.6.0",
+    "version": "4.8.0",
     "repository": "pulumi/pulumi-eks",
-    "linux-amd64": "cc5fd0404e0ca28630df3721628cb4df4ba6db655e1f7e3f35053295d66fbc7a",
-    "linux-arm64": "2df6dfc864a74870082f0fe24029a2f4563f830378d3eecbdc5d9ca5b9d7b6be"
+    "linux-amd64": "00151d993d127d94e468cd0202dc53afd3a8a55816fc0c7312fe03acd25ea898",
+    "linux-arm64": "5d80af75f7cf57d794bae7643a6a1a9fe642d8698fcf0667b425ad3fcec8fefe"
   },
   "pulumi-hcloud": {
     "version": "1.44.0",

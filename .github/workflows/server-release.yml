@@ -82,7 +82,10 @@ jobs:
             cli=("$PWD"/assets/pulumi-v*-"$TARGET")
             test "${#cli[@]}" -eq 1
             PULUMI_HOME="$RUNNER_TEMP/pulumi" PULUMI_SKIP_UPDATE_CHECK=true "${cli[0]}" version
-            (cd deploy/pulumi && KAEDE_TEST_PULUMI="${cli[0]}" go test -mod=readonly -count=1 -run '^TestLocalStackLifecycle$' ./cmd/kaedectl-infra)
+            kube=("$PWD"/assets/pulumi-resource-kubernetes-v*-"$TARGET")
+            eks=("$PWD"/assets/pulumi-resource-eks-v*-"$TARGET")
+            test "${#kube[@]}" -eq 1 && test "${#eks[@]}" -eq 1
+            (cd deploy/pulumi && KAEDE_TEST_PULUMI="${cli[0]}" KAEDE_TEST_KUBERNETES_PLUGIN="${kube[0]}" KAEDE_TEST_EKS_PLUGIN="${eks[0]}" go test -mod=readonly -count=1 -run '^Test(LocalStackLifecycle|EKSDependencies)$' ./cmd/kaedectl-infra)
           fi
       - name: Validate and package pinned platform manifests
         if: matrix.target == 'linux-amd64'

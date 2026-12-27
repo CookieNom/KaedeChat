@@ -16,7 +16,7 @@ func verifyOutput(out auto.OutputMap, in infra.Input) error {
 	if r.Provider == "aws" {
 		conn := out["connection"]
 		data, ok := conn.Value.(string)
-		if !ok || !conn.Secret || !clusterConnection(data, r.Stack) {
+		if !ok || !conn.Secret || !clusterConnection(data, r) {
 			return invalid
 		}
 		return nil
@@ -68,7 +68,7 @@ func hasAddress(provider string, links []any, expected string) bool {
 
 // Inspect the secret output in memory only. Never execute an auth plugin or
 // emit kubeconfig data to the operator console.
-func clusterConnection(raw, stack string) bool {
+func clusterConnection(raw string, r infra.Request) bool {
 	var config struct {
 		Current  string `json:"current-context"`
 		Contexts []struct {
@@ -108,6 +108,5 @@ func clusterConnection(raw, stack string) bool {
 		return false
 	}
 	exec := user.User.Exec
-	index := slices.Index(exec.Args, "--cluster-name")
-	return exec.Command == "aws" && slices.Contains(exec.Args, "get-token") && index >= 0 && index+1 < len(exec.Args) && exec.Args[index+1] == stack
+	return exec.Command == "aws" && slices.Equal(exec.Args, []string{"--region", r.Region, "eks", "get-token", "--cluster-name", r.Stack, "--output", "json", "--role", r.EKSRole})
 }

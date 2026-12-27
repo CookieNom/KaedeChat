@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"regexp"
 	"testing"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
@@ -12,7 +13,27 @@ import (
 	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
-// Exercise the real CLI without installing plugins or accessing a provider.
+// The release job supplies the staged binaries. Verify the SDKs actually
+// embedded in EKS before exercising the Kubernetes version override.
+func TestEKSDependencies(t *testing.T) {
+	path := os.Getenv("KAEDE_TEST_EKS_PLUGIN")
+	if path == "" {
+		t.Skip("requires staged EKS binary")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for sdk, version := range map[string]string{"aws": infra.Plugins["aws"], "kubernetes": eksKubernetesSDK, "pulumi": infra.PulumiVersion} {
+		pattern := regexp.MustCompile(`"name":\s*"@pulumi/` + sdk + `",\s*"version":\s*"([^"]+)"`)
+		match := pattern.FindSubmatch(data)
+		if len(match) != 2 || string(match[1]) != version {
+			t.Fatalf("review EKS embedded %s SDK before release, expected %s", sdk, version)
+		}
+	}
+}
+
+// Exercise local state and optional offline Kubernetes rendering.
 func TestLocalStackLifecycle(t *testing.T) {
 	cliPath := os.Getenv("KAEDE_TEST_PULUMI")
 	if cliPath == "" {
@@ -42,7 +63,29 @@ func TestLocalStackLifecycle(t *testing.T) {
 	}
 	ctx := t.Context()
 	type component struct{ p.ResourceState }
+	plugin := os.Getenv("KAEDE_TEST_KUBERNETES_PLUGIN")
+	if plugin != "" {
+		dir := filepath.Join(root, "plugins", "resource-kubernetes-v"+infra.Plugins["kubernetes"])
+		if err := os.MkdirAll(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Symlink(plugin, filepath.Join(dir, "pulumi-resource-kubernetes")); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("KUBECONFIG", filepath.Join(root, "absent"))
+		t.Setenv("PULUMI_IGNORE_AMBIENT_PLUGINS", "true")
+	}
 	program := func(ctx *p.Context) error {
+		if plugin != "" {
+			if err := ctx.RegisterResourceTransform(eksKubernetesProvider); err != nil {
+				return err
+			}
+			type provider struct{ p.ProviderResourceState }
+			var k provider
+			if err := ctx.RegisterResource("pulumi:providers:kubernetes", "eks-test", p.Map{"renderYamlToDirectory": p.String(filepath.Join(root, "render"))}, &k, p.Version(eksKubernetesSDK)); err != nil {
+				return err
+			}
+		}
 		return ctx.RegisterComponentResource("test:local:Component", "example", &component{}, p.Protect(true))
 	}
 	stack, err := auto.NewStackInlineSource(ctx, "local", "kaede-provision", program, auto.Pulumi(cli))

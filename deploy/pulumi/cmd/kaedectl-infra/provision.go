@@ -24,7 +24,8 @@ type resource struct {
 type awsProvider struct{ p.ProviderResourceState }
 type managedCluster struct {
 	p.ResourceState
-	Connection p.StringOutput `pulumi:"kubeconfigJson"`
+	SecurityGroup p.StringOutput `pulumi:"clusterSecurityGroupId"`
+	Connection    p.StringOutput `pulumi:"kubeconfigJson"`
 }
 
 func register(ctx *p.Context, plugin, token, name string, inputs p.Map) (*resource, error) {
@@ -33,10 +34,11 @@ func register(ctx *p.Context, plugin, token, name string, inputs p.Map) (*resour
 	return &res, err
 }
 func provision(ctx *p.Context, r infra.Request) error {
+	labels := p.StringMap{"managed-by": p.String("kaedectl"), "kaede-stack": p.String(r.Stack)}
 	switch r.Provider {
 	case "aws":
 		var provider awsProvider
-		if err := ctx.RegisterResource("pulumi:providers:aws", "region", p.Map{"region": p.String(r.Region)}, &provider, p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
+		if err := ctx.RegisterResource("pulumi:providers:aws", "region", p.Map{"region": p.String(r.Region), "assumeRoles": p.Array{p.Map{"roleArn": p.String(r.EKSRole)}}}, &provider, p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
 			return err
 		}
 		var cluster managedCluster
@@ -45,13 +47,27 @@ func provision(ctx *p.Context, r infra.Request) error {
 			count = 3
 		}
 		inputs := p.Map{"name": p.String(r.Stack), "vpcId": p.String(r.Network), "privateSubnetIds": p.ToStringArray(r.Subnets), "instanceType": p.String(r.Size), "minSize": p.Int(count), "desiredCapacity": p.Int(count), "maxSize": p.Int(count + 1), "endpointPrivateAccess": p.Bool(true), "endpointPublicAccess": p.Bool(false), "nodeRootVolumeEncrypted": p.Bool(true), "deletionProtection": p.Bool(true)}
+		// The pinned component grants cluster admin to the creating role.
+		// Use AWS access entries so bootstrap does not need aws-auth writes.
+		inputs["authenticationMode"] = p.String("API")
+		inputs["providerCredentialOpts"] = p.Map{"roleArn": p.String(r.EKSRole)}
+		inputs["tags"] = labels
 		if err := ctx.RegisterRemoteComponentResource("eks:index:Cluster", r.Stack, inputs, &cluster, p.Version(infra.Plugins["eks"]), p.Providers(&provider), p.Protect(true), p.AdditionalSecretOutputs([]string{"kubeconfig", "kubeconfigJson"})); err != nil {
+			return err
+		}
+		var api resource
+		rule := p.Map{
+			"type": p.String("ingress"), "protocol": p.String("tcp"),
+			"fromPort": p.Int(443), "toPort": p.Int(443),
+			"securityGroupId":       cluster.SecurityGroup,
+			"sourceSecurityGroupId": p.String(r.OperatorGroup),
+		}
+		if err := ctx.RegisterResource("aws:ec2/securityGroupRule:SecurityGroupRule", r.Stack+"-operator-api", rule, &api, p.Provider(&provider), p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
 			return err
 		}
 		ctx.Export("connection", p.ToSecret(cluster.Connection))
 		return nil
 	}
-	labels := p.StringMap{"managed-by": p.String("kaedectl"), "kaede-stack": p.String(r.Stack)}
 	var subnet *resource
 	if r.Provider == "hcloud" {
 		network, err := register(ctx, "hcloud", "hcloud:index/network:Network", r.Stack, p.Map{"labels": labels, "ipRange": p.String(r.Network), "name": p.String(r.Stack), "deleteProtection": p.Bool(true)})

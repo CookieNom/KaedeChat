@@ -52,6 +52,8 @@ func setup(t *testing.T, id, stage string) Input {
 		r.Gateway = "10.3.1.1"
 		r.SSHKey = host(t, 4).HostKey
 	case "aws":
+		r.EKSRole = "arn:aws:iam::123456789012:role/kaede-lab"
+		r.OperatorGroup = "sg-12345678"
 		r.Subnets = []string{"subnet-1", "subnet-2"}
 		r.Network = "vpc-demo"
 		r.Resources = nil
@@ -81,6 +83,20 @@ func TestBootstrapAddress(t *testing.T) {
 	in.Request.Resources[0].SSHAddress = "192.0.2.31"
 	if _, err := in.Review(); err == nil {
 		t.Fatal("unobserved SSH override accepted")
+	}
+}
+
+func TestEKSAccess(t *testing.T) {
+	for _, change := range []func(*Request){
+		func(r *Request) { r.EKSRole = "arn:aws:iam::123456789012:root" },
+		func(r *Request) { r.OperatorGroup = "0.0.0.0/0" },
+		func(r *Request) { r.HA = true },
+	} {
+		in := setup(t, "aws", "provision")
+		change(&in.Request)
+		if _, err := in.Review(); err == nil {
+			t.Fatal("unsafe EKS request accepted")
+		}
 	}
 }
 

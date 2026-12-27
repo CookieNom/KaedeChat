@@ -705,6 +705,8 @@ unsupported prerequisite blocks the operation.
     "stack": "chat-lab",
     "stage": "provision",
     "region": "eu-west-1",
+    "eks_role_arn": "arn:aws:iam::123456789012:role/kaede-lab",
+    "operator_security_group": "sg-0123456789abcdef0",
     "network": "vpc-example",
     "subnets": ["subnet-first", "subnet-second"],
     "size": "m7i.large"
@@ -722,6 +724,14 @@ unsupported prerequisite blocks the operation.
   }
 }
 ```
+
+For new EKS clusters, select a dedicated creation role that your source
+credentials can assume. The role receives cluster administrator access
+and the generated connection assumes that same role. The cluster uses EKS
+API access entries. Use a security group attached only to trusted operator
+hosts with private routing and DNS to the VPC. The helper grants that
+group TCP 443 access to the private endpoint. For HA verify that the
+subnets cover at least three distinct availability zones.
 
 Run `kaedectl infra plan --input infrastructure.json`. Review bandwidth and
 service charges before using `--live`. The live preview also needs

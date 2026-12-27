@@ -22,7 +22,7 @@ import (
 const Version = 1
 const PulumiVersion = "3.283.0"
 
-var Plugins = map[string]string{"command": "1.3.0", "proxmoxve": "8.8.1", "hcloud": "1.44.0", "openstack": "5.6.0", "aws": "7.58.0", "eks": "4.6.0", "kubernetes": "4.35.2"}
+var Plugins = map[string]string{"command": "1.3.0", "proxmoxve": "8.8.1", "hcloud": "1.44.0", "openstack": "5.6.0", "aws": "7.58.0", "eks": "4.8.0", "kubernetes": "4.35.2"}
 
 type Provider struct {
 	ID      string   `json:"id"`
@@ -136,30 +136,32 @@ type Evidence struct {
 	Checks    map[string]Status `json:"checks"`
 }
 type Request struct {
-	Proxmox      *ProxmoxVM  `json:"proxmox,omitempty"`
-	Addressing   *Addressing `json:"addressing,omitempty"`
-	K3sSHA256    string      `json:"k3s_sha256,omitempty"`
-	CiliumSHA256 string      `json:"cilium_sha256,omitempty"`
-	Version      int         `json:"version"`
-	Provider     string      `json:"provider"`
-	Stack        string      `json:"stack"`
-	Stage        string      `json:"stage"`
-	HA           bool        `json:"ha"`
-	Voice        bool        `json:"voice"`
-	ClusterUID   string      `json:"cluster_uid,omitempty"`
-	Namespace    string      `json:"namespace,omitempty"`
-	StorageClass string      `json:"storage_class,omitempty"`
-	Region       string      `json:"region,omitempty"`
-	Size         string      `json:"size,omitempty"`
-	Image        string      `json:"image,omitempty"`
-	Network      string      `json:"network,omitempty"`
-	Subnets      []string    `json:"subnets,omitempty"`
-	Gateway      string      `json:"gateway,omitempty"`
-	Firewall     string      `json:"firewall,omitempty"`
-	SSHKey       string      `json:"ssh_key,omitempty"`
-	PodCIDR      string      `json:"pod_cidr,omitempty"`
-	ServiceCIDR  string      `json:"service_cidr,omitempty"`
-	Resources    []Node      `json:"resources,omitempty"`
+	EKSRole       string      `json:"eks_role_arn,omitempty"`
+	OperatorGroup string      `json:"operator_security_group,omitempty"`
+	Proxmox       *ProxmoxVM  `json:"proxmox,omitempty"`
+	Addressing    *Addressing `json:"addressing,omitempty"`
+	K3sSHA256     string      `json:"k3s_sha256,omitempty"`
+	CiliumSHA256  string      `json:"cilium_sha256,omitempty"`
+	Version       int         `json:"version"`
+	Provider      string      `json:"provider"`
+	Stack         string      `json:"stack"`
+	Stage         string      `json:"stage"`
+	HA            bool        `json:"ha"`
+	Voice         bool        `json:"voice"`
+	ClusterUID    string      `json:"cluster_uid,omitempty"`
+	Namespace     string      `json:"namespace,omitempty"`
+	StorageClass  string      `json:"storage_class,omitempty"`
+	Region        string      `json:"region,omitempty"`
+	Size          string      `json:"size,omitempty"`
+	Image         string      `json:"image,omitempty"`
+	Network       string      `json:"network,omitempty"`
+	Subnets       []string    `json:"subnets,omitempty"`
+	Gateway       string      `json:"gateway,omitempty"`
+	Firewall      string      `json:"firewall,omitempty"`
+	SSHKey        string      `json:"ssh_key,omitempty"`
+	PodCIDR       string      `json:"pod_cidr,omitempty"`
+	ServiceCIDR   string      `json:"service_cidr,omitempty"`
+	Resources     []Node      `json:"resources,omitempty"`
 }
 type Input struct {
 	Request  Request  `json:"request"`
@@ -382,7 +384,7 @@ func (i Input) Review() (Report, error) {
 			return Report{}, errors.New("Proxmox sizing and template observations require the Proxmox provider")
 		}
 		if p.ID == "aws" {
-			result.Resources = 1
+			result.Resources = 2
 		}
 		if err := r.provision(); err != nil {
 			return Report{}, err
@@ -422,6 +424,13 @@ func (r Request) provision() error {
 		return bad
 	}
 	if r.Provider == "aws" {
+		if !regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/([a-zA-Z0-9+=,.@_-]+/)*[a-zA-Z0-9+=,.@_-]{1,64}$`).MatchString(r.EKSRole) ||
+			!regexp.MustCompile(`^sg-([0-9a-f]{8}|[0-9a-f]{17})$`).MatchString(r.OperatorGroup) {
+			return errors.New("select an EKS creation role ARN and the operator host security group")
+		}
+		if r.HA && len(r.Subnets) < 3 {
+			return errors.New("HA EKS needs subnets in at least three distinct availability zones")
+		}
 		if !strings.HasPrefix(r.Network, "vpc-") || !name.MatchString(r.Network) || !name.MatchString(r.Size) || len(r.Subnets) < 2 || !unique(r.Subnets) || len(r.Resources) != 0 {
 			return bad
 		}

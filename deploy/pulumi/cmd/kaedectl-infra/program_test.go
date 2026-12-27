@@ -26,6 +26,7 @@ func (m *monitor) NewResource(a p.MockResourceArgs) (string, res.PropertyMap, er
 		out["stdout"] = res.MakeSecret(res.NewStringProperty("DO_NOT_PRINT"))
 	}
 	if a.TypeToken == "eks:index:Cluster" {
+		out["clusterSecurityGroupId"] = res.NewStringProperty("sg-87654321")
 		out["kubeconfigJson"] = res.MakeSecret(res.NewStringProperty("DO_NOT_PRINT"))
 	}
 	return "123", out, nil
@@ -36,6 +37,10 @@ func TestProvisionAdapters(t *testing.T) {
 		t.Run(id, func(t *testing.T) {
 			m := new(monitor)
 			r := infra.Request{Stack: "kaede-test", Provider: id, Region: "default", Image: "125", Subnets: []string{"10.3.1.0/24"}, Network: "10.3.0.0/16", Gateway: "10.3.1.1", Firewall: "15", Resources: []infra.Node{{Name: "server", Addresses: []string{"10.3.1.10"}}}}
+			if id == "aws" {
+				r.OperatorGroup = "sg-12345678"
+				r.EKSRole = "arn:aws:iam::123456789012:role/demo"
+			}
 			if id == "proxmoxve" {
 				r.Network = "vmbr0"
 				r.Resources[0].Zone = "lab"
@@ -46,7 +51,7 @@ func TestProvisionAdapters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			expected := map[string]int{"aws": 2, "hcloud": 3, "proxmoxve": 1, "openstack": 1}[id]
+			expected := map[string]int{"aws": 3, "hcloud": 3, "proxmoxve": 1, "openstack": 1}[id]
 			if len(m.resources) != expected {
 				t.Fatalf("got %d resources", len(m.resources))
 			}
@@ -64,6 +69,14 @@ func TestProvisionAdapters(t *testing.T) {
 					}
 				}
 				switch a.TypeToken {
+				case "eks:index:Cluster":
+					if a.Inputs["authenticationMode"].StringValue() != "API" || a.Inputs["endpointPublicAccess"].BoolValue() || a.Inputs["providerCredentialOpts"].ObjectValue()["roleArn"].StringValue() != r.EKSRole {
+						t.Fatal("invalid private cluster access")
+					}
+				case "aws:ec2/securityGroupRule:SecurityGroupRule":
+					if a.Inputs["fromPort"].NumberValue() != 443 || a.Inputs["toPort"].NumberValue() != 443 || a.Inputs["sourceSecurityGroupId"].StringValue() != r.OperatorGroup || a.Inputs["securityGroupId"].StringValue() != "sg-87654321" {
+						t.Fatal("wrong EKS access boundary")
+					}
 				case "hcloud:index/network:Network", "hcloud:index/server:Server", "openstack:compute/instance:Instance":
 					key := res.PropertyKey("labels")
 					if id == "openstack" {

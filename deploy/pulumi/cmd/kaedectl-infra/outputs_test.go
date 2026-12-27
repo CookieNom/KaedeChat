@@ -36,8 +36,8 @@ func TestProvisionChecksProviderOutputs(t *testing.T) {
 }
 
 func TestProvisionChecksSecretEKSConnection(t *testing.T) {
-	in := infra.Input{Request: infra.Request{Provider: "aws", Stack: "demo"}}
-	const connection = `{"current-context":"test","contexts":[{"name":"test","context":{"cluster":"c","user":"u"}}],"clusters":[{"name":"c","cluster":{"server":"https://example.test","certificate-authority-data":"Y2E="}}],"users":[{"name":"u","user":{"exec":{"command":"aws","args":["eks","get-token","--cluster-name","demo"]}}}]}`
+	in := infra.Input{Request: infra.Request{Provider: "aws", Stack: "demo", Region: "eu-west-1", EKSRole: "arn:aws:iam::123456789012:role/demo"}}
+	const connection = `{"current-context":"test","contexts":[{"name":"test","context":{"cluster":"c","user":"u"}}],"clusters":[{"name":"c","cluster":{"server":"https://example.test","certificate-authority-data":"Y2E="}}],"users":[{"name":"u","user":{"exec":{"command":"aws","args":["--region","eu-west-1","eks","get-token","--cluster-name","demo","--output","json","--role","arn:aws:iam::123456789012:role/demo"]}}}]}`
 	check := func(raw string, secret bool) error {
 		return verifyOutput(auto.OutputMap{"connection": {Secret: secret, Value: raw}}, in)
 	}
@@ -47,7 +47,7 @@ func TestProvisionChecksSecretEKSConnection(t *testing.T) {
 	if check(connection, false) == nil {
 		t.Fatal("plaintext connection accepted")
 	}
-	for _, bad := range []string{"", "{}", strings.Replace(connection, "demo", "other", 1), strings.Replace(connection, "https", "http", 1), strings.Replace(connection, "Y2E=", "", 1)} {
+	for _, bad := range []string{"", "{}", strings.Replace(connection, "demo", "other", 1), strings.Replace(connection, "role/demo", "role/other", 1), strings.Replace(connection, "https", "http", 1), strings.Replace(connection, "Y2E=", "", 1)} {
 		if check(bad, true) == nil {
 			t.Fatal("invalid EKS connection accepted")
 		}

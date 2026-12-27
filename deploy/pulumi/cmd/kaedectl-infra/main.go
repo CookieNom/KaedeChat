@@ -73,6 +73,11 @@ func execute(ctx context.Context) error {
 			}
 			switch input.Request.Stage {
 			case "provision":
+				if input.Request.Provider == "aws" {
+					if err := ctx.RegisterResourceTransform(eksKubernetesProvider); err != nil {
+						return err
+					}
+				}
 				return provision(ctx, input.Request)
 			case "platform":
 				return platform(ctx, input)
@@ -183,6 +188,20 @@ func execute(ctx context.Context) error {
 		result.Applied = true
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+const eksKubernetesSDK = "4.19.0"
+
+// The EKS component registers its own Kubernetes provider from a remote
+// language runtime. Override only its known SDK pin with the signed bundle
+// version. An unexpected new SDK pin must be reviewed before use.
+func eksKubernetesProvider(_ context.Context, args *p.ResourceTransformArgs) *p.ResourceTransformResult {
+	if args.Type != "pulumi:providers:kubernetes" || strings.TrimPrefix(args.Opts.Version, "v") != eksKubernetesSDK {
+		return nil
+	}
+	opts := args.Opts
+	opts.Version = infra.Plugins["kubernetes"]
+	return &p.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
 // A newly initialized stack has no deployment to refresh config from. Never
