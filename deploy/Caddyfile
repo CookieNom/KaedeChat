@@ -73,6 +73,8 @@ http://{$KAEDE_DOMAIN} {
 			# credentials cannot reach a second access log.
 			request>uri delete
 			request>headers delete
+			# Redirects may carry credentials in Location.
+			resp_headers delete
 		}
 	}
 }

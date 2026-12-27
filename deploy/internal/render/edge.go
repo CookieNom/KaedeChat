@@ -49,6 +49,9 @@ func (r *renderer) bridge(name string, port, target int) {
 	file := fmt.Sprintf(`{
  admin off
  auto_https off
+ log default {
+  exclude http.log.error
+ }
 }
 http://:%d {
  bind 127.0.0.1

@@ -568,7 +568,7 @@ def render(
                 f"{name}-bridge",
                 {
                     "Caddyfile": (
-                        "{\n admin off\n auto_https off\n}\n"
+                        "{\n admin off\n auto_https off\n log default {\n  exclude http.log.error\n }\n}\n"
                         f"http://:{host_port} {{\n bind 127.0.0.1\n reverse_proxy {name}.{namespace}.svc.cluster.local:{container_port} {{\n"
                         " header_up X-Forwarded-For {http.request.header.X-Forwarded-For}\n"
                         " header_up X-Forwarded-Proto {http.request.header.X-Forwarded-Proto}\n }\n}\n"

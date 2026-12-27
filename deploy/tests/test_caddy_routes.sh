@@ -30,7 +30,8 @@ docker run --rm --network=none \
     check 403 push.ci.localhost /push/v1/notify
     check 502 ci.localhost /health/ready --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
     check 502 push.ci.localhost /push/v1/notify --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
-    if grep -q synthetic- /tmp/log; then
+    grep -q "http.log.access" /tmp/log || { echo "Missing access log"; exit 1; }
+    if grep -Eq "synthetic-|resp_headers" /tmp/log; then
       echo "Caddy logged a test credential"
       exit 1
     fi
