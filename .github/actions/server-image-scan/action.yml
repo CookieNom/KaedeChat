@@ -1,18 +1,22 @@
 name: Scan server runtime images
 description: Require OS and language inventory and reject high and critical findings.
 inputs:
+  vendors:
+    description: Scan all digest-pinned infrastructure images instead of application images
+    default: 'false'
   backend:
     description: Backend runtime image
-    required: true
+    required: false
   frontend:
     description: Frontend runtime image
-    required: true
+    required: false
 runs:
   using: composite
   steps:
-    - name: Scan both runtime images and verify package inventories
+    - name: Scan server images and verify package inventories
       shell: bash
       env:
+        VENDORS: ${{ inputs.vendors }}
         BACKEND: ${{ inputs.backend }}
         FRONTEND: ${{ inputs.frontend }}
       run: |
@@ -27,6 +31,12 @@ runs:
           "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-$arch.tar.gz" -o trivy.tar.gz
         echo "$sha  trivy.tar.gz" | sha256sum -c -
         tar -xzf trivy.tar.gz trivy
+        if [[ "$VENDORS" == true ]]; then
+          case "$arch" in 64bit) platform=amd64 ;; ARM64) platform=arm64 ;; esac
+          exec bash "$GITHUB_WORKSPACE/.github/scripts/scan-server-vendors.sh" \
+            "$GITHUB_WORKSPACE/deploy/server-images.json" "$platform"
+        fi
+        test -n "$BACKEND" && test -n "$FRONTEND" || exit 1
         failed=0
         for role in backend frontend; do
           image=$BACKEND

@@ -7,11 +7,14 @@ on:
   workflow_dispatch:
     inputs:
       rehearse_server_images:
-        description: Build, smoke test and scan both Linux server architectures without publishing
+        description: Build, smoke test and scan both server architectures and vendor images without publishing
         type: boolean
         default: false
   workflow_call:
     inputs:
+      scan_server_vendors:
+        type: boolean
+        default: false
       reuse_main:
         type: boolean
         default: false
@@ -35,6 +38,24 @@ env:
   RUST_VERSION: "1.97.1"
 
 jobs:
+  scan-server-vendors:
+    if: inputs.scan_server_vendors || inputs.rehearse_server_images
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-24.04-arm]
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/server-image-scan
+        with:
+          vendors: 'true'
+
   rehearse-server-images:
     if: github.event_name == 'workflow_dispatch' && inputs.rehearse_server_images
     permissions:
