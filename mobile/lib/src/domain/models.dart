@@ -2057,6 +2057,7 @@ final class KaedeMessage {
     this.safetyLocked = false,
     this.createdAtAvailable = true,
     this.deletedAt,
+    this.historyTransient = false,
     this.historyPageComplete = false,
     this.historyPageErrorCode,
     this.historyPageRetryAfterMs,
@@ -2299,6 +2300,7 @@ final class KaedeMessage {
       deletedAt: _string(json['deleted_at']) == null
           ? null
           : DateTime.parse(json['deleted_at']! as String).toUtc(),
+      historyTransient: _boolean(json['history_transient']),
       historyPageComplete: _boolean(json['history_page_complete']),
       historyPageErrorCode: _string(json['history_page_error_code']),
       historyPageRetryAfterMs:
@@ -2416,6 +2418,7 @@ final class KaedeMessage {
   final bool safetyLocked;
   final bool createdAtAvailable;
   final DateTime? deletedAt;
+  final bool historyTransient;
   final bool historyPageComplete;
   final String? historyPageErrorCode;
   final int? historyPageRetryAfterMs;
@@ -2607,6 +2610,7 @@ final class KaedeMessage {
         safetyLocked: safetyLocked ?? this.safetyLocked,
         createdAtAvailable: createdAtAvailable ?? this.createdAtAvailable,
         deletedAt: deletedAt ?? this.deletedAt,
+        historyTransient: historyTransient,
         historyPageComplete: historyPageComplete ?? this.historyPageComplete,
         historyPageErrorCode: clearHistoryPageErrorCode
             ? null
@@ -2694,6 +2698,7 @@ final class KaedeMessage {
         'safety_reason': safetyReason,
         'safety_locked': safetyLocked,
         'deleted_at': deletedAt?.toUtc().toIso8601String(),
+        if (historyTransient) 'history_transient': true,
         'history_page_complete': historyPageComplete,
         'history_page_error_code': historyPageErrorCode,
         'history_page_retry_after_ms': historyPageRetryAfterMs,

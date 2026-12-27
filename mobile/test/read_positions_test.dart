@@ -31,7 +31,9 @@ EntityRef messageRef(int id) => EntityRef.parse('$id@chat.example');
 final channelRef = messageRef(500);
 
 Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
-    {bool deleteAnchor = false, int Function()? historyStatus}) async {
+    {bool deleteAnchor = false,
+    bool transient = false,
+    int Function()? historyStatus}) async {
   FlutterSecureStorage.setMockInitialValues({});
   SharedPreferences.setMockInitialValues({});
   final log = <RequestOptions>[];
@@ -44,6 +46,7 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
                 ref: messageRef(index + 1),
                 channelRef: channelRef,
                 authorRef: messageRef(900),
+                historyTransient: transient,
                 content: 'Message ${index + 1}',
                 createdAt: DateTime.utc(2026).add(Duration(seconds: index)),
               ))
@@ -193,6 +196,21 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
 }
 
 void main() {
+  test('transient authority history stays visible but out of offline snapshots',
+      () async {
+    final (controller, _, _) = await fixture(transient: true);
+    controller.state = controller.state.copyWith(selectedChannel: channelRef);
+    await controller.loadMessages();
+    final rows = controller.state.messageStore[channelRef]!;
+    expect(rows, isNotEmpty);
+    expect(rows.first.copyWith().historyTransient, isTrue);
+    await controller.pendingCacheWrites;
+    expect(
+        await controller.database.snapshots(
+            controller.api.tokens!.accountKey, 'messages:${channelRef.wire}'),
+        isEmpty);
+  });
+
   test(
       'cached encrypted history distinguishes local key failures from offline retries',
       () async {

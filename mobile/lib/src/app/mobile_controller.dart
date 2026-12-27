@@ -2188,6 +2188,7 @@ final class MobileController extends StateNotifier<MobileState> {
     _pushSessionClosing = false;
     final generation = ++_sessionLoadGeneration;
     _messageRequestGenerations.clear();
+    _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
@@ -4058,6 +4059,9 @@ final class MobileController extends StateNotifier<MobileState> {
         sessionGeneration,
       )) {
         _setChannelLoading(channelRef, false);
+        if (_checkpointChannel == channelRef) {
+          _scheduleCheckpointRefresh(channelRef);
+        }
       }
     }
   }
@@ -4706,6 +4710,7 @@ final class MobileController extends StateNotifier<MobileState> {
     _authenticationGeneration += 1;
     _sessionLoadGeneration += 1;
     _messageRequestGenerations.clear();
+    _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
@@ -4920,6 +4925,7 @@ final class MobileController extends StateNotifier<MobileState> {
     _pushSessionClosing = false;
     final generation = ++_sessionLoadGeneration;
     _messageRequestGenerations.clear();
+    _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
@@ -5106,6 +5112,7 @@ final class MobileController extends StateNotifier<MobileState> {
   }
 
   bool _cacheableMessage(KaedeMessage message) =>
+      !message.historyTransient &&
       !contentSafety.deletedMessages.contains(message.ref.wire) &&
       !message.attachments.any((file) =>
           file.historyMediaUrl != null || file.privateMediaUrl != null);
@@ -5269,6 +5276,36 @@ final class MobileController extends StateNotifier<MobileState> {
       cached.map(KaedeMessage.fromTrustedCacheJson).toList(),
     );
     return true;
+  }
+
+  // Checkpoints carry unread information only. Coalesce them into one
+  // authorized page read for the open conversation, preserving older windows.
+  Timer? _checkpointRefresh;
+  EntityRef? _checkpointChannel;
+
+  void _cancelCheckpointRefresh() {
+    _checkpointRefresh?.cancel();
+    _checkpointRefresh = null;
+    _checkpointChannel = null;
+  }
+
+  void _scheduleCheckpointRefresh(EntityRef channel) {
+    if (channel != state.selectedChannel) return;
+    _checkpointChannel = channel;
+    if (_checkpointRefresh != null) return;
+    _checkpointRefresh = Timer(const Duration(milliseconds: 250), () {
+      _checkpointRefresh = null;
+      final target = _checkpointChannel;
+      if (!mounted || target == null || state.selectedChannel != target) {
+        _checkpointChannel = null;
+        return;
+      }
+      if (state.loadingChannels.contains(target)) return;
+      _checkpointChannel = null;
+      if (!state.channelsWithNewerMessages.contains(target)) {
+        unawaited(loadMessages());
+      }
+    });
   }
 
   void _onGatewayEvent(GatewayEvent event) {
@@ -5446,9 +5483,20 @@ final class MobileController extends StateNotifier<MobileState> {
       case 'MESSAGE_CREATE':
         final raw =
             event.data['message'] is Map ? event.data['message'] : event.data;
-        final message =
-            KaedeMessage.fromJson(Map<String, Object?>.from(raw as Map));
+        final data = Map<String, Object?>.from(raw as Map);
+        final message = KaedeMessage.fromJson(data);
         if (_removedGuildChannels.containsKey(message.channelRef)) break;
+        if (data['history_checkpoint'] == true) {
+          _removeTyping(message.channelRef, message.authorRef);
+          if (message.authorRef != state.user?.ref) {
+            _incrementUnread(
+              message.channelRef,
+              mentioned: _messageEffectivelyMentionsCurrentUser(message),
+            );
+          }
+          _scheduleCheckpointRefresh(message.channelRef);
+          break;
+        }
         _acceptFreshSafetyMessage(message);
         _dismissReadDividerAfterSend(message);
         if (message.thread case final thread?) _upsertThreadBroadcast(thread);
@@ -5505,6 +5553,18 @@ final class MobileController extends StateNotifier<MobileState> {
         final target = _messageRef(update);
         if (target != null && !update.containsKey('reaction')) {
           _evictMessages({target});
+        }
+        if (update['history_checkpoint'] == true) {
+          final channel = _channelRef(update);
+          if (channel != null && target != null) {
+            final rows = state.messageStore[channel];
+            if (rows != null && rows.any((row) => row.ref == target)) {
+              _setChannelMessages(
+                  channel, rows.where((row) => row.ref != target).toList());
+              _scheduleCheckpointRefresh(channel);
+            }
+          }
+          break;
         }
         _applyMessageUpdate(update);
         break;
@@ -8902,6 +8962,7 @@ final class MobileController extends StateNotifier<MobileState> {
     _authenticationGeneration += 1;
     _sessionLoadGeneration += 1;
     _messageRequestGenerations.clear();
+    _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
