@@ -143,7 +143,7 @@ func execute(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if _, err = stack.RefreshConfig(ctx); err != nil {
+	if err = prepareStack(ctx, &stack); err != nil {
 		return err
 	}
 	plan := filepath.Join(dir, "preview.json")
@@ -182,6 +182,23 @@ func execute(ctx context.Context) error {
 		result.Applied = true
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+// A newly initialized stack has no deployment to refresh config from. Never
+// treat an error reading an existing deployment as an empty configuration.
+func prepareStack(ctx context.Context, stack *auto.Stack) error {
+	info, err := stack.Info(ctx)
+	if err != nil {
+		return err
+	}
+	if !info.Current || info.UpdateInProgress {
+		return invalid
+	}
+	if info.LastUpdate == "" && info.ResourceCount != nil && *info.ResourceCount == 0 {
+		return nil
+	}
+	_, err = stack.RefreshConfig(ctx)
+	return err
 }
 
 // Re-preview every apply. Pin the selected backend, release, request,

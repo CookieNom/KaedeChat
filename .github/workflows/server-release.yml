@@ -77,7 +77,10 @@ jobs:
             go build -mod=readonly -trimpath -o "../../assets/kaedectl-infra-$TARGET" ./cmd/kaedectl-infra
             cd ../..
             python3 .github/scripts/server_infra.py assets "$TARGET" "$RUNNER_TEMP/archives"
-            PULUMI_HOME="$RUNNER_TEMP/pulumi" PULUMI_SKIP_UPDATE_CHECK=true assets/pulumi-v*-"$TARGET" version
+            cli=("$PWD"/assets/pulumi-v*-"$TARGET")
+            test "${#cli[@]}" -eq 1
+            PULUMI_HOME="$RUNNER_TEMP/pulumi" PULUMI_SKIP_UPDATE_CHECK=true "${cli[0]}" version
+            (cd deploy/pulumi && KAEDE_TEST_PULUMI="${cli[0]}" go test -mod=readonly -count=1 -run '^TestLocalStackLifecycle$' ./cmd/kaedectl-infra)
           fi
       - name: Validate and package pinned platform manifests
         if: matrix.target == 'linux-amd64'
