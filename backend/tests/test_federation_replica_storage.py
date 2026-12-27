@@ -529,7 +529,11 @@ async def test_paused_guild_retries_through_storage_admission(
             return_value=httpx.Response(200, json={"events": [], "latest_seq": "0"})
         )
         monkeypatch.setattr(guilds, "signed_request", request)
-        for code in (REPLICA_QUOTA_ERROR_CODE, "FEDERATION_IDENTITY_STORAGE_QUOTA_EXCEEDED"):
+        for code in (
+            REPLICA_QUOTA_ERROR_CODE,
+            guilds.FederationIdentityQuotaExceeded.code,
+            guilds.FederationInstanceQuotaExceeded.code,
+        ):
             await mark_replica_capacity_paused(
                 session,
                 settings,
@@ -555,12 +559,35 @@ async def test_paused_guild_retries_through_storage_admission(
                 assert guild.sync_error_code == REPLICA_QUOTA_ERROR_CODE
                 assert guild.last_event_seq == 0
             assert (await session.execute(query)).all() == [("remote.example", 42)]
+            refusal = (
+                FederationReplicaQuotaExceeded("guild", "rows", 2, 1)
+                if code == REPLICA_QUOTA_ERROR_CODE
+                else guilds.FederationIdentityQuotaExceeded("users", 1, 1)
+                if code == guilds.FederationIdentityQuotaExceeded.code
+                else guilds.FederationInstanceQuotaExceeded(1, 1)
+            )
+            ok = request.return_value
+            snapshot = AsyncMock(return_value={})
+            monkeypatch.setattr(guilds, "fetch_guild_snapshot", snapshot)
+            monkeypatch.setattr(guilds, "apply_guild_snapshot", AsyncMock(side_effect=refusal))
+            monkeypatch.setattr(guilds, "validated_event_envelope", AsyncMock(side_effect=refusal))
+            request.return_value = httpx.Response(200, json={"events": [{}], "latest_seq": "1"})
+            assert await guilds.synchronize_guild(session, settings, guild) == []
+            snapshot.assert_not_awaited()
+            await session.refresh(guild)
+            assert guild.sync_status == "quota_paused" and not guild.unavailable
+            request.return_value = httpx.Response(410)
+            assert await guilds.synchronize_guild(session, settings, guild) == []
+            snapshot.assert_awaited_once()
+            await session.refresh(guild)
+            assert guild.sync_status == "quota_paused" and not guild.unavailable
+            assert guild.sync_error_code == code
+            request.return_value = ok
             assert await guilds.synchronize_guild(session, settings, guild) == []
             await session.flush()
             assert guild.sync_status == "ready"
             assert guild.sync_error_code is None and guild.sync_error is None
             assert not (await session.execute(query)).all()
-        assert request.await_count == 3
 
 
 @pytest.mark.asyncio
@@ -693,13 +720,13 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
             ), batch
 
         monkeypatch.setattr(rolling_cache, "prove", prove)
-        preview = await rolling_cache.preview_batch(session, settings, guild, limits, current=True)
-        assert preview["status"] == "recovery_unverified"
+        assert await rolling_cache.sweep_guild(session, settings, guild) == 0
         assert attempts == [10]
         attempts.clear()
         clock.now = lambda tz: datetime.fromtimestamp(600, tz)
         preview = await rolling_cache.preview_batch(session, settings, guild, limits, current=True)
         token = preview["cleanup_command"].split()[-1]
+        clock.now = lambda tz: datetime.fromtimestamp(900, tz)
         assert await rolling_cache.sweep_guild(session, settings, guild, confirm=token) == 1
         assert attempts == [10, 11, 10, 11]
         assert list(

@@ -5463,10 +5463,13 @@ async def synchronize_guild(
         quarantined = await session.get(Guild, (guild_id, guild_origin))
         if quarantined is None:
             raise RuntimeError("replicated guild disappeared during recovery")
-        quarantined.sync_status = "failed"
-        quarantined.unavailable = True
-        quarantined.sync_error_code = None
-        quarantined.sync_error = None
+        # A readable paused replica retains its last admitted snapshot.
+        # Do not commit an outage while a replacement still needs quota.
+        if quarantined.sync_status != "quota_paused" or quarantined.unavailable:
+            quarantined.sync_status = "failed"
+            quarantined.unavailable = True
+            quarantined.sync_error_code = None
+            quarantined.sync_error = None
         await session.commit()
         try:
             return await recover_from_snapshot()
@@ -5591,6 +5594,10 @@ async def synchronize_guild(
                     await apply_guild_mutation_event(session, settings, guild, event)
                 else:
                     raise ValueError("guild gap fill returned an unsupported event type")
+        except FederationReplicaQuotaExceeded as exc:
+            return await pause_for_quota(exc)
+        except (FederationIdentityQuotaExceeded, FederationInstanceQuotaExceeded) as exc:
+            return await pause_for_identity_capacity(exc)
         except (
             HTTPException,
             FederationNetworkError,

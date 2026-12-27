@@ -390,28 +390,21 @@ async def read_gap(
             )
         )
     )
-    # A short newer half is normal at the live end. In particular the web
-    # client's one-row "after" probe must return [] even for older peers.
-    # A missing anchor, an eviction inside this range or a checkpoint still
-    # requires the authority, regardless of where the local tail ends.
+    # Only an empty follow-up at a known, ready anchor is a live-end
+    # probe. A snapshot can have skipped events between two stored rows.
     if (
-        direction in {"after", "around"}
+        direction == "after"
+        and not local
         and cursor is not None
+        and guild.sync_status == "ready"
         and mode is None
         and not had_checkpoints
         and not missing_anchor
         and channel.last_message_domain == guild.origin_domain
+        and channel.last_message_id == cursor
+        and (guild.replica_evicted_through_id is None or cursor > guild.replica_evicted_through_id)
     ):
-        ids = [int(str(item["id"])) for item in local]
-        floor = guild.replica_evicted_through_id
-        if (
-            (floor is None or min([cursor, *ids]) > floor)
-            and max([cursor, *ids]) == channel.last_message_id
-            and (
-                direction == "after" or cursor in ids and sum(i < cursor for i in ids) >= limit // 2
-            )
-        ):
-            return local
+        return []
     renew = mode == "selective" and direction == "latest" and channel.encryption_mode == "plaintext"
     if not (renew or had_checkpoints or missing_anchor) and not needs_page(
         guild, local, direction, cursor, limit

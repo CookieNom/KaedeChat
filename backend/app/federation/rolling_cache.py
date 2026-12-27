@@ -237,15 +237,20 @@ async def prove(
 
 
 async def recoverable_batch(
-    session: AsyncSession, settings: Settings, guild: Guild, limits: Limits
+    session: AsyncSession,
+    settings: Settings,
+    guild: Guild,
+    limits: Limits,
+    *,
+    automatic: bool = False,
 ) -> tuple[list[Candidate], tuple[Page, list[Candidate]] | None, int | None]:
     batch = await candidates(session, settings, guild, limits)
     proof = await prove(session, settings, guild, batch)
     if batch and not proof and await peer_advertises(session, guild.origin_domain, CAPABILITY):
         # Rotate the fallback across channels, without sorting message history
-        # or issuing an unbounded number of network requests. Keep previews
-        # stable within a window. A changed batch needs fresh confirmation.
-        window = int(datetime.now(UTC).timestamp() // 300)
+        # or issuing an unbounded number of network requests. Only background
+        # sweeps rotate. Operator previews and approvals use a stable order.
+        window = int(datetime.now(UTC).timestamp() // 300) if automatic else 0
         fallback = (
             select(
                 Channel.id,
@@ -289,7 +294,9 @@ async def sweep_guild(
 ) -> int:
     limits = await effective_limits(session, guild)
     sequence = guild.last_event_seq
-    _, proof, channel = await recoverable_batch(session, settings, guild, limits)
+    _, proof, channel = await recoverable_batch(
+        session, settings, guild, limits, automatic=confirm is None
+    )
     if not proof:
         return 0
     page, confirmed = proof

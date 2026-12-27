@@ -1543,14 +1543,21 @@ async def test_interactive_history_live_end_is_not_a_gap(monkeypatch):
         channel,
         SimpleNamespace(id=7, origin_domain="reader.example"),
     )
+    guild.sync_status = "ready"
     latest = EntityRef("102@home.example")
-    previous = EntityRef("101@home.example")
+    previous = EntityRef("97@home.example")
     tail = [{"id": "102", "origin_domain": "home.example"}]
     assert await guild_pages.read_gap(*args, [], None, latest, None, 1) == []
-    assert await guild_pages.read_gap(*args, tail, None, previous, None, 50) == tail
-    around = [*tail, {"id": "101", "origin_domain": "home.example"}]
-    assert await guild_pages.read_gap(*args, around, None, None, latest, 3) == around
     capability.assert_not_awaited()
+    page = await guild_pages.read_gap(*args, list(tail), None, previous, None, 50)
+    assert page[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
+    around = [*tail, {"id": "97", "origin_domain": "home.example"}]
+    page = await guild_pages.read_gap(*args, around, None, None, latest, 3)
+    assert page[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
+    guild.sync_status = "stale"
+    with pytest.raises(HTTPException):
+        await guild_pages.read_gap(*args, [], None, latest, None, 1)
+    guild.sync_status = "ready"
     session.scalar.return_value = False
     with pytest.raises(HTTPException) as exc:
         await guild_pages.read_gap(*args, [], None, latest, None, 1)
