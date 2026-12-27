@@ -67,11 +67,15 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if !maintenance {
-				receipt, err := backup.Verify(archive, identity)
-				if err != nil || !currentBackup(receipt.Manifest, *d, s.Config.Domain, time.Now()) {
-					return errors.New("verify a recovery set for this installation created within the last 24 hours")
+			verifyRecovery := func(target config.Deployment) error {
+				if maintenance {
+					return nil
 				}
+				receipt, err := backup.Verify(archive, identity)
+				if err != nil || !transitionBackup(receipt.Manifest, *d, target, s.Config.Domain, time.Now(), rollback) {
+					return errors.New("verify a matching recovery set for this installation created within the last 24 hours")
+				}
+				return nil
 			}
 			after := *d
 			after.Version = next.Version
@@ -90,6 +94,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					return err
 				}
 				after.Digest = target.Digest
+				if err = verifyRecovery(after); err != nil {
+					return err
+				}
 				if err = target.Upgrade(ctx, o.path, previous, *d, after, next, baseline, rollback); err != nil {
 					return err
 				}
@@ -111,6 +118,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				}
 				after.Digest, err = kubernetes.Fingerprint(desired)
 				if err != nil {
+					return err
+				}
+				if err = verifyRecovery(after); err != nil {
 					return err
 				}
 				if maintenance {
@@ -147,4 +157,10 @@ func (o *options) transition(rollback bool) *cobra.Command {
 func currentBackup(m backup.Manifest, installed config.Deployment, domain string, now time.Time) bool {
 	age := now.Sub(m.Created)
 	return m.Deployment == installed && m.Domain == domain && age >= 0 && age <= 24*time.Hour
+}
+
+// A compatible application rollback can reuse the pre-upgrade recovery
+// set if its entire deployment record matches the signed rollback target.
+func transitionBackup(m backup.Manifest, installed, target config.Deployment, domain string, now time.Time, rollback bool) bool {
+	return currentBackup(m, installed, domain, now) || (rollback && currentBackup(m, target, domain, now))
 }

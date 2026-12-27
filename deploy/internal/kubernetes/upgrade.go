@@ -114,7 +114,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 			return errors.New("release record changed or does not match migration baseline")
 		}
 		changes, err := c.Preview(op, Workloads(previous), Workloads(previous))
-		if err != nil || len(changes) != 0 || !c.Ready(op) {
+		if err != nil || len(changes) != 0 || !c.transitionSourceReady(op, rollback) {
 			return errors.New("source is unhealthy or drifted")
 		}
 		changes, err = c.Preview(op, Workloads(previous), Workloads(desired))

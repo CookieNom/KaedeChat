@@ -1128,7 +1128,13 @@ Managed platforms and Infisical bindings need a separate maintenance plan.
 
 Use `kaedectl rollback` with the currently installed release as the source
 and the compatible older release as the target. This switches application
-images without reverting database changes. If maintenance fails, keep the
+images without reverting database changes. A running API can fail readiness
+before rollback. The replacement must pass readiness. For an online rollback,
+you can reuse a verified pre-upgrade backup less than 24 hours old if it
+matches the exact target release, installation and settings. Keep deliberately
+stopped installations offline until the handoff or recovery is resolved.
+
+If maintenance fails, keep the
 edge closed, inspect `kaedectl status` and verify the recovery set before
 resuming writes. Restore into an isolated target if data recovery is needed.
 

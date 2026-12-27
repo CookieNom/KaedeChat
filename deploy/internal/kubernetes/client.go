@@ -132,18 +132,31 @@ func (c *Client) Target() Target { return c.target }
 func (c *Client) Identity() string { return c.target.ClusterUID + "/" + c.target.Namespace }
 
 func (c *Client) Ready(ctx context.Context) bool {
+	return c.transitionSourceReady(ctx, false)
+}
+
+// Only an explicit rollback may replace an unready API. Reject ambiguous
+// state and intentional scale-downs even during recovery.
+func (c *Client) transitionSourceReady(ctx context.Context, rollback bool) bool {
 	if c.verify(ctx) != nil {
 		return false
 	}
 	var api struct {
 		Metadata struct{ Generation int64 }
+		Spec     struct{ Replicas int }
 		Status   struct {
 			ObservedGeneration int64
 			ReadyReplicas      int
 		}
 	}
 	ok, err := c.get(ctx, "deployment", "api", &api)
-	return err == nil && ok && api.Status.ObservedGeneration >= api.Metadata.Generation && api.Status.ReadyReplicas > 0
+	if err != nil || !ok || api.Status.ObservedGeneration < api.Metadata.Generation {
+		return false
+	}
+	if rollback {
+		return api.Metadata.Generation > 0 && api.Spec.Replicas > 0
+	}
+	return api.Status.ReadyReplicas > 0
 }
 
 func (c *Client) Probe(ctx context.Context, name string) (json.RawMessage, error) {

@@ -47,7 +47,16 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 	if err := p.Check(ctx); err != nil {
 		return err
 	}
-	if !old.Ready(ctx) {
+	if rollback {
+		// Preserve intentional shutdowns, including backup handoffs, while
+		// allowing a running but unready application to be replaced.
+		op, cancel := context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
+		active, err := old.Command(op, "ps", "--status", "running", "--status", "restarting", "--services", "api").Output()
+		if err != nil || strings.TrimSpace(string(active)) != "api" {
+			return errors.New("check that the installed API is active before rollback")
+		}
+	} else if !old.Ready(ctx) {
 		return errors.New("source application unavailable")
 	}
 	if !rollback {

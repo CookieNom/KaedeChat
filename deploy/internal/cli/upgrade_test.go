@@ -22,3 +22,19 @@ func TestRecoverySetBeforeReleaseChange(t *testing.T) {
 		t.Fatal("earlier deployment accepted")
 	}
 }
+
+func TestRollbackRecoverySet(t *testing.T) {
+	now := time.Now()
+	old := config.Deployment{Project: "cluster/ns", Revision: "same", Version: "1.0.0", Digest: "old"}
+	current := old
+	current.Version = "1.0.1"
+	current.Digest = "new"
+	m := backup.Manifest{Deployment: old, Domain: "test.example", Created: now.Add(-time.Hour)}
+	if !transitionBackup(m, current, old, m.Domain, now, true) || transitionBackup(m, current, old, m.Domain, now, false) || transitionBackup(m, current, old, m.Domain, now.Add(24*time.Hour), true) {
+		t.Fatal("pre-upgrade recovery must be recent and rollback-only")
+	}
+	m.Deployment.Project = "foreign/ns"
+	if transitionBackup(m, current, old, m.Domain, now, true) {
+		t.Fatal("foreign deployment accepted")
+	}
+}

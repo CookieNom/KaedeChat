@@ -215,3 +215,46 @@ func TestInstallRefusesIsolatedRecovery(t *testing.T) {
 		}
 	}
 }
+
+func TestRollbackWithUnreadySource(t *testing.T) {
+	s, opt := fixture(t)
+	old, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := deployment(old)
+	if err = before.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	opt.Images["backend"] = "backend@sha256:" + strings.Repeat("b", 64)
+	next, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	after := deployment(next)
+	after.Version = "0.9.0"
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	run := func(active bool) error {
+		script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+ *" ps "*) %t && echo api; exit 0 ;;
+ *%s*" exec "*) exit 1 ;;
+ *) echo '{}' ;;
+esac
+`, active, old.Digest)
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		return next.Upgrade(context.Background(), opt.ConfigPath, old, before, after, nil, nil, true)
+	}
+	if err := run(false); err == nil || !strings.Contains(err.Error(), "active") {
+		t.Fatal("stopped API must stay stopped", err)
+	}
+	if err := run(true); err != nil {
+		t.Fatal(err)
+	}
+	if d, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || d == nil || *d != after {
+		t.Fatal("rollback was not recorded", e)
+	}
+}

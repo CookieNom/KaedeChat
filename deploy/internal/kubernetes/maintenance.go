@@ -92,7 +92,7 @@ func (c *Client) PrepareMaintenance(ctx context.Context, m Maintenance) error {
 		return errors.New("installed release changed before maintenance")
 	}
 	changes, err := c.Preview(ctx, Workloads(m.Previous), Workloads(m.Previous))
-	if err != nil || len(changes) != 0 || !c.Ready(ctx) {
+	if err != nil || len(changes) != 0 || !c.transitionSourceReady(ctx, m.Rollback) {
 		return errors.New("source is unhealthy or drifted")
 	}
 	changes, err = c.Preview(ctx, Workloads(m.Previous), Workloads(m.Desired))

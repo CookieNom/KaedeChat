@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"testing"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -46,5 +47,28 @@ func TestBundledMaintenance(t *testing.T) {
 	next[order[0]]["spec"].(Object)["replicas"] = 42
 	if _, _, err = m.inventory("test"); err == nil {
 		t.Fatal("capacity update allowed storage topology change")
+	}
+}
+
+func TestUnreadyRollbackSource(t *testing.T) {
+	c := Client{target: Target{ClusterUID: "uid", Namespace: "test"}}
+	api := `{"metadata":{"generation":2},"spec":{"replicas":1},"status":{"observedGeneration":2}}`
+	c.run = func(ctx context.Context, b []byte, a ...string) ([]byte, error) {
+		if a[1] == "namespace" {
+			return []byte("uid"), nil
+		}
+		return []byte(api), nil
+	}
+	if !c.transitionSourceReady(context.Background(), true) || c.Ready(context.Background()) {
+		t.Fatal("unready source is rollback-only")
+	}
+	for _, api = range []string{
+		`{"metadata":{"generation":2},"spec":{"replicas":0},"status":{"observedGeneration":2,"readyReplicas":1}}`,
+		`{"metadata":{"generation":2},"spec":{"replicas":1},"status":{"observedGeneration":1}}`,
+		"",
+	} {
+		if c.transitionSourceReady(context.Background(), true) {
+			t.Fatal("inactive or changing source allowed", api)
+		}
 	}
 }
