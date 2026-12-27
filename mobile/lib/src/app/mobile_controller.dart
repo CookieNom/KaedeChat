@@ -5282,8 +5282,10 @@ final class MobileController extends StateNotifier<MobileState> {
   // authorized page read for the open conversation, preserving older windows.
   Timer? _checkpointRefresh;
   EntityRef? _checkpointChannel;
+  final _checkpointEdits = <EntityRef, Object>{};
 
   void _cancelCheckpointRefresh() {
+    _checkpointEdits.clear();
     _checkpointRefresh?.cancel();
     _checkpointRefresh = null;
     _checkpointChannel = null;
@@ -5303,9 +5305,57 @@ final class MobileController extends StateNotifier<MobileState> {
       if (state.loadingChannels.contains(target)) return;
       _checkpointChannel = null;
       if (!state.channelsWithNewerMessages.contains(target)) {
-        unawaited(loadMessages());
+        unawaited(loadMessages(
+            newer: state.messageStore[target]?.isNotEmpty == true));
       }
     });
+  }
+
+  Future<void> refreshCheckpointEdit(
+      EntityRef channel, EntityRef target) async {
+    final account = api.tokens?.accountKey;
+    final generation = _sessionLoadGeneration;
+    final active = state.activeChannel;
+    if (account == null ||
+        active == null ||
+        active.ref != channel ||
+        !canReadRetainedChannelHistory(active) ||
+        state.messageStore[channel]?.any((row) => row.ref == target) != true) {
+      return;
+    }
+    final ticket = Object();
+    _checkpointEdits[target] = ticket;
+    bool current() =>
+        mounted &&
+        _checkpointEdits[target] == ticket &&
+        _sessionIsCurrent(account, generation) &&
+        state.selectedChannel == channel &&
+        _channel(channel) != null &&
+        canReadRetainedChannelHistory(_channel(channel)!);
+    try {
+      final page = await repository.messages(channel, around: target, limit: 1);
+      if (!current()) return;
+      final replacement = page
+          .where((row) => row.ref == target && row.channelRef == channel)
+          .firstOrNull;
+      if (replacement == null || replacement.historyPageErrorCode != null) {
+        throw StateError('Message unavailable');
+      }
+      final rows = state.messageStore[channel];
+      if (rows == null || !rows.any((row) => row.ref == target)) return;
+      _acceptFreshSafetyMessage(replacement);
+      _setChannelMessages(channel, [
+        for (final row in rows) row.ref == target ? replacement : row,
+      ]);
+    } catch (_) {
+      if (current()) {
+        state = state.copyWith(
+            error:
+                'Could not refresh an edited message. Reopen the conversation to try again.');
+      }
+    } finally {
+      if (_checkpointEdits[target] == ticket) _checkpointEdits.remove(target);
+    }
   }
 
   void _onGatewayEvent(GatewayEvent event) {
@@ -5494,6 +5544,7 @@ final class MobileController extends StateNotifier<MobileState> {
               mentioned: _messageEffectivelyMentionsCurrentUser(message),
             );
           }
+          unawaited(_notifyFor(message, checkpoint: true));
           _scheduleCheckpointRefresh(message.channelRef);
           break;
         }
@@ -5557,12 +5608,7 @@ final class MobileController extends StateNotifier<MobileState> {
         if (update['history_checkpoint'] == true) {
           final channel = _channelRef(update);
           if (channel != null && target != null) {
-            final rows = state.messageStore[channel];
-            if (rows != null && rows.any((row) => row.ref == target)) {
-              _setChannelMessages(
-                  channel, rows.where((row) => row.ref != target).toList());
-              _scheduleCheckpointRefresh(channel);
-            }
+            unawaited(refreshCheckpointEdit(channel, target));
           }
           break;
         }
@@ -7910,7 +7956,8 @@ final class MobileController extends StateNotifier<MobileState> {
     );
   }
 
-  Future<void> _notifyFor(KaedeMessage message) async {
+  Future<void> _notifyFor(KaedeMessage message,
+      {bool checkpoint = false}) async {
     if (state.isMessageBlocked(message)) return;
     final self = state.user;
     if (self == null) return;
@@ -7971,11 +8018,13 @@ final class MobileController extends StateNotifier<MobileState> {
         title: showPreview
             ? message.author?.name ?? message.authorRef.wire
             : 'Kaede Chat',
-        body: showPreview
-            ? (message.content?.trim().isNotEmpty == true
-                ? message.content!.trim()
-                : 'Sent an attachment')
-            : privateBody,
+        body: checkpoint
+            ? 'New message'
+            : showPreview
+                ? (message.content?.trim().isNotEmpty == true
+                    ? message.content!.trim()
+                    : 'Sent an attachment')
+                : privateBody,
         payload: PushDestination(
           channel: message.channelRef,
           message: message.ref,

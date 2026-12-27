@@ -108,6 +108,12 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
           selected = messages.reversed.take(50).toList();
         }
         selected.sort((a, b) => compareReadPositions(b.ref, a.ref));
+        if (query['around'] != null && query['limit'] == 1) {
+          selected = messages
+              .where((m) => m.ref.wire == query['around'])
+              .map((m) => m.copyWith(content: 'Edited'))
+              .toList();
+        }
         data = selected.map((m) => m.toJson()).toList();
       } else if (request.path.endsWith('/ack')) {
         if (failAck) {
@@ -421,6 +427,38 @@ void main() {
         })[channelRef],
         cursor);
     expect(compareReadPositions(messageRef(9), messageRef(10)), lessThan(0));
+  });
+
+  test('checkpoint edits preserve the loaded window and tolerate an outage',
+      () async {
+    var status = 200;
+    final (controller, log, _) =
+        await fixture(transient: true, historyStatus: () => status);
+    controller.state = controller.state.copyWith(selectedChannel: channelRef);
+    await controller.loadMessages(around: messageRef(100));
+    final previous = controller.state.messages.map((m) => m.ref).toList();
+    await controller.refreshCheckpointEdit(channelRef, messageRef(100));
+    expect(
+        log
+            .lastWhere((r) => r.queryParameters.containsKey('around'))
+            .queryParameters['limit'],
+        1);
+    expect(
+        log
+            .lastWhere((r) => r.queryParameters.containsKey('around'))
+            .queryParameters['around'],
+        messageRef(100).wire);
+    expect(controller.state.messages.map((m) => m.ref), previous);
+    expect(
+        controller.state.messages
+            .firstWhere((m) => m.ref == messageRef(100))
+            .content,
+        'Edited');
+    expect(controller.state.channelsWithNewerMessages, contains(channelRef));
+    status = 503;
+    await controller.refreshCheckpointEdit(channelRef, messageRef(100));
+    expect(controller.state.messages.map((m) => m.ref), previous);
+    expect(controller.state.error, contains('Could not refresh'));
   });
 
   test('a saved position at the latest message has no newer page', () async {
