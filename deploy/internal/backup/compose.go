@@ -61,6 +61,69 @@ func (p project) running() ([]string, error) {
 	}
 	return strings.Fields(out.String()), nil
 }
+
+// Older Compose versions support up --wait but not start --wait. Start
+// the existing containers only, then verify their health before reopening
+// the edge. Compose ps has used both JSON arrays and newline-delimited rows.
+func (p project) restart(services []string) error {
+	ctx, cancel := context.WithTimeout(p.Context, 5*time.Minute)
+	defer cancel()
+	p.Context = ctx
+	if err := p.run("resume", nil, nil, append([]string{"start"}, services...)...); err != nil {
+		return err
+	}
+	type status struct{ Service, State, Health string }
+	for {
+		var out bytes.Buffer
+		if err := p.run("check restart", nil, &out, append([]string{"ps", "--all", "--format", "json"}, services...)...); err != nil {
+			return err
+		}
+		var rows []status
+		raw := bytes.TrimSpace(out.Bytes())
+		if bytes.HasPrefix(raw, []byte("[")) {
+			if json.Unmarshal(raw, &rows) != nil {
+				return errors.New("invalid Compose status during restart")
+			}
+		} else {
+			dec := json.NewDecoder(bytes.NewReader(raw))
+			for {
+				var row status
+				err := dec.Decode(&row)
+				if err == io.EOF {
+					break
+				}
+				if err != nil {
+					return errors.New("invalid Compose status during restart")
+				}
+				rows = append(rows, row)
+			}
+		}
+		ready := true
+		for _, name := range services {
+			found := false
+			for _, row := range rows {
+				if row.Service == name {
+					found = true
+					if row.State != "running" || row.Health != "" && row.Health != "healthy" {
+						ready = false
+					}
+				}
+			}
+			if !found {
+				ready = false
+			}
+		}
+		if ready {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return errors.New("timed out waiting for restarted Compose services")
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 func (p project) withStoppedWriters(stay bool, capture func(adapter) error) (result error) {
 	services, err := p.running()
 	if err != nil {
@@ -88,8 +151,7 @@ func (p project) withStoppedWriters(stay bool, capture func(adapter) error) (res
 			defer cancel()
 			p.Context = ctx
 			for i := len(attempted) - 1; i >= 0; i-- {
-				args := append([]string{"start", "--wait", "--wait-timeout", "300"}, attempted[i]...)
-				if err := p.run("resume", nil, nil, args...); err != nil {
+				if err := p.restart(attempted[i]); err != nil {
 					result = errors.Join(result, err)
 					return
 				}

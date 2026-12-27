@@ -62,8 +62,8 @@ services:
 	failure := errors.New("out of space")
 	for _, stay := range []bool{false, true} {
 		err = p.withStoppedWriters(stay, func(adapter) error { return failure })
-		if !errors.Is(err, failure) {
-			t.Fatalf("lost capture error: %v", err)
+		if err == nil || err.Error() != failure.Error() {
+			t.Fatalf("unexpected capture or restart error: %v", err)
 		}
 		live, err := p.running()
 		slices.Sort(live)
