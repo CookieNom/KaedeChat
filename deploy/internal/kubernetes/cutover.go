@@ -158,7 +158,7 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 					if !c.Ready(op) {
 						return errors.New("recovered API unavailable")
 					}
-					if err := c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
+					if err := c.applicationReady(op, desired); err != nil {
 						return err
 					}
 					if err := c.completeRecord(op, items, record); err != nil {

@@ -210,6 +210,9 @@ func (c *Client) PlatformCheck(ctx context.Context, s platform.Spec) error {
 	if !slices.ContainsFunc(live.Storage, func(v infra.Storage) bool { return v.Class == r.StorageClass }) {
 		return errors.New("storage class missing")
 	}
+	if ok, err := c.get(ctx, "serviceaccount", "kaede-cnpg-capacity", new(observedItem)); err != nil || !ok {
+		return errors.New("prepare the kaede-cnpg-capacity service account and restrict nodes/stats access to database nodes")
+	}
 	var store observedItem
 	if ok, err := c.get(ctx, "objectstores.barmancloud.cnpg.io", s.Data.BackupStore, &store); err != nil || !ok {
 		return errors.New("Barman ObjectStore is required before database creation")

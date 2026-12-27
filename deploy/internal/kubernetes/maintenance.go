@@ -172,7 +172,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 		if !c.Ready(ctx) {
 			return errors.New("API not ready after maintenance")
 		}
-		if err := c.applicationReady(ctx, next[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
+		if err := c.applicationReady(ctx, next); err != nil {
 			return err
 		}
 		if err := c.completeRecord(ctx, m.Desired, resultRecord); err != nil {

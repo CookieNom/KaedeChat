@@ -17,7 +17,7 @@ import (
 func fixture() Spec {
 	r := infra.Request{Version: 1, Stage: "inspect", Provider: "kubernetes", Stack: "test", HA: true, ClusterUID: "uid", Namespace: "chat", StorageClass: "ssd"}
 	e := infra.Evidence{Version: 1, Provider: r.Provider, Target: r.Stack, Checks: map[string]infra.Status{}}
-	for _, k := range strings.Fields("ingress storage network_policy load_balancer recovery database_capacity offsite_wal backup_restore edge_limits edge_isolation forwarding readiness websocket_resume media_privacy replica_placement failover_quorum broker_replication broker_fencing s3_resilience spare_capacity scheduler_singleton gateway_tls gateway_headers gateway_exclusive l2_reachability") {
+	for _, k := range strings.Fields("ingress storage network_policy load_balancer recovery offsite_wal backup_restore edge_limits edge_isolation forwarding readiness websocket_resume media_privacy replica_placement failover_quorum broker_replication broker_fencing s3_resilience spare_capacity scheduler_singleton gateway_tls gateway_headers gateway_exclusive l2_reachability") {
 		e.Checks[k] = infra.Verified
 	}
 	e.Cluster = &infra.Cluster{Context: "test", UID: r.ClusterUID, Namespace: r.Namespace, Version: "v1.34", Permissions: []string{"list nodes"}, Nodes: 3, Domains: []string{"zone-a", "zone-b", "zone-c"}}
@@ -106,6 +106,18 @@ func TestHAInventory(t *testing.T) {
 		switch kind {
 		case "Deployment":
 			spec := item["spec"].(object)
+			if name == "cnpg-capacity" {
+				pod := spec["template"].(object)["spec"].(object)
+				reporter := pod["containers"].([]object)[0]
+				if reporter["env"].([]object)[0]["value"] != "3" || reporter["readinessProbe"] == nil || spec["replicas"] != 1 || pod["automountServiceAccountToken"] != false {
+					t.Fatal("managed reporter must verify all three members with a dedicated token")
+				}
+				for _, v := range pod["volumes"].([]object) {
+					if v["persistentVolumeClaim"] != nil {
+						t.Fatal("reporter could pin a database PVC")
+					}
+				}
+			}
 			if name == "scheduler" && spec["replicas"] != 1 {
 				t.Fatal("duplicate scheduler")
 			}
@@ -125,7 +137,7 @@ func TestHAInventory(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"Cluster/kaede-pg", "ScheduledBackup/kaede-pg-nightly", "HTTPRoute/kaede", "PodDisruptionBudget/api", "NetworkPolicy/isolate-caddy", "NetworkPolicy/isolate-edge-limits"} {
+	for _, id := range []string{"Deployment/cnpg-capacity", "Cluster/kaede-pg", "ScheduledBackup/kaede-pg-nightly", "HTTPRoute/kaede", "PodDisruptionBudget/api", "NetworkPolicy/isolate-caddy", "NetworkPolicy/isolate-edge-limits"} {
 		if !seen[id] {
 			t.Errorf("missing %s", id)
 		}
@@ -153,5 +165,48 @@ func checkNginx(t *testing.T, conf string) {
 	}
 	if err = exec.Command(binary, "-e", "stderr", "-p", dir, "-t", "-c", file).Run(); err != nil {
 		t.Fatal("nginx rejected generated edge limits")
+	}
+}
+
+func TestSingleNodeCapacityInventory(t *testing.T) {
+	spec := fixture()
+	spec.Assessment.Request.HA = false
+	s, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	draft, err := spec.Prepare(s, "chat", "uid")
+	if err != nil {
+		t.Fatal(err)
+	}
+	images := map[string]string{}
+	for _, name := range strings.Fields("postgres dragonfly garage backend frontend clamav caddy nginx cnpg-postgres") {
+		images[name] = "registry.example.org/" + name + "@sha256:" + strings.Repeat("a", 64)
+	}
+	list, err := render.KubernetesWithFiles(draft, render.Options{Namespace: "chat", Images: images, Backend: images["backend"], Frontend: images["frontend"], StorageClass: "ssd"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	items, err := spec.Configure(draft, list, images)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var reporter, garage, brokerAccess bool
+	for _, item := range items {
+		name := item["metadata"].(object)["name"]
+		switch {
+		case name == "cnpg-capacity" && item["kind"] == "Deployment":
+			pod := item["spec"].(object)["template"].(object)["spec"].(object)
+			reporter = pod["containers"].([]object)[0]["env"].([]object)[0]["value"] == "1"
+		case name == "garage" && item["kind"] == "StatefulSet":
+			pod := item["spec"].(object)["template"].(object)["spec"].(object)
+			garage = len(pod["containers"].([]object)) == 2
+		case name == "isolate-dragonfly" && item["kind"] == "NetworkPolicy":
+			data, _ := json.Marshal(item["spec"])
+			brokerAccess = strings.Contains(string(data), "cnpg-capacity")
+		}
+	}
+	if !reporter || !garage || !brokerAccess {
+		t.Fatalf("missing managed capacity coverage: database=%t garage=%t network=%t", reporter, garage, brokerAccess)
 	}
 }

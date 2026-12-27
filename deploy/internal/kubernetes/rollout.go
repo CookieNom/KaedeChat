@@ -110,6 +110,8 @@ func priority(r Resource) int {
 		return 3
 	}
 	switch {
+	case r.Name == "cnpg-capacity":
+		return 4
 	case r.Name == "photodna":
 		return 6
 	case strings.HasPrefix(r.Name, "worker"):
@@ -273,7 +275,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 					}
 				}
 			}
-			return c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil)
+			return c.applicationReady(op, desired)
 		}
 		progress, found, err := c.installProgress(op, oldHash, hash)
 		if err != nil {
@@ -340,7 +342,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				preflight = false
 			}
 			if !checked && priority(r) >= 13 {
-				if err := c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
+				if err := c.applicationReady(op, desired); err != nil {
 					return err
 				}
 				checked = true
@@ -369,7 +371,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 		}
 		if !checked {
-			if err := c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
+			if err := c.applicationReady(op, desired); err != nil {
 				return err
 			}
 		}
@@ -425,11 +427,11 @@ func (c *Client) completeRecord(ctx context.Context, items []Object, record map[
 
 // A listening scanner port does not prove the API can reach it. Exercise the
 // application network path and worker heartbeats before exposing the edge.
-func (c *Client) applicationReady(ctx context.Context, monitor bool) error {
+func (c *Client) applicationReady(ctx context.Context, desired map[Resource]Object) error {
 	wait, cancel := context.WithTimeout(ctx, 2*time.Minute)
 	defer cancel()
 	checks := []string{"worker-status", "scanner-status"}
-	if monitor {
+	if desired[Resource{"StatefulSet", "prometheus"}] != nil {
 		checks = append(checks, "monitoring-status")
 	}
 	for _, name := range checks {
@@ -444,5 +446,33 @@ func (c *Client) applicationReady(ctx context.Context, monitor bool) error {
 			}
 		}
 	}
+	if desired[Resource{"Cluster", "kaede-pg"}] != nil {
+		data, err := c.Probe(wait, "replica-usage")
+		if err != nil || !databaseCapacityReady(data) {
+			return errors.New("API cannot confirm fresh CNPG data and WAL capacity, check cnpg-capacity and kubelet volume statistics")
+		}
+	}
 	return nil
+}
+
+// Check the consumer as well as the reporter. Broker or credential mismatch
+// must not leave a successful installation with all remote growth disabled.
+func databaseCapacityReady(raw []byte) bool {
+	type reading struct {
+		Device, State string
+		Measured      int64 `json:"measured_at"`
+		Total         int64 `json:"total_bytes"`
+	}
+	var report struct {
+		Capacity struct {
+			Enabled   bool
+			Resources map[string]reading
+		}
+	}
+	if json.Unmarshal(raw, &report) != nil || !report.Capacity.Enabled {
+		return false
+	}
+	rows := report.Capacity.Resources
+	data := rows["postgres"]
+	return data == rows["wal"] && data.Device != "" && data.Total > 0 && data.Measured > 0 && (data.State == "normal" || data.State == "low" || data.State == "critical")
 }

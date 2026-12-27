@@ -37,6 +37,12 @@ class Reading:
     total_bytes: int
     state: str
     recovering_since: int = 0
+    measured_at: int | None = None
+
+    def fresh(self, now: int) -> bool:
+        return 0 <= now - self.sampled_at <= STALE and (
+            self.measured_at is None or 0 <= now - self.measured_at <= 120
+        )
 
     @property
     def free_percent(self) -> float:
@@ -49,6 +55,12 @@ def measure(path: str, now: int, previous: Reading | None = None) -> Reading:
     device = f"{os.getenv('CAPACITY_NODE', 'local')}:{os.stat(path).st_dev}"
     free = usage.f_bavail * usage.f_frsize
     total = usage.f_blocks * usage.f_frsize
+    return classify(device, now, free, total, previous)
+
+
+def classify(
+    device: str, now: int, free: int, total: int, previous: Reading | None = None
+) -> Reading:
     if total <= 0 or not 0 <= free <= total:
         raise OSError("invalid volume capacity")
     critical = max(128 << 20, total // 20)
@@ -57,7 +69,7 @@ def measure(path: str, now: int, previous: Reading | None = None) -> Reading:
     current = Reading(device, now, free, total, state)
     if previous is None or state == "critical":
         return current
-    contiguous = previous.device == device and 0 <= now - previous.sampled_at <= STALE
+    contiguous = previous.device == device and previous.fresh(now)
     if contiguous and (previous.state == "normal" or (previous.state == "low" and state == "low")):
         return current
     # A dip, a missed window, or a remount restarts the observation period.
@@ -84,6 +96,7 @@ def decode(raw: str | None) -> Reading | None:
                     for n in (row.sampled_at, row.free_bytes, row.total_bytes, row.recovering_since)
                 )
                 and 0 <= row.free_bytes <= row.total_bytes
+                and (row.measured_at is None or type(row.measured_at) is int)
                 and row.total_bytes > 0
                 and 0 <= row.recovering_since <= row.sampled_at
             ):
@@ -121,7 +134,7 @@ async def check_samples(redis: Redis, paths: dict[str, str]) -> bool:
     now, _ = await redis.time()
     for path, raw in zip(paths.values(), values, strict=True):
         row = decode(raw)
-        if not row or not 0 <= now - row.sampled_at <= STALE:
+        if not row or not row.fresh(now):
             return False
         if row.device != measure(path, now).device:
             return False
@@ -157,7 +170,7 @@ async def readings(settings: "Settings", resources: tuple[str, ...]) -> dict[str
     result = {}
     for name, value in zip(resources, raw, strict=True):
         row = decode(value)
-        if row and not 0 <= now - row.sampled_at <= STALE:
+        if row and not row.fresh(now):
             row = replace(row, state="stale")
         result[name] = row
     return result

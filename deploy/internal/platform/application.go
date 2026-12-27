@@ -79,6 +79,7 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 		}
 		original = append(original, edge...)
 	}
+	reporters := 0
 	for _, obj := range original {
 		meta := obj["metadata"].(object)
 		name := meta["name"].(string)
@@ -86,7 +87,14 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 		if kind != "Namespace" && meta["namespace"] != r.Namespace {
 			return nil, errors.New("application inventory escaped the chosen namespace")
 		}
-		if name == "postgres" || name == "postgres-data" || name == "postgres-ingress-5432" || strings.HasPrefix(name, "postgres-env-") || strings.HasPrefix(name, "capacity-postgres-") {
+		if kind == "Secret" && strings.HasPrefix(name, "capacity-postgres-") {
+			result = append(result, s.capacityReporter(name, images["backend"]))
+			reporters++
+			if !r.HA {
+				result = append(result, policy(r.Namespace, "dragonfly", "", object{"app": "cnpg-capacity"}, 6379))
+			}
+		}
+		if name == "postgres" || name == "postgres-data" || name == "postgres-ingress-5432" || strings.HasPrefix(name, "postgres-env-") {
 			continue
 		}
 		if r.HA && (name == "dragonfly" || name == "dragonfly-data" || name == "dragonfly-ingress-6379" || strings.HasPrefix(name, "dragonfly-env-") || name == "caddy-data" || name == "rembg-models") {
@@ -123,6 +131,9 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 			}
 		}
 		result = append(result, obj)
+	}
+	if reporters != 1 || !image.MatchString(images["backend"]) {
+		return nil, errors.New("managed database requires one capacity reporter and a pinned backend image")
 	}
 	return result, nil
 }

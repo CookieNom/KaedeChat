@@ -151,3 +151,22 @@ func TestManagedDatabaseOrdering(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestManagedDatabaseCapacityGate(t *testing.T) {
+	const row = `{"device":"kaede-pg-2","measured_at":123,"total_bytes":4294967296,"state":"normal"}`
+	report := `{"capacity":{"enabled":true,"resources":{"postgres":` + row + `,"wal":` + row + `}}}`
+	if !databaseCapacityReady([]byte(report)) {
+		t.Fatal("rejected fresh shared database and WAL report")
+	}
+	for _, invalid := range []string{
+		strings.Replace(report, "wal", "unrelated", 1),
+		strings.ReplaceAll(report, "normal", "stale"),
+		strings.ReplaceAll(report, "measured_at", "sampled_at"),
+		strings.Replace(report, "kaede-pg-2", "other", 1),
+		strings.Replace(report, "true", "false", 1),
+	} {
+		if databaseCapacityReady([]byte(invalid)) {
+			t.Fatalf("accepted incomplete capacity report %s", invalid)
+		}
+	}
+}

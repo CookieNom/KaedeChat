@@ -210,7 +210,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		if !c.Ready(op) {
 			return recoverApp(updates, errors.New("application readiness failed"))
 		}
-		if err = c.applicationReady(op, next[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
+		if err = c.applicationReady(op, next); err != nil {
 			return recoverApp(updates, err)
 		}
 		if err = c.write(op, "apply", c.record("kaede-release", result)); err != nil {

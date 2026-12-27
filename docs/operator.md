@@ -948,9 +948,7 @@ The platform file contains three objects.
   storage class and actual voice and HA settings.
 - `data` selects `size` such as `100Gi`, the name of a preconfigured off-site
   Barman `backup_store` and, for HA, the verified `failure_label` such as
-  `topology.kubernetes.io/zone`. Verify that external reporting of database
-  and WAL capacity works before admitting traffic. The legacy PostgreSQL
-  sidecar does not run on CNPG.
+  `topology.kubernetes.io/zone`. Prepare the [CNPG capacity reporter](#cnpg-capacity-reporter) before deployment.
 - `edge` selects mode `existing` or `envoy`, delivery `existing`, `provider`,
   `bgp` or `l2`, the actual `traffic_policy` and, with Cilium, `cluster_id`.
   Supply `address_pools` and `reserved` CIDRs for address conflict checks.
@@ -970,6 +968,45 @@ to rotate credentials or move existing queues. Multi-node LiveKit is blocked
 until shared state and failover are qualified. Exercise database failover,
 archive restoration, media authorization, broker isolation and reconnect
 behavior on the actual platform before switching DNS.
+
+### CNPG capacity reporter
+
+Use a database storage driver that exposes actual PVC available and total
+bytes with timestamps through the kubelet summary API. Kaede places WAL on
+the data volume. A separate WAL claim or a driver that omits statistics
+will fail the deployment check. Monitoring can stay disabled.
+
+Before deploying, create a dedicated service account in the application
+namespace. A cluster administrator should restrict its statistics access to
+the nodes eligible to host database instances. For example, set `NS` to the
+application namespace and `NODE` to a database node name in the verified
+test context. Repeat the `--resource-name` flag for every eligible node.
+
+```sh
+kubectl -n "$NS" create serviceaccount kaede-cnpg-capacity
+kubectl -n "$NS" create role kaede-cnpg-capacity --verb=list --resource=pods
+kubectl -n "$NS" create rolebinding kaede-cnpg-capacity \
+  --role=kaede-cnpg-capacity --serviceaccount="$NS:kaede-cnpg-capacity"
+kubectl create clusterrole "kaede-capacity-$NS" --verb=get \
+  --resource=nodes/stats --resource-name="$NODE"
+kubectl create clusterrolebinding "kaede-capacity-$NS" \
+  --clusterrole="kaede-capacity-$NS" --serviceaccount="$NS:kaede-cnpg-capacity"
+```
+
+These permissions expose pod specifications in that namespace and usage
+statistics for workloads on the selected nodes. Keep the namespace dedicated
+to Kaede. Do not grant `nodes/proxy`. Allow the reporter to reach the API,
+broker, DNS and each node's kubelet on TCP 10250. Enable kubelet webhook
+authentication and authorization. The serving certificate must cover the
+node IP. When the kubelet uses a separate CA, supply its PEM bundle as
+`ca.crt` in the namespace ConfigMap `kaede-kubelet-ca` before deploying.
+
+Check `deployment/cnpg-capacity` if deployment waits on storage. The reporter
+checks every database instance and publishes the most constrained reading
+for both data and WAL. The API rejects readings after 40 seconds without a
+report or two minutes without a fresh underlying volume measurement. Check
+node permissions after node replacement. Fresh readings and sustained
+headroom allow imports to resume automatically.
 
 ### Optional Kyverno admission checks
 

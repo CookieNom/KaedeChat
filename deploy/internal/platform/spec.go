@@ -70,7 +70,7 @@ func (s Spec) Validate() error {
 	if !label.MatchString(s.Data.BackupStore) || !size.MatchString(s.Data.Size) || !label.MatchString(r.StorageClass) {
 		return errors.New("select a storage class, a Gi or Ti database size and an off-cluster Barman ObjectStore")
 	}
-	required := []string{"database_capacity", "offsite_wal", "backup_restore", "edge_limits", "edge_isolation", "forwarding", "readiness", "websocket_resume", "media_privacy"}
+	required := []string{"offsite_wal", "backup_restore", "edge_limits", "edge_isolation", "forwarding", "readiness", "websocket_resume", "media_privacy"}
 	if r.HA {
 		if !slices.Contains([]string{"topology.kubernetes.io/zone", "kubernetes.io/hostname", "kaede.chat/failure-domain"}, s.Data.FailureLabel) || r.StorageClass == "local-path" {
 			return errors.New("HA requires a verified failure label and capacity-enforced storage")
