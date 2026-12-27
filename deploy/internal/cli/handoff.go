@@ -85,7 +85,7 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 			if from == "" {
 				return errors.New("provide --from-release for the installed signed version")
 			}
-			previous, err = release.Verify(ctx, from, channelVersion(d.Version), policy)
+			previous, err = release.VerifyInstalled(ctx, from, channelVersion(d.Version), policy)
 			if err != nil {
 				return err
 			}
@@ -128,7 +128,13 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 				return config.ErrChanged
 			}
 			if previous != nil {
-				return release.ObserveTransition(o.path, previous, m, false, policy)
+				if err := release.ObserveTransition(o.path, previous, m, false, policy); err != nil {
+					return err
+				}
+				if previous.Withdrawn(m.Revoked) {
+					cmd.PrintErrln("Warning: the installed release or an artifact was withdrawn.")
+				}
+				return nil
 			}
 			return release.Observe(o.path, m.Version, m)
 		}

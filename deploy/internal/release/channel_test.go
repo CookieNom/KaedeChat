@@ -73,6 +73,53 @@ func TestChannelPersistsFloorAndRevocations(t *testing.T) {
 
 }
 
+func TestLeaveWithdrawnRelease(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".kaede", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(root, "kaede.yaml")
+	policy := Policy{Installer: "1.0.0"}
+	schema := hash([]byte("schema"))
+	makeRelease := func(version string) Manifest {
+		return Manifest{Format: 1, Version: version, Source: strings.Repeat("a", 40), MinimumInstaller: "1.0.0", MinimumUpgrade: "1.0.0", QueueProtocol: 1,
+			Digest: hash([]byte(version)), ChannelDigest: hash([]byte("channel" + version)), Revoked: map[string]bool{},
+			MigrationSHA256: schema, SettingsSHA256: schema, Artifacts: map[string]string{"kaede.schema.json": schema},
+			Images: map[string]string{"backend": "registry/api@sha256:" + hash([]byte("api"+version)), "frontend": "registry/web@sha256:" + schema},
+			Paths:  []MigrationPath{{schema, schema, []string{}}}}
+	}
+	source, next, prior := makeRelease("1.1.0"), makeRelease("1.2.0"), makeRelease("1.0.0")
+	next.Revoked[source.Digest] = true
+	next.Revoked[hash([]byte("api1.1.0"))] = true
+	source.installedOnly = true
+	if err := ObserveTransition(path, &source, &next, false, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := Transition(&source, &next, false); err != nil {
+		t.Fatal(err)
+	}
+	// The saved channel floor survives an attempted upgrade and an emergency
+	// rollback to a different, still trusted version.
+	if err := ObserveTransition(path, &source, &prior, true, policy); err != nil {
+		t.Fatal(err)
+	}
+	if err := Transition(&source, &prior, true); err != nil {
+		t.Fatal(err)
+	}
+	if !source.Withdrawn(source.Revoked) {
+		t.Fatal("lost saved withdrawals")
+	}
+	bad := makeRelease("1.1.0")
+	if ObserveTransition(path, &next, &bad, true, policy) == nil || Transition(&next, &bad, true) == nil {
+		t.Fatal("rollback to withdrawn version accepted")
+	}
+	bad = makeRelease("1.3.0")
+	bad.Images["backend"] = source.Images["backend"]
+	if ObserveTransition(path, &prior, &bad, false, policy) == nil || Transition(&source, &bad, false) == nil {
+		t.Fatal("withdrawn image accepted under a new tag")
+	}
+}
+
 func TestTimerRestrictsDurationsAndEscapesPaths(t *testing.T) {
 	s, timer, err := units("instance", []string{"/some dir/$env/%n"}, "6h", time.Minute)
 	if err != nil || !strings.Contains(s, `"/some dir/$$env/%%n"`) || !strings.Contains(timer, "OnUnitInactiveSec=21600s") || !strings.Contains(timer, "RandomizedDelaySec=60s") {

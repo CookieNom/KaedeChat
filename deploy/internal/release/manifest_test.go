@@ -63,6 +63,25 @@ func TestChannelBinding(t *testing.T) {
 	if err := check(); err != nil {
 		t.Fatal(err)
 	}
+	encoded, _ := json.Marshal(channel)
+	for _, revoked := range []string{hash(raw), hash(encoded), hash([]byte("runtime")), digest} {
+		p := policy
+		p.Revoked = map[string]bool{revoked: true}
+		if _, err := checkChannel(encoded, raw, m.Version, p); err == nil {
+			t.Fatal("withdrawn target accepted")
+		}
+		p.installedOnly = true
+		source, err := checkChannel(encoded, raw, m.Version, p)
+		if err != nil || !source.Withdrawn(source.Revoked) || !source.installedOnly {
+			t.Fatal("missing authenticated source withdrawal", err)
+		}
+		if source.VerifyAsset("kaede.schema.json", []byte("artifact")) == nil {
+			t.Fatal("comparison metadata authorized a payload")
+		}
+		if _, err := checkChannel(encoded, append(raw, ' '), m.Version, p); err == nil {
+			t.Fatal("withdrawn source accepted tampered bytes")
+		}
+	}
 	for k, v := range map[string]any{"source": strings.Repeat("b", 40), "version": "0.9.0", "manifest_sha256": hash(nil), "revoked": []string{digest}} {
 		old := channel[k]
 		channel[k] = v

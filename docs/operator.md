@@ -1362,6 +1362,9 @@ mirror, use `--channel-dir /srv/releases` with one `server-vX.Y.Z` directory
 for each installed and candidate release. Include `channel.json` and
 `release.json`, both adjacent `.sigstore.json` bundles and `migrations.json`.
 The checker remembers the newest verified version and withdrawn digests.
+If the installed version was withdrawn, keep its signed files for comparison
+with the installed inventory. Upgrade or roll back to a compatible trusted
+version. A withdrawn release, image or asset cannot be a destination.
 
 Choose one mode per installation. Use absolute paths, pass `--config` for
 the installation and include `--cluster` for Production delivery. Examples

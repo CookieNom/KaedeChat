@@ -231,7 +231,10 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 	}
 	notice := updateNotice{Current: d.Version, Version: version, Revision: next.Source, Maintenance: "unknown", Reasons: []string{"unverified"}}
 	policy := release.Policy{TrustedRoot: u.target.trustedRoot, Installer: installerVersion, Revoked: next.Revoked}
-	old, from, block := mirror.Fetch(ctx, dir, currentVersion, policy)
+	old, from, block := mirror.FetchInstalled(ctx, dir, currentVersion, policy)
+	if old != nil && old.Withdrawn(old.Revoked) {
+		cmd.PrintErrln("Warning: the installed release or an artifact was withdrawn. Review the replacement promptly.")
+	}
 	if pending {
 		block = errors.New("pending configuration changes or interrupted operation")
 	}

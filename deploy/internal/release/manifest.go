@@ -20,6 +20,7 @@ import (
 // Manifest is the signed contract between server-release.yml and kaedectl.
 // Versions are stable server tags without the server-v prefix.
 type Manifest struct {
+	installedOnly bool
 	// Derived from authenticated bytes only.
 	Revoked          map[string]bool   `json:"-"`
 	Digest           string            `json:"-"`
@@ -38,9 +39,10 @@ type Manifest struct {
 }
 
 type Policy struct {
-	Installer   string
-	TrustedRoot string
-	Revoked     map[string]bool
+	installedOnly bool
+	Installer     string
+	TrustedRoot   string
+	Revoked       map[string]bool
 }
 
 var stable = regexp.MustCompile(`^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$`)
@@ -102,6 +104,14 @@ func (m Manifest) Check(policy Policy) error {
 	return nil
 }
 
+// VerifyInstalled authenticates signed metadata for comparison with an
+// existing deployment only. The caller must match its inventory before
+// changing anything. This manifest cannot authorize a target or an asset.
+func VerifyInstalled(ctx context.Context, path, version string, policy Policy) (*Manifest, error) {
+	policy.installedOnly = true
+	return Verify(ctx, path, version, policy)
+}
+
 // Verify reads the manifest exactly once and supplies those same bytes to the
 // verifier. The signer and expected tag are independent of untrusted metadata.
 func Verify(ctx context.Context, path, version string, policy Policy) (*Manifest, error) {
@@ -152,10 +162,13 @@ func checkChannel(channel, raw []byte, version string, policy Policy) (*Manifest
 		}
 		deny[d] = true
 	}
-	if deny[index.Digest] || deny[hash(channel)] {
+	if !policy.installedOnly && (deny[index.Digest] || deny[hash(channel)]) {
 		return nil, errors.New("withdrawn release")
 	}
 	policy.Revoked = deny
+	if policy.installedOnly {
+		policy.Revoked = nil
+	}
 	m, err := decodeManifest(raw, version, policy)
 	if err != nil {
 		return nil, err
@@ -163,6 +176,7 @@ func checkChannel(channel, raw []byte, version string, policy Policy) (*Manifest
 	if m.Source != index.Source || m.Artifacts["migrations.json"] != m.MigrationSHA256 {
 		return nil, errors.New("release source or migration baseline mismatch")
 	}
+	m.installedOnly = policy.installedOnly
 	m.Revoked, m.Digest, m.ChannelDigest = deny, index.Digest, hash(channel)
 	return m, nil
 }
@@ -264,25 +278,36 @@ func (m Manifest) UpgradePath(installed string, previous, report []byte) error {
 }
 
 func (m Manifest) VerifyAsset(name string, content []byte) error {
-	if !artifact.MatchString(name) || !strings.EqualFold(m.Artifacts[name], hash(content)) {
+	if m.installedOnly || !artifact.MatchString(name) || !strings.EqualFold(m.Artifacts[name], hash(content)) {
 		return errors.New("missing asset or checksum mismatch")
 	}
 	return nil
+}
+
+// Withdrawn includes the channel, manifest, images and signed assets.
+func (m Manifest) Withdrawn(deny map[string]bool) bool {
+	if deny[m.Digest] || deny[m.ChannelDigest] {
+		return true
+	}
+	for _, image := range m.Images {
+		if _, digest, ok := strings.Cut(image, "@sha256:"); ok && deny[digest] {
+			return true
+		}
+	}
+	for _, digest := range m.Artifacts {
+		if deny[digest] {
+			return true
+		}
+	}
+	return false
 }
 
 // Transition requires an explicit online path in the newer release, even when
 // two releases contain the same migration set. A downgrade can only undo a
 // compatible application rollout and must never run a database downgrade.
 func Transition(installed, candidate *Manifest, rollback bool) error {
-	for _, pair := range [][2]*Manifest{{installed, candidate}, {candidate, installed}} {
-		if pair[0].Revoked[pair[1].Digest] || pair[0].Revoked[pair[1].ChannelDigest] {
-			return errors.New("withdrawn release cannot participate in an automatic transition")
-		}
-		for _, image := range pair[1].Images {
-			if _, digest, ok := strings.Cut(image, "@sha256:"); ok && pair[0].Revoked[digest] {
-				return errors.New("withdrawn image cannot participate in an automatic transition")
-			}
-		}
+	if candidate.installedOnly || candidate.Withdrawn(installed.Revoked) || candidate.Withdrawn(candidate.Revoked) {
+		return errors.New("transition target is withdrawn or verified for comparison only")
 	}
 	older, newer := installed, candidate
 	if rollback {

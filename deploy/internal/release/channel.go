@@ -103,6 +103,12 @@ func (m Mirror) Latest(ctx context.Context) (string, error) {
 	return "", errors.New("incomplete release listing")
 }
 
+// FetchInstalled retrieves the signed baseline for an existing installation.
+func (m Mirror) FetchInstalled(ctx context.Context, dir, version string, policy Policy) (*Manifest, string, error) {
+	policy.installedOnly = true
+	return m.Fetch(ctx, dir, version, policy)
+}
+
 func (m Mirror) Fetch(ctx context.Context, dir, version string, policy Policy) (*Manifest, string, error) {
 	if !stable.MatchString(version) {
 		return nil, "", errors.New("expected installed stable server version")
@@ -142,13 +148,21 @@ func Observe(configPath, installed string, m *Manifest) error {
 	return observe(configPath, installed, m, false)
 }
 
-// ObserveTransition checks both signed releases against every withdrawal
-// known locally. A manual rollback can target an older release without
+// ObserveTransition combines withdrawals from both authenticated releases
+// and local state. A rollback can target an older trusted release without
 // lowering the minimum version for future automatic updates.
 func ObserveTransition(path string, installed, candidate *Manifest, rollback bool, policy Policy) error {
 	newer, other := candidate, installed
 	if rollback {
 		newer, other = installed, candidate
+	}
+	if newer.Revoked == nil || candidate.installedOnly {
+		return errors.New("comparison metadata cannot authorize a transition")
+	}
+	for digest, revoked := range policy.Revoked {
+		if revoked {
+			newer.Revoked[digest] = true
+		}
 	}
 	for digest := range other.Revoked {
 		newer.Revoked[digest] = true
@@ -157,7 +171,7 @@ func ObserveTransition(path string, installed, candidate *Manifest, rollback boo
 		return err
 	}
 	policy.Revoked = newer.Revoked
-	if policy.Revoked[other.Digest] || policy.Revoked[other.ChannelDigest] || other.Check(policy) != nil {
+	if candidate.Withdrawn(policy.Revoked) || candidate.Check(policy) != nil {
 		return errors.New("transition includes a withdrawn release or artifact")
 	}
 	return nil
@@ -187,10 +201,14 @@ func observe(configPath, installed string, m *Manifest, rollback bool) error {
 		}
 		m.Revoked[revoked] = true
 	}
-	if m.Revoked[m.Digest] || m.Revoked[m.ChannelDigest] {
+	deny := m.Revoked
+	if rollback {
+		// m is the installed source, not the rollback destination.
+		deny = nil
+	} else if m.installedOnly || m.Withdrawn(deny) {
 		return errors.New("withdrawn release")
 	}
-	if err = m.Check(Policy{Installer: "999999999.999999999.999999999", Revoked: m.Revoked}); err != nil {
+	if err = m.Check(Policy{Installer: "999999999.999999999.999999999", Revoked: deny}); err != nil {
 		return err
 	}
 	if seen.Version == "" || atLeast(m.Version, seen.Version) {

@@ -52,7 +52,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				return config.ErrRecovery
 			}
 			policy := release.Policy{Installer: installerVersion, TrustedRoot: f.trustedRoot}
-			old, err := release.Verify(ctx, from, d.Version, policy)
+			old, err := release.VerifyInstalled(ctx, from, d.Version, policy)
 			if err != nil {
 				return err
 			}
@@ -62,6 +62,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			}
 			if err = release.ObserveTransition(o.path, old, next, rollback, policy); err != nil {
 				return err
+			}
+			if old.Withdrawn(old.Revoked) || old.Withdrawn(next.Revoked) {
+				cmd.PrintErrln("Warning: the installed release or an artifact was withdrawn. Only the verified destination is eligible for installation.")
 			}
 			if err = release.Transition(old, next, rollback); err != nil {
 				return err
