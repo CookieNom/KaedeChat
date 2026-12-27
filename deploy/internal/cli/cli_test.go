@@ -53,6 +53,30 @@ func TestOfflineConfiguration(t *testing.T) {
 		t.Fatal("budget change must advance revision while preserving credentials")
 	}
 	run(0, "config", "validate")
+	changed := read(state)
+	run(2, "config", "discard", "--yes")
+	installed := config.Deployment{Revision: original, Version: "1.0.0", Profile: "community", Project: "test"}
+	if err := installed.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	run(0, "config", "discard", "--dry-run")
+	run(2, "config", "discard")
+	if read(state) != changed {
+		t.Fatal("discard preview changed settings")
+	}
+	run(0, "config", "discard", "--yes")
+	run(0, "config", "validate")
+	if read(state) != original || key() != firstKey {
+		t.Fatal("deployed revision not restored")
+	}
+	if _, err := config.SavedRevision(path, changed); err != nil {
+		t.Fatal("lost pending revision", err)
+	}
+	installed.Phase = "online-migration"
+	if err := installed.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	run(6, "config", "discard", "--yes")
 	if !json.Valid([]byte(read(filepath.Join(root, "kaede.schema.json")))) {
 		t.Fatal("invalid editor schema")
 	}

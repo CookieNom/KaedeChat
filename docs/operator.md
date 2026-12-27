@@ -545,6 +545,12 @@ revisions for rollback. Changes to storage, shared internal credentials,
 pool assignments or the deployment target need a separate migration. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 
+To undo saved edits before a rollout starts, preview the deployed settings
+with `kaedectl config discard --dry-run`, then use `kaedectl config discard
+--yes`. This reselects the deployed settings and credentials, keeps both
+revisions on disk and leaves services running. It refuses unsaved file edits
+and interrupted operations.
+
 For automation, `--output json` includes `exit_code` on errors. Code 2
 means invalid input or a blocked operation, 3 means preflight failed, 4
 means a rollout stopped, 5 means the previous application or settings were

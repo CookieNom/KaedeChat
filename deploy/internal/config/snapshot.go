@@ -455,17 +455,7 @@ func (s *Snapshot) Save(path string) error {
 	if err = atomic(filepath.Join(filepath.Dir(path), "kaede.schema.json"), schema); err != nil {
 		return err
 	}
-	marker := filepath.Join(root, "state", "pending")
-	if err = atomic(marker, []byte(rev)); err != nil {
-		return err
-	}
-	if err = atomic(path, data); err != nil {
-		return err
-	}
-	if err = atomic(pointer, []byte(rev)); err != nil {
-		return err
-	}
-	if err = os.Remove(marker); err != nil {
+	if err = publishRevision(root, path, rev, data); err != nil {
 		return err
 	}
 	s.Revision = rev
@@ -482,4 +472,66 @@ func equal(a, b map[string]string) bool {
 		}
 	}
 	return true
+}
+
+func publishRevision(root, path, rev string, data []byte) error {
+	pointer := filepath.Join(root, "state", "current")
+	var err error
+	marker := filepath.Join(root, "state", "pending")
+	if err = atomic(marker, []byte(rev)); err != nil {
+		return err
+	}
+	if err = atomic(path, data); err != nil {
+		return err
+	}
+	if err = atomic(pointer, []byte(rev)); err != nil {
+		return err
+	}
+	if err = os.Remove(marker); err != nil {
+		return err
+	}
+	return nil
+}
+
+// DiscardEdits reselects the exact deployed revision without copying secrets
+// or deleting revisions. Never cross an interrupted deployment or restore.
+func DiscardEdits(path string, dry bool) (*Snapshot, error) {
+	var target *Snapshot
+	err := WithSnapshot(path, func(current *Snapshot) error {
+		pending, err := ReadDeployment(path, true)
+		if err != nil {
+			return err
+		}
+		if pending != nil {
+			return ErrRecovery
+		}
+		installed, err := ReadDeployment(path, false)
+		if err != nil {
+			return err
+		}
+		if installed == nil {
+			return errors.New("no deployed settings to restore")
+		}
+		target, err = SavedRevision(path, installed.Revision)
+		if err != nil {
+			return err
+		}
+		a, b := current.Config, target.Config
+		if installed.Profile != b.Profile || a.Profile != b.Profile || a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || (b.ClusterUID != "" && a.Settings["KAEDE_NAMESPACE"] != b.Settings["KAEDE_NAMESPACE"]) {
+			return errors.New("deployed installation identity differs from these settings")
+		}
+		if err = target.ValidateFeatures(); err != nil {
+			return err
+		}
+		if dry || current.Revision == target.Revision {
+			return nil
+		}
+		root := filepath.Join(filepath.Dir(path), ".kaede")
+		data, err := private(filepath.Join(root, "revisions", target.Revision, "kaede.yaml"))
+		if err != nil || sha256.Sum256(data) != target.original {
+			return ErrChanged
+		}
+		return publishRevision(root, path, target.Revision, data)
+	})
+	return target, err
 }

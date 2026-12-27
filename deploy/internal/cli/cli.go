@@ -173,6 +173,20 @@ func (o *options) configuration() *cobra.Command {
 		}}
 	imp.Flags().StringVar(&profile, "profile", "", "community or production")
 	parent.PersistentFlags().BoolVar(&o.dry, "dry-run", false, "preview edits without saving")
+	parent.AddCommand(&cobra.Command{Use: "discard", Short: "Return saved settings to the deployed revision without restarting services", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			if !o.yes && !o.dry {
+				return errors.New("review with --dry-run and confirm discarding pending settings with --yes")
+			}
+			target, err := config.DiscardEdits(o.path, o.dry)
+			if err != nil {
+				return err
+			}
+			if o.dry {
+				return o.showSettings(cmd, target)
+			}
+			return o.report(cmd, target, "Restored deployed settings for")
+		}})
 	parent.AddCommand(imp, o.show(), o.secret(), &cobra.Command{Use: "validate", Short: "Check configuration and credential references", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			s, err := config.Open(o.path)
