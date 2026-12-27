@@ -30,7 +30,7 @@ func (r *renderer) edge() {
 	caddy += "\n:8081 {\n respond /health 200\n}\n"
 	cm := r.versioned("ConfigMap", "caddy", settings{"Caddyfile": caddy})
 	edge := r.add(workload{name: "caddy", ports: []int{80, 8081},
-		env:    settings{"KAEDE_DOMAIN": v["KAEDE_DOMAIN"], "KAEDE_PROXY_SECRET": v["KAEDE_PROXY_SECRET"], "KAEDE_EDGE_SECRET": v["KAEDE_EDGE_SECRET"], "KAEDE_VOICE_ENABLED": r.value("KAEDE_VOICE_ENABLED", "false"), "LIVEKIT_CONTROL_PORT": v["LIVEKIT_CONTROL_PORT"]},
+		env:    settings{"KAEDE_DOMAIN": v["KAEDE_DOMAIN"], "KAEDE_PROXY_SECRET": v["KAEDE_PROXY_SECRET"], "KAEDE_EDGE_SECRET": v["KAEDE_EDGE_SECRET"], "KAEDE_VOICE_ENABLED": r.value("KAEDE_VOICE_ENABLED", "false"), "LIVEKIT_CONTROL_PORT": r.value("LIVEKIT_CONTROL_PORT", "7880")},
 		mounts: []mount{config("config", cm, "/etc/caddy"), pvc("data", "caddy-data", "/data"), scratch("state", "/config")}})
 	edge.container["readinessProbe"] = object{"httpGet": object{"path": "/health", "port": 8081}}
 	if r.EdgePort != 0 {

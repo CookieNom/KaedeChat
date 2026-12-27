@@ -49,7 +49,7 @@ func RoleEnvironment(role string, values, credentials map[string]string) (map[st
 	}
 	env, mounts := map[string]string{}, map[string]string{}
 	if role == "preflight" {
-		keys = append(append([]string{}, keys...), "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET")
+		keys = append(append([]string{}, keys...), "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH")
 	}
 	for _, key := range keys {
 		dest := key

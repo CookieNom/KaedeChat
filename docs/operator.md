@@ -17,8 +17,12 @@ only the main name. If you change the edge port by hand, update both `.env`
 and the nginx upstream.
 
 LiveKit uses host networking and runs only when `KAEDE_VOICE_ENABLED=true`
-(otherwise the edge returns 404 for `/livekit`). TURN certificate paths must
-be absolute host paths, and the certificate name must match `KAEDE_DOMAIN`.
+(otherwise the edge returns 404 for `/livekit`). With kaedectl, omit both TURN
+paths to disable the relay. Some restricted networks require TURN for calls.
+To enable it, set `LIVEKIT_TURN_CERT_PATH` and `LIVEKIT_TURN_KEY_PATH` to
+absolute host paths. The certificate must cover `KAEDE_DOMAIN`. Compose
+resolves certificate symlinks during rendering. After renewal, render again
+and recreate LiveKit so it mounts the renewed files.
 
 | Setting | Default | Exposure |
 | --- | --- | --- |
@@ -27,8 +31,8 @@ be absolute host paths, and the certificate name must match `KAEDE_DOMAIN`.
 | `LIVEKIT_CONTROL_PORT` | TCP 7880 | Block externally |
 | `LIVEKIT_RTC_TCP_PORT` | TCP 7881 | Public, when voice is on |
 | `LIVEKIT_RTC_UDP_PORT` | UDP 7882 | Public, when voice is on |
-| `LIVEKIT_TURN_TLS_PORT` | TCP 5349 | Public, when voice is on |
-| `KAEDE_TURN_UDP_PORT` | UDP 13478 | Public, when voice is on |
+| `LIVEKIT_TURN_TLS_PORT` | TCP 5349 | Public, when TURN is on |
+| `KAEDE_TURN_UDP_PORT` | UDP 13478 | Public, when TURN is on |
 
 Open the public voice ports in both host and provider firewalls. Each
 LiveKit process on a host needs its own five ports; see

@@ -60,6 +60,15 @@ def test_external_secret_preflight_is_not_applied_to_test_environment() -> None:
     validate_external_secrets("test", {})
 
 
+def test_voice_preflight_allows_disabled_turn_but_requires_paired_paths() -> None:
+    values = production_values()
+    values.pop("LIVEKIT_TURN_KEY_PATH")
+    with pytest.raises(ValueError, match="LIVEKIT_TURN_KEY_PATH"):
+        validate_external_secrets("production", values, include_voice=True)
+    values.pop("LIVEKIT_TURN_CERT_PATH")
+    validate_external_secrets("production", values, include_voice=True)
+
+
 def test_core_preflight_with_include_voice_false() -> None:
     values = production_values()
     values["KAEDE_VOICE_ENABLED"] = "false"

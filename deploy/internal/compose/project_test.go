@@ -118,6 +118,18 @@ func TestComposeConfig(t *testing.T) {
 			if mode == "full" {
 				opt.PublicTLS = true
 				opt.DockerGateway = "172.17.0.1"
+				for _, key := range []string{"LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH"} {
+					path := filepath.Join(filepath.Dir(opt.ConfigPath), key)
+					if err := os.WriteFile(path+".pem", []byte("test"), 0600); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Symlink(filepath.Base(path)+".pem", path); err != nil {
+						t.Fatal(err)
+					}
+					if err := s.Config.Set("settings."+key, path); err != nil {
+						t.Fatal(err)
+					}
+				}
 				for _, key := range []string{"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD", "KAEDE_SEARCH_MASTER_KEY"} {
 					if err := s.SetSecret(key, "only-a-test-"+key); err != nil {
 						t.Fatal(err)
@@ -176,6 +188,18 @@ func TestComposeConfig(t *testing.T) {
 				t.Fatal(err)
 			}
 			probe := result.Services["capacity"]
+			if mode == "full" {
+				paths := map[string]bool{}
+				for _, mount := range result.Services["livekit"].Volumes {
+					target := mount["target"].(string)
+					if strings.HasPrefix(target, "/tls/") {
+						paths[target] = strings.HasSuffix(mount["source"].(string), ".pem") && mount["read_only"] == true
+					}
+				}
+				if !paths["/tls/tls.crt"] || !paths["/tls/tls.key"] {
+					t.Fatal("TURN certificate and key must resolve to read-only files")
+				}
+			}
 			if !probe.Init {
 				t.Fatal("capacity reporter needs an init process for prompt backup shutdown")
 			}

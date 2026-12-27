@@ -21,7 +21,7 @@ func TestBackendPreflight(t *testing.T) {
 	if python == "" {
 		t.Skip("requires backend dependencies")
 	}
-	for _, profile := range []string{"community", "production", "restore-s3"} {
+	for _, profile := range []string{"community", "production", "restore-s3", "voice", "turn"} {
 		t.Run(profile, func(t *testing.T) {
 			d := t.TempDir()
 			path := filepath.Join(d, "kaede.yaml")
@@ -53,6 +53,28 @@ func TestBackendPreflight(t *testing.T) {
 				if err = source.Save(path); err != nil {
 					t.Fatal(err)
 				}
+			} else if profile == "voice" || profile == "turn" {
+				roles = []string{"preflight"}
+				voice, err := config.New("community", "chat.example.org")
+				if err != nil {
+					t.Fatal(err)
+				}
+				fields := map[string]string{"settings.KAEDE_VOICE_ENABLED": "true"}
+				if profile == "turn" {
+					fields["settings.LIVEKIT_TURN_CERT_PATH"] = "/tls/fullchain.pem"
+					fields["settings.LIVEKIT_TURN_KEY_PATH"] = "/tls/privkey.pem"
+				}
+				if err = voice.Config.SetFields(fields); err != nil {
+					t.Fatal(err)
+				}
+				for _, key := range []string{"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"} {
+					if err = voice.SetSecret(key, strings.Repeat("a1", 20)); err != nil {
+						t.Fatal(err)
+					}
+				}
+				if err = voice.Save(path); err != nil {
+					t.Fatal(err)
+				}
 			} else if Run([]string{"init", "--profile", profile, "--config", path, "--domain", "chat.example.org", "--yes"}, io.Discard, io.Discard) != 0 {
 				t.Fatal("init failed")
 			}
@@ -65,6 +87,9 @@ func TestBackendPreflight(t *testing.T) {
 					env, _, err := catalog.RoleEnvironment(role, s.Config.Settings, s.Config.Credentials)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if profile == "turn" && (env["LIVEKIT_TURN_CERT_PATH"] != "/tls/fullchain.pem" || env["LIVEKIT_TURN_KEY_PATH"] != "/tls/privkey.pem") {
+						t.Fatal("preflight missing TURN certificate paths")
 					}
 					root := filepath.Join(d, ".kaede", "revisions", s.Revision, "secrets")
 					cmd := exec.Command(python, "-B", "-c", `
@@ -82,7 +107,7 @@ else:
     settings = Settings(_env_file=None)
     if role == "preflight":
         from app.cli import validate_external_secrets
-        validate_external_secrets(settings.environment, credentials.preflight_values(settings), include_voice=False)
+        validate_external_secrets(settings.environment, credentials.preflight_values(settings), include_voice=settings.voice_enabled)
 `, root, role)
 					cmd.Dir = "../../../backend"
 					cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PYTHONPATH=" + os.Getenv("PYTHONPATH")}

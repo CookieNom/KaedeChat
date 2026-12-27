@@ -153,7 +153,10 @@ def validate_external_secrets(
     if include_voice:
         if values.get("KAEDE_VOICE_ENABLED", "") != "true":
             raise ValueError("KAEDE_VOICE_ENABLED must be true when the voice profile is enabled")
-        for name in ("LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH"):
+        turn_paths = ("LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH")
+        if not any(values.get(name) for name in turn_paths):
+            return
+        for name in turn_paths:
             value = values.get(name, "")
             if not value.startswith("/") or "not-used" in value or "replace" in value:
                 raise ValueError(f"{name} must be an absolute production certificate path")

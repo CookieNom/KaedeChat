@@ -1,6 +1,7 @@
 package render
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -60,6 +61,11 @@ scanners:
 		case "Deployment", "StatefulSet", "Job":
 			workloads[name] = item["spec"].(object)
 		}
+	}
+	edge := workloads["caddy"]["template"].(object)["spec"].(object)["containers"].([]object)[0]
+	envName := edge["envFrom"].([]object)[0]["secretRef"].(object)["name"].(string)
+	if secrets[envName]["LIVEKIT_CONTROL_PORT"] != base64.StdEncoding.EncodeToString([]byte("7880")) {
+		t.Fatal("missing default LiveKit upstream port")
 	}
 	for _, name := range []string{"postgres", "garage"} {
 		pod := workloads[name]["template"].(object)["spec"].(object)

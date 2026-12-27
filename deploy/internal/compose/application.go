@@ -19,6 +19,14 @@ func (b *builder) hostPath(svc object, key, target string, dir bool) {
 		b.err = fmt.Errorf("%s requires an absolute host path", key)
 		return
 	}
+	if key == "LIVEKIT_TURN_CERT_PATH" || key == "LIVEKIT_TURN_KEY_PATH" {
+		resolved, err := filepath.EvalSymlinks(src)
+		if err != nil {
+			b.err = fmt.Errorf("cannot resolve %s", key)
+			return
+		}
+		src = resolved
+	}
 	info, err := os.Lstat(src)
 	if err != nil || (dir && !info.IsDir()) || (!dir && !info.Mode().IsRegular()) {
 		b.err = fmt.Errorf("unsafe or missing host path for %s", key)
