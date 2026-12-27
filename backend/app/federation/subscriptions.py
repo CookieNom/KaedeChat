@@ -219,6 +219,7 @@ async def delivery_envelope(
                 or raw.get("message_type")
                 or content.get("thread_starter")
                 or raw.get("webhook")
+                or raw.get("poll")
                 or raw.get("flags")
             ):
                 return envelope
@@ -230,7 +231,19 @@ async def delivery_envelope(
                 or agreement.warm.get(str(channel_id), 0) > datetime.now(UTC).timestamp()
             ):
                 return envelope
-        if not raw.get("e2ee") and not content.get("e2ee_control") and not raw.get("webhook"):
+        # Webhook execution can outlive its creator's membership. Subscribers
+        # require a member author for a checkpoint. Keep a plain redaction
+        # when that binding is no longer available.
+        member_author = not raw.get("webhook") or await session.get(
+            GuildMember,
+            (
+                guild_id,
+                settings.domain,
+                database_snowflake(raw.get("author_id"), "author"),
+                raw.get("author_domain"),
+            ),
+        )
+        if not raw.get("e2ee") and not content.get("e2ee_control") and member_author:
             notice["checkpoint"] = {key: raw[key] for key in CHECKPOINT_FIELDS if key in raw}
             notice["checkpoint"]["flags"] = (
                 int(raw.get("flags", 0)) & MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS

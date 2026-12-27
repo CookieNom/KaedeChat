@@ -893,7 +893,7 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(
 @pytest.mark.asyncio
 async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypatch):
     from app.chat import guild_revision
-    from app.db.models import Channel, GuildSubscription
+    from app.db.models import Channel, GuildMember, GuildSubscription
     from app.federation.subscriptions import delivery_envelope, warm_after_read
 
     guild = remote_guild()
@@ -906,8 +906,12 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     )
     subscription = GuildSubscription(mode="selective", warm={"10": 1})
     subscriber = "local.example"
+    member = True
 
     async def get(model, key, **kwargs):
+        if model is GuildMember:
+            assert key == (42, guild.origin_domain, 99, guild.origin_domain)
+            return member
         if model is GuildSubscription:
             return subscription if key[-1] == subscriber else None
         return {Channel: channel, Guild: guild}[model]
@@ -937,6 +941,10 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     async def deliver(envelope=event):
         return await delivery_envelope(session, configured, subscriber, envelope)
 
+    poll = event | {"content": {"message": raw | {"poll": {"question": "private"}}}}
+    webhook = event | {"content": {"message": raw | {"webhook": {"name": "private"}}}}
+    assert await deliver(poll) is poll
+    assert await deliver(webhook) is webhook
     cold = await deliver()
     assert cold["type"] == "guild.event.redacted"
     assert cold["context"]["seq"] == "5"
@@ -951,3 +959,7 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     assert await deliver() is event
     subscription.mode = "proxy"
     assert await deliver() == cold
+    assert await deliver(poll) == cold
+    assert await deliver(webhook) == cold
+    member = False
+    assert (await deliver(webhook))["content"] == {"original_type": "guild.message.create"}

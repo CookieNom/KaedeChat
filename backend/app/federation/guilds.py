@@ -1090,8 +1090,15 @@ async def apply_guild_message_event(
             if referenced is not None
             else None
         )
+        # Older selective peers sent a body-free checkpoint for cold polls.
+        # It retains the author and channel, but has no Poll or PollAnswer.
+        sparse_source = (
+            referenced is not None
+            and getattr(referenced, "history_checkpoint", False)
+            and getattr(channel, "federation_delivery", None) == "selective"
+        )
         if referenced is not None and (
-            source_poll is None
+            (source_poll is None and not sparse_source)
             or (referenced.author_id, referenced.author_domain) != (author.id, author.origin_domain)
             or ("e2ee" if referenced.e2ee is not None else "plaintext")
             != projection["source_encryption_mode"]
