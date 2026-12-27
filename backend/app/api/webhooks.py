@@ -30,6 +30,7 @@ from app.api.channels import (
     lock_announcement_mutation,
     lock_message_delete_access,
     lock_message_delete_target,
+    lock_message_edit_media,
     publish_follower_webhook_update,
     require_announcement_actor_scope,
     require_editable_message,
@@ -126,7 +127,6 @@ from app.media.service import (
     require_image_type,
     ticket_payload,
 )
-from app.media.tombstones import lock_media_tombstone_ref
 from app.tasks import (
     federation_deliver,
     media_local_purge,
@@ -3133,7 +3133,7 @@ async def token_webhook_message(
         Message.webhook_domain == webhook.guild_domain,
     )
     if for_update:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update().execution_options(populate_existing=True)
     message = await session.scalar(statement)
     if message is None or message.deleted_at is not None:
         raise HTTPException(status_code=404, detail={"code": "WEBHOOK_MESSAGE_NOT_FOUND"})
@@ -3182,9 +3182,14 @@ async def edit_webhook_message(
     snowflake: SnowflakeGenerator = Depends(get_snowflake),
 ) -> dict[str, object]:
     webhook = await token_webhook(session, int(webhook_id), path_token, for_update=True)
-    message = await token_webhook_message(session, webhook, message_id, settings, for_update=True)
+    message = await token_webhook_message(session, webhook, message_id, settings)
     require_webhook_message_thread(message, thread_id, settings)
-    guild = await local_guild(session, settings, EntityReference(webhook.guild_id), for_update=True)
+    prospective_e2ee = payload.e2ee if "e2ee" in payload.model_fields_set else message.e2ee
+    # Encrypted edits delegate to edit_message, which takes the announcement
+    # lock (when applicable) before locking the guild.
+    guild = await local_guild(
+        session, settings, EntityReference(webhook.guild_id), for_update=prospective_e2ee is None
+    )
     channel = await session.get(Channel, (message.channel_id, message.channel_domain))
     if channel is None or channel.unavailable:
         raise HTTPException(status_code=404, detail={"code": "CHANNEL_NOT_FOUND"})
@@ -3197,10 +3202,9 @@ async def edit_webhook_message(
                 "message": "The webhook owner no longer exists, so its message cannot be edited.",
             },
         )
-    await require_editable_message(session, message)
     if not payload.model_fields_set:
+        await require_editable_message(session, message)
         return await render_message_payload(session, message)
-    prospective_e2ee = payload.e2ee if "e2ee" in payload.model_fields_set else message.e2ee
     if prospective_e2ee is not None:
         application_ref = (
             (webhook.application_id, webhook.application_domain)
@@ -3248,6 +3252,10 @@ async def edit_webhook_message(
             status_code=409,
             detail={"code": "MESSAGE_ENCRYPTION_POLICY_INVALID"},
         )
+    requested = {(int(item), settings.domain) for item in payload.attachment_ids or []}
+    current_attachments = await lock_message_edit_media(session, message, requested)
+    message = await token_webhook_message(session, webhook, message_id, settings, for_update=True)
+    await require_editable_message(session, message)
     prospective_content = (
         payload.content if "content" in payload.model_fields_set else message.content
     )
@@ -3264,39 +3272,10 @@ async def edit_webhook_message(
     prospective_components = (
         list(payload.components or []) if components_changed else stored_components
     )
-    current_attachment_refs = set(
-        (
-            await session.execute(
-                select(Attachment.id, Attachment.origin_domain).where(
-                    Attachment.message_id == message.id,
-                    Attachment.message_domain == message.origin_domain,
-                    Attachment.deleted_at.is_(None),
-                )
-            )
-        ).tuples()
-    )
     prospective_attachment_ids = (
-        {int(item) for item in (payload.attachment_ids or [])}
+        {item[0] for item in requested}
         if "attachment_ids" in payload.model_fields_set
-        else {item[0] for item in current_attachment_refs}
-    )
-    if "attachment_ids" in payload.model_fields_set:
-        for attachment_id, attachment_domain in sorted(
-            current_attachment_refs
-            | {(attachment_id, settings.domain) for attachment_id in prospective_attachment_ids},
-            key=lambda item: (item[1], item[0]),
-        ):
-            await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
-    current_attachments = list(
-        await session.scalars(
-            select(Attachment)
-            .where(
-                Attachment.message_id == message.id,
-                Attachment.message_domain == message.origin_domain,
-                Attachment.deleted_at.is_(None),
-            )
-            .with_for_update()
-        )
+        else {item.id for item in current_attachments}
     )
     try:
         validate_message_encryption_policy(

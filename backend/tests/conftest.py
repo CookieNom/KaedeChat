@@ -100,7 +100,9 @@ def wait_for_postgres_lock():
         def query_started(connection, _cursor, statement, _parameters, _context, _many):
             nonlocal backend_pid
             if asyncio.current_task() is task and (
-                "FOR UPDATE" in statement or "pg_advisory_xact_lock" in statement
+                "FOR UPDATE" in statement
+                or "FOR NO KEY UPDATE" in statement
+                or "pg_advisory_xact_lock" in statement
             ):
                 backend_pid = connection.connection.driver_connection.get_server_pid()
                 started.set()
@@ -120,6 +122,85 @@ def wait_for_postgres_lock():
             event.remove(engine.sync_engine, "before_cursor_execute", query_started)
 
     return wait
+
+
+@pytest_asyncio.fixture
+async def media_sessions(postgres_schema):
+    """Committed test data for independent media requests on the migrated schema."""
+    from sqlalchemy import delete
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.db.bot_models import AbuseReport, BotApplication, DeveloperTeam
+    from app.db.models import Attachment, Channel, Guild, Instance, Message, User
+
+    sessions = async_sessionmaker(postgres_schema.engine, expire_on_commit=False)
+    domain = f"media-{uuid4().hex}.example"
+    async with sessions.begin() as seed:
+        seed.add(
+            Instance(
+                domain=domain,
+                is_self=True,
+                current_key_id="k",
+                encrypted_private_key=b"k",
+                private_key_nonce=b"n",
+            )
+        )
+        await seed.flush()
+        seed.add(
+            User(
+                id=20,
+                origin_domain=domain,
+                is_local=True,
+                username="owner",
+                password_hash="unused",
+                password_kdf_version=2,
+                password_auth_salt=bytes(16),
+                e2ee_vault_salt=bytes(16),
+            )
+        )
+        await seed.flush()
+    try:
+        yield sessions, domain
+    finally:
+        async with sessions.begin() as cleanup:
+            await cleanup.execute(delete(Attachment).where(Attachment.origin_domain == domain))
+            await cleanup.execute(delete(AbuseReport).where(AbuseReport.reporter_domain == domain))
+            for model in (Message, Channel, Guild, BotApplication, DeveloperTeam, User):
+                await cleanup.execute(delete(model).where(model.origin_domain == domain))
+            await cleanup.execute(delete(Instance).where(Instance.domain == domain))
+
+
+@pytest_asyncio.fixture
+async def media_channel_sessions(media_sessions):
+    from datetime import UTC, datetime
+
+    from app.db.models import Channel, Guild, GuildMember
+
+    sessions, domain = media_sessions
+    async with sessions.begin() as seed:
+        seed.add(Guild(id=30, origin_domain=domain, name="Media", owner_id=20, owner_domain=domain))
+        await seed.flush()
+        seed.add(
+            GuildMember(
+                guild_id=30,
+                guild_domain=domain,
+                user_id=20,
+                user_domain=domain,
+                joined_at=datetime.now(UTC),
+            )
+        )
+        seed.add(
+            Channel(
+                id=31,
+                origin_domain=domain,
+                guild_id=30,
+                guild_domain=domain,
+                type=0,
+                name="media",
+                created_floor_id=31,
+            )
+        )
+    return media_sessions
 
 
 @pytest.fixture

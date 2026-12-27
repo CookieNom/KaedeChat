@@ -690,8 +690,13 @@ references them. Stay in maintenance until readiness, smoke checks, the
 migration head, and discovery check out. Retrying is safe; the `migrate`
 gate is idempotent.
 
-API workers wait 60 seconds before becoming ready to avoid snowflake ID
-collisions. Allow for that in external health checks.
+API and Taskiq workers wait 60 seconds before becoming ready to avoid
+Snowflake ID collisions. Allow for that in external health checks. Production
+runs two Taskiq pods with one consumer each. Budget 500m CPU and 1 GiB of
+requested memory per pod, plus one extra pod during rolling updates.
+Readiness requires a heartbeat from the consumer after broker startup.
+If a pod repeatedly exits, check its previous logs for missing database
+columns or unavailable dependencies before restarting it.
 
 Roll back the application only if the old code understands the current
 schema. Otherwise stop writers and restore the pre-upgrade backup, or run a

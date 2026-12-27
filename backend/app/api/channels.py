@@ -2764,6 +2764,13 @@ async def prepare_federated_edit_attachments(
     for attachment in current:
         current_by_id.setdefault(attachment.id, []).append(attachment)
 
+    # Match room disclosure and message creation regardless of display order.
+    new_ids = {int(item) for item in edit.attachment_ids} - current_by_id.keys()
+    if new_ids and access.guild is not None:
+        await lock_terminal_room(session, "guild", access.guild.id, access.guild.origin_domain)
+    for attachment_id in sorted(new_ids):
+        await lock_media_tombstone_ref(session, attachment_id, settings.domain)
+
     refs: list[tuple[int, str]] = []
     new_attachments: list[Attachment] = []
     for raw_id in edit.attachment_ids:
@@ -2777,7 +2784,6 @@ async def prepare_federated_edit_attachments(
         if retained:
             attachment = retained[0]
         else:
-            await lock_media_tombstone_ref(session, attachment_id, settings.domain)
             attachment = await finalize_attachment(
                 session,
                 settings,
@@ -7033,6 +7039,42 @@ async def create_message(
     return result
 
 
+async def lock_message_edit_media(
+    session: AsyncSession,
+    message: Message,
+    requested: set[tuple[int, str]],
+) -> list[Attachment]:
+    """Take the worker's media locks, then the rows, before locking the message.
+
+    A scan can recheck the message FK on a second write. Downloads also lock
+    the attachment before its message. Include retained files even when only
+    text changes, since federation discloses the full edited message.
+    """
+    live = (
+        Attachment.message_id == message.id,
+        Attachment.message_domain == message.origin_domain,
+        Attachment.deleted_at.is_(None),
+    )
+    current = set(
+        (
+            await session.execute(select(Attachment.id, Attachment.origin_domain).where(*live))
+        ).tuples()
+    )
+    for attachment_id, domain in sorted(current | requested, key=lambda ref: (ref[1], ref[0])):
+        await lock_media_tombstone_ref(session, attachment_id, domain)
+    if not current:
+        return []
+    return list(
+        await session.scalars(
+            select(Attachment)
+            .where(*live)
+            .order_by(Attachment.origin_domain, Attachment.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
 @router.patch("/{channel_id}/messages/{message_id}")
 async def edit_message(
     channel_id: EntityRef,
@@ -7096,16 +7138,7 @@ async def edit_message(
             )
         return {str(key): value for key, value in rendered.items()}
     require_local_mutation_authority(access, settings)
-    if access.guild is not None and access.channel.type == 5:
-        await lock_announcement_mutation(session)
-    if access.guild is not None:
-        await lock_terminal_room(
-            session,
-            "guild",
-            access.guild.id,
-            access.guild.origin_domain,
-        )
-    access = await lock_local_channel_mutation(session, settings, access)
+    access = await lock_message_delete_access(session, settings, access)
     channel = access.channel
     require_unarchived_thread(channel)
     actor_permissions = (
@@ -7125,13 +7158,11 @@ async def edit_message(
         and not actor_permissions & Permission.MANAGE_THREADS
     ):
         raise HTTPException(status_code=403, detail={"code": "THREAD_LOCKED"})
-    await require_dm_send(session, access, auth.user)
     message = await channel_message(
         session,
         settings,
         channel,
         message_id,
-        for_update=True,
         require_active=True,
     )
     if mutation_options.webhook_id is not None:
@@ -7144,6 +7175,33 @@ async def edit_message(
         # Moderation is intentionally delete-only. Editing another user's
         # content while preserving their authorship would be impersonation.
         raise HTTPException(status_code=403, detail={"code": "MISSING_PERMISSIONS"})
+    prospective_attachment_refs: set[tuple[int, str]] = set()
+    if payload.attachment_ids is not None:
+        if not actor_permissions & Permission.ATTACH_FILES:
+            raise HTTPException(status_code=403, detail={"code": "MISSING_PERMISSIONS"})
+        if mutation_options.authoritative_attachment_refs is not None:
+            requested_refs = list(mutation_options.authoritative_attachment_refs)
+            if (
+                len(requested_refs) != len(payload.attachment_ids)
+                or [item[0] for item in requested_refs]
+                != [int(item) for item in payload.attachment_ids]
+                or len(requested_refs) != len(set(requested_refs))
+            ):
+                raise HTTPException(
+                    status_code=400,
+                    detail={"code": "FEDERATED_ATTACHMENT_INVALID"},
+                )
+        else:
+            requested_refs = [(int(item), settings.domain) for item in payload.attachment_ids]
+        prospective_attachment_refs = set(requested_refs)
+    current_attachments = await lock_message_edit_media(
+        session, message, prospective_attachment_refs
+    )
+    # Direct sends take media locks before the relationship lock, too.
+    await require_dm_send(session, access, auth.user)
+    message = await channel_message(
+        session, settings, channel, message_id, for_update=True, require_active=True
+    )
     ensure_message_mutable(message)
     await require_editable_message(session, message)
     if access.guild is not None and mutation_options.webhook_id is None:
@@ -7290,53 +7348,7 @@ async def edit_message(
         )
     added_attachments: list[Attachment] = []
     removed_attachments: list[Attachment] = []
-    current_attachments: list[Attachment] = []
-    prospective_attachment_refs: set[tuple[int, str]]
     if payload.attachment_ids is not None:
-        if not actor_permissions & Permission.ATTACH_FILES:
-            raise HTTPException(status_code=403, detail={"code": "MISSING_PERMISSIONS"})
-        if mutation_options.authoritative_attachment_refs is not None:
-            requested_refs = list(mutation_options.authoritative_attachment_refs)
-            if (
-                len(requested_refs) != len(payload.attachment_ids)
-                or [item[0] for item in requested_refs]
-                != [int(item) for item in payload.attachment_ids]
-                or len(requested_refs) != len(set(requested_refs))
-            ):
-                raise HTTPException(
-                    status_code=400,
-                    detail={"code": "FEDERATED_ATTACHMENT_INVALID"},
-                )
-        else:
-            requested_refs = [(int(item), settings.domain) for item in payload.attachment_ids]
-        prospective_attachment_refs = set(requested_refs)
-        current_refs = set(
-            (
-                await session.execute(
-                    select(Attachment.id, Attachment.origin_domain).where(
-                        Attachment.message_id == message.id,
-                        Attachment.message_domain == message.origin_domain,
-                        Attachment.deleted_at.is_(None),
-                    )
-                )
-            ).tuples()
-        )
-        for attachment_id, attachment_domain in sorted(
-            current_refs | prospective_attachment_refs,
-            key=lambda item: (item[1], item[0]),
-        ):
-            await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
-        current_attachments = list(
-            await session.scalars(
-                select(Attachment)
-                .where(
-                    Attachment.message_id == message.id,
-                    Attachment.message_domain == message.origin_domain,
-                    Attachment.deleted_at.is_(None),
-                )
-                .with_for_update()
-            )
-        )
         current_by_ref = {(item.id, item.origin_domain): item for item in current_attachments}
         missing_remote_refs = {
             item
@@ -7410,17 +7422,9 @@ async def edit_message(
                 await discard_attachment(session, settings, attachment)
                 removed_attachments.append(attachment)
     else:
-        prospective_attachment_refs = set(
-            (
-                await session.execute(
-                    select(Attachment.id, Attachment.origin_domain).where(
-                        Attachment.message_id == message.id,
-                        Attachment.message_domain == message.origin_domain,
-                        Attachment.deleted_at.is_(None),
-                    )
-                )
-            ).tuples()
-        )
+        prospective_attachment_refs = {
+            (item.id, item.origin_domain) for item in current_attachments
+        }
     effective_attachments = list(
         await session.scalars(
             select(Attachment).where(
@@ -8050,7 +8054,7 @@ async def lock_message_delete_access(
     *,
     include_unavailable: bool = False,
 ) -> ChannelAccess:
-    """Acquire the canonical terminal-room and guild/channel mutation fences."""
+    """Serialize edits and deletes before discovering the message's attachment set."""
 
     if access.guild is not None:
         if access.channel.type == 5:
@@ -8060,6 +8064,12 @@ async def lock_message_delete_access(
             "guild",
             access.guild.id,
             access.guild.origin_domain,
+        )
+    else:
+        # Both kinds of DM share a conversation ID namespace. Reuse the
+        # group deletion lock so a purge cannot miss a newly attached file.
+        await lock_terminal_room(
+            session, "group_dm", access.channel.id, access.channel.origin_domain
         )
     return await lock_local_channel_mutation(
         session, settings, access, include_unavailable=include_unavailable

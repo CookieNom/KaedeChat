@@ -119,3 +119,27 @@ async def test_static_and_animated_media_share_capacity(monkeypatch):
         unwrap(tasks.media_process.original_func)(1, "test.example"),
         unwrap(tasks.media_process_animation.original_func)(2, "test.example"),
     ) == [False, True]
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts"),
+    [(RuntimeError("incompatible schema"), 1), (ConnectionRefusedError(), 4)],
+)
+def test_worker_startup_failure_exits_before_listening(monkeypatch, tmp_path, failure, attempts):
+    from unittest.mock import Mock
+
+    from app.core import worker_start
+
+    check = AsyncMock(side_effect=failure)
+    listener = Mock()
+    ready = tmp_path / "ready"
+    ready.touch()
+    monkeypatch.setattr(worker_start, "READY", ready)
+    monkeypatch.setattr(worker_start, "validate", check)
+    monkeypatch.setattr(worker_start.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(worker_start, "start_listen", listener)
+    with pytest.raises(type(failure)):
+        worker_start.main()
+    assert not ready.exists()
+    assert check.await_count == attempts
+    listener.assert_not_called()

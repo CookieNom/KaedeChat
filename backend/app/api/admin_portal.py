@@ -1681,7 +1681,9 @@ async def owned_encrypted_media_evidence_report(
     *,
     for_update: bool,
 ) -> AbuseReport:
-    report = await session.get(AbuseReport, report_id, with_for_update=for_update)
+    report = await session.get(
+        AbuseReport, report_id, with_for_update=for_update, populate_existing=for_update
+    )
     if (
         report is None
         or report.source != "user"
@@ -1712,7 +1714,9 @@ async def federated_encrypted_media_evidence_report(
     *,
     for_update: bool,
 ) -> tuple[AbuseReport, User]:
-    report = await session.get(AbuseReport, report_id, with_for_update=for_update)
+    report = await session.get(
+        AbuseReport, report_id, with_for_update=for_update, populate_existing=for_update
+    )
     if (
         report is None
         or report.source != "user"
@@ -1723,7 +1727,9 @@ async def federated_encrypted_media_evidence_report(
         or report.encryption_mode not in {"e2ee_metadata", "e2ee_user_disclosed"}
     ):
         raise HTTPException(status_code=404, detail={"code": "KAED_FED_REPORT_NOT_FOUND"})
-    reporter = await session.get(User, (report.reporter_id, report.reporter_domain))
+    reporter = await session.get(
+        User, (report.reporter_id, report.reporter_domain), populate_existing=for_update
+    )
     if reporter is None or reporter.is_local or reporter.account_type != "human":
         raise HTTPException(status_code=404, detail={"code": "KAED_FED_REPORTER_NOT_FOUND"})
     return report, reporter
@@ -1746,6 +1752,83 @@ def attach_disclosed_evidence(report: AbuseReport, attachment: Attachment) -> No
     )
     report.evidence = evidence
     report.encryption_mode = "e2ee_user_disclosed"
+
+
+async def _create_report_evidence_ticket(
+    session: AsyncSession,
+    settings: Settings,
+    snowflake: SnowflakeGenerator,
+    reporter: User,
+    report: AbuseReport,
+    payload: ReportAttachmentEvidenceTicketCreate,
+) -> dict[str, object]:
+    # The report lock already serializes ticket issuers. Never wait here for
+    # a scan holding the attachment and writing its verdict to this report.
+    existing = await session.scalar(
+        select(Attachment.id)
+        .where(Attachment.report_id == report.id, Attachment.deleted_at.is_(None))
+        .limit(1)
+    )
+    if existing is not None:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "REPORT_EVIDENCE_ALREADY_CREATED"},
+        )
+    evidence_attachment, upload_url = await create_upload_ticket(
+        session,
+        settings,
+        snowflake,
+        reporter,
+        filename=payload.filename,
+        content_type=payload.content_type,
+        size=payload.size,
+        encryption_mode="plaintext",
+        report_id=report.id,
+    )
+    await session.commit()
+    return ticket_payload(evidence_attachment, upload_url)
+
+
+async def _finalize_report_evidence(
+    session: AsyncSession,
+    settings: Settings,
+    reporter: User,
+    report: AbuseReport,
+    payload: ReportAttachmentEvidenceCommit,
+) -> Attachment:
+    # Both callers authorize first, then lock attachment -> report in the
+    # same order as the scanner. Reload the report under lock before merging
+    # disclosure metadata so a concurrent scan verdict cannot be overwritten.
+    evidence_attachment = await finalize_attachment(
+        session,
+        settings,
+        reporter,
+        int(payload.attachment_id),
+        required_purpose="attachment",
+    )
+    if evidence_attachment.report_id != report.id:
+        raise HTTPException(status_code=404, detail={"code": "REPORT_EVIDENCE_NOT_FOUND"})
+    return evidence_attachment
+
+
+async def _commit_report_evidence(
+    session: AsyncSession, report: AbuseReport, evidence_attachment: Attachment
+) -> dict[str, object]:
+    attach_disclosed_evidence(report, evidence_attachment)
+    await materialize_updated_at(session, report)
+    await session.commit()
+    await enqueue_best_effort(
+        media_process,
+        evidence_attachment.id,
+        evidence_attachment.origin_domain,
+    )
+    return {
+        "report": reporter_report_payload(report),
+        "evidence": {
+            "attachment_ref": report.evidence["disclosed_attachment_ref"],
+            "scan_status": evidence_attachment.scan_status,
+        },
+    }
 
 
 @router.post(
@@ -1820,32 +1903,9 @@ async def create_report_attachment_evidence_ticket(
                 detail={"code": "REPORT_AUTHORITY_INVALID_RESPONSE"},
             )
         return result
-    existing = await session.scalar(
-        select(Attachment)
-        .where(
-            Attachment.report_id == report.id,
-            Attachment.deleted_at.is_(None),
-        )
-        .with_for_update()
+    return await _create_report_evidence_ticket(
+        session, settings, snowflake, auth.user, report, payload
     )
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "REPORT_EVIDENCE_ALREADY_CREATED"},
-        )
-    evidence_attachment, upload_url = await create_upload_ticket(
-        session,
-        settings,
-        snowflake,
-        auth.user,
-        filename=payload.filename,
-        content_type=payload.content_type,
-        size=payload.size,
-        encryption_mode="plaintext",
-        report_id=report.id,
-    )
-    await session.commit()
-    return ticket_payload(evidence_attachment, upload_url)
 
 
 @router.put("/reports/{report_id}/attachment-evidence", status_code=202)
@@ -1865,10 +1925,13 @@ async def commit_report_attachment_evidence(
         session,
         report_id,
         auth,
-        for_update=True,
+        for_update=False,
     )
     forwarded_target = forwarded_report_target(report)
     if forwarded_target is not None:
+        report = await owned_encrypted_media_evidence_report(
+            session, report_id, auth, for_update=True
+        )
         authority, forwarded_report_id = forwarded_target
         try:
             upstream = await signed_request(
@@ -1920,33 +1983,9 @@ async def commit_report_attachment_evidence(
         report.encryption_mode = "e2ee_user_disclosed"
         await session.commit()
         return result
-    evidence_attachment = await finalize_attachment(
-        session,
-        settings,
-        auth.user,
-        int(payload.attachment_id),
-        required_purpose="attachment",
-    )
-    if evidence_attachment.report_id != report.id:
-        raise HTTPException(
-            status_code=404,
-            detail={"code": "REPORT_EVIDENCE_NOT_FOUND"},
-        )
-    attach_disclosed_evidence(report, evidence_attachment)
-    await materialize_updated_at(session, report)
-    await session.commit()
-    await enqueue_best_effort(
-        media_process,
-        evidence_attachment.id,
-        evidence_attachment.origin_domain,
-    )
-    return {
-        "report": reporter_report_payload(report),
-        "evidence": {
-            "attachment_ref": report.evidence["disclosed_attachment_ref"],
-            "scan_status": evidence_attachment.scan_status,
-        },
-    }
+    attachment = await _finalize_report_evidence(session, settings, auth.user, report, payload)
+    report = await owned_encrypted_media_evidence_report(session, report_id, auth, for_update=True)
+    return await _commit_report_evidence(session, report, attachment)
 
 
 @federation_router.post(
@@ -1985,29 +2024,9 @@ async def create_federated_report_attachment_evidence_ticket(
         principal,
         for_update=True,
     )
-    existing = await session.scalar(
-        select(Attachment)
-        .where(Attachment.report_id == report.id, Attachment.deleted_at.is_(None))
-        .with_for_update()
+    return await _create_report_evidence_ticket(
+        session, settings, snowflake, reporter, report, payload
     )
-    if existing is not None:
-        raise HTTPException(
-            status_code=409,
-            detail={"code": "REPORT_EVIDENCE_ALREADY_CREATED"},
-        )
-    evidence_attachment, upload_url = await create_upload_ticket(
-        session,
-        settings,
-        snowflake,
-        reporter,
-        filename=payload.filename,
-        content_type=payload.content_type,
-        size=payload.size,
-        encryption_mode="plaintext",
-        report_id=report.id,
-    )
-    await session.commit()
-    return ticket_payload(evidence_attachment, upload_url)
 
 
 @federation_router.put(
@@ -2038,32 +2057,13 @@ async def commit_federated_report_attachment_evidence(
         session,
         report_id,
         principal,
-        for_update=True,
+        for_update=False,
     )
-    evidence_attachment = await finalize_attachment(
-        session,
-        settings,
-        reporter,
-        int(payload.attachment_id),
-        required_purpose="attachment",
+    attachment = await _finalize_report_evidence(session, settings, reporter, report, payload)
+    report, _ = await federated_encrypted_media_evidence_report(
+        session, report_id, principal, for_update=True
     )
-    if evidence_attachment.report_id != report.id:
-        raise HTTPException(status_code=404, detail={"code": "REPORT_EVIDENCE_NOT_FOUND"})
-    attach_disclosed_evidence(report, evidence_attachment)
-    await materialize_updated_at(session, report)
-    await session.commit()
-    await enqueue_best_effort(
-        media_process,
-        evidence_attachment.id,
-        evidence_attachment.origin_domain,
-    )
-    return {
-        "report": reporter_report_payload(report),
-        "evidence": {
-            "attachment_ref": report.evidence["disclosed_attachment_ref"],
-            "scan_status": evidence_attachment.scan_status,
-        },
-    }
+    return await _commit_report_evidence(session, report, attachment)
 
 
 @router.get("/reports/@me")
@@ -2636,7 +2636,11 @@ async def enforce_report(
             status_code=422,
             detail={"code": "REPORT_ACTION_TARGET_INVALID"},
         ) from exc
-    target = await session.get(User, (user_id, user_domain), with_for_update=True)
+    # Serialize account changes without blocking the uploader FK check of a
+    # media worker whose attachment the message purge is about to lock.
+    target = await session.get(
+        User, (user_id, user_domain), with_for_update={"key_share": True}, populate_existing=True
+    )
     if target is None or target.account_type != "human":
         raise HTTPException(
             status_code=409,

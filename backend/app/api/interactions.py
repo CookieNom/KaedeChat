@@ -18,6 +18,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.bot_federation import refresh_user_bot_application
 from app.api.bots import (
+    bot_attachment_tickets,
     installation_for_guild,
     user_auth,
 )
@@ -4897,7 +4898,7 @@ async def public_component_source(
     message = await session.get(
         Message,
         payload.message_ref.resolve(settings.domain),
-        with_for_update=True,
+        with_for_update={"key_share": True},
     )
     if (
         message is None
@@ -4946,7 +4947,7 @@ async def ephemeral_component_source(
                 BotInteraction.id == BotInteractionResponse.interaction_id,
             )
             .where(BotInteractionResponse.id == payload.response_id)
-            .with_for_update(of=BotInteractionResponse)
+            .with_for_update(of=BotInteractionResponse, key_share=True)
         )
     ).one_or_none()
     if row is None:
@@ -5106,8 +5107,9 @@ async def resolve_modal_interaction_source(
     row = (
         await session.execute(
             select(BotInteractionResponse, BotInteraction)
+            .select_from(BotInteraction)
             .join(
-                BotInteraction,
+                BotInteractionResponse,
                 BotInteraction.id == BotInteractionResponse.interaction_id,
             )
             .where(
@@ -5116,7 +5118,7 @@ async def resolve_modal_interaction_source(
                 BotInteractionResponse.response_type == 9,
                 BotInteractionResponse.deleted_at.is_(None),
             )
-            .with_for_update(of=(BotInteractionResponse, BotInteraction))
+            .with_for_update(of=(BotInteraction, BotInteractionResponse), key_share=True)
         )
     ).one_or_none()
     if row is None:
@@ -6844,7 +6846,10 @@ async def bot_interaction(
                     installation_has_membership(),
                 ),
             )
-            .with_for_update(of=BotInteraction)
+            # FOR NO KEY UPDATE serializes callbacks and expiry while allowing
+            # media workers to check attachment foreign keys before we bind.
+            .with_for_update(of=BotInteraction, key_share=True)
+            .execution_options(populate_existing=True)
         )
     ).one_or_none()
     if row is None:
@@ -7264,17 +7269,7 @@ async def require_owned_interaction_response_attachments(
     if channel is None:
         raise HTTPException(status_code=404, detail={"code": "CHANNEL_NOT_FOUND"})
     expected_encryption_mode = "e2ee" if channel.encryption_mode == "e2ee" else "plaintext"
-    rows = list(
-        await session.scalars(
-            select(Attachment)
-            .where(
-                Attachment.id.in_(attachment_ids),
-                Attachment.origin_domain == settings.domain,
-                Attachment.deleted_at.is_(None),
-            )
-            .with_for_update()
-        )
-    )
+    rows = await bot_attachment_tickets(session, settings, attachment_ids)
     if len(rows) != len(set(attachment_ids)) or any(
         not _interaction_attachment_owner_matches(attachment, installation)
         or (attachment.uploader_id, attachment.uploader_domain)
@@ -7316,6 +7311,7 @@ async def sync_ephemeral_response_attachments(
                 Attachment.deleted_at.is_(None),
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     )
     current_by_id = {item.id: item for item in current}
@@ -7380,6 +7376,7 @@ async def discard_ephemeral_response_attachments(
                 Attachment.deleted_at.is_(None),
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     )
     for attachment in attachments:
@@ -8393,8 +8390,9 @@ async def source_ephemeral_response(
 ) -> tuple[BotInteractionResponse, BotInteraction]:
     statement = (
         select(BotInteractionResponse, BotInteraction)
+        .select_from(BotInteraction)
         .join(
-            BotInteraction,
+            BotInteractionResponse,
             BotInteraction.id == BotInteractionResponse.interaction_id,
         )
         .where(
@@ -8404,7 +8402,9 @@ async def source_ephemeral_response(
         )
     )
     if for_update:
-        statement = statement.with_for_update(of=(BotInteractionResponse, BotInteraction))
+        statement = statement.with_for_update(
+            of=(BotInteraction, BotInteractionResponse), key_share=True
+        ).execution_options(populate_existing=True)
     row = (await session.execute(statement)).one_or_none()
     if row is None:
         raise HTTPException(status_code=409, detail={"code": "INTERACTION_VIEW_INVALID"})
@@ -9394,7 +9394,9 @@ async def stored_interaction_response(
     if response_id is not None:
         statement = statement.where(BotInteractionResponse.id == response_id)
     if for_update:
-        statement = statement.with_for_update()
+        statement = statement.with_for_update(key_share=True).execution_options(
+            populate_existing=True
+        )
     stored = await session.scalar(statement)
     if stored is None:
         raise HTTPException(status_code=404, detail={"code": "INTERACTION_RESPONSE_NOT_FOUND"})

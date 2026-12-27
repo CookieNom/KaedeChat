@@ -552,6 +552,7 @@ def test_unknown_kaede_environment_setting_is_rejected(monkeypatch: pytest.Monke
     [
         ("KAEDE_VOICE_ENABLED", "false"),
         ("KAEDE_LANDING_PAGE", "custom"),
+        ("KAEDE_DEV_SCHEMA_HEAD", "a4d81c6f20be"),
         ("KAEDE_LEGAL_INSTANCE_NAME", "Kaede Test"),
         ("KAEDE_LEGAL_OPERATOR_NAME", "Test Operator"),
         ("KAEDE_LEGAL_EFFECTIVE_DATE", "2026-08-29"),

@@ -1,13 +1,27 @@
+import asyncio
+import hashlib
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 from fastapi import HTTPException
+from sqlalchemy import text
 
-from app.db.bot_models import BotInstallation
-from app.db.models import Attachment, User
+from app.api import bots, interactions
+from app.bots.auth import BotPrincipal
+from app.db.bot_models import (
+    BotApplication,
+    BotInstallation,
+    BotInteraction,
+    BotInteractionResponse,
+    BotToken,
+    BotWorker,
+    DeveloperTeam,
+)
+from app.db.models import Attachment, GuildMember, User
 from app.media import service
+from app.media.tombstones import lock_media_tombstone_ref
 
 
 def bot_user() -> User:
@@ -206,3 +220,140 @@ async def test_discarding_bot_media_releases_only_installation_quota() -> None:
     assert ledger.media_pending_bytes == 0
     assert ledger.media_bytes_used == 11
     assert attachment.deleted_at is not None
+
+
+@pytest.mark.asyncio
+async def test_private_response_removal_during_media_processing(
+    media_channel_sessions, wait_for_postgres_lock
+) -> None:
+    sessions, domain = media_channel_sessions
+    configured = SimpleNamespace(domain=domain)
+    now = datetime.now(UTC)
+    token = "t" * 43
+    bot = User(id=40, origin_domain=domain, is_local=True, account_type="bot", username="media_bot")
+    app = BotApplication(
+        id=20,
+        origin_domain=domain,
+        team_id=10,
+        team_domain=domain,
+        bot_user_id=bot.id,
+        bot_user_domain=domain,
+        name="Media",
+        status="active",
+    )
+    grant = installation()
+    grant.application_domain = grant.bot_user_domain = grant.guild_domain = domain
+    grant.installer_id, grant.installer_domain = 20, domain
+    grant.media_bytes_used = 10
+    async with sessions.begin() as seed:
+        seed.add_all([bot, DeveloperTeam(id=10, origin_domain=domain, name="Media")])
+        await seed.flush()
+        seed.add_all(
+            [
+                app,
+                GuildMember(
+                    guild_id=30,
+                    guild_domain=domain,
+                    user_id=bot.id,
+                    user_domain=domain,
+                    joined_at=now,
+                ),
+            ]
+        )
+        await seed.flush()
+        seed.add(grant)
+        await seed.flush()
+        seed.add(
+            BotInteraction(
+                id=60,
+                application_id=app.id,
+                application_domain=domain,
+                installation_id=grant.id,
+                installation_revision=1,
+                guild_id=30,
+                guild_domain=domain,
+                channel_id=31,
+                channel_domain=domain,
+                user_id=20,
+                user_domain=domain,
+                interaction_type="component",
+                invocation_channel_type=0,
+                token_hash=hashlib.sha256(token.encode()).digest(),
+                status="responded",
+                expires_at=now + timedelta(minutes=5),
+            )
+        )
+        await seed.flush()
+        seed.add(
+            BotInteractionResponse(
+                id=61,
+                interaction_id=60,
+                sequence=0,
+                response_type=4,
+                ephemeral=True,
+            )
+        )
+        await seed.flush()
+        for upload_id in (70, 71, 72):
+            seed.add(
+                Attachment(
+                    id=upload_id,
+                    origin_domain=domain,
+                    uploader_id=20 if upload_id == 70 else bot.id,
+                    uploader_domain=domain,
+                    bot_installation_id=None if upload_id == 70 else grant.id,
+                    interaction_id=60 if upload_id == 70 else None,
+                    interaction_response_id=61 if upload_id == 71 else None,
+                    filename="media.png",
+                    content_type="image/png",
+                    size=5,
+                    object_key=f"{upload_id}/staging",
+                    finalized_at=now,
+                )
+            )
+
+    principal = BotPrincipal(
+        user=bot,
+        application=app,
+        worker=BotWorker(),
+        token=BotToken(),
+        scopes=frozenset({"attachments.write"}),
+        intents=frozenset(),
+        interaction_token=token,
+    )
+    async with sessions() as worker, sessions.begin() as request:
+        await request.execute(text("SET LOCAL lock_timeout = '2s'"))
+        uploads = []
+        for upload_id in (70, 71, 72):
+            await lock_media_tombstone_ref(worker, upload_id, domain)
+            upload = await worker.get(Attachment, (upload_id, domain), with_for_update=True)
+            upload.scan_status = "clean"
+            uploads.append(upload)
+        await worker.flush()
+        interaction, ledger = await interactions.bot_interaction(
+            request, principal, 60, authority_domain=domain
+        )
+        stored = await interactions.stored_interaction_response(
+            request, 60, sequence=0, for_update=True
+        )
+        # Ownership checks must not wait on the worker before media binding.
+        await bots.require_owned_attachments_for_installation(
+            request, configured, principal, ledger, [72]
+        )
+        await interactions.require_owned_interaction_response_attachments(
+            request, configured, principal, ledger, interaction, [72]
+        )
+        async with asyncio.TaskGroup() as group:
+            removal = group.create_task(
+                interactions.discard_ephemeral_response_attachments(request, configured, stored)
+            )
+            await wait_for_postgres_lock(request.bind, removal)
+            # The worker's second update rechecks both attachment parent keys.
+            # A rejected sibling also changes the preloaded installation quota.
+            for upload in uploads[:2]:
+                upload.object_key = f"{upload.id}/original"
+            await worker.flush()
+            await service.discard_attachment(worker, configured, uploads[2])
+            await worker.commit()
+        assert [item.id for item in removal.result()] == [71]
+        assert ledger.media_bytes_used == 0

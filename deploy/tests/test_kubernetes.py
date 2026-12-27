@@ -149,28 +149,35 @@ class KubernetesTests(unittest.TestCase):
                 )
                 sleep.assert_called_once_with(5)
 
-    def test_prune_targets_only_this_checkouts_selected_dev_node(self):
-        for federation in (False, True):
-            with self.subTest(federation=federation):
-                argv = ["dev.py", "prune"] + (["--federation"] if federation else [])
-                with patch.object(sys, "argv", argv), patch("dev.run") as run:
-                    dev.main()
-                run.assert_called_once_with(
-                    [
-                        "docker",
-                        "exec",
-                        f"k3d-{dev.cluster_name(federation)}-server-0",
-                        "crictl",
-                        "rmi",
-                        "--prune",
-                    ]
-                )
+    def test_prune_requires_registered_verified_node(self):
         with (
+            tempfile.TemporaryDirectory() as state,
+            patch("dev.life.directory", return_value=Path(state)),
             patch.object(sys, "argv", ["dev.py", "prune"]),
-            patch("dev.run", side_effect=subprocess.CalledProcessError(1, "docker")),
-            self.assertRaises(subprocess.CalledProcessError),
+            patch("dev.run") as run,
         ):
-            dev.main()
+            with self.assertRaisesRegex(ValueError, "No registered environment"):
+                dev.main()
+            run.assert_not_called()
+            env = {"name": dev.cluster_name(), "node": "verified-id"}
+            with (
+                patch("dev.life.records", return_value=[env]),
+                patch("dev.life.inspect_node", return_value=True),
+            ):
+                tag = "docker.io/library/kaede-backend:dev-" + "a"*64
+                run.side_effect = [
+                    json.dumps({"containers": [{"imageRef": "used", "image": {"image": "other"}}]}),
+                    json.dumps({"images": [
+                        {"id": "used", "repoTags": [tag]},
+                        {"id": "foreign", "repoTags": ["other-project"]},
+                        {"id": "stale", "repoTags": [tag[:-1]+"b"]},
+                    ]}),
+                    "",
+                ]
+                dev.main()
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual(run.call_args.args[0],
+                    ["docker", "exec", "verified-id", "crictl", "rmi", "stale"])
 
     def test_update_notice_maintenance_classification(self):
         previous = {"schema": "same-schema", "infrastructure": "same-infra"}

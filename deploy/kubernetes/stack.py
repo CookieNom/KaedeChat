@@ -469,7 +469,7 @@ def render(
                 command += ["--workers", "1"]
         else:
             command = {
-                "worker": ["taskiq", "worker", "app.tasks:broker"],
+                "worker": ["python", "-m", "app.core.worker_start"],
                 "scheduler": ["taskiq", "scheduler", "app.scheduler:scheduler"],
                 "migrate": ["sh", "-ec", "alembic upgrade head && kaede bootstrap"],
                 "preflight": ["kaede", "preflight", *(["--voice"] if voice else [])],
@@ -483,14 +483,6 @@ def render(
                     "taskiq scheduler app.scheduler:scheduler",
                     "/workspace/app",
                 ]
-            if role == "worker":
-                command += [
-                    "--workers", "1" if development else "2",
-                    "--max-async-tasks", "8",
-                    "--max-prefetch", "2",
-                ]
-                if development and reload:
-                    command += ["--reload"]
         obj = add(
             role,
             backend,
@@ -500,7 +492,7 @@ def render(
             volumes=volumes,
             replicas=int(values.get("KAEDE_GATEWAY_WORKERS", "2"))
             if role == "gateway"
-            else 1,
+            else 2 if role == "worker" and not development else 1,
             hardened=True,
         )
         if "photodna" in volumes:
@@ -511,6 +503,22 @@ def render(
             # A briefly started process must not evict healthy old replicas.
             obj["spec"]["minReadySeconds"] = 10
         container = obj["spec"]["template"]["spec"]["containers"][0]
+        if role == "worker":
+            probe = {
+                "exec": {
+                    "command": [
+                        "python",
+                        "-c",
+                        "import os,time,sys; path='/tmp/kaede-worker-ready'; "
+                        "sys.exit(not os.path.isfile(path) or time.time()-os.stat(path).st_mtime >= 12)",
+                    ]
+                },
+                "periodSeconds": 4,
+                "timeoutSeconds": 2,
+            }
+            container["readinessProbe"] = {**probe, "failureThreshold": 1}
+            container["startupProbe"] = {**probe, "failureThreshold": 30}
+            container["livenessProbe"] = {**probe, "failureThreshold": 6}
         if role == "worker" and not development:
             container["resources"] = {
                 "requests": {"cpu": "500m", "memory": "1Gi"},

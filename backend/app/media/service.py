@@ -185,6 +185,7 @@ async def locked_usage(session: AsyncSession, settings: Settings, user: User) ->
             UserStorageUsage.user_domain == settings.domain,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if usage is None:
         raise RuntimeError("storage accounting row did not converge")
@@ -209,7 +210,10 @@ async def locked_bot_installation(
             BotInstallation.id == installation_id,
             usable_guild_installation(),
         )
-        .with_for_update()
+        # These quota owners are also attachment FK targets. Updating byte
+        # counts must allow simultaneous FK checks from media workers.
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
     )
     if (
         installation is None
@@ -241,7 +245,8 @@ async def locked_bot_user_installation(
                 BotUserInstallation.id == installation_id,
                 usable_user_installation(current_instance_domain=authority_domain),
             )
-            .with_for_update(of=BotUserInstallation)
+            .with_for_update(of=BotUserInstallation, key_share=True)
+            .execution_options(populate_existing=True)
         )
     ).one_or_none()
     if row is None:
@@ -272,7 +277,8 @@ async def locked_bot_dm_capability(
             BotDMCapability.conversation_id.is_not(None),
             usable_dm_capability(at=datetime.now(UTC)),
         )
-        .with_for_update()
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
     )
     if capability is None:
         raise HTTPException(status_code=403, detail={"code": "BOT_DM_GRANT_REQUIRED"})
@@ -538,6 +544,7 @@ async def finalize_attachment(
             Attachment.origin_domain == settings.domain,
         )
         .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if attachment is None or attachment.deleted_at is not None:
         raise HTTPException(status_code=404, detail={"code": "ATTACHMENT_NOT_FOUND"})
@@ -752,24 +759,28 @@ async def discard_attachment(
                 UserStorageUsage.user_domain == attachment.uploader_domain,
             )
             .with_for_update()
+            .execution_options(populate_existing=True)
         )
     elif attachment.bot_installation_id is not None:
         usage = await session.scalar(
             select(BotInstallation)
             .where(BotInstallation.id == attachment.bot_installation_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
     elif attachment.bot_dm_capability_id is not None:
         usage = await session.scalar(
             select(BotDMCapability)
             .where(BotDMCapability.id == attachment.bot_dm_capability_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
     else:
         usage = await session.scalar(
             select(BotUserInstallation)
             .where(BotUserInstallation.id == attachment.bot_user_installation_id)
-            .with_for_update()
+            .with_for_update(key_share=True)
+            .execution_options(populate_existing=True)
         )
     if usage is not None:
         if isinstance(usage, UserStorageUsage):

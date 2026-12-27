@@ -19,6 +19,9 @@ help:
 	@echo "status / logs         Show production status / logs (SERVICE=api)"
 	@echo "exec                  Run a production command (SERVICE=worker COMMAND='...')"
 	@echo "dev / dev-down        Start Tilt in background / stop Tilt and cluster, retaining data"
+	@echo "dev-list / dev-status List managed environments / show this branch"
+	@echo "dev-preview / dev-cleanup  Preview or run automatic cleanup"
+	@echo "dev-pin / dev-unpin   Protect or release this environment"
 	@echo "dev-prune             Remove unused images from this checkout's running dev node"
 	@echo "dev-federation-prune  Remove unused images from the alpha/beta dev node"
 	@echo "dev-logs              Follow development logs (Ctrl-C stops following)"
@@ -113,6 +116,10 @@ migration-safety:
 
 dev:
 	python3 deploy/kubernetes/dev.py up --env-file "$(ENV_FILE)"
+
+.PHONY: dev-list dev-status dev-preview dev-cleanup dev-pin dev-unpin dev-start dev-stop dev-restart
+dev-list dev-status dev-preview dev-cleanup dev-pin dev-unpin dev-start dev-stop dev-restart:
+	python3 deploy/kubernetes/dev.py $(patsubst dev-%,%,$@) $(if $(NAME),--name "$(NAME)",)
 
 dev-logs:
 	python3 deploy/kubernetes/dev.py logs

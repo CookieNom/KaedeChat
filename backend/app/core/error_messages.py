@@ -590,6 +590,7 @@ ERROR_MESSAGES: dict[str, str] = {
     "RELATIONSHIP_BLOCKED": "This action is unavailable because one of you has blocked the other.",
     "RELATIONSHIP_CONFLICT": "That relationship changed elsewhere. Refresh and try again.",
     "REMOTE_MEDIA_BUSY": "The server is processing too many remote media files. Try again in a moment.",
+    "SAFETY_REVIEW_BUSY": "This case or its files are being updated. Try again in a moment.",
     "REMOTE_MEDIA_CACHE_FULL": "The remote media cache is full. Try again in a moment while older files are cleared.",
     "REMOTE_MEDIA_REJECTED": "The remote media file was rejected because it was unsafe or invalid.",
     "REMOTE_MEDIA_UNAVAILABLE": "The remote media file cannot be fetched right now. Try again later.",

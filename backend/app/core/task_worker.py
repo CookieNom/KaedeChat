@@ -6,7 +6,7 @@ import asyncio
 import logging
 import os
 import resource
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncGenerator, Awaitable, Callable
 from typing import Any, cast
 
 from redis.asyncio import Redis
@@ -28,6 +28,29 @@ return 0
 
 
 class WorkerBroker(RedisStreamBroker):
+    async def listen(self) -> AsyncGenerator[Any, None]:
+        # The receiver calls listen only after broker startup, including schema
+        # checks, Snowflake acquisition and consumer-group initialization.
+        if not self.is_worker_process:
+            async for message in super().listen():
+                yield message
+            return
+
+        from app.core.worker_start import READY
+
+        async def heartbeat() -> None:
+            while True:
+                READY.touch()
+                await asyncio.sleep(3)
+
+        pulse = asyncio.create_task(heartbeat())
+        try:
+            async for message in super().listen():
+                yield message
+        finally:
+            pulse.cancel()
+            READY.unlink(missing_ok=True)
+
     def _ack_generator(self, id: str, queue_name: str) -> Callable[[], Awaitable[None]]:
         async def acknowledge() -> None:
             async with Redis(connection_pool=self.connection_pool) as client:

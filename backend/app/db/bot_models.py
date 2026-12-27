@@ -2184,7 +2184,7 @@ class AbuseReport(Base, TimestampMixin):
     message_ref: Mapped[str | None] = mapped_column(String(320))
     evidence: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     encryption_mode: Mapped[str] = mapped_column(
-        String(16), nullable=False, server_default="plaintext"
+        String(24), nullable=False, server_default="plaintext"
     )
     status: Mapped[str] = mapped_column(String(24), nullable=False, server_default="submitted")
     assigned_admin_id: Mapped[int | None] = mapped_column(BigInteger)

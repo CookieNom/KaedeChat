@@ -22,6 +22,7 @@ from sqlalchemy.dialects.postgresql import JSONPATH
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import Select
 
 from app.chat.permissions import calculate_permissions
 from app.core.federation import canonical_json
@@ -263,16 +264,32 @@ async def historical_attachment_destinations_by_ref(
     return ledger_destinations | tombstone_destinations | outbox_destinations
 
 
+def _media_tombstone_lock_statement(
+    attachment_id: int, attachment_domain: str, *, try_lock: bool = False
+) -> Select[tuple[Any]]:
+    key = func.hashtextextended(f"kaede-media-delete:{attachment_domain}:{attachment_id}", 0)
+    return select(
+        func.pg_try_advisory_xact_lock(key) if try_lock else func.pg_advisory_xact_lock(key)
+    )
+
+
 async def lock_media_tombstone_ref(
     session: AsyncSession,
     attachment_id: int,
     attachment_domain: str,
 ) -> None:
-    await session.scalar(
-        select(
-            func.pg_advisory_xact_lock(
-                func.hashtextextended(f"kaede-media-delete:{attachment_domain}:{attachment_id}", 0)
-            )
+    await session.scalar(_media_tombstone_lock_statement(attachment_id, attachment_domain))
+
+
+async def try_lock_media_tombstone_ref(
+    session: AsyncSession,
+    attachment_id: int,
+    attachment_domain: str,
+) -> bool:
+    """Never wait on a worker's advisory lock while holding its attachment row."""
+    return bool(
+        await session.scalar(
+            _media_tombstone_lock_statement(attachment_id, attachment_domain, try_lock=True)
         )
     )
 

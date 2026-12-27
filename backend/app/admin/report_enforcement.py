@@ -250,6 +250,13 @@ async def purge_author_messages(
     }
     for guild_id, guild_domain in sorted(candidate_guild_refs, key=lambda ref: (ref[1], ref[0])):
         await lock_terminal_room(session, "guild", guild_id, guild_domain)
+    dm_refs = {
+        (channel.id, channel.origin_domain)
+        for _message, channel in candidate_rows
+        if channel.guild_id is None
+    }
+    for channel_id, channel_domain in sorted(dm_refs, key=lambda ref: (ref[1], ref[0])):
+        await lock_terminal_room(session, "group_dm", channel_id, channel_domain)
     if candidate_channel_refs:
         await session.execute(
             select(Channel)
@@ -265,6 +272,8 @@ async def purge_author_messages(
     ):
         await lock_media_tombstone_ref(session, attachment.id, attachment.origin_domain)
 
+    # New messages can commit while we wait for the room locks. Only the
+    # original candidates have their rooms and media locked for this purge.
     rows = list(
         (
             await session.execute(
@@ -276,12 +285,14 @@ async def purge_author_messages(
                 )
                 .where(
                     *base_conditions,
+                    tuple_(Message.id, Message.origin_domain).in_(message_refs),
                     Channel.origin_domain == settings.domain,
                     Channel.unavailable.is_(False),
                     authority,
                 )
                 .order_by(Message.channel_domain, Message.channel_id, Message.id)
                 .with_for_update(of=Message)
+                .execution_options(populate_existing=True)
             )
         ).tuples()
     )

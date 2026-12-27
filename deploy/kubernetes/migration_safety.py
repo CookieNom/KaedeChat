@@ -135,6 +135,7 @@ def metadata(tree: ast.Module) -> dict[str, object]:
                 if isinstance(target, ast.Name) and target.id in {
                     "revision",
                     "down_revision",
+                    "depends_on",
                 }:
                     result[target.id] = literal(node.value)
     return result
@@ -413,46 +414,54 @@ def online_revisions(previous: str | None, files: dict[str, str]) -> list[str]:
         added = set(files) - set(baseline)
         if any(not p.startswith(PREFIX + "versions/") for p in added):
             raise ValueError("migration runner or helper changed")
-        revisions = {}
-        for path, source in files.items():
-            if not path.startswith(PREFIX + "versions/"):
-                continue
-            tree = ast.parse(source)
-            info = metadata(tree)
-            revision, parent = info.get("revision"), info.get("down_revision")
-            if (
-                not isinstance(revision, str)
-                or revision in revisions
-                or not (parent is None or isinstance(parent, str))
-            ):
-                raise ValueError("migration history is not a unique linear chain")
+        ordered = revision_history(files)
+        for _, path in ordered:
             if path in added:
                 try:
-                    check_upgrade(tree, hashes[path])
+                    check_upgrade(ast.parse(files[path]), hashes[path])
                 except ValueError as exc:
                     raise ValueError(
                         f"{Path(path).name} contains operations not proven online-safe ({exc})"
                     ) from exc
-            revisions[revision] = (parent, path)
-        heads = set(revisions) - {parent for parent, _ in revisions.values()}
-        if len(heads) != 1:
-            raise ValueError("migration history has multiple heads")
-        ordered = []
-        seen = set()
-        current = heads.pop()
-        while current is not None:
-            if current in seen or current not in revisions:
-                raise ValueError("migration history is incomplete or cyclic")
-            seen.add(current)
-            parent, path = revisions[current]
-            ordered.append((current, path))
-            current = parent
-        if seen != set(revisions):
-            raise ValueError("migration history is disconnected")
-        ordered.reverse()
         pending = [r for r, p in ordered if p in added]
         if added and {p for _, p in ordered[-len(added) :]} != added:
             raise ValueError("new migrations do not extend the deployed history")
         return pending
     except (SyntaxError, TypeError, KeyError, RecursionError) as exc:
         raise ValueError("migration history could not be classified safely") from exc
+
+
+def revision_history(files: dict[str, str]) -> list[tuple[str, str]]:
+    revisions = {}
+    for path, source in files.items():
+        if not path.startswith(PREFIX + "versions/"):
+            continue
+        tree = ast.parse(source)
+        info = metadata(tree)
+        revision, parent = info.get("revision"), info["down_revision"]
+        if (
+            not isinstance(revision, str)
+            or not revision
+            or info.get("depends_on") is not None
+            or revision in revisions
+            or not (parent is None or isinstance(parent, str))
+        ):
+            raise ValueError("migration history is not a unique linear chain")
+        revisions[revision] = (parent, path)
+    heads = set(revisions) - {parent for parent, _ in revisions.values()}
+    if len(heads) != 1:
+        raise ValueError("migration history has multiple heads")
+    ordered = []
+    seen = set()
+    current = heads.pop()
+    while current is not None:
+        if current in seen or current not in revisions:
+            raise ValueError("migration history is incomplete or cyclic")
+        seen.add(current)
+        parent, path = revisions[current]
+        ordered.append((current, path))
+        current = parent
+    if seen != set(revisions):
+        raise ValueError("migration history is disconnected")
+    ordered.reverse()
+    return ordered

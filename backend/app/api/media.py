@@ -522,6 +522,20 @@ async def create_user_asset_ticket(
     )
 
 
+async def _lock_user_for_asset_update(session: AsyncSession, user: User) -> User:
+    # FOR NO KEY UPDATE serializes profile edits while allowing the media
+    # worker to recheck the uploader FK on the attachment we're waiting for.
+    locked = await session.scalar(
+        select(User)
+        .where(User.id == user.id, User.origin_domain == user.origin_domain)
+        .with_for_update(key_share=True)
+        .execution_options(populate_existing=True)
+    )
+    if locked is None:
+        raise HTTPException(status_code=401, detail={"code": "AUTHENTICATION_REQUIRED"})
+    return locked
+
+
 @router.put("/api/v1/users/@me/assets/{kind}")
 async def commit_user_asset(
     kind: AssetKind,
@@ -532,13 +546,7 @@ async def commit_user_asset(
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, object]:
-    user = await session.scalar(
-        select(User)
-        .where(User.id == auth.user.id, User.origin_domain == auth.user.origin_domain)
-        .with_for_update()
-    )
-    if user is None:
-        raise HTTPException(status_code=401, detail={"code": "AUTHENTICATION_REQUIRED"})
+    user = await _lock_user_for_asset_update(session, auth.user)
     attachment = await finalize_attachment(
         session, settings, user, int(payload.attachment_id), required_purpose=kind
     )
@@ -579,13 +587,7 @@ async def delete_user_asset(
     redis: Redis = Depends(get_redis),
     settings: Settings = Depends(get_settings),
 ) -> dict[str, object]:
-    user = await session.scalar(
-        select(User)
-        .where(User.id == auth.user.id, User.origin_domain == auth.user.origin_domain)
-        .with_for_update()
-    )
-    if user is None:
-        raise HTTPException(status_code=401, detail={"code": "AUTHENTICATION_REQUIRED"})
+    user = await _lock_user_for_asset_update(session, auth.user)
     binding = f"user:{settings.domain}:{user.id}:{kind}"
     attachment = await session.scalar(
         select(Attachment).where(Attachment.asset_binding == binding).with_for_update()
@@ -2877,7 +2879,7 @@ async def authorized_attachment(
                 Attachment.interaction_id == private_interaction.id,
                 Attachment.deleted_at.is_(None),
             )
-            .with_for_update(read=True)
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         if locked_attachment is None:
@@ -2891,9 +2893,9 @@ async def authorized_attachment(
             raise HTTPException(status_code=404, detail={"code": "MEDIA_NOT_FOUND"})
         private_response = (
             await session.execute(
-                select(BotInteractionResponse, BotInteraction)
+                select(BotInteraction, BotInteractionResponse)
                 .join(
-                    BotInteraction,
+                    BotInteractionResponse,
                     BotInteraction.id == BotInteractionResponse.interaction_id,
                 )
                 .where(
@@ -2904,7 +2906,7 @@ async def authorized_attachment(
                     BotInteraction.user_domain == auth.user.origin_domain,
                     BotInteraction.expires_at > datetime.now(UTC),
                 )
-                .with_for_update(read=True, of=(BotInteractionResponse, BotInteraction))
+                .with_for_update(read=True, of=(BotInteraction, BotInteractionResponse))
             )
         ).one_or_none()
         if private_response is None:
@@ -2917,7 +2919,7 @@ async def authorized_attachment(
                 Attachment.interaction_response_id == attachment.interaction_response_id,
                 Attachment.deleted_at.is_(None),
             )
-            .with_for_update(read=True)
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         if locked_attachment is None:
@@ -2946,7 +2948,6 @@ async def authorized_attachment(
             required_permissions("message.list"),
             channel=access.channel,
         )
-    attachment.updated_at = datetime.now(UTC)
     if origin_domain == settings.domain:
         # Reprocessing holds Attachment FOR UPDATE while changing a formerly
         # clean image to a terminal PhotoDNA decision. Message deletion also
@@ -2959,7 +2960,7 @@ async def authorized_attachment(
                 Attachment.id == int(attachment_id),
                 Attachment.origin_domain == settings.domain,
             )
-            .with_for_update(read=True)
+            .with_for_update(key_share=True)
             .execution_options(populate_existing=True)
         )
         if (
@@ -3017,6 +3018,7 @@ async def authorized_attachment(
         await session.commit()
         return response
 
+    attachment.updated_at = datetime.now(UTC)
     if variant == "h264" and (
         not video_attachment(attachment) or "h264" not in attachment.variants
     ):

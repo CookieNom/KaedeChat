@@ -152,6 +152,7 @@ async def test_confirmation_expires_every_cached_remote_variant_after_preservati
     monkeypatch.setattr(enforcement, "preserve_attachment", preserve)
     monkeypatch.setattr(enforcement, "discard_attachment", discard)
     monkeypatch.setattr(enforcement, "record_client_event", AsyncMock())
+    monkeypatch.setattr(tombstones, "try_lock_media_tombstone_ref", AsyncMock(return_value=True))
     monkeypatch.setattr(
         tombstones, "queue_terminal_attachment_tombstone", AsyncMock(return_value=set())
     )
@@ -198,6 +199,7 @@ async def test_two_prebind_findings_restore_only_after_both_dismissed_and_read_d
 
     put = AsyncMock()
     monkeypatch.setattr(enforcement, "S3Storage", lambda _settings: SimpleNamespace(put=put))
+    monkeypatch.setattr(tombstones, "try_lock_media_tombstone_ref", AsyncMock(return_value=True))
     for index, case in enumerate(cases):
         session = SimpleNamespace(
             scalars=AsyncMock(side_effect=[[evidence[index]], attachments]),
@@ -284,6 +286,7 @@ async def test_confirmation_preserves_and_revokes_shared_object_and_source_copie
     monkeypatch.setattr(enforcement, "S3Storage", lambda _settings: Objects())
     monkeypatch.setattr(storage, "S3Storage", lambda _settings: Objects())
     terminal = AsyncMock(return_value=set())
+    monkeypatch.setattr(tombstones, "try_lock_media_tombstone_ref", AsyncMock(return_value=True))
     monkeypatch.setattr(tombstones, "queue_terminal_attachment_tombstone", terminal)
     monkeypatch.setattr(enforcement, "record_client_event", AsyncMock())
     captured = []
