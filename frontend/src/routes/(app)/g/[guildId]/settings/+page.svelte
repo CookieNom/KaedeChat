@@ -2382,7 +2382,8 @@
             guildAssetProgress = progress;
           }
         },
-        controller.signal
+        controller.signal,
+        targetGuild
       );
       if (controller.signal.aborted || generation !== loadGeneration || targetGuild !== guildId) {
         return;
@@ -2549,7 +2550,7 @@
           })
         }
       );
-      await uploadObject(ticket, emojiFile, () => undefined, signal);
+      await uploadObject(ticket, emojiFile, () => undefined, signal, guildId);
       const commit = () =>
         api<CustomEmoji | { scan_status: string }>(
           `/guilds/${encodeURIComponent(guildId)}/emojis`,
@@ -2931,7 +2932,7 @@
           })
         }
       );
-      await uploadObject(ticket, prepared.file, () => undefined, signal);
+      await uploadObject(ticket, prepared.file, () => undefined, signal, guildId);
       const commit = () =>
         api<GuildSticker | { scan_status: string }>(
           `/guilds/${encodeURIComponent(guildId)}/stickers`,
@@ -3383,7 +3384,7 @@
           size: prepared.file.size
         })
       });
-      await uploadObject(ticket, prepared.file, () => undefined, signal);
+      await uploadObject(ticket, prepared.file, () => undefined, signal, guildId);
       const updated = await completeScannedMediaResource(
         () =>
           api<Role | { scan_status: string }>(path, {
@@ -3760,7 +3761,8 @@
         ticket,
         prepared.file,
         (progress) => (transfer.progress = progress),
-        signal
+        signal,
+        targetGuild
       );
       transfer.progress = 100;
       let updated: WebhookSummary | null = null;

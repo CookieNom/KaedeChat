@@ -59,6 +59,41 @@ describe('media upload contracts', () => {
     expect(FakeXMLHttpRequest.latest).toBeNull();
   });
 
+  it('binds a remote guild asset to the requested authority and exact ticket origin', async () => {
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest);
+    const remote = {
+      ...ticket(),
+      origin_domain: 'beta.localhost',
+      media_origin: 'https://media.beta.localhost:18443',
+      upload_url: 'https://media.beta.localhost:18443/object'
+    };
+    const file = new File(['content'], 'paper.bin');
+    for (const [value, authority] of [
+      [remote, undefined],
+      [remote, '1@other.localhost'],
+      [{ ...remote, media_origin: 'https://media.beta.localhost' }, '1@beta.localhost'],
+      [
+        {
+          ...remote,
+          media_origin: 'https://other.localhost',
+          upload_url: 'https://other.localhost/object'
+        },
+        '1@beta.localhost'
+      ]
+    ] as const) {
+      await expect(uploadObject(value, file, vi.fn(), undefined, authority)).rejects.toThrow(
+        /upload address/
+      );
+      expect(FakeXMLHttpRequest.latest).toBeNull();
+    }
+    const request = uploadObject(remote, file, vi.fn(), undefined, '1@beta.localhost');
+    await vi.waitFor(() => expect(FakeXMLHttpRequest.latest).not.toBeNull());
+    const xhr = FakeXMLHttpRequest.latest!;
+    xhr.status = 200;
+    xhr.onload?.();
+    await request;
+  });
+
   afterEach(() => {
     FakeXMLHttpRequest.latest = null;
     vi.unstubAllGlobals();

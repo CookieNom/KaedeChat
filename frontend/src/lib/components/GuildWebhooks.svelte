@@ -259,7 +259,8 @@
         ticket,
         file,
         (progress) => (avatarProgress = progress),
-        controller.signal
+        controller.signal,
+        guildRef
       );
       avatarProgress = 100;
       let updated: WebhookSummary | null = null;

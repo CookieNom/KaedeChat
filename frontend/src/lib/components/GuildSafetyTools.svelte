@@ -556,7 +556,8 @@
         ticket,
         soundFile,
         (value) => (soundUploadProgress = value),
-        controller.signal
+        controller.signal,
+        entityRef(guild)
       );
       const commit = () =>
         api<SoundboardSound | { scan_status: string }>(

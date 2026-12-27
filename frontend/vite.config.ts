@@ -2,7 +2,14 @@ import adapter from '@sveltejs/adapter-static';
 import { fileURLToPath } from 'node:url';
 import { sveltekit } from '@sveltejs/kit/vite';
 import { defineConfig } from 'vitest/config';
-export default defineConfig({
+
+// Tilt publishes these development instances on checkout-specific ports.
+// The upload ticket check still pins each request to an exact origin.
+const developmentMedia = ['dev', 'alpha', 'beta'].map(
+  (name) => `http://media.${name}.localhost:*` as const
+);
+
+export default defineConfig(({ command, isPreview }) => ({
   worker: { format: 'es' },
   plugins: [
     sveltekit({
@@ -37,7 +44,14 @@ export default defineConfig({
           // secure LiveKit signaling endpoint after receiving a signed grant.
           // Federated soundboard capabilities can point at any guild authority's
           // exact media.<authority> host. Runtime validation narrows each fetch.
-          'connect-src': ['self', 'blob:', 'wss:', 'https:', 'https://challenges.cloudflare.com'],
+          'connect-src': [
+            'self',
+            'blob:',
+            'wss:',
+            'https:',
+            'https://challenges.cloudflare.com',
+            ...(command === 'serve' && !isPreview ? developmentMedia : [])
+          ],
           // Directory videos use YouTube's privacy-enhanced player. Product-page
           // code constructs this origin from a validated 11-character video ID;
           // arbitrary publisher iframe origins are never accepted.
@@ -61,4 +75,4 @@ export default defineConfig({
     // Unit tests inspect embeds without contacting third-party iframe servers.
     environmentOptions: { happyDOM: { settings: { disableIframePageLoading: true } } }
   }
-});
+}));

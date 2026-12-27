@@ -295,7 +295,7 @@ export async function uploadScheduledEventImage(
       size: file.size
     })
   });
-  await uploadObject(ticket, file, onProgress);
+  await uploadObject(ticket, file, onProgress, undefined, guildRef);
   return completeScannedMediaResource(
     () =>
       api<ScheduledEvent | { status: string; attachment: { scan_status: string } }>(path, {

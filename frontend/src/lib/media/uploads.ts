@@ -1,5 +1,6 @@
 import { publicConfiguration } from '$lib/branding/landing';
 import { mediaUploadConnectSources } from '../../../scripts/media-csp.mjs';
+import { parseCanonicalEntityRef } from '$lib/chat/refs';
 import { api } from '$lib/api/client';
 import { isNativeDesktop, nativeInvokeBytes } from '$lib/platform/native';
 import type { EncryptedFileManifest } from '$lib/e2ee/media';
@@ -16,6 +17,7 @@ export interface UploadTicket {
   content_type: string;
   size: number;
   upload_url: string;
+  media_origin?: string;
   upload_method: 'PUT';
   upload_headers?: Record<string, string>;
   expires_at: string;
@@ -52,7 +54,8 @@ export async function uploadObject(
   ticket: UploadTicket,
   file: File,
   onProgress: (progress: number) => void,
-  signal?: AbortSignal
+  signal?: AbortSignal,
+  authorityRef?: string
 ): Promise<void> {
   file = await scrubImageMetadata(file);
   if (isNativeDesktop()) {
@@ -72,7 +75,26 @@ export async function uploadObject(
   }
   const allowed = mediaUploadConnectSources(await publicConfiguration(signal));
   const target = new URL(ticket.upload_url);
-  if (target.username || target.password || target.hash || !allowed.includes(target.origin)) {
+  // Only guild-managed assets receive an independently selected authority.
+  // Message attachments always use the sender's configured storage.
+  const authority = authorityRef && parseCanonicalEntityRef(authorityRef)?.origin_domain;
+  const guildMedia = Boolean(
+    authority &&
+    ticket.origin_domain === authority &&
+    ticket.media_origin === target.origin &&
+    target.hostname === `media.${authority}` &&
+    (target.protocol === 'https:' ||
+      (import.meta.env.DEV && target.protocol === 'http:' && authority.endsWith('.localhost')))
+  );
+  if (
+    target.username ||
+    target.password ||
+    target.hash ||
+    (authority &&
+      (ticket.origin_domain !== authority ||
+        (ticket.media_origin && ticket.media_origin !== target.origin))) ||
+    (!allowed.includes(target.origin) && !guildMedia)
+  ) {
     throw new Error('This upload address is not configured for this server.');
   }
   return new Promise((resolve, reject) => {

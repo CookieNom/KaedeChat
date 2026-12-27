@@ -326,7 +326,8 @@
             (progress) => {
               transfer.progress = progress;
             },
-            controller.signal
+            controller.signal,
+            channelRef
           );
           transfer.progress = 100;
           const attachment = await completeScannedMediaResource<
