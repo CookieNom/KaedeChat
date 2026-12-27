@@ -25,7 +25,9 @@ async def test_known_pending_join_makes_pre_snapshot_events_retryable() -> None:
 
     assert pending
 
-    assert session.scalar.await_args.args[0].compile().params == {
+    params = session.scalar.await_args.args[0].compile().params
+    assert params.pop("updated_at_1") < datetime.now(UTC)
+    assert params == {
         "guild_id_1": 100,
         "guild_domain_1": "alpha.localhost",
         "user_domain_1": "gamma.localhost",

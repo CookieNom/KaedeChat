@@ -429,6 +429,7 @@ from app.federation.forwarding import resolve_announcement_crosspost, validated_
 from app.federation.guild_pages import Direction, Page, serve_page
 from app.federation.guilds import (
     HISTORY_ACCESS_MUTATION_EVENT_TYPES,
+    REMOTE_GUILD_JOIN_WINDOW,
     REMOTE_GUILD_JOINING,
     GuildSequenceGap,
     _validated_message_rich_projection,
@@ -2763,6 +2764,8 @@ async def remote_guild_snapshot_is_pending(
                 RemoteGuildMembershipIntent.guild_domain == guild_domain,
                 RemoteGuildMembershipIntent.user_domain == settings.domain,
                 RemoteGuildMembershipIntent.state == REMOTE_GUILD_JOINING,
+                RemoteGuildMembershipIntent.updated_at
+                >= datetime.now(UTC) - REMOTE_GUILD_JOIN_WINDOW,
             )
             .limit(1)
         )

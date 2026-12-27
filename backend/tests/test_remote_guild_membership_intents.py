@@ -32,6 +32,7 @@ def intent(*, guild_domain: str = "remote.example", state: str) -> RemoteGuildMe
         user_domain="local.example",
         user_is_local=True,
         state=state,
+        updated_at=datetime.now(UTC),
     )
 
 
@@ -213,8 +214,19 @@ async def test_explicit_rejoin_transitions_the_persisted_departure() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("failure", "expected"),
+    [
+        (None, 200),
+        (TimeoutError(), 504),
+        (ValueError(), 502),
+        (invites.FederationReplicaQuotaExceeded("guild", "rows", 2, 1), 507),
+    ],
+)
 async def test_remote_invite_commits_join_intent_before_authority_request(
     monkeypatch: pytest.MonkeyPatch,
+    failure: Exception | None,
+    expected: int,
 ) -> None:
     user = User(
         id=42,
@@ -235,8 +247,11 @@ async def test_remote_invite_commits_join_intent_before_authority_request(
     )
     session = AsyncMock()
     session.get.return_value = None  # No opt-in delivery policy on this guild.
-    begin_join = AsyncMock(return_value=True)
-    apply_snapshot = AsyncMock(return_value=guild)
+    begin_join = AsyncMock(return_value=datetime.now(UTC))
+    cleanup = AsyncMock()
+    monkeypatch.setattr(invites, "fail_remote_guild_join", cleanup)
+    monkeypatch.setattr(invites, "mark_replica_quota_paused", AsyncMock(return_value=False))
+    apply_snapshot = AsyncMock(return_value=guild, side_effect=failure)
     remote_guild_payload: dict[str, object] = {
         "id": "10",
         "origin_domain": "remote.example",
@@ -300,16 +315,34 @@ async def test_remote_invite_commits_join_intent_before_authority_request(
     monkeypatch.setattr(invites, "guild_payload", lambda _guild: {"id": "10"})
 
     settings = SimpleNamespace(domain="local.example")
-    result = await invites.accept_invite(
-        "Abcd1234@remote.example",
-        Response(),
-        SimpleNamespace(user=user),  # type: ignore[arg-type]
-        session,
-        AsyncMock(),
-        SimpleNamespace(),  # type: ignore[arg-type]
-        settings,  # type: ignore[arg-type]
-    )
 
+    async def accept():
+        return await invites.accept_invite(
+            "Abcd1234@remote.example",
+            Response(),
+            SimpleNamespace(user=user),  # type: ignore[arg-type]
+            session,
+            AsyncMock(),
+            SimpleNamespace(),  # type: ignore[arg-type]
+            settings,  # type: ignore[arg-type]
+        )
+
+    if failure is not None:
+        with pytest.raises(HTTPException) as error:
+            await accept()
+        assert error.value.status_code == expected
+        cleanup.assert_awaited_once_with(
+            session,
+            guild_id=10,
+            guild_domain="remote.example",
+            user_id=42,
+            user_domain="local.example",
+            attempt=begin_join.return_value,
+        )
+        assert session.commit.await_count >= 2
+        return
+    result = await accept()
+    cleanup.assert_not_awaited()
     assert result == {"id": "10"}
     begin_join.assert_awaited_once_with(
         session,

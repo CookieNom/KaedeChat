@@ -971,6 +971,11 @@ A remote join resolves a signed invite, obtains a join grant, then downloads:
 2. members in pages of at most 1,000;
 3. permission overwrites and membership/role assignments needed by the replica.
 
+The replica records a pending join before contacting the home. A failed attempt
+clears its own pending intent. A retry renews the two-minute window in which
+pre-snapshot events can request redelivery. An abandoned attempt cannot grant
+new local membership or hold up delivery after this window.
+
 The snapshot carries `snapshot_seq`; live application begins after it. Member pages
 use a `(origin_domain,id)` keyset cursor plus an initial membership-time watermark,
 so concurrent joins cannot shift an offset and duplicate or skip already-paged

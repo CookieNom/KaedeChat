@@ -252,6 +252,7 @@ MAX_GUILD_SYNC_BYTES = 64 * 1024 * 1024
 MAX_GUILD_SYNC_SECONDS = 25.0
 REMOTE_GUILD_DEPARTED = "departed"
 REMOTE_GUILD_JOINING = "joining"
+REMOTE_GUILD_JOIN_WINDOW = timedelta(minutes=2)
 REMOTE_GUILD_JOIN_INTENT_LIMIT_PER_USER = 1_000
 REMOTE_GUILD_JOIN_INTENT_TTL_HOURS = 24
 REMOTE_GUILD_JOIN_INTENT_GC_BATCH_SIZE = 10_000
@@ -365,7 +366,7 @@ async def begin_remote_guild_join(
     guild_domain: str,
     user_id: int,
     user_domain: str,
-) -> bool:
+) -> datetime | None:
     """Record an explicit local join before asking the remote authority.
 
     Existing memberships do not need an intent.  New joins and rejoins do, so
@@ -377,7 +378,7 @@ async def begin_remote_guild_join(
     member = await session.get(GuildMember, key)
     intent = await session.get(RemoteGuildMembershipIntent, key)
     if member is not None and intent is None:
-        return False
+        return None
     if intent is None or intent.state != REMOTE_GUILD_JOINING:
         # A local account can deliberately join many remote guilds, but a
         # broken/malicious invite authority must not turn failed attempts into
@@ -416,10 +417,12 @@ async def begin_remote_guild_join(
                     ),
                 },
             )
+    attempt = datetime.now(UTC)
     if intent is not None:
+        intent.updated_at = attempt
         intent.state = REMOTE_GUILD_JOINING
         await session.flush()
-        return True
+        return attempt
     await session.execute(
         pg_insert(RemoteGuildMembershipIntent)
         .values(
@@ -429,6 +432,7 @@ async def begin_remote_guild_join(
             user_domain=key[3],
             user_is_local=True,
             state=REMOTE_GUILD_JOINING,
+            updated_at=attempt,
         )
         .on_conflict_do_update(
             index_elements=(
@@ -439,11 +443,40 @@ async def begin_remote_guild_join(
             ),
             set_={
                 "state": REMOTE_GUILD_JOINING,
-                "updated_at": func.now(),
+                "updated_at": attempt,
             },
         )
     )
-    return True
+    return attempt
+
+
+def _active_join(intent: RemoteGuildMembershipIntent) -> bool:
+    return (
+        intent.state == REMOTE_GUILD_JOINING
+        and intent.updated_at >= datetime.now(UTC) - REMOTE_GUILD_JOIN_WINDOW
+    )
+
+
+async def fail_remote_guild_join(
+    session: AsyncSession,
+    *,
+    guild_id: int,
+    guild_domain: str,
+    user_id: int,
+    user_domain: str,
+    attempt: datetime,
+) -> None:
+    """Cancel only this attempt, preserving later retries and completed memberships."""
+    await session.execute(
+        delete(RemoteGuildMembershipIntent).where(
+            RemoteGuildMembershipIntent.guild_id == guild_id,
+            RemoteGuildMembershipIntent.guild_domain == guild_domain,
+            RemoteGuildMembershipIntent.user_id == user_id,
+            RemoteGuildMembershipIntent.user_domain == user_domain,
+            RemoteGuildMembershipIntent.state == REMOTE_GUILD_JOINING,
+            RemoteGuildMembershipIntent.updated_at == attempt,
+        )
+    )
 
 
 async def _locked_remote_membership_intents(
@@ -493,14 +526,12 @@ def filter_remote_snapshot_memberships(
         required_intent = intents.get(required_member)
         if required_intent is None and not existing_required_member:
             raise ValueError("guild snapshot join lacks an explicit local join intent")
-        if required_intent is not None and required_intent.state != REMOTE_GUILD_JOINING:
+        if required_intent is not None and not _active_join(required_intent):
             raise ValueError("departed remote guild membership requires an explicit rejoin")
 
     existing_local_members = existing_local_members or set()
     permitted_local_refs = set(existing_local_members)
-    permitted_local_refs.update(
-        ref for ref, intent in intents.items() if intent.state == REMOTE_GUILD_JOINING
-    )
+    permitted_local_refs.update(ref for ref, intent in intents.items() if _active_join(intent))
     blocked_member_refs = {
         (int(raw["user"]["id"]), str(raw["user"]["origin_domain"]))
         for raw in snapshot["members"]
@@ -1628,7 +1659,7 @@ async def apply_guild_member_event(
             )
             .with_for_update()
         )
-        if member is None and (intent is None or intent.state != REMOTE_GUILD_JOINING):
+        if member is None and (intent is None or not _active_join(intent)):
             # This is still a valid ordered home event. Consume its sequence so
             # an unsolicited add cannot wedge subsequent guild replication,
             # while the authority can never invent local-user consent. Absence
@@ -5489,7 +5520,7 @@ async def synchronize_guild(
             intents = await _locked_remote_membership_intents(
                 session, settings, guild_id=guild_id, guild_domain=guild_origin
             )
-            if any(intent.state == REMOTE_GUILD_JOINING for intent in intents.values()):
+            if any(_active_join(intent) for intent in intents.values()):
                 raise RuntimeError("guild join in progress")
 
         await check_join()

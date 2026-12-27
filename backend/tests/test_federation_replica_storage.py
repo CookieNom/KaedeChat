@@ -1475,3 +1475,35 @@ async def test_full_peer_queue_preserves_guild_writes_and_security_controls(
         assert await session.scalar(text("SELECT count(*) FROM guild_events")) == 4
         with pytest.raises(delivery.FederationOutboxCapacityExceeded):
             await send("dm.open.request", 5, retained=False)
+
+
+@pytest.mark.asyncio
+async def test_abandoned_join_stops_delaying_delivery_and_a_retry_owns_its_intent(
+    postgres_schema, migrate_to
+):
+    from sqlalchemy import text
+
+    from app.api.federation import remote_guild_snapshot_is_pending
+    from app.federation.guilds import begin_remote_guild_join, fail_remote_guild_join
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    local = quota_settings().model_copy(update={"domain": "local.example"})
+    target = dict(guild_id=43, guild_domain="remote.example", user_id=7, user_domain=local.domain)
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+
+        async def pending():
+            return await remote_guild_snapshot_is_pending(session, local, 43, "remote.example")
+
+        first = await begin_remote_guild_join(session, local, **target)
+        await session.commit()
+        assert await pending()
+        await session.execute(
+            text("UPDATE remote_guild_membership_intents SET updated_at=now()-interval '3 minutes'")
+        )
+        assert not await pending()
+        retry = await begin_remote_guild_join(session, local, **target)
+        await session.commit()
+        await fail_remote_guild_join(session, attempt=first, **target)
+        assert await pending()
+        await fail_remote_guild_join(session, attempt=retry, **target)
+        assert not await pending()

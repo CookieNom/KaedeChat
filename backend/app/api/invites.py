@@ -87,6 +87,7 @@ from app.federation.guild_management import (
 from app.federation.guilds import (
     apply_guild_snapshot,
     begin_remote_guild_join,
+    fail_remote_guild_join,
     fetch_guild_snapshot,
 )
 from app.federation.identity_storage import FederationIdentityQuotaExceeded
@@ -1915,7 +1916,8 @@ async def accept_invite(
             delivery = await requested_mode(session, resolved_guild_id, domain)
             if delivery:
                 await require_support(session, domain)
-            await begin_remote_guild_join(
+            joining_user = (auth.user.id, auth.user.origin_domain)
+            attempt = await begin_remote_guild_join(
                 session,
                 settings,
                 guild_id=resolved_guild_id,
@@ -1923,137 +1925,153 @@ async def accept_invite(
                 user_id=auth.user.id,
                 user_domain=auth.user.origin_domain,
             )
-            # Persist the pending intent and release the policy lock before peer I/O.
-            await session.commit()
             try:
-                joined = await signed_request(
-                    session,
-                    settings,
-                    "POST",
-                    domain,
-                    f"/_kaede/v1/guilds/{resolved_guild_id}/join",
-                    payload={
-                        "code": remote_code,
-                        "user": profile_from_user(auth.user),
-                        **({"delivery": delivery} if delivery else {}),
-                    },
-                )
-            except FederationInstanceQuotaExceeded as exc:
-                raise HTTPException(
-                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                    detail=exc.detail(),
-                ) from exc
-            if joined.status_code in {403, 404}:
+                # Persist the pending intent and release the policy lock before peer I/O.
+                await session.commit()
                 try:
-                    error_body = decode_federation_response_json(joined)
-                except FederationNetworkError:
-                    error_body = None
-                detail = parse_upstream_error(error_body, "INVITE_NOT_FOUND")
-                raise HTTPException(status_code=joined.status_code, detail=detail)
-            if joined.status_code == status.HTTP_507_INSUFFICIENT_STORAGE:
-                try:
-                    error_body = decode_federation_response_json(joined)
-                except FederationNetworkError:
-                    error_body = None
-                raise HTTPException(
-                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                    detail=parse_upstream_error(error_body, "FEDERATION_GUILD_JOIN_FAILED"),
-                )
-            if joined.status_code != 200:
-                raise HTTPException(
-                    status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
-                )
-            try:
-                raw_join = decode_federation_response_json(joined)
-                if delivery and (
-                    not isinstance(raw_join, dict) or raw_join.pop("delivery", None) != delivery
-                ):
-                    raise ValueError("subscription not acknowledged")
-                joined_payload = validated_federated_join_payload(
-                    raw_join,
-                    expected_guild=(resolved_guild_id, domain),
-                )
-                joined_guild = cast(dict[str, object], joined_payload["guild"])
-                guild_id = validate_snowflake(joined_guild["id"])
-                joined_snapshot_seq = validate_snowflake(joined_payload["snapshot_seq"])
-            except (FederationNetworkError, HTTPException, KeyError, TypeError, ValueError):
-                raise HTTPException(
-                    status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
-                ) from None
-            if guild_id != resolved_guild_id:
-                raise HTTPException(
-                    status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
-                )
-            try:
-                async with asyncio.timeout(45):
-                    snapshot = await fetch_guild_snapshot(session, settings, domain, guild_id)
-                    if validate_snowflake(snapshot.get("snapshot_seq")) < joined_snapshot_seq:
-                        raise ValueError("joined guild snapshot predates the join acknowledgement")
-                    guild = await apply_guild_snapshot(
+                    joined = await signed_request(
                         session,
                         settings,
-                        snapshot,
-                        expected_origin=domain,
-                        expected_guild_id=guild_id,
-                        required_member=(auth.user.id, auth.user.origin_domain),
+                        "POST",
+                        domain,
+                        f"/_kaede/v1/guilds/{resolved_guild_id}/join",
+                        payload={
+                            "code": remote_code,
+                            "user": profile_from_user(auth.user),
+                            **({"delivery": delivery} if delivery else {}),
+                        },
                     )
-            except TimeoutError:
-                raise HTTPException(
-                    status_code=504, detail={"code": "FEDERATION_GUILD_JOIN_TIMEOUT"}
-                ) from None
-            except FederationReplicaQuotaExceeded as exc:
-                # Snapshot application is atomic. Roll back its over-limit
-                # rows, then preserve a clear pause marker when this was a
-                # refresh of an existing replica. A first-time join has no
-                # replica left after rollback, but still receives the precise
-                # operator-actionable error instead of a generic 502.
-                await session.rollback()
-                paused_existing_replica = await mark_replica_quota_paused(
-                    session,
-                    settings,
-                    guild_id,
-                    domain,
-                    exc,
-                )
-                await session.commit()
-                if paused_existing_replica:
-                    await publish_existing_replica_status(
+                except FederationInstanceQuotaExceeded as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                        detail=exc.detail(),
+                    ) from exc
+                if joined.status_code in {403, 404}:
+                    try:
+                        error_body = decode_federation_response_json(joined)
+                    except FederationNetworkError:
+                        error_body = None
+                    detail = parse_upstream_error(error_body, "INVITE_NOT_FOUND")
+                    raise HTTPException(status_code=joined.status_code, detail=detail)
+                if joined.status_code == status.HTTP_507_INSUFFICIENT_STORAGE:
+                    try:
+                        error_body = decode_federation_response_json(joined)
+                    except FederationNetworkError:
+                        error_body = None
+                    raise HTTPException(
+                        status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                        detail=parse_upstream_error(error_body, "FEDERATION_GUILD_JOIN_FAILED"),
+                    )
+                if joined.status_code != 200:
+                    raise HTTPException(
+                        status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
+                    )
+                try:
+                    raw_join = decode_federation_response_json(joined)
+                    if delivery and (
+                        not isinstance(raw_join, dict) or raw_join.pop("delivery", None) != delivery
+                    ):
+                        raise ValueError("subscription not acknowledged")
+                    joined_payload = validated_federated_join_payload(
+                        raw_join,
+                        expected_guild=(resolved_guild_id, domain),
+                    )
+                    joined_guild = cast(dict[str, object], joined_payload["guild"])
+                    guild_id = validate_snowflake(joined_guild["id"])
+                    joined_snapshot_seq = validate_snowflake(joined_payload["snapshot_seq"])
+                except (FederationNetworkError, HTTPException, KeyError, TypeError, ValueError):
+                    raise HTTPException(
+                        status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
+                    ) from None
+                if guild_id != resolved_guild_id:
+                    raise HTTPException(
+                        status_code=502, detail={"code": "FEDERATION_GUILD_JOIN_FAILED"}
+                    )
+                try:
+                    async with asyncio.timeout(45):
+                        snapshot = await fetch_guild_snapshot(session, settings, domain, guild_id)
+                        if validate_snowflake(snapshot.get("snapshot_seq")) < joined_snapshot_seq:
+                            raise ValueError(
+                                "joined guild snapshot predates the join acknowledgement"
+                            )
+                        guild = await apply_guild_snapshot(
+                            session,
+                            settings,
+                            snapshot,
+                            expected_origin=domain,
+                            expected_guild_id=guild_id,
+                            required_member=(auth.user.id, auth.user.origin_domain),
+                        )
+                except TimeoutError:
+                    raise HTTPException(
+                        status_code=504, detail={"code": "FEDERATION_GUILD_JOIN_TIMEOUT"}
+                    ) from None
+                except FederationReplicaQuotaExceeded as exc:
+                    # Snapshot application is atomic. Roll back its over-limit
+                    # rows, then preserve a clear pause marker when this was a
+                    # refresh of an existing replica. A first-time join has no
+                    # replica left after rollback, but still receives the precise
+                    # operator-actionable error instead of a generic 502.
+                    await session.rollback()
+                    paused_existing_replica = await mark_replica_quota_paused(
                         session,
-                        redis,
+                        settings,
                         guild_id,
                         domain,
+                        exc,
                     )
-                raise HTTPException(
-                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                    detail={"code": REPLICA_QUOTA_ERROR_CODE},
-                ) from None
-            except (FederationIdentityQuotaExceeded, FederationInstanceQuotaExceeded) as exc:
-                await session.rollback()
-                paused_existing_replica = await mark_replica_capacity_paused(
-                    session,
-                    settings,
-                    guild_id,
-                    domain,
-                    error_code=exc.code,
-                    internal_error=str(exc),
-                )
-                await session.commit()
-                if paused_existing_replica:
-                    await publish_existing_replica_status(
+                    await session.commit()
+                    if paused_existing_replica:
+                        await publish_existing_replica_status(
+                            session,
+                            redis,
+                            guild_id,
+                            domain,
+                        )
+                    raise HTTPException(
+                        status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                        detail={"code": REPLICA_QUOTA_ERROR_CODE},
+                    ) from None
+                except (FederationIdentityQuotaExceeded, FederationInstanceQuotaExceeded) as exc:
+                    await session.rollback()
+                    paused_existing_replica = await mark_replica_capacity_paused(
                         session,
-                        redis,
+                        settings,
                         guild_id,
                         domain,
+                        error_code=exc.code,
+                        internal_error=str(exc),
                     )
-                raise HTTPException(
-                    status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-                    detail=exc.detail(),
-                ) from None
-            except (ValueError, RuntimeError):
-                raise HTTPException(
-                    status_code=502, detail={"code": "FEDERATION_SNAPSHOT_FAILED"}
-                ) from None
-            await session.commit()
+                    await session.commit()
+                    if paused_existing_replica:
+                        await publish_existing_replica_status(
+                            session,
+                            redis,
+                            guild_id,
+                            domain,
+                        )
+                    raise HTTPException(
+                        status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+                        detail=exc.detail(),
+                    ) from None
+                except (ValueError, RuntimeError):
+                    raise HTTPException(
+                        status_code=502, detail={"code": "FEDERATION_SNAPSHOT_FAILED"}
+                    ) from None
+                await session.commit()
+            except (Exception, asyncio.CancelledError):
+                await session.rollback()
+                if attempt is not None:
+                    await fail_remote_guild_join(
+                        session,
+                        guild_id=resolved_guild_id,
+                        guild_domain=domain,
+                        user_id=joining_user[0],
+                        user_domain=joining_user[1],
+                        attempt=attempt,
+                    )
+                    await session.commit()
+                raise
             # Snapshot application performs bulk upserts, and PostgreSQL-managed
             # timestamps can be expired at commit.  Refresh before handing this
             # object to synchronous payload/topic helpers.
