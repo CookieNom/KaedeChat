@@ -181,6 +181,20 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			return plan, err
 		}
 		var saved []kubernetes.Object
+		if before == nil && installed == nil {
+			hash, e := kubernetes.Fingerprint(items)
+			if e != nil {
+				return plan, e
+			}
+			target := config.Deployment{Revision: s.Revision, Version: f.installedVersion(), Profile: s.Config.Profile, Digest: hash, Phase: "kubernetes", Project: client.Identity()}
+			oldHash, e := o.installCheckpoint(nil, target)
+			if e != nil {
+				return plan, e
+			}
+			plan.Changes, err = client.PreviewInstall(ctx, items, oldHash)
+			plan.Live = true
+			return plan, err
+		}
 		if oldSettings != nil {
 			if installed["inventory"] != before.Digest || installed["revision"] != before.Revision || installed["version"] != before.Version {
 				return plan, errors.New("cluster release differs from local deployment")

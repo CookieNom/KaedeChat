@@ -562,6 +562,14 @@ Deployment verifies that no project containers or volumes remain before
 accepting the change. Once storage starts, retry the exact saved revision.
 Never remove data volumes to bypass a failed preflight.
 
+For new Production installs, retry a failed preflight with the same release
+and cluster. Run the live plan again before deploying corrected settings.
+The installer records when storage begins and then requires the original
+inputs. Older checkpoints without this marker also require the original
+inputs. Under the deployment lease, a retry replaces failed Kaede-owned
+`preflight` and `storage-init` Jobs. It leaves running Jobs, completed Jobs
+and failed migrations alone. Inspect the failed Job logs before retrying.
+
 To undo saved edits before a rollout starts, preview the deployed settings
 with `kaedectl config discard --dry-run`, then use `kaedectl config discard
 --yes`. This reselects the deployed settings and credentials, keeps both

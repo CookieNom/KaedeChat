@@ -53,22 +53,12 @@ func (o *options) deploy() *cobra.Command {
 					}
 					return o.report(cmd, s, "Deployed")
 				}
-				for _, pending := range []bool{false, true} {
-					old, err := config.ReadDeployment(o.path, pending)
-					if err != nil {
-						return err
-					}
-					if old != nil {
-						if err = old.CheckInstall(d); err != nil {
-							return err
-						}
-					}
-				}
-				record := map[string]string{"revision": s.Revision, "version": version, "backend": images["backend"], "frontend": images["frontend"]}
-				if err = d.Record(o.path); err != nil {
+				oldHash, err := o.installCheckpoint(before, d)
+				if err != nil {
 					return err
 				}
-				if err = client.Install(cmd.Context(), items, record); err != nil {
+				record := map[string]string{"revision": s.Revision, "version": version, "backend": images["backend"], "frontend": images["frontend"]}
+				if err = client.Install(cmd.Context(), items, record, oldHash, func() error { return d.Record(o.path) }); err != nil {
 					return err
 				}
 				d.Phase = ""
@@ -280,4 +270,24 @@ func (o *options) doctor() *cobra.Command {
 	cmd.Flags().Bool("public", false, "contact the instance domain to check DNS, HTTPS, clock skew, discovery and enabled voice ports")
 	cmd.Flags().StringVar(&cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
 	return cmd
+}
+
+// A local checkpoint can propose a corrected first install. Only the leased
+// cluster checkpoint can authorize it before the first storage write.
+func (o *options) installCheckpoint(before *config.Deployment, target config.Deployment) (string, error) {
+	if before != nil {
+		if err := before.CheckInstall(target); err != nil {
+			return "", err
+		}
+	}
+	pending, err := config.ReadDeployment(o.path, true)
+	if err != nil || pending == nil {
+		return "", err
+	}
+	if before == nil && pending.Phase == "kubernetes" && pending.Profile == "production" {
+		old := pending.Digest
+		pending.Digest, pending.Revision = target.Digest, target.Revision
+		return old, pending.CheckInstall(target)
+	}
+	return "", pending.CheckInstall(target)
 }

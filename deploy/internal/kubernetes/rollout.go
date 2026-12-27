@@ -143,9 +143,86 @@ func Fingerprint(items []Object) (string, error) {
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
 }
 
+// A terminal failed Job will never retry on apply. Replace only the two
+// repeatable install checks, never a migration or a running Job.
+func (c *Client) clearFailedCheck(ctx context.Context, name string) error {
+	if name != "preflight" && name != "storage-init" {
+		return errors.New("job is not a retryable install check")
+	}
+	var job struct {
+		Metadata struct {
+			UID, ResourceVersion, Name, Namespace, DeletionTimestamp string
+			Labels                                                   map[string]string
+			ManagedFields                                            []struct{ Manager, Operation string }
+		}
+		Status struct {
+			Active, Succeeded int
+			Conditions        []struct{ Type, Status string }
+		}
+	}
+	raw, err := c.run(ctx, nil, "get", "job", name, "--ignore-not-found", "--show-managed-fields", "-o", "json")
+	if err != nil || len(raw) == 0 {
+		return err
+	}
+	if err := json.Unmarshal(raw, &job); err != nil {
+		return errors.New("invalid install job response")
+	}
+	failed := false
+	for _, condition := range job.Status.Conditions {
+		if condition.Type == "Failed" && condition.Status == "True" {
+			failed = true
+		}
+	}
+	if !failed {
+		return nil
+	}
+	meta := job.Metadata
+	owned := false
+	for _, field := range meta.ManagedFields {
+		if field.Manager == "kaede" && field.Operation == "Apply" {
+			owned = true
+		}
+	}
+	if !owned || meta.Labels["app.kubernetes.io/part-of"] != "kaede" || meta.Name != name || meta.Namespace != c.target.Namespace || meta.UID == "" || meta.ResourceVersion == "" || meta.DeletionTimestamp != "" || job.Status.Active != 0 || job.Status.Succeeded != 0 {
+		return fmt.Errorf("cannot safely retry job/%s, verify ownership and completion", name)
+	}
+	owner, _ := ctx.Value(leaseOwnerKey{}).(string)
+	if owner == "" {
+		return errLeaseLost
+	}
+	if err := c.changeLease(ctx, owner, false, false); err != nil {
+		return err
+	}
+	body, err := json.Marshal(Object{"apiVersion": "v1", "kind": "DeleteOptions", "propagationPolicy": "Foreground", "preconditions": Object{"uid": meta.UID, "resourceVersion": meta.ResourceVersion}})
+	if err != nil {
+		return err
+	}
+	path := "/apis/batch/v1/namespaces/" + c.target.Namespace + "/jobs/" + name
+	if _, err = c.run(ctx, body, "delete", "--raw", path, "-f", "-"); err != nil {
+		return err
+	}
+	wait, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		var current struct{ Metadata struct{ UID string } }
+		present, err := c.get(wait, "job", name, &current)
+		if err != nil || !present {
+			return err
+		}
+		if current.Metadata.UID != meta.UID {
+			return errors.New("job replaced during cleanup")
+		}
+		select {
+		case <-wait.Done():
+			return wait.Err()
+		case <-time.After(time.Second):
+		}
+	}
+}
+
 // Install takes ownership only of a new target. The progress record identifies
 // the exact interrupted render. No object outside the inventory is pruned.
-func (c *Client) Install(ctx context.Context, items []Object, record map[string]string) error {
+func (c *Client) Install(ctx context.Context, items []Object, record map[string]string, oldHash string, checkpoint func() error) error {
 	desired, err := index(c.target.Namespace, items)
 	if err != nil {
 		return err
@@ -198,13 +275,23 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 			return c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil)
 		}
-		var progress struct{ Data map[string]string }
-		found, err := c.get(op, "configmap", "kaede-operation", &progress)
+		progress, found, err := c.installProgress(op, oldHash, hash)
 		if err != nil {
 			return err
 		}
 		if found && progress.Data["inventory"] != hash {
-			return errors.New("an interrupted deployment requires reconciliation")
+			if err := c.checkInitialResources(op, desired, true); err != nil {
+				return err
+			}
+			if err := c.clearFailedCheck(op, "preflight"); err != nil {
+				return err
+			}
+			if exists, err := c.get(op, "job", "preflight", new(Object)); err != nil || exists {
+				return errors.New("wait for the original preflight or retry its exact revision")
+			}
+			if err := c.replaceProgress(op, progress, hash, "preflight"); err != nil {
+				return err
+			}
 		}
 		if !found {
 			changes, err := c.Preview(op, nil, items)
@@ -216,10 +303,14 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 					return fmt.Errorf("existing %s/%s requires adoption", ch.Kind, ch.Name)
 				}
 			}
-			if err = c.write(op, "create", c.record("kaede-operation", map[string]string{"inventory": hash})); err != nil {
+			if err = c.write(op, "create", c.record("kaede-operation", map[string]string{"inventory": hash, "phase": "preflight"})); err != nil {
 				return err
 			}
 		}
+		if err := checkpoint(); err != nil {
+			return err
+		}
+		preflight := !found || progress.Data["phase"] == "preflight"
 		order := make([]Resource, 0, len(desired))
 		for r := range desired {
 			if r != ns {
@@ -238,6 +329,16 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 		})
 		checked := false
 		for _, r := range order {
+			if preflight && priority(r) > 2 {
+				current, exists, err := c.installProgress(op, "", hash)
+				if err != nil || !exists || current.Data["phase"] != "preflight" {
+					return errors.New("preflight checkpoint changed")
+				}
+				if err := c.replaceProgress(op, current, hash, "storage"); err != nil {
+					return err
+				}
+				preflight = false
+			}
 			if !checked && priority(r) >= 13 {
 				if err := c.applicationReady(op, desired[Resource{"StatefulSet", "prometheus"}] != nil); err != nil {
 					return err
@@ -246,6 +347,11 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 			if r.Kind == "Job" || r.Kind == "Deployment" {
 				if err := c.verifyBindings(op, r.Name); err != nil {
+					return err
+				}
+			}
+			if found && r.Kind == "Job" && (r.Name == "preflight" || r.Name == "storage-init") {
+				if err := c.clearFailedCheck(op, r.Name); err != nil {
 					return err
 				}
 			}
