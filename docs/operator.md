@@ -1146,6 +1146,15 @@ If maintenance fails, keep the
 edge closed, inspect `kaedectl status` and verify the recovery set before
 resuming writes. Restore into an isolated target if data recovery is needed.
 
+If an online migration stops, inspect the migration logs and confirm the
+previous attempt has exited. Repeat the same signed upgrade command with
+`--resume --yes`. The database lock and revision checks still apply. Community
+can also resume an interrupted application switch using the original upgrade
+or rollback command. This requires an active API container and repeats the
+application rollout without running migrations again. The same backup checks
+apply. Maintenance, restore, settings changes and partially applied Kubernetes
+rollouts need separate recovery. Keep the operation record intact.
+
 ### Optional automatic updates
 
 `make auto-update-run` works even with scheduling off. It needs a clean

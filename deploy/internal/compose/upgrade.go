@@ -100,19 +100,22 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 	if err := p.Check(ctx); err != nil {
 		return err
 	}
-	if rollback {
+	// The application checkpoint is recorded only after migration success.
+	// Reconcile a partial switch without attempting a second migration.
+	resumeSwitch := after.Phase == "application"
+	if rollback || resumeSwitch {
 		// Preserve intentional shutdowns, including backup handoffs, while
 		// allowing a running but unready application to be replaced.
 		op, cancel := context.WithTimeout(ctx, 15*time.Second)
 		defer cancel()
 		active, err := old.Command(op, "ps", "--status", "running", "--status", "restarting", "--services", "api").Output()
 		if err != nil || strings.TrimSpace(string(active)) != "api" {
-			return errors.New("check that the installed API is active before rollback")
+			return errors.New("check that the installed API is active before switching releases")
 		}
 	} else if !old.Ready(ctx) {
 		return errors.New("source application unavailable")
 	}
-	if !rollback {
+	if !rollback && !resumeSwitch {
 		op, cancel := context.WithTimeout(ctx, time.Minute)
 		defer cancel()
 		candidate := p.Command(op, "run", "--rm", "--no-deps", "-T", "preflight", "kaede", "migration-plan")

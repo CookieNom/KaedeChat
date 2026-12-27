@@ -16,7 +16,7 @@ import (
 func (o *options) transition(rollback bool) *cobra.Command {
 	var f targetFlags
 	var from, archive, identity string
-	var auto, maintenance bool
+	var auto, maintenance, resume bool
 	var recipient string
 	name := "upgrade"
 	if rollback {
@@ -25,6 +25,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 	cmd := &cobra.Command{Use: name, Short: "Switch between verified compatible application releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if (!o.yes && !auto) || f.local != "" || from == "" || archive == "" || identity == "" || f.manifest == "" {
 			return errors.New("require signed --from-release and --release, --server-version, --backup, --identity and confirmation")
+		}
+		if resume && (maintenance || auto || !o.yes) {
+			return errors.New("resume requires manual --yes for an interrupted online transition")
 		}
 		if maintenance && (auto || f.cluster == "" || f.platform != "" || f.infisical != "") {
 			return errors.New("maintenance requires manual confirmation and a bundled Production cluster")
@@ -38,8 +41,15 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if err != nil || d == nil || d.Revision != s.Revision || d.Profile != s.Config.Profile {
 				return errors.New("switch releases from the unchanged installed configuration")
 			}
-			if pending, e := config.ReadDeployment(o.path, true); e != nil || pending != nil {
-				return errors.New("reconcile the interrupted operation before changing versions")
+			pending, err := config.ReadDeployment(o.path, true)
+			if err != nil {
+				return err
+			}
+			if resume != (pending != nil) {
+				return errors.New("use --resume only for the same interrupted online transition")
+			}
+			if pending != nil && pending.Version != f.version {
+				return config.ErrRecovery
 			}
 			policy := release.Policy{Installer: installerVersion, TrustedRoot: f.trustedRoot}
 			old, err := release.Verify(ctx, from, d.Version, policy)
@@ -68,6 +78,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				return err
 			}
 			verifyRecovery := func(target config.Deployment) error {
+				if err := checkResume(pending, target, rollback); err != nil {
+					return err
+				}
 				if maintenance {
 					return nil
 				}
@@ -94,6 +107,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				after.Digest = target.Digest
 				if err = verifyRecovery(after); err != nil {
 					return err
+				}
+				if pending != nil {
+					after.Phase = pending.Phase
 				}
 				if err = target.Upgrade(ctx, o.path, previous, *d, after, next, baseline, rollback); err != nil {
 					return err
@@ -141,6 +157,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		})
 	}}
 	f.bind(cmd)
+	cmd.Flags().BoolVar(&resume, "resume", false, "retry the exact interrupted online migration or Community application switch")
 	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop bundled Production writers and verify a new recovery set before restarting capacity reporters")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "age recipient for a new maintenance backup")
 	cmd.Flags().StringVar(&from, "from-release", "", "installed release.json with its signed channel and migrations.json")
@@ -161,4 +178,29 @@ func currentBackup(m backup.Manifest, installed config.Deployment, domain string
 // set if its entire deployment record matches the signed rollback target.
 func transitionBackup(m backup.Manifest, installed, target config.Deployment, domain string, now time.Time, rollback bool) bool {
 	return currentBackup(m, installed, domain, now) || (rollback && currentBackup(m, target, domain, now))
+}
+
+// The target is independently reconstructed from the verified releases,
+// current installation and immutable settings. Never clear an unrelated fence.
+func checkResume(pending *config.Deployment, target config.Deployment, rollback bool) error {
+	if pending == nil {
+		return nil
+	}
+	switch pending.Phase {
+	case "online-migration":
+		if rollback {
+			return config.ErrRecovery
+		}
+	case "application":
+		if target.Profile != "community" {
+			return config.ErrRecovery
+		}
+	default:
+		return config.ErrRecovery
+	}
+	target.Phase = pending.Phase
+	if *pending != target {
+		return config.ErrRecovery
+	}
+	return nil
 }

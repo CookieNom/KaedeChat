@@ -38,3 +38,33 @@ func TestRollbackRecoverySet(t *testing.T) {
 		t.Fatal("foreign deployment accepted")
 	}
 }
+
+func TestResumeRequiresExactOnlineTarget(t *testing.T) {
+	target := config.Deployment{Project: "cluster/ns", Revision: "same", Version: "1.0.1", Profile: "production", Digest: "approved"}
+	pending := target
+	pending.Phase = "online-migration"
+	if checkResume(&pending, target, false) != nil || checkResume(&pending, target, true) == nil {
+		t.Fatal("migration retry must be forward only")
+	}
+	for _, change := range []func(*config.Deployment){
+		func(d *config.Deployment) { d.Digest = "other" },
+		func(d *config.Deployment) { d.Project = "other" },
+		func(d *config.Deployment) { d.Revision = "other" },
+		func(d *config.Deployment) { d.Version = "other" },
+		func(d *config.Deployment) { d.ArchiveSHA256 = "restore" },
+		func(d *config.Deployment) { d.Phase = "maintenance" },
+		func(d *config.Deployment) { d.Phase = "application" },
+	} {
+		altered := pending
+		change(&altered)
+		if checkResume(&altered, target, false) == nil {
+			t.Fatal("unrelated checkpoint matched", altered)
+		}
+	}
+	target.Profile = "community"
+	pending = target
+	pending.Phase = "application"
+	if checkResume(&pending, target, false) != nil || checkResume(&pending, target, true) != nil {
+		t.Fatal("community switch retry rejected")
+	}
+}

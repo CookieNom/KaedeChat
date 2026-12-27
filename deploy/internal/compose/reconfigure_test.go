@@ -217,7 +217,11 @@ func TestInstallRefusesIsolatedRecovery(t *testing.T) {
 	}
 }
 
-func TestRollbackWithUnreadySource(t *testing.T) {
+func TestUnreadySource(t *testing.T) {
+	t.Run("rollback", func(t *testing.T) { testUnreadySource(t, true) })
+	t.Run("resume application", func(t *testing.T) { testUnreadySource(t, false) })
+}
+func testUnreadySource(t *testing.T, rollback bool) {
 	s, opt := fixture(t)
 	old, err := Prepare(s, opt)
 	if err != nil {
@@ -234,11 +238,19 @@ func TestRollbackWithUnreadySource(t *testing.T) {
 	}
 	after := deployment(next)
 	after.Version = "0.9.0"
+	if !rollback {
+		after.Version = "1.1.0"
+		after.Phase = "application"
+		if err := after.Record(opt.ConfigPath); err != nil {
+			t.Fatal(err)
+		}
+	}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	run := func(active bool) error {
 		script := fmt.Sprintf(`#!/bin/sh
 case "$*" in
+ *migration-plan*|*" migrate "*) exit 1 ;;
  *" ps "*) %t && echo api; exit 0 ;;
  *%s*" exec "*) exit 1 ;;
  *) echo '{}' ;;
@@ -247,7 +259,7 @@ esac
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
-		return next.Upgrade(context.Background(), opt.ConfigPath, old, before, after, nil, nil, true)
+		return next.Upgrade(context.Background(), opt.ConfigPath, old, before, after, nil, nil, rollback)
 	}
 	if err := run(false); err == nil || !strings.Contains(err.Error(), "active") {
 		t.Fatal("stopped API must stay stopped", err)
@@ -255,8 +267,12 @@ esac
 	if err := run(true); err != nil {
 		t.Fatal(err)
 	}
+	after.Phase = ""
+	if pending, e := config.ReadDeployment(opt.ConfigPath, true); e != nil || pending != nil {
+		t.Fatal("left a pending switch", e)
+	}
 	if d, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || d == nil || *d != after {
-		t.Fatal("rollback was not recorded", e)
+		t.Fatal("release was not recorded", e)
 	}
 }
 
