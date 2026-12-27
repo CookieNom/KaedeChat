@@ -85,6 +85,9 @@ class TupleResult:
     def tuples(self) -> TupleResult:
         return self
 
+    def all(self) -> list[tuple[object, ...]]:
+        return self.rows
+
     def __iter__(self) -> Any:
         return iter(self.rows)
 
