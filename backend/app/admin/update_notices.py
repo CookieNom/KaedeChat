@@ -52,6 +52,19 @@ class UpdateNotice(BaseModel):
                 "Review the release notes and verify your recovery set before using "
                 "`kaedectl upgrade`."
             )
+            if self.current_revision.startswith("setup-signed-"):
+                if self.maintenance == "required" and not self.reasons:
+                    instructions = (
+                        "Preview `kaedectl migrate update-signed` with the installed and new "
+                        "signed releases before scheduling maintenance."
+                    )
+                elif self.maintenance == "required":
+                    instructions = (
+                        "Review the signed upgrade path with `kaedectl updates check`. "
+                        "Plan a verified restore and cutover to a native installation."
+                    )
+                else:
+                    instructions = "Check the adopted installation with `kaedectl updates check`."
         return "\n\n".join(
             [
                 "**Kaede update available**",

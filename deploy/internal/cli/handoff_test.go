@@ -3,6 +3,7 @@ package cli
 import (
 	"crypto/sha256"
 	"fmt"
+	"strings"
 	"testing"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
@@ -46,6 +47,15 @@ func TestAdoptedSignedTransition(t *testing.T) {
 		Paths:  []release.MigrationPath{{Baseline: digest, Target: digest, Revisions: []string{}}}}
 	if err := adoptedTransition(&previous, &next, current); err != nil {
 		t.Fatal(err)
+	}
+	var n updateNotice
+	if err := n.adoptedReview(&previous, &next, current); !strings.Contains(err.Error(), "update-signed") || n.Maintenance != "required" || len(n.Reasons) != 0 {
+		t.Fatal("compatible upgrade advice missing")
+	}
+	migration := next
+	migration.MigrationSHA256 = "changed"
+	if err := n.adoptedReview(&previous, &migration, current); !strings.Contains(err.Error(), "restore") || n.Reasons[0] != "database" {
+		t.Fatal("missing migration warning")
 	}
 	for _, change := range []func(*release.Manifest){
 		func(m *release.Manifest) { m.Version = previous.Version },

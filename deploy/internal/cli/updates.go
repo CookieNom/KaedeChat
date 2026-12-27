@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -149,6 +150,22 @@ type updateNotice struct {
 	Reasons     []string `json:"reasons,omitempty"`
 }
 
+// Keep the existing owner-notice wire format. The setup-signed version
+// identifies the layout. An image-only switch requires downtime but has
+// no schema or deployment changes.
+func (n *updateNotice) adoptedReview(old, next *release.Manifest, current adoption.Record) error {
+	n.Maintenance = "required"
+	if adoptedTransition(old, next, current) == nil {
+		n.Reasons = nil
+		return errors.New("preview kaedectl migrate update-signed with --from-release before scheduling maintenance")
+	}
+	n.Reasons = []string{"deployment"}
+	if old.MigrationSHA256 != next.MigrationSHA256 {
+		n.Reasons = []string{"database"}
+	}
+	return errors.New("restore the adopted signed installation into a native target before switching versions")
+}
+
 func (n updateNotice) deliver(ctx context.Context, path, cluster string, d config.Deployment) error {
 	data, err := json.Marshal(n)
 	if err != nil {
@@ -212,7 +229,7 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 	if currentVersion == next.Version {
 		return o.recoveryOutput(cmd, map[string]string{"state": "current", "version": version})
 	}
-	notice := updateNotice{Current: currentVersion, Version: version, Revision: next.Source, Maintenance: "unknown", Reasons: []string{"unverified"}}
+	notice := updateNotice{Current: d.Version, Version: version, Revision: next.Source, Maintenance: "unknown", Reasons: []string{"unverified"}}
 	policy := release.Policy{TrustedRoot: u.target.trustedRoot, Installer: installerVersion, Revoked: next.Revoked}
 	old, from, block := mirror.Fetch(ctx, dir, currentVersion, policy)
 	if pending {
@@ -235,9 +252,14 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		}
 	}
 	if block == nil && d.Version != currentVersion {
-		block = errors.New("restore the adopted signed installation into a native target before switching versions")
-		notice.Maintenance = "required"
-		notice.Reasons = []string{"deployment"}
+		current, err := adoption.Read(o.path)
+		if err != nil {
+			block = errors.New("cannot verify the adopted installation record")
+			notice.Maintenance = "unknown"
+			notice.Reasons = []string{"unverified"}
+		} else {
+			block = notice.adoptedReview(old, next, current)
+		}
 	} else if block == nil && d.Profile == "production" && u.target.platform == "" && old.Images["backend"] != next.Images["backend"] {
 		block = errors.New("bundled capacity reporters require a supervised maintenance upgrade")
 		notice.Maintenance = "required"

@@ -41,6 +41,9 @@ def test_signed_server_notice_keeps_revision_for_receipts():
     assert update.revision == "a" * 40
     assert "1.9.1" in message and "1.10.2" in message
     assert "kaedectl updates check" in message and "make deploy" not in message
+    adopted = notice(current_revision="setup-signed-1.9.1", version="1.10.2", reasons=[])
+    assert "kaedectl migrate update-signed" in adopted.message()
+    assert "restore and cutover" in adopted.model_copy(update={"reasons": ["database"]}).message()
     with pytest.raises(ValidationError):
         notice(version="1.10.2-rc1")
 
