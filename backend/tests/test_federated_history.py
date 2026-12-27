@@ -1603,8 +1603,9 @@ async def test_interactive_history_authority_opt_in_and_revocation(
     from sqlalchemy import text
     from sqlalchemy.ext.asyncio import AsyncSession
 
+    from app.chat.forwarding import build_forward_snapshot
     from app.core.types import EntityRef
-    from app.db.models import User
+    from app.db.models import Message, User
     from app.federation import guild_pages
     from app.federation.guild_pages import Page, serve_page, validate_page
 
@@ -1619,8 +1620,24 @@ async def test_interactive_history_authority_opt_in_and_revocation(
         assert exc.value.status_code == 409
         channel = await session.get(Channel, (10, "home.example"))
         channel.remote_history_reads = True
+        source = await session.get(Message, (mid, "home.example"))
+        snapshot = build_forward_snapshot(source, [])
+        for offset, comment in ((1, None), (2, "optional note")):
+            forward = await session.get(Message, (mid + offset, "home.example"))
+            forward.content = comment
+            forward.forwarded_message_id = mid
+            forward.forwarded_message_domain = "home.example"
+            forward.forwarded_channel_id = 10
+            forward.forwarded_channel_domain = "home.example"
+            forward.forward_snapshot = snapshot
         await session.flush()
         payload = await serve_page(session, configured, page)
+        assert payload["messages"][1]["forwarded_message_id"] == str(mid)
+        for item in validate_page(payload, page, channel, configured)[:2]:
+            assert item["message_snapshots"] == [{"message": snapshot}]
+            assert item["message_reference"] == {"type": 1}
+            assert "forward_snapshot" not in item
+            assert not any(v for k, v in item.items() if k.startswith("forwarded_"))
         assert [item["id"] for item in validate_page(payload, page, channel, configured)] == [
             str(mid + 2),
             str(mid + 1),

@@ -14,6 +14,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.channel_access import load_channel_access, lock_local_channel_mutation
 from app.chat.e2ee import validate_message_encryption_policy
+from app.chat.forwarding import validate_forward_snapshot
+from app.chat.message_flags import MESSAGE_FLAG_IS_CROSSPOST
 from app.chat.payloads import message_payload, render_poll_payload, user_payload
 from app.chat.permissions import calculate_permissions
 from app.chat.reaction_payloads import reaction_payloads_for_messages
@@ -180,6 +182,7 @@ async def serve_page(session: AsyncSession, settings: Settings, page: Page) -> d
             author,
             attachments.get((row.id, row.origin_domain), []),
             poll=await render_poll_payload(session, row, viewer=actor),
+            include_forward_source=True,
         )
         try:
             check_encryption(channel, body)
@@ -284,6 +287,23 @@ def validate_page(
                         guild_channel=True,
                     )
         body["history_transient"] = True
+        # The peer needs the source to validate the forward. Readers only
+        # receive the validated snapshot, including decoded voice durations.
+        snapshot = body.pop("forward_snapshot", None)
+        body["message_snapshots"] = (
+            [{"message": validate_forward_snapshot(snapshot, federation=True)}]
+            if snapshot is not None
+            else []
+        )
+        if not int(body.get("flags") or 0) & MESSAGE_FLAG_IS_CROSSPOST:
+            for field in (
+                "forwarded_message_id",
+                "forwarded_message_domain",
+                "forwarded_message_ref",
+                "forwarded_channel_id",
+                "forwarded_channel_domain",
+            ):
+                body[field] = None
         for field in (
             "history_checkpoint",
             "history_author",
