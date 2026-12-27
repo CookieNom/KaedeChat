@@ -138,9 +138,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 		if result == nil {
 			return
 		}
-		for i := len(started) - 1; i >= 0; i-- {
-			result = errors.Join(result, c.change(ctx, "scale", "deployment/"+started[i].Name, "--replicas=0"))
-		}
+		result = errors.Join(result, c.fenceStarted(ctx, started))
 	}()
 	for _, r := range order {
 		if r.Kind != "StatefulSet" {

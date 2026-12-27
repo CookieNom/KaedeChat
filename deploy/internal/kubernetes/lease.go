@@ -6,12 +6,18 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 )
 
 const leaseName = "kaede-deployment"
 const lifetime = 90 * time.Second
 const microTime = "2006-01-02T15:04:05.000000Z07:00"
+
+type leaseOwnerKey struct{}
+
+var errLeaseLost = errors.New("deployment lease lost")
+var errClusterChanged = errors.New("cluster identity differs from setup")
 
 type lease struct {
 	APIVersion string `json:"apiVersion"`
@@ -42,18 +48,18 @@ func (c *Client) changeLease(ctx context.Context, owner string, acquiring, relea
 	if found {
 		renewed, parseErr := time.Parse(microTime, l.Spec.Renew)
 		if l.Metadata.Version == "" || l.Metadata.Namespace != c.target.Namespace || l.Metadata.Name != leaseName || l.Spec.Duration != int(lifetime/time.Second) || parseErr != nil {
-			return errors.New("unrecognized deployment lease")
+			return fmt.Errorf("%w: unrecognized lease", errLeaseLost)
 		}
 		active := now.Before(renewed.Add(lifetime))
 		if acquiring && l.Spec.Holder != "" && active {
 			return errors.New("another operation holds the deployment lease")
 		}
 		if !acquiring && (!active || l.Spec.Holder != owner) {
-			return errors.New("deployment lease lost")
+			return errLeaseLost
 		}
 		verb = "replace"
 	} else if !acquiring {
-		return errors.New("deployment lease disappeared")
+		return fmt.Errorf("%w: lease disappeared", errLeaseLost)
 	}
 	l.APIVersion = "coordination.k8s.io/v1"
 	l.Kind = "Lease"
@@ -74,36 +80,88 @@ func (c *Client) changeLease(ctx context.Context, owner string, acquiring, relea
 	return err
 }
 
-// WithLease cancels work immediately on failed renewal. All subprocesses must
-// use the supplied context. Release never deletes another operator's Lease.
+// Retry transient API failures, leaving a quarter of the last confirmed
+// lease for shutdown. A different owner or cluster cancels immediately.
+func (c *Client) renewLease(ctx context.Context, owner string, deadline time.Time) error {
+	for {
+		if !time.Now().Before(deadline) {
+			return errLeaseLost
+		}
+		attempt, cancel := context.WithDeadline(ctx, deadline)
+		err := c.changeLease(attempt, owner, false, false)
+		cancel()
+		if err == nil || errors.Is(err, errLeaseLost) || errors.Is(err, errClusterChanged) {
+			return err
+		}
+		if time.Until(deadline) <= time.Second {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return context.Cause(ctx)
+		case <-time.After(time.Second):
+		}
+	}
+}
+
+// Failure cleanup can outlive a cancelled rollout, but it must never
+// scale another holder's writers. Require a fresh resourceVersion-checked
+// renewal and finish the whole pass well within its lifetime.
+func (c *Client) fenceStarted(ctx context.Context, started []Resource) error {
+	if len(started) == 0 {
+		return nil
+	}
+	owner, _ := ctx.Value(leaseOwnerKey{}).(string)
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), lifetime/2)
+	defer cancel()
+	var failed error
+	if owner == "" {
+		failed = errLeaseLost
+	} else {
+		failed = c.renewLease(cleanup, owner, time.Now().Add(10*time.Second))
+	}
+	var result error
+	for i := len(started) - 1; i >= 0; i-- {
+		name := started[i].Name
+		err := failed
+		if err == nil {
+			err = c.change(cleanup, "scale", "deployment/"+name, "--replicas=0")
+		}
+		if err != nil {
+			result = errors.Join(result, fmt.Errorf("could not fence deployment/%s: %w", name, err))
+		}
+	}
+	return result
+}
+
+// WithLease passes the operation's identity to bounded failure cleanup.
 func (c *Client) WithLease(ctx context.Context, work func(context.Context) error) error {
 	nonce := make([]byte, 16)
 	if _, err := rand.Read(nonce); err != nil {
 		return err
 	}
 	owner := hex.EncodeToString(nonce)
+	acquired := time.Now()
 	if err := c.changeLease(ctx, owner, true, false); err != nil {
 		return err
 	}
-	op, cancel := context.WithCancelCause(ctx)
+	op, cancel := context.WithCancelCause(context.WithValue(ctx, leaseOwnerKey{}, owner))
 	defer cancel(nil)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		ticker := time.NewTicker(lifetime / 4)
-		defer ticker.Stop()
+		last := acquired
 		for {
 			select {
 			case <-op.Done():
 				return
-			case <-ticker.C:
-				r, stop := context.WithTimeout(op, lifetime/4)
-				err := c.changeLease(r, owner, false, false)
-				stop()
-				if err != nil {
+			case <-time.After(time.Until(last.Add(lifetime / 4))):
+				started := time.Now()
+				if err := c.renewLease(op, owner, last.Add(3*lifetime/4)); err != nil {
 					cancel(err)
 					return
 				}
+				last = started
 			}
 		}
 	}()

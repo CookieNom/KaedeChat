@@ -189,9 +189,7 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 			return d.Record(path)
 		}
 		if cause := finish(); cause != nil {
-			for i := len(started) - 1; i >= 0; i-- {
-				cause = errors.Join(cause, c.change(op, "scale", "deployment/"+started[i].Name, "--replicas=0"))
-			}
+			cause = errors.Join(cause, c.fenceStarted(op, started))
 			return errors.Join(cause, config.ErrRecovery)
 		}
 		return nil

@@ -76,7 +76,7 @@ func (c *Client) verify(ctx context.Context) error {
 		return err
 	}
 	if string(result) != c.target.ClusterUID {
-		return errors.New("cluster identity differs from setup")
+		return errClusterChanged
 	}
 	return nil
 }

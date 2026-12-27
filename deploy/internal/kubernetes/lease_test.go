@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"slices"
+	"strings"
 	"testing"
 	"time"
 )
@@ -50,6 +52,35 @@ func TestLeaseOwnership(t *testing.T) {
 	if err := c.changeLease(ctx, "first", false, true); err == nil {
 		t.Fatal("stale owner released lock")
 	}
+	normal := c.run
+	var stopped []string
+	failOnce := true
+	c.run = func(op context.Context, data []byte, args ...string) ([]byte, error) {
+		if err := op.Err(); err != nil {
+			return nil, err
+		}
+		if args[0] == "scale" {
+			stopped = append(stopped, args[1])
+			return nil, nil
+		}
+		if args[0] == "replace" && failOnce {
+			failOnce = false
+			return nil, errors.New("temporary outage")
+		}
+		return normal(op, data, args...)
+	}
+	started := []Resource{{"Deployment", "api"}, {"Deployment", "worker"}}
+	cancelled := func(holder string) context.Context {
+		op, cancel := context.WithCancel(context.WithValue(ctx, leaseOwnerKey{}, holder))
+		cancel()
+		return op
+	}
+	if err := c.fenceStarted(cancelled("first"), started); !errors.Is(err, errLeaseLost) || len(stopped) != 0 || !strings.Contains(err.Error(), "deployment/worker") || !strings.Contains(err.Error(), "deployment/api") {
+		t.Fatal("lost owner did not report both unfenced services", err, stopped)
+	}
+	if err := c.fenceStarted(cancelled("second"), started); err != nil || failOnce || !slices.Equal(stopped, []string{"deployment/worker", "deployment/api"}) {
+		t.Fatal("failed to renew and fence under cancellation", err, stopped)
+	}
 	c.target.ClusterUID = "wrong"
 	if err := c.changeLease(ctx, "second", false, false); err == nil {
 		t.Fatal("renewed in different cluster")
@@ -82,5 +113,23 @@ func TestDisposableLease(t *testing.T) {
 		}); err != nil {
 			t.Fatal(err)
 		}
+	}
+}
+
+func TestReadinessRetriesAfterTemporaryReadFailure(t *testing.T) {
+	t.Parallel()
+	var c Client
+	reads := 0
+	c.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		reads++
+		if reads == 1 {
+			return nil, errors.New("temporary read failure")
+		}
+		return []byte(`{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`), nil
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+	defer cancel()
+	if err := c.wait(ctx, Resource{"Job", "migrate"}); err != nil || reads != 2 {
+		t.Fatal(err, reads)
 	}
 }

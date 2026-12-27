@@ -47,7 +47,14 @@ func (c *Client) wait(ctx context.Context, r Resource) error {
 				Conditions                                                  []struct{ Type, Status string }
 			}
 		}
-		if ok, err := c.get(wait, r.qualifiedKind(), r.Name, &live); err != nil || !ok {
+		if ok, err := c.get(wait, r.qualifiedKind(), r.Name, &live); err != nil {
+			select {
+			case <-wait.Done():
+				return fmt.Errorf("cannot check %s/%s: %w", r.Kind, r.Name, wait.Err())
+			case <-time.After(3 * time.Second):
+				continue
+			}
+		} else if !ok {
 			return fmt.Errorf("cannot check %s/%s", r.Kind, r.Name)
 		}
 		s := live.Status
