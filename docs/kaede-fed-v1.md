@@ -454,7 +454,7 @@ exact names:
 | `guild.ban.add`, `guild.ban.remove` | The guild home changes its moderation ban set; an add may carry an absolute expiry. |
 | `guild.access.revoked` | The guild home directly removes one user at the target user's origin; it remains valid when that origin has no member left and can no longer request snapshots. |
 | `guild.instance_access.revoked` | The guild home directly removes all of the target origin's local members and instructs that origin to purge its cached guild data after an instance-wide ban. |
-| `guild.resync.required` | A revision-bound guild-home marker replaces expired delivery rows and requires background gap-fill/full snapshot recovery. |
+| `guild.resync.required` | A revision-bound guild-home marker covers expired or over-capacity delivery and requires background gap-fill/full snapshot recovery. |
 | `guild.message.create` | The guild home announces a message authored on the home instance. |
 | `guild.message.update`, `guild.message.delete`, `guild.message.purge` | The guild home edits, tombstones, or author/time-range purges messages. |
 | `guild.message.bulk_delete` | The guild home tombstones an explicit set of messages in one channel. |
@@ -820,13 +820,20 @@ The following refines those rules:
 - A drain batch is bounded to 1 MiB of canonical `{"events":[…]}` JSON. A single
   envelope that cannot fit alone fails locally with `KAED_FED_EVENT_TOO_LARGE`.
 - The 50,000 cap counts `pending`, `retry`, and `circuit` pointers. Enqueueing
-  past it fails with `FEDERATION_OUTBOX_CAPACITY_EXCEEDED` locally, or
+  past it normally fails with `FEDERATION_OUTBOX_CAPACITY_EXCEEDED` locally, or
   `KAED_FED_OUTBOX_CAPACITY_EXCEEDED` when the enqueue happens inside a federation
   request. The queue depth is never disclosed to peers. The security-critical
   events `guild.access.revoked`, `guild.instance_access.revoked`,
   `guild.leave.request`, `guild.media.delete.request`, `guild.resync.required`,
   `media.delete`, `relationship.remove`, the latest-state projections, and exact
   terminal-room deletions bypass the cap.
+- When the destination is full, a sequenced guild write retained in the home
+  event log queues a signed `guild.resync.required` marker instead. The home
+  logs the affected destination and guild. Newer markers supersede pending
+  catch-up markers for that peer and guild, preserving in-flight requests and
+  previously queued events. Blocked peers receive no new pointers for these
+  retained writes. Unblocking requests reconciliation for still-shared guilds.
+  Recovery beyond event retention requires a snapshot.
 - The seven-day expiry marks a pointer `expired` with `KAED_FED_DELIVERY_EXPIRED`
   and, for a guild event, queues a `guild.resync.required` marker for that peer.
   It never applies to the latest-state projections, `media.delete`,

@@ -1396,3 +1396,82 @@ async def test_last_member_revocation_requires_confirmed_home_denial(
         # The local attachment must retain its inaccessible FK anchor.
         assert list(await session.scalars(text("SELECT id FROM messages"))) == [107]
         assert await session.scalar(text("SELECT unavailable FROM channels WHERE id=10"))
+
+
+@pytest.mark.asyncio
+async def test_full_peer_queue_preserves_guild_writes_and_security_controls(
+    postgres_schema, migrate_to, monkeypatch, caplog
+):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sqlalchemy import select, text
+
+    from app.db.models import FederationEvent, FederationOutbox, GuildEvent, InstanceBlock
+    from app.federation import delivery, events
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain) "
+            "VALUES (43,'local.example','Home',7,'local.example')"
+        )
+    )
+    local = quota_settings().model_copy(update={"domain": "local.example"})
+    peer = "remote.example"
+    monkeypatch.setattr(delivery, "MAX_QUEUE_EVENTS", 1)
+    monkeypatch.setattr(
+        events,
+        "self_private_key",
+        AsyncMock(return_value=("ed25519:test", Ed25519PrivateKey.generate())),
+    )
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+
+        async def send(kind, seq, *, retained=True):
+            context = {"guild_id": "43", "guild_domain": local.domain}
+            if retained:
+                context["seq"] = str(seq)
+            event = {
+                "type": kind,
+                "context": context,
+                "origin": local.domain,
+                "event_id": f"kcfe_example_event_{seq}",
+                "content": {},
+            }
+            if retained:
+                session.add(
+                    GuildEvent(
+                        guild_id=43,
+                        guild_domain=local.domain,
+                        seq=seq,
+                        event_id=event["event_id"],
+                        envelope=event,
+                    )
+                )
+            await events.queue_event(session, local, peer, event)
+
+        await send("guild.channel.update", 1)
+        await send("guild.message.delete", 2)
+        await send("guild.event.redacted", 3)
+        await send("guild.access.revoked", 40, retained=False)
+        await session.commit()
+        assert peer in caplog.text
+        session.add(InstanceBlock(domain=peer, level="suspend"))
+        await session.flush()
+        await send("guild.channel.update", 4)
+        await session.commit()
+        queued = list(
+            await session.scalars(
+                select(FederationEvent).join(FederationOutbox).order_by(FederationOutbox.id)
+            )
+        )
+        assert [row.event_type for row in queued] == [
+            "guild.channel.update",
+            "guild.resync.required",
+            "guild.access.revoked",
+        ]
+        assert await session.scalar(text("SELECT count(*) FROM federation_events")) == 3
+        marker = queued[1].envelope
+        assert marker["context"]["snapshot_seq"] == "3"
+        assert marker["signatures"][local.domain]["ed25519:test"]
+        assert await session.scalar(text("SELECT count(*) FROM guild_events")) == 4
+        with pytest.raises(delivery.FederationOutboxCapacityExceeded):
+            await send("dm.open.request", 5, retained=False)

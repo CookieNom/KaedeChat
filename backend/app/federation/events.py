@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 import secrets
 import time
 from datetime import UTC, datetime, timedelta
@@ -47,6 +48,7 @@ from app.db.models import (
     FederationEvent,
     FederationOutbox,
     Guild,
+    GuildEvent,
     GuildMember,
     Instance,
     MediaTombstoneDestination,
@@ -54,7 +56,11 @@ from app.db.models import (
     RoomFederationRecipient,
     User,
 )
-from app.federation.delivery import MAX_QUEUE_AGE, enforce_queue_limits
+from app.federation.delivery import (
+    MAX_QUEUE_AGE,
+    FederationOutboxCapacityExceeded,
+    enforce_queue_limits,
+)
 from app.federation.network import (
     FederationNetworkError,
     ensure_remote_instance_record,
@@ -747,6 +753,15 @@ async def discard_superseded_latest_state_event(
             )
         ).all()
     )
+    await _discard_destination_events(
+        session, destination, [(origin, event_id) for origin, event_id in old_refs]
+    )
+
+
+async def _discard_destination_events(
+    session: AsyncSession, destination: str, old_refs: list[tuple[str, str]]
+) -> None:
+    """Remove superseded pointers, preserving envelopes shared by other peers."""
     if not old_refs:
         return
     await session.execute(
@@ -766,6 +781,84 @@ async def discard_superseded_latest_state_event(
             ),
         )
     )
+
+
+async def _queue_guild_catch_up(
+    session: AsyncSession,
+    settings: Settings,
+    destination: str,
+    envelope: dict[str, Any],
+    *,
+    held: bool,
+) -> bool:
+    """Use retained authority history only for locally sequenced guild writes."""
+    from app.chat.guild_revision import build_guild_authority_envelope, guild_authority_owner
+
+    room = metadata_room_ref(envelope)
+    if (
+        room is None
+        or room[0] != "guild"
+        or room[2] != settings.domain
+        or not str(envelope["type"]).startswith("guild.")
+    ):
+        return False
+    raw = envelope["context"].get("seq")
+    if not isinstance(raw, str) or not raw.isascii() or not raw.isdecimal() or len(raw) > 19:
+        return False
+    seq = int(raw)
+    if not 0 < seq < 2**63:
+        return False
+    # A redaction has its own event ID but shares the retained sequence.
+    await session.flush()
+    if await session.get(GuildEvent, (room[1], room[2], seq)) is None:
+        return False
+    if held:
+        # Removing the block queues reconciliation for every still-shared guild.
+        return True
+    guild = await session.get(Guild, (room[1], room[2]))
+    if guild is None:
+        return False
+    # The caller holds the destination lock. Do not wait on a drain in flight
+    # or touch any ordinary pointer, revocation, or other guild's marker.
+    previous = list(
+        await session.scalars(
+            select(FederationOutbox)
+            .join(FederationEvent)
+            .where(
+                FederationOutbox.destination == destination,
+                FederationOutbox.event_origin_domain == settings.domain,
+                FederationOutbox.status.in_(("pending", "retry", "circuit")),
+                FederationEvent.event_type == "guild.resync.required",
+                FederationEvent.envelope["context"]["guild_id"].as_string() == str(guild.id),
+                FederationEvent.envelope["content"]["reason"].as_string() == "catch_up",
+            )
+            .with_for_update(of=FederationOutbox, skip_locked=True)
+        )
+    )
+    if not previous:
+        logging.getLogger(__name__).warning(
+            "Federation queue full for %s, requesting guild %s catch-up", destination, guild.id
+        )
+    else:
+        await _discard_destination_events(
+            session, destination, [(row.event_origin_domain, row.event_id) for row in previous]
+        )
+    owner = await guild_authority_owner(session, settings, guild, for_update=False)
+    marker = await build_guild_authority_envelope(
+        session,
+        settings,
+        guild,
+        "guild.resync.required",
+        owner,
+        {"reason": "catch_up"},
+        context={
+            "guild_domain": settings.domain,
+            "guild_id": str(guild.id),
+            "snapshot_seq": str(max(seq, guild.next_event_seq - 1)),
+        },
+    )
+    await queue_event(session, settings, destination, marker, discover_destination=False)
+    return True
 
 
 async def queue_event(
@@ -894,7 +987,18 @@ async def queue_event(
     # They must remain durable even when an operator block has filled or paused
     # the ordinary destination queue.
     if event_type not in SECURITY_CRITICAL_GUILD_EVENTS and not durable_room_delete:
-        await enforce_queue_limits(session, destination)
+        if policy_held and await _queue_guild_catch_up(
+            session, settings, destination, envelope, held=True
+        ):
+            return
+        try:
+            await enforce_queue_limits(session, destination)
+        except FederationOutboxCapacityExceeded:
+            if not policy_held and await _queue_guild_catch_up(
+                session, settings, destination, envelope, held=False
+            ):
+                return
+            raise
     now = datetime.now(UTC)
     inserted = await session.scalar(
         pg_insert(FederationEvent)
