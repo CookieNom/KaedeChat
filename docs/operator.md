@@ -820,6 +820,59 @@ backend and repeat the preview. Never use application maintenance permission
 to delete or replace infrastructure. Provider-specific live qualification is
 required before relying on a configuration for production.
 
+### Removing a disposable infrastructure stack
+
+Use this procedure only for an authorized, dedicated test stack. Before
+provisioning, record the account, region, project, stack, existing resource
+IDs and free datastore space. Retain the encrypted Pulumi backend and
+decryption key until cleanup is verified. A failed apply can leave billable
+resources even if no inventory was exported.
+
+1. Stop test traffic. While the test cluster and its controllers are still
+   running, remove test Ingresses, load balancer Services and test claims.
+   Wait for cloud load balancers and disposable volumes to disappear. Check
+   retained volumes separately. On a shared cluster or existing bare-metal
+   host, stop here and reconcile only the test resources with its owner.
+2. Use the pinned Pulumi CLI and matching plugins, the same backend,
+   provider account and credentials as the test. Start in
+   `deploy/pulumi/platform` if used, then repeat in `deploy/pulumi/provision`.
+   Set `STACK` to the exact test stack and `CHECKPOINT` to a new private
+   file outside the project for each export.
+
+   ```sh
+   umask 077
+   pulumi stack --stack "$STACK" --show-urns --show-ids
+   pulumi stack export --stack "$STACK" --file "$CHECKPOINT"
+   ```
+
+3. Compare every ID with the provider console and the original inventory.
+   Stop on unknown resources, shared ownership or pending operations.
+   Resolve incomplete creates against the provider inventory before
+   proceeding. Platform command records do not uninstall K3s.
+4. For provisioned resources, remove provider deletion protection only on
+   the confirmed test IDs. Use the provider checks below. In each stack,
+   set `URN` to one confirmed protected resource at a time. Repeat the first
+   command for each such resource, including protected components.
+
+   ```sh
+   pulumi state unprotect --stack "$STACK" "$URN"
+   pulumi destroy --stack "$STACK" --preview-only
+   ```
+
+5. Review the entire deletion list. Run `pulumi destroy --stack "$STACK"`
+   interactively and confirm only if the list still matches. Keep the
+   checkpoint if a step fails. Repeat the inventory check and preview
+   before retrying. Verify the stack is empty and check the provider again
+   for resources missing from state. Never use a forced stack removal to
+   clear an unfinished cleanup.
+
+| Provider | Before deletion | Verify after deletion |
+| --- | --- | --- |
+| Proxmox VE | Disable Protection under Options for each test clone. Record the VM ID, boot and cloud-init volumes. Leave the source template protected. | Confirm the VM IDs and their disks are gone from the target datastore, compare free space with the baseline and release only test IP reservations. |
+| Hetzner Cloud | Disable deletion protection on the test servers and the newly created network. Preserve the supplied firewall and SSH key. | Check servers, subnets, network, volumes, load balancers and allocated Primary and Floating IPs. Release remaining test-only allocations after matching IDs. |
+| OpenStack | Check the project and region. Preserve the supplied network, image, key pair and security groups. | Check Nova servers, Neutron ports and floating IPs, Octavia load balancers and Cinder volumes and snapshots. |
+| AWS EKS | Disable deletion protection on the test cluster and wait for the update to finish. Preserve the supplied VPC, subnets, operator security group and creation role. | Check EKS, CloudFormation node stacks, Auto Scaling groups, instances, EBS volumes, load balancers, network interfaces, security group rules, IAM resources and any separately created NAT gateways and public IPs. |
+
 ## Kubernetes prerequisites
 
 [README step 3](../README.md#3-install-k3s) installs single-node K3s, which

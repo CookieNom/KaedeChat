@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"testing"
@@ -123,4 +124,25 @@ func TestLocalStackLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	preview()
+	// Rehearse the operator's manual cleanup against this temporary backend.
+	// No infrastructure program should run during the state-only teardown.
+	if err := os.WriteFile(filepath.Join(root, "Pulumi.yaml"), []byte("name: kaede-provision\nruntime: go\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(args ...string) {
+		t.Helper()
+		cmd := exec.CommandContext(ctx, cliPath, args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("local cleanup %s: %v %s", args[0], err, out)
+		}
+	}
+	run("stack", "export", "--stack", "local", "--file", "protected.json")
+	run("state", "unprotect", "--stack", "local", "--yes", "urn:pulumi:local::kaede-provision::test:local:Component::example")
+	run("destroy", "--stack", "local", "--preview-only")
+	run("destroy", "--stack", "local", "--yes")
+	info, err := stack.Info(ctx)
+	if err != nil || info.ResourceCount == nil || *info.ResourceCount != 0 {
+		t.Fatal("disposable stack still contains resources", err)
+	}
 }
