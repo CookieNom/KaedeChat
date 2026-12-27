@@ -1014,7 +1014,7 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     )
     subscription = GuildSubscription(mode="selective", warm={"10": 1})
     subscriber = "local.example"
-    member = True
+    member = SimpleNamespace(joined_at=datetime.fromtimestamp(0, UTC))
 
     async def get(model, key, **kwargs):
         if model is GuildMember:
@@ -1069,5 +1069,8 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     assert await deliver() == cold
     assert await deliver(poll) == cold
     assert await deliver(webhook) == cold
-    member = False
-    assert (await deliver(webhook))["content"] == {"original_type": "guild.message.create"}
+    member = None
+    departed = await deliver(webhook)
+    assert departed["content"] == {"original_type": "guild.message.create"}
+    member = SimpleNamespace(joined_at=datetime.now(UTC))
+    assert await deliver(webhook) == departed

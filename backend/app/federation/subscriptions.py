@@ -234,8 +234,9 @@ async def delivery_envelope(
         # Webhook execution can outlive its creator's membership. Subscribers
         # require a member author for a checkpoint. Keep a plain redaction
         # when that binding is no longer available.
-        member_author = not raw.get("webhook") or bool(
-            await session.get(
+        member_author = True
+        if raw.get("webhook"):
+            membership = await session.get(
                 GuildMember,
                 (
                     guild_id,
@@ -244,7 +245,13 @@ async def delivery_envelope(
                     raw.get("author_domain"),
                 ),
             )
-        )
+            # Gap fill can run after a later join. Current membership alone
+            # cannot prove the subscriber had a member at this sequence.
+            try:
+                created = datetime.fromisoformat(raw.get("created_at", ""))
+                member_author = membership is not None and membership.joined_at < created
+            except (TypeError, ValueError):
+                member_author = False
         if not raw.get("e2ee") and not content.get("e2ee_control") and member_author:
             notice["checkpoint"] = {key: raw[key] for key in CHECKPOINT_FIELDS if key in raw}
             notice["checkpoint"]["flags"] = (
