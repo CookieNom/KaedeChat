@@ -70,7 +70,7 @@ func (r Request) validateAddressing(nodes []Node) error {
 		return errors.New("choose dual stack with the installation ULA")
 	}
 	pods, services, _ := r.Networks()
-	if err := validateCIDRs(strings.Split(pods, ","), strings.Split(services, ","), pools); err != nil {
+	if err := validateCIDRs(strings.Split(pods, ","), strings.Split(services, ","), pools, true); err != nil {
 		return err
 	}
 	if !netip.MustParsePrefix(r.PodCIDR).Addr().Is4() || !netip.MustParsePrefix(r.ServiceCIDR).Addr().Is4() {

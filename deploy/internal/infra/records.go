@@ -306,13 +306,28 @@ func inventory(nodes []Node, ha, observed bool) error {
 	}
 	return nil
 }
-func validateCIDRs(pods, services, other []string) error {
+func privateRange(p netip.Prefix) bool {
+	for _, cidr := range []string{"10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7"} {
+		block := netip.MustParsePrefix(cidr)
+		if block.Contains(p.Addr()) && p.Bits() >= block.Bits() {
+			return true
+		}
+	}
+	return false
+}
+
+// Existing providers can assign service or pod space outside private
+// ranges. Only ranges allocated during bootstrap must be fully private.
+func validateCIDRs(pods, services, other []string, allocating bool) error {
 	var prefixes []netip.Prefix
 	for _, group := range [][]string{pods, services, other} {
 		for _, v := range group {
 			p, err := netip.ParsePrefix(v)
-			if err != nil || p.Masked() != p || !p.Addr().IsPrivate() {
-				return errors.New("use canonical private network ranges")
+			if err != nil || p.Masked() != p || p.String() != v || p.Addr().Is4In6() || !p.Addr().IsGlobalUnicast() {
+				return errors.New("use canonical unicast network ranges")
+			}
+			if allocating && !privateRange(p) {
+				return errors.New("use private network ranges for new allocations")
 			}
 			for _, existing := range prefixes {
 				if p.Overlaps(existing) {
@@ -523,7 +538,7 @@ func (i Input) cluster(check func(string, Status)) error {
 	if n == nil || len(n.Pods) == 0 || len(n.Services) == 0 || len(n.Families) == 0 || n.CNI == "" || n.Proxy == "" || !status(n.Policy) || !status(n.ClientIP) {
 		return errors.New("provide observed networking capabilities")
 	}
-	if err := validateCIDRs(n.Pods, n.Services, nil); err != nil {
+	if err := validateCIDRs(n.Pods, n.Services, nil, false); err != nil {
 		return err
 	}
 	for _, ip := range append(slices.Clone(n.Media), n.LoadBalancers...) {

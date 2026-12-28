@@ -227,6 +227,24 @@ func TestExistingCluster(t *testing.T) {
 	if err != nil || len(plan.Blockers) > 0 {
 		t.Fatalf("unexpected blockers %v, %v", err, plan.Blockers)
 	}
+	e.Network.Pods = []string{"100.64.0.0/16"}
+	e.Network.Services = []string{"34.118.224.0/20"}
+	if plan, err = in.Review(); err != nil || len(plan.Blockers) != 0 {
+		t.Fatal("refused existing provider ranges", err, plan.Blockers)
+	}
+	for _, bad := range []string{"100.64.0.0/24", "34.118.224.1/20", "127.0.0.0/8", "::ffff:10.0.0.0/120", "::/0"} {
+		e.Network.Services[0] = bad
+		if _, err = in.Review(); err == nil {
+			t.Fatal("accepted invalid service network", bad)
+		}
+	}
+	e.Network.Services[0] = "34.118.224.0/20"
+	for _, bad := range []string{"100.64.0.0/16", "34.118.224.0/20", "192.168.0.0/13"} {
+		bootstrap := Request{PodCIDR: "10.10.0.0/16", ServiceCIDR: bad}
+		if err = bootstrap.validateAddressing(nil); err == nil {
+			t.Fatal("allocated nonprivate service network", bad)
+		}
+	}
 	r.HA = true
 	if _, err = in.Review(); err == nil {
 		t.Fatal("accepted false HA")
