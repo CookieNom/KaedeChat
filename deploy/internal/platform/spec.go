@@ -210,19 +210,43 @@ func (s Spec) Prepare(original *config.Snapshot, namespace, uid string) (*config
 			return nil, errors.New("multi-node LiveKit requires separately qualified shared state")
 		}
 	}
-	if env["POSTGRES_PASSWORD"] == "" {
-		return nil, errors.New("missing database owner credential")
-	}
-	u, err := url.Parse(env["KAEDE_DATABASE_URL"])
-	if err != nil || u.User == nil || u.User.Username() != "kaede" || u.Path != "/kaede" || u.Scheme != "postgresql+asyncpg" || !slices.Contains([]string{"postgres", "kaede-pg-rw"}, u.Hostname()) {
-		return nil, errors.New("automatic CNPG bootstrap requires a new Kaede database")
-	}
-	if password, _ := u.User.Password(); password != env["POSTGRES_PASSWORD"] {
-		return nil, errors.New("database owner credential mismatch")
-	}
-	u.Host = "kaede-pg-rw:5432"
-	if err = draft.SetSecret("KAEDE_DATABASE_URL", u.String()); err != nil {
+	if err = useManagedDatabase(draft, env); err != nil {
 		return nil, err
 	}
 	return draft, nil
+}
+
+// ManagedCredentials reconstructs the exact runtime mounts while leaving
+// the portable configuration and archived credentials unchanged.
+func ManagedCredentials(original *config.Snapshot) (map[string]string, error) {
+	draft, err := original.Copy()
+	if err != nil {
+		return nil, err
+	}
+	env, err := draft.Environment()
+	if err != nil {
+		return nil, err
+	}
+	if err = useManagedDatabase(draft, env); err != nil {
+		return nil, err
+	}
+	return draft.Secrets, nil
+}
+
+func useManagedDatabase(draft *config.Snapshot, env map[string]string) error {
+	if env["POSTGRES_PASSWORD"] == "" {
+		return errors.New("missing database owner credential")
+	}
+	u, err := url.Parse(env["KAEDE_DATABASE_URL"])
+	if err != nil || u.User == nil || u.User.Username() != "kaede" || u.Path != "/kaede" || u.Scheme != "postgresql+asyncpg" || !slices.Contains([]string{"postgres", "kaede-pg-rw"}, u.Hostname()) {
+		return errors.New("automatic CNPG bootstrap requires a new Kaede database")
+	}
+	if password, _ := u.User.Password(); password != env["POSTGRES_PASSWORD"] {
+		return errors.New("database owner credential mismatch")
+	}
+	u.Host = "kaede-pg-rw:5432"
+	if err = draft.SetSecret("KAEDE_DATABASE_URL", u.String()); err != nil {
+		return err
+	}
+	return nil
 }

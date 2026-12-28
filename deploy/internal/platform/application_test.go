@@ -3,6 +3,7 @@ package platform
 import (
 	"encoding/base64"
 	"encoding/json"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -178,6 +179,10 @@ func TestSingleNodeCapacityInventory(t *testing.T) {
 	draft, err := spec.Prepare(s, "chat", "uid")
 	if err != nil {
 		t.Fatal(err)
+	}
+	mounted, err := ManagedCredentials(s)
+	if err != nil || !maps.Equal(mounted, draft.Secrets) || maps.Equal(mounted, s.Secrets) {
+		t.Fatal("backup must reproduce the managed mounts without rewriting the portable revision", err)
 	}
 	images := map[string]string{}
 	for _, name := range strings.Fields("postgres dragonfly garage backend frontend clamav caddy nginx cnpg-postgres") {

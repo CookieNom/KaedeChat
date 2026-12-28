@@ -1107,6 +1107,15 @@ and captures PostgreSQL, Dragonfly and the three private S3 buckets. Keep any
 external upload path or independent writers fenced throughout. Production
 requires a dedicated namespace and a pinned target. The temporary recovery
 Job needs access to the broker PVC and permission to read its snapshot files.
+
+For a single CloudNativePG instance with bundled Dragonfly, ordinary capture
+checks the primary pod and database owner before stopping writers. It takes
+a logical dump and rechecks the primary after streaming. A primary change
+invalidates the attempt. Keep the saved revision unchanged, including its
+original database URL. Rehearse recovery into an isolated bundled target.
+This path does not provide point-in-time restore, import into CloudNativePG,
+HA broker capture or a stopped handoff. Keep independent WAL backups.
+
 Ordinary backups require a running API and attempt to restart previously
 active workloads even if capture fails or you interrupt the command. Allow
 cleanup to finish. Community also requires the configured edge services to

@@ -22,6 +22,7 @@ type Target struct {
 }
 
 type Client struct {
+	capturePrimary   *databasePrimary
 	admit            func(context.Context, []byte) (admissionResult, error)
 	bindings         []binding
 	previousBindings []binding

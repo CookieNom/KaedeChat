@@ -32,6 +32,17 @@ func (c *Client) RecoveryExec(ctx context.Context, database bool, in io.Reader, 
 	target, container := "job/"+recoveryJob, "recovery"
 	if database {
 		target, container = "postgres-0", "postgres"
+		if primary := c.capturePrimary; primary != nil {
+			if in != nil || len(args) < 3 || args[0] != "pg_dump" || args[1] != "-U" || args[2] != "kaede" {
+				return errors.New("managed recovery target permits logical capture only")
+			}
+			if err := c.checkPrimary(ctx); err != nil {
+				return err
+			}
+			target = primary.Name
+			args = slices.Clone(args)
+			args[2] = "postgres"
+		}
 	}
 	base = append(base, target, "-c", container, "--")
 	cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
@@ -39,6 +50,9 @@ func (c *Client) RecoveryExec(ctx context.Context, database bool, in io.Reader, 
 	cmd.Stdout = out
 	if err := cmd.Run(); err != nil {
 		return errors.New("Kubernetes recovery stream failed")
+	}
+	if database && c.capturePrimary != nil {
+		return c.checkPrimary(ctx)
 	}
 	return nil
 }
@@ -147,8 +161,11 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 	data, err := c.run(ctx, nil, "get", "pods", "-o", "json")
 	var pods struct {
 		Items []struct {
-			Metadata struct{ Labels map[string]string }
-			Status   struct{ Phase string }
+			Metadata struct {
+				Name, UID string
+				Labels    map[string]string
+			}
+			Status struct{ Phase string }
 		}
 	}
 	if err != nil || json.Unmarshal(data, &pods) != nil {
@@ -156,6 +173,9 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 	}
 	for _, pod := range pods.Items {
 		if pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" || pod.Metadata.Labels["kaede-recovery"] == "true" {
+			continue
+		}
+		if primary := c.capturePrimary; primary != nil && pod.Metadata.Name == primary.Name && pod.Metadata.UID == primary.PodUID {
 			continue
 		}
 		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "grafana", "loki"}, pod.Metadata.Labels["app"]) {
@@ -196,10 +216,14 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 			return errors.New("cannot enumerate writers")
 		}
 		var api deployment
+		managed := false
 		var writers []deployment
 		for _, d := range list.Items {
 			if d.Metadata.Labels["app.kubernetes.io/part-of"] != "kaede" {
 				return errors.New("recovery needs a dedicated namespace")
+			}
+			if d.Metadata.Name == "cnpg-capacity" {
+				managed = true
 			}
 			if d.Metadata.Name == "api" {
 				api = d
@@ -207,6 +231,9 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 			if d.Spec.Replicas > 0 {
 				writers = append(writers, d)
 			}
+		}
+		if managed != (c.capturePrimary != nil) {
+			return errors.New("database topology differs from installed capacity reporter")
 		}
 		if ordinary && api.Spec.Replicas == 0 {
 			return errors.New("API already stopped, recover the installation before retrying or explicitly use --stay-stopped")
@@ -222,6 +249,14 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		for ref, raw := range live.Data {
 			if raw != base64.StdEncoding.EncodeToString([]byte(secrets[ref])) {
 				return errors.New("mounted credentials differ from saved revision")
+			}
+		}
+		if c.capturePrimary != nil {
+			if !ordinary {
+				return errors.New("managed database support is limited to ordinary capture")
+			}
+			if err = c.checkPrimary(op); err != nil {
+				return err
 			}
 		}
 		sort.Slice(writers, func(i, j int) bool {
