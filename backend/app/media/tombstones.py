@@ -263,6 +263,19 @@ async def historical_attachment_destinations_by_ref(
     return ledger_destinations | tombstone_destinations | outbox_destinations
 
 
+def _media_lock_key(attachment_id: int, attachment_domain: str) -> str:
+    return f"kaede-media-delete:{attachment_domain}:{attachment_id}"
+
+
+async def try_lock_media_tombstone_ref(
+    session: AsyncSession, attachment_id: int, attachment_domain: str
+) -> bool:
+    key = _media_lock_key(attachment_id, attachment_domain)
+    return bool(
+        await session.scalar(select(func.pg_try_advisory_xact_lock(func.hashtextextended(key, 0))))
+    )
+
+
 async def lock_media_tombstone_ref(
     session: AsyncSession,
     attachment_id: int,
@@ -271,7 +284,7 @@ async def lock_media_tombstone_ref(
     await session.scalar(
         select(
             func.pg_advisory_xact_lock(
-                func.hashtextextended(f"kaede-media-delete:{attachment_domain}:{attachment_id}", 0)
+                func.hashtextextended(_media_lock_key(attachment_id, attachment_domain), 0)
             )
         )
     )

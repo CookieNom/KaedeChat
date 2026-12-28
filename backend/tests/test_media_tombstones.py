@@ -1294,3 +1294,33 @@ async def test_remote_tombstone_purge_queues_every_cached_variant_for_storage_cl
     }
     session.commit.assert_awaited_once()
     drain.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_busy_attachment_does_not_hold_guild_behind_scan(postgres_schema) -> None:
+    import asyncio
+
+    from fastapi import HTTPException
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api.channels import _lock_mutation_attachment
+    from app.federation.terminal_rooms import lock_terminal_room
+
+    engine = postgres_schema.engine
+    async with (
+        AsyncSession(engine) as scanner,
+        AsyncSession(engine) as mutation,
+        AsyncSession(engine) as sender,
+    ):
+        await tombstones.lock_media_tombstone_ref(scanner, 77, LOCAL_DOMAIN)
+        await lock_terminal_room(mutation, "guild", 11, LOCAL_DOMAIN)
+        async with asyncio.timeout(5):
+            with pytest.raises(HTTPException) as busy:
+                await _lock_mutation_attachment(mutation, 77, LOCAL_DOMAIN)
+            assert busy.value.status_code == 503 and busy.value.headers["Retry-After"] == "2"
+            await mutation.rollback()
+            await lock_terminal_room(sender, "guild", 11, LOCAL_DOMAIN)
+            await sender.rollback()
+        await scanner.rollback()
+        await _lock_mutation_attachment(mutation, 77, LOCAL_DOMAIN)
+        assert not await tombstones.try_lock_media_tombstone_ref(scanner, 77, LOCAL_DOMAIN)

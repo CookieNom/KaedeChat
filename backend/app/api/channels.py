@@ -300,7 +300,11 @@ from app.federation.typing import (
 )
 from app.media.payloads import federation_attachment_payload
 from app.media.service import attachments_for_messages, discard_attachment, finalize_attachment
-from app.media.tombstones import lock_media_tombstone_ref, queue_terminal_attachment_tombstone
+from app.media.tombstones import (
+    lock_media_tombstone_ref,
+    queue_terminal_attachment_tombstone,
+    try_lock_media_tombstone_ref,
+)
 from app.safety.enforcement import ensure_message_mutable, protect_bound_attachments
 from app.tasks import (
     SET_LATEST_MESSAGE_SCRIPT,
@@ -7402,7 +7406,7 @@ async def edit_message(
             current_refs | prospective_attachment_refs,
             key=lambda item: (item[1], item[0]),
         ):
-            await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
+            await _lock_mutation_attachment(session, attachment_id, attachment_domain)
         current_attachments = list(
             await session.scalars(
                 select(Attachment)
@@ -8118,6 +8122,19 @@ async def edit_message(
     return result
 
 
+async def _lock_mutation_attachment(
+    session: AsyncSession, attachment_id: int, attachment_domain: str
+) -> None:
+    # Preserve room-before-media ordering without queuing every send in the
+    # guild behind a worker's object download, scan and derivative uploads.
+    if not await try_lock_media_tombstone_ref(session, attachment_id, attachment_domain):
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "ATTACHMENT_BUSY"},
+            headers={"Retry-After": "2"},
+        )
+
+
 async def lock_message_delete_access(
     session: AsyncSession,
     settings: Settings,
@@ -8170,7 +8187,7 @@ async def lock_message_delete_target(
     for attachment_id, attachment_domain in sorted(
         predelete_attachment_refs, key=lambda ref: (ref[1], ref[0])
     ):
-        await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
+        await _lock_mutation_attachment(session, attachment_id, attachment_domain)
     return await channel_message(session, settings, channel, message_id, for_update=True)
 
 
@@ -8440,7 +8457,7 @@ async def bulk_delete_messages(
     for attachment_id, attachment_domain in sorted(
         predelete_attachment_refs, key=lambda ref: (ref[1], ref[0])
     ):
-        await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
+        await _lock_mutation_attachment(session, attachment_id, attachment_domain)
     messages = list(
         await session.scalars(
             select(Message)
