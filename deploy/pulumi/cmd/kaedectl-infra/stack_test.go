@@ -10,6 +10,8 @@ import (
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
+	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
@@ -29,6 +31,24 @@ func TestEKSDependencies(t *testing.T) {
 		match := pattern.FindSubmatch(data)
 		if len(match) != 2 || string(match[1]) != version {
 			t.Fatalf("review EKS embedded %s SDK before release, expected %s", sdk, version)
+		}
+	}
+}
+
+// A cached inventory can pass address validation even after a VM changes IP.
+func TestVMInventoryRefresh(t *testing.T) {
+	for _, provider := range []string{"hcloud", "openstack", "proxmoxve"} {
+		preview, apply := planOptions("plan.json", infra.Request{Stage: "provision", Provider: provider})
+		var before optpreview.Options
+		var during optup.Options
+		for _, option := range preview {
+			option.ApplyOption(&before)
+		}
+		for _, option := range apply {
+			option.ApplyOption(&during)
+		}
+		if !before.Refresh || !during.Refresh {
+			t.Errorf("%s may use stale VM addresses during preview or apply", provider)
 		}
 	}
 }
@@ -96,7 +116,7 @@ func TestLocalStackLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := filepath.Join(root, "plan.json")
-	previewOptions, applyOptions := planOptions(plan, true)
+	previewOptions, applyOptions := planOptions(plan, infra.Request{Stage: "provision", Provider: "hcloud"})
 	preview := func() string {
 		t.Helper()
 		// Each helper invocation starts with a fresh workspace.

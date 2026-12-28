@@ -150,7 +150,7 @@ func execute(ctx context.Context) error {
 		return err
 	}
 	plan := filepath.Join(dir, "preview.json")
-	previewOptions, applyOptions := planOptions(plan, stage == "provision" && run.Input.Request.Provider == "proxmoxve")
+	previewOptions, applyOptions := planOptions(plan, run.Input.Request)
 	preview, err := stack.Preview(ctx, previewOptions...)
 	if err != nil {
 		return err
@@ -191,13 +191,13 @@ func execute(ctx context.Context) error {
 	return json.NewEncoder(os.Stdout).Encode(result)
 }
 
-// A late QEMU guest agent can leave addresses absent from the saved
-// outputs. Re-read provider state in both the reviewed and applied plan.
+// VM addresses can change outside Pulumi or appear after a guest agent starts.
+// Re-read provider state in both the reviewed and applied plan.
 // Refresh never bypasses the create/same-only gate or digest comparison.
-func planOptions(plan string, refresh bool) ([]optpreview.Option, []optup.Option) {
+func planOptions(plan string, request infra.Request) ([]optpreview.Option, []optup.Option) {
 	preview := []optpreview.Option{optpreview.Plan(plan), optpreview.SuppressOutputs(), optpreview.Color("never")}
 	apply := []optup.Option{optup.Plan(plan), optup.SuppressOutputs()}
-	if refresh {
+	if request.Stage == "provision" && request.Provider != "aws" {
 		preview = append(preview, optpreview.Refresh())
 		apply = append(apply, optup.Refresh())
 	}

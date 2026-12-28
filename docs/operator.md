@@ -1188,8 +1188,10 @@ clone request will return HTTP 403.
 Proxmox templates need a working QEMU guest agent.
 If apply succeeds but inventory verification fails, check
 the agent and assigned addresses on the existing VMs. Preview the same
-stack again. Proxmox previews and applies refresh provider state. Confirm
-that no duplicate clones are planned before approving the new digest.
+stack again. Proxmox, Hetzner Cloud and OpenStack refresh VM state during
+preview and apply. If a private address changed, reconcile it with the
+provider before retrying. Check that no duplicate machines are planned
+before approving a new digest.
 
 To interrupt a live plan or apply, press Ctrl-C once. On Linux the installer
 allows up to two minutes for the helper to stop. Cancellation can leave
