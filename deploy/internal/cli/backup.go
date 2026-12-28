@@ -40,11 +40,14 @@ func (o *options) backup() *cobra.Command {
 		}
 		return o.recoveryOutput(cmd, map[string]string{"recipient": recipient})
 	}}
-	var recipient, dir, identity, offsite, offsiteID, at, cluster string
+	var recipient, dir, identity, offsite, offsiteID, receiptKey, at, cluster string
 	var maintenance, stopped bool
 	create := &cobra.Command{Use: "create", Short: "Interrupt requests, drain writers and create an encrypted backup", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || !maintenance {
 			return errors.New("this stops traffic and writers until capture succeeds, confirm --maintenance --yes")
+		}
+		if offsite == "" && (receiptKey != "" || offsiteID != "") {
+			return errors.New("offsite pins require --offsite-dir")
 		}
 		path := dir
 		if path == "" {
@@ -64,7 +67,7 @@ func (o *options) backup() *cobra.Command {
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, backup.Offsite{Directory: offsite, Identity: offsiteID}, stopped, client)
+		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, backup.Offsite{Directory: offsite, Identity: offsiteID, ReceiptKey: receiptKey}, stopped, client)
 		if err != nil {
 			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
 		}
@@ -75,15 +78,23 @@ func (o *options) backup() *cobra.Command {
 	create.Flags().BoolVar(&maintenance, "maintenance", false, "accept the maintenance interruption")
 	create.Flags().BoolVar(&stopped, "stay-stopped", false, "keep writers stopped for a move or upgrade")
 	create.Flags().StringVar(&dir, "directory", "", "existing private archive directory")
+	create.Flags().StringVar(&receiptKey, "receipt-key", "", "expected offsite signing public key")
 	create.Flags().StringVar(&offsiteID, "offsite-id", "", "expected filesystem and directory identity recorded by backup schedule")
 	create.Flags().StringVar(&offsite, "offsite-dir", "", "copy into this existing independent mounted directory and verify read-back")
 	verify := &cobra.Command{Use: "verify ARCHIVE", Short: "Decrypt and verify all recovery components without restoring", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		r, err := backup.Verify(args[0], identity)
+		var r backup.Receipt
+		var err error
+		if cmd.Flags().Changed("receipt-key") {
+			r, err = backup.VerifySigned(args[0], identity, receiptKey)
+		} else {
+			r, err = backup.Verify(args[0], identity)
+		}
 		if err != nil {
 			return err
 		}
 		return o.recoveryOutput(cmd, r)
 	}}
+	verify.Flags().StringVar(&receiptKey, "receipt-key", "", "authenticate the adjacent .sig with the independently saved public key")
 	verify.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
 	list := &cobra.Command{Use: "list", Short: "List encrypted archives without decrypting them", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if dir == "" {
@@ -107,11 +118,22 @@ func (o *options) backup() *cobra.Command {
 		if (s.Config.Profile == "production") != (cluster != "") || s.Config.BackupRecipient == "" {
 			return errors.New("save backup.recipient and select --cluster for Production")
 		}
-		name, err := backup.Schedule(cmd.Context(), o.path, at, offsite, cluster)
+		target := backup.Offsite{Directory: offsite}
+		if offsite != "" {
+			target.ReceiptKey, err = backup.ReceiptPublicKey(o.path)
+			if err != nil {
+				return err
+			}
+		}
+		name, err := backup.Schedule(cmd.Context(), o.path, at, target, cluster)
 		if err != nil {
 			return err
 		}
-		return o.timerOutput(cmd, map[string]any{"timer": name, "maintenance": at}, true)
+		output := map[string]any{"timer": name, "maintenance": at}
+		if target.ReceiptKey != "" {
+			output["receipt_key"] = target.ReceiptKey
+		}
+		return o.timerOutput(cmd, output, true)
 	}}
 	schedule.Flags().StringVar(&cluster, "cluster", "", "pinned Production target JSON")
 	schedule.Flags().StringVar(&at, "at", "", "local time in HH:MM")

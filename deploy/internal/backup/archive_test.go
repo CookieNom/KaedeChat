@@ -61,7 +61,7 @@ func TestRecoverySet(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := Status{Started: time.Now()}
-	if err = status.finish(archive, receipt, Offsite{Directory: t.TempDir()}, nil); err == nil {
+	if err = status.finish(archive, &receipt, Offsite{Directory: t.TempDir()}, nil); err == nil {
 		t.Fatal("same filesystem counted as independent")
 	}
 	if health := Health(archive); health.State != "copy_failed" || health.Copied || health.SHA256 != receipt.SHA256 {
@@ -87,16 +87,33 @@ func TestRecoverySet(t *testing.T) {
 			t.Fatal(err)
 		}
 		target.Identity = id
-		if err = target.copy(receipt, archive); err != nil {
+		if err = status.finish(archive, &receipt, target, nil); err != nil {
 			t.Fatal(err)
 		}
 		if err = target.copy(receipt, archive); err == nil {
 			t.Fatal("overwrote independent copy")
 		}
-		report, err := Verify(filepath.Join(copies, "recovery.age"), key)
-		if err != nil || report.SHA256 != receipt.SHA256 {
+		copied := filepath.Join(copies, "recovery.age")
+		report, err := VerifySigned(copied, key, receipt.ReceiptKey)
+		if err != nil || report.SHA256 != receipt.SHA256 || !report.SenderVerified {
 			t.Fatal("independent recovery failed", err)
 		}
+		if _, err = VerifySigned(copied, key, strings.Repeat("0", 64)); err == nil {
+			t.Fatal("accepted wrong signing key")
+		}
+		// Someone with only the public age recipient can replace the archive
+		// with another well-formed encrypted set, but cannot sign its digest.
+		second, err := publish(filepath.Join(copies, "other.age"), recipient, m, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Rename(second.Path, copied); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = VerifySigned(copied, key, receipt.ReceiptKey); err == nil {
+			t.Fatal("accepted substituted valid archive")
+		}
+		target.ReceiptKey = receipt.ReceiptKey
 		target.Directory = filepath.Join(copies, "replacement")
 		if err = os.Mkdir(target.Directory, 0700); err != nil {
 			t.Fatal(err)

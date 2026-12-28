@@ -85,7 +85,7 @@ services:
 		receipt = Receipt{Path: filepath.Join(root, "set.age"), SHA256: fmt.Sprintf("%x", sha256.Sum256(body))}
 		return os.WriteFile(receipt.Path, body, 0600)
 	})
-	if err = status.finish(file, receipt, Offsite{}, err); err != nil {
+	if err = status.finish(file, &receipt, Offsite{}, err); err != nil {
 		t.Fatal(err)
 	}
 	saved := Health(file)

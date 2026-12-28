@@ -37,6 +37,8 @@ type Manifest struct {
 	Files       map[string]checksum `json:"files"`
 }
 type Receipt struct {
+	ReceiptKey      string   `json:"receipt_key,omitempty"`
+	SenderVerified  bool     `json:"sender_verified"`
 	RestartWarnings []string `json:"restart_warnings,omitempty"`
 	Path            string   `json:"path"`
 	SHA256          string   `json:"sha256"`

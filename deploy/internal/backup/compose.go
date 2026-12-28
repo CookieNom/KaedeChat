@@ -333,7 +333,7 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 	return err
 }
 
-func (state Status) finish(path string, receipt Receipt, offsite Offsite, result error) error {
+func (state Status) finish(path string, receipt *Receipt, offsite Offsite, result error) error {
 	state.RestartWarnings = receipt.RestartWarnings
 	state.State = "failed"
 	if result == nil {
@@ -342,7 +342,15 @@ func (state Status) finish(path string, receipt Receipt, offsite Offsite, result
 		now := time.Now().UTC()
 		state.Completed = &now
 		if offsite.Directory != "" || offsite.Identity != "" {
-			result = offsite.copy(receipt, path)
+			if offsite.ReceiptKey == "" {
+				offsite.ReceiptKey, result = ReceiptPublicKey(path)
+			}
+			if result == nil {
+				result = offsite.copy(*receipt, path)
+			}
+			if result == nil {
+				receipt.ReceiptKey = offsite.ReceiptKey
+			}
 			state.Copied = result == nil
 			if result != nil {
 				state.State = "copy_failed"
@@ -359,7 +367,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 		if err := state.record(path); err != nil {
 			return err
 		}
-		defer func() { result = state.finish(path, receipt, offsite, result) }()
+		defer func() { result = state.finish(path, &receipt, offsite, result) }()
 		d, err := config.ReadDeployment(path, false)
 		if err != nil || d == nil || d.Profile != s.Config.Profile || s.Revision != d.Revision {
 			return errors.New("select the matching deployed revision")

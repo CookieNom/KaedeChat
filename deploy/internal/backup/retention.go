@@ -16,8 +16,9 @@ import (
 )
 
 type Offsite struct {
-	Directory string
-	Identity  string
+	ReceiptKey string
+	Directory  string
+	Identity   string
 }
 
 func (o Offsite) check(source string) (uint64, string, error) {
@@ -113,7 +114,10 @@ func (o Offsite) copy(receipt Receipt, configPath string) error {
 	if err != nil || !os.SameFile(tempInfo, published) {
 		return errors.New("cannot confirm published offsite copy")
 	}
-	return nil
+	if _, _, err = o.check(configPath); err != nil {
+		return err
+	}
+	return signCopy(final, configPath, receipt.SHA256, o.ReceiptKey)
 }
 
 type Entry struct {
@@ -144,7 +148,7 @@ func List(dir string) ([]Entry, error) {
 	return items, nil
 }
 
-func Schedule(ctx context.Context, path, at, offsite, cluster string) (string, error) {
+func Schedule(ctx context.Context, path, at string, offsite Offsite, cluster string) (string, error) {
 	if runtime.GOOS != "linux" {
 		return "", errors.New("daily user timers require Linux systemd")
 	}
@@ -173,12 +177,12 @@ func Schedule(ctx context.Context, path, at, offsite, cluster string) (string, e
 		}
 		args = append(args, "--cluster", abs)
 	}
-	if offsite != "" {
-		_, id, err := (Offsite{Directory: offsite}).check(path)
+	if offsite.Directory != "" {
+		_, id, err := offsite.check(path)
 		if err != nil {
 			return "", err
 		}
-		args = append(args, "--offsite-dir", offsite, "--offsite-id", id)
+		args = append(args, "--offsite-dir", offsite.Directory, "--offsite-id", id, "--receipt-key", offsite.ReceiptKey)
 	}
 	for i, s := range args {
 		if strings.ContainsAny(s, "\r\n\x00") {

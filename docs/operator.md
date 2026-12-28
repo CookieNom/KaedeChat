@@ -1185,7 +1185,8 @@ while a destination can accept writes.
 ```sh
 kaedectl backup create --maintenance --yes --offsite-dir /mnt/independent
 kaedectl backup list
-kaedectl backup verify /mnt/independent/SET.age --identity /offline/kaede.agekey
+kaedectl backup verify /mnt/independent/SET.age --identity /offline/kaede.agekey \
+  --receipt-key PINNED_PUBLIC_KEY
 kaedectl restore /mnt/independent/SET.age --config /rehearsals/NEW/kaede.yaml \
   --identity /offline/kaede.agekey --sha256 TRUSTED_RECEIPT_HASH \
   --release /releases/release.json --server-version X.Y.Z --yes
@@ -1193,8 +1194,23 @@ kaedectl restore /mnt/independent/SET.age --config /rehearsals/NEW/kaede.yaml \
 
 Supply `--cluster /path/to/pinned-target.json` separately on capture and
 restore for each Kubernetes endpoint. Use a new namespace for restore. Omit
-the flag for a Community endpoint. Save the creation receipt separately so
-you can authenticate the encrypted file before trusting its contents.
+the flag for a Community endpoint.
+
+For offsite backups, save the public `receipt_key` from `backup create` or
+`backup schedule` separately from the backup store. Keep each `.age` file
+with its matching `.age.sig` and retain both filenames. The private signing
+seed stays in `.kaede/state/receipt.seed` on the management host. Scheduled
+jobs pin the key. After rebuilding a host, record its new public key and
+keep the old one for older archives.
+
+After host loss, run the verification command above with the saved public
+key. Check `sender_verified` is true, confirm the domain and capture time,
+then use the reported `sha256` for restore and cutover. A signature cannot
+tell you whether a newer backup is missing. Without the public key or for
+an older unsigned backup, compare the hash against a trusted creation
+receipt saved independently. A hash computed from the offsite file alone
+does not authenticate its source.
+
 Use an absolute offsite directory on a filesystem separate from both the
 configuration and the local archive. A missing mount or failed read-back
 leaves the local archive in place and reports `copy_failed`. Scheduled copies
