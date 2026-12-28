@@ -148,7 +148,15 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 						continue
 					}
 					switch pvc["claimName"] {
-					case "caddy-data", "rembg-models":
+					case "rembg-models":
+						if env["KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED"] == "true" {
+							// The operator seeds a separate shared claim. Never
+							// provision, replace or restore it as application data.
+							pvc["readOnly"] = true
+							continue
+						}
+						fallthrough
+					case "caddy-data":
 						delete(vol, "persistentVolumeClaim")
 						vol["emptyDir"] = object{}
 					default:

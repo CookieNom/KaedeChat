@@ -77,6 +77,9 @@ func TestHAInventory(t *testing.T) {
 	if err = s.SetScanner("clamav", "", 2); err != nil {
 		t.Fatal(err)
 	}
+	if err = s.Config.Set("settings.KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED", "true"); err != nil {
+		t.Fatal(err)
+	}
 	draft, err := spec.Prepare(s, "chat", "uid")
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +115,25 @@ func TestHAInventory(t *testing.T) {
 			t.Fatal("legacy stores still rendered")
 		}
 		switch kind {
+		case "PersistentVolumeClaim":
+			if name == "rembg-models" {
+				t.Fatal("claimed ownership of the externally seeded model volume")
+			}
 		case "Deployment":
 			spec := item["spec"].(object)
+			if name == "worker" {
+				pod := spec["template"].(object)["spec"].(object)
+				shared := false
+				for _, vol := range pod["volumes"].([]object) {
+					pvc, _ := vol["persistentVolumeClaim"].(object)
+					if pvc["claimName"] == "rembg-models" && pvc["readOnly"] == true {
+						shared = true
+					}
+				}
+				if !shared {
+					t.Fatal("HA worker lost its shared read-only model volume")
+				}
+			}
 			if name == "cnpg-capacity" {
 				pod := spec["template"].(object)["spec"].(object)
 				reporter := pod["containers"].([]object)[0]

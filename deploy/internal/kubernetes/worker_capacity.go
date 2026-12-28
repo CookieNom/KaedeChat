@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/big"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -107,10 +108,29 @@ func workerFits(nodes []observedItem, pool config.Pool, replicas int, sameNode b
 	return total >= int64(replicas) && (domain == "" || len(domains) >= 2)
 }
 
+func (c *Client) checkSharedModels(ctx context.Context) error {
+	if err := c.verify(ctx); err != nil {
+		return err
+	}
+	var claim struct {
+		Spec     struct{ AccessModes []string }
+		Status   struct{ Phase string }
+		Metadata struct{ DeletionTimestamp string }
+	}
+	ok, err := c.get(ctx, "persistentvolumeclaim", "rembg-models", &claim)
+	modes := claim.Spec.AccessModes
+	if err != nil || !ok || claim.Metadata.DeletionTimestamp != "" || claim.Status.Phase != "Bound" ||
+		(!slices.Contains(modes, "ReadOnlyMany") && !slices.Contains(modes, "ReadWriteMany")) {
+		return fmt.Errorf("HA background removal requires a preseeded, bound rembg-models claim with ReadOnlyMany or ReadWriteMany access")
+	}
+	return nil
+}
+
 // CheckWorkerCapacity runs against the desired inventory before writes.
 // Keep the existing namespace-only permission model for default workers.
 func (c *Client) CheckWorkerCapacity(ctx context.Context, cfg *config.Config, items []Object) error {
 	var nodes []observedItem
+	modelsChecked := false
 	for _, item := range items {
 		if item["kind"] != "Deployment" {
 			continue
@@ -121,6 +141,21 @@ func (c *Client) CheckWorkerCapacity(ctx context.Context, cfg *config.Config, it
 			pool = cfg.Workers[suffix]
 		} else if name != "worker" {
 			continue
+		}
+		spec := item["spec"].(Object)
+		pod := spec["template"].(Object)["spec"].(Object)
+		if !modelsChecked && cfg.Settings["KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED"] == "true" {
+			volumes, _ := pod["volumes"].([]Object)
+			for _, volume := range volumes {
+				claim, _ := volume["persistentVolumeClaim"].(Object)
+				if claim["claimName"] == "rembg-models" && claim["readOnly"] == true {
+					if err := c.checkSharedModels(ctx); err != nil {
+						return err
+					}
+					modelsChecked = true
+					break
+				}
+			}
 		}
 		if pool.Resources == nil && pool.Placement == nil {
 			continue
@@ -135,8 +170,6 @@ func (c *Client) CheckWorkerCapacity(ctx context.Context, cfg *config.Config, it
 				return fmt.Errorf("worker placement needs permission to list nodes: %w", err)
 			}
 		}
-		spec := item["spec"].(Object)
-		pod := spec["template"].(Object)["spec"].(Object)
 		domain := ""
 		if constraints, _ := pod["topologySpreadConstraints"].([]Object); len(constraints) > 0 {
 			domain, _ = constraints[0]["topologyKey"].(string)

@@ -195,11 +195,19 @@ Guild stickers go through the normal scanned media pipeline, bounded by
 `KAEDE_MEDIA_STICKER_LIMIT` (per guild) and `KAEDE_MEDIA_MAX_STICKER_BYTES`
 (per file). Cropping is always available and keeps GIF animation.
 
-Background removal loads an ONNX model and needs much more worker memory. To
-enable it, preseed the model into the worker's `rembg-models` volume (mounted
-at `/models/rembg`), size worker memory for it, then set
-`KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED=true`. Production workers must
-not download models at runtime.
+Background removal needs extra worker memory and a local copy of the
+Bria RMBG 2.0 ONNX model. Before enabling it, place the verified model at
+`/models/rembg/models/bria-rmbg/bria-rmbg.onnx` inside the worker's
+`rembg-models` volume. The flat path `/models/rembg/bria-rmbg.onnx` also
+works. Seed the volume separately. Workers mount it read-only and reject
+cutout requests if the file is missing. They never fetch the model.
+
+For HA, provision and seed a shared `rembg-models` claim in the application
+namespace before deployment. It must be Bound with `ReadOnlyMany` or
+`ReadWriteMany` access. The installer checks the claim and leaves its
+contents under your control. Verify the model is readable by UID 10001 on
+every eligible worker node. Set `KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED=true`
+before deployment and test a static sticker on each worker pool.
 
 ### Mobile push
 

@@ -1102,6 +1102,18 @@ def test_image_pipeline_emits_safe_metadata_and_preserves_animation(image_format
     assert derivatives[1].content == derivatives[2].content
 
 
+def test_sticker_missing_model_fails_offline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("REMBG_HOME", str(tmp_path))
+    monkeypatch.delenv("U2NET_HOME", raising=False)
+    source = io.BytesIO()
+    Image.new("RGB", (64, 64), "red").save(source, format="PNG")
+    with pytest.raises(MediaValidationError, match="background removal model is unavailable"):
+        image_derivatives(source.getvalue(), transform={"sticker": True, "remove_background": True})
+    assert not list(tmp_path.iterdir())
+
+
 def test_sticker_crop_preserves_animation_timing() -> None:
     import pyvips  # type: ignore[import-untyped]
 

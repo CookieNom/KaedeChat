@@ -186,7 +186,7 @@ func (b *builder) app(name, role string, pool config.Pool) {
 		env["MALLOC_ARENA_MAX"] = "2"
 		if catalog.Needs(pool.Roles, "background-removal") && vals["KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED"] == "true" {
 			env["REMBG_HOME"] = "/models/rembg"
-			b.volume(svc, "rembg-models", "/models/rembg")
+			b.volume(svc, "rembg-models", "/models/rembg:ro")
 		}
 	case "photodna":
 		svc["command"] = []string{"uvicorn", "app.media.scanner:app", "--host", "0.0.0.0", "--port", "8310", "--no-access-log"}

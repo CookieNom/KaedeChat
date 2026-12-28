@@ -130,7 +130,9 @@ func (r *renderer) application() {
 			}
 		case "worker":
 			if catalog.Needs(pool.Roles, "background-removal") {
-				w.mounts = append(w.mounts, pvc("models", "rembg-models", "/models/rembg"))
+				models := pvc("models", "rembg-models", "/models/rembg")
+				models.readonly = r.snapshot != nil && !r.Development && v["KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED"] == "true"
+				w.mounts = append(w.mounts, models)
 			}
 			maps.Copy(env, settings{"REMBG_HOME": "/models/rembg", "VIPS_CONCURRENCY": "2", "OPENBLAS_NUM_THREADS": "1", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1", "MALLOC_ARENA_MAX": "2"})
 			workers := "2"

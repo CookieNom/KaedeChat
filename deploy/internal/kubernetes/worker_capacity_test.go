@@ -1,11 +1,44 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"testing"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
+
+func TestSharedModelClaim(t *testing.T) {
+	client := Client{target: Target{ClusterUID: "uid", Namespace: "chat"}}
+	configured, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	configured.Config.Settings["KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED"] = "true"
+	volume := Object{"persistentVolumeClaim": Object{"claimName": "rembg-models", "readOnly": true}}
+	pod := Object{"volumes": []Object{volume}}
+	worker := Object{"kind": "Deployment", "metadata": Object{"name": "worker"}, "spec": Object{"template": Object{"spec": pod}}}
+	for _, tc := range []struct {
+		mode, phase string
+		ok          bool
+	}{
+		{"ReadWriteOnce", "Bound", false},
+		{"ReadOnlyMany", "Pending", false},
+		{"ReadOnlyMany", "Bound", true},
+		{"ReadWriteMany", "Bound", true},
+	} {
+		client.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+			if args[1] == "namespace" {
+				return []byte("uid"), nil
+			}
+			return json.Marshal(Object{"spec": Object{"accessModes": []string{tc.mode}}, "status": Object{"phase": tc.phase}})
+		}
+		err := client.CheckWorkerCapacity(context.Background(), configured.Config, []Object{worker})
+		if (err == nil) != tc.ok {
+			t.Fatal(tc, err)
+		}
+	}
+}
 
 func TestWorkerFits(t *testing.T) {
 	var node observedItem

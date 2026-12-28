@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
+import os
 import re
 import tempfile
 from collections.abc import AsyncIterable, AsyncIterator
@@ -485,6 +486,41 @@ def _fit_frame_to_square(
     return resized.embed(left, top, target, target, extend="background", background=background)
 
 
+def _remove_sticker_background(source: bytes) -> bytes:
+    home = os.environ.get("U2NET_HOME") or os.environ.get("REMBG_HOME")
+    if home:
+        root = legacy = Path(home).expanduser()
+    else:
+        data = os.environ.get("XDG_DATA_HOME")
+        root = Path(data) / "rembg" if data else Path.home() / ".rembg"
+        legacy = Path(data or "~").expanduser() / ".u2net"
+    candidates = (root / "models" / "bria-rmbg", root, legacy)
+    model = next((p for folder in candidates if (p := folder / "bria-rmbg.onnx").is_file()), None)
+    if model is None:
+        raise MediaValidationError("background removal model is unavailable")
+    try:
+        import onnxruntime as ort  # type: ignore[import-untyped]
+        from rembg import remove
+        from rembg.sessions.bria_rmbg import BriaRmBgSession
+
+        # rembg normally fetches missing weights. Even if the mount disappears
+        # between the check and loading, never fall back to a network request.
+        class LocalSession(BriaRmBgSession):  # type: ignore[misc]
+            @classmethod
+            def download_models(cls, *args: Any, **kwargs: Any) -> str:
+                return str(model)
+
+        options = ort.SessionOptions()
+        options.inter_op_num_threads = options.intra_op_num_threads = 1
+        session = LocalSession("bria-rmbg", options, providers=["CPUExecutionProvider"])
+        result = remove(source, session=session)
+    except Exception as exc:
+        raise MediaValidationError("background removal failed") from exc
+    if not isinstance(result, bytes):
+        raise MediaValidationError("background removal returned an invalid image")
+    return result
+
+
 def _render_image_derivatives(
     image: pyvips.Image,
     *,
@@ -556,18 +592,14 @@ def _render_image_derivatives(
                     "background removal is currently available for static stickers only"
                 )
             try:
-                from rembg import remove
-            except ImportError as exc:
-                raise MediaValidationError("background removal is unavailable") from exc
-            try:
                 source = image.write_to_buffer(".png", strip=True)
-                removed = remove(source)
-                if not isinstance(removed, bytes):
-                    raise TypeError("background remover returned a non-byte result")
+                removed = _remove_sticker_background(source)
                 image = pyvips.Image.new_from_buffer(removed, "", access="random", fail_on="error")
                 width = int(image.width)
                 height = int(image.height)
                 page_height = height
+            except MediaValidationError:
+                raise
             except (TypeError, ValueError, pyvips.Error) as exc:
                 raise MediaValidationError("background removal failed") from exc
     if (
