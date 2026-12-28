@@ -845,6 +845,42 @@ hosts with private routing and DNS to the VPC. The helper grants that
 group TCP 443 access to the private endpoint. For HA verify that the
 subnets cover at least three distinct availability zones.
 
+For VM provisioning, keep `version`, `stack` and `stage` from the example.
+Set both provider fields to the same ID, omit AWS fields including
+`observed.subnet_zones`, and use that provider's checks. Add a
+`request.resources` array with one entry per machine. For example, a
+Hetzner server might use the following entry.
+
+```json
+{
+  "name": "chat1",
+  "zone": "fsn1",
+  "user": "root",
+  "addresses": ["10.3.1.10"],
+  "disks": ["/dev/sda"],
+  "roles": ["server"]
+}
+```
+
+Replace the login, disk and address with the intended values. Verify them
+after provisioning. Use the following provider-specific request fields.
+
+- For `hcloud`, use a network zone as `region` (e.g. `eu-central`) and a
+  location as each node's `zone`. Supply `image` (e.g. `ubuntu-24.04`),
+  `size` (server type), an existing `ssh_key` name and the numeric ID of
+  an existing `firewall` as a string. The helper creates `network`
+  (e.g. `10.3.0.0/16`) and one subnet in `subnets` (e.g. `["10.3.1.0/24"]`).
+- For `openstack`, use the cloud's `region` (e.g. `RegionOne`) and a
+  compute availability zone per node (e.g. `nova`). Supply existing IDs for
+  `image`, `size` (flavor) and `network` (network UUID). Use existing names
+  for `ssh_key` (key pair) and `firewall` (security group). Choose a free
+  fixed address on that network. Omit `subnets` and `gateway`.
+- For `proxmoxve`, use an existing bridge as `network` (e.g. `vmbr0`),
+  `subnets` such as `["10.3.1.0/24"]` and `gateway` such as `10.3.1.1`.
+  Put the SSH public key without a comment in `ssh_key`. Omit `firewall`
+  and check the bridge and firewall rules separately. Include the clone
+  settings below.
+
 Run `kaedectl infra plan --input infrastructure.json`. Review bandwidth and
 service charges before using `--live`. The live preview also needs
 `--bundle DIR --release release.json --server-version X.Y.Z`. The bundle must

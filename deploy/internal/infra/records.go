@@ -453,9 +453,9 @@ func (i Input) Review() (Report, error) {
 	return result, nil
 }
 func (r Request) provision() error {
-	bad := errors.New("provide provider-specific resource identifiers, image, network and firewall")
+
 	if !name.MatchString(r.Region) {
-		return bad
+		return errors.New("provide request.region")
 	}
 	if r.Provider == "aws" {
 		if !regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/([a-zA-Z0-9+=,.@_-]+/)*[a-zA-Z0-9+=,.@_-]{1,64}$`).MatchString(r.EKSRole) ||
@@ -466,11 +466,11 @@ func (r Request) provision() error {
 			return errors.New("pin the EKS Kubernetes minor version and a matching regional node AMI")
 		}
 		if !strings.HasPrefix(r.Network, "vpc-") || !name.MatchString(r.Network) || !name.MatchString(r.Size) || len(r.Subnets) < 2 || !unique(r.Subnets) || len(r.Resources) != 0 {
-			return bad
+			return errors.New("check EKS network, size, subnets and empty resources")
 		}
 		for _, subnet := range r.Subnets {
 			if !strings.HasPrefix(subnet, "subnet-") || !name.MatchString(subnet) {
-				return bad
+				return errors.New("check each EKS subnets entry")
 			}
 		}
 		return nil
@@ -487,17 +487,34 @@ func (r Request) provision() error {
 		}
 	}
 	if !name.MatchString(r.Image) {
-		return bad
+		return errors.New("provide request.image")
+	}
+	if r.Provider != "proxmoxve" {
+		if !name.MatchString(r.Size) {
+			return errors.New("provide request.size")
+		}
+		if !name.MatchString(r.SSHKey) {
+			return errors.New("provide an existing key name in request.ssh_key")
+		}
+		if r.Gateway != "" {
+			return errors.New("omit request.gateway outside Proxmox")
+		}
 	}
 	switch r.Provider {
 	case "hcloud":
-		if !name.MatchString(r.Size) || !name.MatchString(r.SSHKey) || !regexp.MustCompile(`^[1-9][0-9]{0,8}$`).MatchString(r.Firewall) || len(r.Subnets) != 1 {
-			return bad
+		if !regexp.MustCompile(`^[1-9][0-9]{0,8}$`).MatchString(r.Firewall) {
+			return errors.New("request.firewall must be a numeric Hetzner firewall ID")
 		}
 		network, err := netip.ParsePrefix(r.Network)
-		subnet, err2 := netip.ParsePrefix(r.Subnets[0])
-		if err != nil || err2 != nil || !network.Addr().Is4() || network.Masked() != network || !network.Addr().IsPrivate() || !network.Contains(subnet.Addr()) || subnet.Masked() != subnet || network.Bits() >= subnet.Bits() {
-			return bad
+		if err != nil || !network.Addr().Is4() || network.Masked() != network || !privateRange(network) {
+			return errors.New("request.network must be a private IPv4 CIDR")
+		}
+		if len(r.Subnets) != 1 {
+			return errors.New("supply one Hetzner CIDR in request.subnets")
+		}
+		subnet, err := netip.ParsePrefix(r.Subnets[0])
+		if err != nil || !network.Contains(subnet.Addr()) || subnet.Masked() != subnet || network.Bits() >= subnet.Bits() {
+			return errors.New("request.subnets must be strictly inside the Hetzner network")
 		}
 		for _, node := range r.Resources {
 			if !subnet.Contains(netip.MustParseAddr(node.Addresses[0])) {
@@ -505,16 +522,37 @@ func (r Request) provision() error {
 			}
 		}
 	case "openstack":
-		if !name.MatchString(r.Size) || !name.MatchString(r.SSHKey) || !name.MatchString(r.Network) || !name.MatchString(r.Firewall) {
-			return bad
+		if !name.MatchString(r.Network) {
+			return errors.New("provide the OpenStack network ID in request.network")
+		}
+		if !name.MatchString(r.Firewall) {
+			return errors.New("provide a security group name in request.firewall")
+		}
+		if len(r.Subnets) > 0 {
+			return errors.New("omit request.subnets for OpenStack")
 		}
 	case "proxmoxve":
-		if !regexp.MustCompile(`^[1-9][0-9]{2,8}$`).MatchString(r.Image) || !ValidateKey(r.SSHKey) || !name.MatchString(r.Network) || len(r.Subnets) != 1 || !validIP(r.Gateway) {
-			return bad
+		if r.Firewall != "" {
+			return errors.New("omit request.firewall and configure the Proxmox firewall separately")
+		}
+		if !regexp.MustCompile(`^[1-9][0-9]{2,8}$`).MatchString(r.Image) {
+			return errors.New("request.image must be the numeric Proxmox template ID")
+		}
+		if !ValidateKey(r.SSHKey) {
+			return errors.New("request.ssh_key must be a public SSH key without a comment")
+		}
+		if !name.MatchString(r.Network) {
+			return errors.New("provide a bridge in request.network")
+		}
+		if len(r.Subnets) != 1 {
+			return errors.New("supply one Proxmox CIDR in request.subnets")
 		}
 		subnet, err := netip.ParsePrefix(r.Subnets[0])
-		if err != nil || !subnet.Addr().Is4() || subnet.Masked() != subnet || !subnet.Contains(netip.MustParseAddr(r.Gateway)) {
-			return bad
+		if err != nil || !subnet.Addr().Is4() || subnet.Masked() != subnet {
+			return errors.New("request.subnets must contain an IPv4 network")
+		}
+		if !validIP(r.Gateway) || !subnet.Contains(netip.MustParseAddr(r.Gateway)) {
+			return errors.New("request.gateway must be an IPv4 address inside the Proxmox subnet")
 		}
 		ids := map[int]bool{}
 		for _, node := range r.Resources {
@@ -523,8 +561,8 @@ func (r Request) provision() error {
 			}
 			ids[node.VMID] = true
 
-			if !subnet.Contains(netip.MustParseAddr(node.Addresses[0])) {
-				return errors.New("node IP outside Proxmox subnet")
+			if node.Addresses[0] == r.Gateway || !subnet.Contains(netip.MustParseAddr(node.Addresses[0])) {
+				return errors.New("use a Proxmox node address inside the subnet distinct from request.gateway")
 			}
 		}
 	}

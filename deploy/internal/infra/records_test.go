@@ -45,6 +45,7 @@ func setup(t *testing.T, id, stage string) Input {
 	}
 	switch id {
 	case "proxmoxve":
+		r.Firewall = ""
 		r.Size = ""
 		if stage == "provision" {
 			r.Resources[0].VMID = 201
@@ -306,5 +307,32 @@ func TestDualStackProposal(t *testing.T) {
 		if err = r.validateAddressing(nil); err == nil {
 			t.Fatal("overlap accepted")
 		}
+	}
+}
+
+func TestProvisionFieldErrors(t *testing.T) {
+	for _, id := range []string{"hcloud", "openstack", "proxmoxve"} {
+		t.Run(id, func(t *testing.T) {
+			in := setup(t, id, "provision")
+			r := in.Request
+			fields := map[string]*string{"region": &r.Region, "network": &r.Network, "ssh_key": &r.SSHKey, "firewall": &r.Firewall}
+			if id == "proxmoxve" {
+				fields["gateway"] = &r.Gateway
+			} else {
+				fields["size"] = &r.Size
+			}
+			for field, value := range fields {
+				orig := *value
+				*value = "invalid value"
+				if err := r.provision(); err == nil || !strings.Contains(err.Error(), "request."+field) {
+					t.Errorf("missing %s diagnostic: %v", field, err)
+				}
+				*value = orig
+			}
+			r.Subnets = []string{"invalid"}
+			if err := r.provision(); err == nil || !strings.Contains(err.Error(), "request.subnets") {
+				t.Errorf("missing subnets diagnostic: %v", err)
+			}
+		})
 	}
 }
