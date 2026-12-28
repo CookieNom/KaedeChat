@@ -21,6 +21,8 @@ type observedItem struct {
 		Labels          map[string]string
 	}
 	Spec struct {
+		Unschedulable   bool
+		Taints          []struct{ Key, Value, Effect string }
 		PodCIDRs, CIDRs []string
 		Listeners       []struct{ Name, Protocol string }
 		Template        struct {
@@ -29,6 +31,7 @@ type observedItem struct {
 	}
 	AllowVolumeExpansion bool
 	Status               struct {
+		Allocatable  map[string]string
 		Conditions   []struct{ Type, Status string }
 		LoadBalancer struct{ Ingress []struct{ IP string } }
 	}

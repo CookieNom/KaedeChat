@@ -235,6 +235,9 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	}
 	sort.Strings(plan.Services)
 	if client != nil {
+		if err := client.CheckWorkerCapacity(ctx, s.Config, items); err != nil {
+			return plan, err
+		}
 		installed, err := client.Release(ctx)
 		if err != nil {
 			return plan, err

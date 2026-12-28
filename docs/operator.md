@@ -398,6 +398,12 @@ or `NoExecute`. Review the assignment with `kaedectl plan`. Keep the
 current volume's node eligible for rolling updates of a worker that uses
 the single-writer model cache.
 
+With custom placement or resources, `plan --cluster` and `deploy` need
+permission to list nodes. They check each pool against the total allocatable
+CPU, memory and temporary storage of eligible Ready nodes. This is an upper
+bound. Allow for other workloads, competing pools, storage topology and
+rolling replacements when estimating available space.
+
 Run `kaede worker-status` inside the API container. It reports live consumer
 counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
