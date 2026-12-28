@@ -119,6 +119,9 @@ func TestHAInventory(t *testing.T) {
 					}
 				}
 			}
+			if (name == "worker" || name == "caddy") && spec["template"].(object)["spec"].(object)["affinity"] != nil {
+				t.Fatal("HA workloads cannot require co-location")
+			}
 			if name == "scheduler" && spec["replicas"] != 1 {
 				t.Fatal("duplicate scheduler")
 			}
@@ -201,6 +204,14 @@ func TestSingleNodeCapacityInventory(t *testing.T) {
 	for _, item := range items {
 		name := item["metadata"].(object)["name"]
 		switch {
+		case (name == "worker" || name == "caddy") && item["kind"] == "Deployment":
+			spec := item["spec"].(object)
+			pod := spec["template"].(object)["spec"].(object)
+			term := pod["affinity"].(object)["podAffinity"].(object)["requiredDuringSchedulingIgnoredDuringExecution"].([]object)[0]
+			match := term["labelSelector"].(object)["matchLabels"].(object)
+			if term["topologyKey"] != "kubernetes.io/hostname" || match["app"] != name {
+				t.Fatal("RWO consumer can surge on a different node", name)
+			}
 		case name == "cnpg-capacity" && item["kind"] == "Deployment":
 			pod := item["spec"].(object)["template"].(object)["spec"].(object)
 			reporter = pod["containers"].([]object)[0]["env"].([]object)[0]["value"] == "1"

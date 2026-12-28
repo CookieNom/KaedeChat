@@ -341,6 +341,11 @@ pool consumes the roles listed in its `workers` entry. Give the `video` pool
 enough scratch space for its concurrent encodes. Only `push` workers need
 relay provider keys. Keep one scheduler running.
 
+On managed single-instance deployments, reserve space on the current node
+for a replacement worker and Caddy pod during rolling updates. Each new pod
+shares its predecessor's node while both use the same single-node volume.
+HA uses separate temporary caches and spreads replicas across domains.
+
 Run `kaede worker-status` inside the API container. It reports live consumer
 counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler

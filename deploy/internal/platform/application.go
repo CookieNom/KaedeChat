@@ -122,6 +122,24 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 				pod["nodeSelector"] = object{"kaede.media": "true"}
 			}
 			replicated := name == "edge-limits" || name == "api" || name == "caddy" || name == "frontend" || name == "gateway" || name == "worker" || strings.HasPrefix(name, "worker-") || name == "clamav" || name == "photodna"
+			if !r.HA && kind == "Deployment" {
+				// A surge Pod must attach the RWO claim on its current
+				// node. Each claim has one consumer Deployment. Kubernetes
+				// permits the first self-matching Pod on an eligible node.
+				volumes, _ := pod["volumes"].([]object)
+				for _, vol := range volumes {
+					claim, _ := vol["persistentVolumeClaim"].(object)
+					if claim["claimName"] == "rembg-models" || claim["claimName"] == "caddy-data" {
+						pod["affinity"] = object{"podAffinity": object{
+							"requiredDuringSchedulingIgnoredDuringExecution": []object{{
+								"topologyKey":   "kubernetes.io/hostname",
+								"labelSelector": spec["selector"],
+							}},
+						}}
+						break
+					}
+				}
+			}
 			if replicated && r.HA {
 				volumes, _ := pod["volumes"].([]object)
 				for _, vol := range volumes {
