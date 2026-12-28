@@ -2782,6 +2782,22 @@ charges, not average message length:
 | Attachment metadata | 4 KiB |
 | Member | 4 KiB |
 
+[Selective and proxy delivery](kaede-fed-v1.md#53-optional-guild-delivery)
+can reduce network traffic while using much of the same replica budget.
+Each metadata-only checkpoint still costs at least 4 KiB for its message
+row and 2 KiB for its projection. Allow at least 586 MiB for 100,000
+such checkpoints before counting other rows. Check `kaede replica-usage`
+before adding a busy guild. Choose its delivery mode before the first
+local member joins.
+
+When reconnecting many channels, stagger history requests and respect
+`retry_after_ms` on a 503 or `history_page_retry_after_ms` on a partial
+page. Each API process shares four outbound interactive federation slots
+across peers, including joins and moderation. A busy process can report
+unavailable history even when the home server is healthy. Verify with a
+single channel after the retry interval. During a peer outage, retained
+messages remain readable. Checkpoints alone cannot supply message bodies.
+
 When a change crosses a limit, the oldest replaceable remote messages in that
 guild are evicted locally, aiming for 5% headroom. Local messages, pins,
 bookmarks and thread starters are kept. Bulk imports skip evicted ranges
