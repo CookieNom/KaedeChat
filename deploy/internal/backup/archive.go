@@ -96,7 +96,7 @@ func writeSet(out io.Writer, recipient string, m *Manifest, sources map[string]p
 		}
 		r, w := io.Pipe()
 		result := make(chan error, 1)
-		go func(write producer) { result <- write(w); _ = w.Close() }(sources[name])
+		go func(write producer) { result <- checkedComponent(name, w, write); _ = w.Close() }(sources[name])
 		h := sha256.New()
 		var size int64
 		for i := 0; ; i++ {
@@ -224,16 +224,22 @@ func readSet(path, identity, dest string) (opened, error) {
 		}
 		digest := sha256.New()
 		var n int64
-		for i := 0; err == nil && hdr.Name == fmt.Sprintf("%s/%08d", name, i); i++ {
-			if hdr.Typeflag != tar.TypeReg || hdr.Size <= 0 || hdr.Size > block || ((name == "kaede.yaml" || name == "credentials.json") && n+hdr.Size > 32<<20) {
-				return out, invalid
+		readErr := checkedComponent(name, io.MultiWriter(dst, digest), func(output io.Writer) error {
+			for i := 0; err == nil && hdr.Name == fmt.Sprintf("%s/%08d", name, i); i++ {
+				if hdr.Typeflag != tar.TypeReg || hdr.Size <= 0 || hdr.Size > block || ((name == "kaede.yaml" || name == "credentials.json") && n+hdr.Size > 32<<20) {
+					return invalid
+				}
+				amount, e := io.Copy(output, tr)
+				if e != nil || amount != hdr.Size {
+					return invalid
+				}
+				n += amount
+				hdr, err = tr.Next()
 			}
-			amount, e := io.Copy(io.MultiWriter(dst, digest), tr)
-			if e != nil || amount != hdr.Size {
-				return out, invalid
-			}
-			n += amount
-			hdr, err = tr.Next()
+			return nil
+		})
+		if readErr != nil {
+			return out, readErr
 		}
 		if n == 0 {
 			return out, invalid

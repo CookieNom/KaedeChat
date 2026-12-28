@@ -14,6 +14,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/backupstream"
 )
 
 const recoveryJob = "kaede-recovery"
@@ -45,11 +47,22 @@ func (c *Client) RecoveryExec(ctx context.Context, database bool, in io.Reader, 
 		}
 	}
 	base = append(base, target, "-c", container, "--")
-	cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
-	cmd.Stdin = in
-	cmd.Stdout = out
-	if err := cmd.Run(); err != nil {
-		return errors.New("Kubernetes recovery stream failed")
+	run := func(output io.Writer) error {
+		cmd := exec.CommandContext(ctx, "kubectl", append(base, args...)...)
+		cmd.Stdin = in
+		cmd.Stdout = output
+		if err := cmd.Run(); err != nil {
+			return errors.New("Kubernetes recovery stream failed")
+		}
+		return nil
+	}
+	if database && len(args) > 0 && args[0] == "pg_dump" {
+		args = backupstream.Dump(args)
+		if err := backupstream.Receive(out, run); err != nil {
+			return err
+		}
+	} else if err := run(out); err != nil {
+		return err
 	}
 	if database && c.capturePrimary != nil {
 		return c.checkPrimary(ctx)

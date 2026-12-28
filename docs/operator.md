@@ -1155,6 +1155,13 @@ external upload path or independent writers fenced throughout. Production
 requires a dedicated namespace and a pinned target. The temporary recovery
 Job needs access to the broker PVC and permission to read its snapshot files.
 
+Capture checks each data stream against a byte count and SHA-256 sent by its
+producer. Capture and `backup verify` both check PostgreSQL 16 custom dump
+entries and compressed blocks, broker tar entries and queue metadata, and
+the object sizes, digests and bucket end markers. These checks cannot prove
+that a broker can load its snapshots or that the application can read every
+referenced object. Run an isolated restore before relying on a recovery set.
+
 For a single CloudNativePG instance with bundled Dragonfly, ordinary capture
 checks the primary pod and database owner before stopping writers. It takes
 a logical dump and rechecks the primary after streaming. A primary change

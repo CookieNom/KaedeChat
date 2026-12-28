@@ -16,6 +16,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
+	"github.com/CookieNom/KaedeChat/deploy/internal/backupstream"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -235,7 +236,16 @@ type adapter interface {
 }
 
 func (p project) database(in io.Reader, out io.Writer, args ...string) error {
+	if args[0] == "pg_dump" {
+		return backupstream.Receive(out, func(w io.Writer) error {
+			return p.run("pg_dump", nil, w, append([]string{"exec", "-T", "postgres"}, backupstream.Dump(args)...)...)
+		})
+	}
 	return p.run(args[0], in, out, append([]string{"exec", "-T", "postgres"}, args...)...)
+}
+
+func captureTransfer(p adapter, step string, out io.Writer) error {
+	return backupstream.Receive(out, func(w io.Writer) error { return p.transfer(step, nil, w) })
 }
 
 type cluster struct {
@@ -398,9 +408,9 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				"postgres.dump": func(w io.Writer) error {
 					return p.database(nil, w, "pg_dump", "-U", "kaede", "-d", "kaede", "--format=custom", "--no-owner", "--no-acl")
 				},
-				"dragonfly.tar": func(w io.Writer) error { return p.transfer("save-broker", nil, w) },
+				"dragonfly.tar": func(w io.Writer) error { return captureTransfer(p, "save-broker", w) },
 				"objects.bin": func(w io.Writer) error {
-					if err := p.transfer("objects", nil, w); err != nil {
+					if err := captureTransfer(p, "objects", w); err != nil {
 						return err
 					}
 					return p.checkStopped()

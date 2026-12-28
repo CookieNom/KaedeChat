@@ -80,7 +80,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	checked(err)
 	report, err := Verify(archive, identity)
 	checked(err)
-	if rec.SHA256 != report.SHA256 {
+	if rec.SHA256 != report.SHA256 || !report.Manifest.StayStopped {
 		t.Fatal("archive read-back mismatch")
 	}
 	if os.Getenv("KAEDE_REHEARSAL_LEGACY") == "1" {

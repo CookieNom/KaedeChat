@@ -38,9 +38,9 @@ func TestRecoverySet(t *testing.T) {
 	inputs := map[string]producer{
 		"kaede.yaml":       bytesSource(cfg),
 		"credentials.json": bytesSource(creds),
-		"postgres.dump":    bytesSource(append([]byte("PGDMP"), bytes.Repeat([]byte("a"), block+1)...)),
-		"dragonfly.tar":    bytesSource([]byte("broker")),
-		"objects.bin":      bytesSource([]byte("private data")),
+		"postgres.dump":    bytesSource(fixtureDump(t)),
+		"dragonfly.tar":    bytesSource(fixtureBroker(t)),
+		"objects.bin":      bytesSource(fixtureObjects()),
 	}
 	archive := filepath.Join(dir, "recovery.age")
 	m := Manifest{Domain: snapshot.Config.Domain, Created: time.Now().UTC(), Deployment: config.Deployment{Profile: "community", Version: "local", Digest: "release", Revision: "revision"}}
@@ -68,7 +68,7 @@ func TestRecoverySet(t *testing.T) {
 		t.Fatal(health)
 	}
 	report, err := Verify(archive, key)
-	if err != nil || report.SHA256 != receipt.SHA256 || report.Manifest.Files["postgres.dump"].Bytes != block+6 {
+	if err != nil || report.SHA256 != receipt.SHA256 || report.Manifest.Files["objects.bin"].Bytes <= block {
 		t.Fatal("invalid recovery", err)
 	}
 	t.Run("independent filesystem", func(t *testing.T) {
@@ -163,6 +163,15 @@ func TestRecoverySet(t *testing.T) {
 			t.Fatal("accepted modified recovery set")
 		}
 	}
+	inputs["postgres.dump"] = bytesSource([]byte("TRUNCATED"))
+	short := filepath.Join(dir, "short.age")
+	if _, err = publish(short, recipient, m, inputs); err == nil {
+		t.Fatal("published a truncated database dump")
+	}
+	if _, err = os.Stat(short); !os.IsNotExist(err) {
+		t.Fatal("exposed short dump")
+	}
+	inputs["postgres.dump"] = bytesSource(fixtureDump(t))
 	inputs["objects.bin"] = func(w io.Writer) error { _, _ = w.Write([]byte("partial")); return io.ErrUnexpectedEOF }
 	incomplete := filepath.Join(dir, "incomplete.age")
 	if _, err = publish(incomplete, recipient, m, inputs); err == nil {

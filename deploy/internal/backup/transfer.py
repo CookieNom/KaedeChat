@@ -320,6 +320,24 @@ def recovery_proof():
     output.write(proof.hexdigest().encode())
 
 
+class Capture:
+    def __init__(self):
+        self.size = 0
+        self.digest = hashlib.sha256()
+
+    def write(self, data):
+        self.size += len(data)
+        self.digest.update(data)
+        return sys.stdout.buffer.write(data)
+
+    def finish(self):
+        trailer = f"{self.size:020d}{self.digest.hexdigest()}"
+        sys.stdout.buffer.write(trailer.encode("ascii"))
+
+
+if mode in {"objects", "save-broker"}:
+    output = Capture()
+
 if mode == "proof":
     recovery_proof()
 elif mode in {"drain", "verify"}:
@@ -331,3 +349,6 @@ elif mode in {"objects", "load-objects"}:
         (objects if mode == "objects" else load_objects)(client)
 else:
     raise ValueError("unexpected recovery operation")
+
+if isinstance(output, Capture):
+    output.finish()

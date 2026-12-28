@@ -219,7 +219,7 @@ func ConvertLegacy(ctx context.Context, dir, projectName, destination, recipient
 		"postgres.dump": func(w io.Writer) error {
 			return p.database(nil, w, "pg_dump", "-U", "kaede", "-d", "kaede", "-Fc", "--no-owner", "--no-acl")
 		},
-		"dragonfly.tar": func(w io.Writer) error { return p.transfer("save-broker", nil, w) },
-		"objects.bin":   func(w io.Writer) error { return p.transfer("objects", nil, w) },
+		"dragonfly.tar": func(w io.Writer) error { return captureTransfer(p, "save-broker", w) },
+		"objects.bin":   func(w io.Writer) error { return captureTransfer(p, "objects", w) },
 	})
 }
