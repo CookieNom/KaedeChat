@@ -699,6 +699,13 @@ integrations. Saving creates `kaede.yaml`, `kaede.schema.json` and a private
 `.kaede/` directory. Keep these together and protect backups of the entire
 directory. Services change only through a separate deployment.
 
+For Community **Public HTTPS**, point DNS directly at the host and allow
+ports 80 and 443. Set Cloudflare records to **DNS only**. Built-in HTTPS
+uses the connecting address for rate limits, so visitors behind one proxy
+share a limit of 20 gateway connections. To keep Cloudflare proxying,
+choose **Existing trusted proxy on this host** and configure
+[visitor addresses in nginx](#behind-cloudflare).
+
 After editing `kaede.yaml` directly, run `kaedectl config save --dry-run`
 to validate the changes. Run `kaedectl config save --yes` to record the
 revision, then review `kaedectl plan` with your usual target and release

@@ -187,7 +187,7 @@ func (w *wizard) section(s *config.Snapshot, i int) error {
 		if c.PublicTLS {
 			current = "Public HTTPS"
 		}
-		choice, err := w.Choose(title, c.Domain+" identifies your installation. Current route   "+current, "Existing trusted proxy on this host", "Public HTTPS on ports 80 and 443", "Back")
+		choice, err := w.Choose(title, c.Domain+"\nCurrent route   "+current+"\nFor public HTTPS, use DNS only.\nTurn off Cloudflare proxying.", "Existing trusted proxy on this host", "Public HTTPS on ports 80 and 443", "Back")
 		if err != nil {
 			return err
 		}
