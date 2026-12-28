@@ -243,3 +243,27 @@ func TestCommandApprovalBindsInventoryAndScriptAcrossReencryption(t *testing.T) 
 		t.Fatal("unrelated secret ignored")
 	}
 }
+
+func TestStackApprovalIgnoresOnlyEncryptedExportPredictions(t *testing.T) {
+	digest := func(diff, field, ciphertext string) string {
+		t.Helper()
+		goal := map[string]any{"type": "pulumi:pulumi:Stack", diff: map[string]any{
+			"adds": map[string]any{field: map[string]any{res.SigKey: res.SecretSig, "ciphertext": ciphertext}},
+		}}
+		plan, _ := json.Marshal(map[string]any{"resourcePlans": map[string]any{"stack": map[string]any{"goal": goal, "steps": []string{"create"}}}})
+		d, err := reviewPlan(plan, "inventory", "backend", "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	for _, field := range []string{"inventory", "connection", "other"} {
+		if digest("inputDiff", field, "one") == digest("inputDiff", field, "two") {
+			t.Fatalf("ignored stack input %s", field)
+		}
+		stable := digest("outputDiff", field, "one") == digest("outputDiff", field, "two")
+		if stable != (field != "other") {
+			t.Fatalf("unexpected handling of stack export %s", field)
+		}
+	}
+}

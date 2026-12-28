@@ -76,6 +76,9 @@ func TestLocalStackLifecycle(t *testing.T) {
 		t.Setenv("PULUMI_IGNORE_AMBIENT_PLUGINS", "true")
 	}
 	program := func(ctx *p.Context) error {
+		// Provisioning exports encrypted routing details on every preview.
+		ctx.Export("inventory", p.ToSecret(p.String("fixture-inventory")))
+		ctx.Export("connection", p.ToSecret(p.String("fixture-connection")))
 		if plugin != "" {
 			if err := ctx.RegisterResourceTransform(eksKubernetesProvider); err != nil {
 				return err
@@ -104,6 +107,9 @@ func TestLocalStackLifecycle(t *testing.T) {
 		if err := prepareStack(ctx, &s); err != nil {
 			t.Fatal(err)
 		}
+		// The helper applies the final preview in its own workspace. A new
+		// stack has no saved deployment to share its encryption settings.
+		stack = s
 		preview, err := s.Preview(ctx, previewOptions...)
 		if err != nil {
 			t.Fatal(err)

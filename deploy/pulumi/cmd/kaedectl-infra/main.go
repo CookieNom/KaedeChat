@@ -296,6 +296,14 @@ func reviewPlan(raw []byte, digest, backend, release string) (string, error) {
 		if !strings.HasPrefix(string(res.Goal.Type), "pulumi:") && !res.Goal.Protect {
 			return "", invalid
 		}
+		// Pulumi repeats the encrypted stack exports in goal.outputDiff as
+		// well as state. They are predictions, never provisioning inputs.
+		if res.Goal.Type == "pulumi:pulumi:Stack" {
+			for _, field := range []string{"inventory", "connection"} {
+				normalizePreviewSecret(res.Goal.OutputDiff.Adds[field])
+				normalizePreviewSecret(res.Goal.OutputDiff.Updates[field])
+			}
+		}
 		// The command provider marks connection inputs secret, giving the
 		// same host a fresh ciphertext on every preview. The request digest
 		// already binds the entire inventory (including user and host key).
@@ -308,11 +316,7 @@ func reviewPlan(raw []byte, digest, backend, release string) (string, error) {
 				if field == "stdin" && !strings.HasPrefix(res.Goal.Name, "join-") {
 					continue
 				}
-				envelope, _ := adds[field].(map[string]any)
-				ciphertext, _ := envelope["ciphertext"].(string)
-				if len(envelope) == 2 && envelope[resprop.SigKey] == resprop.SecretSig && ciphertext != "" {
-					envelope["ciphertext"] = ""
-				}
+				normalizePreviewSecret(adds[field])
 			}
 		}
 		res.Seed = nil
@@ -324,4 +328,12 @@ func reviewPlan(raw []byte, digest, backend, release string) (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%x", sha256.Sum256(data)), nil
+}
+
+func normalizePreviewSecret(value any) {
+	envelope, _ := value.(map[string]any)
+	ciphertext, _ := envelope["ciphertext"].(string)
+	if len(envelope) == 2 && envelope[resprop.SigKey] == resprop.SecretSig && ciphertext != "" {
+		envelope["ciphertext"] = ""
+	}
 }
