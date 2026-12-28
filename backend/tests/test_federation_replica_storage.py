@@ -1658,3 +1658,42 @@ async def test_abandoned_join_stops_delaying_delivery_and_a_retry_owns_its_inten
         assert await pending()
         await fail_remote_guild_join(session, attempt=retry, **target)
         assert not await pending()
+
+
+@pytest.mark.asyncio
+async def test_remote_commit_waits_for_replica_capacity_without_resending(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from fastapi import Response
+    from sqlalchemy import text
+
+    from app.api import channels
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    enqueue = AsyncMock()
+    monkeypatch.setattr(channels, "enqueue_best_effort", enqueue)
+    monkeypatch.setattr(channels, "publish_replica_guild_status", AsyncMock())
+    tight = quota_settings().model_copy(
+        update={"domain": "local.example", "federation_replica_max_rows_per_guild": 1}
+    )
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        await session.execute(
+            text(
+                "INSERT INTO messages (id,origin_domain,channel_id,channel_domain,"
+                "author_id,author_domain,content) "
+                "VALUES(111,'remote.example',10,'remote.example',7,'local.example','committed')"
+            )
+        )
+        guild.last_event_seq, guild.next_event_seq = 1, 2
+        response = Response()
+        result = await channels._admit_committed_guild_message(
+            session, AsyncMock(), tight, guild, {(1, "local.example")}, response, "nonce"
+        )
+        assert response.status_code == 202
+        assert result == {"status": "queued", "client_nonce": "nonce"}
+        assert guild.sync_status == "quota_paused" and guild.last_event_seq == 0
+        assert not await session.scalar(text("SELECT count(*) FROM messages WHERE id=111"))
+        enqueue.assert_awaited_once_with(channels.media_process, 1, "local.example")

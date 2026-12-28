@@ -286,7 +286,6 @@ from app.federation.network import (
     normalize_domain,
 )
 from app.federation.replica_storage import (
-    REPLICA_QUOTA_ERROR_CODE,
     FederationReplicaQuotaExceeded,
     admit_replica_storage,
     mark_replica_quota_paused,
@@ -5067,6 +5066,35 @@ def federated_message_create_payload(
     return result
 
 
+async def _admit_committed_guild_message(
+    session: AsyncSession,
+    redis: Redis,
+    settings: Settings,
+    guild: Guild,
+    attachments: set[tuple[int, str]],
+    response: Response,
+    nonce: str,
+) -> dict[str, object] | None:
+    """A signed commit is final even if this replica cannot store its copy."""
+    try:
+        await admit_replica_storage(session, settings, guild, growing=True)
+    except FederationReplicaQuotaExceeded as exc:
+        ref = guild.id, guild.origin_domain
+        await session.rollback()
+        await mark_replica_quota_paused(session, settings, *ref, exc)
+        await session.commit()
+        paused = await session.get(Guild, ref, populate_existing=True)
+        if paused is not None:
+            await publish_replica_guild_status(redis, paused)
+        # The paused-guild sweep retries synchronization. Never resubmit the
+        # proposal. Use scalar references because rollback expired the ORM rows.
+        for attachment_id, domain in sorted(attachments):
+            await enqueue_best_effort(media_process, attachment_id, domain)
+        response.status_code = status.HTTP_202_ACCEPTED
+        return {"status": "queued", "client_nonce": nonce}
+    return None
+
+
 async def proxy_remote_guild_message_create(
     session: AsyncSession,
     redis: Redis,
@@ -5414,31 +5442,17 @@ async def proxy_remote_guild_message_create(
                 await enqueue_best_effort(media_process, attachment.id, attachment.origin_domain)
             response_status.status_code = status.HTTP_202_ACCEPTED
             return {"status": "queued", "client_nonce": payload.client_nonce}
-        try:
-            await admit_replica_storage(session, settings, live_guild, growing=True)
-        except FederationReplicaQuotaExceeded as exc:
-            guild_id = live_guild.id
-            guild_domain = live_guild.origin_domain
-            await session.rollback()
-            await mark_replica_quota_paused(
-                session,
-                settings,
-                guild_id,
-                guild_domain,
-                exc,
-            )
-            await session.commit()
-            quota_guild = await session.get(
-                Guild,
-                (guild_id, guild_domain),
-                populate_existing=True,
-            )
-            if quota_guild is not None:
-                await publish_replica_guild_status(redis, quota_guild)
-            raise HTTPException(
-                status_code=507,
-                detail={"code": REPLICA_QUOTA_ERROR_CODE},
-            ) from exc
+        queued = await _admit_committed_guild_message(
+            session,
+            redis,
+            settings,
+            live_guild,
+            expected_attachment_refs,
+            response_status,
+            payload.client_nonce,
+        )
+        if queued is not None:
+            return queued
     except (KeyError, TypeError, ValueError) as exc:
         log.exception(
             "federated_message_proxy_response_invalid",
