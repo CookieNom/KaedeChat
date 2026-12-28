@@ -128,6 +128,7 @@ func (o *options) deploy() *cobra.Command {
 }
 
 type summary struct {
+	Archive     *kubernetes.ArchiveStatus  `json:"database_archive,omitempty"`
 	BackupState string                     `json:"backup_state"`
 	BackupAge   *int64                     `json:"backup_age_seconds,omitempty"`
 	Domain      string                     `json:"domain"`
@@ -218,7 +219,19 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		} else if current["inventory"] != d.Digest || current["revision"] != d.Revision {
 			return errors.New("cluster release differs from recorded deployment")
 		}
+		if !adoption.Adopted(d) {
+			state.checkDatabaseArchive(cmd.Context(), client, o.path, d.Digest)
+		}
 		p = client
+	} else if d == nil && cluster != "" && state.Operation != nil && state.Operation.Phase == "kubernetes" {
+		client, e := kubernetes.OpenTarget(cmd.Context(), cluster)
+		if e != nil {
+			return e
+		}
+		if state.Operation.Project != client.Identity() {
+			return errors.New("target differs from interrupted installation")
+		}
+		state.checkDatabaseArchive(cmd.Context(), client, o.path, state.Operation.Digest)
 	} else if d != nil && diagnose {
 		return errors.New("supply --cluster for Kubernetes diagnostics")
 	}
@@ -288,6 +301,12 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	} else {
 		cmd.Printf("Deployed %s, revision %s\n", d.Version, d.Revision)
 	}
+	if a := state.Archive; a != nil {
+		cmd.Printf("CloudNativePG WAL archiving %s, scheduled base backup %s.\n", a.WAL, a.Base)
+		if a.Completed != nil {
+			cmd.Printf("Last completed base backup %s.\n", a.Completed.UTC().Format(time.RFC3339))
+		}
+	}
 	if state.BackupAge != nil {
 		cmd.Printf("Backup %s, captured %s ago.\n", state.BackupState, time.Duration(*state.BackupAge)*time.Second)
 	} else {
@@ -345,4 +364,23 @@ func (o *options) installCheckpoint(before *config.Deployment, target config.Dep
 		return old, pending.CheckInstall(target)
 	}
 	return "", pending.CheckInstall(target)
+}
+
+func (state *summary) checkDatabaseArchive(ctx context.Context, client *kubernetes.Client, path, digest string) {
+	inventory, e := config.InstalledInventory(path, digest, nil)
+	if e != nil {
+		state.Issues = append(state.Issues, "Cannot verify database backup requirements without the installed inventory.")
+	}
+	for _, obj := range inventory {
+		if obj["kind"] == "Cluster" {
+			report, e := client.DatabaseArchive(ctx)
+			state.Archive = &report
+			if e != nil {
+				state.Issues = append(state.Issues, e.Error())
+			} else if !report.Healthy() {
+				state.Issues = append(state.Issues, "Check CloudNativePG archiving and the latest scheduled base backup before relying on point-in-time recovery.")
+			}
+			break
+		}
+	}
 }

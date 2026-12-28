@@ -131,6 +131,10 @@ func TestHAInventory(t *testing.T) {
 					t.Fatal("missing drain-aware HA spread", name)
 				}
 			}
+		case "ScheduledBackup":
+			if item["spec"].(object)["immediate"] != true {
+				t.Fatal("first backup deferred until nightly schedule")
+			}
 		case "Cluster":
 			db := item["spec"].(object)
 			sync := db["postgresql"].(object)["synchronous"].(object)

@@ -275,6 +275,11 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 					}
 				}
 			}
+			if desired[Resource{"ScheduledBackup", nightly}] != nil {
+				if err = c.waitArchive(op); err != nil {
+					return err
+				}
+			}
 			return c.applicationReady(op, desired)
 		}
 		progress, found, err := c.installProgress(op, oldHash, hash)
@@ -361,6 +366,10 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				return err
 			}
 			switch r.Kind {
+			case "ScheduledBackup":
+				if err := c.waitArchive(op); err != nil {
+					return err
+				}
 			case "Job", "Deployment", "StatefulSet", "Cluster":
 				if err := c.wait(op, r); err != nil {
 					if r.Kind == "Job" && r.Name == "preflight" {

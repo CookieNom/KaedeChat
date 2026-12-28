@@ -1,0 +1,164 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Only publish normalized states. Operator messages may contain URLs or
+// object store credentials. This does not establish that a restore works.
+type ArchiveStatus struct {
+	WAL       string     `json:"wal_archiving"`
+	Base      string     `json:"base_backup"`
+	Completed *time.Time `json:"last_completed,omitempty"`
+}
+
+const nightly = "kaede-pg-nightly"
+const barmanPlugin = "barman-cloud.cloudnative-pg.io"
+
+type backupSpec struct {
+	Cluster             struct{ Name string }
+	Method              string
+	PluginConfiguration struct{ Name string }
+	Suspend             bool
+}
+
+func (s backupSpec) valid() bool {
+	return !s.Suspend && s.Cluster.Name == "kaede-pg" && s.Method == "plugin" && s.PluginConfiguration.Name == barmanPlugin
+}
+
+type baseBackup struct {
+	Metadata struct {
+		CreationTimestamp time.Time
+		DeletionTimestamp *time.Time
+		OwnerReferences   []struct {
+			Kind, Name, UID string
+			Controller      bool
+		}
+	}
+	Spec   backupSpec
+	Status struct {
+		Phase     string
+		StoppedAt *time.Time
+	}
+}
+
+func (s *ArchiveStatus) backups(items []baseBackup, uid string, created, now time.Time) {
+	s.Base = "pending"
+	s.Completed = nil
+	var newest time.Time
+	for _, b := range items {
+		if !b.Spec.valid() || b.Metadata.DeletionTimestamp != nil || b.Metadata.CreationTimestamp.Before(created) {
+			continue
+		}
+		owned := false
+		for _, ref := range b.Metadata.OwnerReferences {
+			if ref.Controller && ref.Kind == "ScheduledBackup" && ref.Name == nightly && ref.UID == uid {
+				owned = true
+			}
+		}
+		if !owned {
+			continue
+		}
+		completed := b.Status.StoppedAt
+		confirmed := completed != nil && !completed.Before(b.Metadata.CreationTimestamp) && !completed.After(now)
+		if b.Metadata.CreationTimestamp.After(newest) {
+			newest = b.Metadata.CreationTimestamp
+			s.Base = "pending"
+			switch b.Status.Phase {
+			case "failed":
+				s.Base = "failed"
+			case "completed":
+				s.Base = "unconfirmed"
+				if confirmed {
+					s.Base = "completed"
+				}
+			}
+		}
+		if b.Status.Phase == "completed" && confirmed && (s.Completed == nil || completed.After(*s.Completed)) {
+			s.Completed = completed
+		}
+	}
+	if s.Completed != nil && now.Sub(*s.Completed) > 26*time.Hour && s.Base != "failed" {
+		s.Base = "overdue"
+	}
+}
+
+func (c *Client) DatabaseArchive(ctx context.Context) (ArchiveStatus, error) {
+	report := ArchiveStatus{WAL: "unknown", Base: "unknown"}
+	if err := c.verify(ctx); err != nil {
+		return report, err
+	}
+	var db struct {
+		Metadata struct {
+			CreationTimestamp time.Time
+			DeletionTimestamp *time.Time
+		}
+		Status struct {
+			Conditions []struct{ Type, Status string }
+		}
+	}
+	found, err := c.get(ctx, "clusters.postgresql.cnpg.io", "kaede-pg", &db)
+	if err != nil || !found || db.Metadata.CreationTimestamp.IsZero() || db.Metadata.DeletionTimestamp != nil {
+		return report, errors.New("cannot verify CloudNativePG cluster")
+	}
+	for _, co := range db.Status.Conditions {
+		if co.Type == "ContinuousArchiving" {
+			switch co.Status {
+			case "True":
+				report.WAL = "healthy"
+			case "False":
+				report.WAL = "failed"
+			}
+		}
+	}
+	var schedule struct {
+		Metadata struct {
+			UID               string
+			DeletionTimestamp *time.Time
+		}
+		Spec   backupSpec
+		Status struct{ Error string }
+	}
+	found, err = c.get(ctx, "scheduledbackups.postgresql.cnpg.io", nightly, &schedule)
+	if err != nil || !found || schedule.Metadata.UID == "" || schedule.Metadata.DeletionTimestamp != nil || !schedule.Spec.valid() || schedule.Status.Error != "" {
+		return report, errors.New("cannot verify active CloudNativePG nightly backup schedule")
+	}
+	raw, err := c.run(ctx, nil, "get", "backups.postgresql.cnpg.io", "-l", "cnpg.io/scheduled-backup="+nightly, "-o", "json")
+	var list struct{ Items []baseBackup }
+	if err != nil || json.Unmarshal(raw, &list) != nil {
+		return report, errors.New("cannot inspect scheduled CloudNativePG backups")
+	}
+	report.backups(list.Items, schedule.Metadata.UID, db.Metadata.CreationTimestamp, time.Now())
+	return report, nil
+}
+
+func (s ArchiveStatus) Healthy() bool {
+	return s.WAL == "healthy" && s.Completed != nil && (s.Base == "completed" || s.Base == "pending")
+}
+
+func (c *Client) waitArchive(ctx context.Context) error {
+	op, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	for {
+		state, err := c.DatabaseArchive(op)
+		if err != nil {
+			return err
+		}
+		if state.Healthy() {
+			return nil
+		}
+		problem := fmt.Errorf("CloudNativePG WAL archiving %s, scheduled base backup %s. Verify Barman and the off-site store before retrying", state.WAL, state.Base)
+		if state.WAL == "failed" || state.Base == "failed" || state.Base == "overdue" {
+			return problem
+		}
+		select {
+		case <-op.Done():
+			return errors.Join(problem, op.Err())
+		case <-time.After(5 * time.Second):
+		}
+	}
+}

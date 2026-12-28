@@ -50,7 +50,7 @@ func (s Spec) database(env, images map[string]string) ([]object, error) {
 		db["affinity"] = object{"enablePodAntiAffinity": true, "podAntiAffinityType": "required", "topologyKey": s.Data.FailureLabel}
 		db["postgresql"] = object{"synchronous": object{"method": "any", "number": 1, "dataDurability": "required", "failoverQuorum": true}}
 	}
-	backup := object{"schedule": "0 0 2 * * *", "backupOwnerReference": "self", "cluster": object{"name": "kaede-pg"}, "method": "plugin", "pluginConfiguration": object{"name": "barman-cloud.cloudnative-pg.io"}}
+	backup := object{"immediate": true, "schedule": "0 0 2 * * *", "backupOwnerReference": "self", "cluster": object{"name": "kaede-pg"}, "method": "plugin", "pluginConfiguration": object{"name": "barman-cloud.cloudnative-pg.io"}}
 	return []object{owner, item("postgresql.cnpg.io/v1", "Cluster", r.Namespace, "kaede-pg", db), item("postgresql.cnpg.io/v1", "ScheduledBackup", r.Namespace, "kaede-pg-nightly", backup)}, nil
 }
 

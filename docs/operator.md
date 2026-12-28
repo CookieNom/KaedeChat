@@ -1230,6 +1230,20 @@ The platform file contains three objects.
   at the chosen replica count. A NetworkPolicy isolates the internal limit
   proxy, which supplies Caddy's credential from a Secret.
 
+New CloudNativePG installations request an immediate Barman base backup
+and schedule another nightly at 02:00 on the controller clock. Before
+starting workers, the installer waits up to 15 minutes for a completed
+backup and healthy WAL archiving. Grant the installer permission to get
+the Cluster and ScheduledBackup and list Backup objects in the namespace.
+
+Check `kaedectl status --cluster TARGET.json` or `kaedectl doctor --cluster
+TARGET.json` for WAL health and the latest completed scheduled backup.
+A failed backup, an archive error or a base backup older than 26 hours
+needs attention. Check Barman access, object store capacity and available
+WAL space. After a failed first backup, verify the next scheduled backup
+completes before retrying the original deployment. These checks do not
+verify remote retention or replace a point-in-time recovery drill.
+
 On a single K3s node, `local-path` volumes normally share host storage.
 Record enforcement as `unsupported` if the requested size is not a quota.
 Test free-space alerts on the filesystems holding PostgreSQL data and WAL
