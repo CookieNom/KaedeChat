@@ -202,10 +202,10 @@ REPLAYABLE_MESSAGE_MUTATIONS = frozenset(
     }
 )
 
-SNAPSHOT_NEUTRAL_GUILD_EVENTS = frozenset(
+# Only an uninterrupted, ordered interval ending at the snapshot can
+# safely replay toggles. Isolated late deliveries could undo newer state.
+ORDERED_MESSAGE_MUTATIONS = frozenset(
     {
-        *MESSAGE_CREATIONS,
-        *REPLAYABLE_MESSAGE_MUTATIONS,
         "guild.reaction.add",
         "guild.reaction.remove",
         "guild.reaction.clear",
@@ -214,6 +214,14 @@ SNAPSHOT_NEUTRAL_GUILD_EVENTS = frozenset(
         "guild.poll.finalize",
         "guild.pin.add",
         "guild.pin.remove",
+    }
+)
+
+SNAPSHOT_NEUTRAL_GUILD_EVENTS = frozenset(
+    {
+        *MESSAGE_CREATIONS,
+        *REPLAYABLE_MESSAGE_MUTATIONS,
+        *ORDERED_MESSAGE_MUTATIONS,
         "guild.stage.instance.create",
         "guild.stage.instance.update",
         "guild.stage.instance.delete",
@@ -3576,6 +3584,7 @@ async def apply_guild_mutation_event(
     guild: Guild,
     event: dict[str, Any],
     *,
+    ordered_snapshot_replay: bool = False,
     e2ee_policy_channels: list[Channel] | None = None,
 ) -> tuple[str, dict[str, object]] | None:
     """Apply one retained granular guild mutation to a remote replica."""
@@ -3605,7 +3614,11 @@ async def apply_guild_mutation_event(
     # Snapshots advance the structural sequence and include thread counts,
     # but omit message bodies. A queued deletion can still be outstanding.
     replay = seq <= locked.last_event_seq
-    if replay and event_type not in REPLAYABLE_MESSAGE_MUTATIONS:
+    if (
+        replay
+        and event_type not in REPLAYABLE_MESSAGE_MUTATIONS
+        and not (ordered_snapshot_replay and event_type in ORDERED_MESSAGE_MUTATIONS)
+    ):
         return None
     if not replay and seq != locked.last_event_seq + 1:
         locked.sync_status = "stale"
@@ -5506,6 +5519,9 @@ async def synchronize_guild(
     # A structural fence rolls back even earlier pages in this transaction.
     # Preserve only validated body changes within the existing work limits.
     retained: list[dict[str, Any]] = []
+    initial_seq = guild.last_event_seq
+    fenced_snapshot: dict[str, Any] | None = None
+    snapshot_end: int | None = None
 
     async def confirm_revocation() -> list[Message]:
         # Discard partial pages. Confirm under the same lock as snapshot installation
@@ -5549,13 +5565,11 @@ async def synchronize_guild(
 
     async def recover_from_snapshot(*, replay_messages: bool = False) -> list[Message]:
         try:
-            snapshot = await fetch_guild_snapshot(
-                session,
-                settings,
-                guild_origin,
-                guild_id,
-                deadline=deadline,
-            )
+            snapshot = fenced_snapshot if replay_messages else None
+            if snapshot is None:
+                snapshot = await fetch_guild_snapshot(
+                    session, settings, guild_origin, guild_id, deadline=deadline
+                )
         except GuildMembershipDenied:
             return await confirm_revocation()
         try:
@@ -5563,11 +5577,21 @@ async def synchronize_guild(
             if remaining <= 0:
                 raise TimeoutError
             async with asyncio.timeout(remaining):
-                if replay_messages and retained:
+                if replay_messages:
                     await lock_terminal_room(session, "guild", guild_id, guild_origin)
                     refs = {ref for event in retained for ref in message_attachment_refs(event)}
                     for ref in sorted(refs, key=lambda ref: (ref[1], ref[0])):
                         await lock_media_tombstone_ref(session, *ref)
+                    current = await session.get(
+                        Guild,
+                        (guild_id, guild_origin),
+                        populate_existing=True,
+                        with_for_update=True,
+                    )
+                    if current is None or current.last_event_seq != initial_seq:
+                        # A concurrent delivery won the race during rollback.
+                        # Never replay toggles over the new cursor.
+                        return []
                 restored = await apply_guild_snapshot(
                     session,
                     settings,
@@ -5582,7 +5606,24 @@ async def synchronize_guild(
                             > restored.last_event_seq
                         ):
                             raise ValueError("snapshot predates retained mutation")
-                        if mutation["type"] in MESSAGE_CREATIONS:
+                        if mutation["type"] in ORDERED_MESSAGE_MUTATIONS:
+                            ref = _event_ref(mutation["content"].get("message"), "retained message")
+                            target = await session.get(Message, ref)
+                            if target is None or target.deleted_at is not None:
+                                continue
+                            channel = await session.get(
+                                Channel, (target.channel_id, target.channel_domain)
+                            )
+                            if (
+                                channel is None
+                                or channel.unavailable
+                                or channel.federation_delivery == "proxy"
+                            ):
+                                continue
+                            await apply_guild_mutation_event(
+                                session, settings, restored, mutation, ordered_snapshot_replay=True
+                            )
+                        elif mutation["type"] in MESSAGE_CREATIONS:
                             # A later delete must leave a tombstone even
                             # when the create never arrived live.
                             context = mutation["context"]
@@ -5608,7 +5649,9 @@ async def synchronize_guild(
                         session,
                         settings,
                         restored,
-                        growing=any(event["type"] in MESSAGE_CREATIONS for event in retained),
+                        growing=any(
+                            grows_replica(event["type"], event["content"]) for event in retained
+                        ),
                         removals_only=all(event["type"] in REPLICA_REMOVALS for event in retained),
                     )
         except FederationReplicaQuotaExceeded as exc:
@@ -5632,6 +5675,10 @@ async def synchronize_guild(
         # event. Roll the page back completely, persist the quarantine marker,
         # then start the independently verifiable snapshot transaction.
         await session.rollback()
+        if replay_messages:
+            # The snapshot and bounded stream are already in hand. Install
+            # them atomically without publishing a failed state in between.
+            return await recover_from_snapshot(replay_messages=True)
         quarantined = await session.get(Guild, (guild_id, guild_origin))
         if quarantined is None:
             raise RuntimeError("replicated guild disappeared during recovery")
@@ -5644,7 +5691,7 @@ async def synchronize_guild(
             quarantined.sync_error = None
         await session.commit()
         try:
-            return await recover_from_snapshot(replay_messages=replay_messages)
+            return await recover_from_snapshot()
         except Exception:
             await session.rollback()
             quarantined = await session.get(Guild, (guild_id, guild_origin))
@@ -5731,7 +5778,10 @@ async def synchronize_guild(
             advertised_latest = latest_seq
             validated_events: list[dict[str, Any]] = []
             page_attachment_refs: set[tuple[int, str]] = set()
-            for raw_event in events:
+            for expected, raw_event in enumerate(events, start=page_start_seq + 1):
+                if snapshot_end is not None and expected > snapshot_end:
+                    # Leave the next interval entirely to its own sync.
+                    break
                 envelope = await validated_event_envelope(
                     session,
                     settings,
@@ -5740,10 +5790,19 @@ async def synchronize_guild(
                     allow_authority_attested_actor=True,
                 )
                 event = envelope.model_dump(mode="json")
+                context = event["context"]
+                if (
+                    database_snowflake(context["seq"], "guild sequence") != expected
+                    or database_snowflake(context["guild_id"], "guild id") != guild_id
+                    or context["guild_domain"] != guild_origin
+                    or expected > latest_seq
+                ):
+                    raise ValueError("inconsistent guild event page")
                 validated_events.append(event)
                 if (
                     event["type"] in REPLAYABLE_MESSAGE_MUTATIONS
                     or event["type"] in MESSAGE_CREATIONS
+                    or event["type"] in ORDERED_MESSAGE_MUTATIONS
                 ):
                     retained.append(event)
                 page_attachment_refs.update(message_attachment_refs(event))
@@ -5751,18 +5810,7 @@ async def synchronize_guild(
             # Never write this fetch cursor into the replica before recovery.
             if requires_snapshot or any(guild_event_requires_snapshot(e) for e in validated_events):
                 requires_snapshot = True
-                for expected, event in enumerate(validated_events, start=page_start_seq + 1):
-                    context = event["context"]
-                    if (
-                        database_snowflake(context["seq"], "guild sequence") != expected
-                        or database_snowflake(context["guild_id"], "guild id") != guild_id
-                        or context["guild_domain"] != guild_origin
-                        or expected > latest_seq
-                    ):
-                        raise ValueError("inconsistent fenced event page")
                 fence_cursor = page_start_seq + len(validated_events)
-                if page_start_seq < fence_cursor < latest_seq:
-                    continue
                 validated_events = []
                 page_attachment_refs.clear()
             for attachment_id, attachment_domain in sorted(
@@ -5800,6 +5848,26 @@ async def synchronize_guild(
         ):
             return await quarantine_and_recover()
         if requires_snapshot:
+            # Pin the structural view before reading the remaining pages.
+            # The home may keep advancing while we catch up.
+            if fenced_snapshot is None:
+                try:
+                    fenced_snapshot = await fetch_guild_snapshot(
+                        session, settings, guild_origin, guild_id, deadline=deadline
+                    )
+                except GuildMembershipDenied:
+                    return await confirm_revocation()
+                snapshot_end = database_snowflake(
+                    fenced_snapshot["snapshot_seq"], "snapshot sequence"
+                )
+                if snapshot_end < latest_seq:
+                    raise RuntimeError("guild snapshot predates advertised sequence")
+            if fence_cursor is None or snapshot_end is None:
+                raise RuntimeError("missing snapshot boundary")
+            if fence_cursor < snapshot_end:
+                if fence_cursor == page_start_seq:
+                    raise RuntimeError("guild event page did not reach snapshot")
+                continue
             return await quarantine_and_recover(replay_messages=True)
         if guild.last_event_seq >= latest_seq:
             guild.sync_status = "ready"

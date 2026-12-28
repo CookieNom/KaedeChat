@@ -1272,6 +1272,34 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
     }
     deleted = event(5, "message.delete")
     deleted["content"]["message"]["id"] = "112"
+    unpin = event(6, "pin.remove")
+    unpin["content"] = {
+        "message": {"id": "104", "origin_domain": domain},
+        "channel": {"id": "10", "origin_domain": domain},
+    }
+    reaction = event(7, "reaction.add")
+    reaction["content"] = {
+        "message": {"id": "106", "origin_domain": domain},
+        "user": {"id": "99", "origin_domain": domain},
+        "emoji": "🔥",
+    }
+    for statement in (
+        "INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at) "
+        "VALUES (42,'remote.example',99,'remote.example',now())",
+        "INSERT INTO polls (message_id,message_domain,question,expires_at) "
+        "VALUES (108,'remote.example','{}',now()+interval '1 hour')",
+        "INSERT INTO poll_answers (message_id,message_domain,answer_id,text) "
+        "VALUES (108,'remote.example',1,'yes'),(108,'remote.example',2,'no')",
+    ):
+        await postgres_schema.execute(text(statement))
+    vote = event(8, "poll.vote.add")
+    vote["content"] = {
+        "message": {"id": "108", "origin_domain": domain},
+        "user": {"id": "99", "origin_domain": domain},
+        "answer_id": 1,
+    }
+    clear = event(9, "reaction.clear")
+    clear["content"] = {"message": reaction["content"]["message"]}
     pages = [
         [event(1, "message.delete")],
         [
@@ -1280,6 +1308,7 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
             create,
         ],
         [deleted],
+        [unpin, reaction, vote, clear],
     ]
 
     async def validated(_session, _settings, origin, raw, **kwargs):
@@ -1288,8 +1317,8 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
 
     async def snapshot(session, *args, **kwargs):
         row = await session.get(Guild, (42, domain))
-        row.last_event_seq = 5
-        row.next_event_seq = 6
+        row.last_event_seq = 8
+        row.next_event_seq = 9
         row.sync_status = "ready"
         row.unavailable = False
         return row
@@ -1299,13 +1328,16 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         "signed_request",
         AsyncMock(
             side_effect=[
-                httpx.Response(200, json={"latest_seq": "5", "events": page}) for page in pages
+                httpx.Response(
+                    200, json={"latest_seq": "9" if page[-1] is clear else "5", "events": page}
+                )
+                for page in pages
             ]
         ),
     )
     monkeypatch.setattr(guilds, "validated_event_envelope", validated)
     monkeypatch.setattr(
-        guilds, "fetch_guild_snapshot", AsyncMock(return_value={"snapshot_seq": "5"})
+        guilds, "fetch_guild_snapshot", AsyncMock(return_value={"snapshot_seq": "8"})
     )
     monkeypatch.setattr(guilds, "apply_guild_snapshot", snapshot)
     async with AsyncSession(
@@ -1321,7 +1353,19 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         assert (
             await guilds.apply_guild_message_event(session, quota_settings(), guild, create) is None
         )
-        assert guild.last_event_seq == 5 and guild.sync_status == "ready"
+        assert (
+            await session.scalar(text("SELECT answer_id FROM poll_votes WHERE message_id=108")) == 1
+        )
+        assert guild.last_event_seq == 8 and guild.sync_status == "ready"
+        assert not await session.scalar(text("SELECT count(*) FROM pins WHERE message_id=104"))
+        count = text("SELECT count(*) FROM reactions WHERE message_id=106")
+        assert await session.scalar(count) == 1
+        await guilds.apply_guild_mutation_event(session, quota_settings(), guild, clear)
+        assert guild.last_event_seq == 9
+        assert await session.scalar(count) == 0
+        # A later standalone redelivery cannot resurrect the cleared reaction.
+        await guilds.apply_guild_mutation_event(session, quota_settings(), guild, reaction)
+        assert await session.scalar(count) == 0
 
 
 @pytest.mark.asyncio
