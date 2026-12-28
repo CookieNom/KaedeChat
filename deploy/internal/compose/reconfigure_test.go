@@ -110,6 +110,7 @@ func TestReconfigureRollsBackOnlyEditedServices(t *testing.T) {
 	}
 	script := fmt.Sprintf(`#!/bin/sh
 case "$*" in
+ *"--services api") echo api ;;
  *--force-recreate*)
    echo "$*" >> "%s"
    case "$*" in *%s*) if test -f "%s"; then exit 1; fi ;; esac
@@ -135,7 +136,20 @@ esac
 	if err = os.Remove(fail); err != nil {
 		t.Fatal(err)
 	}
-	if err = apply(); err != nil {
+	pending := deployment(next)
+	pending.Phase = "settings"
+	if err = pending.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	if apply() == nil {
+		t.Fatal("implicit resume accepted")
+	}
+	wrong := pending
+	wrong.Phase = "application"
+	if next.Reconfigure(context.Background(), *old, wrong) == nil {
+		t.Fatal("wrong phase accepted")
+	}
+	if err = next.Reconfigure(context.Background(), *old, pending); err != nil {
 		t.Fatal(err)
 	}
 	current, err := config.ReadDeployment(opt.ConfigPath, false)

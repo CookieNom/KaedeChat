@@ -8,6 +8,7 @@ import (
 	"errors"
 	"fmt"
 	"reflect"
+	"slices"
 	"sort"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -100,6 +101,43 @@ func (c *Client) PreviousBindings(previous *Client) error {
 	return nil
 }
 
+// A lost connection can leave a prefix of the rollout applied, or a
+// partially recovered rollout. Every changed deployment must exactly pass
+// the ordinary server preview against either the source or the target.
+func (c *Client) rolloutSource(ctx context.Context, previous []Object, next map[Resource]Object, updates []Resource, resume bool) ([]Object, error) {
+	source := Workloads(previous)
+	changes, err := c.Preview(ctx, source, source)
+	if err != nil {
+		return nil, err
+	}
+	if len(changes) == 0 {
+		return source, nil
+	}
+	if !resume {
+		return nil, config.ErrRecovery
+	}
+	mixed, err := index(c.target.Namespace, source)
+	if err != nil {
+		return nil, err
+	}
+	for _, change := range changes {
+		r := change.Resource
+		if change.Action != "update" || !slices.Contains(updates, r) {
+			return nil, config.ErrRecovery
+		}
+		mixed[r] = next[r]
+	}
+	source = source[:0]
+	for _, item := range mixed {
+		source = append(source, item)
+	}
+	changes, err = c.Preview(ctx, source, source)
+	if err != nil || len(changes) != 0 {
+		return nil, config.ErrRecovery
+	}
+	return source, nil
+}
+
 func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before, after config.Deployment, target *release.Manifest, baseline []byte, rollback bool, journal func(context.Context, config.Deployment) error) error {
 	old, err := index(c.target.Namespace, previous)
 	if err != nil {
@@ -125,15 +163,29 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		if err := c.verifyBindings(op, ""); err != nil {
 			return err
 		}
+		resume := after.Phase == "application"
 		record, err := c.Release(op)
+		// The release write may have succeeded before the local journal write.
+		if err == nil && resume && record["inventory"] == after.Digest && record["version"] == after.Version && record["revision"] == after.Revision {
+			changes, e := c.Preview(op, Workloads(desired), Workloads(desired))
+			if e != nil || len(changes) != 0 || !c.Ready(op) || c.applicationReady(op, next) != nil {
+				return config.ErrRecovery
+			}
+			live := map[string]string{}
+			if c.completeRecord(op, desired, live) != nil || live["migration_manifest"] != record["migration_manifest"] || live["schema"] != record["schema"] || (!settings && fmt.Sprintf("%x", sha256.Sum256([]byte(live["migration_manifest"]))) != target.MigrationSHA256) {
+				return config.ErrRecovery
+			}
+			after.Phase = ""
+			return journal(op, after)
+		}
 		if err != nil || record["inventory"] != before.Digest || record["version"] != before.Version || record["revision"] != before.Revision || record["migration_manifest"] == "" || (!settings && record["migration_manifest"] != string(baseline)) {
 			return errors.New("release record changed or does not match migration baseline")
 		}
-		changes, err := c.Preview(op, Workloads(previous), Workloads(previous))
-		if err != nil || len(changes) != 0 || !c.transitionSourceReady(op, rollback) {
+		current, err := c.rolloutSource(op, previous, next, updates, resume)
+		if err != nil || !c.transitionSourceReady(op, rollback || resume) {
 			return errors.New("source is unhealthy or drifted")
 		}
-		changes, err = c.Preview(op, Workloads(previous), Workloads(desired))
+		changes, err := c.Preview(op, current, Workloads(desired))
 		if err != nil {
 			return err
 		}
@@ -159,7 +211,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		if _, err = c.oneOff(op, "preflight", preflight); err != nil {
 			return err
 		}
-		if !rollback && !settings {
+		if !rollback && !settings && !resume {
 			report, err := c.migrationReport(op, target.Images["backend"], baseline, preflight)
 			if err != nil {
 				return err
@@ -209,6 +261,9 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		}
 		for i, r := range updates {
 			if err = apply(c, r, next[r]); err != nil {
+				if resume {
+					return recoverApp(updates, err)
+				}
 				return recoverApp(updates[:i+1], err)
 			}
 		}

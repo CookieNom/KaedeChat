@@ -48,6 +48,13 @@ func (o *options) deploy() *cobra.Command {
 				}
 				d := config.Deployment{Revision: s.Revision, Version: version, Profile: s.Config.Profile, Digest: digest, Infisical: f.mapping, Phase: "kubernetes", Project: client.Identity()}
 				if oldSettings != nil {
+					if f.resumeSettings {
+						d.Phase = "application"
+						pending, e := config.ReadDeployment(o.path, true)
+						if e != nil || pending == nil || *pending != d {
+							return config.ErrRecovery
+						}
+					}
 					if err = o.applySettings(cmd.Context(), client, f, images, oldSettings, items, *before, d); err != nil {
 						return err
 					}
@@ -87,6 +94,9 @@ func (o *options) deploy() *cobra.Command {
 				if previous.Digest != before.Digest || previous.Name != before.Project {
 					return errors.New("previous Compose release mismatch")
 				}
+				if f.resumeSettings {
+					d.Phase = "settings"
+				}
 				if err = project.Reconfigure(cmd.Context(), *previous, d); err != nil {
 					return err
 				}
@@ -100,6 +110,7 @@ func (o *options) deploy() *cobra.Command {
 	}}
 	f.bind(cmd)
 	f.bindHandover(cmd)
+	cmd.Flags().BoolVar(&f.resumeSettings, "resume", false, "resume the exact interrupted settings rollout")
 	return cmd
 }
 
@@ -139,6 +150,12 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	state.Pending = d == nil || d.Revision != s.Revision || s.Modified()
 	if state.Operation != nil {
 		switch state.Operation.Phase {
+		case "settings", "application", "online-migration":
+			command := "upgrade or rollback"
+			if d != nil && state.Operation.Version == d.Version {
+				command = "deploy"
+			}
+			state.Issues = append(state.Issues, "Interrupted during "+state.Operation.Phase+". Verify the previous attempt has stopped and repeat the original "+command+" command with --resume --yes.")
 		case "isolated-restore":
 			state.Issues = append(state.Issues, "Restore incomplete. Keep the target isolated and repeat recovery in a new destination.")
 		case "isolated-verified":

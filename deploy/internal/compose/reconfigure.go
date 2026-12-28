@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"go.yaml.in/yaml/v3"
@@ -162,17 +163,19 @@ func (p *Project) applySettings(ctx context.Context, changed []string) error {
 func (p *Project) Reconfigure(ctx context.Context, previous Project, record config.Deployment) error {
 	path := p.configPath
 	before, err := config.ReadDeployment(path, false)
-	if err != nil || before == nil || before.Project != previous.Name || before.Digest != previous.Digest || before.Revision != previous.revisionID || before.Version != record.Version || record.Digest != p.Digest || record.Project != p.Name || record.Revision != p.revisionID || record.Phase != "" {
+	if err != nil || before == nil || before.Project != previous.Name || before.Digest != previous.Digest || before.Revision != previous.revisionID || before.Version != record.Version || record.Digest != p.Digest || record.Project != p.Name || record.Revision != p.revisionID || record.Phase != "" && record.Phase != "settings" {
 		return errors.New("select unchanged installed release and saved settings")
 	}
 	pending, err := config.ReadDeployment(path, true)
-	if err != nil || pending != nil {
+	resume := record.Phase == "settings"
+	if err != nil || resume != (pending != nil) || resume && *pending != record {
 		return errors.New("resolve interrupted operation before applying settings")
 	}
 	old, err := Installed(path, *before)
 	if err != nil {
 		return err
 	}
+	record.Phase = ""
 	target, err := Installed(path, record)
 	if err != nil {
 		return err
@@ -184,10 +187,13 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 	if err = target.Check(ctx); err != nil {
 		return err
 	}
-	if !old.Ready(ctx) {
+	if resume {
+		if err = old.requireActiveAPI(ctx); err != nil {
+			return err
+		}
+	} else if !old.Ready(ctx) {
 		return errors.New("source API unavailable")
-	}
-	if err = old.requireHealthy(ctx); err != nil {
+	} else if err = old.requireHealthy(ctx); err != nil {
 		return err
 	}
 	if len(changed) == 0 {
@@ -198,7 +204,9 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 		return err
 	}
 	if err = target.applySettings(ctx, changed); err != nil {
-		if recovery := old.applySettings(ctx, changed); recovery != nil {
+		op, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+		if recovery := old.applySettings(op, changed); recovery != nil {
 			return errors.Join(err, fmt.Errorf("previous settings recovery failed: %w", recovery))
 		}
 		return config.Restored(err, before.Record(path))

@@ -57,12 +57,15 @@ func (o *options) previousSettings(f *targetFlags, s *config.Snapshot) (*config.
 		return nil, nil, err
 	}
 	if d == nil || s.Revision == d.Revision && d.Infisical == f.mapping {
+		if f.resumeSettings {
+			return nil, nil, config.ErrRecovery
+		}
 		return d, nil, nil
 	}
 	if d.Profile != s.Config.Profile || d.Version != f.installedVersion() {
 		return nil, nil, errors.New("apply settings separately from release or profile changes")
 	}
-	if p, e := config.ReadDeployment(o.path, true); e != nil || p != nil {
+	if p, e := config.ReadDeployment(o.path, true); e != nil || (p != nil) != f.resumeSettings {
 		return nil, nil, errors.New("reconcile the interrupted operation before applying edits")
 	}
 	old, err := config.SavedRevision(o.path, d.Revision)

@@ -88,6 +88,18 @@ func (p *Project) switchApplication(ctx context.Context) error {
 	return p.requireHealthy(ctx)
 }
 
+func (old *Project) requireActiveAPI(ctx context.Context) error {
+	// Preserve intentional shutdowns, including backup handoffs, while
+	// allowing a running but unready application to be replaced.
+	op, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	active, err := old.Command(op, "ps", "--status", "running", "--status", "restarting", "--services", "api").Output()
+	if err != nil || strings.TrimSpace(string(active)) != "api" {
+		return errors.New("check that the installed API is active before switching releases")
+	}
+	return nil
+}
+
 // Upgrade changes application images only, preserving the verified project. A failed
 // migration never starts a new writer or attempts to downgrade the database.
 func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before, after config.Deployment, target *release.Manifest, baseline []byte, rollback bool) error {
@@ -104,13 +116,8 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 	// Reconcile a partial switch without attempting a second migration.
 	resumeSwitch := after.Phase == "application"
 	if rollback || resumeSwitch {
-		// Preserve intentional shutdowns, including backup handoffs, while
-		// allowing a running but unready application to be replaced.
-		op, cancel := context.WithTimeout(ctx, 15*time.Second)
-		defer cancel()
-		active, err := old.Command(op, "ps", "--status", "running", "--status", "restarting", "--services", "api").Output()
-		if err != nil || strings.TrimSpace(string(active)) != "api" {
-			return errors.New("check that the installed API is active before switching releases")
+		if err := old.requireActiveAPI(ctx); err != nil {
+			return err
 		}
 	} else if !old.Ready(ctx) {
 		return errors.New("source application unavailable")
@@ -148,7 +155,9 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 		return err
 	}
 	if err := p.switchApplication(ctx); err != nil {
-		if recoverErr := old.switchApplication(ctx); recoverErr != nil {
+		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		defer cancel()
+		if recoverErr := old.switchApplication(recovery); recoverErr != nil {
 			return errors.Join(err, fmt.Errorf("previous application recovery failed: %w", recoverErr))
 		}
 		return config.Restored(err, before.Record(path))

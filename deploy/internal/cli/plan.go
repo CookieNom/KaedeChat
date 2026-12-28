@@ -22,7 +22,7 @@ import (
 var installerVersion = "0.0.0"
 
 type targetFlags struct {
-	nativeSecrets                                                              bool
+	resumeSettings, nativeSecrets                                              bool
 	mapping                                                                    string
 	subnets, trustedRoot, mirrors                                              string
 	manifest, version, local, cluster, namespace, gateway, platform, infisical string

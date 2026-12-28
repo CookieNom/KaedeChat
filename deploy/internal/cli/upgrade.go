@@ -157,6 +157,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					}
 					return o.report(cmd, s, "Deployed")
 				}
+				if pending != nil {
+					after.Phase = pending.Phase
+				}
 				if err = client.Upgrade(ctx, items, desired, *d, after, next, baseline, rollback, func(op context.Context, state config.Deployment) error {
 					if err := op.Err(); err != nil {
 						return err
@@ -170,7 +173,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		})
 	}}
 	f.bind(cmd)
-	cmd.Flags().BoolVar(&resume, "resume", false, "retry the exact interrupted online migration or Community application switch")
+	cmd.Flags().BoolVar(&resume, "resume", false, "retry the exact interrupted online migration or application switch")
 	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop bundled Production writers and verify a new recovery set before restarting capacity reporters")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "age recipient for a new maintenance backup")
 	cmd.Flags().StringVar(&from, "from-release", "", "installed release.json with its signed channel and migrations.json")
@@ -205,9 +208,7 @@ func checkResume(pending *config.Deployment, target config.Deployment, rollback 
 			return config.ErrRecovery
 		}
 	case "application":
-		if target.Profile != "community" {
-			return config.ErrRecovery
-		}
+		// Migration has already completed.
 	default:
 		return config.ErrRecovery
 	}

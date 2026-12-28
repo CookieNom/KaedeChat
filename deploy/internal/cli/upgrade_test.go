@@ -53,13 +53,17 @@ func TestResumeRequiresExactOnlineTarget(t *testing.T) {
 		func(d *config.Deployment) { d.Version = "other" },
 		func(d *config.Deployment) { d.ArchiveSHA256 = "restore" },
 		func(d *config.Deployment) { d.Phase = "maintenance" },
-		func(d *config.Deployment) { d.Phase = "application" },
+		func(d *config.Deployment) { d.Phase = "settings" },
 	} {
 		altered := pending
 		change(&altered)
 		if checkResume(&altered, target, false) == nil {
 			t.Fatal("unrelated checkpoint matched", altered)
 		}
+	}
+	pending.Phase = "application"
+	if checkResume(&pending, target, false) != nil || checkResume(&pending, target, true) != nil {
+		t.Fatal("cluster switch retry rejected")
 	}
 	target.Profile = "community"
 	pending = target

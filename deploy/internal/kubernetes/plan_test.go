@@ -48,6 +48,34 @@ func TestDisposablePreview(t *testing.T) {
 			t.Fatalf("want %s drift=%t, got %+v", test.want, test.drift, changes)
 		}
 	}
+	deployment := func(name, image string) Object {
+		labels := Object{"app": name}
+		return Object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": Object{"namespace": c.target.Namespace, "name": name}, "spec": Object{"replicas": 0, "selector": Object{"matchLabels": labels}, "template": Object{"metadata": Object{"labels": labels}, "spec": Object{"containers": []Object{{"name": name, "image": image}}}}}}
+	}
+	previous := []Object{deployment("first", "example:v1"), deployment("second", "example:v1")}
+	next, err := index(c.target.Namespace, []Object{deployment("first", "example:v2"), deployment("second", "example:v2")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	updates := []Resource{{"Deployment", "first"}, {"Deployment", "second"}}
+	for _, obj := range []Object{next[updates[0]], previous[1]} {
+		if err = c.write(ctx, "apply", obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = c.rolloutSource(ctx, previous, next, updates, false); err == nil {
+		t.Fatal("implicit resume")
+	}
+	if _, err = c.rolloutSource(ctx, previous, next, updates, true); err != nil {
+		t.Fatal(err)
+	}
+	if err = c.write(ctx, "apply", deployment("second", "example:v3")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.rolloutSource(ctx, previous, next, updates, true); err == nil {
+		t.Fatal("unexpected third image accepted")
+	}
+
 }
 
 func TestRejectCrossNamespace(t *testing.T) {

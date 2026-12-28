@@ -1362,12 +1362,17 @@ resuming writes. Restore into an isolated target if data recovery is needed.
 
 If an online migration stops, inspect the migration logs and confirm the
 previous attempt has exited. Repeat the same signed upgrade command with
-`--resume --yes`. The database lock and revision checks still apply. Community
-can also resume an interrupted application switch using the original upgrade
-or rollback command. This requires an active API container and repeats the
-application rollout without running migrations again. The same backup checks
-apply. Maintenance, restore, settings changes and partially applied Kubernetes
-rollouts need separate recovery. Keep the operation record intact.
+`--resume --yes`. The database lock and revision checks still apply.
+
+For an interrupted application switch, confirm the original process has
+stopped. Repeat the original `upgrade` or `rollback` command with
+`--resume --yes`. For a settings change, repeat `deploy` with the same
+options and `--resume --yes`. Keep the saved settings and operation record
+intact. The API must still be active. The installer checks the target and
+repeats the application rollout without rerunning migrations. Kubernetes
+accepts only deployments matching the previous or intended configuration.
+Release changes still require a matching backup. Maintenance, restore and
+cutover require separate recovery.
 
 ### Optional automatic updates
 
