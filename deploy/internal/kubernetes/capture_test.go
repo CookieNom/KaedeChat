@@ -4,10 +4,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
-	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
 func TestDisposableManagedCapture(t *testing.T) {
@@ -39,6 +40,19 @@ func TestDisposableManagedCapture(t *testing.T) {
 	}
 	if !bytes.HasPrefix(dump.Bytes(), []byte("PGDMP")) || !bytes.Contains(dump.Bytes(), []byte("drill")) {
 		t.Fatal("did not find fixture table in custom dump")
+	}
+	destination := c.Target()
+	destination.Namespace = "kaedectl-restore-test"
+	restored, err := Connect(ctx, destination)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = restored.RecoveryExec(ctx, true, &dump, nil, "pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "-U", "kaede", "-d", "kaede"); err != nil {
+		t.Fatal(err)
+	}
+	var row bytes.Buffer
+	if err = restored.RecoveryExec(ctx, true, nil, &row, "psql", "-XAtw", "-U", "kaede", "-d", "kaede", "-c", "SELECT sample,pg_get_userbyid(relowner) FROM drill JOIN pg_class ON oid='drill'::regclass"); err != nil || strings.TrimSpace(row.String()) != "123|kaede" {
+		t.Fatal("restored row or owner mismatch", err)
 	}
 	target.capturePrimary.PodUID = "replaced"
 	if target.checkPrimary(ctx) == nil || target.CheckQuiesced(ctx) == nil {
