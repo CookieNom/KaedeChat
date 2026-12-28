@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -212,4 +213,28 @@ func (s Spec) edge(env, images map[string]string) ([]object, error) {
 		"rules": []object{{"backendRefs": []object{{"name": "edge-limits", "port": 8080}}, "timeouts": object{"request": "0s"}}}})
 	gateway := object{"gateway.envoyproxy.io/owning-gateway-name": s.Edge.Gateway, "gateway.envoyproxy.io/owning-gateway-namespace": s.Edge.Namespace}
 	return []object{cfg, deployment, service, route, policy(ns, "caddy", "", labels, 80), policy(ns, "edge-limits", s.Edge.ProxyNamespace, gateway, 8080)}, nil
+}
+
+// RecoveryCluster reads the original kaede-pg archive into a separate
+// database. Do not configure WAL writes against the source prefix.
+func RecoveryCluster(namespace, store, class, capacity, pg string, target time.Time) (object, error) {
+	if !label.MatchString(namespace) || !label.MatchString(store) || !label.MatchString(class) || !size.MatchString(capacity) || !image.MatchString(pg) || target.IsZero() {
+		return nil, errors.New("database recovery requires a namespace, ObjectStore, storage class, volume size, target time and pinned CNPG image")
+	}
+	return object{
+		"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster",
+		"metadata": object{"namespace": namespace, "name": "kaede-recovery"},
+		"spec": object{
+			"instances": 1, "imageName": pg,
+			"storage": object{"storageClass": class, "size": capacity},
+			"bootstrap": object{"recovery": object{
+				"source": "archived", "database": "kaede", "owner": "kaede",
+				"recoveryTarget": object{"targetTime": target.UTC().Format("2006-01-02 15:04:05.000000+00")},
+			}},
+			"externalClusters": []object{{"name": "archived", "plugin": object{
+				"name":       "barman-cloud.cloudnative-pg.io",
+				"parameters": object{"barmanObjectName": store, "serverName": "kaede-pg"},
+			}}},
+		},
+	}, nil
 }

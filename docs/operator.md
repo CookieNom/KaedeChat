@@ -1172,8 +1172,8 @@ checks the primary pod and database owner before stopping writers. It takes
 a logical dump and rechecks the primary after streaming. A primary change
 invalidates the attempt. Keep the saved revision unchanged, including its
 original database URL. Rehearse recovery into an isolated bundled target.
-This path does not provide point-in-time restore, import into CloudNativePG,
-or HA broker capture. Keep independent WAL backups. For a planned move,
+The encrypted recovery set does not capture an HA broker. Keep independent
+WAL backups for [database point-in-time recovery](#database-point-in-time-recovery). For a planned move,
 `--stay-stopped` leaves the application and capacity reporter stopped. The
 database operator and database remain active. Fence all other clients too.
 
@@ -1248,6 +1248,40 @@ configure DNS, TLS and the proxy for `media.<domain>` and verify downloads.
 No public traffic or federation delivery
 starts. Rehearse login, attachments and messaging on a private edge before
 any separately supervised cutover. Keep the original source fenced.
+
+### Database point-in-time recovery
+
+Use `kaedectl backup plan-pitr` to render a separate CloudNativePG cluster
+from a Barman base backup and continuous WAL archive. The command prints
+JSON and never contacts the cluster. It assumes the original server name
+`kaede-pg`. It restores the **database only**. Keep all writers disconnected.
+
+1. Pick a time after a completed base backup and before the unwanted change.
+   Verify WAL coverage through that time. Use the matching PostgreSQL major
+   version and a trusted release with a pinned `cnpg-postgres` image.
+2. Prepare a new isolated namespace on a recovery cluster with CloudNativePG
+   and the Barman plugin. Create an `ObjectStore` there with read-only access
+   to the original archive prefix. Keep the storage endpoint and encryption
+   settings consistent. Allow enough space for the uncompressed database.
+3. Set `TARGET_TIME` to an RFC3339 timestamp with an explicit offset, for
+   example `2026-01-15T09:31:27.123456Z`. Generate and review the manifest.
+   Confirm the context, namespace and storage class before creation.
+
+```sh
+kaedectl backup plan-pitr --release "$CURRENT/release.json" --server-version "$VERSION" \
+  --namespace "$RECOVERY_NS" --object-store archive-reader --storage-class "$CLASS" \
+  --size 100Gi --target-time "$TARGET_TIME" > recovery.json
+kubectl --context "$RECOVERY_CONTEXT" -n "$RECOVERY_NS" create --dry-run=server -f recovery.json
+kubectl --context "$RECOVERY_CONTEXT" -n "$RECOVERY_NS" create -f recovery.json
+```
+
+Wait for `Cluster/kaede-recovery` to become ready. Verify a known transaction
+on each side of the target time and run the [database checks](#check-a-postgresql-logical-import).
+Match recovered attachment and evidence references to preserved object
+versions by key, size and digest. An overwritten key may require an older
+object version. Reconcile outstanding broker work, signing keys and external
+side effects before planning any return to service. Do not point application
+traffic at the recovery database or write WAL to the source prefix.
 
 ### Check a PostgreSQL logical import
 

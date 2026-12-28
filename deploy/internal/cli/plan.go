@@ -31,14 +31,19 @@ type targetFlags struct {
 	port                                                                       int
 }
 
-func (f *targetFlags) bind(cmd *cobra.Command) {
+func (f *targetFlags) bindImages(cmd *cobra.Command) {
 	flags := cmd.Flags()
 	flags.StringVar(&f.trustedRoot, "trusted-root", "", "independent Sigstore trusted root JSON for disconnected verification")
 	flags.StringVar(&f.mirrors, "mirrors", "", "operator-provided image repositories by release role (JSON)")
-	flags.StringVar(&f.subnets, "subnet-pool", "", "private IPv4 range for dedicated Compose networks")
 	flags.StringVar(&f.manifest, "release", "", "path to release.json and its adjacent signature bundle")
 	flags.StringVar(&f.version, "server-version", "", "expected server version (X.Y.Z)")
 	flags.StringVar(&f.local, "local-images", "", "explicit unsigned image map for local rehearsals")
+}
+
+func (f *targetFlags) bind(cmd *cobra.Command) {
+	f.bindImages(cmd)
+	flags := cmd.Flags()
+	flags.StringVar(&f.subnets, "subnet-pool", "", "private IPv4 range for dedicated Compose networks")
 	flags.StringVar(&f.infisical, "infisical", "", "pinned Production Infisical operator and role revisions JSON")
 	flags.StringVar(&f.platform, "platform", "", "explicit Production platform assessment and topology JSON")
 	flags.StringVar(&f.cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")

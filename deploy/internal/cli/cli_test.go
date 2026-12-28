@@ -224,3 +224,48 @@ func TestUserTimerLogoutWarning(t *testing.T) {
 		}
 	}
 }
+
+func TestRecoveryManifest(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "images.json")
+	pin := "registry.example.org/pg@sha256:" + strings.Repeat("a", 64)
+	render := func(stamp, image string) (int, string) {
+		t.Helper()
+		data, _ := json.Marshal(map[string]string{"backend": "fixture", "frontend": "fixture", "cnpg-postgres": image})
+		if err := os.WriteFile(file, data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		var out, stderr bytes.Buffer
+		code := Run([]string{"backup", "plan-pitr", "--local-images", file, "--target-time", stamp, "--storage-class", "ssd", "--size", "10Gi", "--namespace", "db-rehearsal", "--object-store", "readonly", "--output", "json"}, &out, &stderr)
+		return code, out.String()
+	}
+	stamp := "2025-04-01T06:00:00.123456+06:00"
+	code, raw := render(stamp, pin)
+	var plan struct {
+		Metadata struct{ Name, Namespace string }
+		Spec     struct {
+			Plugins   []any
+			ImageName string
+			Bootstrap struct {
+				Recovery struct{ RecoveryTarget struct{ TargetTime string } }
+			}
+			ExternalClusters []struct {
+				Plugin struct{ Parameters map[string]string }
+			}
+		}
+	}
+	if code != 0 || json.Unmarshal([]byte(raw), &plan) != nil || plan.Metadata.Name != "kaede-recovery" || plan.Metadata.Namespace != "db-rehearsal" || plan.Spec.ImageName != pin || len(plan.Spec.Plugins) > 0 || len(plan.Spec.ExternalClusters) != 1 || plan.Spec.Bootstrap.Recovery.RecoveryTarget.TargetTime != "2025-04-01 00:00:00.123456+00" {
+		t.Fatal("invalid recovery plan", raw)
+	}
+	params := plan.Spec.ExternalClusters[0].Plugin.Parameters
+	if params["barmanObjectName"] != "readonly" || params["serverName"] != "kaede-pg" {
+		t.Fatal(params)
+	}
+	for _, bad := range []string{"", "2025-04-01T06:00:00", "2025-04-01T06:00:00.1234567Z", "9999-01-01T00:00:00Z"} {
+		if code, _ := render(bad, pin); code == 0 {
+			t.Fatal("unsafe target", bad)
+		}
+	}
+	if code, _ := render(stamp, "pg:latest"); code == 0 {
+		t.Fatal("accepted mutable database image")
+	}
+}

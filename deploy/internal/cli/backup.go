@@ -17,6 +17,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
 	"github.com/spf13/cobra"
 )
 
@@ -139,7 +140,7 @@ func (o *options) backup() *cobra.Command {
 	schedule.Flags().StringVar(&at, "at", "", "local time in HH:MM")
 	schedule.Flags().BoolVar(&maintenance, "maintenance", false, "accept daily service interruption")
 	schedule.Flags().StringVar(&offsite, "offsite-dir", "", "existing independent mounted directory")
-	root.AddCommand(key, create, verify, list, schedule)
+	root.AddCommand(key, create, verify, list, schedule, o.planPITR())
 	return root
 }
 
@@ -216,4 +217,31 @@ func (o *options) timerOutput(cmd *cobra.Command, result map[string]any, enabled
 		}
 	}
 	return o.recoveryOutput(cmd, result)
+}
+
+func (o *options) planPITR() *cobra.Command {
+	var f targetFlags
+	var store, class, size, timestamp string
+	cmd := &cobra.Command{Use: "plan-pitr", Short: "Render a database-only CloudNativePG recovery manifest without applying it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		target, err := time.Parse(time.RFC3339Nano, timestamp)
+		if err != nil || target.IsZero() || target.After(time.Now()) || target.Nanosecond()%1000 != 0 {
+			return errors.New("select a past RFC3339 --target-time with at most microsecond precision")
+		}
+		images, err := f.images(cmd.Context())
+		if err != nil {
+			return err
+		}
+		manifest, err := platform.RecoveryCluster(f.namespace, store, class, size, images["cnpg-postgres"], target)
+		if err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, manifest)
+	}}
+	f.bindImages(cmd)
+	cmd.Flags().StringVar(&f.namespace, "namespace", "", "isolated recovery namespace")
+	cmd.Flags().StringVar(&store, "object-store", "", "read-only Barman ObjectStore in the recovery namespace")
+	cmd.Flags().StringVar(&class, "storage-class", "", "destination StorageClass")
+	cmd.Flags().StringVar(&size, "size", "", "new database volume size in Gi or Ti")
+	cmd.Flags().StringVar(&timestamp, "target-time", "", "recovery timestamp with explicit UTC offset (RFC3339)")
+	return cmd
 }
