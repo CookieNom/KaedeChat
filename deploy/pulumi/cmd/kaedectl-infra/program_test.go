@@ -80,6 +80,9 @@ func TestProvisionAdapters(t *testing.T) {
 					if a.Inputs["version"].StringValue() != r.EKSVersion || a.Inputs["nodeAmiId"].StringValue() != r.Image {
 						t.Fatal("unpinned EKS nodes")
 					}
+					if public := a.Inputs["nodeAssociatePublicIpAddress"]; !public.IsBool() || public.BoolValue() {
+						t.Fatal("private nodes must explicitly disable public IP assignment")
+					}
 					if a.Inputs["authenticationMode"].StringValue() != "API" || a.Inputs["endpointPublicAccess"].BoolValue() || a.Inputs["providerCredentialOpts"].ObjectValue()["roleArn"].StringValue() != r.EKSRole {
 						t.Fatal("invalid private cluster access")
 					}

@@ -1064,8 +1064,11 @@ credentials can assume. The role receives cluster administrator access
 and the generated connection assumes that same role. The cluster uses EKS
 API access entries. Use a security group attached only to trusted operator
 hosts with private routing and DNS to the VPC. The helper grants that
-group TCP 443 access to the private endpoint. For HA verify that the
-subnets cover at least three distinct availability zones.
+group TCP 443 access to the private endpoint. Nodes launch without public
+IPv4 addresses. Verify that the private subnets can reach the required AWS
+services and image registries before applying the plan. The helper does
+not create NAT gateways or VPC endpoints. For HA verify that the subnets
+cover at least three distinct availability zones.
 
 For VM provisioning, keep `version`, `stack` and `stage` from the example.
 Set both provider fields to the same ID, omit AWS fields including

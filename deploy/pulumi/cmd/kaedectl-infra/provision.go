@@ -51,6 +51,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 		// Use AWS access entries so bootstrap does not need aws-auth writes.
 		inputs["version"] = p.String(r.EKSVersion)
 		inputs["nodeAmiId"] = p.String(r.Image)
+		inputs["nodeAssociatePublicIpAddress"] = p.Bool(false)
 		inputs["authenticationMode"] = p.String("API")
 		inputs["providerCredentialOpts"] = p.Map{"roleArn": p.String(r.EKSRole)}
 		inputs["tags"] = labels
