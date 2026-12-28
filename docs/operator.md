@@ -971,7 +971,10 @@ The platform file contains three objects.
   storage class and actual voice and HA settings.
 - `data` selects `size` such as `100Gi`, the name of a preconfigured off-site
   Barman `backup_store` and, for HA, the verified `failure_label` such as
-  `topology.kubernetes.io/zone`. Prepare the [CNPG capacity reporter](#cnpg-capacity-reporter) before deployment.
+  `topology.kubernetes.io/zone`. Set `data.operator_namespace` if the controller runs
+  outside `cnpg-system`. Its pods need the label
+  `app.kubernetes.io/name=cloudnative-pg` for instance status on TCP 8000.
+  Prepare the [CNPG capacity reporter](#cnpg-capacity-reporter) before deployment.
 - `edge` selects mode `existing` or `envoy`, delivery `existing`, `provider`,
   `bgp` or `l2`, the actual `traffic_policy` and, with Cilium, `cluster_id`.
   Supply `address_pools` and `reserved` CIDRs for address conflict checks.

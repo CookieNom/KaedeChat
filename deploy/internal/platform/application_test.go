@@ -138,7 +138,7 @@ func TestHAInventory(t *testing.T) {
 			}
 		}
 	}
-	for _, id := range []string{"Deployment/cnpg-capacity", "Cluster/kaede-pg", "ScheduledBackup/kaede-pg-nightly", "HTTPRoute/kaede", "PodDisruptionBudget/api", "NetworkPolicy/isolate-caddy", "NetworkPolicy/isolate-edge-limits"} {
+	for _, id := range []string{"Deployment/cnpg-capacity", "Cluster/kaede-pg", "ScheduledBackup/kaede-pg-nightly", "HTTPRoute/kaede", "PodDisruptionBudget/api", "NetworkPolicy/postgres-ingress-5432", "NetworkPolicy/isolate-caddy", "NetworkPolicy/isolate-edge-limits"} {
 		if !seen[id] {
 			t.Errorf("missing %s", id)
 		}
@@ -172,6 +172,7 @@ func checkNginx(t *testing.T, conf string) {
 func TestSingleNodeCapacityInventory(t *testing.T) {
 	spec := fixture()
 	spec.Assessment.Request.HA = false
+	spec.Data.OperatorNamespace = "operator-test"
 	s, err := config.New("production", "chat.example.org")
 	if err != nil {
 		t.Fatal(err)
@@ -196,7 +197,7 @@ func TestSingleNodeCapacityInventory(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	var reporter, garage, brokerAccess bool
+	var reporter, garage, brokerAccess, isolated bool
 	for _, item := range items {
 		name := item["metadata"].(object)["name"]
 		switch {
@@ -206,10 +207,17 @@ func TestSingleNodeCapacityInventory(t *testing.T) {
 		case name == "garage" && item["kind"] == "StatefulSet":
 			pod := item["spec"].(object)["template"].(object)["spec"].(object)
 			garage = len(pod["containers"].([]object)) == 2
+		case name == "postgres-ingress-5432" && item["kind"] == "NetworkPolicy":
+			data, _ := json.Marshal(item["spec"])
+			raw := string(data)
+			isolated = strings.Count(raw, `"cnpg.io/cluster":"kaede-pg"`) == 2 && strings.Contains(raw, `"api"`) && !strings.Contains(raw, `"frontend"`) && strings.Contains(raw, `"port":5432`) && strings.Contains(raw, `"port":8000`) && strings.Contains(raw, `"kubernetes.io/metadata.name":"operator-test"`) && strings.Contains(raw, `"app.kubernetes.io/name":"cloudnative-pg"`)
 		case name == "isolate-dragonfly" && item["kind"] == "NetworkPolicy":
 			data, _ := json.Marshal(item["spec"])
 			brokerAccess = strings.Contains(string(data), "cnpg-capacity")
 		}
+	}
+	if !isolated {
+		t.Fatal("managed database ingress policy missing or incorrectly scoped")
 	}
 	if !reporter || !garage || !brokerAccess {
 		t.Fatalf("missing managed capacity coverage: database=%t garage=%t network=%t", reporter, garage, brokerAccess)

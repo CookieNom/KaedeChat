@@ -35,9 +35,17 @@ type Edge struct {
 	ClusterID      int      `json:"cluster_id,omitempty"`
 }
 type Data struct {
-	BackupStore  string `json:"backup_store"`
-	Size         string `json:"size"`
-	FailureLabel string `json:"failure_label"`
+	OperatorNamespace string `json:"operator_namespace,omitempty"`
+	BackupStore       string `json:"backup_store"`
+	Size              string `json:"size"`
+	FailureLabel      string `json:"failure_label"`
+}
+
+func (d Data) CNPGNamespace() string {
+	if d.OperatorNamespace == "" {
+		return "cnpg-system"
+	}
+	return d.OperatorNamespace
 }
 
 var label = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,60}[a-z0-9])?$`)
@@ -66,6 +74,9 @@ func (s Spec) Validate() error {
 	}
 	if len(report.Blockers) > 0 {
 		return fmt.Errorf("platform prerequisites incomplete: %s", strings.Join(report.Blockers, ", "))
+	}
+	if !label.MatchString(s.Data.CNPGNamespace()) {
+		return errors.New("invalid CloudNativePG operator namespace")
 	}
 	if !label.MatchString(s.Data.BackupStore) || !size.MatchString(s.Data.Size) || !label.MatchString(r.StorageClass) {
 		return errors.New("select a storage class, a Gi or Ti database size and an off-cluster Barman ObjectStore")

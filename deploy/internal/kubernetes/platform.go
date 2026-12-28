@@ -256,6 +256,11 @@ func (c *Client) PlatformCheck(ctx context.Context, s platform.Spec) error {
 	if live.Platform.CNPG == "" || live.Platform.BackupPlugin == "" || live.Platform.CNPG != e.Platform.CNPG || live.Platform.BackupPlugin != e.Platform.BackupPlugin {
 		return errors.New("database operator or backup plugin unavailable or version changed")
 	}
+	controllers, err := c.run(ctx, nil, "get", "pods", "--namespace="+s.Data.CNPGNamespace(), "--selector=app.kubernetes.io/name=cloudnative-pg", "-o", "json")
+	var pods struct{ Items []observedItem }
+	if err != nil || json.Unmarshal(controllers, &pods) != nil || !slices.ContainsFunc(pods.Items, func(v observedItem) bool { return v.ready("Ready") }) {
+		return errors.New("check data.operator_namespace and the CloudNativePG controller pod label before applying database ingress rules")
+	}
 	if !slices.ContainsFunc(live.Storage, func(v infra.Storage) bool { return v.Class == r.StorageClass }) {
 		return errors.New("storage class missing")
 	}

@@ -79,7 +79,7 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 		}
 		original = append(original, edge...)
 	}
-	reporters := 0
+	reporters, policies := 0, 0
 	for _, obj := range original {
 		meta := obj["metadata"].(object)
 		name := meta["name"].(string)
@@ -94,7 +94,21 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 				result = append(result, policy(r.Namespace, "dragonfly", "", object{"app": "cnpg-capacity"}, 6379))
 			}
 		}
-		if name == "postgres" || name == "postgres-data" || name == "postgres-ingress-5432" || strings.HasPrefix(name, "postgres-env-") {
+		if kind == "NetworkPolicy" && name == "postgres-ingress-5432" {
+			// Keep the renderer's application role list, including split worker pools.
+			spec := obj["spec"].(object)
+			peers := object{"matchLabels": object{"cnpg.io/cluster": "kaede-pg"}}
+			spec["podSelector"] = peers
+			rules := spec["ingress"].([]object)
+			rules[0]["from"] = append(rules[0]["from"].([]object), object{"podSelector": peers})
+			controller := object{
+				"namespaceSelector": object{"matchLabels": object{"kubernetes.io/metadata.name": s.Data.CNPGNamespace()}},
+				"podSelector":       object{"matchLabels": object{"app.kubernetes.io/name": "cloudnative-pg"}},
+			}
+			spec["ingress"] = append(rules, object{"from": []object{controller}, "ports": []object{{"protocol": "TCP", "port": 8000}}})
+			policies++
+		}
+		if name == "postgres" || name == "postgres-data" || strings.HasPrefix(name, "postgres-env-") {
 			continue
 		}
 		if r.HA && (name == "dragonfly" || name == "dragonfly-data" || name == "dragonfly-ingress-6379" || strings.HasPrefix(name, "dragonfly-env-") || name == "caddy-data" || name == "rembg-models") {
@@ -131,6 +145,9 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 			}
 		}
 		result = append(result, obj)
+	}
+	if policies != 1 {
+		return nil, errors.New("managed PostgreSQL requires exactly one application ingress policy")
 	}
 	if reporters != 1 || !image.MatchString(images["backend"]) {
 		return nil, errors.New("managed database requires one capacity reporter and a pinned backend image")
