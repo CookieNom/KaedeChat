@@ -161,6 +161,9 @@ func (r *renderer) workers() []string {
 	return names
 }
 func (r *renderer) roles(name string) cfg.Pool {
+	if name == "worker" && r.snapshot != nil {
+		return r.snapshot.Config.CombinedWorker
+	}
 	if !strings.HasPrefix(name, "worker-") {
 		return cfg.Pool{}
 	}

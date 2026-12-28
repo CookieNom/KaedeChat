@@ -46,7 +46,7 @@ func (b *builder) application() {
 		b.values["KAEDE_TASK_ENABLED_ROLES"] = strings.Join(roles, ",")
 		b.values["KAEDE_TASK_ROUTES"] = "roles"
 	} else {
-		pools = map[string]config.Pool{"": {Replicas: 1}}
+		pools = map[string]config.Pool{"": b.s.Config.CombinedWorker}
 	}
 	if b.s.Config.Scanners["photodna"].Mode == "dedicated" {
 		b.values["KAEDE_PHOTODNA_SCANNER_URL"] = "http://photodna:8310"

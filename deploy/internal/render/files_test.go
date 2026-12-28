@@ -156,6 +156,9 @@ func TestBundledProductionTarget(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = s.Config.SetFields(map[string]string{"combined_worker.replicas": "3", "combined_worker.concurrency": "4"}); err != nil {
+		t.Fatal(err)
+	}
 	var b Bundled
 	if err = json.Unmarshal([]byte(`{"storage_class":"fast","storage_size":"8Gi","volume_sizes":{"postgres-data":"80Gi","garage-data":"1Ti"},"image_pull_secret":"pull","edge_port":18080,"api_port":18081}`), &b); err != nil {
 		t.Fatal(err)
@@ -166,6 +169,7 @@ func TestBundledProductionTarget(t *testing.T) {
 	}
 	claims := map[string]string{}
 	ports := map[string]int{}
+	worker := false
 	for _, item := range list["items"].([]object) {
 		name := item["metadata"].(object)["name"].(string)
 		spec, _ := item["spec"].(object)
@@ -174,6 +178,11 @@ func TestBundledProductionTarget(t *testing.T) {
 				t.Fatal("unexpected class")
 			}
 			claims[name] = spec["resources"].(object)["requests"].(object)["storage"].(string)
+		}
+		if item["kind"] == "Deployment" && name == "worker" {
+			pod := spec["template"].(object)["spec"].(object)
+			cmd := pod["containers"].([]object)[0]["command"].([]string)
+			worker = spec["replicas"] == 3 && strings.Contains(strings.Join(cmd, " "), "--workers 4 ")
 		}
 		if item["kind"] == "Deployment" && strings.HasSuffix(name, "-bridge") {
 			pod := spec["template"].(object)["spec"].(object)
@@ -186,6 +195,9 @@ func TestBundledProductionTarget(t *testing.T) {
 			}
 			ports[name] = probe["port"].(int)
 		}
+	}
+	if !worker {
+		t.Fatal("combined worker was renamed or not resized")
 	}
 	if len(ports) != 2 || ports["caddy-bridge"] != 18080 || ports["api-bridge"] != 18081 || claims["postgres-data"] != "80Gi" || claims["garage-data"] != "1Ti" || claims["dragonfly-data"] != "8Gi" {
 		t.Fatal(ports, claims)

@@ -128,7 +128,7 @@ func (o *options) support() *cobra.Command {
 				workers += pool.Replicas
 			}
 			if pools == 0 {
-				pools, workers = 1, 1
+				pools, workers = 1, s.Config.CombinedWorker.Replicas
 			}
 			r["worker_pools"], r["configured_workers"] = pools, workers
 			r["monitoring_enabled"] = s.Config.Settings["KAEDE_OBSERVABILITY_ENABLED"] == "true"

@@ -94,7 +94,16 @@ func (w *wizard) workers(s *config.Snapshot) error {
 	sort.Strings(names)
 	if len(names) == 0 {
 		if !w.fresh {
-			return errors.New("Keep the current queue until its tasks are drained. Migrate to role queues before editing pools.")
+			p := s.Config.CombinedWorker
+			replicas, err := w.count("Combined worker replicas", p.Replicas)
+			if err != nil {
+				return err
+			}
+			concurrency, err := w.count("Processes per replica", p.Concurrency)
+			if err != nil {
+				return err
+			}
+			return s.Config.SetFields(map[string]string{"combined_worker.replicas": strconv.Itoa(replicas), "combined_worker.concurrency": strconv.Itoa(concurrency)})
 		}
 		names = []string{"combined"}
 	}

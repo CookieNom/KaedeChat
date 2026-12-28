@@ -211,6 +211,10 @@ func (s *Snapshot) ValidateFeatures() error {
 func ChangedServices(a, b *Snapshot) []string {
 	names := []string{}
 	for role, keys := range catalog.Roles {
+		if role == "worker" && (a.Config.CombinedWorker.Replicas != b.Config.CombinedWorker.Replicas || a.Config.CombinedWorker.Concurrency != b.Config.CombinedWorker.Concurrency) {
+			names = append(names, role)
+			continue
+		}
 		for _, key := range keys {
 			if role == "gateway" && key == "KAEDE_SECRET_KEY" {
 				key = "KAEDE_GATEWAY_SECRET_KEY"

@@ -346,6 +346,22 @@ for a replacement worker and Caddy pod during rolling updates. Each new pod
 shares its predecessor's node while both use the same single-node volume.
 HA uses separate temporary caches and spreads replicas across domains.
 
+To resize the default worker without changing queues, use **Capacity →
+Worker pools** in the configuration editor or set the following in
+`kaede.yaml`. Review the plan and deploy the revision. Do not combine
+`combined_worker` with named `workers` pools.
+
+```yaml
+combined_worker:
+  replicas: 2
+  concurrency: 1
+```
+
+Each replica runs the selected number of worker processes. The defaults
+are one replica with one process for Community and two processes for
+Production. Account for database connections, memory and scratch space
+across all processes.
+
 Run `kaede worker-status` inside the API container. It reports live consumer
 counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler

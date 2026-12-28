@@ -446,3 +446,33 @@ func TestApplicationSwitchPreservesInstalledAssets(t *testing.T) {
 		t.Fatal("infrastructure switch accepted", err)
 	}
 }
+
+func TestResizeCombinedWorker(t *testing.T) {
+	s, opt := fixture(t)
+	old, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Config.SetFields(map[string]string{"combined_worker.replicas": "2", "combined_worker.concurrency": "3"}); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Plan(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changed, err := next.PreviewChanges(*old)
+	if err != nil || !slices.Equal(changed, []string{"worker"}) {
+		t.Fatalf("unexpected settings plan: %v %v", changed, err)
+	}
+	model, err := next.model()
+	if err != nil {
+		t.Fatal(err)
+	}
+	svc := model.Services["worker"]
+	if svc["scale"] != 2 || !strings.Contains(fmt.Sprint(svc["command"]), "--workers 3 ") {
+		t.Fatal("worker sizing did not reach Compose")
+	}
+}

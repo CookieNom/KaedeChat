@@ -273,6 +273,9 @@ func (w *wizard) summary() string {
 		}
 	}
 	var resources []string
+	if len(c.Workers) == 0 {
+		resources = append(resources, fmt.Sprintf("Combined worker   Replicas %d, processes per replica %d", c.CombinedWorker.Replicas, c.CombinedWorker.Concurrency))
+	}
 	for name, p := range c.Workers {
 		resources = append(resources, fmt.Sprintf("Worker %s   %d replicas, %d processes each", name, p.Replicas, max(1, p.Concurrency)))
 	}

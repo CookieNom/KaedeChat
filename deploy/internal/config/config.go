@@ -25,6 +25,7 @@ type Config struct {
 	ClusterUID            string
 	Settings, Credentials map[string]string
 	Workers               map[string]Pool
+	CombinedWorker        Pool
 	Scanners              map[string]Scanner
 	doc                   *yaml.Node
 }
@@ -40,6 +41,8 @@ type Pool struct {
 type field struct{ kind, key string }
 
 var fields = map[string]field{
+	"combined_worker.replicas":               {"integer", ""},
+	"combined_worker.concurrency":            {"integer", ""},
 	"backup.recipient":                       {"string", ""},
 	"network.cluster_uid":                    {"string", ""},
 	"network.public_tls":                     {"boolean", ""},
@@ -55,7 +58,7 @@ var fields = map[string]field{
 	"federation.history.bulk_import":         {"boolean", "KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED"},
 }
 var paths = map[string]string{}
-var groups = map[string]bool{"backup": true, "network": true, "settings": true, "credentials": true, "federation": true, "federation.replicas": true, "federation.remote_media": true, "federation.history": true}
+var groups = map[string]bool{"combined_worker": true, "backup": true, "network": true, "settings": true, "credentials": true, "federation": true, "federation.replicas": true, "federation.remote_media": true, "federation.history": true}
 
 func init() {
 	for p, f := range fields {
@@ -161,6 +164,19 @@ func Parse(data []byte) (*Config, error) {
 	if child(doc, "version") == nil {
 		return nil, errors.New("version required")
 	}
+	if len(c.Workers) == 0 {
+		if c.CombinedWorker.Replicas == 0 {
+			c.CombinedWorker.Replicas = 1
+		}
+		if c.CombinedWorker.Concurrency == 0 {
+			c.CombinedWorker.Concurrency = 1
+			if c.Profile == "production" {
+				c.CombinedWorker.Concurrency = 2
+			}
+		}
+	} else if child(doc, "combined_worker") != nil {
+		return nil, errors.New("choose either combined_worker or named worker pools")
+	}
 	return c, c.Validate()
 }
 func (c *Config) walk(n *yaml.Node, prefix string) error {
@@ -207,6 +223,16 @@ func (c *Config) walk(n *yaml.Node, prefix string) error {
 		case "version":
 			if s != "1" {
 				return invalid(v, p)
+			}
+		case "combined_worker.replicas", "combined_worker.concurrency":
+			count, err := strconv.ParseInt(s, 10, 32)
+			if err != nil || count < 1 {
+				return invalid(v, p)
+			}
+			if p == "combined_worker.replicas" {
+				c.CombinedWorker.Replicas = int(count)
+			} else {
+				c.CombinedWorker.Concurrency = int(count)
 			}
 		case "profile":
 			c.Profile = s
@@ -451,6 +477,9 @@ func Schema() ([]byte, error) {
 		switch p {
 		case "version":
 			leaf["const"] = 1
+		case "combined_worker.replicas", "combined_worker.concurrency":
+			leaf["minimum"] = 1
+			leaf["maximum"] = 2147483647
 		case "profile":
 			leaf["enum"] = []string{"community", "development", "production"}
 		case "domain":
@@ -458,6 +487,7 @@ func Schema() ([]byte, error) {
 		}
 		o["properties"].(object)[keys[len(keys)-1]] = leaf
 	}
+	root["not"] = object{"required": []string{"workers", "combined_worker"}}
 	count := object{"type": "integer", "minimum": 1}
 	root["properties"].(object)["workers"] = object{"type": "object", "propertyNames": object{"pattern": poolName.String()}, "additionalProperties": object{"type": "object", "required": []string{"replicas", "roles"}, "additionalProperties": false, "properties": object{"roles": object{"type": "array", "items": object{"enum": roleNames}, "uniqueItems": true, "minItems": 1}, "replicas": count, "concurrency": count}}}
 	root["properties"].(object)["scanners"] = object{"type": "object", "additionalProperties": false, "properties": object{

@@ -100,3 +100,24 @@ func TestPinnedSetupAndPools(t *testing.T) {
 		t.Fatal("worker pool missing")
 	}
 }
+
+func TestScaleExistingCombinedWorker(t *testing.T) {
+	s, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	edited, err := plain(t, "2\n3\n4\n10\n1\n").Edit(s, filepath.Join(t.TempDir(), "kaede.yaml"), "capacity", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := edited.Config.CombinedWorker
+	if roles := config.ChangedServices(s, edited); len(roles) != 1 || roles[0] != "worker" {
+		t.Fatalf("affected roles: %v", roles)
+	}
+	if p.Replicas != 3 || p.Concurrency != 4 || edited.Config.WorkerService("video") != "worker" || config.CompatibleSettings(s, edited) != nil {
+		t.Fatal("worker sizing changed role routing")
+	}
+	if edited.Config.SetPool("media", 1, 1) == nil {
+		t.Fatal("accepted mixed worker layouts")
+	}
+}
