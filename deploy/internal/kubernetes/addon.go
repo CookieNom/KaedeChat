@@ -25,8 +25,50 @@ type ComponentPlan struct {
 }
 type componentWrite struct {
 	Resource
-	Action string
-	Object Object
+	Action  string
+	Object  Object
+	migrate bool
+}
+
+// kubectl create recorded Update ownership, which conflicts even with the
+// same manager applying a new version. Never displace another spec writer.
+func platformUpdateOwner(meta Object) bool {
+	fields, _ := meta["managedFields"].([]any)
+	legacy := false
+	for _, raw := range fields {
+		field, ok := raw.(Object)
+		if !ok {
+			return false
+		}
+		if sub, _ := field["subresource"].(string); sub != "" {
+			continue
+		}
+		if field["manager"] != "kaede-platform" {
+			return false
+		}
+		switch field["operation"] {
+		case "Update":
+			legacy = true
+		case "Apply":
+		default:
+			return false
+		}
+	}
+	return legacy
+}
+
+func (w componentWrite) args(preview bool) []string {
+	args := []string{w.Action, "--field-manager=kaede-platform", "-f", "-"}
+	if w.Action == "apply" {
+		args = append(args, "--server-side")
+		if w.migrate {
+			args = append(args, "--force-conflicts")
+		}
+	}
+	if preview {
+		args = append(args, "--dry-run=server", "-o", "json")
+	}
+	return args
 }
 
 func (c *Client) previewComponent(ctx context.Context, component platform.Component) (ComponentPlan, []componentWrite, error) {
@@ -52,10 +94,12 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 			return report, nil, errors.New("component namespace mismatch")
 		}
 		var live Object
-		found, err := c.get(ctx, r.Kind, r.Name, &live)
-		if err != nil {
-			return report, nil, err
+		currentData, err := c.run(ctx, nil, "get", r.Kind, r.Name, "--ignore-not-found", "--show-managed-fields", "-o", "json")
+		found := len(currentData) > 0
+		if err != nil || found && json.Unmarshal(currentData, &live) != nil {
+			return report, nil, fmt.Errorf("cannot inspect field ownership for %s/%s", r.Kind, r.Name)
 		}
+		migrate := false
 		action := "create"
 		desired, err := json.Marshal(item)
 		if err != nil {
@@ -71,7 +115,9 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 			if labels[platform.Owner] != component.Name || current["uid"] == nil || current["resourceVersion"] == nil {
 				return report, nil, fmt.Errorf("%s/%s belongs to another installation", r.Kind, r.Name)
 			}
-			fingerprints = append(fingerprints, current["uid"], current["generation"], labels[platform.Release])
+			migrate = platformUpdateOwner(current)
+			fingerprints = append(fingerprints, current["uid"], current["generation"], labels[platform.Release], migrate)
+			target["metadata"].(Object)["uid"] = current["uid"]
 			action = "apply"
 			target["metadata"].(Object)["resourceVersion"] = current["resourceVersion"]
 		}
@@ -79,11 +125,8 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 		if err != nil {
 			return report, nil, err
 		}
-		args := []string{action, "--dry-run=server", "--field-manager=kaede-platform", "-f", "-", "-o", "json"}
-		if found {
-			args = append(args, "--server-side")
-		}
-		data, err := c.run(ctx, raw, args...)
+		write := componentWrite{Resource: r, Action: action, Object: target, migrate: migrate}
+		data, err := c.run(ctx, raw, write.args(true)...)
 		if err != nil {
 			return report, nil, fmt.Errorf("server rejected %s/%s, check ownership, webhooks and API compatibility", r.Kind, r.Name)
 		}
@@ -102,7 +145,8 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 			}
 		}
 		report.Changes = append(report.Changes, Change{Resource: r, Action: action})
-		writes = append(writes, componentWrite{Resource: r, Action: action, Object: target})
+		write.Action = action
+		writes = append(writes, write)
 	}
 	payload, err := json.Marshal([]any{report, component.Objects, fingerprints})
 	if err != nil {
@@ -146,15 +190,11 @@ func (c *Client) guardedComponent(ctx context.Context, component platform.Compon
 				return err
 			}
 			if change.Action != "unchanged" {
-				args := []string{change.Action, "--field-manager=kaede-platform", "-f", "-"}
-				if change.Action == "apply" {
-					args = append(args, "--server-side")
-				}
 				data, err := json.Marshal(change.Object)
 				if err != nil {
 					return err
 				}
-				if _, err = c.run(ctx, data, args...); err != nil {
+				if _, err = c.run(ctx, data, change.args(false)...); err != nil {
 					return fmt.Errorf("component stopped at %s/%s, refresh preview before resuming", change.Kind, change.Name)
 				}
 			}

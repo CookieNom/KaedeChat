@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -101,6 +102,9 @@ data:
 				held.Metadata.Version += "1"
 				return nil, nil
 			}
+			if args[0] == "apply" && (!slices.Contains(args, "--force-conflicts") || doc["metadata"].(Object)["uid"] != "resource-id" || doc["metadata"].(Object)["resourceVersion"] != "1") {
+				t.Fatal("missing pinned migration of create ownership")
+			}
 			if slices.Contains(args, "--dry-run=server") {
 				return raw, nil
 			}
@@ -109,6 +113,7 @@ data:
 			}
 			writes++
 			live = doc
+			live["metadata"].(Object)["managedFields"] = []Object{{"manager": "kaede-platform", "operation": "Update"}}
 			live["metadata"].(Object)["uid"] = "resource-id"
 			live["metadata"].(Object)["resourceVersion"] = "1"
 			return nil, nil
@@ -191,5 +196,42 @@ func TestControllerVersionsRequireConsistentEvidence(t *testing.T) {
 		if item.controllerVersion("cloudnative-pg", "cloudnative-pg") != "" {
 			t.Fatalf("accepted conflicting image tag %s", tag)
 		}
+	}
+}
+
+func TestDisposableComponentUpdate(t *testing.T) {
+	file := os.Getenv("KAEDECTL_TEST_KUBECONFIG")
+	if file == "" {
+		t.Skip("requires a disposable cluster")
+	}
+	ctx := context.Background()
+	c, err := Connect(ctx, Target{Kubeconfig: file, Context: os.Getenv("KAEDECTL_TEST_CONTEXT"), ClusterUID: os.Getenv("KAEDECTL_TEST_UID"), Namespace: "kaedectl-lease-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	component := func(version string) platform.Component {
+		obj, err := platform.ParseComponent("cert-manager", version, c.target.Namespace, []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: component-update-check\n  namespace: kaedectl-lease-test\ndata:\n  version: "+version+"\n"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return obj
+	}
+	for i, action := range []string{"create", "apply", "unchanged"} {
+		target := component([]string{"1.0.0", "1.1.0", "1.1.0"}[i])
+		plan, err := c.Component(ctx, target, "")
+		if err != nil || len(plan.Changes) != 1 || plan.Changes[0].Action != action {
+			t.Fatalf("expected %s: %+v %v", action, plan, err)
+		}
+		if action != "unchanged" {
+			if _, err = c.Component(ctx, target, plan.Digest); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if _, err = c.run(ctx, nil, "patch", "configmap", "component-update-check", "--field-manager=independent", "--type=merge", "-p", `{"data":{"version":"external"}}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = c.Component(ctx, component("1.2.0"), ""); err == nil {
+		t.Fatal("would override a different field manager")
 	}
 }

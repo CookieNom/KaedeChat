@@ -941,8 +941,11 @@ kaedectl infra platform-plan --cluster component-target.json \
 ```
 
 Use `platform-apply` with the same flags and `--approve DIGEST --yes` after
-review. A new preview runs under the deployment lease. Existing unmanaged
-objects and CRD schema changes stop the operation. Interrupted installations
+review. A new preview runs under the deployment lease. For objects created
+by `kaede-platform`, the installer resolves conflicts with its own previous
+writes only when it is the sole manager outside subresources. The update is
+bound to the observed UID and resource version. Existing unmanaged objects
+and CRD schema changes stop the operation. Interrupted installations
 require inspection and a fresh plan. The component commands never prune
 resources or migrate the existing CNI.
 
