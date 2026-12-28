@@ -1,6 +1,9 @@
 package cli
 
 import (
+	"errors"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -34,5 +37,32 @@ func TestUpdatesRequireOptIn(t *testing.T) {
 		if Run(args, &output, &output) == 0 || !strings.Contains(output.String(), "--yes") {
 			t.Fatal(args, output.String())
 		}
+	}
+}
+
+func TestPreventAutomaticReinstallation(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, ".kaede", "state"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	o := options{path: filepath.Join(root, "kaede.yaml")}
+	// Also protect releases installed by older binaries without a marker.
+	if err := o.reserveSwitch("1.2.0", "1.1.0", true, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := o.updateHold("1.2.0", false); !errors.Is(err, errUpdateHeld) {
+		t.Fatal("would invoke backup hook", err)
+	}
+	if err := o.reserveSwitch("1.1.0", "1.2.0", false, true); !errors.Is(err, errUpdateHeld) {
+		t.Fatal("automatic reinstall", err)
+	}
+	if err := o.reserveSwitch("1.1.0", "1.2.0", false, false); err != nil {
+		t.Fatal("manual retry", err)
+	}
+	if err := o.reserveSwitch("1.1.0", "1.2.1", false, true); err != nil {
+		t.Fatal("new patch blocked", err)
+	}
+	if err := o.reserveSwitch("1.1.0", "1.2.1", false, true); !errors.Is(err, errUpdateHeld) {
+		t.Fatal("retried failed automatic switch", err)
 	}
 }

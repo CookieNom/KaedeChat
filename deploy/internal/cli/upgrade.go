@@ -97,14 +97,13 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if err := checkResume(pending, target, rollback); err != nil {
 					return err
 				}
-				if maintenance {
-					return nil
+				if !maintenance {
+					receipt, err := backup.Verify(archive, identity)
+					if err != nil || !transitionBackup(receipt.Manifest, *d, target, s.Config.Domain, time.Now(), rollback) {
+						return errors.New("verify a matching recovery set for this installation created within the last 24 hours")
+					}
 				}
-				receipt, err := backup.Verify(archive, identity)
-				if err != nil || !transitionBackup(receipt.Manifest, *d, target, s.Config.Domain, time.Now(), rollback) {
-					return errors.New("verify a matching recovery set for this installation created within the last 24 hours")
-				}
-				return nil
+				return o.reserveSwitch(old.Version, next.Version, rollback, auto)
 			}
 			after := *d
 			after.Version = next.Version

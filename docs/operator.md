@@ -1534,6 +1534,15 @@ restore before signing. Existing settings must validate. Changes to migration
 history, storage engines, queue protocols and topology require separate
 conversion. Managed platforms are excluded. Keep secret bindings unchanged.
 
+Pause the timer with `kaedectl updates schedule --disable --yes` and wait
+for any running update to exit before rollback. The management host records
+each attempted target and each version rolled back from. Automatic checks
+skip a held version before running the backup hook and request manual review.
+Run `kaedectl updates check` for the reason. To retry it deliberately, use
+`kaedectl upgrade --yes` with the normal release and backup arguments.
+Newer releases remain eligible when you re-enable the timer. Holds are
+local to the management directory and do not survive archive recovery.
+
 Use `kaedectl rollback` with the currently installed release as the source
 and the compatible older release as the target. This switches application
 images without reverting database changes. A running API can fail readiness

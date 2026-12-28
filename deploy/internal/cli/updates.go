@@ -188,6 +188,47 @@ func (n updateNotice) deliver(ctx context.Context, path, cluster string, d confi
 	return c.NotifyUpdate(ctx, d.Revision, d.Digest, data)
 }
 
+var errUpdateHeld = errors.New("automatic retry paused after a prior switch or rollback, review and retry manually with upgrade --yes")
+
+// Reserve the version before switching so a crash or a successful fallback
+// cannot trigger a loop. A successful update is already current, so its
+// marker matters only if the operator later moves away from that version.
+func (o *options) updateHold(version string, reserve bool) error {
+	if !release.Stable(version) {
+		return errors.New("invalid automatic update version")
+	}
+	path := filepath.Join(filepath.Dir(o.path), ".kaede", "state", "hold-"+version)
+	if !reserve {
+		_, err := os.Lstat(path)
+		if os.IsNotExist(err) {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		return errUpdateHeld
+	}
+	file, err := config.CreatePrivate(path)
+	if os.IsExist(err) {
+		return errUpdateHeld
+	}
+	if err != nil {
+		return err
+	}
+	return errors.Join(file.Sync(), file.Close())
+}
+
+func (o *options) reserveSwitch(from, to string, rollback, auto bool) error {
+	if rollback {
+		to = from
+	}
+	err := o.updateHold(to, true)
+	if !auto && errors.Is(err, errUpdateHeld) {
+		return nil
+	}
+	return err
+}
+
 func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 	ctx := cmd.Context()
 	d, err := config.ReadDeployment(o.path, false)
@@ -270,6 +311,14 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		block = errors.New("bundled capacity reporters require a supervised maintenance upgrade")
 		notice.Maintenance = "required"
 		notice.Reasons = []string{"infrastructure"}
+	}
+	if block == nil {
+		// Check before invoking a backup hook. The transition itself
+		// reserves the version exclusively under the installation lock.
+		if block = o.updateHold(version, false); block != nil {
+			notice.Maintenance = "unknown"
+			notice.Reasons = nil
+		}
 	}
 	installed := false
 	if u.auto && block == nil {
