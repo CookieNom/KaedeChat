@@ -5,8 +5,10 @@ import (
 	"context"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -23,10 +25,15 @@ func recoveryProof(p adapter) (string, error) {
 	return proof.String(), nil
 }
 
+type CutoverCheck struct {
+	Deployment config.Deployment
+	Capture    string
+}
+
 // VerifyCutover runs under the destination configuration lock. No recovery
 // checkpoint can be substituted with one for a different backup or revision.
-func VerifyCutover(path, archive, identity, sha, version string, s *config.Snapshot) (config.Deployment, error) {
-	var empty config.Deployment
+func VerifyCutover(path, archive, identity, sha, version string, s *config.Snapshot, acceptDataLoss bool) (CutoverCheck, error) {
+	var empty CutoverCheck
 	if installed, err := config.ReadDeployment(path, false); err != nil || installed != nil {
 		return empty, errors.New("cutover requires a new destination")
 	}
@@ -38,7 +45,14 @@ func VerifyCutover(path, archive, identity, sha, version string, s *config.Snaps
 	if err != nil || rec.SHA256 != sha || rec.Manifest.Domain != s.Config.Domain {
 		return empty, errors.New("original recovery set verification failed")
 	}
-	return *d, nil
+	created := rec.Manifest.Created.UTC()
+	capture := fmt.Sprintf("Capture %s, age %s", created.Format(time.RFC3339), time.Since(created).Round(time.Second))
+	// The encrypted manifest records capture intent. Even a planned move
+	// still requires the operator to fence every independent writer.
+	if !rec.Manifest.StayStopped && !acceptDataLoss {
+		return empty, fmt.Errorf("%s. This archive does not record a final stopped capture. Restore a fresh --stay-stopped backup or use --accept-data-loss to discard any later writes", capture)
+	}
+	return CutoverCheck{Deployment: *d, Capture: capture}, nil
 }
 
 func CutoverCommunity(ctx context.Context, s *config.Snapshot, d config.Deployment, opt compose.Options) error {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,20 +83,36 @@ func TestRecoverySet(t *testing.T) {
 	if err = d.Record(path); err != nil {
 		t.Fatal(err)
 	}
-	if got, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot); e != nil || got != d {
+	if _, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot, false); e == nil || !strings.Contains(e.Error(), "--accept-data-loss") {
+		t.Fatal("ordinary or pre-marker archive did not require loss acknowledgement", e)
+	}
+	if got, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot, true); e != nil || got.Deployment != d || !strings.Contains(got.Capture, m.Created.Format(time.RFC3339)) {
 		t.Fatal("verified cutover unavailable", e)
 	}
-	if _, e := VerifyCutover(path, archive, other, receipt.SHA256, d.Version, snapshot); e == nil {
+	if _, e := VerifyCutover(path, archive, other, receipt.SHA256, d.Version, snapshot, true); e == nil {
 		t.Fatal("skipped archive revalidation")
 	}
-	if _, e := VerifyCutover(path, archive, key, "wrong", d.Version, snapshot); e == nil {
+	if _, e := VerifyCutover(path, archive, key, "wrong", d.Version, snapshot, true); e == nil {
 		t.Fatal("ignored trusted receipt")
 	}
+	m.StayStopped = true
+	final, err := publish(filepath.Join(dir, "move.age"), recipient, m, inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d.ArchiveSHA256 = final.SHA256
+	if err = d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	if _, e := VerifyCutover(path, final.Path, key, final.SHA256, d.Version, snapshot, false); e != nil {
+		t.Fatal(e)
+	}
+	d.ArchiveSHA256 = receipt.SHA256
 	d.Phase = "isolated-restore"
 	if err = d.Record(path); err != nil {
 		t.Fatal(err)
 	}
-	if _, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot); e == nil {
+	if _, e := VerifyCutover(path, archive, key, receipt.SHA256, d.Version, snapshot, true); e == nil {
 		t.Fatal("accepted incomplete restore")
 	}
 	for _, damaged := range [][]byte{raw[:len(raw)-1], append(bytes.Clone(raw), 1), bytes.Clone(raw)} {

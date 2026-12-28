@@ -10,7 +10,7 @@ import (
 
 func (o *options) cutover() *cobra.Command {
 	var identity, sha string
-	var fenced bool
+	var fenced, acceptDataLoss bool
 	var f targetFlags
 	cmd := &cobra.Command{Use: "cutover ARCHIVE", Short: "Activate a verified restore after fencing the original instance", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || !fenced || identity == "" || sha == "" || f.local != "" || f.infisical != "" || f.platform != "" || f.publicTLS || f.port != 0 || f.namespace != "" || (f.cluster != "" && (f.subnets != "" || f.gateway != "")) {
@@ -18,10 +18,12 @@ func (o *options) cutover() *cobra.Command {
 		}
 		ctx := cmd.Context()
 		return config.WithSnapshot(o.path, func(s *config.Snapshot) error {
-			d, err := backup.VerifyCutover(o.path, args[0], identity, sha, f.version, s)
+			check, err := backup.VerifyCutover(o.path, args[0], identity, sha, f.version, s, acceptDataLoss)
 			if err != nil {
 				return err
 			}
+			cmd.PrintErrln(check.Capture)
+			d := check.Deployment
 			if (d.Profile == "production") != (f.cluster != "") {
 				return errors.New("use --cluster only for the restored Production namespace")
 			}
@@ -48,6 +50,7 @@ func (o *options) cutover() *cobra.Command {
 	f.bind(cmd)
 	cmd.Flags().StringVar(&identity, "identity", "", "private recovery identity file")
 	cmd.Flags().StringVar(&sha, "sha256", "", "trusted ciphertext SHA-256 from the original receipt")
-	cmd.Flags().BoolVar(&fenced, "source-fenced", false, "confirm all source writers and automatic restarts are disabled and the final backup includes all writes")
+	cmd.Flags().BoolVar(&fenced, "source-fenced", false, "confirm all source writers and automatic restarts are disabled and no later writes exist unless accepting data loss")
+	cmd.Flags().BoolVar(&acceptDataLoss, "accept-data-loss", false, "accept losing all writes since this backup when a final stopped capture is unavailable")
 	return cmd
 }

@@ -393,7 +393,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			if err = p.transfer("drain", nil, nil); err != nil {
 				return err
 			}
-			receipt, err = publish(destination, recipient, Manifest{Domain: s.Config.Domain, Created: time.Now().UTC(), Deployment: *d}, map[string]producer{
+			receipt, err = publish(destination, recipient, Manifest{StayStopped: stayStopped, Domain: s.Config.Domain, Created: time.Now().UTC(), Deployment: *d}, map[string]producer{
 				"kaede.yaml": bytesSource(yamlData), "credentials.json": bytesSource(creds),
 				"postgres.dump": func(w io.Writer) error {
 					return p.database(nil, w, "pg_dump", "-U", "kaede", "-d", "kaede", "--format=custom", "--no-owner", "--no-acl")

@@ -1210,6 +1210,15 @@ maintenance. Stop source writers, uploads, federation workers and automatic
 restarts. Confirm the backup contains every accepted write. If the source
 accepted writes after capture, take another backup and restore to a new
 destination. Keep the destination configuration and data unchanged.
+For a planned move, create the final archive with `backup create --stay-stopped`.
+Cutover reports its capture time and age. The encrypted marker records the
+request to leave writers stopped. Verify that nobody restarted the source.
+
+If the original host is lost, fence it against rejoining and review the
+capture time with `backup verify`. Ordinary backups, converted exports and
+older archives lack the marker. To activate one, also pass
+`--accept-data-loss` after accepting that all later writes may be lost.
+This flag never replaces `--source-fenced` or receipt verification.
 
 ```sh
 kaedectl cutover /mnt/independent/SET.age --config /recovery/NEW/kaede.yaml \
