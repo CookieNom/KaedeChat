@@ -698,8 +698,9 @@ func load(dir string, p adapter, stopped bool, migration *release.MigrationPath,
 }
 
 type RestorePolicy struct {
-	Signed       *release.Manifest
-	MigrateSetup bool
+	Signed        *release.Manifest
+	MigrateSetup  bool
+	RotateBundled bool
 }
 
 func (p RestorePolicy) migration(m Manifest, version string) (*release.MigrationPath, error) {
@@ -754,6 +755,11 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	}
 	if err = s.Retarget(profile, uid, ns); err != nil {
 		return "", err
+	}
+	if policy.RotateBundled {
+		if err = s.RefreshBundledCredentials(); err != nil {
+			return "", err
+		}
 	}
 	if client == nil {
 		if err = restoreEdge(s, archive.Manifest, opt); err != nil {

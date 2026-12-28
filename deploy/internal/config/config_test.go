@@ -270,6 +270,26 @@ func TestRetargetRestore(t *testing.T) {
 	if s.Config.PublicTLS || s.Config.ClusterUID != "cluster-id" || s.Config.Domain != "chat.example.org" {
 		t.Fatal("retarget did not preserve domain and replace the network")
 	}
+	before, err := s.Copy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.RefreshBundledCredentials(); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range strings.Fields("POSTGRES_PASSWORD DRAGONFLY_PASSWORD GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN KAEDE_MEDIA_S3_ACCESS_KEY KAEDE_MEDIA_S3_SECRET_KEY") {
+		if credential(s, k) == "" || credential(s, k) == credential(before, k) {
+			t.Fatal("did not replace", k)
+		}
+	}
+	if credential(s, "KAEDE_DATABASE_URL") != "postgresql+asyncpg://kaede:"+credential(s, "POSTGRES_PASSWORD")+"@postgres:5432/kaede" || credential(s, "KAEDE_DRAGONFLY_URL") != "redis://:"+credential(s, "DRAGONFLY_PASSWORD")+"@dragonfly:6379/0" {
+		t.Fatal("stale service URLs")
+	}
+	for _, k := range strings.Fields("KAEDE_SECRET_KEY KAEDE_SAFETY_EVIDENCE_KEY KAEDE_GATEWAY_SECRET_KEY") {
+		if credential(s, k) != credential(before, k) {
+			t.Fatal("changed durable credential", k)
+		}
+	}
 	if err = s.Retarget("community", "", ""); err != nil {
 		t.Fatal(err)
 	}
@@ -277,6 +297,9 @@ func TestRetargetRestore(t *testing.T) {
 		t.Fatal("cluster pin survived restore to compose")
 	}
 	s.Revision = "saved"
+	if s.RefreshBundledCredentials() == nil {
+		t.Fatal("rotated installed service credentials")
+	}
 	if err = s.Retarget("production", "other", "kaede"); err == nil {
 		t.Fatal("retargeted saved installation")
 	}

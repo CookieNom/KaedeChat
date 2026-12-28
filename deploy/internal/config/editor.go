@@ -327,6 +327,35 @@ func (s *Snapshot) PinCluster(uid, namespace string) error {
 	return s.Config.applyFields(map[string]string{"network.cluster_uid": strconv.Quote(uid), "settings.KAEDE_NAMESPACE": strconv.Quote(namespace)})
 }
 
+// RefreshBundledCredentials is for empty recovery volumes only. The archive
+// contains logical data, so these service passwords need not follow it.
+func (s *Snapshot) RefreshBundledCredentials() error {
+	if s.Revision != "" || s.original != ([32]byte{}) || s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "garage" || s.Config.Settings["KAEDE_MEDIA_S3_ENDPOINT"] != "http://garage:3900" || s.Config.Credentials["KAEDE_MEDIA_S3_SESSION_TOKEN"] != "" {
+		return errors.New("credential replacement requires an isolated restore with bundled Garage")
+	}
+	fresh, err := New("community", s.Config.Domain)
+	if err != nil {
+		return err
+	}
+	draft, err := s.Copy()
+	if err != nil {
+		return err
+	}
+	for _, name := range strings.Fields("POSTGRES_PASSWORD KAEDE_DATABASE_URL DRAGONFLY_PASSWORD KAEDE_DRAGONFLY_URL GARAGE_RPC_SECRET GARAGE_ADMIN_TOKEN KAEDE_MEDIA_S3_ACCESS_KEY KAEDE_MEDIA_S3_SECRET_KEY") {
+		if err = draft.SetSecret(name, credential(fresh, name)); err != nil {
+			return err
+		}
+	}
+	if err = draft.ValidateFeatures(); err != nil {
+		return err
+	}
+	if _, err = draft.Environment(); err != nil {
+		return err
+	}
+	s.Config, s.Secrets = draft.Config, draft.Secrets
+	return nil
+}
+
 // Retarget changes only an isolated restore candidate. A snapshot read from
 // an installation keeps its original identity even if Revision was cleared.
 func (s *Snapshot) Retarget(profile, uid, namespace string) error {

@@ -32,10 +32,18 @@ func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, Secr
 		return s.rotateS3(file)
 	}
 	if slices.Contains(s3Keys, key) {
-		return nil, change, errors.New("rotate external storage credentials together with secrets rotate media-s3")
+		if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
+			return nil, change, errors.New("rotate external storage credentials together with secrets rotate media-s3")
+		}
+		return nil, change, errors.New("replace bundled Garage credentials on an isolated destination with restore --rotate-bundled-credentials")
 	}
-	if slices.Contains([]string{"KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN", "GRAFANA_ADMIN_PASSWORD"}, key) {
-		return nil, change, errors.New("this credential requires a coordinated data or service migration")
+	switch key {
+	case "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN":
+		return nil, change, errors.New("replace bundled credentials on an isolated destination with restore --rotate-bundled-credentials. For external HA brokers use secrets rotate external-broker")
+	case "KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY":
+		return nil, change, errors.New("stored data depends on this key. Rotation is unsupported")
+	case "GRAFANA_ADMIN_PASSWORD":
+		return nil, change, errors.New("changing the initial password cannot reset an existing Grafana account")
 	}
 	old := s.Secrets[s.Config.Credentials[key]]
 	if rotate && old == "" {

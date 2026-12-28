@@ -173,7 +173,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	restored := opt
 	restored.ConfigPath = filepath.Join(root, "drill", "kaede.yaml")
 	restored.SubnetPool = "10.222.8.0/21"
-	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{})
+	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{RotateBundled: true})
 	if name != "" {
 		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml"))
 		if len(files) == 1 {

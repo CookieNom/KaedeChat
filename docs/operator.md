@@ -925,7 +925,8 @@ retiring any old targets.
 
 Change mappings separately from server upgrades. Supply the installed
 mapping for a release change, including bundled database maintenance.
-Internal database, broker and storage key rotation remains separate.
+For bundled database, broker and storage credentials, use the isolated
+[restore procedure](#backup-and-restore-boundary) with `--rotate-bundled-credentials`.
 
 ### Offline server releases
 
@@ -1818,14 +1819,25 @@ Restore needs a nonexistent installation directory and private, encrypted
 scratch storage on its parent filesystem large enough for the decrypted
 components. It uses new volumes, verifies the original domain and keys,
 checks stored evidence, reads objects back and compares pending queue counts.
-The restored services stay isolated. External S3 objects are copied to a
+The restored services stay isolated.
+
+To replace bundled service credentials, add `--rotate-bundled-credentials`
+to the restore command for a fresh destination. It generates PostgreSQL
+and Dragonfly passwords with matching application URLs, plus new Garage
+RPC, admin and S3 credentials. Domain, federation identity and evidence
+keys stay intact. Management-only recovery cannot change credentials.
+Keep the old installation fenced after cutover. The original services
+still accept the old passwords until retired. Capture a fresh encrypted
+backup of the new installation before resuming routine operations.
+
+External S3 objects are copied to a
 fresh bundled Garage. Allow space for a full local copy of the objects.
 New Community backups remember the deployed HTTPS or loopback listener,
 including command-line overrides. For older archives or a move from
 Kubernetes, choose `restore --public-tls` for built-in HTTPS or
 `restore --edge-port PORT` for a loopback reverse proxy. Restore saves the
 choice for cutover and keeps the listener offline during verification.
-Restore replaces the S3 credentials and public media URL. Before cutover,
+For external S3 sources, restore replaces the S3 credentials and public media URL. Before cutover,
 configure DNS, TLS and the proxy for `media.<domain>` and verify downloads.
 No public traffic or federation delivery
 starts. Rehearse login, attachments and messaging on a private edge before
