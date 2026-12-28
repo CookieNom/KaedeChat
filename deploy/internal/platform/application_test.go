@@ -237,3 +237,25 @@ func TestSingleNodeCapacityInventory(t *testing.T) {
 		t.Fatalf("missing managed capacity coverage: database=%t garage=%t network=%t", reporter, garage, brokerAccess)
 	}
 }
+
+func TestLocalPathNeedsFreeSpaceAlerts(t *testing.T) {
+	s := fixture()
+	a := &s.Assessment
+	a.Request.HA = false
+	a.Request.StorageClass = "local-path"
+	a.Observed.Storage[0].Class = "local-path"
+	a.Observed.Storage[0].Enforcement = infra.Unsupported
+	a.Observed.Cluster.Nodes = 1
+	a.Observed.Cluster.Domains = []string{"zone-a"}
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "free space alerts") {
+		t.Fatal(err)
+	}
+	a.Observed.Checks["free_space_alerts"] = infra.Verified
+	if err := s.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	a.Observed.Cluster.Nodes = 2
+	if err := s.Validate(); err == nil || !strings.Contains(err.Error(), "capacity enforcement") {
+		t.Fatal("allowed unenforced multi-node storage", err)
+	}
+}

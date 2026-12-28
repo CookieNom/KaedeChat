@@ -610,7 +610,13 @@ func (i Input) cluster(check func(string, Status)) error {
 		}
 		if offer.Class == r.StorageClass {
 			found = true
-			check("capacity_enforcement", offer.Enforcement)
+			// K3s local-path shares the host filesystem. Its PVC request
+			// is not a quota, so require evidence of host free-space alerting.
+			if !r.HA && c.Nodes == 1 && offer.Class == "local-path" && offer.Enforcement != Verified {
+				check("free_space_alerts", e.Checks["free_space_alerts"])
+			} else {
+				check("capacity_enforcement", offer.Enforcement)
+			}
 		}
 	}
 	if !found {

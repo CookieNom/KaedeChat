@@ -1230,6 +1230,12 @@ The platform file contains three objects.
   at the chosen replica count. A NetworkPolicy isolates the internal limit
   proxy, which supplies Caddy's credential from a Secret.
 
+On a single K3s node, `local-path` volumes normally share host storage.
+Record enforcement as `unsupported` if the requested size is not a quota.
+Test free-space alerts on the filesystems holding PostgreSQL data and WAL
+before setting `assessment.observed.checks.free_space_alerts` to `verified`.
+Keep the CNPG capacity reporter enabled.
+
 HA requires three independent domains, external redundant S3 storage, two
 ClamAV replicas, verified broker fencing and spare capacity. For a new
 installation pass `--broker-file PATH` to `kaedectl init --profile production`.
