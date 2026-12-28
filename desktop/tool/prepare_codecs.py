@@ -37,6 +37,10 @@ XCODE_VERSION = '26.3'
 
 
 def run(*args, cwd):
+    # Git can launch detached maintenance from a fetch, including submodule
+    # fetches. Its working tree moves immediately after patching this SDK.
+    if args[0] == 'git':
+        args = ('git', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', *args[1:])
     subprocess.run(args, cwd=cwd, check=True)
 
 
