@@ -74,6 +74,27 @@ r.xreadgroup('taskiq','test',{'taskiq:role:test':'>'},count=1)
 asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','synthetic'.encode(),'text/plain'))
 `
 	checked(p.run("synthetic objects", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
+	sql := func(statement string) {
+		t.Helper()
+		checked(p.database(nil, nil, "psql", "-U", "kaede", "-d", "kaede", "-v", "ON_ERROR_STOP=1", "-c", statement))
+	}
+	sql(`INSERT INTO users (id, origin_domain, username, is_local, account_type)
+	     VALUES (101, 'rehearsal.example.org', 'recovery_probe', true, 'bot');
+	     INSERT INTO attachments (id, origin_domain, uploader_id, uploader_domain, filename,
+	                              content_type, size, object_key, scan_status, finalized_at, content_sha256)
+	     SELECT n, 'rehearsal.example.org', 101, 'rehearsal.example.org', 'probe',
+	            'text/plain', 9, 'private/missing', 'clean', now(), encode(sha256('synthetic'::bytea),'hex')
+	     FROM generate_series(201,203) n`)
+	if err := p.transfer("verify", nil, nil); err == nil {
+		t.Fatal("accepted missing attachment")
+	}
+	sql(`UPDATE attachments SET deleted_at=now() WHERE id=203;
+	     UPDATE attachments SET object_key='private/seed' WHERE id IN (201,202);
+	     UPDATE attachments SET content_sha256=repeat('0',64) WHERE id=202`)
+	if err := p.transfer("objects", nil, nil); err == nil {
+		t.Fatal("accepted shared attachment with conflicting digest")
+	}
+	sql(`UPDATE attachments SET content_sha256=encode(sha256('synthetic'::bytea),'hex') WHERE id=202`)
 	checked((config.Deployment{Profile: "community", Project: p.Name, Version: "local", Revision: source.Revision, Digest: p.Digest}).Record(opt.ConfigPath))
 	archive := filepath.Join(root, "set.age")
 	rec, err := Create(ctx, opt.ConfigPath, archive, "", Offsite{}, true, nil)

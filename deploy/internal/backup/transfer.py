@@ -66,6 +66,9 @@ async def verify_database(proof=None):
                 if remaining and remaining > 0:
                     require(remaining <= 3600)
                     await asyncio.sleep(float(remaining) + 1)
+            if mode == "verify":
+                with httpx.Client(trust_env=False, timeout=120) as client:
+                    await check_attachments(session, listed(client, buckets[0]))
             evidence = EvidenceStorage(settings)
             rows = await session.stream_scalars(
                 select(ChildSafetyEvidence).where(
@@ -194,7 +197,7 @@ def request(
     return client.stream(method, url, headers=signed, content=body)
 
 
-def keys(client, bucket):
+def listed(client, bucket):
     params = {"list-type": "2", "max-keys": "1000"}
     while True:
         with request(client, "GET", bucket, "", params) as response:
@@ -203,12 +206,50 @@ def keys(client, bucket):
         for item in root.findall("{*}Contents"):
             key = item.findtext("{*}Key")
             require(key and not {".", ".."}.intersection(key.split("/")))
-            yield key
+            yield key, int(item.findtext("{*}Size")), None
         if root.findtext("{*}IsTruncated") != "true":
             return
         cursor = root.findtext("{*}NextContinuationToken")
         require(cursor and cursor != params.get("continuation-token"))
         params["continuation-token"] = cursor
+
+
+def keys(client, bucket):
+    for key, _, _ in listed(client, bucket):
+        yield key
+
+
+async def check_attachments(session, objects):
+    # Merge the ordered S3 listing with a server-side cursor. This also
+    # handles multiple attachment identities sharing one immutable blob.
+    rows = await session.stream(
+        text(
+            """
+            SELECT object_key, size, content_sha256 FROM attachments
+            WHERE origin_domain = :domain AND deleted_at IS NULL
+              AND scan_status IN ('clean', 'encrypted')
+              AND (source_attachment_domain IS NULL OR source_attachment_domain = :domain)
+            ORDER BY object_key COLLATE "C"
+            """
+        ),
+        {"domain": settings.domain},
+    )
+    expected = await anext(rows, None)
+    for key, size, digest in objects:
+        while expected is not None and expected.object_key <= key:
+            if (
+                expected.object_key != key
+                or expected.size != size
+                or (
+                    digest is not None
+                    and expected.content_sha256 is not None
+                    and expected.content_sha256 != digest
+                )
+            ):
+                raise ValueError("missing or inconsistent local attachment")
+            expected = await anext(rows, None)
+    if expected is not None:
+        raise ValueError("missing local attachment")
 
 
 def metadata(response):
@@ -227,24 +268,40 @@ def metadata(response):
     }
 
 
-def objects(client):
-    # Each bucket has an explicit end marker, including empty buckets.
-    for bucket in buckets:
-        for key in keys(client, bucket):
-            with request(client, "GET", bucket, key) as response:
-                response.raise_for_status()
-                size = int(response.headers["content-length"])
-                header = [bucket, key, size, metadata(response)]
-                output.write(json.dumps(header).encode() + b"\n")
-                digest = hashlib.sha256()
-                count = 0
-                for chunk in response.iter_raw():
-                    output.write(chunk)
-                    digest.update(chunk)
-                    count += len(chunk)
-                require(size == count)
-                output.write(digest.digest())
-        output.write(json.dumps([bucket]).encode() + b"\n")
+def capture_bucket(client, bucket):
+    for key in keys(client, bucket):
+        with request(client, "GET", bucket, key) as response:
+            response.raise_for_status()
+            size = int(response.headers["content-length"])
+            header = [bucket, key, size, metadata(response)]
+            output.write(json.dumps(header).encode() + b"\n")
+            digest = hashlib.sha256()
+            count = 0
+            for chunk in response.iter_raw():
+                output.write(chunk)
+                digest.update(chunk)
+                count += len(chunk)
+            require(size == count)
+            output.write(digest.digest())
+            yield key, count, digest.hexdigest()
+
+
+async def objects(client):
+    engine, factory = create_engine_and_sessionmaker(
+        settings.database_url.get_secret_value()
+    )
+    try:
+        async with factory() as session:
+            for bucket in buckets:
+                entries = capture_bucket(client, bucket)
+                if bucket == buckets[0]:
+                    await check_attachments(session, entries)
+                else:
+                    for _ in entries:
+                        pass
+                output.write(json.dumps([bucket]).encode() + b"\n")
+    finally:
+        await engine.dispose()
 
 
 def load_objects(client):
@@ -346,7 +403,10 @@ elif mode in {"save-broker", "load-broker", "check-broker"}:
     broker()
 elif mode in {"objects", "load-objects"}:
     with httpx.Client(trust_env=False, timeout=120) as client:
-        (objects if mode == "objects" else load_objects)(client)
+        if mode == "objects":
+            asyncio.run(objects(client))
+        else:
+            load_objects(client)
 else:
     raise ValueError("unexpected recovery operation")
 

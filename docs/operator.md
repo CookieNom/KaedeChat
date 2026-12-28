@@ -1218,6 +1218,13 @@ pin the filesystem and directory IDs. Re-run `backup schedule` to pin an
 older timer or after verifying a replacement mount. Separate filesystems can
 still share a disk or host. Confirm off-host retention independently.
 
+Capture compares clean and encrypted local attachment originals with the
+object stream, including byte counts and any saved SHA-256 digests. Use
+storage that lists object keys in UTF-8 byte order. Missing originals or
+conflicting references must be reconciled before retrying. Restore checks
+the references and sizes again. These checks exclude remote originals,
+deleted rows, unfinished uploads and generated previews.
+
 Restore needs a nonexistent installation directory and private, encrypted
 scratch storage on its parent filesystem large enough for the decrypted
 components. It uses new volumes, verifies the original domain and keys,
