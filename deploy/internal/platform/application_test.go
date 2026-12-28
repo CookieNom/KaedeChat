@@ -125,8 +125,11 @@ func TestHAInventory(t *testing.T) {
 			if name == "scheduler" && spec["replicas"] != 1 {
 				t.Fatal("duplicate scheduler")
 			}
-			if name == "api" && (spec["replicas"] != 2 || spec["template"].(object)["spec"].(object)["topologySpreadConstraints"] == nil) {
-				t.Fatal("missing API spread")
+			if name == "api" || name == "worker" || name == "gateway" {
+				rules, _ := spec["template"].(object)["spec"].(object)["topologySpreadConstraints"].([]object)
+				if len(rules) != 1 || rules[0]["nodeTaintsPolicy"] != "Honor" || rules[0]["minDomains"] != 2 || spec["replicas"] != 2 {
+					t.Fatal("missing drain-aware HA spread", name)
+				}
 			}
 		case "Cluster":
 			db := item["spec"].(object)

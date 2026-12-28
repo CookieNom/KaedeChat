@@ -159,7 +159,9 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 				count = max(count, 2)
 				spec["replicas"] = count
 				selector := object{"matchLabels": object{"app": name}}
-				pod["topologySpreadConstraints"] = []object{{"maxSkew": 1, "minDomains": 2, "topologyKey": s.Data.FailureLabel, "whenUnsatisfiable": "DoNotSchedule", "labelSelector": selector}}
+				// Exclude domains whose nodes the Pod cannot tolerate. Otherwise
+				// a drained domain at zero replicas can block the rollout surge.
+				pod["topologySpreadConstraints"] = []object{{"nodeTaintsPolicy": "Honor", "maxSkew": 1, "minDomains": 2, "topologyKey": s.Data.FailureLabel, "whenUnsatisfiable": "DoNotSchedule", "labelSelector": selector}}
 				result = append(result, item("policy/v1", "PodDisruptionBudget", r.Namespace, name, object{"minAvailable": count - 1, "selector": selector}))
 			}
 		}
