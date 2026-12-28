@@ -235,7 +235,7 @@ func (w *wizard) summary() string {
 		if !reflect.DeepEqual(w.initial.Config.Workers, c.Workers) {
 			changed = append(changed, "Worker pools")
 		}
-		if !reflect.DeepEqual(w.initial.Config.Scanners, c.Scanners) {
+		if config.ScannerPlacementChanged(w.initial.Config, c) {
 			changed = append(changed, "Scanner placement")
 		}
 		for path, kind := range config.PublicFields() {

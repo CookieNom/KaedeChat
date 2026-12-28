@@ -12,11 +12,24 @@ var ErrMaintenance = errors.New("settings change requires a separate maintenance
 
 func credential(s *Snapshot, key string) string { return s.Secrets[s.Config.Credentials[key]] }
 
+// ScannerPlacementChanged compares the services the renderer actually runs.
+// YAML may omit the single ClamAV replica and embedded PhotoDNA defaults.
+func ScannerPlacementChanged(a, b *Config) bool {
+	for _, name := range []string{"clamav", "photodna"} {
+		before, after := a.Scanners[name], b.Scanners[name]
+		if (before.Mode == "dedicated") != (after.Mode == "dedicated") ||
+			max(1, before.Replicas) != max(1, after.Replicas) {
+			return true
+		}
+	}
+	return false
+}
+
 // CompatibleSettings checks identity, persistence, task routing and shared
 // credentials before either renderer permits an online application change.
 func CompatibleSettings(old, next *Snapshot) error {
 	a, b := old.Config, next.Config
-	if a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || b.Profile != a.Profile || a.PublicTLS != b.PublicTLS || !reflect.DeepEqual(a.Scanners, b.Scanners) {
+	if a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || b.Profile != a.Profile || a.PublicTLS != b.PublicTLS || ScannerPlacementChanged(a, b) {
 		return ErrMaintenance
 	}
 	replacing := NamedPoolChange(a, b)

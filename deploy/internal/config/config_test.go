@@ -329,6 +329,37 @@ func TestCommunityBudgetsOnlyOnNewInstall(t *testing.T) {
 	}
 }
 
+func TestScannerPlacementDefaults(t *testing.T) {
+	s, err := New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	next, err := s.Copy()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = next.SetScanner("photodna", "embedded", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = next.SetScanner("clamav", "", 1); err != nil {
+		t.Fatal(err)
+	}
+	if err = CompatibleSettings(s, next); err != nil {
+		t.Fatal("explicit scanner defaults required maintenance", err)
+	}
+	if err = next.SetScanner("clamav", "", 2); err != nil {
+		t.Fatal(err)
+	}
+	if CompatibleSettings(s, next) == nil {
+		t.Fatal("accepted a replica change")
+	}
+	next.Config.Scanners["clamav"] = Scanner{Replicas: 1}
+	next.Config.Scanners["photodna"] = Scanner{Mode: "dedicated", Replicas: 1}
+	if CompatibleSettings(s, next) == nil {
+		t.Fatal("accepted a dedicated scanner as an embedded default")
+	}
+}
+
 func TestCombinedWorkerResources(t *testing.T) {
 	const valid = `version: 1
 domain: chat.example
