@@ -465,6 +465,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             capture=True,
         )
     last_job = None
+    alpha_storage = None
     deployed = []
     for namespace, values in sets.items():
         cfg["namespace"] = namespace
@@ -521,6 +522,8 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
                 job(cfg, obj)
                 if obj["metadata"]["name"] == "migrate":
                     last_job = obj
+                elif namespace == "kaede-alpha":
+                    alpha_storage = obj
         apps = [
             o
             for o in objects
@@ -555,7 +558,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         "BETA_DRAGONFLY_URL": "redis://:schema-validation-dragonfly-secret@dragonfly.kaede-beta.svc.cluster.local:6379/0",
         "BETA_BOT_GATEWAY_URL": "ws://api.kaede-beta.svc.cluster.local:8000/api/v1/bots/gateway",
     }
-    # Only this disposable test job may query both instances' databases.
+    # Only the disposable verification jobs may query both databases.
     runner_namespace = cfg["namespace"]
     for namespace in sets:
         apply(
@@ -584,6 +587,43 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             extra,
         ),
     )
+
+    if not tls:
+        # Run after the baseline checks so the synthetic guilds cannot
+        # change their counts. Keep Garage credentials in the alpha namespace
+        # by inheriting the storage-init job's Secret reference.
+        if alpha_storage is None:
+            raise RuntimeError("missing alpha storage fixture")
+        runner = "kaede-alpha"
+        name = "guild-delivery-check"
+        for namespace in sets:
+            targets = [("postgres", 5432)]
+            if namespace == runner:
+                targets.extend([("dragonfly", 6379), ("garage", 3900)])
+            apply(
+                dict(cfg, namespace=namespace),
+                [
+                    data_access_policy(
+                        namespace, target, port, [name],
+                        source_namespace=runner, name=f"{target}-{name}",
+                    )
+                    for target, port in targets
+                ],
+            )
+        job(
+            dict(cfg, namespace=runner),
+            test_job(
+                alpha_storage,
+                name,
+                ["python", "-m", "scripts.verify_guild_delivery"],
+                backend,
+                extra | {
+                    "KAEDE_DOMAIN": "alpha.localhost",
+                    "KAEDE_FEDERATION_PEER_OVERRIDES": sets[runner]["KAEDE_FEDERATION_PEER_OVERRIDES"],
+                    "KAEDE_MEDIA_SCAN_ENABLED": "false",
+                },
+            ),
+        )
 
 
 if __name__ == "__main__":

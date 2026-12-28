@@ -27,6 +27,7 @@ from scripts.verify_federation import (
     entity_ref,
     login,
     seed_user,
+    wait_for,
 )
 
 
@@ -35,7 +36,7 @@ async def request(response: httpx.Response) -> Any:
     return response.json()
 
 
-async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
+async def probe(mode: Literal["selective", "proxy", "full"]) -> int:
     settings = get_settings()
     require(
         settings.environment != "production" and settings.domain == "alpha.localhost",
@@ -85,9 +86,11 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
         print("joined", flush=True)
         marker = secrets.token_hex(16)
 
+        sent_ids: list[str] = []
+
         async def send(i: int) -> dict[str, Any]:
             await asyncio.sleep(0.5)
-            return dict(
+            message = dict(
                 await request(
                     await alpha.post(
                         path + "/messages",
@@ -103,9 +106,28 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
                 )
             )
 
-        async def measure() -> list[Any]:
+            sent_ids.append(message["id"])
+            return message
+
+        async def measure(expected_id: str) -> tuple[list[Any], int]:
+            # A worker can already hold the destination lock. An empty drain
+            # is not evidence that its transaction reached the other peer.
+            async def delivered() -> bool:
+                await drain_peer_outbox(ALPHA_DATABASE_URL, settings, "beta.localhost")
+                async with sessions() as s:
+                    return bool(
+                        await s.scalar(
+                            text(
+                                "SELECT EXISTS(SELECT 1 FROM messages "
+                                "WHERE id=:id AND origin_domain='alpha.localhost' "
+                                "AND channel_id=:cid)"
+                            ),
+                            {"id": int(expected_id), "cid": int(channel["id"])},
+                        )
+                    )
+
             started = time.perf_counter()
-            n = await drain_peer_outbox(ALPHA_DATABASE_URL, settings, "beta.localhost")
+            await wait_for(delivered, bool, f"{mode} delivery did not settle", poll_seconds=0.5)
             elapsed = round((time.perf_counter() - started) * 1000)
             async with sessions() as s:
                 res = (
@@ -113,9 +135,14 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
                         text(
                             "SELECT event_type, sum(envelope_bytes), count(*) "
                             "FROM federation_events WHERE envelope->'context'->>'guild_id'=:id "
+                            "AND origin_domain='alpha.localhost' "
+                            "AND event_type IN ('guild.message.create', 'guild.message.committed', "
+                            "'guild.event.redacted') AND COALESCE("
+                            "envelope #>> '{content,message,id}', "
+                            "envelope #>> '{content,checkpoint,id}') = ANY(CAST(:ids AS text[])) "
                             "GROUP BY event_type"
                         ),
-                        {"id": guild["id"]},
+                        {"id": guild["id"], "ids": sent_ids},
                     )
                 ).all()
                 rows = (
@@ -128,11 +155,12 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
                         {"cid": int(channel["id"])},
                     )
                 ).all()
-                print("drain ms", n, elapsed, "traffic", res, "messages", rows, flush=True)
-                return list(rows)
+                print("settle ms", elapsed, "received envelopes", res, "messages", rows, flush=True)
+                require(sum(row[2] for row in res) == len(sent_ids), "wrong envelope count")
+                return list(rows), sum(int(row[1]) for row in res)
 
         first = await send(0)
-        rows = await measure()
+        rows, _ = await measure(first["id"])
         require(rows and rows[-1][1] == (mode != "full"), "wrong idle path")
         start = time.perf_counter()
         listing = await request(await beta.get(path + "/messages", headers=bob))
@@ -141,9 +169,10 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
             any(m["id"] == first["id"] and m["content"] == first["content"] for m in listing),
             "cold gap",
         )
+        last = first
         for i in range(1, 4):
-            await send(i)
-        rows = await measure()
+            last = await send(i)
+        rows, received = await measure(last["id"])
         require(len(rows) >= 4 and rows[-1][1] == (mode == "proxy"), "wrong warm path")
         require(sum(row[3] for row in rows) == 4, "missing or duplicate mentions")
         if mode == "proxy":
@@ -158,7 +187,7 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
                 )
             )
             require(response.get("history_transient") is True, "not transient")
-            await measure()
+            await measure(response["id"])
             body = base64.b64decode(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
                 "AAAAC0lEQVR42mP8/x8AAwMCAO+a/7sAAAAASUVORK5CYII="
@@ -244,12 +273,19 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> None:
         print("PASS", mode, flush=True)
     await db.dispose()
     await authority.dispose()
+    return received
 
 
 async def main() -> None:
-    await probe("full")
-    await probe("selective")
-    await probe("proxy")
+    full = await probe("full")
+    selective = await probe("selective")
+    proxy = await probe("proxy")
+    print(
+        "Received message envelope bytes for four sends",
+        dict(full=full, selective=selective, proxy=proxy),
+        flush=True,
+    )
+    require(0 < selective < full and 0 < proxy < full, "expected smaller idle delivery envelopes")
 
 
 if __name__ == "__main__":

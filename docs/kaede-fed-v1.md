@@ -1342,10 +1342,17 @@ MIME, antivirus and deletion checks still apply. Images are unavailable
 when PhotoDNA requires a durable evidence workflow. The home still stores
 its originals and the policy cannot remove historical backups or copies on
 other devices. Monitor authority latency and retry responses before widening
-access. To compare all three modes on a disposable alpha/beta test pair,
-run `python -m scripts.verify_guild_delivery` in the alpha verification
-container with both test databases, HTTP endpoints and the alpha media
-bucket configured. The script creates synthetic members, guilds and media.
+access.
+
+Run `make federation-check` to compare all three modes on a disposable
+alpha/beta pair. After the baseline federation checks, the delivery job
+creates synthetic members, guilds and media. It reports the received envelope
+bytes for one idle send and three sends after opening the channel. The totals
+exclude join notices, history reads, transport overhead and media. The job
+also checks mentions, concurrent proxy reads, media responses and retained
+data. Use `python -m scripts.verify_guild_delivery` separately only inside
+an isolated alpha verification container with both test databases, HTTP
+endpoints and the alpha media bucket configured.
 
 ## 6. Direct messages
 
