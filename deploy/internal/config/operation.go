@@ -120,6 +120,16 @@ func stateFile(path string, pending bool) string {
 	return filepath.Join(filepath.Dir(path), ".kaede", "state", name)
 }
 
+// SaveProjectIdentity is called under the installation lock before any
+// volumes are created. Publish only a complete, synced project name.
+func SaveProjectIdentity(path, name string) error {
+	id := filepath.Join(filepath.Dir(stateFile(path, false)), "project")
+	if _, err := os.Lstat(id); !os.IsNotExist(err) {
+		return errors.New("cannot replace an existing Compose project identity")
+	}
+	return atomic(id, []byte(name))
+}
+
 func ReadDeployment(path string, pending bool) (*Deployment, error) {
 	raw, err := private(stateFile(path, pending))
 	if os.IsNotExist(err) {

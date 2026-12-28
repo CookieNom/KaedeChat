@@ -201,7 +201,7 @@ func build(s *config.Snapshot, opt Options) (*Project, *builder, error) {
 	id := filepath.Join(root, "state", "project")
 	if existing, err := readFile(id); err == nil {
 		if !projectName.Match(existing) {
-			return nil, nil, errors.New("invalid project identity")
+			return nil, nil, errors.New("invalid .kaede/state/project identity, recover the original name before deployment")
 		}
 		p.Name = string(existing)
 	} else if !os.IsNotExist(err) {
@@ -223,14 +223,16 @@ func build(s *config.Snapshot, opt Options) (*Project, *builder, error) {
 // Prepare stages content-addressed files and creates an installation identity
 // exactly once. It never changes a deployed release or contacts a daemon.
 func Prepare(s *config.Snapshot, opt Options) (*Project, error) {
-	current, err := config.Open(opt.ConfigPath)
-	if err != nil {
-		return nil, err
-	}
-	if current.Revision != s.Revision || !maps.Equal(current.Secrets, s.Secrets) {
-		return nil, errors.New("settings changed before staging")
-	}
-	return Stage(current, opt)
+	var project *Project
+	err := config.WithSnapshot(opt.ConfigPath, func(current *config.Snapshot) error {
+		if current.Revision != s.Revision || !maps.Equal(current.Secrets, s.Secrets) {
+			return errors.New("settings changed before staging")
+		}
+		var err error
+		project, err = Stage(current, opt)
+		return err
+	})
+	return project, err
 }
 
 // Stage must be called under config.WithSnapshot for a deployment.
@@ -253,21 +255,8 @@ func Stage(current *config.Snapshot, opt Options) (*Project, error) {
 			return nil, err
 		}
 		p.Name = "kaede-" + hex.EncodeToString(random[:])
-		id := filepath.Join(b.root, "state", "project")
-		f, err := os.OpenFile(id, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
-		if err != nil {
+		if err = config.SaveProjectIdentity(opt.ConfigPath, p.Name); err != nil {
 			return nil, err
-		}
-		_, err = f.WriteString(p.Name)
-		if err == nil {
-			err = f.Sync()
-		}
-		closeErr := f.Close()
-		if err != nil {
-			return nil, err
-		}
-		if closeErr != nil {
-			return nil, closeErr
 		}
 	}
 	return stageRelease(p, b.files)
