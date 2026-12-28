@@ -37,7 +37,7 @@ func (o *options) backup() *cobra.Command {
 		}
 		return o.recoveryOutput(cmd, map[string]string{"recipient": recipient})
 	}}
-	var recipient, dir, identity, offsite, at, cluster string
+	var recipient, dir, identity, offsite, offsiteID, at, cluster string
 	var maintenance, stopped bool
 	create := &cobra.Command{Use: "create", Short: "Interrupt requests, drain writers and create an encrypted backup", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || !maintenance {
@@ -61,7 +61,7 @@ func (o *options) backup() *cobra.Command {
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, offsite, stopped, client)
+		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, backup.Offsite{Directory: offsite, Identity: offsiteID}, stopped, client)
 		if err != nil {
 			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
 		}
@@ -72,6 +72,7 @@ func (o *options) backup() *cobra.Command {
 	create.Flags().BoolVar(&maintenance, "maintenance", false, "accept the maintenance interruption")
 	create.Flags().BoolVar(&stopped, "stay-stopped", false, "keep writers stopped for a move or upgrade")
 	create.Flags().StringVar(&dir, "directory", "", "existing private archive directory")
+	create.Flags().StringVar(&offsiteID, "offsite-id", "", "expected filesystem and directory identity recorded by backup schedule")
 	create.Flags().StringVar(&offsite, "offsite-dir", "", "copy into this existing independent mounted directory and verify read-back")
 	verify := &cobra.Command{Use: "verify ARCHIVE", Short: "Decrypt and verify all recovery components without restoring", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		r, err := backup.Verify(args[0], identity)

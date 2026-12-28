@@ -1188,8 +1188,12 @@ Supply `--cluster /path/to/pinned-target.json` separately on capture and
 restore for each Kubernetes endpoint. Use a new namespace for restore. Omit
 the flag for a Community endpoint. Save the creation receipt separately so
 you can authenticate the encrypted file before trusting its contents.
-A second directory only protects against host loss if it is independently
-mounted and retained. Confirm off-host retention even after read-back passes.
+Use an absolute offsite directory on a filesystem separate from both the
+configuration and the local archive. A missing mount or failed read-back
+leaves the local archive in place and reports `copy_failed`. Scheduled copies
+pin the filesystem and directory IDs. Re-run `backup schedule` to pin an
+older timer or after verifying a replacement mount. Separate filesystems can
+still share a disk or host. Confirm off-host retention independently.
 
 Restore needs a nonexistent installation directory and private, encrypted
 scratch storage on its parent filesystem large enough for the decrypted

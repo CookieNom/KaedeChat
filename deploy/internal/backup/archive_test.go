@@ -57,17 +57,54 @@ func TestRecoverySet(t *testing.T) {
 			t.Fatal("backup exposed plaintext")
 		}
 	}
-	copies := t.TempDir()
-	if err = Copy(receipt, copies); err != nil {
+	if err = os.MkdirAll(filepath.Join(dir, ".kaede", "state"), 0700); err != nil {
 		t.Fatal(err)
 	}
-	if err = Copy(receipt, copies); err == nil {
-		t.Fatal("overwrote independent copy")
+	status := Status{Started: time.Now()}
+	if err = status.finish(archive, receipt, Offsite{Directory: t.TempDir()}, nil); err == nil {
+		t.Fatal("same filesystem counted as independent")
 	}
-	report, err := Verify(filepath.Join(copies, "recovery.age"), key)
+	if health := Health(archive); health.State != "copy_failed" || health.Copied || health.SHA256 != receipt.SHA256 {
+		t.Fatal(health)
+	}
+	report, err := Verify(archive, key)
 	if err != nil || report.SHA256 != receipt.SHA256 || report.Manifest.Files["postgres.dump"].Bytes != block+6 {
-		t.Fatal("invalid independent recovery", err)
+		t.Fatal("invalid recovery", err)
 	}
+	t.Run("independent filesystem", func(t *testing.T) {
+		root := os.Getenv("KAEDECTL_TEST_OFFSITE_ROOT")
+		if root == "" {
+			t.Skip("set KAEDECTL_TEST_OFFSITE_ROOT to a disposable second filesystem")
+		}
+		copies, err := os.MkdirTemp(root, "kaede-offsite-*")
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(copies)
+		target := Offsite{Directory: copies}
+		_, id, err := target.check(archive)
+		if err != nil {
+			t.Fatal(err)
+		}
+		target.Identity = id
+		if err = target.copy(receipt, archive); err != nil {
+			t.Fatal(err)
+		}
+		if err = target.copy(receipt, archive); err == nil {
+			t.Fatal("overwrote independent copy")
+		}
+		report, err := Verify(filepath.Join(copies, "recovery.age"), key)
+		if err != nil || report.SHA256 != receipt.SHA256 {
+			t.Fatal("independent recovery failed", err)
+		}
+		target.Directory = filepath.Join(copies, "replacement")
+		if err = os.Mkdir(target.Directory, 0700); err != nil {
+			t.Fatal(err)
+		}
+		if err = target.copy(receipt, archive); err == nil {
+			t.Fatal("accepted replacement directory")
+		}
+	})
 	other := filepath.Join(dir, "different")
 	if _, err = Keygen(other); err != nil {
 		t.Fatal(err)

@@ -76,7 +76,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	checked(p.run("synthetic objects", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
 	checked((config.Deployment{Profile: "community", Project: p.Name, Version: "local", Revision: source.Revision, Digest: p.Digest}).Record(opt.ConfigPath))
 	archive := filepath.Join(root, "set.age")
-	rec, err := Create(ctx, opt.ConfigPath, archive, "", "", true, nil)
+	rec, err := Create(ctx, opt.ConfigPath, archive, "", Offsite{}, true, nil)
 	checked(err)
 	report, err := Verify(archive, identity)
 	checked(err)
@@ -128,7 +128,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 		deployed.Phase = ""
 		checked(deployed.Record(option.ConfigPath))
 		archive = filepath.Join(root, "production.age")
-		rec, err = Create(ctx, option.ConfigPath, archive, "", "", true, cluster)
+		rec, err = Create(ctx, option.ConfigPath, archive, "", Offsite{}, true, cluster)
 		checked(err)
 		if Health(option.ConfigPath).State != "complete" {
 			t.Fatal("production backup status missing")

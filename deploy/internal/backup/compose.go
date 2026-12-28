@@ -254,13 +254,13 @@ func (c cluster) database(in io.Reader, out io.Writer, args ...string) error {
 }
 func (c cluster) checkStopped() error { return c.CheckQuiesced(c.Context) }
 
-func Create(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client) (Receipt, error) {
+func Create(ctx context.Context, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client) (Receipt, error) {
 	return CreateWithHandoff(ctx, path, destination, recipient, offsite, stayStopped, client, nil, nil)
 }
 
 // CreateWithHandoff runs handoff under the same installation lock and
 // Kubernetes lease, before any stopped writer is allowed to restart.
-func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
+func CreateWithHandoff(ctx context.Context, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
 	lock := config.WithSnapshot
 	if prepare == nil && handoff == nil && !stayStopped {
@@ -286,7 +286,7 @@ func MaintainCommunity(ctx context.Context, s *config.Snapshot, path, destinatio
 	if err := CheckIdentity(path, recipient, identity); err != nil {
 		return err
 	}
-	_, err := createLocked(ctx, s, path, destination, recipient, "", false, nil, m.Prepare, func(op context.Context, saved Receipt) error {
+	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, false, nil, m.Prepare, func(op context.Context, saved Receipt) error {
 		check, e := Verify(saved.Path, identity)
 		if e != nil || check.SHA256 != saved.SHA256 || check.Manifest.Deployment != m.Before {
 			return errors.New("fresh recovery set failed verification before migration")
@@ -311,7 +311,7 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 	if err := CheckIdentity(path, recipient, identity); err != nil {
 		return err
 	}
-	_, err := createLocked(ctx, s, path, destination, recipient, "", true, client, func(op context.Context) error {
+	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, true, client, func(op context.Context) error {
 		return client.PrepareMaintenance(op, m)
 	}, func(op context.Context, saved Receipt) error {
 		check, e := Verify(saved.Path, identity)
@@ -323,7 +323,7 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 	return err
 }
 
-func (state Status) finish(path string, receipt Receipt, offsite string, result error) error {
+func (state Status) finish(path string, receipt Receipt, offsite Offsite, result error) error {
 	state.RestartWarnings = receipt.RestartWarnings
 	state.State = "failed"
 	if result == nil {
@@ -331,8 +331,8 @@ func (state Status) finish(path string, receipt Receipt, offsite string, result 
 		state.State = "complete"
 		now := time.Now().UTC()
 		state.Completed = &now
-		if offsite != "" {
-			result = Copy(receipt, offsite)
+		if offsite.Directory != "" || offsite.Identity != "" {
+			result = offsite.copy(receipt, path)
 			state.Copied = result == nil
 			if result != nil {
 				state.State = "copy_failed"
@@ -342,7 +342,7 @@ func (state Status) finish(path string, receipt Receipt, offsite string, result 
 	return errors.Join(result, state.record(path))
 }
 
-func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
+func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
 	err := func() (result error) {
 		state := Status{State: "running", Started: time.Now().UTC()}

@@ -138,7 +138,7 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 			}
 			return release.Observe(o.path, m.Version, m)
 		}
-		receipt, err := backup.CreateWithHandoff(ctx, o.path, archive, recipient, "", false, client, prepare, func(op context.Context, saved backup.Receipt) error {
+		receipt, err := backup.CreateWithHandoff(ctx, o.path, archive, recipient, backup.Offsite{}, false, client, prepare, func(op context.Context, saved backup.Receipt) error {
 			verified, err := backup.Verify(saved.Path, identity)
 			if err != nil || verified.SHA256 != saved.SHA256 || saved.Manifest.Deployment != *d {
 				return errors.New("fresh recovery set failed verification, writers remain stopped")

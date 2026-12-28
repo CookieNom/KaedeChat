@@ -83,7 +83,7 @@ func (o *options) moveToKubernetes() *cobra.Command {
 		if e = backup.CheckIdentity(o.path, recipient, identity); e != nil {
 			return e
 		}
-		receipt, err := backup.Create(cmd.Context(), o.path, archive, recipient, "", true, nil)
+		receipt, err := backup.Create(cmd.Context(), o.path, archive, recipient, backup.Offsite{}, true, nil)
 		if err != nil {
 			return err
 		}

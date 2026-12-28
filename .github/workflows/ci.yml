@@ -694,6 +694,8 @@ jobs:
           make tools kaedectl-dev
           python3 deploy/tests/tilt_graph.py
       - name: Check Go deployment compatibility
+        env:
+          KAEDECTL_TEST_OFFSITE_ROOT: /dev/shm
         run: go test -count=1 ./...
         working-directory: deploy
       - name: Exercise backup failure recovery on isolated Compose services
