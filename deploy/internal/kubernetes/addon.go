@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"strings"
@@ -120,6 +121,19 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 			target["metadata"].(Object)["uid"] = current["uid"]
 			action = "apply"
 			target["metadata"].(Object)["resourceVersion"] = current["resourceVersion"]
+			if r.Kind == platform.PolicyKind && migrate {
+				// validationActions is a set. Applying Deny after create
+				// otherwise leaves Audit and Warn owned by the Update manager.
+				// Replace only our own policy, retaining the live UID, version
+				// and controller metadata. The server checks the version on PUT.
+				action = "replace"
+				preserved := maps.Clone(current)
+				delete(preserved, "managedFields")
+				preservedLabels := maps.Clone(labels)
+				maps.Copy(preservedLabels, meta["labels"].(Object))
+				preserved["labels"] = preservedLabels
+				target["metadata"] = preserved
+			}
 		}
 		raw, err := json.Marshal(target)
 		if err != nil {
@@ -133,6 +147,9 @@ func (c *Client) previewComponent(ctx context.Context, component platform.Compon
 		var proposed Object
 		if json.Unmarshal(data, &proposed) != nil || proposed["metadata"] == nil {
 			return report, nil, errors.New("invalid preview response")
+		}
+		if r.Kind == platform.PolicyKind && !samePolicyActions(target, proposed) {
+			return report, nil, errors.New("server preview does not match the requested image policy actions")
 		}
 		if found {
 			if reflect.DeepEqual(normalize(live), normalize(proposed)) {
@@ -196,6 +213,12 @@ func (c *Client) guardedComponent(ctx context.Context, component platform.Compon
 				}
 				if _, err = c.run(ctx, data, change.args(false)...); err != nil {
 					return fmt.Errorf("component stopped at %s/%s, refresh preview before resuming", change.Kind, change.Name)
+				}
+				if change.Kind == platform.PolicyKind {
+					var live Object
+					if ok, err := c.get(ctx, change.Kind, change.Name, &live); err != nil || !ok || !samePolicyActions(change.Object, live) {
+						return errors.New("cannot confirm the installed image policy actions")
+					}
 				}
 			}
 			if err = c.waitComponent(ctx, change.Resource); err != nil {

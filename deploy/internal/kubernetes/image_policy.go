@@ -6,10 +6,26 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
+	"slices"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
+
+func samePolicyActions(want, got Object) bool {
+	actions := func(obj Object) []string {
+		spec, _ := obj["spec"].(Object)
+		values, _ := spec["validationActions"].([]any)
+		out := make([]string, len(values))
+		for i, v := range values {
+			out[i], _ = v.(string)
+		}
+		slices.Sort(out)
+		return out
+	}
+	expected := actions(want)
+	return len(expected) > 0 && slices.Equal(expected, actions(got))
+}
 
 type admissionResult string
 

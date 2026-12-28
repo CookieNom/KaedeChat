@@ -28,6 +28,8 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		meta := live["metadata"].(Object)
 		meta["uid"] = "test"
 		meta["resourceVersion"] = "1"
+		meta["managedFields"] = []any{Object{"manager": "kaede-platform", "operation": "Update"}}
+		meta["annotations"] = Object{"keep": "yes"}
 		live["status"] = Object{"conditionStatus": Object{"ready": ready}}
 		b, _ := json.Marshal(live)
 		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`} {
@@ -52,8 +54,22 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 			}
 		case "api-versions":
 			return []byte("policies.kyverno.io/v1"), nil
+		case "replace":
+			var target Object
+			if json.Unmarshal(b, &target) != nil {
+				t.Fatal("invalid replacement")
+			}
+			meta := target["metadata"].(Object)
+			if meta["resourceVersion"] != "1" || meta["uid"] != "test" || meta["annotations"].(Object)["keep"] != "yes" {
+				t.Fatal("unconditional replacement or lost metadata")
+			}
+			fallthrough
 		case "apply", "create":
 			if slices.Contains(args, "--dry-run=server") {
+				if args[0] == "apply" && strings.Contains(string(b), `"validationActions":["Deny"]`) {
+					// Kubernetes preserves set entries from an Update manager.
+					return []byte(strings.Replace(string(b), `["Deny"]`, `["Audit","Warn","Deny"]`, 1)), nil
+				}
 				return b, nil
 			}
 		}
@@ -91,6 +107,10 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 	negative = warned
 	if err := review(true, false); err != nil {
 		t.Fatal(err)
+	}
+	live["metadata"].(Object)["managedFields"] = []any{Object{"manager": "another-controller", "operation": "Update"}}
+	if review(true, false) == nil {
+		t.Fatal("accepted a mixed action set or replaced another controller's fields")
 	}
 	setLive(true, true)
 	if review(true, true) == nil {
