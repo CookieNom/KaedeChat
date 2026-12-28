@@ -272,6 +272,7 @@ func TestRawEnvironmentVersionCheck(t *testing.T) {
 	for version, want := range map[string]string{
 		"2.26.1": "2.26.1", "v2.29.9": "2.29.9", "private": "unrecognized",
 		"2.30.0": "", "v2.31.0-desktop.2": "", "5.8.0": "",
+		"2.40.3+ds1-0ubuntu1~24.04.1": "", "2.29.9+ds1-0ubuntu1~24.04.1": "2.29.9",
 	} {
 		script := "#!/bin/sh\n[ \"$*\" = 'compose version --short' ] || exit 1\necho " + version + "\n"
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {

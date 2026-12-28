@@ -41,7 +41,7 @@ func CheckVersion(ctx context.Context) error {
 	if err != nil {
 		return errors.Join(config.ErrPreflight, errors.New("Docker Compose 2.30.0 or newer required, check docker compose version --short"))
 	}
-	match := regexp.MustCompile(`^v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[-+][A-Za-z0-9.+_-]+)?$`).FindStringSubmatch(strings.TrimSpace(string(raw)))
+	match := regexp.MustCompile(`^v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[-+][A-Za-z0-9.+_~-]+)?$`).FindStringSubmatch(strings.TrimSpace(string(raw)))
 	if match == nil {
 		return errors.Join(config.ErrPreflight, errors.New("unrecognized Docker Compose version, install 2.30.0 or newer"))
 	}
