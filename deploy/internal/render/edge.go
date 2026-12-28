@@ -61,6 +61,9 @@ http://:%d {
  }
 }
 `, port, name, r.Namespace, target)
+	if r.Setup != nil {
+		file = strings.Replace(file, " log default {\n  exclude http.log.error\n }\n", "", 1)
+	}
 	name += "-bridge"
 	cm := r.versioned("ConfigMap", name, settings{"Caddyfile": file})
 	w := r.add(workload{name: name, image: images["caddy"], mounts: []mount{config("config", cm, "/etc/caddy"), scratch("state", "/config"), scratch("data", "/data")}})

@@ -1577,6 +1577,13 @@ new directory. The first command checks the live namespace, image identities,
 volume bindings, migration files and stored signing identity. It prints the
 inventory fingerprint and credential references without changing workloads.
 
+For the setup layout shipped at `fbbde11f`, the installer saves the
+verified Caddy, alert and environment templates from the original revision.
+Adoption preserves the existing Caddy and LiveKit images and logging
+behavior. Keep access restricted until you have reviewed the old edge
+configuration. A signed application handoff leaves those components in place.
+If the templates or live objects differ, reconcile them before proceeding.
+
 ```sh
 kaedectl --config /srv/new-management/kaede.yaml migrate from-setup --source /srv/old
 ```

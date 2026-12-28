@@ -32,6 +32,7 @@ type Setup struct {
 	Pull         string `json:"image_pull_secret"`
 }
 type Record struct {
+	Layout    *render.SetupLayout `json:",omitempty"`
 	Setup     Setup
 	Release   map[string]string
 	Baseline  kubernetes.Baseline
@@ -119,6 +120,36 @@ func sourceBaseline(root string, record map[string]string) error {
 	}
 	return nil
 }
+
+// Read only pinned, tracked data from the verified revision. Never run
+// Python from the operator checkout or copy its current working files.
+func setupLayout(root, revision string) (*render.SetupLayout, error) {
+	read := func(name string) (string, error) {
+		b, err := exec.Command("git", "-C", root, "show", revision+":deploy/"+name).Output()
+		return string(b), err
+	}
+	stack, err := read("kubernetes/stack.py")
+	if err != nil {
+		return nil, errors.New("cannot verify legacy renderer")
+	}
+	if fmt.Sprintf("%x", sha256.Sum256([]byte(stack))) != "13fffa04a4cec7afbdf367b7170cf510e9f229b52a9200fa6c55d98cf3cc7491" {
+		return nil, nil
+	}
+	caddy, err := read("Caddyfile")
+	if err != nil {
+		return nil, err
+	}
+	alerts, err := read("observability/alerts.yml")
+	if err != nil {
+		return nil, err
+	}
+	keys, err := read("kubernetes/environment-keys.json")
+	if err != nil {
+		return nil, err
+	}
+	return &render.SetupLayout{Caddyfile: caddy, Alerts: alerts, EnvironmentKeys: keys}, nil
+}
+
 func port(values map[string]string, key string, fallback int) (int, error) {
 	if values[key] == "" {
 		return fallback, nil
@@ -143,7 +174,7 @@ func (r Record) Items(namespace string) ([]kubernetes.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := render.Kubernetes(env, render.Options{Namespace: namespace, Backend: r.Release["backend"], Frontend: r.Release["frontend"], EdgePort: edge, APIPort: api, StorageSize: r.Setup.StorageSize, StorageClass: r.Setup.StorageClass, ImagePullSecret: r.Setup.Pull})
+	list, err := render.Kubernetes(env, render.Options{Setup: r.Layout, Namespace: namespace, Backend: r.Release["backend"], Frontend: r.Release["frontend"], EdgePort: edge, APIPort: api, StorageSize: r.Setup.StorageSize, StorageClass: r.Setup.StorageClass, ImagePullSecret: r.Setup.Pull})
 	if err != nil {
 		return nil, err
 	}
@@ -237,6 +268,10 @@ func inspect(ctx context.Context, root string) (Preview, Record, *config.Snapsho
 		return report, record, nil, nil, errors.New("require a complete manage.py release baseline")
 	}
 	if err = sourceBaseline(root, record.Release); err != nil {
+		return report, record, nil, nil, err
+	}
+	record.Layout, err = setupLayout(root, record.Release["revision"])
+	if err != nil {
 		return report, record, nil, nil, err
 	}
 	record.Environment, err = private(filepath.Join(root, ".env"))

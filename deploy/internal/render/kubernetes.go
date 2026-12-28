@@ -3,7 +3,9 @@ package render
 
 import (
 	"cmp"
+	"crypto/sha256"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -21,7 +23,12 @@ import (
 type object = map[string]any
 type settings = map[string]string
 
+// SetupLayout reproduces the pre-kaedectl renderer for adoption only.
+// Never use these assets to provision or update platform components.
+type SetupLayout struct{ Caddyfile, Alerts, EnvironmentKeys string }
+
 type Options struct {
+	Setup                                                                    *SetupLayout
 	Bundled                                                                  *Bundled
 	Images                                                                   map[string]string
 	Namespace, Backend, Frontend, StorageClass, StorageSize, ImagePullSecret string
@@ -45,9 +52,10 @@ var images = settings{
 }
 
 type renderer struct {
-	sized     map[string]bool
-	snapshot  *cfg.Snapshot
-	dedicated bool
+	setupRoles map[string][]string
+	sized      map[string]bool
+	snapshot   *cfg.Snapshot
+	dedicated  bool
 	Options
 	values                    settings
 	items                     []object
@@ -80,6 +88,12 @@ func Kubernetes(input settings, opt Options) (object, error) {
 	return kubernetes(input, opt, nil)
 }
 func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, error) {
+	if opt.Setup != nil && (snapshot != nil || opt.Development || opt.Bundled != nil || opt.Images != nil ||
+		fmt.Sprintf("%x", sha256.Sum256([]byte(opt.Setup.Caddyfile))) != "025d4e5d1d64b0b766eb854782f347c2f8fcf3cbdf8ced8d80b71915a351ab0e" ||
+		fmt.Sprintf("%x", sha256.Sum256([]byte(opt.Setup.EnvironmentKeys))) != "61a231c7c2bf27d0e4b8082d36108a0829a3b0b6393990598daac1f1bfa74392" ||
+		fmt.Sprintf("%x", sha256.Sum256([]byte(opt.Setup.Alerts))) != "5a1d9e4ff1c04866fa70137b61c7c7f703af3d084e56eb74113f6c0fc2f42809") {
+		return nil, errors.New("unsupported legacy setup assets")
+	}
 	if !namespace.MatchString(opt.Namespace) {
 		return nil, errors.New("namespace must be a Kubernetes DNS label")
 	}
@@ -98,6 +112,11 @@ func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, er
 	values := settings{"KAEDE_MEDIA_STORAGE_BACKEND": "garage", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900"}
 	maps.Copy(values, input)
 	r := renderer{Options: opt, values: values, claims: map[string]bool{}, stateful: map[string]bool{}}
+	if opt.Setup != nil {
+		if err := json.Unmarshal([]byte(opt.Setup.EnvironmentKeys), &r.setupRoles); err != nil {
+			return nil, err
+		}
+	}
 	r.snapshot = snapshot
 	r.dedicated = snapshot != nil && snapshot.Config.Scanners["photodna"].Mode == "dedicated"
 	r.voice = values["KAEDE_VOICE_ENABLED"] == "true"
@@ -231,6 +250,14 @@ type rendered struct{ spec, pod, container object }
 func (r *renderer) add(w workload) rendered {
 	name := w.name
 	image := cmp.Or(w.image, images[name])
+	if r.Setup != nil {
+		switch image {
+		case images["caddy"]:
+			image = "caddy:2.11.4-alpine"
+		case images["livekit"]:
+			image = "livekit/livekit-server:v1.13.3"
+		}
+	}
 	if r.Images != nil {
 		key := name
 		switch image {

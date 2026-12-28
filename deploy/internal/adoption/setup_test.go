@@ -1,7 +1,9 @@
 package adoption
 
 import (
+	"encoding/json"
 	"os"
+	"os/exec"
 	"reflect"
 	"testing"
 
@@ -66,5 +68,41 @@ func TestSignedHandoffPreservesNonApplicationResources(t *testing.T) {
 	}
 	if seen < 2 {
 		t.Fatal("application workloads missing")
+	}
+}
+
+func TestPreBranchSetupLayout(t *testing.T) {
+	const rev = "fbbde11f015e510c65fa3a3658d36e51d78f9d18"
+	if exec.Command("git", "cat-file", "-e", rev).Run() != nil {
+		t.Skip("requires pre-branch checkout history")
+	}
+	layout, err := setupLayout(".", rev)
+	if err != nil || layout == nil {
+		t.Fatal("missing pre-branch layout", err)
+	}
+	env, err := exec.Command("git", "show", rev+":deploy/.env.schema").Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := Record{Layout: layout, Environment: env, Release: map[string]string{"frontend": "front:v2", "backend": "back:v1"}, Setup: Setup{StorageSize: "40Gi", StorageClass: "fast", Pull: "test-pull"}}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var saved Record
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		t.Fatal(err)
+	}
+	items, err := saved.Items("production")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Fingerprint of the production fixture from the original Python renderer.
+	if digest, err := kubernetes.Fingerprint(items); err != nil || digest != "596738e8f71a5c49832d6711649725b9b0f28f5565e03b942b96215b467c8f9a" {
+		t.Fatal("legacy resources changed", digest, err)
+	}
+	saved.Layout.Alerts += "extra"
+	if _, err := saved.Items("production"); err == nil {
+		t.Fatal("modified legacy template accepted")
 	}
 }

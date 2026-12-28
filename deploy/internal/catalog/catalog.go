@@ -100,13 +100,17 @@ func RoleEnvironment(role string, values, credentials map[string]string) (map[st
 // LegacyEnvironment reproduces old Secret inputs only for unmodified releases.
 // Use RoleEnvironment for installations that have adopted credential files.
 func LegacyEnvironment(role string, values map[string]string) map[string]string {
+	return LegacyEnvironmentForKeys(role, values, Roles[role])
+}
+
+func LegacyEnvironmentForKeys(role string, values map[string]string, keys []string) map[string]string {
 	env := map[string]string{}
 	if role == "preflight" {
 		for k, v := range values {
 			env[k] = v
 		}
 	} else {
-		for _, k := range Roles[role] {
+		for _, k := range keys {
 			if v, ok := values[k]; ok {
 				env[k] = v
 			}

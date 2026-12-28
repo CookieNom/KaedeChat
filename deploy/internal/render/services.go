@@ -12,6 +12,14 @@ import (
 )
 
 func (r *renderer) asset(path string) string {
+	if r.Setup != nil {
+		switch path {
+		case "Caddyfile":
+			return r.Setup.Caddyfile
+		case "observability/alerts.yml":
+			return r.Setup.Alerts
+		}
+	}
 	data, err := deploy.Assets.ReadFile(path)
 	if err != nil {
 		r.err = err
@@ -70,6 +78,8 @@ func (r *renderer) application() {
 				r.err = err
 				return
 			}
+		} else if r.Setup != nil {
+			w.env = catalog.LegacyEnvironmentForKeys(role, v, r.setupRoles[role])
 		} else {
 			w.env = catalog.LegacyEnvironment(role, v)
 		}
