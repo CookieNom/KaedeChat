@@ -1254,10 +1254,15 @@ isolated restore or resume a partial cutover.
 
 On Linux, `kaedectl backup schedule --at 03:00 --maintenance --yes` installs
 a daily systemd user timer in local time. Use `--offsite-dir` for a second
-copy. Check that the user manager runs after logout. Inspect the reported
+copy. Backup and update schedules warn if they cannot confirm the user
+manager will run after logout. Check `loginctl show-user "$USER" -p Linger`.
+If needed, ask the administrator to run `loginctl enable-linger "$USER"`
+for the scheduling account. Inspect the reported
 timer with `systemctl --user status` and the service with
 `journalctl --user`. Missed windows do not trigger catch-up interruptions.
-`kaedectl doctor` flags failed backups and samples older than 26 hours.
+`kaedectl status` shows the latest backup attempt and its age if capture
+completed. `kaedectl doctor` flags failed backups and samples older than
+26 hours.
 A successful read-back does not replace a periodic isolated restore.
 
 ### Manual recovery boundary

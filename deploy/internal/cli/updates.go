@@ -89,7 +89,7 @@ func (o *options) updates() *cobra.Command {
 				if err != nil {
 					return err
 				}
-				return o.recoveryOutput(cmd, map[string]any{"timer": timer, "disabled": disable, "automatic": u.auto})
+				return o.timerOutput(cmd, map[string]any{"timer": timer, "disabled": disable, "automatic": u.auto}, !disable)
 			}
 			return o.checkUpdates(cmd, u)
 		}

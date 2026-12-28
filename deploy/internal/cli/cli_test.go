@@ -4,9 +4,11 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/spf13/cobra"
 	"os"
 	"path/filepath"
 	"strings"
@@ -197,5 +199,28 @@ func TestInstalledFolderRevisionSurvivesMappingChange(t *testing.T) {
 	f.nativeSecrets = true
 	if _, old, err = o.previousSettings(&f, s); err != nil || old == nil || f.mapping != "" {
 		t.Fatal("explicit native handover unavailable", err)
+	}
+}
+
+func TestUserTimerLogoutWarning(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for _, tc := range []struct {
+		response     string
+		enable, warn bool
+	}{{"exit 1", true, true}, {"echo no", true, true}, {"echo yes", true, false}, {"echo no", false, false}} {
+		if err := os.WriteFile(filepath.Join(dir, "loginctl"), []byte("#!/bin/sh\n"+tc.response+"\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		cmd := &cobra.Command{}
+		cmd.SetContext(context.Background())
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := (&options{output: "json"}).timerOutput(cmd, map[string]any{"timer": "test.timer"}, tc.enable); err != nil {
+			t.Fatal(err)
+		}
+		if !json.Valid(out.Bytes()) || strings.Contains(out.String(), "loginctl enable-linger") != tc.warn {
+			t.Fatal(out.String())
+		}
 	}
 }

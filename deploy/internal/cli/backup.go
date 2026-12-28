@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 	"syscall"
 	"time"
 
@@ -108,7 +111,7 @@ func (o *options) backup() *cobra.Command {
 		if err != nil {
 			return err
 		}
-		return o.recoveryOutput(cmd, map[string]string{"timer": name, "maintenance": at})
+		return o.timerOutput(cmd, map[string]any{"timer": name, "maintenance": at}, true)
 	}}
 	schedule.Flags().StringVar(&cluster, "cluster", "", "pinned Production target JSON")
 	schedule.Flags().StringVar(&at, "at", "", "local time in HH:MM")
@@ -158,4 +161,18 @@ func (o *options) restore() *cobra.Command {
 	cmd.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
 	cmd.Flags().StringVar(&sha, "sha256", "", "trusted ciphertext SHA-256 from the backup receipt")
 	return cmd
+}
+
+// Scheduling does not authorize changing the host's login policy.
+func (o *options) timerOutput(cmd *cobra.Command, result map[string]any, enabled bool) error {
+	if enabled {
+		ctx, cancel := context.WithTimeout(cmd.Context(), 5*time.Second)
+		defer cancel()
+		uid := fmt.Sprint(os.Getuid())
+		out, err := exec.CommandContext(ctx, "loginctl", "show-user", uid, "--property=Linger", "--value").Output()
+		if err != nil || strings.TrimSpace(string(out)) != "yes" {
+			result["warning"] = "The timer may stop after logout. To keep the user manager running, ask the host administrator to run loginctl enable-linger " + uid + "."
+		}
+	}
+	return o.recoveryOutput(cmd, result)
 }

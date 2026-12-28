@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
@@ -118,15 +119,17 @@ func (o *options) deploy() *cobra.Command {
 }
 
 type summary struct {
-	Domain     string                     `json:"domain"`
-	Profile    string                     `json:"profile"`
-	Saved      string                     `json:"saved_revision"`
-	Deployment *config.Deployment         `json:"deployed"`
-	Operation  *config.Deployment         `json:"interrupted"`
-	Pending    bool                       `json:"pending_changes"`
-	Ready      *bool                      `json:"api_ready,omitempty"`
-	Checks     map[string]json.RawMessage `json:"checks,omitempty"`
-	Issues     []string                   `json:"issues,omitempty"`
+	BackupState string                     `json:"backup_state"`
+	BackupAge   *int64                     `json:"backup_age_seconds,omitempty"`
+	Domain      string                     `json:"domain"`
+	Profile     string                     `json:"profile"`
+	Saved       string                     `json:"saved_revision"`
+	Deployment  *config.Deployment         `json:"deployed"`
+	Operation   *config.Deployment         `json:"interrupted"`
+	Pending     bool                       `json:"pending_changes"`
+	Ready       *bool                      `json:"api_ready,omitempty"`
+	Checks      map[string]json.RawMessage `json:"checks,omitempty"`
+	Issues      []string                   `json:"issues,omitempty"`
 }
 
 func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) error {
@@ -204,8 +207,13 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	} else if d != nil && diagnose {
 		return errors.New("supply --cluster for Kubernetes diagnostics")
 	}
+	health := backup.Health(o.path)
+	state.BackupState = health.State
+	if health.Completed != nil && !health.Completed.Before(health.Started) && !health.Completed.After(time.Now()) {
+		age := int64(time.Since(*health.Completed) / time.Second)
+		state.BackupAge = &age
+	}
 	if diagnose {
-		health := backup.Health(o.path)
 		state.Issues = append(state.Issues, health.RestartWarnings...)
 		raw, err := json.Marshal(health)
 		if err != nil {
@@ -264,6 +272,11 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		cmd.Println("No deployed release recorded.")
 	} else {
 		cmd.Printf("Deployed %s, revision %s\n", d.Version, d.Revision)
+	}
+	if state.BackupAge != nil {
+		cmd.Printf("Backup %s, captured %s ago.\n", state.BackupState, time.Duration(*state.BackupAge)*time.Second)
+	} else {
+		cmd.Printf("Backup %s.\n", state.BackupState)
 	}
 	if state.Pending {
 		cmd.Println("Pending changes. Review with kaedectl plan.")
