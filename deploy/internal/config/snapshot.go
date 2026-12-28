@@ -391,6 +391,19 @@ func (s *Snapshot) Save(path string) error {
 // SaveChecked runs the editor's deployment checks under the publication lock.
 // Import and restore write snapshots for a different, isolated installation.
 func (s *Snapshot) SaveChecked(path string, checkEdit func(*Snapshot) error) error {
+	return s.save(path, checkEdit, "")
+}
+
+// RecoverRevision preserves the live revision only for a fresh installation
+// reconstructed from a verified management archive.
+func (s *Snapshot) RecoverRevision(path, id string) error {
+	if !revision.MatchString(id) || s.Revision != "" || s.original != ([32]byte{}) {
+		return errors.New("require an unpublished snapshot and valid installed revision")
+	}
+	return s.save(path, nil, id)
+}
+
+func (s *Snapshot) save(path string, checkEdit func(*Snapshot) error, rev string) error {
 	if _, err := s.Environment(); err != nil {
 		return err
 	}
@@ -450,9 +463,11 @@ func (s *Snapshot) SaveChecked(path string, checkEdit func(*Snapshot) error) err
 			return err
 		}
 	}
-	rev, err := random(16)
-	if err != nil {
-		return err
+	if rev == "" {
+		rev, err = random(16)
+		if err != nil {
+			return err
+		}
 	}
 	base := filepath.Join(root, "revisions", rev)
 	if err = privateDir(base); err != nil {

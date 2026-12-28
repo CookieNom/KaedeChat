@@ -145,10 +145,28 @@ func (o *options) backup() *cobra.Command {
 
 func (o *options) restore() *cobra.Command {
 	var identity, sha string
+	var management bool
 	var f targetFlags
 	cmd := &cobra.Command{Use: "restore ARCHIVE", Short: "Recover into a new isolated target without cutover", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || sha == "" || identity == "" || f.publicTLS || (f.cluster != "" && (f.subnets != "" || f.gateway != "")) || f.namespace != "" || f.port != 0 {
 			return errors.New("select a new isolated target, --identity, trusted --sha256, matching release and --yes")
+		}
+		if management {
+			if f.cluster == "" || f.platform != "" || f.infisical != "" || f.local != "" {
+				return errors.New("management recovery requires the original bundled --cluster and signed release")
+			}
+			m, err := f.signedRelease(cmd.Context())
+			if err != nil {
+				return err
+			}
+			client, err := kubernetes.OpenTarget(cmd.Context(), f.cluster)
+			if err != nil {
+				return err
+			}
+			if err = backup.RecoverManagement(cmd.Context(), args[0], identity, sha, o.path, m, client); err != nil {
+				return err
+			}
+			return o.recoveryOutput(cmd, map[string]string{"phase": "management-recovered", "project": client.Identity(), "config": o.path})
 		}
 		var images map[string]string
 		var err error
@@ -180,6 +198,7 @@ func (o *options) restore() *cobra.Command {
 		return o.recoveryOutput(cmd, map[string]string{"project": name, "phase": "isolated-verified", "config": o.path})
 	}}
 	f.bind(cmd)
+	cmd.Flags().BoolVar(&management, "management-only", false, "rebuild local management state against the unchanged installed Kubernetes release")
 	cmd.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
 	cmd.Flags().StringVar(&sha, "sha256", "", "trusted ciphertext SHA-256 from the backup receipt")
 	return cmd

@@ -1237,6 +1237,31 @@ No public traffic or federation delivery
 starts. Rehearse login, attachments and messaging on a private edge before
 any separately supervised cutover. Keep the original source fenced.
 
+### Replace a lost Kubernetes management host
+
+If the original namespace is healthy and unchanged, stop the old management
+host and its timers. For a native bundled installation with native Secrets,
+use the installer and signed release matching the running version. Verify
+the backup receipt independently. Choose a new private directory.
+
+```sh
+kaedectl --config /srv/rebuilt/kaede.yaml restore "$ARCHIVE" --management-only \
+  --cluster TARGET.json --identity "$IDENTITY" --sha256 "$TRUSTED_HASH" \
+  --release "$CURRENT/release.json" --server-version "$VERSION" --yes
+```
+
+This takes the namespace Lease, checks the live release, workloads,
+credential mounts, database identity and schema, and writes local state
+only. It never restores database rows, objects or queues. A different
+revision or inventory requires the matching management copy. Do not use a
+data restore to resolve a management mismatch.
+
+Review the recovered plan and take a new backup before scheduling updates.
+The channel history starts at the supplied signed release. Check for newer
+withdrawals separately and retain any newer channel state from the old host.
+Recreate timers and record the new offsite receipt key. Keep the previous
+public key for older archives.
+
 ### Activating a verified restore
 
 Only promote the final restore from a signed release. Keep public traffic in
