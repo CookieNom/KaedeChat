@@ -5,6 +5,8 @@ import asyncio
 import json
 import logging
 import os
+import signal
+import sys
 import tempfile
 import time
 from dataclasses import asdict, dataclass, replace
@@ -19,6 +21,7 @@ from app.core.credential_file import read_credential
 if TYPE_CHECKING:
     from app.core.settings import Settings
 
+HEARTBEAT = "/dev/shm/kaede-capacity"  # noqa: S108 - pod-local tmpfs, opened without following links
 INTERVAL = 10
 STALE = 4 * INTERVAL
 RECOVERY = 120
@@ -142,6 +145,16 @@ async def check_samples(redis: Redis, paths: dict[str, str]) -> bool:
 
 
 async def watch(paths: dict[str, str], *, check: bool = False) -> None:
+    # Kubernetes removes the whole data pod from service during sidecar
+    # restart backoff. Probe loop progress locally, even before Dragonfly
+    # starts during restore. Compose still checks published measurements.
+    sidecar = bool(os.getenv("CAPACITY_NODE"))
+    if sidecar and check:
+        try:
+            healthy = 0 <= time.time() - os.lstat(HEARTBEAT).st_mtime <= STALE
+        except OSError:
+            healthy = False
+        raise SystemExit(0 if healthy else 1)
     url = read_credential("KAEDE_DRAGONFLY_URL_FILE", os.environ["KAEDE_DRAGONFLY_URL_FILE"])
     async with connect(url) as redis:
         if check:
@@ -155,6 +168,14 @@ async def watch(paths: dict[str, str], *, check: bool = False) -> None:
                 await sample(redis, paths)
             except (RedisError, OSError):
                 log.warning("capacity broker unavailable")
+            if sidecar:
+                fd = os.open(
+                    HEARTBEAT, os.O_CREAT | os.O_WRONLY | os.O_NOFOLLOW | os.O_NONBLOCK, 0o600
+                )
+                try:
+                    os.utime(fd)
+                finally:
+                    os.close(fd)
             await asyncio.sleep(INTERVAL)
 
 
@@ -300,4 +321,6 @@ if __name__ == "__main__":
     parser.add_argument("paths", metavar="resource=/mount", nargs="+")
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
+    # Python is PID 1 in the reporter image.
+    signal.signal(signal.SIGTERM, lambda *_: sys.exit(0))
     asyncio.run(watch(dict(p.split("=", 1) for p in args.paths), check=args.check))

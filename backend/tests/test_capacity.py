@@ -66,6 +66,29 @@ async def test_api_scratch_recovers_between_sparse_requests(monkeypatch, tmp_pat
     assert requests == [True, True, False]
 
 
+async def test_sidecar_liveness_tracks_loop_during_broker_outage(tmp_path, monkeypatch):
+    import asyncio
+
+    heartbeat = tmp_path / "heartbeat"
+    monkeypatch.setenv("CAPACITY_NODE", "node")
+    monkeypatch.setenv("KAEDE_DRAGONFLY_URL_FILE", "unused")
+    monkeypatch.setattr(capacity, "read_credential", lambda *_: "redis://localhost")
+    monkeypatch.setattr(capacity, "HEARTBEAT", heartbeat)
+    monkeypatch.setattr(capacity, "sample", AsyncMock(side_effect=OSError))
+    monkeypatch.setattr(
+        capacity, "asyncio", SimpleNamespace(sleep=AsyncMock(side_effect=asyncio.CancelledError))
+    )
+    with pytest.raises(asyncio.CancelledError):
+        await capacity.watch({})
+    with pytest.raises(SystemExit) as result:
+        await capacity.watch({}, check=True)
+    assert result.value.code == 0
+    os.utime(heartbeat, (1, 1))
+    with pytest.raises(SystemExit) as result:
+        await capacity.watch({}, check=True)
+    assert result.value.code == 1
+
+
 async def test_real_measurements_and_independent_pressure(redis_scope, tmp_path, monkeypatch):
     redis, key = redis_scope
     monkeypatch.setattr(capacity, "PREFIX", key + ":")
