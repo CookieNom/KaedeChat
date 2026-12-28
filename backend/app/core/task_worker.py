@@ -68,7 +68,7 @@ class WorkerBroker(RedisStreamBroker):
         self.routing = routing or WorkerRouting.resolve()
         self._health_task: asyncio.Task[None] | None = None
         self._probe = WorkerProbe() if os.getenv("KAEDE_WORKER_PROBE") == "1" else None
-        self.ready_check: Callable[[], bool] = lambda: True
+        self.ready_check: Callable[[], Awaitable[bool]] | None = None
         self.prefix = queue_name
         self.streams = self.routing.streams(queue_name)
         super().__init__(
@@ -95,7 +95,7 @@ class WorkerBroker(RedisStreamBroker):
             }
         )
         async with Redis(connection_pool=self.connection_pool) as client:
-            if self.ready_check():
+            if self.ready_check is None or await self.ready_check():
                 await client.set(self.readiness_key, payload, ex=3 * HEARTBEAT_SECONDS)
                 if self._probe:
                     self._probe.update(True)
@@ -185,17 +185,17 @@ class WorkerBroker(RedisStreamBroker):
             else:
                 await client.xadd(stream, {b"data": message.message})
 
-    def _require_consumer(self) -> None:
+    async def _require_consumer(self) -> None:
         # A lost Snowflake lease never becomes valid again. Let the worker
         # supervisor restart acquisition. Pending entries remain reclaimable.
-        if not self.ready_check():
+        if self.ready_check is not None and not await self.ready_check():
             raise RuntimeError("worker lease or video poller unavailable")
 
     async def _listen_streams(self) -> AsyncGenerator[AckableMessage, None]:
         if not self.streams:
             # Video-only processes own the PostgreSQL poll loop.
             while True:
-                self._require_consumer()
+                await self._require_consumer()
                 await asyncio.sleep(HEARTBEAT_SECONDS)
         # Redis XAUTOCLAIM already claims atomically. An unbounded distributed
         # listener lock can survive a killed worker and prevent all recovery.
@@ -208,7 +208,7 @@ class WorkerBroker(RedisStreamBroker):
                     # Walk another page promptly when an idle scan was truncated.
                     next_claim = time.monotonic() + min(15.0, self.idle_timeout / 1000)
                     for stream in self.streams:
-                        self._require_consumer()
+                        await self._require_consumer()
                         pending = await client.xautoclaim(
                             stream,
                             self.consumer_group_name,
@@ -219,13 +219,13 @@ class WorkerBroker(RedisStreamBroker):
                         )
                         cursors[stream] = pending[0]
                         for identifier, values in pending[1]:
-                            self._require_consumer()
+                            await self._require_consumer()
                             yield AckableMessage(
                                 data=values[b"data"], ack=self._ack_generator(identifier, stream)
                             )
                         if pending[0] != b"0-0":
                             next_claim = 0.0
-                self._require_consumer()
+                await self._require_consumer()
                 batches = await client.xreadgroup(
                     self.consumer_group_name,
                     self.consumer_name,
@@ -235,7 +235,7 @@ class WorkerBroker(RedisStreamBroker):
                 )
                 for stream, entries in batches:
                     for identifier, values in entries:
-                        self._require_consumer()
+                        await self._require_consumer()
                         yield AckableMessage(
                             data=values[b"data"], ack=self._ack_generator(identifier, stream)
                         )
@@ -252,7 +252,10 @@ class WorkerBroker(RedisStreamBroker):
 
         async def heartbeat() -> None:
             while True:
-                READY.touch()
+                if self.ready_check is not None and not await self.ready_check():
+                    READY.unlink(missing_ok=True)
+                else:
+                    READY.touch()
                 await asyncio.sleep(3)
 
         pulse = asyncio.create_task(heartbeat())
@@ -261,6 +264,7 @@ class WorkerBroker(RedisStreamBroker):
                 yield message
         finally:
             pulse.cancel()
+            await asyncio.gather(pulse, return_exceptions=True)
             READY.unlink(missing_ok=True)
 
     def _ack_generator(self, id: str, queue_name: str) -> Callable[[], Awaitable[None]]:

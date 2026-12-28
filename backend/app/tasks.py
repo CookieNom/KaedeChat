@@ -259,12 +259,14 @@ _worker_snowflake: SnowflakeGenerator | None = None
 _video_loop: asyncio.Task[None] | None = None
 
 
-def worker_ready() -> bool:
-    return (
-        _worker_snowflake is not None
-        and _worker_snowflake.available
-        and (_video_loop is None or not _video_loop.done())
-    )
+async def worker_ready() -> bool:
+    if _worker_snowflake is None or (_video_loop is not None and _video_loop.done()):
+        return False
+    try:
+        await _worker_snowflake.assert_ready()
+    except RuntimeError:
+        return False
+    return True
 
 
 broker.ready_check = worker_ready
@@ -2815,7 +2817,7 @@ async def _video_worker(settings: Settings) -> None:
         await enqueue_best_effort(federation_video_ready, attachment.id)
 
     try:
-        while worker_ready():
+        while await worker_ready():
             try:
                 if scratch_paused(settings) or not await work_one(factory, settings, notify):
                     await asyncio.sleep(2)

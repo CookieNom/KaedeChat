@@ -397,9 +397,7 @@ async def ready(request: Request) -> JSONResponse:
     try:
         async with request.app.state.engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
-        await request.app.state.redis.ping()
-        if not request.app.state.snowflake.available:
-            raise RuntimeError("snowflake worker lease is unavailable")
+        await request.app.state.snowflake.assert_ready()
     except Exception:
         log.exception("readiness_failed")
         return error_response(

@@ -9,7 +9,6 @@ from contextlib import asynccontextmanager
 import structlog
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, Response
-from redis.asyncio import Redis
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
@@ -20,6 +19,7 @@ from app.core.errors import error_response, http_exception_response
 from app.core.logging import configure_logging
 from app.core.settings import get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
+from app.core.transport import broker_client
 from app.db.schema_compatibility import assert_schema_compatible
 from app.db.session import create_engine_and_sessionmaker
 from app.public.http import SECURITY_HEADERS, PublicError, error_page
@@ -40,7 +40,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         pool_size=settings.api_db_pool_size,
         max_overflow=settings.api_db_max_overflow,
     )
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     snowflake: SnowflakeGenerator | None = None
     try:
         await assert_schema_compatible(engine)
@@ -159,9 +159,7 @@ async def ready(request: Request) -> JSONResponse:
     try:
         async with request.app.state.engine.connect() as connection:
             await connection.execute(text("SELECT 1"))
-        await request.app.state.redis.ping()
-        if not request.app.state.snowflake.available:
-            raise RuntimeError("snowflake worker lease is unavailable")
+        await request.app.state.snowflake.assert_ready()
     except Exception:
         log.exception("readiness_failed")
         return error_response(

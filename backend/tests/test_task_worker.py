@@ -9,11 +9,19 @@ from taskiq import NoResultError, TaskiqMessage, TaskiqResult
 from app.core import task_worker
 
 
-async def test_ack_only_removes_completed_stream_entry(redis_scope) -> None:
+async def test_ack_only_removes_completed_stream_entry(redis_scope, monkeypatch) -> None:
+    from app import tasks
+    from app.core.snowflake import SnowflakeGenerator, WorkerLease
+
     redis, stream = redis_scope
     broker = task_worker.WorkerBroker(
         os.environ["TEST_REDIS_URL"], queue_name=stream, xread_count=2
     )
+    store = AsyncMock()
+    store.eval.return_value = 1
+    generator = SnowflakeGenerator(WorkerLease(store, worker_id=0, owner="consumer"))
+    monkeypatch.setattr(tasks, "_worker_snowflake", generator)
+    broker.ready_check = tasks.worker_ready
     await broker.startup()
     messages = broker.listen()
     try:
@@ -23,9 +31,12 @@ async def test_ack_only_removes_completed_stream_entry(redis_scope) -> None:
         await first.ack()
         assert [entry["data"] for _, entry in await redis.xrange(stream)] == ["pending", "unread"]
         assert (await redis.xpending(stream, "taskiq"))["pending"] == 1
-        broker.ready_check = lambda: False
+        # Simulate a cold broker between deliveries in one XREADGROUP batch.
+        assert generator.available
+        store.eval.return_value = 0
         with pytest.raises(RuntimeError, match="worker lease"):
             await anext(messages)
+        assert not generator.available
         with pytest.raises(RuntimeError, match="worker lease"):
             await anext(broker.listen())
         assert (await redis.xpending(stream, "taskiq"))["pending"] == 1

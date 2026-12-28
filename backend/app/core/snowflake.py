@@ -265,6 +265,10 @@ class SnowflakeGenerator:
     def available(self) -> bool:
         return self._lease.valid
 
+    async def assert_ready(self) -> None:
+        """A cold broker can answer PING while the cached lease still looks valid."""
+        await self._lease.assert_owned()
+
     async def mint(self) -> int:
         async with self._lock:
             if not self._lease.valid:

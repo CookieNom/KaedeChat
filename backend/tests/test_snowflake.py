@@ -190,6 +190,30 @@ async def test_heartbeat_deadline_is_measured_from_request_start(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("service", ["api", "public"])
+async def test_ready_fails_before_next_heartbeat_when_store_loses_lease(service: str) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, MagicMock
+
+    from fastapi import Request
+
+    from app import main, public_app
+
+    ready = main.ready if service == "api" else public_app.ready
+    redis = FakeRedis()
+    generator = SnowflakeGenerator(active_lease(redis))
+    engine = MagicMock()
+    engine.connect.return_value.__aenter__.return_value.execute = AsyncMock()
+    state = SimpleNamespace(engine=engine, redis=AsyncMock(), snowflake=generator)
+    request = Request({"type": "http", "app": SimpleNamespace(state=state)})
+    assert (await ready(request)).status_code == 200
+    redis.values.clear()
+    assert generator.available
+    assert (await ready(request)).status_code == 503
+    assert not generator.available
+
+
+@pytest.mark.asyncio
 async def test_store_loss_blocks_mint_until_replacement_is_active(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -203,6 +227,8 @@ async def test_store_loss_blocks_mint_until_replacement_is_active(
     with pytest.raises(RuntimeError, match="lease"):
         await generator.mint()
     assert lease.lost
+    with pytest.raises(RuntimeError, match="lease"):
+        await generator.assert_ready()
 
     quarantined = asyncio.Event()
     activate = asyncio.Event()
@@ -239,6 +265,7 @@ async def test_store_loss_blocks_mint_until_replacement_is_active(
             await generator.mint()
         activate.set()
         await asyncio.wait_for(restored.wait(), timeout=1)
+        await generator.assert_ready()
         assert await generator.mint() != first
         assert lease.lost
     finally:

@@ -2254,9 +2254,16 @@ references them. Stay in maintenance until readiness, smoke checks, the
 migration head, and discovery check out. Retrying is safe; the `migrate`
 gate is idempotent.
 
-API and Taskiq workers wait 60 seconds before becoming ready to avoid
-Snowflake ID collisions. Allow for that in external health checks. Production
-runs two Taskiq pods with one consumer each. Budget 500m CPU and 1 GiB of
+The API, public pages and Taskiq workers wait 60 seconds before using a new
+Snowflake worker ID. Allow for this delay at startup and after broker loss.
+They verify lease ownership with Dragonfly before reporting readiness.
+After a failover, confirm the old primary is fenced and leave time for
+failure detection and the full 60-second wait. If the broker lost its data,
+clients may need to refresh their tokens or sign in and load fresh history.
+Check pending jobs separately before reopening traffic. A ready API cannot
+confirm that the replacement broker has every job.
+
+Production runs two Taskiq pods with one consumer each. Budget 500m CPU and 1 GiB of
 requested memory per pod, plus one extra pod during rolling updates.
 Readiness requires a heartbeat from the consumer after broker startup.
 If a pod repeatedly exits, check its previous logs for missing database
