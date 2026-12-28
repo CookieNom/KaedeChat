@@ -122,6 +122,12 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 				return fmt.Errorf("unexpected existing %s/%s", ch.Kind, ch.Name)
 			}
 		}
+		if err = c.CheckImages(op, items, images); err != nil {
+			return err
+		}
+		if err = c.checkRecovery(op, d.NamespaceUID, existing); err != nil {
+			return err
+		}
 		d.Phase = "cutover"
 		if err = d.Record(path); err != nil {
 			return err

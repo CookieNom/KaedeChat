@@ -1535,6 +1535,13 @@ stops writers and verifies the new archive before migration. Once migration
 starts, a failure requires recovery. Do not start the old writers or attempt
 application rollback across a signed maintenance path.
 
+Kubernetes runs short-lived `image-check` Jobs before stopping writers for
+maintenance and before committing to cutover. Inspect failed Pod events for
+registry access and scheduling errors. A successful check covers one
+eligible node per image and scheduling configuration. Other nodes may
+still need registry access. Wait for outstanding checks to finish before
+retrying an interrupted cutover.
+
 Release maintainers can authorize an exact upgrade in `deploy/maintenance.json`
 using `{"1.2.4":{"<SHA-256 of previous release.json>":["revision1","revision2"]}}`.
 List every new revision in order. Use an empty array for a settings schema or

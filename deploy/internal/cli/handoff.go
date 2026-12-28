@@ -126,7 +126,7 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 			return err
 		}
 		record := current.Release
-		prepare := func(context.Context) error {
+		prepare := func(op context.Context) error {
 			installed, err := config.ReadDeployment(o.path, false)
 			if err != nil || installed == nil || *installed != *d {
 				return config.ErrChanged
@@ -138,9 +138,10 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 				if previous.Withdrawn(m.Revoked) {
 					cmd.PrintErrln("Warning: the installed release or an artifact was withdrawn.")
 				}
-				return nil
+			} else if err := release.Observe(o.path, m.Version, m); err != nil {
+				return err
 			}
-			return release.Observe(o.path, m.Version, m)
+			return client.CheckImages(op, items, map[string]string{"backend": m.Images["backend"], "frontend": m.Images["frontend"]})
 		}
 		receipt, err := backup.CreateWithHandoff(ctx, o.path, archive, recipient, backup.Offsite{}, false, client, prepare, func(op context.Context, saved backup.Receipt) error {
 			verified, err := backup.Verify(saved.Path, identity)

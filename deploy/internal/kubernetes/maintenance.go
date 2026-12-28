@@ -119,6 +119,15 @@ func (c *Client) PrepareMaintenance(ctx context.Context, m Maintenance) error {
 			return errors.New("unexpected maintenance inventory change")
 		}
 	}
+	changed := map[string]string{}
+	for role, image := range m.Target.Images {
+		if m.Source.Images[role] != image {
+			changed[role] = image
+		}
+	}
+	if err = c.CheckImages(ctx, m.Desired, changed); err != nil {
+		return err
+	}
 	preflight := next[Resource{"Job", "preflight"}]
 	if _, err = c.oneOff(ctx, "preflight", preflight); err != nil {
 		return err

@@ -1,0 +1,81 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+func sampleFrontend(image string) Object {
+	return Object{"kind": "Deployment", "spec": Object{"template": Object{"spec": Object{
+		"nodeSelector": Object{"kubernetes.io/os": "linux"}, "imagePullSecrets": []Object{{"name": "mirror"}},
+		"hostNetwork": true, "volumes": []Object{{"name": "private"}},
+		"containers": []Object{{"name": "frontend", "image": image, "imagePullPolicy": "Never", "env": []Object{{"name": "TOKEN", "value": "private"}}}},
+	}}}}
+}
+
+func TestImageCheckIsolation(t *testing.T) {
+	c := Client{target: Target{ClusterUID: "pin", Namespace: "lab"}}
+	count := 0
+	c.run = func(_ context.Context, raw []byte, args ...string) ([]byte, error) {
+		switch args[0] {
+		case "get":
+			if args[1] == "namespace" {
+				return []byte("pin"), nil
+			}
+			return []byte(`{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`), nil
+		case "create":
+			count++
+			for _, part := range []string{"private", "hostNetwork", "TOKEN", "volumes"} {
+				if strings.Contains(string(raw), part) {
+					t.Fatal("included workload runtime data", part)
+				}
+			}
+			for _, part := range []string{"mirror", "kubernetes.io/os", "Never", "ttlSecondsAfterFinished", "activeDeadlineSeconds"} {
+				if !strings.Contains(string(raw), part) {
+					t.Fatal("missing probe constraint", part)
+				}
+			}
+			return nil, nil
+		}
+		return nil, errors.New("unexpected cluster mutation")
+	}
+	fixture := sampleFrontend("test-image")
+	if err := c.CheckImages(context.Background(), []Object{fixture, fixture}, map[string]string{"frontend": "test-image"}); err != nil || count != 1 {
+		t.Fatal(count, err)
+	}
+}
+
+func TestDisposableImageCheck(t *testing.T) {
+	file, image := os.Getenv("KAEDECTL_TEST_KUBECONFIG"), os.Getenv("KAEDECTL_TEST_IMAGE")
+	if file == "" || image == "" {
+		t.Skip("requires a disposable cluster with a preloaded shell image")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	defer cancel()
+	c, err := Connect(ctx, Target{Kubeconfig: file, Context: os.Getenv("KAEDECTL_TEST_CONTEXT"), ClusterUID: os.Getenv("KAEDECTL_TEST_UID"), Namespace: "kaedectl-lease-test"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	check := func(op context.Context, ref string) error {
+		fixture := sampleFrontend(ref)
+		delete(fixture["spec"].(Object)["template"].(Object)["spec"].(Object), "imagePullSecrets")
+		return c.CheckImages(op, []Object{fixture}, map[string]string{"frontend": ref})
+	}
+	if err = check(ctx, image); err != nil {
+		t.Fatal(err)
+	}
+	limited, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	if err = check(limited, "invalid.local/frontend:absent"); err == nil {
+		t.Fatal("accepted missing frontend")
+	}
+	data, e := c.run(ctx, nil, "get", "pods", "-o", "json")
+	if e != nil || !json.Valid(data) || !strings.Contains(string(data), "ErrImageNeverPull") {
+		t.Fatal("missing negative control", err, e)
+	}
+}

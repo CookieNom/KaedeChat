@@ -1,0 +1,80 @@
+package kubernetes
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+)
+
+// CheckImages starts short-lived Jobs on the same scheduling constraints as
+// each selected workload. Never run entrypoints or copy application mounts,
+// environment, host networking, ports or serving labels into these Pods.
+func (c *Client) CheckImages(ctx context.Context, items []Object, images map[string]string) error {
+	wanted := map[string]string{}
+	for role, image := range images {
+		switch role {
+		case "postgres", "dragonfly", "garage", "cnpg-postgres":
+			continue
+		}
+		if image != "" {
+			wanted[image] = role
+		}
+	}
+	seen := map[string]bool{}
+	frontendChecked := images["frontend"] == ""
+	for _, item := range items {
+		if item["kind"] != "Deployment" && item["kind"] != "StatefulSet" {
+			continue
+		}
+		spec, _ := item["spec"].(Object)
+		template, _ := spec["template"].(Object)
+		source, _ := template["spec"].(Object)
+		var containers []struct{ Image, ImagePullPolicy string }
+		raw, err := json.Marshal(source["containers"])
+		if err != nil || json.Unmarshal(raw, &containers) != nil || len(containers) == 0 {
+			return errors.New("invalid image check template")
+		}
+		for _, ctr := range containers {
+			role := wanted[ctr.Image]
+			if role == "" {
+				continue
+			}
+			if ctr.Image == images["frontend"] {
+				frontendChecked = true
+			}
+			command := []string{"/bin/sh", "-ec", ":"}
+			if role == "loki" {
+				command = []string{"/usr/bin/loki", "-version"}
+			}
+			container := Object{"name": "probe", "image": ctr.Image, "command": command,
+				"securityContext": Object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true, "runAsUser": 10001, "capabilities": Object{"drop": []string{"ALL"}}, "seccompProfile": Object{"type": "RuntimeDefault"}}}
+			if ctr.ImagePullPolicy != "" {
+				container["imagePullPolicy"] = ctr.ImagePullPolicy
+			}
+			pod := Object{"restartPolicy": "Never", "automountServiceAccountToken": false, "enableServiceLinks": false, "containers": []Object{container}}
+			for _, key := range []string{"imagePullSecrets", "serviceAccountName", "nodeSelector", "nodeName", "affinity", "tolerations", "runtimeClassName", "schedulerName", "topologySpreadConstraints"} {
+				if value, ok := source[key]; ok {
+					pod[key] = value
+				}
+			}
+			key, err := json.Marshal(pod)
+			if err != nil {
+				return err
+			}
+			if seen[string(key)] {
+				continue
+			}
+			seen[string(key)] = true
+			job := Object{"kind": "Job", "apiVersion": "batch/v1", "metadata": Object{"namespace": c.target.Namespace},
+				"spec": Object{"backoffLimit": 0, "activeDeadlineSeconds": 180, "ttlSecondsAfterFinished": 300, "template": Object{"spec": pod}}}
+			if _, err = c.oneOff(ctx, "image-check", job); err != nil {
+				return fmt.Errorf("image availability check for %s failed: %w", role, err)
+			}
+		}
+	}
+	if !frontendChecked {
+		return errors.New("target frontend image missing from the workload inventory")
+	}
+	return nil
+}

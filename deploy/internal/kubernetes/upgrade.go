@@ -199,6 +199,11 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 				return errors.New("target drift or existing unmanaged resource")
 			}
 		}
+		if !settings {
+			if err = c.CheckImages(op, desired, map[string]string{"frontend": target.Images["frontend"]}); err != nil {
+				return err
+			}
+		}
 		// Only create new versioned inputs. Keep old revisions for rollback.
 		for _, r := range inputs {
 			if reuse[r] {
