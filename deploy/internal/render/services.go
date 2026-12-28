@@ -63,6 +63,7 @@ func (r *renderer) application() {
 		if len(pool.Roles) > 0 {
 			role = "worker"
 		}
+		var workerProbe []string
 		w := workload{name: name, image: r.Backend, hardened: true}
 		if r.snapshot != nil {
 			if err := r.roleFiles(&w, role, pool.Roles); err != nil {
@@ -111,6 +112,10 @@ func (r *renderer) application() {
 			if pool.Concurrency > 0 {
 				workers = strconv.Itoa(pool.Concurrency)
 			}
+			if r.snapshot != nil && !r.Development {
+				env["KAEDE_WORKER_PROBE"] = "1"
+				workerProbe = []string{"python", "-m", "app.core.worker_probe", workers}
+			}
 			w.command = []string{"taskiq", "worker", "app.tasks:broker", "--workers", workers, "--max-async-tasks", "8", "--max-prefetch", "2"}
 			if reload {
 				w.command = append(w.command, "--reload")
@@ -129,6 +134,9 @@ func (r *renderer) application() {
 			w.command = []string{"python", "-m", "app.media.init_buckets"}
 		}
 		obj := r.add(w)
+		if workerProbe != nil {
+			obj.container["readinessProbe"] = object{"exec": object{"command": workerProbe}, "periodSeconds": 5, "timeoutSeconds": 5, "failureThreshold": 2}
+		}
 		if !w.job {
 			obj.spec["minReadySeconds"] = 10
 		}

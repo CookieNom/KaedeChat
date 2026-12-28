@@ -385,3 +385,25 @@ async def test_scanner_readiness_does_not_imply_fresh_signatures(monkeypatch):
         assert report["ready"] and report["signatures"] == expected
     report = await clamav_health.scanner_status("clamav", 3310, 48)
     assert not report["ready"] and report["signatures"] == "unknown"
+
+
+@pytest.mark.skipif(not os.path.exists("/proc/self/stat"), reason="Linux container probe")
+def test_local_readiness_rejects_stale_leases_and_reused_pids(tmp_path, monkeypatch):
+    from app.core import worker_probe
+
+    monkeypatch.setattr(worker_probe.tempfile, "tempdir", str(tmp_path))
+    probe = worker_probe.WorkerProbe()
+    probe.update(True)
+    assert probe.marker and worker_probe.ready_processes() == 1
+    # Old files may survive a container restart in the same pod.
+    (tmp_path / f"kaede-worker-ready-{os.getpid()}-wrong-start-old").touch()
+    (tmp_path / "kaede-worker-ready-99999999-42-dead").touch()
+    os.utime(probe.marker, (1, 1))
+    assert worker_probe.ready_processes() == 0
+    probe.update(True)
+    assert worker_probe.ready_processes() == 1
+    probe.marker.unlink()
+    probe.update(True)
+    assert worker_probe.ready_processes() == 1
+    probe.update(False)
+    assert worker_probe.ready_processes() == 0

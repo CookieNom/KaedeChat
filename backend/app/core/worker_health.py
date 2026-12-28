@@ -11,8 +11,6 @@ from redis.asyncio import Redis
 
 from app.core.worker_roles import ROLES, WorkerRouting, parse_roles
 
-HEARTBEAT_SECONDS = 10
-
 
 async def ready_workers(client: Redis, prefix: str = "taskiq") -> AsyncIterator[dict[str, Any]]:
     seen: set[str] = set()

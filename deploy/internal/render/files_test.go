@@ -211,7 +211,8 @@ func TestBundledProductionTarget(t *testing.T) {
 		if item["kind"] == "Deployment" && name == "worker" {
 			pod := spec["template"].(object)["spec"].(object)
 			cmd := pod["containers"].([]object)[0]["command"].([]string)
-			worker = spec["replicas"] == 3 && strings.Contains(strings.Join(cmd, " "), "--workers 4 ")
+			probe := pod["containers"].([]object)[0]["readinessProbe"].(object)["exec"].(object)["command"].([]string)
+			worker = spec["replicas"] == 3 && strings.Contains(strings.Join(cmd, " "), "--workers 4 ") && strings.Join(probe, " ") == "python -m app.core.worker_probe 4"
 		}
 		if item["kind"] == "Deployment" && strings.HasSuffix(name, "-bridge") {
 			pod := spec["template"].(object)["spec"].(object)

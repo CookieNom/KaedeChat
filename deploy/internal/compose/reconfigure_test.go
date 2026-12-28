@@ -472,7 +472,7 @@ func TestResizeCombinedWorker(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc := model.Services["worker"]
-	if svc["scale"] != 2 || !strings.Contains(fmt.Sprint(svc["command"]), "--workers 3 ") {
+	if svc["scale"] != 2 || !strings.Contains(fmt.Sprint(svc["command"]), "--workers 3 ") || !strings.Contains(fmt.Sprint(svc["healthcheck"]), "app.core.worker_probe 3") {
 		t.Fatal("worker sizing did not reach Compose")
 	}
 }

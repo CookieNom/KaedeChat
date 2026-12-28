@@ -168,6 +168,8 @@ func (b *builder) app(name, role string, pool config.Pool) {
 			concurrency = 1
 		}
 		svc["command"] = []string{"taskiq", "worker", "app.tasks:broker", "--workers", strconv.Itoa(concurrency), "--max-async-tasks", "8", "--max-prefetch", "2"}
+		env["KAEDE_WORKER_PROBE"] = "1"
+		svc["healthcheck"] = object{"test": []string{"CMD", "python", "-m", "app.core.worker_probe", strconv.Itoa(concurrency)}, "interval": "5s", "timeout": "5s", "start_period": "100s", "retries": 6}
 		svc["scale"] = pool.Replicas
 		svc["stop_grace_period"] = "120s"
 		env["VIPS_CONCURRENCY"] = "2"

@@ -22,7 +22,7 @@ from taskiq_redis import RedisStreamBroker
 from app.core.capacity import scratch_reading
 from app.core.retry import retry_delay
 from app.core.transport import BROKER_TCP
-from app.core.worker_health import HEARTBEAT_SECONDS
+from app.core.worker_probe import HEARTBEAT_SECONDS, WorkerProbe
 from app.core.worker_roles import TASK_ROLES, WorkerRouting
 
 logger = logging.getLogger(__name__)
@@ -67,6 +67,7 @@ class WorkerBroker(RedisStreamBroker):
     ) -> None:
         self.routing = routing or WorkerRouting.resolve()
         self._health_task: asyncio.Task[None] | None = None
+        self._probe = WorkerProbe() if os.getenv("KAEDE_WORKER_PROBE") == "1" else None
         self.ready_check: Callable[[], bool] = lambda: True
         self.prefix = queue_name
         self.streams = self.routing.streams(queue_name)
@@ -96,7 +97,11 @@ class WorkerBroker(RedisStreamBroker):
         async with Redis(connection_pool=self.connection_pool) as client:
             if self.ready_check():
                 await client.set(self.readiness_key, payload, ex=3 * HEARTBEAT_SECONDS)
+                if self._probe:
+                    self._probe.update(True)
             else:
+                if self._probe:
+                    self._probe.update(False)
                 await client.delete(self.readiness_key)
 
     async def _heartbeat(self) -> None:
@@ -104,7 +109,7 @@ class WorkerBroker(RedisStreamBroker):
             await asyncio.sleep(HEARTBEAT_SECONDS)
             try:
                 await self._refresh_readiness()
-            except RedisError:
+            except (RedisError, OSError):
                 logger.warning("worker readiness lease unavailable")
 
     async def startup(self) -> None:
@@ -118,6 +123,9 @@ class WorkerBroker(RedisStreamBroker):
             self._health_task.cancel()
             await asyncio.gather(self._health_task, return_exceptions=True)
             self._health_task = None
+            if self._probe:
+                with suppress(OSError):
+                    self._probe.update(False)
             with suppress(RedisError, TimeoutError):
                 async with (
                     asyncio.timeout(2),
