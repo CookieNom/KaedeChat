@@ -9,8 +9,6 @@ import (
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
 	"github.com/pulumi/pulumi/sdk/v3/go/auto"
-	"github.com/pulumi/pulumi/sdk/v3/go/auto/optpreview"
-	"github.com/pulumi/pulumi/sdk/v3/go/auto/optup"
 	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
 )
 
@@ -94,6 +92,7 @@ func TestLocalStackLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	plan := filepath.Join(root, "plan.json")
+	previewOptions, applyOptions := planOptions(plan, true)
 	preview := func() string {
 		t.Helper()
 		// Each helper invocation starts with a fresh workspace.
@@ -104,8 +103,14 @@ func TestLocalStackLifecycle(t *testing.T) {
 		if err := prepareStack(ctx, &s); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := s.Preview(ctx, optpreview.Plan(plan)); err != nil {
+		preview, err := s.Preview(ctx, previewOptions...)
+		if err != nil {
 			t.Fatal(err)
+		}
+		for action := range preview.ChangeSummary {
+			if action != "create" && action != "same" {
+				t.Fatalf("unexpected refreshed operation %s", action)
+			}
 		}
 		raw, err := os.ReadFile(plan)
 		if err != nil {
@@ -120,10 +125,15 @@ func TestLocalStackLifecycle(t *testing.T) {
 	if preview() != preview() {
 		t.Fatal("approval changed across identical previews")
 	}
-	if _, err := stack.Up(ctx, optup.Plan(plan)); err != nil {
+	if _, err := stack.Up(ctx, applyOptions...); err != nil {
 		t.Fatal(err)
 	}
-	preview()
+	if preview() != preview() {
+		t.Fatal("refreshed approval drifted")
+	}
+	if _, err := stack.Up(ctx, applyOptions...); err != nil {
+		t.Fatal(err)
+	}
 	// Rehearse the operator's manual cleanup against this temporary backend.
 	// No infrastructure program should run during the state-only teardown.
 	if err := os.WriteFile(filepath.Join(root, "Pulumi.yaml"), []byte("name: kaede-provision\nruntime: go\n"), 0600); err != nil {

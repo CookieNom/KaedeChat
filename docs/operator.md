@@ -795,7 +795,12 @@ the selected provider's environment credentials. Set
 `PULUMI_CONFIG_PASSPHRASE_FILE` for passphrase-backed state. S3 backends
 also receive AWS credentials. Use `SSH_AUTH_SOCK` for host bootstrap.
 Provision one IPv4 address per new VM. Proxmox templates need a working
-QEMU guest agent. For a full clone set `request.image` to the template ID,
+QEMU guest agent. If apply succeeds but inventory verification fails, check
+the agent and assigned addresses on the existing VMs. Preview the same
+stack again. Proxmox previews and applies refresh provider state. Confirm
+that no duplicate clones are planned before approving the new digest.
+
+For a full clone set `request.image` to the template ID,
 `request.region` to its source node and each resource's `zone` to the
 destination node. Omit `size`. Supply both of the following objects.
 

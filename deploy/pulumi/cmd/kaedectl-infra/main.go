@@ -47,13 +47,18 @@ func main() {
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
-	if execute(ctx) != nil {
+	if err := execute(ctx); err != nil {
+		if errors.Is(err, unverified) {
+			fmt.Fprintln(os.Stderr, unverified)
+			os.Exit(infra.ExitUnverified)
+		}
 		// SDK and provider errors can contain credentials, manifests or stack state.
 		fmt.Fprintln(os.Stderr, "Infrastructure operation stopped. Reconcile the selected stack before retrying.")
 		os.Exit(1)
 	}
 }
 
+var unverified = errors.New("Infrastructure applied but outputs could not be verified. Inspect the existing stack before retrying.")
 var invalid = errors.New("invalid or blocked infrastructure operation")
 
 func execute(ctx context.Context) error {
@@ -153,7 +158,8 @@ func execute(ctx context.Context) error {
 		return err
 	}
 	plan := filepath.Join(dir, "preview.json")
-	preview, err := stack.Preview(ctx, optpreview.Plan(plan), optpreview.SuppressOutputs(), optpreview.Color("never"))
+	previewOptions, applyOptions := planOptions(plan, stage == "provision" && run.Input.Request.Provider == "proxmoxve")
+	preview, err := stack.Preview(ctx, previewOptions...)
 	if err != nil {
 		return err
 	}
@@ -176,18 +182,31 @@ func execute(ctx context.Context) error {
 		if run.Approval != result.Digest {
 			return invalid
 		}
-		up, err := stack.Up(ctx, optup.Plan(plan), optup.SuppressOutputs())
+		up, err := stack.Up(ctx, applyOptions...)
 		if err != nil {
 			return err
 		}
-		if stage == "provision" {
-			if err = verifyOutput(up.Outputs, run.Input); err != nil {
-				return err
-			}
-		}
 		result.Applied = true
+		if stage == "provision" && verifyOutput(up.Outputs, run.Input) != nil {
+			// Provider updates succeeded. Avoid a blind retry and never
+			// include provider data or credentials in diagnostics.
+			return unverified
+		}
 	}
 	return json.NewEncoder(os.Stdout).Encode(result)
+}
+
+// A late QEMU guest agent can leave addresses absent from the saved
+// outputs. Re-read provider state in both the reviewed and applied plan.
+// Refresh never bypasses the create/same-only gate or digest comparison.
+func planOptions(plan string, refresh bool) ([]optpreview.Option, []optup.Option) {
+	preview := []optpreview.Option{optpreview.Plan(plan), optpreview.SuppressOutputs(), optpreview.Color("never")}
+	apply := []optup.Option{optup.Plan(plan), optup.SuppressOutputs()}
+	if refresh {
+		preview = append(preview, optpreview.Refresh())
+		apply = append(apply, optup.Refresh())
+	}
+	return preview, apply
 }
 
 const eksKubernetesSDK = "4.19.0"
