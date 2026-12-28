@@ -128,7 +128,9 @@ def remote_guild() -> Guild:
 @pytest.mark.asyncio
 async def test_replica_admission_fences_origin_and_reads_trigger_ledger() -> None:
     guild = remote_guild()
-    ledger = SimpleNamespace(total_rows=9_000, total_bytes=15 * 1024 * 1024)
+    ledger = SimpleNamespace(
+        guild_domain=guild.origin_domain, total_rows=9_000, total_bytes=15 * 1024 * 1024
+    )
     session = cast(
         AsyncSession,
         SimpleNamespace(
@@ -166,7 +168,7 @@ async def test_replica_admission_rejects_the_atomic_batch_over_high_water(monkey
         AsyncMock(return_value=False),
     )
     guild = remote_guild()
-    ledger = SimpleNamespace(total_rows=10_001, total_bytes=1)
+    ledger = SimpleNamespace(guild_domain=guild.origin_domain, total_rows=10_001, total_bytes=1)
     session = cast(
         AsyncSession,
         SimpleNamespace(
@@ -588,6 +590,67 @@ async def test_paused_guild_retries_through_storage_admission(
             assert guild.sync_status == "ready"
             assert guild.sync_error_code is None and guild.sync_error is None
             assert not (await session.execute(query)).all()
+
+
+@pytest.mark.asyncio
+async def test_rolling_shared_pressure_rechecked_after_proof(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from sqlalchemy import text
+
+    from app.federation import rolling_cache
+    from app.federation.cache_policy import Limits
+    from app.federation.guild_pages import Page
+    from app.federation.replica_storage import replica_storage_usage
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        initial = await replica_storage_usage(session, guild)
+        configured = quota_settings().model_copy(
+            update={
+                "domain": "local.example",
+                "federation_replica_max_rows_per_origin": (initial.origin_rows * 100 + 94) // 95,
+            }
+        )
+        limits = Limits(rolling=True, max_messages=1000)
+        assert not await rolling_cache.candidates(session, configured, guild, limits)
+        await session.execute(
+            text(
+                "INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain) "
+                "VALUES (43,'remote.example','Sibling',99,'remote.example')"
+            )
+        )
+        await session.execute(
+            text(
+                "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,"
+                "created_floor_id) "
+                "VALUES (11,'remote.example',43,'remote.example',0,'other',1)"
+            )
+        )
+        assert not await rolling_cache.candidates(session, configured, guild, Limits())
+        assert await rolling_cache.candidates(session, configured, guild, limits)
+
+        async def prove(session, settings, guild, batch):
+            await session.execute(text("DELETE FROM channels WHERE id=11"))
+            await session.execute(text("DELETE FROM guilds WHERE id=43"))
+            return Page(
+                42, 10, "remote.example", 7, "local.example", "after", 100, 2, "nonce"
+            ), batch
+
+        monkeypatch.setattr(rolling_cache, "effective_limits", AsyncMock(return_value=limits))
+        monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
+        monkeypatch.setattr(rolling_cache, "prove", prove)
+        monkeypatch.setattr(Page, "authorize", AsyncMock())
+        assert await rolling_cache.sweep_guild(session, configured, guild) == 0
+        assert await replica_storage_usage(session, guild) == initial
+        instance = quota_settings().model_copy(
+            update={
+                "domain": "local.example",
+                "federation_replica_max_bytes_total": initial.instance_bytes,
+            }
+        )
+        assert await rolling_cache.candidates(session, instance, guild, limits)
 
 
 @pytest.mark.asyncio

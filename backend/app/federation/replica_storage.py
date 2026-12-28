@@ -60,6 +60,10 @@ class FederationReplicaQuotaExceeded(RuntimeError):
         )
 
 
+def quota_target(limit: int) -> int:
+    return limit * 95 // 100
+
+
 def replica_storage_quota_violation(
     settings: Settings,
     usage: ReplicaStorageUsage,
@@ -292,7 +296,14 @@ async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaS
     )
     if ledger is None:
         raise RuntimeError("remote replica storage ledger is missing")
-    origin = FederationReplicaUsage.guild_domain == guild.origin_domain
+    return await replica_usage_totals(session, ledger)
+
+
+async def replica_usage_totals(
+    session: AsyncSession, ledger: FederationReplicaUsage
+) -> ReplicaStorageUsage:
+    """Read shared charges without locking other guilds or reserving capacity."""
+    origin = FederationReplicaUsage.guild_domain == ledger.guild_domain
     totals = (
         await session.execute(
             select(
@@ -407,7 +418,7 @@ async def admit_replica_storage(
         # with concurrent guild mutations on the same origin.
         target = settings.model_copy(
             update={
-                name: int(getattr(settings, name) * 0.95)
+                name: quota_target(getattr(settings, name))
                 for name in (
                     "federation_replica_max_rows_per_guild",
                     "federation_replica_max_bytes_per_guild",

@@ -46,7 +46,12 @@ from app.federation.network import (
     decode_federation_response_json,
     peer_advertises,
 )
-from app.federation.replica_storage import discard_replica_messages, replica_message_candidates
+from app.federation.replica_storage import (
+    discard_replica_messages,
+    quota_target,
+    replica_message_candidates,
+    replica_usage_totals,
+)
 from app.federation.terminal_rooms import lock_terminal_room
 
 BATCH = 50
@@ -85,6 +90,24 @@ async def candidates(
         return []
     extra = max(0, usage.message_rows - (limits.max_messages or usage.message_rows))
     over = max(0, usage.message_bytes - (limits.max_bytes or usage.message_bytes))
+    # Share the live admission headroom across opted-in caches. Recompute
+    # after proof under policy_lock so concurrent sweeps cannot spend the
+    # same deficit twice. Live writes still lock only their own guild.
+    totals = await replica_usage_totals(session, usage)
+    extra = max(
+        extra, totals.origin_rows - quota_target(settings.federation_replica_max_rows_per_origin)
+    )
+    over = max(
+        over, totals.origin_bytes - quota_target(settings.federation_replica_max_bytes_per_origin)
+    )
+    if settings.federation_replica_max_rows_total is not None:
+        extra = max(
+            extra, totals.instance_rows - quota_target(settings.federation_replica_max_rows_total)
+        )
+    if settings.federation_replica_max_bytes_total is not None:
+        over = max(
+            over, totals.instance_bytes - quota_target(settings.federation_replica_max_bytes_total)
+        )
     if not (extra or over or limits.max_days):
         return []
     # Retain even non-FK cursors, replies and encrypted or interactive state.
@@ -380,8 +403,6 @@ async def preview_batch(
         status = "replica_unavailable"
     elif usage is None:
         status = "usage_unavailable"
-    elif not any((limits.max_days, limits.max_messages, limits.max_bytes)):
-        status = "no_targets"
     elif not batch:
         status = "no_eligible_messages"
     elif not confirmed:

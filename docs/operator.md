@@ -1827,6 +1827,9 @@ It checks access and recovery again and refuses a changed selection. Use
 batch. Stored policy targets remain in effect after manual cleanup.
 
 By default no proactive eviction runs. Set `rolling` to true to opt in.
+Above 95% of an origin or instance row or byte budget, the worker can
+trim verified history from any opted-in guild sharing that budget, even
+if its own targets are met. It rechecks usage before removing messages.
 Every five minutes the federation worker samples up to four opted-in guilds
 and verifies one page of up to 50 candidates per guild. It keeps protected
 rows, attachments, encrypted messages and interactive state. Only messages
