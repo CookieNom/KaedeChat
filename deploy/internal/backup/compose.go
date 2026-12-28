@@ -238,7 +238,11 @@ func Create(ctx context.Context, path, destination, recipient, offsite string, s
 // Kubernetes lease, before any stopped writer is allowed to restart.
 func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsite string, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
 	var receipt Receipt
-	err := config.WithSnapshot(path, func(s *config.Snapshot) error {
+	lock := config.WithSnapshot
+	if prepare == nil && handoff == nil && !stayStopped {
+		lock = config.WithDeployedSnapshot
+	}
+	err := lock(path, func(s *config.Snapshot) error {
 		var err error
 		receipt, err = createLocked(ctx, s, path, destination, recipient, offsite, stayStopped, client, prepare, handoff)
 		return err

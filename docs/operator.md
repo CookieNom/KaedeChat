@@ -1142,7 +1142,10 @@ machine, or use an existing age X25519 recipient. Keep the private identity
 offline with mode `0600`. Store only the public recipient under
 `backup.recipient` in `kaede.yaml`. For an already deployed installation,
 `backup create --recipient age1…` selects a recipient without editing the
-saved revision.
+saved revision. Ordinary backups use the deployed revision, its credentials
+and its recipient even with uncommitted or saved edits. To change the
+recipient immediately, pass `--recipient` explicitly. A pending rollout
+still blocks capture. Finish edits before a stopped handoff or migration.
 
 Confirm the maintenance window first. Capture stops the edge and application
 writers, waits out outstanding upload tickets, checks the stored identity,

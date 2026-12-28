@@ -12,6 +12,16 @@ import (
 // WithSnapshot holds the editor lock for the whole operation, including the
 // final state publication. Code inside the callback must not reopen the file.
 func WithSnapshot(path string, work func(*Snapshot) error) error {
+	return withInstallation(path, false, work)
+}
+
+// WithDeployedSnapshot is for ordinary backups only. Never let pending
+// credentials or a draft recipient enter the recovery set.
+func WithDeployedSnapshot(path string, work func(*Snapshot) error) error {
+	return withInstallation(path, true, work)
+}
+
+func withInstallation(path string, deployed bool, work func(*Snapshot) error) error {
 	root := filepath.Join(filepath.Dir(path), ".kaede")
 	for _, dir := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "revisions")} {
 		if err := check(dir, true); err != nil {
@@ -25,6 +35,26 @@ func WithSnapshot(path string, work func(*Snapshot) error) error {
 	defer unlock()
 	if err = recoverEdit(root, path); err != nil {
 		return err
+	}
+	if deployed {
+		if op, e := ReadDeployment(path, true); e != nil || op != nil {
+			return ErrRecovery
+		}
+		d, e := ReadDeployment(path, false)
+		if e != nil || d == nil {
+			return errors.New("backup requires an installed release")
+		}
+		if e = check(path, false); e != nil {
+			return e
+		}
+		installed, e := SavedRevision(path, d.Revision)
+		if e != nil {
+			return e
+		}
+		if installed.Config.Profile != d.Profile {
+			return errors.New("backup profile differs from deployment")
+		}
+		return work(installed)
 	}
 	s, err := openLocked(path)
 	if err != nil {

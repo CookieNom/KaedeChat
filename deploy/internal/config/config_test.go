@@ -128,6 +128,39 @@ func TestSnapshot(t *testing.T) {
 	if err != nil || current.Secrets["turnstile_secret"] != "\n PRIVATE \n" || current.Secrets["application_key"] != s.Secrets["application_key"] {
 		t.Fatal("credential change not isolated", err)
 	}
+	installed := Deployment{Profile: "community", Version: "local", Revision: first}
+	if err = installed.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	checkBackup := func(saved *Snapshot) error {
+		if saved.Revision != first || saved.Secrets["turnstile_secret"] != "" || saved.Secrets["application_key"] != s.Secrets["application_key"] {
+			t.Fatal("captured pending credentials")
+		}
+		return nil
+	}
+	if err = WithDeployedSnapshot(path, checkBackup); err != nil {
+		t.Fatal(err)
+	}
+	savedDraft, e := os.ReadFile(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if err = os.WriteFile(path, []byte("partial: ["), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = WithDeployedSnapshot(path, checkBackup); err != nil || WithSnapshot(path, checkBackup) == nil {
+		t.Fatal("backup should ignore an unfinished draft without allowing deployment", err)
+	}
+	if err = os.WriteFile(path, savedDraft, 0600); err != nil {
+		t.Fatal(err)
+	}
+	installed.Phase = "application"
+	if err = installed.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	if err = WithDeployedSnapshot(path, checkBackup); err != ErrRecovery {
+		t.Fatal("crossed a rollout checkpoint", err)
+	}
 	secret := filepath.Join(filepath.Dir(path), ".kaede", "revisions", current.Revision, "secrets", "gateway_key")
 	if err = os.Link(secret, path+".link"); err != nil {
 		t.Fatal(err)
