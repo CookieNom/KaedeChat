@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -22,6 +23,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 	"go.yaml.in/yaml/v3"
 )
@@ -488,6 +490,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				if err != nil {
 					return err
 				}
+				manifest.SetupMigrationSHA256 = fmt.Sprintf("%x", sha256.Sum256([]byte(record.Release["migration_manifest"])))
 				raw, err := config.LegacyValues(record.Environment)
 				if err != nil {
 					return err
@@ -633,7 +636,7 @@ func recoveryModel(p *compose.Project, model *[]byte) error {
 	return nil
 }
 
-func (p project) load(dir string, stopped bool) error {
+func (p project) load(dir string, stopped bool, migration *release.MigrationPath) error {
 	if err := p.run("database startup", nil, nil, "up", "-d", "--wait", "--wait-timeout", "180", "--no-deps", "postgres", "garage"); err != nil {
 		return err
 	}
@@ -643,10 +646,10 @@ func (p project) load(dir string, stopped bool) error {
 	if err := p.run("broker preparation", nil, nil, "create", "dragonfly"); err != nil {
 		return err
 	}
-	return load(dir, p, stopped, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
+	return load(dir, p, stopped, migration, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
 }
 
-func load(dir string, p adapter, stopped bool, startBroker func() error) error {
+func load(dir string, p adapter, stopped bool, migration *release.MigrationPath, startBroker func() error) error {
 	open := func(name string) (*os.File, error) { return os.Open(filepath.Join(dir, name)) }
 	db, err := open("postgres.dump")
 	if err != nil {
@@ -655,6 +658,15 @@ func load(dir string, p adapter, stopped bool, startBroker func() error) error {
 	defer db.Close()
 	if err = p.database(db, nil, "pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "-U", "kaede", "-d", "kaede"); err != nil {
 		return err
+	}
+	if migration != nil {
+		plan, err := json.Marshal(migration)
+		if err != nil {
+			return err
+		}
+		if err = p.transfer("migrate-setup", bytes.NewReader(plan), nil); err != nil {
+			return err
+		}
 	}
 	broker, err := open("dragonfly.tar")
 	if err != nil {
@@ -685,9 +697,33 @@ func load(dir string, p adapter, stopped bool, startBroker func() error) error {
 	return p.transfer("verify", nil, nil)
 }
 
+type RestorePolicy struct {
+	Signed       *release.Manifest
+	MigrateSetup bool
+}
+
+func (p RestorePolicy) migration(m Manifest, version string) (*release.MigrationPath, error) {
+	source := m.Deployment.Version
+	target := p.Signed
+	if p.MigrateSetup {
+		if target == nil || target.Version != version || target.Digest == "" || target.QueueProtocol != 1 || m.Deployment.Profile != "production" || !strings.HasPrefix(source, "setup-") {
+			return nil, errors.New("setup migration requires an adopted Production archive and a signed target")
+		}
+		path, ok := target.SetupRestorePaths[strings.TrimPrefix(source, "setup-")]
+		if !ok || m.SetupMigrationSHA256 == "" || path.Baseline != m.SetupMigrationSHA256 || path.Target != target.MigrationSHA256 || len(path.Revisions) == 0 {
+			return nil, errors.New("no signed isolated migration path for this setup revision and schema")
+		}
+		return &path, nil
+	}
+	if source == version || target != nil && target.Version == version && (source == "setup-"+target.Source || source == "setup-signed-"+version) {
+		return nil, nil
+	}
+	return nil, errors.New("recovery release mismatch")
+}
+
 // Restore never attaches to an existing project and deliberately leaves the
 // recovered data services isolated until a separate, supervised cutover.
-func Restore(ctx context.Context, path, identity, expected, version string, opt compose.Options, client *kubernetes.Client, signedSource ...string) (string, error) {
+func Restore(ctx context.Context, path, identity, expected, version string, opt compose.Options, client *kubernetes.Client, policy RestorePolicy) (string, error) {
 	parent := filepath.Dir(opt.ConfigPath)
 	if _, e := os.Lstat(parent); !os.IsNotExist(e) {
 		return "", errors.New("restore requires a new installation directory")
@@ -701,13 +737,15 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	if err != nil {
 		return "", err
 	}
-	sourceVersion := archive.Manifest.Deployment.Version
-	matching := sourceVersion == version
-	if len(signedSource) == 1 && signedSource[0] != "" {
-		matching = matching || sourceVersion == "setup-"+signedSource[0] || sourceVersion == "setup-signed-"+version
+	if expected == "" || archive.SHA256 != expected || !slices.Contains([]string{"community", "production"}, archive.Manifest.Deployment.Profile) {
+		return "", errors.New("recovery checksum or source profile mismatch")
 	}
-	if expected == "" || archive.SHA256 != expected || !matching || !slices.Contains([]string{"community", "production"}, archive.Manifest.Deployment.Profile) {
-		return "", errors.New("recovery checksum, release or source profile mismatch")
+	migration, err := policy.migration(archive.Manifest, version)
+	if err != nil {
+		return "", err
+	}
+	if migration != nil && (opt.AllowLocalImages || opt.Images["backend"] != policy.Signed.Images["backend"]) {
+		return "", errors.New("setup migration requires the signed backend image")
 	}
 	s := archive.snapshot
 	profile, uid, ns := "community", "", ""
@@ -723,7 +761,7 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		}
 		opt.EdgePort = 0
 	}
-	return restorePrepared(ctx, s, work, version, opt, client, archive.Receipt, nil)
+	return restorePrepared(ctx, s, work, version, opt, client, archive.Receipt, migration, nil)
 }
 
 // MoveCommunity holds the source lock while preparing an isolated target.
@@ -765,7 +803,7 @@ func MoveCommunity(ctx context.Context, path, archive, recipient, identity, vers
 		}
 		defer os.RemoveAll(work)
 		attempted := false
-		_, err = restorePrepared(ctx, target, work, version, opt, client, Receipt{}, func(op context.Context) (Receipt, error) {
+		_, err = restorePrepared(ctx, target, work, version, opt, client, Receipt{}, nil, func(op context.Context) (Receipt, error) {
 			attempted = true
 			var e error
 			receipt, e = createLocked(op, source, path, archive, recipient, Offsite{}, true, nil, nil)
@@ -792,7 +830,7 @@ func MoveCommunity(ctx context.Context, path, archive, recipient, identity, vers
 	return receipt, err
 }
 
-func restorePrepared(ctx context.Context, s *config.Snapshot, work, version string, opt compose.Options, client *kubernetes.Client, archive Receipt, capture func(context.Context) (Receipt, error)) (string, error) {
+func restorePrepared(ctx context.Context, s *config.Snapshot, work, version string, opt compose.Options, client *kubernetes.Client, archive Receipt, migration *release.MigrationPath, capture func(context.Context) (Receipt, error)) (string, error) {
 	parent := filepath.Dir(opt.ConfigPath)
 	profile, ns := s.Config.Profile, s.Config.Settings["KAEDE_NAMESPACE"]
 	var err error
@@ -843,7 +881,7 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 					}
 				}
 				target := cluster{client, op}
-				if e := load(work, target, archive.Manifest.StayStopped, start); e != nil {
+				if e := load(work, target, archive.Manifest.StayStopped, migration, start); e != nil {
 					return e
 				}
 				proof, e := recoveryProof(target)
@@ -872,7 +910,7 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 		if err = d.Record(opt.ConfigPath); err != nil {
 			return err
 		}
-		if err = p.load(work, archive.Manifest.StayStopped); err != nil {
+		if err = p.load(work, archive.Manifest.StayStopped, migration); err != nil {
 			return err
 		}
 		if d.RecoverySHA256, err = recoveryProof(p); err != nil {

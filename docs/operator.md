@@ -1893,9 +1893,28 @@ before finishing local records. It cannot restart a partial image rollout.
 Older interrupted operations without these checkpoints require manual
 reconciliation.
 
-For changes outside that scope, restore a final backup into a new native installation at
-the same signed version and follow [verified cutover](#activating-a-verified-restore).
-Re-enable only one updater after verification.
+For other changes after a signed handoff, restore a final backup into a new
+native installation at the same signed version.
+
+If the original setup database needs migrations before its first signed
+release, check `setup_restore_paths` in the target release for the full
+deployed Git revision. The paths from `fbbde11f` and `74cbda8d` to database
+revision `9d7648ef2a06` cover seven and five migrations respectively. They
+require a fresh backup from the adopted installation with a matching
+`setup_migration_sha256` in its receipt. Keep the old workloads, volumes
+and checkout available for recovery.
+
+Follow the [encrypted recovery procedure](#encrypted-recovery-with-kaedectl)
+and add `--migrate-setup` to the signed `restore` command. Use a new directory
+and either a new bundled Kubernetes namespace or an isolated Community
+project. The installer checks the source revision, migration hashes, queue
+protocol and ordered migration list. It runs Alembic only on the restored
+database copy. If verification fails, keep the destination isolated and
+repeat in a fresh target after resolving the error.
+
+After a successful rehearsal, repeat with a final `--stay-stopped` capture.
+Follow [verified cutover](#activating-a-verified-restore) with the same
+signed target. Re-enable only one updater after verification.
 
 ### Migrate an existing Compose instance
 

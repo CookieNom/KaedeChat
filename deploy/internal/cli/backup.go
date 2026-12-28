@@ -168,10 +168,14 @@ func (o *options) backup() *cobra.Command {
 func (o *options) restore() *cobra.Command {
 	var identity, sha string
 	var management bool
+	var policy backup.RestorePolicy
 	var f targetFlags
 	cmd := &cobra.Command{Use: "restore ARCHIVE", Short: "Recover into a new isolated target without cutover", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || sha == "" || identity == "" || (f.cluster != "" && (f.subnets != "" || f.gateway != "" || f.publicTLS || f.port != 0)) || f.namespace != "" || (f.publicTLS && f.port != 0) {
 			return errors.New("select a new isolated target, --identity, trusted --sha256, matching release and --yes")
+		}
+		if policy.MigrateSetup && (management || f.local != "" || f.platform != "" || f.infisical != "") {
+			return errors.New("use --migrate-setup only for a new isolated restore with a signed release")
 		}
 		if management {
 			if f.cluster == "" || f.platform != "" || f.infisical != "" || f.local != "" {
@@ -192,7 +196,7 @@ func (o *options) restore() *cobra.Command {
 		}
 		var images map[string]string
 		var err error
-		source, version := "", f.version
+		version := f.version
 		if f.local != "" {
 			version = "local"
 			images, err = f.images(cmd.Context())
@@ -204,7 +208,7 @@ func (o *options) restore() *cobra.Command {
 			if e != nil {
 				return e
 			}
-			source, images = m.Source, m.Images
+			policy.Signed, images = m, m.Images
 		}
 		var client *kubernetes.Client
 		if f.cluster != "" {
@@ -213,13 +217,14 @@ func (o *options) restore() *cobra.Command {
 				return err
 			}
 		}
-		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{PublicTLS: f.publicTLS, EdgePort: f.port, Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client, source)
+		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{PublicTLS: f.publicTLS, EdgePort: f.port, Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client, policy)
 		if err != nil {
 			return err
 		}
 		return o.recoveryOutput(cmd, map[string]string{"project": name, "phase": "isolated-verified", "config": o.path})
 	}}
 	f.bind(cmd)
+	cmd.Flags().BoolVar(&policy.MigrateSetup, "migrate-setup", false, "apply a signed setup migration path to the isolated database copy")
 	cmd.Flags().BoolVar(&management, "management-only", false, "rebuild local management state against the unchanged installed Kubernetes release")
 	cmd.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
 	cmd.Flags().StringVar(&sha, "sha256", "", "trusted ciphertext SHA-256 from the backup receipt")

@@ -17,6 +17,7 @@ import (
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
 func TestIsolatedComposePreservesStagedRelease(t *testing.T) {
@@ -222,5 +223,35 @@ func TestRestoreCommunityListener(t *testing.T) {
 	}
 	if err = restoreEdge(s, Manifest{}, compose.Options{PublicTLS: true}); err != nil || !s.Config.PublicTLS {
 		t.Fatal("legacy TLS override", err)
+	}
+}
+
+func TestIsolatedSetupMigration(t *testing.T) {
+	rev := strings.Repeat("a", 40)
+	baseline := strings.Repeat("b", 64)
+	target := strings.Repeat("c", 64)
+	m := Manifest{Deployment: config.Deployment{Version: "setup-" + rev, Profile: "production"}, SetupMigrationSHA256: baseline}
+	path := release.MigrationPath{Baseline: baseline, Target: target, Revisions: []string{"approved"}}
+	policy := RestorePolicy{Signed: &release.Manifest{Digest: strings.Repeat("d", 64), Version: "2.0.0", MigrationSHA256: target, QueueProtocol: 1, SetupRestorePaths: map[string]release.MigrationPath{rev: path}}}
+	if _, err := policy.migration(m, "2.0.0"); err == nil {
+		t.Fatal("implicit migration")
+	}
+	policy.MigrateSetup = true
+	if p, err := policy.migration(m, "2.0.0"); err != nil || p == nil || p.Revisions[0] != "approved" {
+		t.Fatal(p, err)
+	}
+	for _, change := range []func(*Manifest, *release.Manifest){
+		func(m *Manifest, _ *release.Manifest) { m.Deployment.Version = "setup-" + strings.Repeat("f", 40) },
+		func(m *Manifest, _ *release.Manifest) { m.SetupMigrationSHA256 = "" },
+		func(m *Manifest, _ *release.Manifest) { m.SetupMigrationSHA256 = target },
+		func(_ *Manifest, r *release.Manifest) { r.MigrationSHA256 = baseline },
+		func(_ *Manifest, r *release.Manifest) { r.QueueProtocol++ },
+		func(_ *Manifest, r *release.Manifest) { r.Digest = "" },
+	} {
+		archive, manifest := m, *policy.Signed
+		change(&archive, &manifest)
+		if _, err := (RestorePolicy{Signed: &manifest, MigrateSetup: true}).migration(archive, "2.0.0"); err == nil {
+			t.Fatal("unverified setup transition accepted")
+		}
 	}
 }

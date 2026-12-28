@@ -21,6 +21,25 @@ func TestReleaseMetadata(t *testing.T) {
 	if _, err = decodeManifest(data, m.Version, policy); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("isolated setup migration", func(t *testing.T) {
+		candidate := m
+		candidate.QueueProtocol = 1
+		path := MigrationPath{hash([]byte("setup")), m.MigrationSHA256, []string{"abc123"}}
+		candidate.SetupRestorePaths = map[string]MigrationPath{m.Source: path}
+		if err := candidate.Check(policy); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []MigrationPath{
+			{path.Baseline, digest, path.Revisions},
+			{path.Baseline, path.Target, nil},
+			{path.Baseline, path.Target, []string{"abc123", "abc123"}},
+		} {
+			candidate.SetupRestorePaths[m.Source] = bad
+			if candidate.Check(policy) == nil {
+				t.Fatal("accepted invalid setup path", bad)
+			}
+		}
+	})
 	t.Run("renderer binding", func(t *testing.T) {
 		original := rendererSHA256
 		defer func() { rendererSHA256 = original }()

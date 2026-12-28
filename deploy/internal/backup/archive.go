@@ -29,14 +29,15 @@ type checksum struct {
 	SHA256 string `json:"sha256"`
 }
 type Manifest struct {
-	PublicTLS   bool                `json:"public_tls,omitempty"`
-	EdgePort    int                 `json:"edge_port,omitempty"`
-	StayStopped bool                `json:"stay_stopped,omitempty"`
-	Format      int                 `json:"format"`
-	Created     time.Time           `json:"created"`
-	Domain      string              `json:"domain"`
-	Deployment  config.Deployment   `json:"deployment"`
-	Files       map[string]checksum `json:"files"`
+	SetupMigrationSHA256 string              `json:"setup_migration_sha256,omitempty"`
+	PublicTLS            bool                `json:"public_tls,omitempty"`
+	EdgePort             int                 `json:"edge_port,omitempty"`
+	StayStopped          bool                `json:"stay_stopped,omitempty"`
+	Format               int                 `json:"format"`
+	Created              time.Time           `json:"created"`
+	Domain               string              `json:"domain"`
+	Deployment           config.Deployment   `json:"deployment"`
+	Files                map[string]checksum `json:"files"`
 }
 type Receipt struct {
 	ReceiptKey      string   `json:"receipt_key,omitempty"`

@@ -126,6 +126,15 @@ class ServerReleaseTests(unittest.TestCase):
             first = json.loads((assets / "release.json").read_text())
             schema = first["migration_sha256"]
             self.assertEqual(first["minimum_upgrade"], first["version"])
+            self.assertEqual(server.setup_paths("0" * 64), {})
+            history = [rev for rev, _ in server.safety.revision_history(migrations)]
+            for revision, head in {
+                "fbbde11f015e510c65fa3a3658d36e51d78f9d18": "f627bce216a9",
+                "74cbda8d11056d9b759502cc92162be5a1848e9d": "b97ea46d35c1",
+            }.items():
+                path = first["setup_restore_paths"][revision]
+                self.assertEqual(path["target_sha256"], schema)
+                self.assertEqual(path["revisions"], history[history.index(head) + 1:])
             self.assertEqual(first["paths"], [{
                 "baseline_sha256": schema, "target_sha256": schema, "revisions": []
             }])

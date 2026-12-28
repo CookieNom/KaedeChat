@@ -25,22 +25,23 @@ var rendererSHA256 string
 type Manifest struct {
 	installedOnly bool
 	// Derived from authenticated bytes only.
-	Revoked          map[string]bool          `json:"-"`
-	Digest           string                   `json:"-"`
-	ChannelDigest    string                   `json:"-"`
-	Format           int                      `json:"format"`
-	Version          string                   `json:"version"`
-	Source           string                   `json:"source"`
-	RendererSHA256   string                   `json:"renderer_sha256,omitempty"`
-	MinimumInstaller string                   `json:"minimum_installer"`
-	MinimumUpgrade   string                   `json:"minimum_upgrade"`
-	QueueProtocol    int                      `json:"queue_protocol"`
-	Images           map[string]string        `json:"images"`
-	Artifacts        map[string]string        `json:"artifacts"`
-	SettingsSHA256   string                   `json:"settings_sha256"`
-	MigrationSHA256  string                   `json:"migration_sha256"`
-	MaintenancePaths map[string]MigrationPath `json:"maintenance_paths,omitempty"`
-	Paths            []MigrationPath          `json:"paths"`
+	Revoked           map[string]bool          `json:"-"`
+	Digest            string                   `json:"-"`
+	ChannelDigest     string                   `json:"-"`
+	Format            int                      `json:"format"`
+	Version           string                   `json:"version"`
+	Source            string                   `json:"source"`
+	RendererSHA256    string                   `json:"renderer_sha256,omitempty"`
+	MinimumInstaller  string                   `json:"minimum_installer"`
+	MinimumUpgrade    string                   `json:"minimum_upgrade"`
+	QueueProtocol     int                      `json:"queue_protocol"`
+	Images            map[string]string        `json:"images"`
+	Artifacts         map[string]string        `json:"artifacts"`
+	SettingsSHA256    string                   `json:"settings_sha256"`
+	MigrationSHA256   string                   `json:"migration_sha256"`
+	SetupRestorePaths map[string]MigrationPath `json:"setup_restore_paths,omitempty"`
+	MaintenancePaths  map[string]MigrationPath `json:"maintenance_paths,omitempty"`
+	Paths             []MigrationPath          `json:"paths"`
 }
 
 type Policy struct {
@@ -72,6 +73,16 @@ func atLeast(version, minimum string) bool {
 	return true
 }
 
+func uniqueRevisions(revisions []string) bool {
+	ids := map[string]bool{}
+	for _, id := range revisions {
+		if !artifact.MatchString(id) || ids[id] {
+			return false
+		}
+		ids[id] = true
+	}
+	return true
+}
 func (m Manifest) Check(policy Policy) error {
 	if m.Format != 1 || !source.MatchString(m.Source) || !atLeast(m.Version, m.MinimumUpgrade) || !stable.MatchString(m.MinimumInstaller) || (!policy.metadataOnly && !policy.installedOnly && !atLeast(policy.Installer, m.MinimumInstaller)) {
 		return errors.New("unsupported release or installer version")
@@ -99,16 +110,14 @@ func (m Manifest) Check(policy Policy) error {
 			return errors.New("invalid or withdrawn release asset")
 		}
 	}
-	for digest, path := range m.MaintenancePaths {
-		if !sha256hex.MatchString(digest) || !sha256hex.MatchString(path.Baseline) || path.Target != m.MigrationSHA256 || path.Revisions == nil {
-			return errors.New("invalid maintenance path")
+	for revision, path := range m.SetupRestorePaths {
+		if !source.MatchString(revision) || m.QueueProtocol != 1 || !sha256hex.MatchString(path.Baseline) || path.Target != m.MigrationSHA256 || len(path.Revisions) == 0 || !uniqueRevisions(path.Revisions) {
+			return errors.New("invalid setup restore path")
 		}
-		ids := map[string]bool{}
-		for _, id := range path.Revisions {
-			if !artifact.MatchString(id) || ids[id] {
-				return errors.New("invalid maintenance revision")
-			}
-			ids[id] = true
+	}
+	for digest, path := range m.MaintenancePaths {
+		if !sha256hex.MatchString(digest) || !sha256hex.MatchString(path.Baseline) || path.Target != m.MigrationSHA256 || path.Revisions == nil || !uniqueRevisions(path.Revisions) {
+			return errors.New("invalid maintenance path")
 		}
 	}
 	seen := map[string]bool{}
@@ -117,12 +126,8 @@ func (m Manifest) Check(policy Policy) error {
 			return errors.New("inconsistent migration paths")
 		}
 		seen[p.Baseline] = true
-		ids := map[string]bool{}
-		for _, id := range p.Revisions {
-			if !artifact.MatchString(id) || ids[id] {
-				return errors.New("invalid migration chain")
-			}
-			ids[id] = true
+		if !uniqueRevisions(p.Revisions) {
+			return errors.New("invalid migration chain")
 		}
 	}
 	return nil

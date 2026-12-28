@@ -28,6 +28,26 @@ def write(path, data):
     path.write_text(json.dumps(data, sort_keys=True, indent=2) + "\n")
 
 
+def setup_paths(target):
+    # The migration runner itself changed after setup.sh. These two reviewed
+    # paths apply only to isolated restores and this exact set of target files.
+    if target != "431643189ce0561cec9c811324805e972e24644cf53983caf85bccde58246fc4":
+        return {}
+    federation = ["70e9c521ab36", "7a6e4fca302e", "96b3421fce7d", "31cec66bb1b4", "9d7648ef2a06"]
+    return {
+        "fbbde11f015e510c65fa3a3658d36e51d78f9d18": {
+            "baseline_sha256": "841e30a82d9767c3210979b3c53f2b2d0a45afea9d7ecfbabda4d869c380f2ee",
+            "target_sha256": target,
+            "revisions": ["a4d81c6f20be", "b97ea46d35c1", *federation],
+        },
+        "74cbda8d11056d9b759502cc92162be5a1848e9d": {
+            "baseline_sha256": "6ad6da98ef3aec70075dd047989242165103a3a1781dfe3fa8dcaefa22efbf90",
+            "target_sha256": target,
+            "revisions": federation,
+        },
+    }
+
+
 def assemble(args):
     out = args.assets
     version = args.tag.removeprefix("server-v")
@@ -129,6 +149,7 @@ def assemble(args):
         "images": images, "artifacts": assets, "settings_sha256": assets["kaede.schema.json"],
         "migration_sha256": assets["migrations.json"], "paths": list(paths.values()),
         "maintenance_paths": maintenance,
+        "setup_restore_paths": setup_paths(assets["migrations.json"]),
     })
     revoked = json.loads((ROOT / "deploy/revoked.json").read_text())
     if not isinstance(revoked,list) or not all(re.fullmatch("[0-9a-f]{64}", v) for v in revoked):

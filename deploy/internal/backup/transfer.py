@@ -42,6 +42,40 @@ def require(condition):
         raise ValueError("recovery invariant failed")
 
 
+def migrate_setup():
+    # The installer supplies this path from the verified target release.
+    # Check the files inside the image before executing any migration code.
+    plan = json.load(source)
+    files = {
+        "backend/" + path.as_posix(): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in Path("migrations").rglob("*.py")
+    }
+    digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest()
+    require(files and digest == plan["target_sha256"])
+
+    from alembic.config import Config, main
+    from alembic.script import ScriptDirectory
+
+    async def current_head():
+        engine, factory = create_engine_and_sessionmaker(
+            settings.database_url.get_secret_value()
+        )
+        try:
+            async with factory() as session:
+                return (await session.scalars(text("SELECT version_num FROM alembic_version"))).one()
+        finally:
+            await engine.dispose()
+
+    script = ScriptDirectory.from_config(Config("alembic.ini"))
+    head = script.get_current_head()
+    pending = list(script.iterate_revisions(head, asyncio.run(current_head())))
+    revisions = [revision.revision for revision in reversed(pending)]
+    require(head and revisions and revisions == plan["revisions"])
+    # env.py rechecks the exact pending set under its advisory lock.
+    main(argv=["-x", "maintenance=true", "-x", "approved=" + ",".join(revisions), "upgrade", "head"])
+    require(asyncio.run(current_head()) == head)
+
+
 async def verify_database(proof=None):
     engine, factory = create_engine_and_sessionmaker(
         settings.database_url.get_secret_value()
@@ -410,7 +444,9 @@ class Capture:
 if mode in {"objects", "save-broker"}:
     output = Capture()
 
-if mode == "proof":
+if mode == "migrate-setup":
+    migrate_setup()
+elif mode == "proof":
     recovery_proof()
 elif mode in {"drain", "verify", "verify-recovery"}:
     asyncio.run(verify_database())

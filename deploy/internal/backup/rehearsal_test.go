@@ -127,7 +127,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 				t.Fatal("move did not produce a final archive")
 			}
 		} else {
-			restoredName, e := Restore(ctx, archive, identity, rec.SHA256, "local", option, cluster)
+			restoredName, e := Restore(ctx, archive, identity, rec.SHA256, "local", option, cluster, RestorePolicy{})
 			checked(e)
 			if restoredName != name {
 				t.Fatal("wrong Kubernetes destination")
@@ -173,7 +173,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	restored := opt
 	restored.ConfigPath = filepath.Join(root, "drill", "kaede.yaml")
 	restored.SubnetPool = "10.222.8.0/21"
-	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil)
+	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{})
 	if name != "" {
 		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml"))
 		if len(files) == 1 {
@@ -199,7 +199,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 		}
 	}
 	checked(err)
-	if _, err = Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil); err == nil {
+	if _, err = Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{}); err == nil {
 		t.Fatal("nonempty restore accepted")
 	}
 }
