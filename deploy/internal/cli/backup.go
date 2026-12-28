@@ -7,10 +7,8 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
-	"os/signal"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
@@ -70,9 +68,7 @@ func (o *options) backup() *cobra.Command {
 				return err
 			}
 		}
-		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
-		defer stop()
-		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, backup.Offsite{KeepLocal: keep, Directory: offsite, Identity: offsiteID, ReceiptKey: receiptKey}, stopped, client)
+		rec, err := backup.Create(cmd.Context(), o.path, filepath.Join(path, name), recipient, backup.Offsite{KeepLocal: keep, Directory: offsite, Identity: offsiteID, ReceiptKey: receiptKey}, stopped, client)
 		if err != nil {
 			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
 		}
@@ -161,7 +157,7 @@ func (o *options) backup() *cobra.Command {
 		return o.recoveryOutput(cmd, map[string]string{"source": "resumed", "warning": "Create a new final archive before moving again. Discard earlier cutover plans."})
 	}}
 	resume.Flags().BoolVar(&fenced, "destination-fenced", false, "confirm that every destination is isolated and cannot accept writes")
-	root.AddCommand(key, create, verify, list, schedule, resume, o.planPITR(), o.backupCheck())
+	root.AddCommand(key, interruptible(create), verify, list, schedule, interruptible(resume), o.planPITR(), o.backupCheck())
 	return root
 }
 

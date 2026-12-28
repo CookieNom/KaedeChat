@@ -209,6 +209,15 @@ func TestRecoveryExitCodes(t *testing.T) {
 	if exitCode("upgrade", path, config.Restored(cause, nil)) != 5 || exitCode("upgrade", path, config.Restored(cause, cause)) != 6 {
 		t.Fatal("restoration must include the durable record")
 	}
+	for phase, code := range map[string]int{"isolated-verified": 2, "cutover": 6} {
+		d := config.Deployment{Phase: phase, Version: "1.0.0", Revision: s.Revision, Profile: "community"}
+		if err = d.Record(path); err != nil {
+			t.Fatal(err)
+		}
+		if got := exitCode("cutover", path, cause); got != code {
+			t.Fatalf("%s got %d", phase, got)
+		}
+	}
 	for phase, code := range map[string]int{"preflight": 3, "storage": 4, "online-migration": 6, "maintenance": 6} {
 		d := config.Deployment{Phase: phase, Version: "1.0.0", Revision: s.Revision, Profile: "community"}
 		if err = d.Record(path); err != nil {

@@ -743,7 +743,15 @@ For automation, `--output json` includes `exit_code` on errors. Code 2
 means invalid input or a blocked operation, 3 means preflight failed, 4
 means a rollout stopped, 5 means the previous application or settings were
 restored, and 6 requires manual recovery. Inspect `kaedectl status` before
-retrying an interrupted operation.
+retrying an interrupted operation. A cutover input error while the target is
+`isolated-verified` returns 2. Correct the input and
+repeat the checks with the source still fenced.
+
+On Unix, an interrupt, termination request or terminal hangup cancels the
+active deploy, upgrade, rollback, migration, backup creation, restore or
+cutover. Allow time for cleanup. A remote job can outlive the local client.
+Check for running jobs and confirm which writers are active before retrying.
+A forced kill can skip cleanup entirely.
 
 ### Service keys and optional Infisical sync
 

@@ -7,7 +7,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
+	"syscall"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/spf13/cobra"
@@ -17,6 +19,19 @@ type options struct {
 	path, output, brokerFile string
 	nonInteractive, yes      bool
 	plain, dry               bool
+}
+
+// Let operations fence writers, release leases and persist recovery state on
+// terminal loss or shutdown. Interactive commands retain normal signal handling.
+func interruptible(cmd *cobra.Command) *cobra.Command {
+	run := cmd.RunE
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+		defer stop()
+		cmd.SetContext(ctx)
+		return run(cmd, args)
+	}
+	return cmd
 }
 
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -48,9 +63,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.PersistentFlags().BoolVar(&o.yes, "yes", false, "confirm validated changes")
 	root.PersistentFlags().BoolVar(&o.plain, "plain", false, "use line prompts without terminal controls")
 	root.AddCommand(o.initialize(), o.configuration(), o.plan(), o.configure())
-	root.AddCommand(o.deploy(), o.status(), o.doctor())
-	root.AddCommand(o.transition(false), o.transition(true), o.updates())
-	root.AddCommand(o.backup(), o.restore(), o.cutover(), o.migrate())
+	root.AddCommand(interruptible(o.deploy()), o.status(), o.doctor())
+	root.AddCommand(interruptible(o.transition(false)), interruptible(o.transition(true)), o.updates())
+	root.AddCommand(o.backup(), interruptible(o.restore()), interruptible(o.cutover()), o.migrate())
 	root.AddCommand(o.provider(), o.infra())
 	root.AddCommand(o.secrets())
 	root.AddCommand(o.images())
@@ -87,6 +102,10 @@ func exitCode(command, path string, cause error) int {
 			return 6
 		}
 		if pending != nil {
+			if command == "cutover" && pending.Phase == "isolated-verified" {
+				// No consumers started. Input errors leave the verified target reusable.
+				return 2
+			}
 			switch pending.Phase {
 			case "preflight":
 				return 3
