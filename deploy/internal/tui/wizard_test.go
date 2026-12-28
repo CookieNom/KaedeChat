@@ -61,12 +61,12 @@ func TestPlainReview(t *testing.T) {
 func TestPlainSetupBack(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kaede.yaml")
 	// Edit the first budget, go back at confirmation, then skip optional setup.
-	ui := plain(t, "1\nchat.example.org\n2\n2\n32GiB\n\n\n\n\n\n2\n1\n1\n1\n1\n1\n")
+	ui := plain(t, "1\nchat.example.org\n2\n2\n1GiB\n\n\n\n\n\n2\n1\n1\n1\n1\n1\n")
 	s, err := ui.Setup(path, "community", "", true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := s.Config.FieldValue("federation.replicas.per_guild"); ok {
+	if got, _ := s.Config.FieldValue("federation.replicas.per_guild"); got != "2GiB" {
 		t.Fatal("cancelled budget saved")
 	}
 	if !s.Config.PublicTLS || s.Config.Settings["KAEDE_PUSH_RELAY_ENABLED"] != "false" {

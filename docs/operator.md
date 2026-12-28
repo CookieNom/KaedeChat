@@ -63,7 +63,7 @@ You'll also need `.kaede-kubernetes.json` with `kubeconfig`, `context`,
 
 A hand-maintained `.env` from an older setup may still carry the old defaults
 `KAEDE_FEDERATION_HISTORY_MAX_MESSAGES=250000` and a 20 GiB
-`KAEDE_MEDIA_REMOTE_CACHE_BYTES`. Current defaults are 2,000,000 and 100 GiB.
+`KAEDE_MEDIA_REMOTE_CACHE_BYTES`. Backend defaults are 2,000,000 and 100 GiB.
 Remove the old lines to inherit them, or set values that fit your PostgreSQL
 and object-storage capacity.
 
@@ -1757,6 +1757,19 @@ reaction separately.
 
 #### Remote-guild replicas
 
+New Community installations start with 2 GiB per guild, 5 GiB per origin
+and 10 GiB across remote guilds. The separate remote media cache starts
+at 5 GiB with seven-day retention. Bulk history imports start disabled.
+Imports and upgrades retain existing limits. The table lists backend
+defaults when no explicit settings are present.
+
+Allow extra space for indexes, WAL, local messages and other services.
+In a two-CPU, 1 GiB PostgreSQL test, 5,000 received messages and 4,000
+staged messages grew the database by about 10 MiB with 512-byte text
+and 77 MiB with 2,000 multibyte characters. The latter workload generated
+another 64 MiB of WAL. A replica budget limits accounted data and cannot
+guarantee that a disk of the same size will suffice.
+
 | Variable | Default |
 | --- | --- |
 | `KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_GUILD` | 20,000,000 rows |
@@ -1880,7 +1893,7 @@ retry after a five-minute cooldown on a quota error.
 | --- | --- |
 | `KAEDE_FEDERATION_REMOTE_MEDIA_INFLIGHT_BYTES_PER_ORIGIN` | 256 MiB |
 | `KAEDE_FEDERATION_REMOTE_MEDIA_INFLIGHT_BYTES_TOTAL` | 512 MiB |
-| `KAEDE_MEDIA_REMOTE_CACHE_BYTES` | 100 GiB |
+| `KAEDE_MEDIA_REMOTE_CACHE_BYTES` | 100 GiB (5 GiB for new Community installs) |
 
 In-flight limits cover downloads being scanned. Keep the total at least the
 per-origin value and both at least one maximum attachment; raising them only

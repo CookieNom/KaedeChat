@@ -40,9 +40,6 @@ func New(profile, domain string) (*Snapshot, error) {
 		"KAEDE_ENVIRONMENT": "production", "KAEDE_MEDIA_STORAGE_BACKEND": "garage",
 		"KAEDE_MEDIA_S3_REGION": "kaede", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900", "KAEDE_MEDIA_S3_ADDRESSING_STYLE": "path", "KAEDE_MEDIA_S3_CREATE_BUCKETS": "true", "KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media." + domain,
 	}
-	if profile == "community" {
-		values["KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED"] = "false"
-	}
 	if profile == "development" {
 		values["KAEDE_ENVIRONMENT"] = "development"
 	}
@@ -67,7 +64,23 @@ func New(profile, domain string) (*Snapshot, error) {
 	values["KAEDE_MEDIA_S3_ACCESS_KEY"] = "GK" + access
 	values["KAEDE_DATABASE_URL"] = "postgresql+asyncpg://kaede:" + values["POSTGRES_PASSWORD"] + "@postgres:5432/kaede"
 	values["KAEDE_DRAGONFLY_URL"] = "redis://:" + values["DRAGONFLY_PASSWORD"] + "@dragonfly:6379/0"
-	return fromValues(values, profile)
+	s, err := fromValues(values, profile)
+	if err != nil || profile != "community" {
+		return s, err
+	}
+	// Only initialize new installations. Imports and restores keep even
+	// implicit limits to avoid triggering eviction on their next write.
+	if err := s.Config.SetFields(map[string]string{
+		"federation.history.bulk_import":         "false",
+		"federation.replicas.per_guild":          "2GiB",
+		"federation.replicas.per_origin":         "5GiB",
+		"federation.replicas.total":              "10GiB",
+		"federation.remote_media.total":          "5GiB",
+		"federation.remote_media.retention_days": "7",
+	}); err != nil {
+		return nil, err
+	}
+	return s, nil
 }
 
 var variable = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)

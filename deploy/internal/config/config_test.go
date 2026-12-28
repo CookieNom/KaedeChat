@@ -274,3 +274,28 @@ func TestInstallationRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestCommunityBudgetsOnlyOnNewInstall(t *testing.T) {
+	s, err := New("community", "chat.example")
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := Parse([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key, value := range want.Settings {
+		if strings.HasPrefix(key, "KAEDE_FEDERATION_") || strings.HasPrefix(key, "KAEDE_MEDIA_REMOTE_CACHE_") {
+			if s.Config.Settings[key] != value {
+				t.Errorf("unexpected default for %s", key)
+			}
+		}
+	}
+	legacy, err := ImportLegacy([]byte("KAEDE_DOMAIN=chat.example\nKAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD=8589934592\n"), "community")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if legacy.Config.Settings["KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD"] != "8589934592" || legacy.Config.Settings["KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL"] != "" || legacy.Config.Settings["KAEDE_MEDIA_REMOTE_CACHE_BYTES"] != "" {
+		t.Fatal("legacy budgets were changed")
+	}
+}
