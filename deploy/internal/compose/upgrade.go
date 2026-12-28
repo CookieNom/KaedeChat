@@ -19,16 +19,20 @@ import (
 // Only the two signed application image references may change. In particular,
 // a new installer must not silently replace edge rules or storage options.
 func (p *Project) StageApplication(source, target map[string]string) (*Project, error) {
-	return p.stageImages(source, target, false)
+	return p.stageImages(source, target, false, true)
 }
 
 // StageMaintenance also permits reviewed edge image updates, preserving
 // the installed listener configuration and all storage images.
 func (p *Project) StageMaintenance(source, target map[string]string) (*Project, error) {
-	return p.stageImages(source, target, true)
+	return p.stageImages(source, target, true, true)
 }
 
-func (p *Project) stageImages(source, target map[string]string, maintenance bool) (*Project, error) {
+func (p *Project) PreviewImages(source, target map[string]string, maintenance bool) (*Project, error) {
+	return p.stageImages(source, target, maintenance, false)
+}
+
+func (p *Project) stageImages(source, target map[string]string, maintenance, persist bool) (*Project, error) {
 	dir := filepath.Dir(p.File)
 	files, err := releaseFiles(dir, p.Digest)
 	if err != nil {
@@ -74,6 +78,9 @@ func (p *Project) stageImages(source, target map[string]string, maintenance bool
 	next.YAML = data
 	next.Digest = filesDigest(files, false)
 	next.File = filepath.Join(filepath.Dir(dir), p.revisionID+"-"+next.Digest, "compose.yaml")
+	if !persist {
+		return &next, nil
+	}
 	return stageRelease(&next, files)
 }
 

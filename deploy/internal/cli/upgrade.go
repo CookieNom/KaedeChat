@@ -16,14 +16,17 @@ import (
 func (o *options) transition(rollback bool) *cobra.Command {
 	var f targetFlags
 	var from, archive, identity string
-	var auto, maintenance, resume bool
+	var auto, maintenance, resume, preview bool
 	var recipient string
 	name := "upgrade"
 	if rollback {
 		name = "rollback"
 	}
 	cmd := &cobra.Command{Use: name, Short: "Switch between verified compatible application releases", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if (!o.yes && !auto) || f.local != "" || from == "" || archive == "" || identity == "" || f.manifest == "" {
+		if preview && (o.yes || auto || resume) {
+			return errors.New("review without --yes, --auto or --resume")
+		}
+		if (!preview && ((!o.yes && !auto) || archive == "" || identity == "")) || f.local != "" || from == "" || f.manifest == "" {
 			return errors.New("require signed --from-release and --release, --server-version, --backup, --identity and confirmation")
 		}
 		if resume && (maintenance || auto || !o.yes) {
@@ -60,7 +63,11 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if err = release.ObserveTransition(o.path, old, next, rollback, policy); err != nil {
+			observe := release.ObserveTransition
+			if preview {
+				observe = release.PreviewTransition
+			}
+			if err = observe(o.path, old, next, rollback, policy); err != nil {
 				return err
 			}
 			if old.Withdrawn(old.Revoked) || old.Withdrawn(next.Revoked) {
@@ -108,6 +115,13 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				previous, err := compose.Installed(o.path, *d)
 				if err != nil {
 					return err
+				}
+				if preview {
+					target, err := previous.PreviewImages(old.Images, next.Images, maintenance)
+					if err != nil {
+						return err
+					}
+					return o.previewSwitch(cmd, old, next, rollback, maintenance, composeRoles(previous.YAML), composeRoles(target.YAML))
 				}
 				stage := previous.StageApplication
 				if maintenance {
@@ -168,6 +182,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
+				if preview {
+					return o.previewSwitch(cmd, old, next, rollback, maintenance, clusterRoles(items), clusterRoles(desired))
+				}
 				after.Digest, err = kubernetes.Fingerprint(desired)
 				if err != nil {
 					return err
@@ -204,6 +221,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		})
 	}}
 	f.bind(cmd)
+	cmd.Flags().BoolVar(&preview, "dry-run", false, "compare signed workload images and credentials without switching or checking a backup")
 	cmd.Flags().BoolVar(&resume, "resume", false, "retry the exact interrupted online migration or application switch")
 	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop writers and verify a fresh recovery set before a reviewed bundled upgrade")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "age recipient for a new maintenance backup")

@@ -408,11 +408,18 @@ func TestApplicationSwitchPreservesInstalledAssets(t *testing.T) {
 	if _, err := prior.StageApplication(images, opt.Images); err == nil {
 		t.Fatal("accepted wrong source images")
 	}
+	preview, err := prior.PreviewImages(opt.Images, images, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = os.Stat(filepath.Dir(preview.File)); !os.IsNotExist(err) {
+		t.Fatal("preview staged files")
+	}
 	next, err := prior.StageApplication(opt.Images, images)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if next.Digest == prior.Digest || next.auxiliaryDigest != prior.auxiliaryDigest {
+	if next.Digest != preview.Digest || next.Digest == prior.Digest || next.auxiliaryDigest != prior.auxiliaryDigest {
 		t.Fatal("application switch lost installed configuration")
 	}
 	restored, err := next.StageApplication(images, opt.Images)

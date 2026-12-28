@@ -93,6 +93,12 @@ func TestLeaveWithdrawnRelease(t *testing.T) {
 	next.Revoked[hash([]byte("api1.1.0"))] = true
 	source.installedOnly = true
 	source.RendererSHA256 = hash([]byte("different installer"))
+	if err := PreviewTransition(path, &source, &next, false, policy); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".kaede", "state", "channel.json")); !os.IsNotExist(err) {
+		t.Fatal("preview persisted the channel")
+	}
 	if err := ObserveTransition(path, &source, &next, false, policy); err != nil {
 		t.Fatal(err)
 	}

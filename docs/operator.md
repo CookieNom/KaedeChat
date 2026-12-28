@@ -1472,6 +1472,14 @@ switches only the application images in the verified saved Compose project.
 Keep the entire `.kaede/releases` directory. Network and proxy settings stay
 as deployed, including any configuration from an earlier installer.
 
+Before an upgrade or rollback, replace `--backup`, `--identity` and `--yes`
+with `--dry-run`. Keep the signed release, version and target flags. Add
+`--maintenance` when reviewing a planned outage. Compare each service's
+images and credential references, especially new worker pools. This checks
+the signed transition against the saved installation without staging files
+or advancing the release channel. A preview does not check live drift,
+backup integrity or rollout readiness.
+
 ```sh
 kaedectl upgrade --from-release "$CURRENT/release.json" \
   --release "$NEXT/release.json" --server-version "$VERSION" \
