@@ -707,7 +707,7 @@ jobs:
     if: ${{ !inputs.reuse_main }}
     needs: release-inputs
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
@@ -727,6 +727,31 @@ jobs:
         run: |
           docker pull postgres:16.14-alpine
           KAEDE_REHEARSAL_COMPOSE_STOP=1 go test -count=1 -run '^TestComposeBackupRestart$' ./internal/backup
+      - name: Exercise installer recovery, ownership and lease checks on disposable K3s
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$PWD/.kaede-tools/bin:$PATH"
+          export PYTHONPATH="$PWD/deploy/kubernetes"
+          name="kaede-installer-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          image=$(python3 -c 'from dev import K3S_IMAGE; print(K3S_IMAGE)')
+          address=$(python3 -c 'from dev import api_address; print(api_address())')
+          export KUBECONFIG="$RUNNER_TEMP/$name.yaml"
+          k3d cluster create "$name" --image "$image" --no-lb --api-port "$address" \
+            --kubeconfig-update-default=false --kubeconfig-switch-context=false \
+            --k3s-arg '--disable=traefik,servicelb,metrics-server@server:0' \
+            --k3s-arg '--kubelet-arg=feature-gates=KubeletInUserNamespace=true@server:0'
+          trap 'k3d cluster delete "$name"' EXIT
+          umask 077
+          k3d kubeconfig get "$name" > "$KUBECONFIG"
+          export KAEDECTL_TEST_KUBECONFIG="$KUBECONFIG" KAEDECTL_TEST_CONTEXT="k3d-$name"
+          test "$(kubectl config current-context)" = "$KAEDECTL_TEST_CONTEXT"
+          KAEDECTL_TEST_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+          export KAEDECTL_TEST_UID KAEDECTL_TEST_IMAGE=postgres:16.14-alpine
+          kubectl create namespace kaedectl-lease-test
+          python3 -c 'import sys,dev; dev.import_images(sys.argv[1], [sys.argv[2]])' "$name" "$KAEDECTL_TEST_IMAGE"
+          cd deploy
+          go test -count=1 -v -run '^TestDisposable(Lease|Preview|ComponentUpdate|ImageCheck|FailedPreflight)$' ./internal/kubernetes
       - run: make nginx-check
       - name: Validate media access gate configuration
         run: |

@@ -60,6 +60,34 @@ func TestDisposablePreview(t *testing.T) {
 		labels := Object{"app": name}
 		return Object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": Object{"namespace": c.target.Namespace, "name": name}, "spec": Object{"replicas": 0, "selector": Object{"matchLabels": labels}, "template": Object{"metadata": Object{"labels": labels}, "spec": Object{"containers": []Object{{"name": name, "image": image}}}}}}
 	}
+	// Backups use the scale subresource to stop and resume writers.
+	// Exercise the real field manager before applying a later settings edit.
+	// Pausing prevents the test Deployment from starting any containers.
+	worker := func(count int) Object {
+		item := deployment("resize-worker", "example:v1")
+		spec := item["spec"].(Object)
+		spec["paused"] = true
+		spec["replicas"] = count
+		return item
+	}
+	if err = c.write(ctx, "apply", worker(2)); err != nil {
+		t.Fatal(err)
+	}
+	for _, counts := range [][2]string{{"2", "0"}, {"0", "2"}} {
+		if err = c.change(ctx, "scale", "deployment/resize-worker", "--current-replicas="+counts[0], "--replicas="+counts[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	changes, err := c.Preview(ctx, []Object{worker(2)}, []Object{worker(3)})
+	if err != nil || len(changes) != 1 || changes[0].Action != "update" || changes[0].Drift {
+		t.Fatalf("resize preview after writer restart: %v %v", changes, err)
+	}
+	if err = c.write(ctx, "apply", worker(3)); err != nil {
+		t.Fatal(err)
+	}
+	if changes, err = c.Preview(ctx, []Object{worker(3)}, []Object{worker(3)}); err != nil || len(changes) != 0 {
+		t.Fatalf("resize replay: %v %v", changes, err)
+	}
 	previous := []Object{deployment("first", "example:v1"), deployment("second", "example:v1")}
 	next, err := index(c.target.Namespace, []Object{deployment("first", "example:v2"), deployment("second", "example:v2")})
 	if err != nil {
