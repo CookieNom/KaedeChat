@@ -39,7 +39,17 @@ func remote(ctx *p.Context, node infra.Node, name, script string, stdin p.Input,
 	return &cmd, err
 }
 
-func bootstrap(r infra.Request, node infra.Node, endpoint string, first bool) string {
+// Limit sharing to the registries used by Kaede and the bundled platform.
+// Every node in the inventory must be trusted to read images from these sources.
+const peerRegistries = `mirrors:
+  docker.io:
+  ghcr.io:
+  docker.dragonflydb.io:
+  quay.io:
+  registry.k8s.io:
+`
+
+func bootstrap(r infra.Request, node infra.Node, endpoint string, first, multiNode bool) string {
 	server := slices.Contains(node.Roles, "server")
 	unit := "k3s-agent"
 	pods, services, clusterID := r.Networks()
@@ -52,6 +62,9 @@ func bootstrap(r infra.Request, node infra.Node, endpoint string, first bool) st
 	fmt.Fprintf(&config, "node-name: %s\nnode-ip: %s\n", node.Name, address)
 	if server {
 		unit = "k3s"
+		if multiNode {
+			config.WriteString("embedded-registry: true\n")
+		}
 		fmt.Fprintf(&config, "cluster-cidr: %s\nservice-cidr: %s\n", pods, services)
 		config.WriteString("flannel-backend: none\ndisable-network-policy: true\ndisable-kube-proxy: true\ndisable: [traefik, servicelb]\nsecrets-encryption: true\n")
 		if r.HA {
@@ -70,6 +83,12 @@ test ! -e /var/lib/rancher/k3s
 echo "%s  /usr/local/bin/k3s" | sha256sum -c - >/dev/null
 install -d -m 0700 /etc/rancher/k3s
 `, r.K3sSHA256)
+	if multiNode {
+		script += `test ! -L /etc/rancher/k3s/registries.yaml
+test ! -e /etc/rancher/k3s/registries.yaml
+cat > /etc/rancher/k3s/registries.yaml <<'MIRRORS'
+` + peerRegistries + "MIRRORS\n"
+	}
 	if !first {
 		fmt.Fprintf(&config, "server: https://%s:6443\ntoken-file: /etc/rancher/k3s/join\n", endpoint)
 		script += `cat > /etc/rancher/k3s/join
@@ -110,7 +129,8 @@ func platform(ctx *p.Context, in infra.Input) error {
 	if in.Request.HA {
 		endpoint = in.Request.K3sAPIIP
 	}
-	previous, err := remote(ctx, first, "bootstrap-"+first.Name, bootstrap(in.Request, first, endpoint, true), nil, nil)
+	multiNode := len(in.Observed.Inventory) > 1
+	previous, err := remote(ctx, first, "bootstrap-"+first.Name, bootstrap(in.Request, first, endpoint, true, multiNode), nil, nil)
 	if err != nil {
 		return err
 	}
@@ -123,7 +143,7 @@ func platform(ctx *p.Context, in infra.Input) error {
 		if err != nil {
 			return err
 		}
-		joined, err := remote(ctx, node, "join-"+node.Name, bootstrap(in.Request, node, endpoint, false), token.Stdout, token)
+		joined, err := remote(ctx, node, "join-"+node.Name, bootstrap(in.Request, node, endpoint, false, multiNode), token.Stdout, token)
 		if err != nil {
 			return err
 		}

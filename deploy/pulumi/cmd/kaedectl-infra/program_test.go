@@ -120,6 +120,9 @@ func TestBootstrap(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if strings.Contains(bootstrap(in.Request, in.Observed.Inventory[0], "10.0.1.2", true, false), "registr") {
+		t.Fatal("single-node bootstrap changed registry settings")
+	}
 	if len(m.resources) != 4 {
 		t.Fatalf("expected init, issue, join and verify, got %d", len(m.resources))
 	}
@@ -130,6 +133,11 @@ func TestBootstrap(t *testing.T) {
 		}
 		if a.Name == "join-media" && (a.Inputs["connection"].ObjectValue()["host"].StringValue() != "192.0.2.31" || strings.Contains(script, "192.0.2.31") || !strings.Contains(script, "node-ip: 10.0.1.3") || !strings.Contains(script, "10.0.1.2")) {
 			t.Fatal("SSH transport and cluster addresses were confused")
+		}
+		if a.Name == "bootstrap-first" || a.Name == "join-media" {
+			if !strings.Contains(script, peerRegistries) || strings.Contains(script, "embedded-registry: true") != (a.Name == "bootstrap-first") {
+				t.Fatal("incorrect server or agent mirror settings")
+			}
 		}
 		if a.Name == "join-media" && !a.Inputs["stdin"].IsSecret() {
 			t.Fatal("agent join credential must be secret")
@@ -165,6 +173,9 @@ func TestHARegistration(t *testing.T) {
 		}
 		seen++
 		script := a.Inputs["create"].StringValue()
+		if !strings.Contains(script, peerRegistries) || strings.Contains(script, "embedded-registry: true") != (a.Name != "join-worker") {
+			t.Fatal("inconsistent HA peer sharing", a.Name)
+		}
 		if strings.Contains(script, "tls-san: [10.3.1.100]") != (a.Name != "join-worker") {
 			t.Fatalf("wrong server certificate for %s", a.Name)
 		}

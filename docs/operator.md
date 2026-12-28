@@ -1060,6 +1060,26 @@ systemd units, Helm and `/opt/kaede/cilium.tgz` on clean hosts. Pin
 Verify the nodes, firewall, address allocation and recovery facilities before
 reporting `clean_hosts`, `k3s_binary`, `cilium` and `recovery` as verified.
 
+For new multi-node clusters, bootstrap enables the [K3s embedded
+mirror](https://docs.k3s.io/installation/registry-mirror). Allow TCP 5001
+and 6443 between all internal node addresses. Restrict any additional
+6443 access to the API load balancer and trusted management paths. Keep
+these ports off the public internet. Every member can read cached images
+from Docker Hub, GHCR, docker.dragonflydb.io, quay.io and registry.k8s.io,
+including private images. Verify that all nodes and workloads share this
+trust boundary, check the firewall in both directions and confirm that
+`/etc/rancher/k3s/registries.yaml` is absent on every clean host. Then set
+`observed.checks.registry_peers` to `verified`. Use an independently managed
+cluster with stage `inspect` if it needs a different sharing policy.
+
+Before relying on a warm node, pull each release image by its full
+`repository@sha256:…` reference. Verify that a second node can retrieve
+each digest with upstream access blocked. A tag alone does not prove this.
+Stage K3s system images, including its matching pause image, on new nodes
+before an offline start. Keep an independent offline bundle. The mirror
+cannot supply an image after the last cached copy disappears, and custom
+registry names outside the list above are not shared.
+
 For a new HA K3s cluster, set `request.k3s_api_ip` to a stable IPv4 address
 on an independent, redundant TCP load balancer. Forward port 6443 without
 TLS termination to healthy K3s servers. Keep this address distinct from

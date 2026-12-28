@@ -438,6 +438,9 @@ func (i Input) Review() (Report, error) {
 		if err := r.validateAddressing(e.Inventory); err != nil {
 			return Report{}, err
 		}
+		if len(e.Inventory) > 1 {
+			check("registry_peers", e.Checks["registry_peers"])
+		}
 		if r.HA {
 			check("api_load_balancer", e.Checks["api_load_balancer"])
 		}

@@ -201,6 +201,10 @@ func TestHostPinAndFailureDomains(t *testing.T) {
 		t.Fatal("unverified load balancer accepted", err)
 	}
 	in.Observed.Checks["api_load_balancer"] = Verified
+	if plan, err := in.Review(); err != nil || len(plan.Blockers) == 0 {
+		t.Fatal("missing peer trust and firewall review accepted", err)
+	}
+	in.Observed.Checks["registry_peers"] = Verified
 	result, err := in.Review()
 	if err != nil || len(result.Blockers) > 0 {
 		t.Fatal(err, result.Blockers)
