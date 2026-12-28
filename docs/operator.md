@@ -1437,6 +1437,14 @@ The platform file contains three objects.
   at the chosen replica count. A NetworkPolicy isolates the internal limit
   proxy, which supplies Caddy's credential from a Secret.
 
+On an existing managed installation, review upload limit changes in the
+plan. The limits proxy rolls out with a new configuration Secret and keeps
+the previous one for recovery. HA replica changes also update the matching
+disruption budget. Before enabling the push relay, configure DNS and TLS
+for `push.` on your domain. For a hostname change the installer waits for
+the Gateway listener to accept the current HTTPRoute and resolve its
+references. Verify the public endpoint separately.
+
 New CloudNativePG installations request an immediate Barman base backup
 and schedule another nightly at 02:00 on the controller clock. Before
 starting workers, the installer waits up to 15 minutes for a completed

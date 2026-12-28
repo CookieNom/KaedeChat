@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"slices"
@@ -163,5 +164,61 @@ func TestStoredInventoryAcrossRendererChange(t *testing.T) {
 	}
 	if err = config.SaveInventory(path, hash, original); err == nil {
 		t.Fatal("replay hid damaged inventory")
+	}
+}
+
+func TestManagedSettingsRollout(t *testing.T) {
+	gate := Resource{"Deployment", "gateway"}
+	pdb := Resource{"PodDisruptionBudget", "gateway"}
+	route := Resource{"HTTPRoute", "kaede"}
+	inv := func(count int, hosts ...string) map[Resource]Object {
+		return map[Resource]Object{
+			gate:  {"spec": Object{"replicas": count}},
+			pdb:   {"spec": Object{"minAvailable": count - 1, "selector": Object{"matchLabels": Object{"app": "gateway"}}}},
+			route: {"spec": Object{"hostnames": hosts, "rules": []Object{{"name": "edge"}}}},
+		}
+	}
+	old := inv(2, "chat.example.org")
+	next := inv(3, "chat.example.org", "push.chat.example.org")
+	for _, pair := range [][2]map[Resource]Object{{old, next}, {next, old}} {
+		updates, _, err := applicationChanges(pair[0], pair[1], true)
+		if err != nil || !slices.Equal(updates, []Resource{gate, pdb, route}) {
+			t.Fatal("unexpected rollout order", updates, err)
+		}
+	}
+	for _, bad := range []struct {
+		resource Resource
+		key      string
+		value    any
+	}{
+		{route, "hostnames", []string{"chat.example.org", "other.example.org"}},
+		{route, "rules", []Object{{"name": "different"}}},
+		{pdb, "minAvailable", 0},
+		{pdb, "selector", Object{}},
+	} {
+		changed := inv(3, "chat.example.org", "push.chat.example.org")
+		changed[bad.resource]["spec"].(Object)[bad.key] = bad.value
+		if _, _, err := applicationChanges(old, changed, true); err == nil {
+			t.Fatal("unreviewed change", bad.key)
+		}
+	}
+}
+
+func TestRouteReadinessRequiresCurrentListener(t *testing.T) {
+	refs := []gatewayRef{{Name: "gw", Namespace: "gateway", SectionName: "tls"}}
+	var statuses []routeParent
+	if err := json.Unmarshal([]byte(`[{"parentRef":{"name":"gw","namespace":"gateway","sectionName":"tls"},"conditions":[{"type":"Accepted","status":"True","observedGeneration":3},{"type":"ResolvedRefs","status":"True","observedGeneration":2}]}]`), &statuses); err != nil {
+		t.Fatal(err)
+	}
+	if routeReady(3, refs, statuses) {
+		t.Fatal("accepted stale resolution")
+	}
+	statuses[0].Conditions[1].ObservedGeneration = 3
+	if !routeReady(3, refs, statuses) {
+		t.Fatal("current route not recognized")
+	}
+	refs[0].SectionName = "other"
+	if routeReady(3, refs, statuses) {
+		t.Fatal("wrong listener accepted")
 	}
 }

@@ -169,7 +169,7 @@ func TestHAInventory(t *testing.T) {
 				t.Fatal("missing failover quorum")
 			}
 		case "Secret":
-			if name == "edge-limits" {
+			if strings.HasPrefix(name, "edge-limits-") {
 				raw, _ := base64.StdEncoding.DecodeString(item["data"].(map[string]string)["nginx.conf"])
 				checkNginx(t, string(raw))
 			}
@@ -179,6 +179,29 @@ func TestHAInventory(t *testing.T) {
 		if !seen[id] {
 			t.Errorf("missing %s", id)
 		}
+	}
+}
+
+func TestEdgeLimitsRollout(t *testing.T) {
+	spec := fixture()
+	env := map[string]string{"KAEDE_DOMAIN": "chat.example.org", "KAEDE_EDGE_SECRET": strings.Repeat("a", 64)}
+	renderName := func(limit string) string {
+		t.Helper()
+		env["KAEDE_MEDIA_MAX_ATTACHMENT_BYTES"] = limit
+		items, err := spec.edge(env, map[string]string{"nginx": "registry.example.org/nginx@sha256:" + strings.Repeat("a", 64)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		name := items[0]["metadata"].(object)["name"].(string)
+		pod := items[1]["spec"].(object)["template"].(object)["spec"].(object)
+		if pod["volumes"].([]object)[0]["secret"].(object)["secretName"] != name {
+			t.Fatal("edge deployment uses a stale upload limit")
+		}
+		return name
+	}
+	before := renderName("10485760")
+	if before == renderName("20971520") || before != renderName("10485760") {
+		t.Fatal("upload limit change or reversal did not select the matching nginx configuration")
 	}
 }
 func checkNginx(t *testing.T, conf string) {

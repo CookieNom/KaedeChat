@@ -11,6 +11,7 @@ import (
 
 	"github.com/CookieNom/KaedeChat/deploy"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/legacy"
 )
 
 type object = map[string]any
@@ -222,10 +223,17 @@ func (s Spec) edge(env, images map[string]string) ([]object, error) {
         if ($http_x_forwarded_for !~ "^[0-9A-Fa-f:.]+$") { return 400; }`,
 		"proxy_pass $internal;", "proxy_pass http://caddy:80;").Replace(string(template))
 	ns := s.Assessment.Request.Namespace
-	cfg := secret(ns, "edge-limits", "Opaque", map[string]string{"nginx.conf": conf})
+	data := map[string]string{"nginx.conf": conf}
+	digest, err := legacy.Digest(data)
+	if err != nil {
+		return nil, err
+	}
+	// subPath mounts retain their original contents until the Pod is replaced.
+	name := "edge-limits-" + digest
+	cfg := secret(ns, name, "Opaque", data)
 	labels := object{"app": "edge-limits"}
 	pod := object{"automountServiceAccountToken": false, "enableServiceLinks": false,
-		"volumes":    []object{{"name": "settings", "secret": object{"secretName": "edge-limits", "defaultMode": 0400}}},
+		"volumes":    []object{{"name": "settings", "secret": object{"secretName": name, "defaultMode": 0400}}},
 		"containers": []object{{"name": "nginx", "image": images["nginx"], "command": []string{"nginx", "-g", "daemon off;"}, "ports": []object{{"containerPort": 8080}}, "volumeMounts": []object{{"name": "settings", "mountPath": "/etc/nginx/nginx.conf", "subPath": "nginx.conf", "readOnly": true}}, "readinessProbe": object{"tcpSocket": object{"port": 8080}}}},
 	}
 	deployment := item("apps/v1", "Deployment", ns, "edge-limits", object{"replicas": 1, "selector": object{"matchLabels": labels}, "template": object{"metadata": object{"labels": labels}, "spec": pod}})

@@ -33,14 +33,50 @@ func (c *Client) write(ctx context.Context, verb string, item Object) error {
 	return nil
 }
 
+type gatewayRef struct{ Name, Namespace, SectionName string }
+
+type routeParent struct {
+	ParentRef  gatewayRef
+	Conditions []struct {
+		Type, Status       string
+		ObservedGeneration int64
+	}
+}
+
+func routeReady(generation int64, parents []gatewayRef, statuses []routeParent) bool {
+	if generation < 1 || len(parents) != 1 {
+		return false
+	}
+	for _, status := range statuses {
+		if status.ParentRef != parents[0] {
+			continue
+		}
+		accepted, resolved := false, false
+		for _, condition := range status.Conditions {
+			if condition.Status == "True" && condition.ObservedGeneration == generation {
+				accepted = accepted || condition.Type == "Accepted"
+				resolved = resolved || condition.Type == "ResolvedRefs"
+			}
+		}
+		if accepted && resolved {
+			return true
+		}
+	}
+	return false
+}
+
 func (c *Client) wait(ctx context.Context, r Resource) error {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
 	for {
 		var live struct {
 			Metadata struct{ Generation int64 }
-			Spec     struct{ Replicas, Instances int }
-			Status   struct {
+			Spec     struct {
+				Replicas, Instances int
+				ParentRefs          []gatewayRef
+			}
+			Status struct {
+				Parents                                                     []routeParent
 				ReadyInstances                                              int
 				ObservedGeneration                                          int64
 				ReadyReplicas, UpdatedReplicas, AvailableReplicas, Replicas int
@@ -58,7 +94,15 @@ func (c *Client) wait(ctx context.Context, r Resource) error {
 			return fmt.Errorf("cannot check %s/%s", r.Kind, r.Name)
 		}
 		s := live.Status
-		if r.Kind == "Cluster" {
+		if r.Kind == "PodDisruptionBudget" {
+			if live.Metadata.Generation > 0 && s.ObservedGeneration >= live.Metadata.Generation {
+				return nil
+			}
+		} else if r.Kind == "HTTPRoute" {
+			if routeReady(live.Metadata.Generation, live.Spec.ParentRefs, s.Parents) {
+				return nil
+			}
+		} else if r.Kind == "Cluster" {
 			for _, condition := range s.Conditions {
 				if condition.Type == "Ready" && condition.Status == "True" && live.Spec.Instances > 0 && s.ReadyInstances == live.Spec.Instances {
 					return nil

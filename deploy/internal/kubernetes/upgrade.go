@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 	"sort"
@@ -318,6 +319,52 @@ func sameResource(a, b Object) bool {
 	return err == nil && e == nil && bytes.Equal(left, right)
 }
 
+// A settings edit may resize an existing HA budget or toggle the push
+// hostname. Never change selectors, Gateway listeners or backends here.
+func managedSetting(r Resource, old, next map[Resource]Object) bool {
+	a, ok := old[r]["spec"].(Object)
+	b, valid := next[r]["spec"].(Object)
+	if !ok || !valid {
+		return false
+	}
+	expected := maps.Clone(old[r])
+	spec := maps.Clone(a)
+	expected["spec"] = spec
+	switch {
+	case r.Kind == "PodDisruptionBudget":
+		for _, inventory := range []map[Resource]Object{old, next} {
+			deployment, _ := inventory[Resource{"Deployment", r.Name}]["spec"].(Object)
+			budget, _ := inventory[r]["spec"].(Object)
+			count, err := json.Marshal([]any{deployment["replicas"], budget["minAvailable"]})
+			var sizes [2]int
+			if err != nil || json.Unmarshal(count, &sizes) != nil || sizes[0] < 2 || sizes[1] != sizes[0]-1 {
+				return false
+			}
+		}
+		spec["minAvailable"] = b["minAvailable"]
+	case r == (Resource{"HTTPRoute", "kaede"}):
+		hosts := func(item Object) []string {
+			raw, _ := json.Marshal(item["hostnames"])
+			var names []string
+			if json.Unmarshal(raw, &names) != nil {
+				return nil
+			}
+			return names
+		}
+		short, long := hosts(a), hosts(b)
+		if len(short) > len(long) {
+			short, long = long, short
+		}
+		if len(short) == 0 || !slices.Equal(long, append(short, "push."+short[0])) {
+			return false
+		}
+		spec["hostnames"] = b["hostnames"]
+	default:
+		return false
+	}
+	return sameResource(expected, next[r])
+}
+
 func applicationChanges(old, next map[Resource]Object, settings bool) (updates, inputs []Resource, err error) {
 	versioned := func(r Resource) bool { return settings && (r.Kind == "ConfigMap" || r.Kind == "Secret") }
 	for r := range old {
@@ -336,14 +383,20 @@ func applicationChanges(old, next map[Resource]Object, settings bool) (updates, 
 		if sameResource(old[r], item) || r.Kind == "Job" {
 			continue
 		}
-		if r.Kind != "Deployment" || r.disruptive() {
+		if (r.Kind != "Deployment" || r.disruptive()) && !(settings && managedSetting(r, old, next)) {
 			return nil, nil, fmt.Errorf("%s/%s requires maintenance", r.Kind, r.Name)
 		}
 		updates = append(updates, r)
 	}
+	order := func(r Resource) int {
+		if r.Kind == "PodDisruptionBudget" {
+			return 12
+		}
+		return priority(r)
+	}
 	sort.Slice(updates, func(i, j int) bool {
-		if priority(updates[i]) != priority(updates[j]) {
-			return priority(updates[i]) < priority(updates[j])
+		if order(updates[i]) != order(updates[j]) {
+			return order(updates[i]) < order(updates[j])
 		}
 		return updates[i].Name < updates[j].Name
 	})
