@@ -1330,7 +1330,14 @@ docker compose ls
 python3 deploy/kubernetes/legacy.py inspect --project kaede-chat
 ```
 
-Stop the update timer, put nginx in maintenance mode, then export:
+For a Community conversion, verify the destination release first and
+preload its pinned images on the export host. Append
+`--community-release /path/to/release.json` to the export command. This
+compares the running Garage and Dragonfly image IDs with the local release
+images and checks their mounts before stopping containers. The option checks
+compatibility only. The converter verifies the signed release independently.
+
+Stop the update timer, put nginx in maintenance mode, then export.
 
 ```sh
 deploy/install-auto-update.sh stop
@@ -1344,7 +1351,10 @@ source stays stopped; fix the error and resume rather than starting both
 stacks. External S3 objects stay in place and need their own backup.
 
 For a legacy Garage export, convert the stopped source to an encrypted set
-with the matching images. Use a private directory with enough scratch space.
+with the matching Garage and Dragonfly images. The converter migrates a
+private PostgreSQL copy before verifying it. It leaves scanner signatures,
+search indexes and monitoring history in the source export. Keep that
+export for separate recovery. Use a private directory with enough scratch space.
 Verify the encrypted copy before following the isolated restore instructions.
 
 ```sh

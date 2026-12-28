@@ -85,7 +85,31 @@ def checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def export(project: str, folder: Path, env_file: Path) -> None:
+def check_community_images(objects: dict, release: Path) -> dict[str, str]:
+    """Check local raw-volume compatibility before interrupting the source."""
+    images = json.loads(release.read_text())["images"]
+    checked = {}
+    for role in ("dragonfly", "garage"):
+        pin = images.get(role, "")
+        if role not in objects or not re.fullmatch(
+            r"[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}", pin
+        ):
+            raise ValueError(f"Missing {role} source or release digest")
+        mounted = {m["Destination"] for m in objects[role]["Mounts"]}
+        if not mounted.issuperset(VOLUMES[role]):
+            raise ValueError(f"Missing {role} source volume")
+        image_id = run(
+            ["docker", "image", "inspect", "--format", "{{.Id}}", pin], capture=True
+        ).strip()
+        if not image_id or image_id != objects[role]["Image"]:
+            raise ValueError(f"Source {role} differs from the local release image")
+        checked[role] = pin
+    return checked
+
+
+def export(
+    project: str, folder: Path, env_file: Path, community_release: Path | None = None
+) -> None:
     objects = containers(project)
     if not objects["postgres"]["State"]["Running"]:
         raise ValueError("Start the legacy PostgreSQL container before exporting")
@@ -98,6 +122,9 @@ def export(project: str, folder: Path, env_file: Path) -> None:
             raise ValueError(
                 f"Selected operator environment does not match the source {key}; no containers were stopped"
             )
+    checked_images = (
+        check_community_images(objects, community_release) if community_release else {}
+    )
     folder.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(env_file, folder / "operator.env")
     (folder / "operator.env").chmod(0o600)
@@ -164,7 +191,15 @@ def export(project: str, folder: Path, env_file: Path) -> None:
                 )
     files = {p.name: checksum(p) for p in folder.iterdir() if p.is_file()}
     (folder / "backup.json").write_text(
-        json.dumps({"project": project, "images": images, "files": files}, indent=2)
+        json.dumps(
+            {
+                "project": project,
+                "images": images,
+                "community_images": checked_images,
+                "files": files,
+            },
+            indent=2,
+        )
         + "\n"
     )
     print(
@@ -349,9 +384,12 @@ if __name__ == "__main__":
     parser.add_argument("--project", default="")
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--backup", type=Path)
+    parser.add_argument("--community-release", type=Path)
     parser.add_argument("--env-file", type=Path, default=ROOT / ".env")
     parser.add_argument("--config", type=Path, default=ROOT / ".kaede-kubernetes.json")
     args = parser.parse_args()
+    if args.community_release and args.action != "export":
+        parser.error("--community-release applies only to export")
     if args.action in {"export", "restore"} and args.backup is None:
         parser.error("--backup is required")
     if args.action == "restore":
@@ -376,7 +414,7 @@ if __name__ == "__main__":
             cfg = settings(args.config)
         restore(cfg, args.backup, args.env_file, args.development)
     elif args.action == "export":
-        export(args.project, args.backup, args.env_file)
+        export(args.project, args.backup, args.env_file, args.community_release)
     else:
         objects = containers(args.project)
         if args.action == "stop":

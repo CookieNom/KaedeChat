@@ -18,6 +18,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "kubernetes"))
 import check
 import dev
 import manage
+import legacy
 import update_notices
 from dev import development_values, import_images, instances
 from stack import ROOT, read_env_file, render
@@ -69,6 +70,37 @@ class ToolInstallerTests(unittest.TestCase):
 
 
 class KubernetesTests(unittest.TestCase):
+    def test_community_export_checks_running_images_before_stop(self):
+        source = {"KAEDE_DOMAIN": "chat.example.org", "KAEDE_SECRET_KEY": "fixture"}
+        objects = {
+            "postgres": {"State": {"Running": True}},
+            "api": {"Config": {"Env": [f"{k}={v}" for k, v in source.items()]}},
+            "clamav": {"Image": "different"},
+        }
+        pins = {}
+        for role in ("dragonfly", "garage"):
+            objects[role] = {
+                "Mounts": [{"Destination": p} for p in legacy.VOLUMES[role]],
+                "Image": role,
+            }
+            pins[role] = role + "@sha256:" + "a" * 64
+        with tempfile.TemporaryDirectory() as root:
+            release = Path(root) / "release.json"
+            release.write_text(json.dumps({"images": pins}))
+            with patch.object(legacy, "run", side_effect=["dragonfly", "garage"]):
+                self.assertEqual(legacy.check_community_images(objects, release), pins)
+            backup = Path(root) / "backup"
+            with (
+                patch.object(legacy, "containers", return_value=objects),
+                patch.object(legacy, "read_env_file", return_value=source),
+                patch.object(legacy, "run", side_effect=["dragonfly", "other"]),
+                patch.object(legacy, "stop") as stop,
+                self.assertRaisesRegex(ValueError, "garage"),
+            ):
+                legacy.export("example", backup, Path(root) / "operator.env", release)
+            stop.assert_not_called()
+            self.assertFalse(backup.exists())
+
     def setUp(self):
         self.values = read_env_file(ROOT / "deploy/.env.schema")
 

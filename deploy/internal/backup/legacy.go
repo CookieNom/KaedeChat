@@ -20,8 +20,9 @@ import (
 )
 
 type oldExport struct {
-	Project       string
-	Images, Files map[string]string
+	Project         string
+	CommunityImages map[string]string `json:"community_images,omitempty"`
+	Images, Files   map[string]string
 }
 
 var oldProject = regexp.MustCompile("^[a-z0-9][a-z0-9_-]+$")
@@ -66,7 +67,17 @@ func loadLegacy(ctx context.Context, dir, projectName string, images map[string]
 			return nil, fmt.Errorf("missing %s image version", name)
 		}
 	}
-	for name, src := range source.Images {
+	// Only these two raw storage formats cross the conversion boundary.
+	// PostgreSQL is a logical dump. Scanner signatures, indexes and
+	// monitoring volumes stay in the original export and are never mounted.
+	for _, name := range []string{"garage", "dragonfly"} {
+		src := source.Images[name]
+		if len(source.CommunityImages) > 0 {
+			if source.CommunityImages[name] != images[name] {
+				return nil, fmt.Errorf("use the %s release digest verified before export", name)
+			}
+			continue
+		}
 		if images[name] == src && src != "" {
 			continue
 		}
@@ -184,6 +195,11 @@ func ConvertLegacy(ctx context.Context, dir, projectName, destination, recipient
 	}
 	defer dump.Close()
 	if err = p.database(dump, nil, "pg_restore", "-U", "kaede", "-d", "kaede", "--no-acl", "--no-owner", "--single-transaction", "--exit-on-error"); err != nil {
+		return receipt, err
+	}
+	// Run only the selected backend's migrations on the isolated copy.
+	// Never run bootstrap, launch a server, or change the exported dump.
+	if err = p.run("migrate isolated legacy copy", nil, nil, "run", "--rm", "--no-deps", "-T", "api", "alembic", "upgrade", "head"); err != nil {
 		return receipt, err
 	}
 	if err = p.transfer("verify", nil, nil); err != nil {

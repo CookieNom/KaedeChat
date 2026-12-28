@@ -84,7 +84,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 		t.Fatal("archive read-back mismatch")
 	}
 	if os.Getenv("KAEDE_REHEARSAL_LEGACY") == "1" {
-		rehearseLegacy(t, ctx, p, source, opt, recipient, identity)
+		archive, rec = rehearseLegacy(t, ctx, p, source, opt, recipient, identity)
 	}
 	if pinned := os.Getenv("KAEDE_REHEARSAL_EMPTY_TARGET"); pinned != "" {
 		cluster, err := kubernetes.OpenTarget(ctx, pinned)
@@ -106,7 +106,7 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 		if deployed == nil || deployed.Phase != "isolated-verified" {
 			t.Fatal("restore not verified")
 		}
-		rendered, err := render.KubernetesWithFiles(fixture, render.Options{Namespace: name, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
+		rendered, err := render.KubernetesWithFiles(fixture, render.Options{Bundled: cluster.Target().Bundled, Namespace: name, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
 		checked(err)
 		target := cluster.Target()
 		publishFixture := func(item kubernetes.Object) {

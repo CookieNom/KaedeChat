@@ -16,7 +16,7 @@ import (
 
 // Run alongside the isolated rehearsal only. Build the old format from the
 // disposable source, including the raw volume archives written by legacy.py.
-func rehearseLegacy(t *testing.T, ctx context.Context, p project, s *config.Snapshot, opt compose.Options, recipient, identity string) {
+func rehearseLegacy(t *testing.T, ctx context.Context, p project, s *config.Snapshot, opt compose.Options, recipient, identity string) (string, Receipt) {
 	t.Helper()
 	checked := func(err error) {
 		t.Helper()
@@ -38,6 +38,9 @@ func rehearseLegacy(t *testing.T, ctx context.Context, p project, s *config.Snap
 	for _, name := range []string{"postgres", "dragonfly", "garage"} {
 		manifest.Images[name] = opt.Images[name]
 	}
+	manifest.Images["clamav"] = "clamav/clamav:1.5.3"
+	// The previous Community export predates the federation schema.
+	checked(p.run("prepare pre-federation fixture", nil, nil, "run", "--no-deps", "--rm", "-T", "migrate", "alembic", "downgrade", "f627bce216a9"))
 	env, err := s.Environment()
 	checked(err)
 	write("operator.env", func(w io.Writer) error {
@@ -71,4 +74,5 @@ func rehearseLegacy(t *testing.T, ctx context.Context, p project, s *config.Snap
 	if _, err = loadLegacy(ctx, dir, p.Name, opt.Images); err == nil {
 		t.Fatal("modified legacy volume accepted")
 	}
+	return archive, rec
 }
