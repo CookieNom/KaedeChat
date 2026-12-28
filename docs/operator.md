@@ -1303,6 +1303,15 @@ WAL backups for [database point-in-time recovery](#database-point-in-time-recove
 `--stay-stopped` leaves the application and capacity reporter stopped. The
 database operator and database remain active. Fence all other clients too.
 
+Set `backup.minimum_free` in the deployed YAML to the space you expect
+the next local archive to need, including growth (for example `25GiB`).
+Before stopping writers, the installer checks the archive filesystem
+against the largest of this value, the previous successful archive size
+and the configuration and credential bytes. On the first run without a
+configured minimum, only those known inputs are counted. This check
+doesn't reserve space or predict growth during capture. Keep additional
+room for the running database, broker snapshots and restore staging.
+
 Ordinary backups require a running API and attempt to restart previously
 active workloads even if capture fails or you interrupt the command. Allow
 cleanup to finish. Community also requires the configured edge services to

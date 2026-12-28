@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"os"
@@ -64,7 +65,7 @@ func TestRecoverySet(t *testing.T) {
 	if err = status.finish(archive, &receipt, Offsite{Directory: t.TempDir()}, nil); err == nil {
 		t.Fatal("same filesystem counted as independent")
 	}
-	if health := Health(archive); health.State != "copy_failed" || health.Copied || health.SHA256 != receipt.SHA256 {
+	if health := Health(archive); health.LastArchiveBytes == 0 || health.State != "copy_failed" || health.Copied || health.SHA256 != receipt.SHA256 {
 		t.Fatal(health)
 	}
 	report, err := Verify(archive, key)
@@ -196,5 +197,37 @@ func TestRecoverySet(t *testing.T) {
 	}
 	if _, err = os.Stat(incomplete); !os.IsNotExist(err) {
 		t.Fatal("partial file exposed")
+	}
+}
+
+func TestBackupSpaceBeforeStopping(t *testing.T) {
+	dir := t.TempDir()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	check(os.Chmod(dir, 0700))
+	path := filepath.Join(dir, "kaede.yaml")
+	s, err := config.New("community", "space.example.org")
+	check(err)
+	recipient, err := Keygen(filepath.Join(dir, "offline"))
+	check(err)
+	check(s.Config.Set("backup.minimum_free", "8000000TiB"))
+	check(s.Save(path))
+	check((config.Deployment{Profile: "community", Version: "local", Revision: s.Revision}).Record(path))
+	check((Status{State: "complete", LastArchiveBytes: 12345, Started: time.Now()}).record(path))
+	t.Setenv("PATH", dir)
+	destination := filepath.Join(dir, "set.age")
+	_, err = Create(context.Background(), path, destination, recipient, Offsite{}, false, nil)
+	if err == nil || !strings.Contains(err.Error(), "free bytes") {
+		t.Fatal("missed insufficient space before Compose", err)
+	}
+	if status := Health(path); status.LastArchiveBytes != 12345 || status.State != "failed" || len(status.ActiveBeforeStop) != 0 {
+		t.Fatal("failed preflight erased archive estimate or touched writers", status)
+	}
+	if _, err = os.Stat(destination); !os.IsNotExist(err) {
+		t.Fatal("published incomplete archive")
 	}
 }

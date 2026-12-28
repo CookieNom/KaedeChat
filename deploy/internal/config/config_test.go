@@ -219,6 +219,9 @@ func TestBackupRecipient(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if err = c.Set("backup.minimum_free", "5GiB"); err != nil || c.BackupMinimumFree != 5<<30 {
+		t.Fatal("invalid backup space requirement", err)
+	}
 	if err = c.Set("backup.recipient", id.String()); err == nil || strings.Contains(err.Error(), id.String()) {
 		t.Fatal("accepted or exposed private backup identity")
 	}

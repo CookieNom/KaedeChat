@@ -342,6 +342,11 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 
 func (state Status) finish(path string, receipt *Receipt, offsite Offsite, result error) error {
 	state.RestartWarnings = receipt.RestartWarnings
+	if receipt.SHA256 != "" {
+		if info, e := os.Lstat(receipt.Path); e == nil && info.Mode().IsRegular() {
+			state.LastArchiveBytes = uint64(info.Size())
+		}
+	}
 	state.State = "failed"
 	if result == nil {
 		state.SHA256 = receipt.SHA256
@@ -370,7 +375,7 @@ func (state Status) finish(path string, receipt *Receipt, offsite Offsite, resul
 func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, transition *Handoff) (Receipt, error) {
 	var receipt Receipt
 	err := func() (result error) {
-		state := Status{State: "running", Started: time.Now().UTC()}
+		state := Status{State: "running", Started: time.Now().UTC(), LastArchiveBytes: Health(path).LastArchiveBytes}
 		if err := state.record(path); err != nil {
 			return err
 		}
@@ -420,6 +425,13 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 		}
 		creds, err := json.Marshal(credentials{s.Secrets, s.Quarantine})
 		if err != nil {
+			return err
+		}
+		// Reject a clearly undersized destination before stopping any service.
+		// The first archive has no history, so also account for the known
+		// plaintext inputs and the operator's expected dataset size.
+		minimum := max(state.LastArchiveBytes, s.Config.BackupMinimumFree, uint64(len(yamlData)+len(creds)))
+		if err = checkSpace(filepath.Dir(destination), minimum); err != nil {
 			return err
 		}
 		manifest := Manifest{StayStopped: stayStopped && transition == nil, Domain: s.Config.Domain, Deployment: *d}

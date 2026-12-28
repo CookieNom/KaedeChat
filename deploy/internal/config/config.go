@@ -20,6 +20,7 @@ import (
 
 type Config struct {
 	BackupRecipient       string
+	BackupMinimumFree     uint64
 	Profile, Domain       string
 	PublicTLS             bool
 	ClusterUID            string
@@ -46,6 +47,7 @@ var fields = map[string]field{
 	"combined_worker.replicas":               {"integer", ""},
 	"combined_worker.concurrency":            {"integer", ""},
 	"backup.recipient":                       {"string", ""},
+	"backup.minimum_free":                    {"size", ""},
 	"network.cluster_uid":                    {"string", ""},
 	"network.public_tls":                     {"boolean", ""},
 	"version":                                {"integer", ""},
@@ -261,6 +263,8 @@ func (c *Config) walk(n *yaml.Node, prefix string) error {
 			}
 		case "profile":
 			c.Profile = s
+		case "backup.minimum_free":
+			c.BackupMinimumFree, _ = strconv.ParseUint(s, 10, 64) // validated by scalar
 		case "backup.recipient":
 			if _, err := age.ParseX25519Recipient(s); err != nil {
 				return errors.New("expected an age X25519 public backup recipient")

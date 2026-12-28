@@ -15,6 +15,17 @@ import (
 	"time"
 )
 
+func checkSpace(dir string, minimum uint64) error {
+	available, err := freeBytes(dir)
+	if err != nil {
+		return errors.New("cannot determine available backup space")
+	}
+	if available < minimum {
+		return fmt.Errorf("backup needs at least %d free bytes, only %d available", minimum, available)
+	}
+	return nil
+}
+
 type Offsite struct {
 	ReceiptKey string
 	Directory  string
@@ -69,6 +80,13 @@ func (o Offsite) copy(receipt Receipt, configPath string) error {
 		return err
 	}
 	defer src.Close()
+	info, err := src.Stat()
+	if err != nil {
+		return err
+	}
+	if err = checkSpace(destination, uint64(info.Size())); err != nil {
+		return err
+	}
 	temp, err := os.CreateTemp(destination, ".kaede-copy-*")
 	if err != nil {
 		return err

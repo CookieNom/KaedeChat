@@ -9,6 +9,7 @@ import (
 )
 
 type Status struct {
+	LastArchiveBytes uint64     `json:"last_archive_bytes,omitempty"`
 	RestartWarnings  []string   `json:"restart_warnings,omitempty"`
 	ActiveBeforeStop []string   `json:"active_before_stop,omitempty"`
 	State            string     `json:"state"`
