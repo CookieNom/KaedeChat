@@ -104,6 +104,9 @@ async def test_real_measurements_and_independent_pressure(redis_scope, tmp_path,
 
     for resource in (*capacity.DATABASE, *capacity.GARAGE):
         await put(resource, "normal", 5000)
+    monkeypatch.setattr(
+        capacity, "scratch_reading", lambda: capacity.classify("tmp", now, 4 << 30, 10 << 30)
+    )
     report = await capacity.capacity_report(conf)
     assert len(report["free_bytes_by_device"]) == 2
     assert not await capacity.replica_writes_paused(conf)
@@ -208,6 +211,9 @@ async def test_managed_capacity_requires_every_replica(redis_scope, monkeypatch)
     monkeypatch.setattr(capacity, "PREFIX", key + ":")
     conf = settings(capacity_protection_enabled=True, dragonfly_url=os.environ["TEST_REDIS_URL"])
     now, _ = await redis.time()
+    monkeypatch.setattr(
+        capacity, "scratch_reading", lambda: capacity.classify("tmp", now, 4 << 30, 10 << 30)
+    )
     rows = [
         capacity.Reading(f"kaede-pg-{n}", now, 4 << 30, 10 << 30, "normal", measured_at=now - 20)
         for n in (1, 2, 3)
@@ -218,6 +224,8 @@ async def test_managed_capacity_requires_every_replica(redis_scope, monkeypatch)
     await check_import_capacity(conf)
     rows[1] = replace(rows[1], free_bytes=10 << 20)
     await cnpg_capacity.publish(redis, rows)
+    with pytest.raises(FederatedHistorySyncError):
+        await check_import_capacity(conf)
     report = await capacity.capacity_report(conf)
     assert report["free_bytes_by_device"] == {"kaede-pg-2": 10 << 20}
     assert await capacity.replica_writes_paused(conf)
