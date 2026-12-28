@@ -70,6 +70,12 @@ func TestProvisionAdapters(t *testing.T) {
 					if a.Inputs["vmId"].NumberValue() != 201 {
 						t.Fatal("unstable VM ID")
 					}
+					if a.Inputs["cdrom"].ObjectValue()["fileId"].StringValue() != "none" {
+						t.Fatal("clone must not request the host CD drive")
+					}
+					if a.Inputs["operatingSystem"].ObjectValue()["type"].StringValue() != "l26" {
+						t.Fatal("clone must preserve the Linux guest type")
+					}
 					nic := a.Inputs["networkDevices"].ArrayValue()[0].ObjectValue()
 					if nic["macAddress"].StringValue() != "02:00:00:00:00:AF" || !nic["firewall"].BoolValue() || nic["bridge"].StringValue() != "vmbr0" {
 						t.Fatal("clone changed the assigned network device")

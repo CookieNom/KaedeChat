@@ -31,7 +31,13 @@ type managedCluster struct {
 
 func register(ctx *p.Context, plugin, token, name string, inputs p.Map) (*resource, error) {
 	var res resource
-	err := ctx.RegisterResource(token, name, inputs, &res, p.Version(infra.Plugins[plugin]), p.Protect(true))
+	opts := []p.ResourceOption{p.Version(infra.Plugins[plugin]), p.Protect(true)}
+	if token == "proxmoxve:index/vmLegacy:VmLegacy" {
+		// The provider defaults an unset speed to zero but reads it back as null.
+		// Leave throughput limits to the operator. Keep disk sizing under review.
+		opts = append(opts, p.IgnoreChanges([]string{"disks[0].speed"}))
+	}
+	err := ctx.RegisterResource(token, name, inputs, &res, opts...)
 	return &res, err
 }
 func provision(ctx *p.Context, r infra.Request) error {
@@ -102,6 +108,9 @@ func provision(ctx *p.Context, r infra.Request) error {
 			store := p.String(vm.Datastore)
 			args["tags"] = p.ToStringArray([]string{"kaede-stack-" + r.Stack, "managed-by-kaedectl"})
 			args["vmId"] = p.Int(n.VMID)
+			args["operatingSystem"] = p.Map{"type": p.String("l26")}
+			// An empty fileId selects the host's physical drive and requires Sys.Console.
+			args["cdrom"] = p.Map{"fileId": p.String("none"), "interface": p.String("ide3")}
 			args["clone"] = p.Map{"vmId": p.Int(template), "full": p.Bool(true), "nodeName": p.String(r.Region), "datastoreId": store}
 			args["cpu"] = p.Map{"cores": p.Int(vm.Cores), "sockets": p.Int(1), "type": p.String(vm.CPUType)}
 			args["memory"] = p.Map{"dedicated": p.Int(vm.MemoryMiB)}
