@@ -9,7 +9,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"encoding/pem"
-	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -23,7 +22,7 @@ func TestProviderReplacement(t *testing.T) {
 	}
 	file := filepath.Join(t.TempDir(), "replacement")
 	replace := func(s *Snapshot, key, value string) (*Snapshot, SecretChange, error) {
-		if err := os.WriteFile(file, []byte(value), 0600); err != nil {
+		if err := atomic(file, []byte(value)); err != nil {
 			t.Fatal(err)
 		}
 		return s.PrepareSecret(key, file, true)
