@@ -335,6 +335,15 @@ kept by the provider.
 
 ### Changing storage backends
 
+Before the first `kaedectl` deployment, set the HTTPS storage endpoint,
+region, addressing style, bucket names and public media URL with
+`config set`. Leave the backend on Garage until you run
+`kaedectl config credential media-s3 --file PATH --yes`. Use the same
+private file format as for [S3 rotation](#service-keys-and-optional-infisical-sync).
+This saves the external backend and both keys together. It disables automatic
+bucket creation, so prepare the three buckets first.
+
+After deployment, `kaedectl` blocks in-place backend changes.
 Changing the backend doesn't move objects. Copy all three buckets with keys
 unchanged, verify counts and hashes, stop writers for the final sync, then
 switch the configuration.

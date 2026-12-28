@@ -21,11 +21,12 @@ import (
 )
 
 type Snapshot struct {
-	Config              *Config
-	Secrets, Quarantine map[string]string
-	Revision            string
-	original            [32]byte
-	unsavedFile         bool
+	Config                     *Config
+	Secrets, Quarantine        map[string]string
+	Revision                   string
+	original                   [32]byte
+	unsavedFile                bool
+	garageAccess, garageSecret string
 }
 
 func random(n int) (string, error) {
@@ -74,7 +75,11 @@ func New(profile, domain string) (*Snapshot, error) {
 	values["KAEDE_DATABASE_URL"] = "postgresql+asyncpg://kaede:" + values["POSTGRES_PASSWORD"] + "@postgres:5432/kaede"
 	values["KAEDE_DRAGONFLY_URL"] = "redis://:" + values["DRAGONFLY_PASSWORD"] + "@dragonfly:6379/0"
 	s, err := fromValues(values, profile)
-	if err != nil || profile != "community" {
+	if err != nil {
+		return nil, err
+	}
+	s.garageAccess, s.garageSecret = values[s3Access], values[s3Secret]
+	if profile != "community" {
 		return s, err
 	}
 	// Only initialize new installations. Imports and restores keep even
@@ -371,6 +376,10 @@ func readWithRecovery(root, path string, current []byte, recovery *rootRecovery)
 			return nil, fmt.Errorf("missing or unsafe credential for %s", key)
 		}
 		s.Secrets[ref] = string(secret)
+	}
+	// Base this on the saved backend even when the working YAML was edited.
+	if previous.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "garage" {
+		s.garageAccess, s.garageSecret = credential(s, s3Access), credential(s, s3Secret)
 	}
 	q, err := private(filepath.Join(base, "quarantine.json"))
 	if err != nil || json.Unmarshal(q, &s.Quarantine) != nil {

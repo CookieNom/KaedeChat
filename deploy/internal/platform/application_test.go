@@ -57,7 +57,14 @@ func TestHAInventory(t *testing.T) {
 	if _, err = spec.Prepare(s, "chat", "uid"); err == nil {
 		t.Fatal("accepted single node object store and broker")
 	}
-	if err = s.Config.SetFields(map[string]string{"settings.KAEDE_MEDIA_STORAGE_BACKEND": "s3", "settings.KAEDE_MEDIA_S3_ENDPOINT": "https://objects.example.org", "settings.KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media.example.org"}); err != nil {
+	if err = s.Config.SetFields(map[string]string{"settings.KAEDE_MEDIA_S3_ENDPOINT": "https://objects.example.org", "settings.KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	keys := filepath.Join(t.TempDir(), "storage")
+	if err = os.WriteFile(keys, []byte("KAEDE_MEDIA_S3_ACCESS_KEY=test-external-access\nKAEDE_MEDIA_S3_SECRET_KEY=test-external-secret\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SupplyCredential("media-s3", keys); err != nil {
 		t.Fatal(err)
 	}
 	broker := filepath.Join(t.TempDir(), "broker")

@@ -190,8 +190,10 @@ func (s *Snapshot) ValidateFeatures() error {
 		}
 	}
 	if settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
-		needs("External S3", "KAEDE_MEDIA_S3_ACCESS_KEY")
-		needs("External S3", "KAEDE_MEDIA_S3_SECRET_KEY")
+		access, secret := needs("External S3", s3Access), needs("External S3", s3Secret)
+		if (access != "" && access == s.garageAccess) || (secret != "" && secret == s.garageSecret) {
+			issues = append(issues, errors.New("supply both external S3 keys with config credential media-s3 --file PATH before switching from Garage"))
+		}
 		for _, key := range []string{"KAEDE_MEDIA_S3_ENDPOINT", "KAEDE_MEDIA_PUBLIC_BASE_URL"} {
 			u, err := url.Parse(settings[key])
 			if err != nil || u.Scheme != "https" || u.Host == "" || u.User != nil {
@@ -244,6 +246,16 @@ func ChangedServices(a, b *Snapshot) []string {
 // application and recovery keys require separate rotation procedures.
 func (s *Snapshot) SupplyCredential(key, path string) error {
 	switch key {
+	case "media-s3":
+		if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "garage" {
+			return errors.New("for existing S3 storage use secrets rotate media-s3")
+		}
+		next, _, err := s.prepareS3(path)
+		if err != nil {
+			return err
+		}
+		*s = *next
+		return nil
 	case "KAEDE_KLIPY_API_KEY", "TURNSTILE_SECRET", "KAEDE_SMTP_URL", "KAEDE_MAILTRAP_API_TOKEN", "KAEDE_PHOTODNA_SUBSCRIPTION_KEY", "KAEDE_PHOTODNA_SCANNER_TOKEN", "KAEDE_PUSH_FCM_SERVICE_ACCOUNT_B64", "KAEDE_SEARCH_MASTER_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD":
 	default:
 		return errors.New("unsupported integration credential")

@@ -35,10 +35,14 @@ func validS3Keys(s *Snapshot) bool {
 }
 
 func (s *Snapshot) rotateS3(file string) (*Snapshot, SecretChange, error) {
-	var empty SecretChange
 	if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "s3" || credential(s, s3Access) == "" || credential(s, s3Secret) == "" {
-		return nil, empty, errors.New("media-s3 rotation requires an existing external S3 configuration")
+		return nil, SecretChange{}, errors.New("media-s3 rotation requires an existing external S3 configuration")
 	}
+	return s.prepareS3(file)
+}
+
+func (s *Snapshot) prepareS3(file string) (*Snapshot, SecretChange, error) {
+	var empty SecretChange
 	data, err := private(file)
 	if err != nil {
 		return nil, empty, errors.New("supply a private S3 credential file with --file")
@@ -50,6 +54,14 @@ func (s *Snapshot) rotateS3(file string) (*Snapshot, SecretChange, error) {
 	draft, err := s.Copy()
 	if err != nil {
 		return nil, empty, err
+	}
+	if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "garage" {
+		if err = draft.Config.SetFields(map[string]string{
+			"settings.KAEDE_MEDIA_STORAGE_BACKEND":   "s3",
+			"settings.KAEDE_MEDIA_S3_CREATE_BUCKETS": "false",
+		}); err != nil {
+			return nil, empty, err
+		}
 	}
 	for key, value := range values {
 		if !slices.Contains(s3Keys, key) || value == "" {

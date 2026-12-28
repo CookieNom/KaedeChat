@@ -58,4 +58,16 @@ func TestUnattendedEdit(t *testing.T) {
 	if s.Config.Settings["KAEDE_KLIPY_ENABLED"] != "true" || s.Secrets[s.Config.Credentials["KAEDE_KLIPY_API_KEY"]] != string(marker) {
 		t.Fatal("unexpected persisted integration")
 	}
+	run(0, "config", "set", "settings.KAEDE_MEDIA_S3_ENDPOINT", "https://objects.example.org", "--yes")
+	run(2, "config", "set", "settings.KAEDE_MEDIA_STORAGE_BACKEND", "s3", "--yes")
+	marker = []byte("private_external_secret")
+	if err = os.WriteFile(credential, []byte("KAEDE_MEDIA_S3_ACCESS_KEY=external-access-key\nKAEDE_MEDIA_S3_SECRET_KEY="+string(marker)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(0, "config", "credential", "media-s3", "--file", credential, "--yes")
+	run(0, "config", "validate")
+	s, err = config.Open(path)
+	if err != nil || s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "s3" || s.Config.Settings["KAEDE_MEDIA_S3_CREATE_BUCKETS"] != "false" || s.Secrets[s.Config.Credentials["KAEDE_MEDIA_S3_SECRET_KEY"]] != string(marker) {
+		t.Fatal("external storage settings and keys were not saved together", err)
+	}
 }
