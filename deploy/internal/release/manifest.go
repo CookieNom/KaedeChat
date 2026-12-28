@@ -17,6 +17,9 @@ import (
 	deploy "github.com/CookieNom/KaedeChat/deploy"
 )
 
+// Set by the release build on each native platform.
+var rendererSHA256 string
+
 // Manifest is the signed contract between server-release.yml and kaedectl.
 // Versions are stable server tags without the server-v prefix.
 type Manifest struct {
@@ -28,6 +31,7 @@ type Manifest struct {
 	Format           int               `json:"format"`
 	Version          string            `json:"version"`
 	Source           string            `json:"source"`
+	RendererSHA256   string            `json:"renderer_sha256,omitempty"`
 	MinimumInstaller string            `json:"minimum_installer"`
 	MinimumUpgrade   string            `json:"minimum_upgrade"`
 	QueueProtocol    int               `json:"queue_protocol"`
@@ -39,6 +43,7 @@ type Manifest struct {
 }
 
 type Policy struct {
+	metadataOnly  bool
 	installedOnly bool
 	Installer     string
 	TrustedRoot   string
@@ -67,8 +72,14 @@ func atLeast(version, minimum string) bool {
 }
 
 func (m Manifest) Check(policy Policy) error {
-	if m.Format != 1 || !source.MatchString(m.Source) || !atLeast(m.Version, m.MinimumUpgrade) || !atLeast(policy.Installer, m.MinimumInstaller) {
+	if m.Format != 1 || !source.MatchString(m.Source) || !atLeast(m.Version, m.MinimumUpgrade) || !stable.MatchString(m.MinimumInstaller) || (!policy.metadataOnly && !policy.installedOnly && !atLeast(policy.Installer, m.MinimumInstaller)) {
 		return errors.New("unsupported release or installer version")
+	}
+	if m.RendererSHA256 != "" && !sha256hex.MatchString(m.RendererSHA256) {
+		return errors.New("invalid renderer fingerprint")
+	}
+	if !policy.metadataOnly && !policy.installedOnly && rendererSHA256 != m.RendererSHA256 {
+		return errors.New("use the kaedectl binary supplied with this server release")
 	}
 	if !sha256hex.MatchString(m.MigrationSHA256) || !sha256hex.MatchString(m.SettingsSHA256) || m.Artifacts["kaede.schema.json"] != m.SettingsSHA256 {
 		return errors.New("missing migration or settings metadata")

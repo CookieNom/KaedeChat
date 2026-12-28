@@ -208,9 +208,7 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		return err
 	}
 	defer os.RemoveAll(dir)
-	// Only inspect metadata with the highest supported version. Execution
-	// always requires both actual installer and deployment compatibility.
-	next, path, err := mirror.Fetch(ctx, dir, version, release.Policy{TrustedRoot: u.target.trustedRoot, Installer: "999999999.999999999.999999999"})
+	next, path, err := mirror.FetchMetadata(ctx, dir, version, u.target.trustedRoot)
 	if err != nil {
 		return err
 	}

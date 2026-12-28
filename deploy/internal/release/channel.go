@@ -109,6 +109,12 @@ func (m Mirror) FetchInstalled(ctx context.Context, dir, version string, policy 
 	return m.Fetch(ctx, dir, version, policy)
 }
 
+// FetchMetadata permits discovery and notifications across installer
+// changes. A transition rechecks the candidate with the actual installer.
+func (m Mirror) FetchMetadata(ctx context.Context, dir, version, root string) (*Manifest, string, error) {
+	return m.Fetch(ctx, dir, version, Policy{metadataOnly: true, TrustedRoot: root})
+}
+
 func (m Mirror) Fetch(ctx context.Context, dir, version string, policy Policy) (*Manifest, string, error) {
 	if !stable.MatchString(version) {
 		return nil, "", errors.New("expected installed stable server version")
@@ -208,7 +214,7 @@ func observe(configPath, installed string, m *Manifest, rollback bool) error {
 	} else if m.installedOnly || m.Withdrawn(deny) {
 		return errors.New("withdrawn release")
 	}
-	if err = m.Check(Policy{Installer: "999999999.999999999.999999999", Revoked: deny}); err != nil {
+	if err = m.Check(Policy{metadataOnly: true, Revoked: deny}); err != nil {
 		return err
 	}
 	if seen.Version == "" || atLeast(m.Version, seen.Version) {

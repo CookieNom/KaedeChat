@@ -92,6 +92,10 @@ class ServerReleaseTests(unittest.TestCase):
             previous.write_text(
                 server.safety.manifest(server.safety.sources(server.ROOT)), newline=""
             )
+            server.write(previous.with_name("release.json"), {
+                "version": "1.2.3", "migration_sha256": server.digest(previous),
+                "renderer_sha256": "a" * 64,
+            })
             args = SimpleNamespace(
                 tag="server-v1.2.4",
                 source="a" * 40,
@@ -115,6 +119,8 @@ class ServerReleaseTests(unittest.TestCase):
             channel = json.loads((assets / "channel.json").read_text())
             self.assertEqual(channel["manifest_sha256"], server.digest(manifest))
             self.assertEqual(release["queue_protocol"], 1)
+            self.assertEqual(release["renderer_sha256"], server.server_renderer.fingerprint())
+            self.assertEqual(release["minimum_installer"], "1.2.4")
             self.assertEqual(release["artifacts"][gateway.name], server.digest(gateway))
             self.assertEqual(release["minimum_upgrade"], "1.2.3")
             self.assertEqual(
@@ -124,3 +130,12 @@ class ServerReleaseTests(unittest.TestCase):
                 release["paths"][0]["target_sha256"], release["migration_sha256"]
             )
             self.assertEqual(release["artifacts"][helper.name], server.digest(helper))
+
+            for name in ("channel.json", "release.json", "SHA256SUMS"):
+                (assets / name).unlink()
+            previous_manifest = previous.with_name("release.json")
+            metadata = json.loads(previous_manifest.read_text())
+            metadata["renderer_sha256"] = release["renderer_sha256"]
+            server.write(previous_manifest, metadata)
+            server.assemble(args)
+            self.assertEqual(json.loads(manifest.read_text())["minimum_installer"], "1.2.3")

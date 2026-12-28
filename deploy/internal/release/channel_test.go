@@ -92,6 +92,7 @@ func TestLeaveWithdrawnRelease(t *testing.T) {
 	next.Revoked[source.Digest] = true
 	next.Revoked[hash([]byte("api1.1.0"))] = true
 	source.installedOnly = true
+	source.RendererSHA256 = hash([]byte("different installer"))
 	if err := ObserveTransition(path, &source, &next, false, policy); err != nil {
 		t.Fatal(err)
 	}

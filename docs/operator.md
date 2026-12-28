@@ -1378,7 +1378,10 @@ same `.env` and stop the old project first so its ports are free.
 
 ### Signed server releases
 
-Keep the installed release directory including its signed channel and
+Use the destination release's `kaedectl` for upgrades and rollbacks.
+The signed manifest binds the release to its renderer. A different renderer
+can discover an update, but cannot apply it. Keep the installed release
+directory including its signed channel and
 `migrations.json`. Apply pending edits first. For a compatible application
 update, supply a verified backup of the installed revision from the past
 24 hours. Include the same target and mirror flags used at install. Community

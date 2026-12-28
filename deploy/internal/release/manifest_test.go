@@ -21,6 +21,26 @@ func TestReleaseMetadata(t *testing.T) {
 	if _, err = decodeManifest(data, m.Version, policy); err != nil {
 		t.Fatal(err)
 	}
+	t.Run("renderer binding", func(t *testing.T) {
+		original := rendererSHA256
+		defer func() { rendererSHA256 = original }()
+		rendererSHA256 = hash([]byte("installed renderer"))
+		candidate := m
+		if candidate.Check(policy) == nil {
+			t.Fatal("accepted missing renderer binding")
+		}
+		candidate.RendererSHA256 = hash([]byte("different renderer"))
+		if candidate.Check(policy) == nil {
+			t.Fatal("accepted incompatible renderer")
+		}
+		if err := candidate.Check(Policy{installedOnly: true, Installer: "1.0.0"}); err != nil {
+			t.Fatal("blocked installed source", err)
+		}
+		candidate.RendererSHA256 = rendererSHA256
+		if err := candidate.Check(policy); err != nil {
+			t.Fatal(err)
+		}
+	})
 	if _, err = decodeManifest(data, "1.11.0", policy); err == nil {
 		t.Fatal("wrong release accepted")
 	}

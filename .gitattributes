@@ -4,3 +4,14 @@ mobile/ios/Podfile text eol=lf
 *.patch text eol=lf
 # Preserve the original bytes of pnpm dependency patches, including mixed line endings.
 frontend/patches/*.patch -text !eol
+
+# Server renderers embed these assets byte-for-byte on all release runners.
+deploy/**/*.go text eol=lf
+deploy/go.mod text eol=lf
+deploy/go.sum text eol=lf
+deploy/internal/catalog/metadata.json text eol=lf
+deploy/server-images.json text eol=lf
+deploy/Caddyfile text eol=lf
+deploy/garage.toml text eol=lf
+deploy/compose/** text eol=lf
+deploy/observability/** text eol=lf

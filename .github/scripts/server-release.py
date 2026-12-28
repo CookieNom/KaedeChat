@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import server_infra
+import server_renderer
 
 ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
@@ -68,10 +69,17 @@ def assemble(args):
     write(out / "migration-parents.json", parents)
     paths = {}
     minimum = version
+    renderer = server_renderer.fingerprint()
+    installer = version
     for baseline in args.baseline:
         prior = baseline.parent.name.removeprefix("server-v")
         if not VERSION.fullmatch(prior) or tuple(map(int,prior.split("."))) >= tuple(map(int,version.split("."))):
             raise ValueError("invalid release baseline")
+        previous = json.loads(baseline.with_name("release.json").read_text())
+        if previous["version"] != prior or previous["migration_sha256"] != digest(baseline):
+            raise ValueError("baseline does not match verified previous release")
+        if previous.get("renderer_sha256") == renderer:
+            installer = min(installer, prior, key=lambda v: tuple(map(int, v.split("."))))
         report = safety.migration_plan(baseline.read_text(), ROOT / "backend/migrations")
         if report["mode"] == "online":
             paths[report["baseline_sha256"]] = {
@@ -87,7 +95,7 @@ def assemble(args):
         assets[path.name] = digest(path)
     write(out / "release.json", {
         "format": 1, "version": version, "source": args.source,
-        "minimum_installer": "0.1.0", "minimum_upgrade": minimum, "queue_protocol": 1,
+        "renderer_sha256": renderer, "minimum_installer": installer, "minimum_upgrade": minimum, "queue_protocol": 1,
         "images": images, "artifacts": assets, "settings_sha256": assets["kaede.schema.json"],
         "migration_sha256": assets["migrations.json"], "paths": list(paths.values())
     })
