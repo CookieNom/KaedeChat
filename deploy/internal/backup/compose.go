@@ -595,7 +595,7 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	err = config.WithSnapshot(opt.ConfigPath, func(restored *config.Snapshot) error {
 		if client != nil {
 			projectName = ns
-			result, err := render.KubernetesWithFiles(restored, render.Options{Namespace: ns, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
+			result, err := render.KubernetesWithFiles(restored, render.Options{Bundled: client.Target().Bundled, Namespace: ns, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
 			if err != nil {
 				return err
 			}

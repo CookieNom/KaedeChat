@@ -45,7 +45,7 @@ func (r *renderer) dataServices() {
 			delete(r.claims, "clamav-data")
 			delete(scanner.pod, "volumes")
 			scanner.spec["replicas"] = r.snapshot.Config.Scanners["clamav"].Replicas
-			scanner.spec["volumeClaimTemplates"] = []object{{"metadata": object{"name": "data"}, "spec": r.claimSpec()}}
+			scanner.spec["volumeClaimTemplates"] = []object{{"metadata": object{"name": "data"}, "spec": r.claimSpec("clamav-data")}}
 		}
 	}
 	if r.search {

@@ -48,6 +48,14 @@ func TestDisposablePreview(t *testing.T) {
 			t.Fatalf("want %s drift=%t, got %+v", test.want, test.drift, changes)
 		}
 	}
+	claim := Object{"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": Object{"namespace": c.target.Namespace, "name": "expanded"}, "spec": Object{"accessModes": []string{"ReadWriteOnce"}, "storageClassName": "local-path", "resources": Object{"requests": Object{"storage": "20Gi"}}}}
+	if err = c.write(ctx, "apply", withStorage(claim, "1Ti")); err != nil {
+		t.Fatal(err)
+	}
+	saved := []Object{claim}
+	if changes, err := c.Preview(ctx, saved, saved); err != nil || len(changes) != 0 || storageRequest(claim) != "20Gi" {
+		t.Fatal("expanded claim reported as drift or modified inventory", changes, err)
+	}
 	deployment := func(name, image string) Object {
 		labels := Object{"app": name}
 		return Object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": Object{"namespace": c.target.Namespace, "name": name}, "spec": Object{"replicas": 0, "selector": Object{"matchLabels": labels}, "template": Object{"metadata": Object{"labels": labels}, "spec": Object{"containers": []Object{{"name": name, "image": image}}}}}}
@@ -60,6 +68,13 @@ func TestDisposablePreview(t *testing.T) {
 	updates := []Resource{{"Deployment", "first"}, {"Deployment", "second"}}
 	for _, obj := range []Object{next[updates[0]], previous[1]} {
 		if err = c.write(ctx, "apply", obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Wait for the controller to write the initial rollout revision before
+	// comparing the live object with server-side apply output.
+	for _, r := range updates {
+		if _, err = c.run(ctx, nil, "rollout", "status", "deployment/"+r.Name, "--timeout=15s"); err != nil {
 			t.Fatal(err)
 		}
 	}

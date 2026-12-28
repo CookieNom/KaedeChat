@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"slices"
 	"sort"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
@@ -88,6 +89,7 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 }
 
 type overview struct {
+	Warning  string              `json:"warning,omitempty"`
 	Profile  string              `json:"profile"`
 	Revision string              `json:"revision"`
 	Verified bool                `json:"signed_release"`
@@ -176,6 +178,9 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			plan.Services = append(plan.Services, item["metadata"].(kubernetes.Object)["name"].(string))
 		}
 	}
+	if plan.Profile == "production" && f.platform == "" && !slices.Contains(plan.Services, "caddy-bridge") {
+		plan.Warning = "No host edge route configured. Connect a trusted ingress to the caddy Service or set bundled.edge_port on the pinned target."
+	}
 	sort.Strings(plan.Services)
 	if client != nil {
 		installed, err := client.Release(ctx)
@@ -236,6 +241,9 @@ func (o *options) plan() *cobra.Command {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 			}
 			cmd.Printf("%s revision %s\n", plan.Profile, plan.Revision)
+			if plan.Warning != "" {
+				cmd.Println(plan.Warning)
+			}
 			if !plan.Verified {
 				cmd.Println("Local rehearsal with unsigned images.")
 			}
@@ -282,6 +290,12 @@ func (f targetFlags) kubernetes(ctx context.Context, s *config.Snapshot, images 
 		return nil, nil, errors.New("select a namespace or a pinned cluster")
 	}
 	opt := render.Options{Namespace: f.namespace, Backend: images["backend"], Frontend: images["frontend"], Images: images, Development: s.Config.Profile == "development"}
+	if client != nil {
+		opt.Bundled = client.Target().Bundled
+	}
+	if opt.Bundled != nil && f.platform != "" {
+		return nil, nil, errors.New("bundled target settings cannot be combined with a managed platform")
+	}
 	var selected platform.Spec
 	if f.platform != "" {
 		var err error

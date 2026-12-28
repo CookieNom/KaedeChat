@@ -39,7 +39,7 @@ func (r *renderer) edge() {
 	if r.APIPort != 0 {
 		r.bridge("api", r.APIPort, 8000)
 	}
-	if r.EdgePort != 0 && r.monitoring {
+	if r.EdgePort != 0 && r.monitoring && r.Bundled == nil {
 		if port := r.integer("KAEDE_GRAFANA_HOST_PORT", 18084); port != 0 {
 			r.bridge("grafana", port, 3000)
 		}

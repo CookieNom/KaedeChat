@@ -925,6 +925,38 @@ suits a small instance. Never make the kubeconfig world-readable. Keep TCP
 6443 private, and don't expose Flannel UDP 8472 or the NodePort range. A
 provider firewall is enough; UFW isn't required.
 
+### Bundled single-node Production
+
+In the JSON file passed to `--cluster`, add an optional `bundled` object
+alongside `kubeconfig`, `context`, `namespace` and `cluster_uid`. For example,
+
+```json
+{
+  "bundled": {
+    "edge_port": 18080,
+    "storage_class": "local-path",
+    "storage_size": "20Gi",
+    "volume_sizes": { "postgres-data": "80Gi", "garage-data": "1Ti" }
+  }
+}
+```
+
+Choose unused loopback ports before deployment. With this example, point
+the host nginx upstream at `http://127.0.0.1:18080`, preserve the public Host
+and replace incoming forwarding and `X-Kaede-Edge-Secret` headers with trusted
+values. Only set `api_port` for a separate trusted local API client. Leave it
+out of the public proxy. Without `edge_port`, provide your own trusted route
+to port 80 of the `caddy` Service. Keep that route closed until cutover.
+
+Specify sizes in whole Gi or Ti. Override individual claims by name. Omitted
+storage settings use `local-path` and `20Gi`. Keep the target file for plans,
+deploys and upgrades. Choose the destination settings before restore and
+reuse them unchanged for cutover. Expand existing volumes separately using
+the storage provider's procedure. If you set `image_pull_secret`, the named
+Secret must be available in the destination namespace. For a fresh restore,
+preload images or use node registry access because restore creates the namespace.
+Use a separate target file without `bundled` for `--platform`.
+
 ### Shared controllers and managed Production
 
 For a prepared target, `kaedectl infra discover --cluster target.json --stack

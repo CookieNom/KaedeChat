@@ -150,3 +150,52 @@ scanners:
 		t.Fatal("replica configuration lost")
 	}
 }
+
+func TestBundledProductionTarget(t *testing.T) {
+	s, err := cfg.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var b Bundled
+	if err = json.Unmarshal([]byte(`{"storage_class":"fast","storage_size":"8Gi","volume_sizes":{"postgres-data":"80Gi","garage-data":"1Ti"},"image_pull_secret":"pull","edge_port":18080,"api_port":18081}`), &b); err != nil {
+		t.Fatal(err)
+	}
+	list, err := KubernetesWithFiles(s, Options{Namespace: "chat", Bundled: &b})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := map[string]string{}
+	ports := map[string]int{}
+	for _, item := range list["items"].([]object) {
+		name := item["metadata"].(object)["name"].(string)
+		spec, _ := item["spec"].(object)
+		if item["kind"] == "PersistentVolumeClaim" {
+			if spec["storageClassName"] != "fast" {
+				t.Fatal("unexpected class")
+			}
+			claims[name] = spec["resources"].(object)["requests"].(object)["storage"].(string)
+		}
+		if item["kind"] == "Deployment" && strings.HasSuffix(name, "-bridge") {
+			pod := spec["template"].(object)["spec"].(object)
+			if pod["hostNetwork"] != true || pod["imagePullSecrets"].([]object)[0]["name"] != "pull" {
+				t.Fatal("missing host bridge or pull secret")
+			}
+			probe := pod["containers"].([]object)[0]["readinessProbe"].(object)["tcpSocket"].(object)
+			if probe["host"] != "127.0.0.1" {
+				t.Fatal("bridge probe escaped loopback")
+			}
+			ports[name] = probe["port"].(int)
+		}
+	}
+	if len(ports) != 2 || ports["caddy-bridge"] != 18080 || ports["api-bridge"] != 18081 || claims["postgres-data"] != "80Gi" || claims["garage-data"] != "1Ti" || claims["dragonfly-data"] != "8Gi" {
+		t.Fatal(ports, claims)
+	}
+	for _, invalid := range []string{`{"edge_port":80}`, `{"edge_port":3333,"api_port":3333}`, `{"storage_size":"0Gi"}`, `{"edge_por":12345}`, `{"volume_sizes":{"misspelled":"1Gi"}}`} {
+		var bad Bundled
+		if json.Unmarshal([]byte(invalid), &bad) == nil {
+			if _, err := KubernetesWithFiles(s, Options{Namespace: "chat", Bundled: &bad}); err == nil {
+				t.Fatal("accepted", invalid)
+			}
+		}
+	}
+}

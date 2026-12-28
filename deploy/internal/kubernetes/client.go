@@ -11,14 +11,17 @@ import (
 	"path/filepath"
 	"regexp"
 	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 )
 
 // Target is compatible with the pinned identity in .kaede-kubernetes.json.
 type Target struct {
-	Kubeconfig string `json:"kubeconfig"`
-	Context    string `json:"context"`
-	Namespace  string `json:"namespace"`
-	ClusterUID string `json:"cluster_uid"`
+	Bundled    *render.Bundled `json:"bundled,omitempty"`
+	Kubeconfig string          `json:"kubeconfig"`
+	Context    string          `json:"context"`
+	Namespace  string          `json:"namespace"`
+	ClusterUID string          `json:"cluster_uid"`
 }
 
 type Client struct {

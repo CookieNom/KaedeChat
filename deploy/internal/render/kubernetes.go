@@ -22,6 +22,7 @@ type object = map[string]any
 type settings = map[string]string
 
 type Options struct {
+	Bundled                                                                  *Bundled
 	Images                                                                   map[string]string
 	Namespace, Backend, Frontend, StorageClass, StorageSize, ImagePullSecret string
 	Development, DisableReload                                               bool
@@ -44,6 +45,7 @@ var images = settings{
 }
 
 type renderer struct {
+	sized     map[string]bool
 	snapshot  *cfg.Snapshot
 	dedicated bool
 	Options
@@ -80,6 +82,14 @@ func Kubernetes(input settings, opt Options) (object, error) {
 func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, error) {
 	if !namespace.MatchString(opt.Namespace) {
 		return nil, errors.New("namespace must be a Kubernetes DNS label")
+	}
+	if opt.Bundled != nil {
+		if snapshot == nil || snapshot.Config.Profile != "production" {
+			return nil, errors.New("bundled options require native Production")
+		}
+		if err := opt.Bundled.configure(&opt); err != nil {
+			return nil, err
+		}
 	}
 	opt.Backend = cmp.Or(opt.Backend, "kaede-backend:development")
 	opt.Frontend = cmp.Or(opt.Frontend, "kaede-frontend:development")
@@ -147,6 +157,9 @@ func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, er
 		r.observability()
 	}
 	r.storageAndPolicies()
+	if err := r.verifyVolumes(); err != nil {
+		return nil, err
+	}
 	if r.err != nil {
 		return nil, r.err
 	}
@@ -330,7 +343,7 @@ func (r *renderer) storageAndPolicies() {
 	}
 	sort.Strings(claims)
 	for _, claim := range claims {
-		r.resource("PersistentVolumeClaim", claim, object{"spec": r.claimSpec()})
+		r.resource("PersistentVolumeClaim", claim, object{"spec": r.claimSpec(claim)})
 	}
 	r.resource("NetworkPolicy", "private-data", object{"spec": object{"podSelector": selector([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav"}), "policyTypes": []string{"Ingress"}, "ingress": []object{}}})
 	for _, rule := range []struct {
@@ -359,6 +372,14 @@ func (r *renderer) policy(target string, port int, roles []string, sourceNamespa
 	r.resource("NetworkPolicy", name, object{"spec": object{"podSelector": object{"matchLabels": object{"app": target}}, "policyTypes": []string{"Ingress"}, "ingress": []object{{"from": []object{source}, "ports": []object{{"protocol": "TCP", "port": port}}}}}})
 }
 
-func (r *renderer) claimSpec() object {
-	return object{"accessModes": []string{"ReadWriteOnce"}, "storageClassName": r.StorageClass, "resources": object{"requests": object{"storage": r.StorageSize}}}
+func (r *renderer) claimSpec(name string) object {
+	size := r.StorageSize
+	if r.Bundled != nil {
+		if r.sized == nil {
+			r.sized = map[string]bool{}
+		}
+		r.sized[name] = true
+		size = cmp.Or(r.Bundled.VolumeSizes[name], size)
+	}
+	return object{"accessModes": []string{"ReadWriteOnce"}, "storageClassName": r.StorageClass, "resources": object{"requests": object{"storage": size}}}
 }

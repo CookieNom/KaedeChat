@@ -94,7 +94,7 @@ func (c *Client) migrationReport(ctx context.Context, image string, baseline []b
 
 // PreviousBindings keeps the rollback inputs separate from the desired ones.
 func (c *Client) PreviousBindings(previous *Client) error {
-	if previous.target != c.target {
+	if !reflect.DeepEqual(previous.target, c.target) {
 		return errors.New("credential targets differ")
 	}
 	c.previousBindings = previous.bindings

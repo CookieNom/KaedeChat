@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"reflect"
 	"regexp"
 	"sort"
+	"strconv"
 )
 
 type Object = map[string]any
@@ -77,6 +79,37 @@ func index(ns string, items []Object) (map[Resource]Object, error) {
 		result[key] = item
 	}
 	return result, nil
+}
+
+// Compare only exact binary quantities Kubernetes emits for these claims.
+// Unknown formats continue through ordinary drift detection.
+var storageQuantity = regexp.MustCompile(`^([1-9][0-9]{0,8})(Mi|Gi|Ti|Pi)$`)
+
+func storageMi(raw string) int64 {
+	m := storageQuantity.FindStringSubmatch(raw)
+	if m == nil {
+		return 0
+	}
+	value, _ := strconv.ParseInt(m[1], 10, 64)
+	return value * map[string]int64{"Mi": 1, "Gi": 1024, "Ti": 1 << 20, "Pi": 1 << 30}[m[2]]
+}
+func storageRequest(obj Object) string {
+	for _, k := range []string{"spec", "resources", "requests"} {
+		obj, _ = obj[k].(Object)
+	}
+	value, _ := obj["storage"].(string)
+	return value
+}
+func withStorage(obj Object, value string) Object {
+	result := maps.Clone(obj)
+	part := result
+	for _, k := range []string{"spec", "resources", "requests"} {
+		nested := maps.Clone(part[k].(Object))
+		part[k] = nested
+		part = nested
+	}
+	part["storage"] = value
+	return result
 }
 
 func normalize(item Object) Object {
@@ -202,6 +235,15 @@ func (c *Client) Preview(ctx context.Context, previous, target []Object) ([]Chan
 		exists, err := c.get(ctx, r.qualifiedKind(), r.Name, &live)
 		if err != nil {
 			return nil, err
+		}
+		// Preserve a supervised expansion when both releases still ask for
+		// the same minimum. Never edit either release inventory or mask a shrink.
+		if r.Kind == "PersistentVolumeClaim" && exists && old[r] != nil && next[r] != nil {
+			minimum, actual := storageRequest(old[r]), storageRequest(live)
+			if minimum == storageRequest(next[r]) && storageMi(minimum) > 0 && storageMi(actual) >= storageMi(minimum) && actual != minimum {
+				old[r] = withStorage(old[r], actual)
+				next[r] = withStorage(next[r], actual)
+			}
 		}
 		change := Change{Resource: r, Maintenance: r.disruptive() && len(old) > 0, Drift: old[r] != nil && (!exists || !projected(old[r], live))}
 		switch {

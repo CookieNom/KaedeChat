@@ -14,7 +14,7 @@ func CutoverKubernetes(ctx context.Context, s *config.Snapshot, d config.Deploym
 	if client == nil || d.Revision != s.Revision || d.Profile != "production" || s.Config.ClusterUID != client.Target().ClusterUID || s.Config.Settings["KAEDE_NAMESPACE"] != client.Target().Namespace {
 		return errors.New("select the original isolated Production target")
 	}
-	list, err := render.KubernetesWithFiles(s, render.Options{Namespace: client.Target().Namespace, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
+	list, err := render.KubernetesWithFiles(s, render.Options{Bundled: client.Target().Bundled, Namespace: client.Target().Namespace, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
 	if err != nil {
 		return err
 	}
