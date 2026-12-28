@@ -8,6 +8,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import server_history
 import server_infra
 import server_mirrors
 
@@ -19,6 +20,31 @@ spec.loader.exec_module(server)
 
 
 class ServerReleaseTests(unittest.TestCase):
+    def test_published_server_history_across_pages(self):
+        def release(tag, **overrides):
+            return dict(
+                tag_name=tag, published_at="2026-12-01", draft=False, prerelease=False
+            ) | overrides
+
+        pages = [
+            [release("desktop-v2.0.0"), release("server-v1.11.0", draft=True)],
+            [release("server-v1.9.0"), release("server-v1.10.0")],
+            [release("server-v1.12.0-rc", prerelease=True)],
+        ]
+        self.assertEqual(
+            server_history.baselines(pages, "server-v1.12.0"),
+            ["server-v1.10.0", "server-v1.9.0"],
+        )
+        self.assertEqual(server_history.baselines([[]], "server-v0.1.0"), [])
+        for invalid in (
+            [],
+            pages + [pages[1]],
+            [[release("server-v1.12.0")]],
+            [[release("server-v1.10.0", published_at=None)]],
+        ):
+            with self.assertRaises(ValueError):
+                server_history.baselines(invalid, "server-v1.12.0")
+
     def test_reporter_uses_audited_redis_wheel(self):
         backend = server.ROOT / "backend"
         packages = tomllib.loads((backend / "uv.lock").read_text())["package"]

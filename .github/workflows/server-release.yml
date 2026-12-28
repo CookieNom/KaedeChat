@@ -20,6 +20,7 @@ jobs:
   guard:
     outputs:
       capacity: ${{ steps.reporter.outputs.capacity }}
+      history: ${{ steps.reporter.outputs.history }}
     runs-on: ubuntu-24.04
     if: github.repository == 'CookieNom/KaedeChat' && github.ref_protected
     steps:
@@ -44,7 +45,12 @@ jobs:
         name: Resolve unchanged capacity image from verified release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: bash .github/scripts/capacity-base.sh
+        run: |
+          set -o pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 .github/scripts/server_history.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/server-baselines"
+          echo "history=$(sha256sum "$RUNNER_TEMP/server-baselines" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/capacity-base.sh
   checks:
     needs: guard
     permissions:
@@ -195,9 +201,14 @@ jobs:
       - name: Assemble and verify the signed release before publishing
         id: assemble
         env:
+          HISTORY: ${{ needs.guard.outputs.history }}
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')" = "$GITHUB_REF_NAME"
+          set -o pipefail
+          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            python3 .github/scripts/server_history.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/server-baselines"
+          test "$(sha256sum "$RUNNER_TEMP/server-baselines" | cut -d' ' -f1)" = "$HISTORY"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           if ! command -v skopeo >/dev/null; then
             sudo bash .github/scripts/update-runner-apt.sh
@@ -218,7 +229,6 @@ jobs:
           bash .github/scripts/server-images.sh index
           args=()
           while read -r tag; do
-            [[ "$tag" = "$GITHUB_REF_NAME" ]] && continue
             [[ "$tag" =~ ^server-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             mkdir -p "previous/$tag"
             gh release download "$tag" --pattern 'migrations.json*' --pattern 'release.json*' --dir "previous/$tag"
@@ -228,13 +238,30 @@ jobs:
             cosign verify-blob --certificate-identity "${IDENTITY%/*}/$tag" --certificate-oidc-issuer "$ISSUER" --bundle "$previous.sigstore.json" "$previous"
             jq -e --arg source "$(git rev-parse "$tag^{commit}")" '.source==$source' "$previous" >/dev/null
             args+=(--baseline "$prior")
-          done < <(git tag --list 'server-v*')
+          done < "$RUNNER_TEMP/server-baselines"
           python3 .github/scripts/server-release.py --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --assets assets --images images.json "${args[@]}"
           (cd assets && sha256sum -c SHA256SUMS)
           for file in assets/*; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             cosign verify-blob --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" --bundle "$file.sigstore.json" "$file"
           done
+      - name: Verify anonymous access to both architectures and application signatures
+        run: |
+          export DOCKER_CONFIG
+          DOCKER_CONFIG=$(mktemp -d "$RUNNER_TEMP/anonymous.XXXXXXXX")
+          while read -r role pin; do
+            case "$pin" in
+              ghcr.io/cookienom/kaedechat/*|ghcr.io/cookienom/kaedechat-upstream/*) ;;
+              *) continue ;;
+            esac
+            for arch in amd64 arm64; do
+              docker pull --platform "linux/$arch" "$pin"
+            done
+            case "$role" in
+              backend|frontend|capacity)
+                cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null ;;
+            esac
+          done < image-pins
       - name: Check image signatures and role pins with Kyverno in both modes
         run: bash .github/scripts/server-policy.sh
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
