@@ -72,6 +72,9 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	root.AddCommand(o.dev())
 	root.AddCommand(o.logs(), o.support())
 	if cmd, err := root.ExecuteC(); err != nil {
+		if errors.Is(err, errDiagnosticIssues) {
+			return 1
+		}
 		code := 2
 		if cmd != nil {
 			code = exitCode(cmd.Name(), o.path, err)
@@ -178,8 +181,12 @@ func (o *options) initialize() *cobra.Command {
 func (o *options) configuration() *cobra.Command {
 	parent := &cobra.Command{Use: "config", Short: "Manage installation settings offline"}
 	var profile string
-	imp := &cobra.Command{Use: "import FILE", Short: "Import a legacy environment into a new installation", Args: cobra.ExactArgs(1),
+	var settingsOnly bool
+	imp := &cobra.Command{Use: "import FILE", Short: "Copy legacy settings and credentials for a new instance with an empty database", Args: cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			if !o.dry && !settingsOnly {
+				return errors.New("config import copies settings and credentials only. To retain data and federation identity, use migrate or restore. For a new instance with separate storage and domain, confirm --settings-only")
+			}
 			if profile == "" {
 				return errors.New("choose the destination with --profile")
 			}
@@ -194,6 +201,7 @@ func (o *options) configuration() *cobra.Command {
 			return o.save(cmd, s)
 		}}
 	imp.Flags().StringVar(&profile, "profile", "", "community or production")
+	imp.Flags().BoolVar(&settingsOnly, "settings-only", false, "accept a new instance without existing data or federation identity")
 	parent.PersistentFlags().BoolVar(&o.dry, "dry-run", false, "preview edits without saving")
 	parent.AddCommand(&cobra.Command{Use: "discard", Short: "Return saved settings to the deployed revision without restarting services", Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {

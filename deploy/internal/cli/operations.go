@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
+	"unicode"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
@@ -85,6 +87,10 @@ func (o *options) deploy() *cobra.Command {
 				if err = d.Record(o.path); err != nil {
 					return err
 				}
+				if before == nil && o.output == "text" {
+					target := client.Target()
+					ownerHint(cmd, "kubectl", "--kubeconfig="+target.Kubeconfig, "--context="+target.Context, "--namespace="+target.Namespace, "exec", "deployment/api", "-c", "api", "--")
+				}
 				return o.report(cmd, s, "Deployed")
 			}
 			if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
@@ -121,6 +127,10 @@ func (o *options) deploy() *cobra.Command {
 			if err = project.Install(cmd.Context(), o.path, d, f.local != ""); err != nil {
 				return err
 			}
+			if before == nil && o.output == "text" {
+				exec := project.Command(cmd.Context(), "exec", "-T", "api")
+				ownerHint(cmd, "docker", append([]string{"--context", "default"}, exec.Args[1:]...)...)
+			}
 			return o.report(cmd, s, "Deployed")
 		})
 	}}
@@ -129,6 +139,24 @@ func (o *options) deploy() *cobra.Command {
 	cmd.Flags().BoolVar(&f.resumeSettings, "resume", false, "resume the exact interrupted settings rollout")
 	return cmd
 }
+
+func ownerHint(cmd *cobra.Command, program string, args ...string) {
+	cmd.Println("Register and verify your own local account. Set LOCAL_USERNAME to its username before granting owner access.")
+	for i, arg := range args {
+		if strings.IndexFunc(arg, unicode.IsControl) >= 0 {
+			cmd.Println("See the owner setup instructions in docs/operator.md.")
+			return
+		}
+		if arg == "" || strings.IndexFunc(arg, func(r rune) bool {
+			return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("._-/:=", r)
+		}) >= 0 {
+			args[i] = "'" + strings.ReplaceAll(arg, "'", "'\\''") + "'"
+		}
+	}
+	cmd.Printf("%s %s kaede admin-grant --role owner -- \"${LOCAL_USERNAME:?Set LOCAL_USERNAME first}\"\n", program, strings.Join(args, " "))
+}
+
+var errDiagnosticIssues = errors.New("diagnostics reported issues")
 
 type summary struct {
 	Archive     *kubernetes.ArchiveStatus  `json:"database_archive,omitempty"`
@@ -285,24 +313,37 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		if !ready {
 			state.Issues = append(state.Issues, "API unavailable. Check the deployment and API logs.")
 		}
-		if diagnose && ready {
+		// A running API container can still reach independent dependencies
+		// when HTTP readiness fails. Keep each diagnostic bounded.
+		if diagnose {
 			checks := []string{"replica-usage", "worker-status", "scanner-status"}
 			if !state.Pending && s.Config.Settings["KAEDE_OBSERVABILITY_ENABLED"] == "true" {
 				checks = append(checks, "monitoring-status")
 			}
 			for _, key := range checks {
-				data, err := p.Probe(cmd.Context(), key)
+				ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Second)
+				data, err := p.Probe(ctx, key)
+				cancel()
 				if data != nil {
 					state.Checks[key] = data
 				}
-				if err != nil {
+				if err != nil && data == nil {
+					state.Issues = append(state.Issues, key+" unavailable. Check the API container and its connection to the service.")
+				} else if err != nil {
 					state.Issues = append(state.Issues, key+" failed. Inspect the service status before proceeding.")
 				}
 			}
 		}
 	}
+	var result error
+	if diagnose && len(state.Issues) > 0 {
+		result = errDiagnosticIssues
+	}
 	if o.output == "json" {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(state)
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(state); err != nil {
+			return err
+		}
+		return result
 	}
 	cmd.Printf("%s (%s)\n", state.Domain, state.Profile)
 	if d == nil {
@@ -339,7 +380,7 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	for _, issue := range state.Issues {
 		cmd.Println(issue)
 	}
-	return nil
+	return result
 }
 func (o *options) status() *cobra.Command {
 	var cluster string

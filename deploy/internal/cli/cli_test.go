@@ -10,10 +10,36 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/spf13/cobra"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestSettingsImportRequiresNewInstanceAcknowledgement(t *testing.T) {
+	root := t.TempDir()
+	path, source := filepath.Join(root, "kaede.yaml"), filepath.Join(root, "legacy.env")
+	if err := os.WriteFile(source, []byte("KAEDE_DOMAIN=chat.example.org\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	args := []string{"--config", path, "config", "import", source, "--profile", "community"}
+	var out bytes.Buffer
+	if Run(append(args, "--yes"), &out, &out) == 0 || !strings.Contains(out.String(), "--settings-only") {
+		t.Fatal("generic confirmation allowed an accidental new instance")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("unacknowledged import saved configuration")
+	}
+	for _, flags := range [][]string{{"--dry-run"}, {"--settings-only", "--yes"}} {
+		out.Reset()
+		if Run(append(args, flags...), &out, &out) != 0 {
+			t.Fatal(out.String())
+		}
+	}
+	if _, err := config.Open(path); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestOfflineConfiguration(t *testing.T) {
 	root := t.TempDir()
@@ -360,5 +386,28 @@ func TestRecoveryManifest(t *testing.T) {
 	}
 	if code, _ := render(stamp, "pg:latest"); code == 0 {
 		t.Fatal("accepted mutable database image")
+	}
+}
+
+func TestOwnerHint(t *testing.T) {
+	var out bytes.Buffer
+	cmd := &cobra.Command{}
+	cmd.SetOut(&out)
+	path := "--kubeconfig=/a'b $(echo unexpected)"
+	ownerHint(cmd, "kubectl", path, "exec", "deployment/api", "--")
+	_, line, found := strings.Cut(out.String(), "\nkubectl ")
+	if !found {
+		t.Fatal(out.String())
+	}
+	run := func(user string) ([]byte, error) {
+		c := exec.Command("sh", "-c", "set -- "+line+"printf '%s\\n' \"$@\"")
+		c.Env = []string{"LOCAL_USERNAME=" + user}
+		return c.Output()
+	}
+	if _, err := run(""); err == nil {
+		t.Fatal("accepted missing username")
+	}
+	if got, err := run("my name"); err != nil || string(got) != path+"\nexec\ndeployment/api\n--\nkaede\nadmin-grant\n--role\nowner\n--\nmy name\n" {
+		t.Fatalf("%q %v", got, err)
 	}
 }

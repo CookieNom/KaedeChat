@@ -31,26 +31,33 @@ func (o *options) home(cmd *cobra.Command, _ []string) error {
 		return cmd.Help()
 	}
 	if _, err := os.Lstat(o.path); os.IsNotExist(err) {
-		choice, err := u.Choose("Kaede Chat", "Choose how to get started.", "Set up a new instance", "Import an existing installation", "Exit")
-		if err != nil || choice == 2 {
+		choice, err := u.Choose("Kaede Chat", "Choose how to get started.", "Set up a new instance", "Copy settings for a new site", "Migrate an existing site", "Exit")
+		if err != nil || choice == 3 {
+			return nil
+		}
+		if choice == 2 {
+			cmd.Println("Keep the original installation in place. Review the migration steps in docs/operator.md.")
+			cmd.Println("For setup.sh, run kaedectl migrate from-setup --help.")
+			cmd.Println("For Docker Compose, run kaedectl migrate from-compose --help.")
+			cmd.Println("For an encrypted backup, run kaedectl restore --help.")
 			return nil
 		}
 		if choice == 0 {
 			return o.start(cmd, u, "community", "")
 		}
-		path, err := u.Text("Import settings", "Select a legacy .env or operator.env file. The source file stays in place.", "", false)
+		path, err := u.Text("Import settings", "Path to .env or operator.env", "", false)
 		if err != nil {
 			return nil
 		}
-		target, err := u.Choose("Import target", "The existing identity and keys will be preserved.", "Community   Docker Compose", "Production   Kubernetes", "Discard")
-		if err != nil || target == 2 {
+		target, err := u.Choose("Copy settings and credentials", "Use a new domain and empty storage. To keep data or federation identity, discard and choose migration.", "Discard", "Community (Docker Compose)", "Production (Kubernetes)")
+		if err != nil || target == 0 {
 			return nil
 		}
 		data, err := os.ReadFile(path)
 		if err != nil {
 			return errors.New("cannot read legacy configuration")
 		}
-		s, err := config.ImportLegacy(data, []string{"community", "production"}[target])
+		s, err := config.ImportLegacy(data, []string{"community", "production"}[target-1])
 		if err != nil {
 			return err
 		}
@@ -76,7 +83,20 @@ func (o *options) home(cmd *cobra.Command, _ []string) error {
 	case 1:
 		return o.showSettings(cmd, s)
 	case 2:
-		return o.inspect(cmd, true, "")
+		var cluster string
+		if s.Config.Profile == "production" {
+			deployed, err := config.ReadDeployment(o.path, false)
+			if err != nil {
+				return err
+			}
+			if deployed != nil {
+				cluster, err = u.Text("Kubernetes target", "Path to the cluster JSON used for deployment", "", false)
+				if err != nil || cluster == "" {
+					return nil
+				}
+			}
+		}
+		return o.inspect(cmd, true, cluster)
 	}
 	return nil
 }

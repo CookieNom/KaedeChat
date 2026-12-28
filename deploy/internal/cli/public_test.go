@@ -36,11 +36,12 @@ func TestDoctorPublicOptIn(t *testing.T) {
 			args = append(args, "--public")
 		}
 		var out strings.Builder
-		if Run(args, &out, &out) != 0 {
+		// A new installation has no verified backup. Return the report once, with exit code 1.
+		if Run(args, &out, &out) != 1 {
 			t.Fatal(out.String())
 		}
 		var state summary
-		if json.Unmarshal([]byte(out.String()), &state) != nil || (state.Checks["public"] != nil) != enabled {
+		if json.Unmarshal([]byte(out.String()), &state) != nil || len(state.Issues) == 0 || (state.Checks["public"] != nil) != enabled {
 			t.Fatal(out.String())
 		}
 	}
@@ -255,7 +256,7 @@ func TestPublicAlertDelivery(t *testing.T) {
 		t.Fatal("sent alerts without public opt-in")
 	}
 	out.Reset()
-	if Run(append(args, "--public"), &out, &out) != 0 || len(payloads) != 1 {
+	if Run(append(args, "--public"), &out, &out) != 1 || len(payloads) != 1 {
 		t.Fatal(out.String())
 	}
 	alerts := <-payloads

@@ -699,6 +699,14 @@ integrations. Saving creates `kaede.yaml`, `kaede.schema.json` and a private
 `.kaede/` directory. Keep these together and protect backups of the entire
 directory. Services change only through a separate deployment.
 
+To keep data and federation identity, use `kaedectl migrate from-setup`,
+`kaedectl migrate from-compose` or `kaedectl restore`. For a **new site**
+only, preview `kaedectl config import FILE --profile community --dry-run`.
+This copies settings and credentials without moving data. Prepare a private
+copy of the file with a separate domain, empty storage, new credentials and
+independent service endpoints. Review it before replacing `--dry-run` with
+`--settings-only --yes`. Use `--profile production` for Kubernetes.
+
 Community requires [Docker Compose 2.30.0 or newer](https://github.com/docker/compose/releases/tag/v2.30.0)
 for raw environment files. Check `docker compose version --short` and
 `docker --context default info` as the installer user.
@@ -748,6 +756,12 @@ edit. Use the same release, cluster and network flags with `kaedectl deploy
 runs preflight and restarts affected application services. Keep earlier
 revisions for rollback. Changes to storage, shared internal credentials
 or the deployment target need a separate migration.
+
+After the first deployment, register and verify your own local account.
+Set `LOCAL_USERNAME` in your shell to that account's username. Check the
+target and run the owner grant command printed by `kaedectl deploy` in
+text mode. It runs `kaede admin-grant --role owner -- "$LOCAL_USERNAME"`
+inside the API container. Sign in and open `/administration` to verify access.
 See [Worker pools](#worker-pools) for supported pool changes. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 
@@ -3056,6 +3070,11 @@ On Kubernetes, use a private port forward to the Grafana Service.
 Run `kaedectl doctor` with the deployed revision and, for Kubernetes,
 `--cluster TARGET.json`. The monitoring check verifies Prometheus scrapes,
 alert evaluation, Grafana database connectivity and Loki readiness.
+A completed report exits with 0 if clear or 1 if it lists issues, including
+backup warnings. Higher codes indicate a command failure. Use `status` for
+a revision lookup. If API readiness fails, doctor still tries each check
+inside the API container. An unavailable check means it could not obtain
+a result. Check container status and logs before restarting dependencies.
 Add `--public` only when public probes are authorized. It checks DNS, HTTPS,
 clock offset, discovery and configured voice endpoints on one public address
 per IP family. Verify UDP media separately with a real call.
