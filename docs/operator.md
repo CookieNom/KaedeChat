@@ -1606,7 +1606,9 @@ admission. It requires the original registry references and access to
 their signatures. Use CLI digest verification alone for disconnected
 mirrors. Protect the workload labels and namespace with Kubernetes RBAC.
 This policy selects labeled Kaede application Pods and excludes vendor
-workloads. Review custom sidecar injection before enforcing.
+workloads. It evaluates admission requests, including ephemeral container
+updates. It does not scan existing Pods in the background. Review running
+images and custom sidecar injection before enforcing.
 
 Start with a server-side preview in the intended application namespace.
 

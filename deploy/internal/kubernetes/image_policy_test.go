@@ -32,7 +32,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		meta["annotations"] = Object{"keep": "yes"}
 		live["status"] = Object{"conditionStatus": Object{"ready": ready}}
 		b, _ := json.Marshal(live)
-		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`} {
+		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`, `"background":{"enabled":false}`, `"pods/ephemeralcontainers"`} {
 			if !strings.Contains(string(b), literal) {
 				t.Fatal("policy lacks", literal)
 			}
