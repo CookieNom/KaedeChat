@@ -1249,6 +1249,40 @@ No public traffic or federation delivery
 starts. Rehearse login, attachments and messaging on a private edge before
 any separately supervised cutover. Keep the original source fenced.
 
+### Check a PostgreSQL logical import
+
+For a database-only rehearsal, start from an isolated restored copy and a
+new, empty CloudNativePG database owned by `kaede`. Keep both databases
+offline to application writers. Use the same PostgreSQL major version.
+Set up separate libpq service entries named `source` and `destination` for
+the two isolated databases. Use a private encrypted scratch directory for
+the dump and reports. From the repository root, run the following commands
+with PostgreSQL client tools and the database owner credentials.
+
+```sh
+set -eu
+umask 077
+: "${SCRATCH:?Set SCRATCH to a new private directory}"
+check=deploy/kubernetes/check-import.sql
+test "$(psql -XqAt 'service=destination' -c \
+  "SELECT count(*) FROM pg_tables WHERE schemaname='public'")" = 0
+psql -XqAt 'service=source' -f "$check" > "$SCRATCH/source.txt"
+pg_dump -Fc --no-owner --no-acl 'service=source' > "$SCRATCH/kaede.dump"
+pg_restore -d 'service=destination' --no-owner --no-acl \
+  --single-transaction --exit-on-error "$SCRATCH/kaede.dump"
+psql -XqAt 'service=destination' -f "$check" > "$SCRATCH/destination.txt"
+diff -u "$SCRATCH/source.txt" "$SCRATCH/destination.txt"
+```
+
+Review every difference before proceeding. Compare the schema head,
+extension versions, index definitions and validity, row counts per partition
+and sequence positions. PostgreSQL can rewrite casts in partial indexes.
+Check predicate behavior and test sorting and uniqueness with representative
+usernames and channel names, especially when moving from musl to glibc.
+Verify message contents and attachment hashes separately. This rehearsal
+does not move queues, objects or the installation's deployment record.
+Keep the original volumes offline until the migration decision is final.
+
 ### Replace a lost Kubernetes management host
 
 If the original namespace is healthy and unchanged, stop the old management
