@@ -150,7 +150,12 @@ func TestHARegistration(t *testing.T) {
 		t.Fatal(err)
 	}
 	seen := 0
+	dns := false
 	for _, a := range m.resources {
+		if a.Name == "spread-coredns" {
+			script := a.Inputs["create"].StringValue()
+			dns = strings.Contains(script, `"replicas":2`) && strings.Contains(script, "kubernetes.io/hostname") && strings.Contains(script, "rollout status deployment/coredns")
+		}
 		if !strings.HasPrefix(a.Name, "join-") && a.Name != "bootstrap-first" {
 			continue
 		}
@@ -166,6 +171,9 @@ func TestHARegistration(t *testing.T) {
 		} else if !strings.Contains(script, "server: https://10.3.1.100:6443") || strings.Contains(script, "cluster-init: true") {
 			t.Fatalf("unsafe registration for %s", a.Name)
 		}
+	}
+	if !dns {
+		t.Fatal("missing DNS spread or readiness gate")
 	}
 	if seen != 4 {
 		t.Fatalf("configured %d of 4 hosts", seen)

@@ -237,6 +237,9 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	}
 	sort.Strings(plan.Services)
 	if client != nil {
+		if warning := client.PlatformWarning(); warning != "" {
+			plan.Warning = warning
+		}
 		if err := client.CheckWorkerCapacity(ctx, s.Config, items); err != nil {
 			return plan, err
 		}

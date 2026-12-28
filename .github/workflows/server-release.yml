@@ -209,6 +209,9 @@ jobs:
           manifest = pathlib.Path("assets/platform-cloudnative-pg-1.31.0.yaml").read_text()
           ref = "ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0"
           digest, = set(re.findall(re.escape(ref) + r"@(sha256:[a-f0-9]{64})", manifest))
+          ha = pathlib.Path("assets/platform-cloudnative-pg-ha-1.31.0.yaml").read_text()
+          if set(re.findall(re.escape(ref) + r"@(sha256:[0-9a-f]{64})", ha)) != {digest}:
+              raise ValueError("CloudNativePG controller variants have different image pins")
           server_mirrors.inspect_index(ref, digest)
           PY
           fi

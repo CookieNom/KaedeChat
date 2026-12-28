@@ -1076,6 +1076,14 @@ and CRD schema changes stop the operation. Interrupted installations
 require inspection and a fresh plan. The component commands never prune
 resources or migrate the existing CNI.
 
+For HA, add `--ha` to both CloudNativePG commands to select the signed
+`platform-cloudnative-pg-ha-1.31.0.yaml`. Its two controllers need at least
+two eligible nodes. New HA K3s clusters also spread two CoreDNS replicas.
+On existing clusters, verify DNS placement independently if the installer
+cannot read pods labeled `k8s-app=kube-dns` in `kube-system`. Test node
+loss before accepting traffic. Lookups can time out while Kubernetes
+removes the failed DNS endpoint, even with a healthy second replica.
+
 Without `--platform`, Production uses bundled PostgreSQL. It has no
 continuous WAL archive. Recovery can lose all writes since the last backup.
 Choose the database layout before the first deployment.

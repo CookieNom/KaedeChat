@@ -26,6 +26,7 @@ type Target struct {
 }
 
 type Client struct {
+	platformWarning  string
 	capturePrimary   *databasePrimary
 	admit            func(context.Context, []byte) (admissionResult, error)
 	bindings         []binding

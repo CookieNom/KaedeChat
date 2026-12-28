@@ -235,3 +235,17 @@ func TestDisposableComponentUpdate(t *testing.T) {
 		t.Fatal("would override a different field manager")
 	}
 }
+
+func TestReadyNodes(t *testing.T) {
+	pod := func(host, ready, deleting string) observedItem {
+		var p observedItem
+		p.Spec.NodeName = host
+		p.Metadata.DeletionTimestamp = deleting
+		p.Status.Conditions = []struct{ Type, Status string }{{"Ready", ready}}
+		return p
+	}
+	pods := []observedItem{pod("first", "True", ""), pod("first", "True", ""), pod("second", "False", ""), pod("third", "True", "pending")}
+	if readyNodes(pods) != 1 || readyNodes(append(pods, pod("second", "True", ""))) != 2 {
+		t.Fatal("incorrect ready node count")
+	}
+}

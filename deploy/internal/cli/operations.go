@@ -39,6 +39,9 @@ func (o *options) deploy() *cobra.Command {
 				if client == nil {
 					return errors.New("Kubernetes rollout requires --cluster with the pinned target")
 				}
+				if warning := client.PlatformWarning(); warning != "" {
+					cmd.PrintErrln(warning)
+				}
 				if err := client.CheckWorkerCapacity(cmd.Context(), s.Config, items); err != nil {
 					return err
 				}

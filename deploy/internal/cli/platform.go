@@ -30,12 +30,13 @@ func (o *options) discover() *cobra.Command {
 	return cmd
 }
 func (o *options) component(apply bool) *cobra.Command {
+	var ha bool
 	var target, bundle, manifest, version, name, componentVersion, approval, trustRoot string
 	cmd := &cobra.Command{Use: "platform-plan", Short: "Check a signed shared component against its pinned cluster", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
 		if apply && (!o.yes || len(approval) != 64) {
 			return errors.New("review platform-plan first, then provide --approve DIGEST --yes")
 		}
-		asset, err := platform.Artifact(name, componentVersion)
+		asset, err := platform.Artifact(name, componentVersion, ha)
 		if err != nil {
 			return err
 		}
@@ -74,6 +75,7 @@ func (o *options) component(apply bool) *cobra.Command {
 		return nil
 	}}
 	cmd.Flags().StringVar(&target, "cluster", "", "pinned component target and namespace")
+	cmd.Flags().BoolVar(&ha, "ha", false, "select the signed two-replica CloudNativePG controller")
 	cmd.Flags().StringVar(&bundle, "bundle", "", "directory containing signed component manifests")
 	cmd.Flags().StringVar(&trustRoot, "trusted-root", "", "independently provisioned Sigstore trust root for offline verification")
 	cmd.Flags().StringVar(&manifest, "release", "", "signed release manifest")

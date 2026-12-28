@@ -42,12 +42,24 @@ func TestStageCloudNativePG(t *testing.T) {
 	raw := "kind: Namespace\nmetadata: {name: cnpg-system}\n---\nkind: Deployment\nmetadata: {name: cnpg-controller-manager, namespace: cnpg-system}\nspec:\n  template:\n    spec:\n      containers:\n      - image: " + cnpgImage
 	dest := t.TempDir()
 	stage := func(image string) error {
-		return packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", []byte(image))
+		return packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", []byte(image), false)
 	}
 	if stage(raw) == nil {
 		t.Fatal("tag-only image accepted")
 	}
-	if err := stage(raw + "@sha256:" + strings.Repeat("1", 64)); err != nil {
+	pinned := raw + "@sha256:" + strings.Repeat("1", 64)
+	if err := packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", []byte(pinned), true); err == nil {
+		t.Fatal("replicated manager without leader election")
+	}
+	ha := strings.Replace(pinned, "spec:\n  template:", "spec:\n  selector: {matchLabels: {app: cnpg}}\n  template:", 1) + "\n        name: manager\n        args: [controller, --leader-elect]\n"
+	if err := packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", []byte(ha), true); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dest, "platform-cloudnative-pg-ha-"+cnpgVersion+".yaml"))
+	if err != nil || !strings.Contains(string(data), "replicas: 2") || !strings.Contains(string(data), "nodeTaintsPolicy: Honor") {
+		t.Fatal("missing HA operator spread", err)
+	}
+	if err := stage(pinned); err != nil {
 		t.Fatal(err)
 	}
 }

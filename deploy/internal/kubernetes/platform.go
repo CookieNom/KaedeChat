@@ -17,10 +17,12 @@ import (
 
 type observedItem struct {
 	Metadata struct {
-		Name, Namespace string
-		Labels          map[string]string
+		Name, Namespace   string
+		DeletionTimestamp string
+		Labels            map[string]string
 	}
 	Spec struct {
+		NodeName        string
 		Unschedulable   bool
 		Taints          []struct{ Key, Value, Effect string }
 		PodCIDRs, CIDRs []string
@@ -222,7 +224,20 @@ func (c *Client) Discover(ctx context.Context, provider, stack string) (infra.Ev
 	return out, nil
 }
 
+func readyNodes(pods []observedItem) int {
+	nodes := map[string]bool{}
+	for _, pod := range pods {
+		if pod.Spec.NodeName != "" && pod.Metadata.DeletionTimestamp == "" && pod.ready("Ready") {
+			nodes[pod.Spec.NodeName] = true
+		}
+	}
+	return len(nodes)
+}
+
+func (c *Client) PlatformWarning() string { return c.platformWarning }
+
 func (c *Client) PlatformCheck(ctx context.Context, s platform.Spec) error {
+	c.platformWarning = ""
 	if err := s.Validate(); err != nil {
 		return err
 	}
@@ -263,6 +278,18 @@ func (c *Client) PlatformCheck(ctx context.Context, s platform.Spec) error {
 	var pods struct{ Items []observedItem }
 	if err != nil || json.Unmarshal(controllers, &pods) != nil || !slices.ContainsFunc(pods.Items, func(v observedItem) bool { return v.ready("Ready") }) {
 		return errors.New("check data.operator_namespace and the CloudNativePG controller pod label before applying database ingress rules")
+	}
+	if r.HA {
+		var warnings []string
+		if readyNodes(pods.Items) < 2 {
+			warnings = append(warnings, "CloudNativePG controllers are not ready on two distinct nodes.")
+		}
+		dns, err := c.run(ctx, nil, "get", "pods", "--namespace=kube-system", "--selector=k8s-app=kube-dns", "-o", "json")
+		var resolvers struct{ Items []observedItem }
+		if err != nil || json.Unmarshal(dns, &resolvers) != nil || readyNodes(resolvers.Items) < 2 {
+			warnings = append(warnings, "Could not verify cluster DNS on two distinct nodes. Check DNS redundancy before relying on failover.")
+		}
+		c.platformWarning = strings.Join(warnings, " ")
 	}
 	if !slices.ContainsFunc(live.Storage, func(v infra.Storage) bool { return v.Class == r.StorageClass }) {
 		return errors.New("storage class missing")

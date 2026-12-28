@@ -35,9 +35,15 @@ var prerequisites = map[string][]string{
 var version = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 var resourceName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,251}[a-z0-9]$`)
 
-func Artifact(name, v string) (string, error) {
+func Artifact(name, v string, ha bool) (string, error) {
 	if _, ok := prerequisites[name]; !ok || !version.MatchString(v) {
 		return "", errors.New("select a supported component with an exact X.Y.Z version")
+	}
+	if ha {
+		if name != "cloudnative-pg" {
+			return "", errors.New("the HA component variant requires cloudnative-pg")
+		}
+		name += "-ha"
 	}
 	return "platform-" + name + "-" + v + ".yaml", nil
 }
@@ -87,7 +93,7 @@ const Release = "kaede.chat/platform-version"
 
 func ParseComponent(name, v, namespace string, raw []byte) (Component, error) {
 	out := Component{Name: name, Version: v, Requires: prerequisites[name]}
-	if _, err := Artifact(name, v); err != nil {
+	if _, err := Artifact(name, v, false); err != nil {
 		return out, err
 	}
 	if !label.MatchString(namespace) || len(raw) > 64<<20 {

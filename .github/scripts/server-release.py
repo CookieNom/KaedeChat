@@ -53,7 +53,14 @@ def assemble(args):
     platform = {"gateway-api-source.json", "platform-gateway-api-1.4.1.yaml"}
     if not all((out / name).is_file() for name in platform):
         raise ValueError("missing signed platform inputs")
-    if {p.name for p in out.glob("platform-*")} - platform - {"platform-cloudnative-pg-1.31.0.yaml"}:
+    operators = {
+        "platform-cloudnative-pg-1.31.0.yaml",
+        "platform-cloudnative-pg-ha-1.31.0.yaml",
+    }
+    available = {p.name for p in out.glob("platform-*")}
+    if available & operators and not operators <= available:
+        raise ValueError("incomplete CloudNativePG platform variants")
+    if available - platform - operators:
         raise ValueError("unexpected platform asset")
     files = safety.sources(ROOT)
     current = safety.manifest(files)

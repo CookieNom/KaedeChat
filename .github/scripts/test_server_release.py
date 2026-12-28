@@ -114,6 +114,12 @@ class ServerReleaseTests(unittest.TestCase):
             gateway = assets / "platform-gateway-api-1.4.1.yaml"
             gateway.write_bytes(b"example")
             (assets / "gateway-api-source.json").write_text("{}")
+            controller = assets / "platform-cloudnative-pg-1.31.0.yaml"
+            controller.write_text("single")
+            with self.assertRaisesRegex(ValueError, "CloudNativePG"):
+                server.assemble(args)
+            ha = assets / "platform-cloudnative-pg-ha-1.31.0.yaml"
+            ha.write_text("replicated")
             server.assemble(args)
             manifest = assets / "release.json"
             release = json.loads(manifest.read_text())
@@ -123,6 +129,8 @@ class ServerReleaseTests(unittest.TestCase):
             self.assertEqual(release["renderer_sha256"], server.server_renderer.fingerprint())
             self.assertEqual(release["minimum_installer"], "1.2.4")
             self.assertEqual(release["artifacts"][gateway.name], server.digest(gateway))
+            self.assertEqual(release["artifacts"][ha.name], server.digest(ha))
+            self.assertEqual(release["artifacts"][controller.name], server.digest(controller))
             self.assertEqual(release["minimum_upgrade"], "1.2.3")
             self.assertEqual(
                 release["paths"][0]["baseline_sha256"], server.digest(previous)

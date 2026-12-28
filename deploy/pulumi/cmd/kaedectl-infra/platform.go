@@ -89,6 +89,10 @@ helm install cilium /opt/kaede/cilium.tgz --namespace kube-system --set kubeProx
 	}
 	return script
 }
+
+const coreDNSHA = `/usr/local/bin/k3s kubectl -n kube-system patch deployment coredns --type=merge -p '{"spec":{"replicas":2,"template":{"spec":{"topologySpreadConstraints":[{"maxSkew":1,"minDomains":2,"topologyKey":"kubernetes.io/hostname","nodeTaintsPolicy":"Honor","whenUnsatisfiable":"DoNotSchedule","labelSelector":{"matchLabels":{"k8s-app":"kube-dns"}}}]}}}}'
+/usr/local/bin/k3s kubectl -n kube-system rollout status deployment/coredns --timeout=5m`
+
 func platform(ctx *p.Context, in infra.Input) error {
 	var servers, agents []infra.Node
 	for _, node := range in.Observed.Inventory {
@@ -132,7 +136,11 @@ func platform(ctx *p.Context, in infra.Input) error {
 		script := fmt.Sprintf(`echo "%s  /opt/kaede/cilium.tgz" | sha256sum -c - >/dev/null
 export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 helm upgrade cilium /opt/kaede/cilium.tgz --namespace kube-system --reuse-values --set operator.replicas=2 --wait --timeout=10m >/dev/null`, in.Request.CiliumSHA256)
-		if _, err = remote(ctx, first, "scale-cilium-operator", script, nil, previous); err != nil {
+		previous, err = remote(ctx, first, "scale-cilium-operator", script, nil, previous)
+		if err != nil {
+			return err
+		}
+		if _, err = remote(ctx, first, "spread-coredns", coreDNSHA, nil, previous); err != nil {
 			return err
 		}
 	}

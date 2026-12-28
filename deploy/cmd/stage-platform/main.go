@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
@@ -48,7 +49,7 @@ func stage(dest, module string, cnpg []string) error {
 		raw.Write(data)
 		raw.WriteString("\n")
 	}
-	if err := packageComponent(dest, "gateway-api", gatewayVersion, "gateway-system", raw.Bytes()); err != nil {
+	if err := packageComponent(dest, "gateway-api", gatewayVersion, "gateway-system", raw.Bytes(), false); err != nil {
 		return err
 	}
 	if len(cnpg) == 0 {
@@ -62,12 +63,17 @@ func stage(dest, module string, cnpg []string) error {
 		return errors.New("unexpected CloudNativePG image")
 	}
 	data = bytes.ReplaceAll(data, []byte(cnpgImage), []byte(cnpgImage+"@"+cnpg[1]))
-	return packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", data)
+	for _, ha := range []bool{false, true} {
+		if err := packageComponent(dest, "cloudnative-pg", cnpgVersion, "cnpg-system", data, ha); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // Drop generated status and the pre-existing Namespace itself. The installer
 // only manages approved kinds in an explicitly selected existing namespace.
-func packageComponent(dest, name, version, ns string, raw []byte) error {
+func packageComponent(dest, name, version, ns string, raw []byte, ha bool) error {
 	decoder := yaml.NewDecoder(bytes.NewReader(raw))
 	var clean bytes.Buffer
 	encoder := yaml.NewEncoder(&clean)
@@ -99,6 +105,25 @@ func packageComponent(dest, name, version, ns string, raw []byte) error {
 		if name == "gateway-api" && strings.HasSuffix(id, ".gateway.networking.k8s.io") || obj["kind"] == "Deployment" {
 			delete(required, id)
 		}
+		if ha && obj["kind"] == "Deployment" && id == "cnpg-controller-manager" {
+			spec, _ := obj["spec"].(map[string]any)
+			template, _ := spec["template"].(map[string]any)
+			pod, _ := template["spec"].(map[string]any)
+			containers, _ := pod["containers"].([]any)
+			leader := false
+			for _, item := range containers {
+				manager, _ := item.(map[string]any)
+				args, _ := manager["args"].([]any)
+				if manager["name"] == "manager" && slices.Contains(args, any("--leader-elect")) {
+					leader = true
+				}
+			}
+			if !leader || spec["selector"] == nil || pod["topologySpreadConstraints"] != nil {
+				return errors.New("expected leader-electing CloudNativePG manager with a selector")
+			}
+			spec["replicas"] = 2
+			pod["topologySpreadConstraints"] = []map[string]any{{"topologyKey": "kubernetes.io/hostname", "maxSkew": 1, "minDomains": 2, "nodeTaintsPolicy": "Honor", "whenUnsatisfiable": "DoNotSchedule", "labelSelector": spec["selector"]}}
+		}
 		delete(obj, "status")
 		if err = encoder.Encode(obj); err != nil {
 			return err
@@ -113,7 +138,7 @@ func packageComponent(dest, name, version, ns string, raw []byte) error {
 	if _, err := platform.ParseComponent(name, version, ns, clean.Bytes()); err != nil {
 		return err
 	}
-	file, err := platform.Artifact(name, version)
+	file, err := platform.Artifact(name, version, ha)
 	if err != nil {
 		return err
 	}
