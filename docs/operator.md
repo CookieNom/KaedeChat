@@ -1361,6 +1361,20 @@ pin the filesystem and directory IDs. Re-run `backup schedule` to pin an
 older timer or after verifying a replacement mount. Separate filesystems can
 still share a disk or host. Confirm off-host retention independently.
 
+To limit local copies, pass `--keep-local 7` and `--offsite-dir` to
+`backup schedule` or `backup create`. This keeps the newest seven
+`rotating-*.age` files in the default local backup directory. The default
+is no rotation. Only ordinary captures created with a positive count
+participate. Manual archives without that prefix, final move archives and
+all offsite files remain untouched.
+
+Allow space for the new archive before rotation. After a successful copy,
+the installer reads the eligible local and remote archives again, checks
+the signatures and deletes older local copies. A missing, altered or
+unverifiable pair stops rotation and reports `retention_failed`. Check the
+mount and recover a valid signed pair before retrying. A signing key change
+requires reviewing the older set separately.
+
 Capture compares clean and encrypted local attachment originals with the
 object stream, including byte counts and any saved SHA-256 digests. Use
 storage that lists object keys in UTF-8 byte order. Missing originals or

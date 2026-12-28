@@ -366,6 +366,10 @@ func (state Status) finish(path string, receipt *Receipt, offsite Offsite, resul
 			state.Copied = result == nil
 			if result != nil {
 				state.State = "copy_failed"
+			} else if offsite.KeepLocal > 0 {
+				if result = offsite.rotateLocal(receipt.Path); result != nil {
+					state.State = "retention_failed"
+				}
 			}
 		}
 	}

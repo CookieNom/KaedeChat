@@ -115,6 +115,48 @@ func TestRecoverySet(t *testing.T) {
 			t.Fatal("accepted substituted valid archive")
 		}
 		target.ReceiptKey = receipt.ReceiptKey
+		t.Run("rotate only signed local copies", func(t *testing.T) {
+			rotation := target
+			rotation.KeepLocal = 1
+			day := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			item := receipt
+			item.Path = filepath.Join(dir, ArchiveName(day, true))
+			first := item.Path
+			if err := os.WriteFile(first, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := status.finish(archive, &item, rotation, nil); err != nil {
+				t.Fatal(err)
+			}
+			remote := filepath.Join(copies, filepath.Base(first))
+			if err := os.WriteFile(remote, []byte("damaged"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			item.Path = filepath.Join(dir, ArchiveName(day.Add(24*time.Hour), true))
+			if err := os.WriteFile(item.Path, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := status.finish(archive, &item, rotation, nil); err == nil || Health(archive).State != "retention_failed" {
+				t.Fatal("damaged offsite copy allowed rotation")
+			}
+			if _, err := os.Stat(first); err != nil {
+				t.Fatal("lost local backup")
+			}
+			if err := os.WriteFile(remote, raw, 0600); err != nil {
+				t.Fatal(err)
+			}
+			if err := rotation.rotateLocal(item.Path); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(first); !os.IsNotExist(err) {
+				t.Fatal("old local copy retained")
+			}
+			for _, file := range []string{archive, item.Path, remote, remote + ".sig"} {
+				if _, err := os.Stat(file); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
 		target.Directory = filepath.Join(copies, "replacement")
 		if err = os.Mkdir(target.Directory, 0700); err != nil {
 			t.Fatal(err)

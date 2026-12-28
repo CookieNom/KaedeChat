@@ -27,6 +27,7 @@ func checkSpace(dir string, minimum uint64) error {
 }
 
 type Offsite struct {
+	KeepLocal  int
 	ReceiptKey string
 	Directory  string
 	Identity   string
@@ -194,6 +195,9 @@ func Schedule(ctx context.Context, path, at string, offsite Offsite, cluster str
 			return "", err
 		}
 		args = append(args, "--cluster", abs)
+	}
+	if offsite.KeepLocal > 0 {
+		args = append(args, fmt.Sprintf("--keep-local=%d", offsite.KeepLocal))
 	}
 	if offsite.Directory != "" {
 		_, id, err := offsite.check(path)

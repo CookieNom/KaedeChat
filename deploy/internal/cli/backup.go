@@ -43,12 +43,16 @@ func (o *options) backup() *cobra.Command {
 	}}
 	var recipient, dir, identity, offsite, offsiteID, receiptKey, at, cluster string
 	var maintenance, stopped bool
+	var keep int
 	create := &cobra.Command{Use: "create", Short: "Interrupt requests, drain writers and create an encrypted backup", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || !maintenance {
 			return errors.New("this stops traffic and writers until capture succeeds, confirm --maintenance --yes")
 		}
 		if offsite == "" && (receiptKey != "" || offsiteID != "") {
 			return errors.New("offsite pins require --offsite-dir")
+		}
+		if keep < 0 || keep > 0 && (offsite == "" || stopped || dir != "") {
+			return errors.New("positive --keep-local requires --offsite-dir, ordinary capture and the default archive directory")
 		}
 		path := dir
 		if path == "" {
@@ -57,7 +61,7 @@ func (o *options) backup() *cobra.Command {
 				return err
 			}
 		}
-		name := time.Now().UTC().Format("20060102T150405.000000000Z") + ".age"
+		name := backup.ArchiveName(time.Now(), keep > 0)
 		var client *kubernetes.Client
 		if cluster != "" {
 			var err error
@@ -68,7 +72,7 @@ func (o *options) backup() *cobra.Command {
 		}
 		ctx, stop := signal.NotifyContext(cmd.Context(), os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, backup.Offsite{Directory: offsite, Identity: offsiteID, ReceiptKey: receiptKey}, stopped, client)
+		rec, err := backup.Create(ctx, o.path, filepath.Join(path, name), recipient, backup.Offsite{KeepLocal: keep, Directory: offsite, Identity: offsiteID, ReceiptKey: receiptKey}, stopped, client)
 		if err != nil {
 			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
 		}
@@ -119,7 +123,10 @@ func (o *options) backup() *cobra.Command {
 		if (s.Config.Profile == "production") != (cluster != "") || s.Config.BackupRecipient == "" {
 			return errors.New("save backup.recipient and select --cluster for Production")
 		}
-		target := backup.Offsite{Directory: offsite}
+		if keep < 0 || keep > 0 && offsite == "" {
+			return errors.New("positive --keep-local requires --offsite-dir")
+		}
+		target := backup.Offsite{KeepLocal: keep, Directory: offsite}
 		if offsite != "" {
 			target.ReceiptKey, err = backup.ReceiptPublicKey(o.path)
 			if err != nil {
@@ -140,6 +147,9 @@ func (o *options) backup() *cobra.Command {
 	schedule.Flags().StringVar(&at, "at", "", "local time in HH:MM")
 	schedule.Flags().BoolVar(&maintenance, "maintenance", false, "accept daily service interruption")
 	schedule.Flags().StringVar(&offsite, "offsite-dir", "", "existing independent mounted directory")
+	for _, command := range []*cobra.Command{create, schedule} {
+		command.Flags().IntVar(&keep, "keep-local", 0, "keep this many rotating local backups after verifying signed offsite copies (0 disables rotation)")
+	}
 	var fenced bool
 	resume := &cobra.Command{Use: "resume-community", Short: "Restart previously active Community services after abandoning a move", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !fenced || !o.yes {
