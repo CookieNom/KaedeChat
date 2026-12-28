@@ -1094,6 +1094,11 @@ the agent and assigned addresses on the existing VMs. Preview the same
 stack again. Proxmox previews and applies refresh provider state. Confirm
 that no duplicate clones are planned before approving the new digest.
 
+To interrupt a live plan or apply, press Ctrl-C once. On Linux the installer
+allows up to two minutes for the helper to stop. Cancellation can leave
+resources running and billable. Reconcile the stack and provider inventory
+before retrying.
+
 If Pulumi reports pending operations, stop and check for an active writer.
 Back up the encrypted stack, then match each pending operation against the
 provider's inventory. Reconcile any existing resource with its Pulumi

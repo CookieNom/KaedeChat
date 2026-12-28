@@ -107,7 +107,7 @@ func (o *options) infra() *cobra.Command {
 			cmd.Short = "Apply only the reviewed create-only plan"
 			cmd.Flags().StringVar(&approval, "approve", "", "digest from infra plan --live")
 		}
-		parent.AddCommand(cmd)
+		parent.AddCommand(interruptible(cmd))
 	}
 	return parent
 }

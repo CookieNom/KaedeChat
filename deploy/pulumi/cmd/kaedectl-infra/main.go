@@ -13,6 +13,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
 	projects "github.com/CookieNom/KaedeChat/deploy/pulumi"
@@ -44,7 +45,7 @@ func main() {
 		}
 		return
 	}
-	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	if err := execute(ctx); err != nil {
 		if errors.Is(err, pending) {

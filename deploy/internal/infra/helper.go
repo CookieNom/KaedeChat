@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
@@ -110,6 +111,9 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 	}
 	defer os.RemoveAll(dir)
 	for asset, path := range Assets(run.Input.Request) {
+		if ctx.Err() != nil {
+			return result, ctx.Err()
+		}
 		src := filepath.Join(bundle, asset)
 		info, err := os.Lstat(src)
 		if err != nil || !info.Mode().IsRegular() || info.Size() > 2<<30 {
@@ -132,10 +136,19 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 		return result, err
 	}
 	cmd := exec.CommandContext(ctx, filepath.Join(dir, "kaedectl-infra"))
+	// The Linux helper cancels the Automation API through its signal
+	// context. Give it time to stop plugins before removing the workspace.
+	if runtime.GOOS == "linux" {
+		cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+		cmd.WaitDelay = 2 * time.Minute
+	}
 	cmd.Dir = dir
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = helperEnvironment(run.Input.Request, dir, os.Environ())
 	output, err := cmd.Output()
+	if ctx.Err() != nil {
+		return Report{}, errors.New("infrastructure operation interrupted, reconcile the stack and provider inventory before retrying")
+	}
 	if failure, ok := err.(*exec.ExitError); ok && failure.ExitCode() == ExitPending {
 		return Report{}, errors.New("Pulumi has pending operations. Match the stack to provider resources and resolve interrupted operations before retrying")
 	}
