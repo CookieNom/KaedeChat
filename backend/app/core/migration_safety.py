@@ -66,7 +66,7 @@ REVIEWED_STAGES: dict[str, str] = {}
 
 def sources(root: Path) -> dict[str, str]:
     return {
-        str(path.relative_to(root)): path.read_text()
+        path.relative_to(root).as_posix(): path.read_text(encoding="utf-8")
         for path in sorted((root / PREFIX).rglob("*.py"))
     }
 

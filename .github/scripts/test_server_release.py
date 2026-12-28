@@ -90,9 +90,10 @@ class ServerReleaseTests(unittest.TestCase):
             images.write_text(json.dumps(base))
             previous = root / "server-v1.2.3/migrations.json"
             previous.parent.mkdir()
-            previous.write_text(
-                server.safety.manifest(server.safety.sources(server.ROOT)), newline=""
-            )
+            migrations = server.safety.sources(server.ROOT)
+            self.assertIn("backend/migrations/env.py", migrations)
+            self.assertTrue(all("\\" not in path for path in migrations))
+            previous.write_text(server.safety.manifest(migrations), newline="")
             server.write(previous.with_name("release.json"), {
                 "version": "1.2.3", "migration_sha256": server.digest(previous), "queue_protocol": 1,
                 "renderer_sha256": "a" * 64,
