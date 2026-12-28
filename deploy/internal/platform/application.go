@@ -121,7 +121,7 @@ func (s Spec) Configure(snapshot *config.Snapshot, list object, images map[strin
 			if name == "livekit" {
 				pod["nodeSelector"] = object{"kaede.media": "true"}
 			}
-			replicated := name == "edge-limits" || name == "api" || name == "caddy" || name == "frontend" || name == "gateway" || name == "worker" || strings.HasPrefix(name, "worker-") || name == "clamav" || name == "photodna"
+			replicated := name == "edge-limits" || name == "api" || name == "caddy" || name == "frontend" || name == "gateway" || name == "public" || name == "worker" || strings.HasPrefix(name, "worker-") || name == "clamav" || name == "photodna"
 			if !r.HA && kind == "Deployment" {
 				// A surge Pod must attach the RWO claim on its current
 				// node. Each claim has one consumer Deployment. Kubernetes

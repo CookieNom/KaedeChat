@@ -33,6 +33,7 @@ from app.db.models import (
     RemoteMediaCache,
     User,
 )
+from app.media.digest_revocation import try_lock_asset_digest, valid_content_digest
 from app.media.service import discard_attachment
 from app.media.storage import S3Storage, StorageError
 from app.safety.models import ChildSafetyCase, ChildSafetyEvidence
@@ -519,6 +520,20 @@ async def finalize_case_review(
         await enqueue_best_effort(media_cache_gc)
 
 
+class ReviewBusy(Exception):
+    """A concurrent media operation is using part of the review's attachment set."""
+
+
+async def _lock_review_media(session: AsyncSession, attachments: list[Attachment]) -> None:
+    from app.media.tombstones import try_lock_media_tombstone_ref
+
+    # Workers take the media lock before the row. We only know the full set
+    # after locking the rows, so yield the whole review if any lock is busy.
+    for attachment in attachments:
+        if not await try_lock_media_tombstone_ref(session, attachment.id, attachment.origin_domain):
+            raise ReviewBusy
+
+
 async def apply_case_review(
     session: AsyncSession,
     settings: Settings,
@@ -543,8 +558,11 @@ async def apply_case_review(
     if suspend_account:
         if not details.get("provenance_verified") or not case.subject_ref:
             raise HTTPException(status_code=409, detail={"code": "SAFETY_PROVENANCE_UNVERIFIED"})
+        # Account deletion locks the subject before snapshotting their cases.
         user = await session.get(
-            User, EntityRef(case.subject_ref).resolve(settings.domain), with_for_update=True
+            User,
+            EntityRef(case.subject_ref).resolve(settings.domain),
+            with_for_update={"nowait": True, "key_share": True},
         )
         if user is None or not user.is_local or user.id == principal.user.id:
             raise HTTPException(status_code=409, detail={"code": "SAFETY_SUSPENSION_UNAVAILABLE"})
@@ -554,9 +572,13 @@ async def apply_case_review(
     refs = {item.attachment_ref for item in evidence if item.attachment_ref}
     if case.attachment_ref:
         refs.add(case.attachment_ref)
+    # Case intake and attachment processing can already hold message or
+    # attachment locks when they reach this case. Do not wait in reverse.
     message = (
         await session.get(
-            Message, EntityRef(case.message_ref).resolve(settings.domain), with_for_update=True
+            Message,
+            EntityRef(case.message_ref).resolve(settings.domain),
+            with_for_update={"nowait": True},
         )
         if case.message_ref
         else None
@@ -579,10 +601,26 @@ async def apply_case_review(
                     else false(),
                 )
             )
-            .with_for_update()
+            .with_for_update(nowait=True)
         )
     )
     if decision == "dismissed":
+        await _lock_review_media(session, attachments)
+        snapshots = details.get("message_snapshots", {})
+        if not snapshots and message is not None and case.message_snapshot.get("sealed"):
+            snapshots = {
+                case.message_ref: decrypt_metadata(
+                    settings,
+                    base64.b64decode(case.message_snapshot["sealed"]),
+                    f"message:{case.id}",
+                )
+            }
+        # Resolve contention before writing any restored objects.
+        restored_messages = {}
+        for ref in snapshots:
+            restored_messages[ref] = await session.get(
+                Message, EntityRef(ref).resolve(settings.domain), with_for_update={"nowait": True}
+            )
         # Only restore bytes that were withheld by automatic detection. Allegations
         # did not withdraw anyone else's copy in the first place.
         for attachment in attachments:
@@ -613,19 +651,8 @@ async def apply_case_review(
                 attachment.content_type,
             )
             attachment.object_key = reviewed_key
-        snapshots = details.get("message_snapshots", {})
-        if not snapshots and message is not None and case.message_snapshot.get("sealed"):
-            snapshots = {
-                case.message_ref: decrypt_metadata(
-                    settings,
-                    base64.b64decode(case.message_snapshot["sealed"]),
-                    f"message:{case.id}",
-                )
-            }
         for ref, snapshot in snapshots.items():
-            restored = await session.get(
-                Message, EntityRef(ref).resolve(settings.domain), with_for_update=True
-            )
+            restored = restored_messages[ref]
             if restored is not None and restored.safety_state == "pending_review":
                 other = await session.scalar(
                     select(ChildSafetyCase.id)
@@ -702,14 +729,22 @@ async def apply_case_review(
                         & Attachment.content_sha256.in_(digests),
                     )
                 )
-                .with_for_update()
+                .with_for_update(nowait=True)
             )
         )
         attachments = list({(a.id, a.origin_domain): a for a in [*attachments, *copies]}.values())
-    # Copy and verify every available original before any public withdrawal.
-    for attachment in attachments:
-        if attachment.deleted_at is None:
-            await preserve_attachment(session, settings, case, attachment)
+    await _lock_review_media(session, attachments)
+    # Like the media worker, serialize local quarantine with public asset binds.
+    # We hold attachment rows, so waiting on a digest could deadlock a reader.
+    for digest in {
+        a.content_sha256
+        for a in attachments
+        if a.origin_domain == settings.domain
+        and a.encryption_mode != "e2ee"
+        and valid_content_digest(a.content_sha256)
+    }:
+        if not await try_lock_asset_digest(session, digest):
+            raise ReviewBusy
     message_refs = {
         (a.message_id, a.message_domain) for a in attachments if a.message_id is not None
     }
@@ -726,9 +761,13 @@ async def apply_case_review(
                     ),
                 )
             )
-            .with_for_update()
+            .with_for_update(nowait=True)
         )
     )
+    # Copy and verify every available original before any public withdrawal.
+    for attachment in attachments:
+        if attachment.deleted_at is None:
+            await preserve_attachment(session, settings, case, attachment)
     for affected in messages:
         if affected.deleted_at is None:
             await protect_message(session, settings, case, affected, state="removed")

@@ -170,5 +170,9 @@ func (r *renderer) roles(name string) cfg.Pool {
 	return r.snapshot.Config.Workers[strings.TrimPrefix(name, "worker-")]
 }
 func (r *renderer) applications() []string {
-	return slices.Concat([]string{"api", "gateway"}, r.workers(), []string{"scheduler", "migrate", "preflight", "storage-init"})
+	web := []string{"api", "gateway"}
+	if r.Setup == nil || r.setupRoles["public"] != nil {
+		web = append(web, "public")
+	}
+	return slices.Concat(web, r.workers(), []string{"scheduler", "migrate", "preflight", "storage-init"})
 }

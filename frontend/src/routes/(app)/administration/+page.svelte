@@ -3,6 +3,7 @@
   import TaskReportSnapshot, { type TaskSnapshot } from '$lib/admin/TaskReportSnapshot.svelte';
   import ReportText, { type EmojiSnapshot } from '$lib/admin/ReportText.svelte';
   import RTCSettings from '$lib/admin/RTCSettings.svelte';
+  import PublicPagesAdmin from '$lib/admin/PublicPagesAdmin.svelte';
   import ChildSafetyQueue from '$lib/admin/ChildSafetyQueue.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
@@ -23,6 +24,7 @@
   import ShoppingAdmin from '$lib/vendor/ShoppingAdmin.svelte';
   import type { Pane } from '$lib/vendor/panes';
   let panes = $state<Pane[]>([]);
+  let publicPagesRevision = $state(0);
   const activePane = $derived(panes.find((p) => view === 'extension-' + p.id));
   type View =
     | `extension-${string}`
@@ -32,6 +34,7 @@
     | 'applications'
     | 'reports'
     | 'child-safety'
+    | 'public-pages'
     | 'instances'
     | 'operators'
     | 'audit';
@@ -253,6 +256,13 @@
       capability: 'safety.read'
     },
     {
+      id: 'public-pages',
+      label: $t('public_pages'),
+      icon: 'globe',
+      description: $t('public_admin_description'),
+      capability: 'admin.read'
+    },
+    {
       id: 'instances',
       label: $t('ui_instances_aa8c181a'),
       icon: 'globe',
@@ -353,6 +363,7 @@
     applications: false,
     reports: false,
     'child-safety': false,
+    'public-pages': false,
     instances: false,
     operators: false,
     audit: false
@@ -364,6 +375,7 @@
     applications: false,
     reports: false,
     'child-safety': false,
+    'public-pages': false,
     instances: false,
     operators: false,
     audit: false
@@ -385,7 +397,11 @@
     sections.filter((section) => hasAdminCapability(me?.capabilities, section.capability))
   );
   // CSAM has a separate queue. Older reports retain their original category.
-  const categories = [...reportReasons.filter((reason) => reason !== 'csam'), 'sexual_content'];
+  const categories = [
+    ...reportReasons.filter((reason) => reason !== 'csam'),
+    'sexual_content',
+    'copyright'
+  ];
   const targets = [
     'message',
     'user',
@@ -801,8 +817,13 @@
     loading[section] = true;
     sectionErrors[section] = undefined;
     try {
-      if (section.startsWith('extension-') || section === 'rtc' || section === 'child-safety') {
-        /* RTCSettings owns its form and loading state. */
+      if (
+        section.startsWith('extension-') ||
+        section === 'rtc' ||
+        section === 'child-safety' ||
+        section === 'public-pages'
+      ) {
+        /* These sections own their form and loading state. */
       } else if (section === 'overview') overview = await api('/administration/overview');
       else if (section === 'users') users = await api('/administration/users');
       else if (section === 'applications') apps = await api('/administration/applications');
@@ -855,7 +876,8 @@
       } catch (error) {
         showError(error, 'Could not refresh extensions.');
       }
-    } else await loadSection(view);
+    } else if (view === 'public-pages') publicPagesRevision += 1;
+    else await loadSection(view);
   }
 
   async function searchUsers(): Promise<void> {
@@ -1326,6 +1348,12 @@
         {/key}
       {:else if view === 'rtc'}
         <RTCSettings />
+      {:else if view === 'public-pages'}
+        {#key publicPagesRevision}
+          <PublicPagesAdmin
+            onOpenReports={can('reports.read') ? () => void selectView('reports') : undefined}
+          />
+        {/key}
       {:else if view === 'overview'}
         <div class="metrics">
           {#each overviewCards as [key, label, description] (key)}
@@ -1749,7 +1777,9 @@
                       )}
                       <small>
                         · {$t('ui_reporter_ed738fe8')}
-                        {identityName(report.reporter_user, report.reporter_ref ?? '—')}</small
+                        {report.source === 'guest'
+                          ? $t('reports_guest')
+                          : identityName(report.reporter_user, report.reporter_ref ?? '—')}</small
                       ></span
                     >
                     {#if report.resolution || report.description}
@@ -1806,10 +1836,14 @@
                           <strong>
                             {identityName(
                               report.reporter_user,
-                              report.source === 'photodna' ? 'PhotoDNA scanner' : 'Unknown reporter'
+                              report.source === 'photodna'
+                                ? 'PhotoDNA scanner'
+                                : report.source === 'guest'
+                                  ? $t('reports_guest')
+                                  : 'Unknown reporter'
                             )}
                           </strong>
-                          {#if report.source !== 'photodna'}<small>
+                          {#if report.source !== 'photodna' && report.source !== 'guest'}<small>
                               {identityContext(
                                 report.reporter_user,
                                 report.reporter_ref ?? 'Identity unavailable'
@@ -1817,6 +1851,14 @@
                             </small>{/if}
                         </dd>
                       </div>
+                      {#if typeof report.evidence.public_url === 'string'}<div>
+                          <dt>{$t('reports_public_page')}</dt>
+                          <dd>
+                            <a href={report.evidence.public_url} target="_blank" rel="noopener"
+                              >{report.evidence.public_url}</a
+                            >
+                          </dd>
+                        </div>{/if}
                       {#if report.subject_user || reportSubjectRef(report)}<div>
                           <dt>{$t('ui_reported_user_b4f2b206')}</dt>
                           <dd class="report-identity">

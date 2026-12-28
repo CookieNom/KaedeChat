@@ -1282,6 +1282,12 @@ final class VoiceSession extends ChangeNotifier {
       if (generation != _generation) return;
 
       step = 'connect_room';
+      DebugLog.instance.record(DebugEvent.voiceRoom,
+          step: switch (grant['rtc_provider']) {
+            'builtin' => 'provider_builtin',
+            'cinnamon' => 'provider_cinnamon',
+            _ => 'provider_unknown',
+          });
       final room = candidate = Room(
         roomOptions: RoomOptions(
           encryption: e2eeOptions,

@@ -4,18 +4,26 @@ import asyncio
 import os
 from datetime import UTC, datetime
 from importlib import import_module
+from types import SimpleNamespace
 from uuid import uuid4
 
 import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
+from fastapi import HTTPException
 from sqlalchemy import select, text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
+from sqlalchemy.schema import CreateTable
 
+from app.admin.auth import AdminPrincipal
 from app.db.base import Base
+from app.db.models import Attachment
+from app.media.digest_revocation import lock_asset_digest
+from app.media.tombstones import lock_media_tombstone_ref
+from app.safety import api, storage
 from app.safety.models import SafetyClientEvent
 from app.safety.service import record_client_event
 
@@ -37,7 +45,7 @@ async def safety_database():
     try:
         async with engine.begin() as connection:
             await connection.execute(
-                text("CREATE TABLE attachments (object_key varchar(512), variants jsonb)")
+                CreateTable(Attachment.__table__, include_foreign_key_constraints=[])
             )
             await connection.execute(
                 text(
@@ -154,6 +162,72 @@ async def test_database_enforces_completed_submission_calendar_year(safety_datab
         await connection.execute(
             insert, {"details": b"synthetic", "deadline": datetime(2025, 2, 28, 12, tzinfo=UTC)}
         )
+
+
+@pytest.mark.parametrize("busy_lock", ["ref", "row", "digest"])
+async def test_confirmation_yields_if_a_shared_copy_is_being_processed(safety_database, busy_lock):
+    from app.safety.models import ChildSafetyCase
+
+    settings = SimpleNamespace(domain="home.test", safety_evidence_key_bytes=bytes(32))
+    digest = "a" * 64
+    principal = AdminPrincipal(
+        SimpleNamespace(id=7, origin_domain=settings.domain),
+        frozenset(),
+        frozenset({"safety.manage"}),
+    )
+    async with AsyncSession(safety_database) as seed:
+        seed.add(
+            ChildSafetyCase(
+                id=42,
+                source="photodna",
+                attachment_ref="1@home.test",
+                details=storage.encrypt_metadata(settings, {}, "case:42"),
+            )
+        )
+        for identifier in (1, 2):
+            seed.add(
+                Attachment(
+                    id=identifier,
+                    origin_domain=settings.domain,
+                    uploader_id=8,
+                    uploader_domain=settings.domain,
+                    filename="synthetic.png",
+                    content_type="image/png",
+                    size=3,
+                    object_key="shared",
+                    content_sha256=digest,
+                )
+            )
+        await seed.commit()
+
+    async with AsyncSession(safety_database) as worker, AsyncSession(safety_database) as reviewer:
+        if busy_lock == "digest":
+            await lock_asset_digest(worker, digest)
+        elif busy_lock == "ref":
+            await lock_media_tombstone_ref(worker, 2, settings.domain)
+        else:
+            await worker.get(Attachment, (2, settings.domain), with_for_update=True)
+        async with asyncio.timeout(3):
+            with pytest.raises(HTTPException) as error:
+                await api.review_case(
+                    42,
+                    api.Review(decision="confirmed", reason="Verified"),
+                    principal,
+                    reviewer,
+                    settings,
+                    None,
+                    None,
+                )
+        assert error.value.status_code == 503
+        assert error.value.headers["Retry-After"] == "1"
+        # The worker can finish immediately and the whole case remains reviewable.
+        case = await worker.get(ChildSafetyCase, 42, with_for_update={"nowait": True})
+        assert case.status == "pending"
+        for identifier in (1, 2):
+            item = await worker.get(
+                Attachment, (identifier, settings.domain), with_for_update={"nowait": True}
+            )
+            assert item.deleted_at is None
 
 
 async def test_client_feed_serializes_recipient_commits(safety_database, wait_for_postgres_lock):

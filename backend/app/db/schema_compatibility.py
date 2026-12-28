@@ -1,5 +1,7 @@
 """Reject missing schema before a new process serves requests or consumes jobs."""
 
+import os
+
 from sqlalchemy import MetaData, text
 from sqlalchemy.ext.asyncio import AsyncConnection, AsyncEngine
 
@@ -38,4 +40,11 @@ async def assert_schema_compatible(engine: AsyncEngine) -> None:
     # so rolling upgrades and application rollback can share the same database.
     async with engine.begin() as connection:
         await connection.execute(text("SET LOCAL statement_timeout = '5s'"))
+        if expected := os.getenv("KAEDE_DEV_SCHEMA_HEAD"):
+            rows = await connection.scalars(text("SELECT version_num FROM alembic_version"))
+            revisions = list(rows)
+            if revisions != [expected]:
+                raise RuntimeError(
+                    f"Incompatible development database revisions {revisions}, expected {expected}"
+                )
         await check_schema(connection)

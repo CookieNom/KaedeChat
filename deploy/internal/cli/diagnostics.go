@@ -57,7 +57,7 @@ func (o *options) diagnostics(ctx context.Context, d *config.Deployment, cluster
 
 func serviceForRole(c *config.Config, role string) (string, error) {
 	switch role {
-	case "api", "gateway", "scheduler", "frontend", "caddy", "postgres", "dragonfly", "clamav", "garage", "meilisearch", "livekit", "prometheus", "grafana", "loki":
+	case "api", "gateway", "public", "scheduler", "frontend", "caddy", "postgres", "dragonfly", "clamav", "garage", "meilisearch", "livekit", "prometheus", "grafana", "loki":
 		return role, nil
 	case "photodna":
 		if c.Scanners["photodna"].Mode == "dedicated" {

@@ -1,3 +1,4 @@
+import asyncio
 import io
 import struct
 from datetime import UTC, datetime
@@ -10,7 +11,9 @@ import httpx
 import pytest
 from fastapi import HTTPException, Response
 from PIL import Image
+from sqlalchemy import update
 
+from app.api import channels, webhooks
 from app.api import media as media_api
 from app.api.channels import require_attachment_upload_channel
 from app.api.media import select_variant
@@ -19,7 +22,17 @@ from app.chat.payloads import guild_payload
 from app.chat.schemas import MessageCreate
 from app.core.settings import Settings
 from app.core.types import EntityRef
-from app.db.models import Attachment, Channel, Guild, Role, User
+from app.db.models import (
+    Attachment,
+    Channel,
+    DMConversation,
+    DMParticipant,
+    Guild,
+    Message,
+    Role,
+    User,
+    Webhook,
+)
 from app.media.jobs import image_derivatives_are_current
 from app.media.photodna import PhotoDNAInputRejected, inspect_image_for_photodna
 from app.media.processing import (
@@ -40,6 +53,7 @@ from app.media.storage import (
     media_url_origin,
     validate_media_url_origin,
 )
+from app.media.tombstones import lock_media_tombstone_ref
 
 
 def settings(**overrides: object) -> Settings:
@@ -716,6 +730,215 @@ async def test_user_asset_commit_updates_each_profile_image_kind(
     bind_asset.assert_awaited_once_with(
         session, attachment, f"user:alpha.localhost:{user.id}:{kind}"
     )
+
+
+async def test_banner_commit_during_media_processing(
+    media_sessions, wait_for_postgres_lock, monkeypatch
+) -> None:
+    sessions, domain = media_sessions
+    digest = "b" * 64
+    monkeypatch.setattr(media_api, "publish_dispatch", AsyncMock())
+    async with sessions.begin() as seed:
+        seed.add(
+            Attachment(
+                id=31,
+                origin_domain=domain,
+                uploader_id=20,
+                uploader_domain=domain,
+                purpose="banner",
+                filename="banner.png",
+                content_type="image/png",
+                size=128,
+                object_key=original_object_key(domain, 31),
+                finalized_at=datetime.now(UTC),
+            )
+        )
+
+    async with sessions() as api, sessions() as worker:
+        user = await api.get(User, (20, domain))
+        # Another profile edit lands after authentication.
+        await worker.execute(
+            update(User).where(User.origin_domain == domain).values(profile_version=2)
+        )
+        await worker.commit()
+        asset = await worker.get(Attachment, (31, domain), with_for_update=True)
+        asset.detected_content_type = "image/png"
+        asset.content_sha256 = digest
+        await worker.flush()
+        async with asyncio.TaskGroup() as group:
+            commit = group.create_task(
+                media_api.commit_user_asset(
+                    "banner",
+                    media_api.AssetCommitRequest(attachment_id="31"),
+                    Response(),
+                    SimpleNamespace(user=user),
+                    api,
+                    AsyncMock(),
+                    settings(domain=domain),
+                )
+            )
+            await wait_for_postgres_lock(api.bind, commit)
+            # A second write in this transaction rechecks the uploader FK.
+            asset.object_key = clean_object_key(domain, 31, digest)
+            asset.scan_status = "clean"
+            await worker.commit()
+        assert commit.result()["scan_status"] == "clean"
+        await worker.refresh(asset)
+        assert asset.asset_binding == f"user:{domain}:20:banner"
+        assert user.banner_hash == digest
+        assert user.profile_version == 3
+
+
+def _photo_message(domain: str, *, webhook: bool = False) -> Message:
+    return Message(
+        id=40,
+        origin_domain=domain,
+        channel_id=31,
+        channel_domain=domain,
+        author_id=20,
+        author_domain=domain,
+        content="photo",
+        webhook_id=32 if webhook else None,
+        webhook_domain=domain if webhook else None,
+    )
+
+
+def _photo_attachment(domain: str) -> Attachment:
+    return Attachment(
+        id=41,
+        origin_domain=domain,
+        message_id=40,
+        message_domain=domain,
+        uploader_id=20,
+        uploader_domain=domain,
+        filename="photo.png",
+        content_type="image/png",
+        size=128,
+        object_key=original_object_key(domain, 41),
+        finalized_at=datetime.now(UTC),
+        scan_status="clean",
+    )
+
+
+@pytest.mark.parametrize("webhook", [False, True], ids=["download", "webhook-scan"])
+async def test_edit_waits_for_media_before_locking_message(
+    media_channel_sessions, wait_for_postgres_lock, monkeypatch, webhook
+) -> None:
+    sessions, domain = media_channel_sessions
+    configured = settings(domain=domain)
+    token = new_webhook_token()
+    async with sessions.begin() as seed:
+        if webhook:
+            seed.add(
+                Webhook(
+                    id=32,
+                    guild_id=30,
+                    guild_domain=domain,
+                    channel_id=31,
+                    channel_domain=domain,
+                    name="incoming",
+                    creator_id=20,
+                    creator_domain=domain,
+                    token_hash=token_digest(token),
+                )
+            )
+            await seed.flush()
+        seed.add(_photo_message(domain, webhook=webhook))
+        await seed.flush()
+        seed.add(_photo_attachment(domain))
+    async with sessions() as api, sessions() as media:
+        if webhook:
+            monkeypatch.setattr(webhooks, "publish_dispatch", AsyncMock())
+            await lock_media_tombstone_ref(media, 41, domain)
+            asset = await media.get(Attachment, (41, domain), with_for_update=True)
+            asset.content_sha256 = "c" * 64
+            await media.flush()
+            request = webhooks.edit_webhook_message(
+                32,
+                token,
+                EntityRef("40"),
+                webhooks.WebhookMessageEdit(attachment_ids=["41"]),
+                with_components=False,
+                e2ee_device_id=None,
+                session=api,
+                settings=configured,
+                redis=AsyncMock(),
+            )
+        else:
+            monkeypatch.setattr(channels, "queue_guild_mutation", AsyncMock())
+            monkeypatch.setattr(channels, "wake_queued_guild_federation", AsyncMock())
+            monkeypatch.setattr(channels, "publish_channel_dispatch", AsyncMock())
+            await media.get(Attachment, (41, domain), with_for_update={"read": True})
+            redis = AsyncMock()
+            redis.get.return_value = str(
+                int(channels.Permission.VIEW_CHANNEL | channels.Permission.ATTACH_FILES)
+            )
+            request = channels.edit_message(
+                EntityRef("31"),
+                EntityRef("40"),
+                channels.MessageEdit(attachment_ids=["41"]),
+                SimpleNamespace(user=await api.get(User, (20, domain))),
+                api,
+                redis,
+                configured,
+            )
+        async with asyncio.TaskGroup() as group:
+            edit = group.create_task(request)
+            await wait_for_postgres_lock(api.bind, edit)
+            if webhook:
+                # Processing rechecks the message FK on its second write.
+                asset.object_key = clean_object_key(domain, 41, asset.content_sha256)
+            else:
+                # A download must recheck the message before minting a URL.
+                await media.get(
+                    Message, (40, domain), with_for_update={"read": True, "nowait": True}
+                )
+            await media.commit()
+        assert [item["id"] for item in edit.result()["attachments"]] == ["41"]
+
+
+async def test_dm_edit_removes_file_bound_by_concurrent_edit(
+    media_sessions, wait_for_postgres_lock, monkeypatch
+) -> None:
+    sessions, domain = media_sessions
+    configured = settings(domain=domain)
+    monkeypatch.setattr(channels, "queue_dm_authority_mutation", AsyncMock(return_value=set()))
+    monkeypatch.setattr(channels, "publish_dispatch", AsyncMock())
+    monkeypatch.setattr(channels, "enqueue_best_effort", AsyncMock())
+    async with sessions.begin() as seed:
+        seed.add(Channel(id=31, origin_domain=domain, type=1, created_floor_id=31))
+        seed.add(
+            DMConversation(id=31, origin_domain=domain, authority_domain=domain, pair_key="c" * 64)
+        )
+        await seed.flush()
+        seed.add(
+            DMParticipant(
+                conversation_id=31, conversation_domain=domain, user_id=20, user_domain=domain
+            )
+        )
+        seed.add(_photo_message(domain))
+    async with sessions() as first, sessions() as second:
+        user = await second.get(User, (20, domain))
+        access = await channels.load_channel_access(first, configured, user, EntityRef("31"))
+        await channels.lock_message_delete_access(first, configured, access)
+        await first.get(Message, (40, domain), with_for_update=True)
+        async with asyncio.TaskGroup() as group:
+            edit = group.create_task(
+                channels.edit_message(
+                    EntityRef("31"),
+                    EntityRef("40"),
+                    channels.MessageEdit(attachment_ids=[]),
+                    SimpleNamespace(user=user),
+                    second,
+                    AsyncMock(),
+                    configured,
+                )
+            )
+            await wait_for_postgres_lock(second.bind, edit)
+            first.add(_photo_attachment(domain))
+            await first.commit()
+        assert edit.result()["attachments"] == []
+        assert (await first.get(Attachment, (41, domain))).deleted_at is not None
 
 
 def test_missing_image_derivative_falls_back_to_scanned_original() -> None:

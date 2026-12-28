@@ -84,7 +84,10 @@ func (r *renderer) application() {
 			w.env = catalog.LegacyEnvironment(role, v)
 		}
 		env := w.env
-		if role == "api" && v["KAEDE_VENDOR_DIR"] != "" {
+		if role == "public" {
+			catalog.PublicEnvironment(env, v["KAEDE_GATEWAY_SECRET_KEY"], v["KAEDE_AFFILIATE_CREDENTIALS"])
+		}
+		if (role == "api" || role == "public") && v["KAEDE_VENDOR_DIR"] != "" {
 			env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
 			w.mounts = append(w.mounts, host("extensions", "/opt/kaede/extensions", v["KAEDE_VENDOR_DIR"], "Directory"))
 		}
@@ -93,15 +96,19 @@ func (r *renderer) application() {
 			r.sdk(&w)
 		}
 		switch role {
-		case "api", "gateway":
+		case "api", "gateway", "public":
 			module, size, port := "app.main:app", "1048576", 8000
 			if role == "gateway" {
 				module, size, port = "app.gateway:app", "65536", 8001
+			} else if role == "public" {
+				module, size, port = "app.public_app:app", "65536", 8002
 			}
 			w.ports = []int{port}
 			w.command = []string{"uvicorn", module, "--host", "0.0.0.0", "--port", strconv.Itoa(port), "--no-access-log", "--ws-max-size", size, "--timeout-graceful-shutdown", "60"}
 			if reload {
 				w.command = append(w.command, "--reload")
+			} else if role == "public" {
+				w.command = append(w.command, "--workers", "1")
 			} else if role == "api" {
 				w.command = append(w.command, "--workers", r.value("KAEDE_API_WORKERS", "4"))
 			}
@@ -127,7 +134,9 @@ func (r *renderer) application() {
 				workerProbe = []string{"python", "-m", "app.core.worker_probe", workers}
 			}
 			w.command = []string{"taskiq", "worker", "app.tasks:broker", "--workers", workers, "--max-async-tasks", "8", "--max-prefetch", "2"}
-			if reload {
+			if r.snapshot == nil && (r.Setup == nil || r.setupRoles["public"] != nil) {
+				w.command = []string{"python", "-m", "app.core.worker_start"}
+			} else if reload {
 				w.command = append(w.command, "--reload")
 			}
 		case "migrate":
@@ -144,6 +153,11 @@ func (r *renderer) application() {
 			w.command = []string{"python", "-m", "app.media.init_buckets"}
 		}
 		obj := r.add(w)
+		if role == "worker" && r.snapshot == nil && (r.Setup == nil || r.setupRoles["public"] != nil) {
+			for name, failures := range map[string]int{"readinessProbe": 1, "startupProbe": 30, "livenessProbe": 6} {
+				obj.container[name] = object{"exec": object{"command": []string{"python", "-c", "import os,time,sys; path='/tmp/kaede-worker-ready'; sys.exit(not os.path.isfile(path) or time.time()-os.stat(path).st_mtime >= 12)"}}, "periodSeconds": 4, "timeoutSeconds": 2, "failureThreshold": failures}
+			}
+		}
 		if workerProbe != nil {
 			obj.container["readinessProbe"] = object{"exec": object{"command": workerProbe}, "periodSeconds": 5, "timeoutSeconds": 5, "failureThreshold": 2}
 		}
@@ -157,6 +171,9 @@ func (r *renderer) application() {
 			obj.spec["replicas"] = pool.Replicas
 		}
 		if role == "worker" && !r.Development {
+			if r.snapshot == nil && (r.Setup == nil || r.setupRoles["public"] != nil) {
+				obj.spec["replicas"] = 2
+			}
 			obj.container["resources"] = object{"requests": object{"cpu": "500m", "memory": "1Gi"}, "limits": object{"cpu": "4", "memory": "4Gi"}}
 			if placement := pool.Placement; placement != nil {
 				if len(placement.NodeSelector) > 0 {

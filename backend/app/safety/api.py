@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 from pydantic import Field, field_validator
 from redis.asyncio import Redis
 from sqlalchemy import select
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.admin.auth import AdminPrincipal, require_admin
@@ -294,17 +295,27 @@ async def review_case(
         ):
             raise HTTPException(status_code=409, detail={"code": "SAFETY_SUBJECT_UNVERIFIED"})
         principal.require("users.manage")
-    from app.safety.enforcement import apply_case_review, finalize_case_review
+    from app.safety.enforcement import ReviewBusy, apply_case_review, finalize_case_review
 
-    await apply_case_review(
-        session,
-        settings,
-        case,
-        payload.decision,
-        principal,
-        redis,
-        suspend_account=payload.suspend_account,
-    )
+    try:
+        await apply_case_review(
+            session,
+            settings,
+            case,
+            payload.decision,
+            principal,
+            redis,
+            suspend_account=payload.suspend_account,
+        )
+    except (ReviewBusy, DBAPIError) as exc:
+        if isinstance(exc, DBAPIError) and getattr(exc.orig, "sqlstate", None) != "55P03":
+            raise
+        await session.rollback()
+        raise HTTPException(
+            status_code=503,
+            detail={"code": "SAFETY_REVIEW_BUSY", "retry_after_ms": 1_000},
+            headers={"Retry-After": "1"},
+        ) from exc
     case.status = payload.decision
     case.reviewed_at = datetime.now(UTC)
     case.reviewed_by = actor_ref(principal)

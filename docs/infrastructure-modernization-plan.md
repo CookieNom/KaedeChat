@@ -1076,7 +1076,7 @@ trusted load balancer with PROXY protocol. An unsafe combination is rejected.
 |---|---|
 | Forwarding | The public hop discards untrusted forwarding and Kaede headers and supplies one client IP. Only authenticated internal hops may forward it. Exercise [HTTP and WebSocket address resolution](../backend/app/core/proxy.py#L20-L48) with direct, spoofed, proxied and multi-node traffic. |
 | Isolation | Restrict internal Caddy to the gateway. Keep edge credentials in Secrets and out of route objects. Test a Secret-backed authenticated hop or mutual TLS before retiring the existing edge secret. Keep the independent API proxy credential. |
-| Limits | Match [nginx limits](../deploy/nginx/kaede.conf.example#L20-L32) for user and bot gateways, federation links, LiveKit and media, including connection counts, request bodies and timeouts. [Envoy local limits](https://gateway.envoyproxy.io/docs/tasks/traffic/local-rate-limit/) apply per replica. Measure aggregate behavior under scaling and reconnect load. |
+| Limits | Match [nginx limits](../deploy/nginx/kaede.conf.example#L20-L38) for user and bot gateways, federation links, LiveKit, media, and [public forum pages and media](#host-nginx-configuration), including connection counts, request bodies and timeouts. [Envoy local limits](https://gateway.envoyproxy.io/docs/tasks/traffic/local-rate-limit/) apply per replica. Measure aggregate behavior under scaling and reconnect load. |
 | Media and privacy | Preserve [media authorization](../deploy/Caddyfile#L76-L120), private evidence denial, CORS, presigned upload behavior, push routes, security headers and query-free credential-safe logs. Test denied reads and revoked access. |
 | Readiness | Route `/health/ready` to the API before the SPA fallback. Verify status and response body through the public edge. An unavailable API with a healthy frontend must fail the probe. |
 | Connections | Test WebSocket idle and stream timeouts against heartbeats. Drain existing connections on rollout. Check resume with retained sessions and fresh identification after state loss. |
@@ -1088,6 +1088,30 @@ shared Redis-compatible state, and each room must fit on one node. Dragonfly
 is an option for that state only once its compatibility and isolation are
 verified. Call interruption during media node loss is measured separately from
 API readiness.
+
+### Host nginx configuration
+
+If `kaedectl` generates or updates host nginx configuration, as `setup.sh`
+does today, the result must include:
+
+- **Public forum routes.** Carry over the `/media/public/` and public page
+  locations from the [nginx template](../deploy/nginx/kaede.conf.example),
+  with their own connection and request limit zones. Public media streams
+  without buffering to disk.
+- **Real visitor addresses.** When Cloudflare proxies the instance, add
+  `set_real_ip_from` for each [published range](https://www.cloudflare.com/ips/)
+  and `real_ip_header CF-Connecting-IP`. The template has these commented
+  out, so `kaedectl` must enable them. Without them, visitors arriving
+  through the same Cloudflare server share one limit. Leave them out for
+  instances that aren't behind Cloudflare, never trust a wider range, and
+  provide a way to refresh the list.
+
+Installations that keep a hand-managed nginx file need the same additions.
+Adoption should report any that are missing and show the change without
+revealing the edge secret. Before reloading, back up the file and run
+`nginx -t`, and restore the original if the test or reload fails.
+
+The [operator guide](operator.md#public-forums) covers the manual setup.
 
 ### Address allocation
 

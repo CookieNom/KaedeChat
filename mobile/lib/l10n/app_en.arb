@@ -9606,5 +9606,67 @@
   "privacy_apply_existing_servers": "Apply to Existing Servers",
   "privacy_apply_existing_servers_hint": "Update every server you are currently in to match this setting.",
   "privacy_only_new_servers": "Only New Servers",
-  "privacy_only_new_servers_hint": "Keep your current per-server settings unchanged."
+  "privacy_only_new_servers_hint": "Keep your current per-server settings unchanged.",
+  "public_forum_notice": "Anyone on the internet can read this forum",
+  "public_forum_ineligible": "Your posts here are only visible to members.",
+  "public_forum_members_only": "Members only",
+  "public_forum_members_only_detail": "People outside this server can’t read this post or its replies.",
+  "public_forum_confirm_title": "Your posts here will be public",
+  "public_forum_confirm_body": "Anyone on the internet can read your posts and replies in this forum, even without an account.",
+  "public_forum_name": "Public name",
+  "public_forum_name_helper": "Leave this blank to use your display name, {name}.",
+  "@public_forum_name_helper": {
+    "placeholders": {
+      "name": {
+        "type": "String"
+      }
+    }
+  },
+  "public_forum_indexed": "Search engines can list this forum.",
+  "public_forum_not_indexed": "Search engines are asked not to list this forum.",
+  "public_forum_shopping": "Shopping links are allowed. This site may earn money from them.",
+  "public_forum_no_shopping": "Shopping links are not used.",
+  "public_forum_confirm_withdraw": "You can take your posts down later from My public posts in Settings. Copies on other sites may remain.",
+  "public_forum_confirm_action": "Confirm and continue",
+  "public_forum_confirm_failed": "Could not save your confirmation.",
+  "public_forum_changed": "This forum’s settings changed. Check the details and confirm again.",
+  "public_forum_retry_to_confirm": "This forum is public. Tap Retry to check the details before posting.",
+  "public_forum_edit_reminder": "This forum is public. Your changes will show on the public page.",
+  "public_posts_title": "My public posts",
+  "public_posts_subtitle": "See and take down posts that anyone can read",
+  "public_posts_description": "Anyone on the internet can read these. When you take one down, server members can still see it.",
+  "public_posts_empty": "You don’t have any public posts.",
+  "public_posts_failed": "Could not load your public posts.",
+  "public_posts_reply_to": "Reply to {title}",
+  "@public_posts_reply_to": {
+    "placeholders": {
+      "title": {
+        "type": "String"
+      }
+    }
+  },
+  "public_posts_location": "{forum} in {guild}",
+  "@public_posts_location": {
+    "placeholders": {
+      "forum": {
+        "type": "String"
+      },
+      "guild": {
+        "type": "String"
+      }
+    }
+  },
+  "public_posts_hidden": "Not currently shown to the public",
+  "public_posts_view": "View public page",
+  "public_posts_view_failed": "Could not open the public page.",
+  "public_posts_withdraw": "Take down",
+  "public_posts_withdraw_title": "Take down this public post?",
+  "public_posts_withdraw_topic_body": "The post and its replies will no longer be public. Server members can still read them. You can’t make them public again.",
+  "public_posts_withdraw_reply_body": "This reply will no longer be public. Server members can still read it. You can’t make it public again.",
+  "public_posts_withdraw_all": "Take down all",
+  "public_posts_withdraw_all_title": "Take down all your public posts?",
+  "public_posts_withdraw_all_body": "None of your posts and replies will be public anymore. Server members can still read them. You can’t make them public again.",
+  "public_posts_withdrawn": "Your post is no longer public.",
+  "public_posts_withdrawn_all": "Your posts are no longer public.",
+  "public_posts_withdraw_failed": "Could not take that down."
 }

@@ -24,7 +24,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: ${{ fromJSON(inputs.experiment == 'sccache' && '["ubuntu-24.04","windows-2025","macos-15-intel"]' || '["macos-26"]') }}
+        os: ${{ fromJSON(inputs.experiment == 'sccache' && '["ubuntu-24.04","windows-2025","kaede-mac"]' || '["kaede-mac"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:

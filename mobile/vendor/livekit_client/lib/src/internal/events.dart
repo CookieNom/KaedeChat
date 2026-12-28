@@ -239,6 +239,7 @@ class EngineFullRestartingEvent with InternalEvent, EngineEvent {
 class EngineAttemptReconnectEvent with InternalEvent, EngineEvent {
   int attempt;
   int maxAttempts;
+
   /// SDK disconnect category only. Never includes signaling payloads.
   final String? reason;
   int nextRetryDelaysInMs;
@@ -345,8 +346,10 @@ class SignalOfferEvent with SignalEvent, InternalEvent {
 @internal
 class SignalAnswerEvent with SignalEvent, InternalEvent {
   final rtc.RTCSessionDescription sd;
+  final int offerId;
   const SignalAnswerEvent({
     required this.sd,
+    this.offerId = 0,
   });
 
   @override

@@ -170,7 +170,7 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 				t.Fatal(result.Workers)
 			}
 			db := result.Database
-			if db == nil || profile == "production" && (db.WebTotal != 28 || db.WithSurge != 52) || profile == "community" && (db.WebTotal != 30 || db.WithSurge != 30) {
+			if db == nil || profile == "production" && (db.WebTotal != 33 || db.WithSurge != 62) || profile == "community" && (db.WebTotal != 45 || db.WithSurge != 45) {
 				t.Fatal("unexpected web pool estimate", db)
 			}
 			worker := result.Workers[0]

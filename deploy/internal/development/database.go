@@ -232,7 +232,7 @@ func (k kube) migrate(ns, source string, db []object) error {
 		}
 	}
 	idle := func() error {
-		running, err := k.output("-n", ns, "get", "pods", "-l", "app in (api,gateway,worker,scheduler,migrate)", "--field-selector=status.phase!=Succeeded,status.phase!=Failed", "-o", "name")
+		running, err := k.output("-n", ns, "get", "pods", "-l", "app in (api,gateway,public,worker,scheduler,migrate)", "--field-selector=status.phase!=Succeeded,status.phase!=Failed", "-o", "name")
 		if err != nil || running != "" {
 			return errors.New("scale down application writers and wait for active pods to terminate")
 		}

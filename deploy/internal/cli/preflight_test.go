@@ -25,7 +25,7 @@ func TestBackendPreflight(t *testing.T) {
 		t.Run(profile, func(t *testing.T) {
 			d := t.TempDir()
 			path := filepath.Join(d, "kaede.yaml")
-			roles := []string{"preflight", "api", "gateway", "worker", "scheduler", "migrate", "storage-init"}
+			roles := []string{"preflight", "api", "gateway", "public", "worker", "scheduler", "migrate", "storage-init"}
 			if profile == "restore-s3" {
 				roles = []string{"preflight", "storage-init"}
 				source, err := config.New("community", "chat.example.org")
@@ -87,6 +87,13 @@ func TestBackendPreflight(t *testing.T) {
 					env, _, err := catalog.RoleEnvironment(role, s.Config.Settings, s.Config.Credentials)
 					if err != nil {
 						t.Fatal(err)
+					}
+					if role == "public" {
+						key := s.Secrets[s.Config.Credentials["KAEDE_GATEWAY_SECRET_KEY"]]
+						catalog.PublicEnvironment(env, key, `{"uk":{"provider":"awin","publisher_id":"123","token":"private-token"}}`)
+						if env["KAEDE_SECRET_KEY"] == key || env["KAEDE_SECRET_KEY_FILE"] != "" || strings.Contains(env["KAEDE_AFFILIATE_CREDENTIALS"], "private-token") {
+							t.Fatal("private credential shared with public service")
+						}
 					}
 					if profile == "production" && (role == "api" || role == "gateway") {
 						prefix := "KAEDE_" + strings.ToUpper(role) + "_DB_"

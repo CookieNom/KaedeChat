@@ -350,12 +350,18 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
   }
 
   @internal
-  Future<void> negotiate({bool? iceRestart}) async {
-    if (publisher == null) {
+  Future<void> negotiate({bool? iceRestart, bool waitForAnswer = false}) async {
+    final transport = publisher;
+    if (transport == null) {
+      if (waitForAnswer) throw NegotiationError('Publisher closed');
       return;
     }
     _hasPublished = true;
-    publisher!.negotiate(null);
+    if (waitForAnswer) {
+      await transport.negotiateAndWaitForAnswer();
+    } else {
+      transport.negotiate(null);
+    }
   }
 
   Future<void> _onPublisherNegotiationError(Object error) async {
@@ -707,9 +713,11 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
     void reportStep(NegotiationStep step) => events.emit(NegotiationStepEvent(step));
     publisher?.onNegotiationStep = reportStep;
     subscriber?.onNegotiationStep = reportStep;
-    publisher?.onOffer = (offer) {
+    publisher?.onOffer = (offer, offerId) {
       logger.fine('publisher onOffer');
-      signalClient.sendOffer(offer);
+      if (!signalClient.sendOffer(offer, offerId: offerId)) {
+        throw NegotiationError('Publisher offer could not be sent');
+      }
     };
 
     publisher?.onNegotiationError = _onPublisherNegotiationError;
@@ -1580,7 +1588,7 @@ class Engine extends Disposable with EventsEmittable<EngineEvent> {
       }
       logger.fine('received answer (type: ${event.sd.type})');
       logger.finer('sdp: ${event.sd.sdp}');
-      await publisher!.setRemoteDescription(event.sd);
+      await publisher!.setRemoteDescription(event.sd, offerId: event.offerId);
     })
     ..on<SignalTrickleEvent>((event) async {
       if (publisher == null || subscriber == null) {

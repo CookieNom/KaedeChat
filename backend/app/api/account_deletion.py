@@ -29,6 +29,7 @@ from app.core.settings import Settings, get_settings
 from app.core.task_wake import enqueue_best_effort
 from app.db.bot_models import BotApplication, DeveloperTeam, DeveloperTeamMember
 from app.db.models import Guild, User
+from app.public.service import withdraw_author
 
 router = APIRouter(tags=["users"])
 
@@ -137,6 +138,7 @@ async def request_deletion(
         )
     now = datetime.now(UTC)
     user.content_deletion = {"status": "pending", "before": now.isoformat(), "remote_failures": 0}
+    await withdraw_author(session, user, erase=True)
     if delete_account:
         from app.safety.service import snapshot_subject_before_deletion
 

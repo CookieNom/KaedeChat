@@ -1,6 +1,8 @@
 // Tests exercise the SDK event hooks used by native publishing.
 // ignore_for_file: invalid_use_of_internal_member
 
+import 'dart:async';
+
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_webrtc/flutter_webrtc.dart' as rtc;
@@ -151,6 +153,26 @@ void main() {
       calls.clear();
       await manager.setKeyIndex(4, participantIdentity: 'alice');
       expect(calls, isEmpty);
+
+      // A reconnect can close the native peer before a new sender is published.
+      await manager.addRtpSender(
+          sender: backup, identity: 'alice', sid: 'pending');
+      calls.clear();
+      final closing = Completer<void>();
+      final discard = manager.discardUnpublishedSender(
+          sender: backup,
+          identity: 'alice',
+          sid: 'pending',
+          peerClosing: closing.future);
+      await Future<void>.delayed(Duration.zero);
+      expect(calls, isEmpty);
+      closing.complete();
+      await discard;
+      expect(calls.single.method, 'frameCryptorDispose');
+      calls.clear();
+      await manager.setKeyIndex(5, participantIdentity: 'alice');
+      expect(calls, isEmpty);
+
       // Native cryptor setup failures detach the media before any later negotiation.
       messenger.setMockMethodCallHandler(channel, (call) async {
         throw PlatformException(code: 'cryptor-unavailable');

@@ -31,6 +31,7 @@
     guildMembers = [],
     availableTags = [],
     customEmojis = [],
+    isPublic = false,
     onMembership,
     onNotifications,
     onRename,
@@ -63,6 +64,7 @@
     guildMembers?: GuildMemberSummary[];
     availableTags?: ForumTag[];
     customEmojis?: CustomEmojiOption[];
+    isPublic?: boolean;
     onMembership: (joined: boolean) => Promise<void> | void;
     onNotifications: (
       level: NonNullable<ThreadMember['notification_level']>
@@ -431,6 +433,7 @@
             {$t('ui_value0_name_e746c221', { value0: String(forumPost ? 'Post' : 'Thread') })}
             <input bind:value={renameName} maxlength="100" required disabled={busy} />
           </label>
+          {#if isPublic}<p>{$t('public_forum_edit_reminder')}</p>{/if}
           <footer>
             <button type="button" disabled={busy} onclick={() => (renameOpen = false)}>
               {$t('ui_cancel_19766ed6')}

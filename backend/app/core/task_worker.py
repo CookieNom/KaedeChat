@@ -191,7 +191,7 @@ class WorkerBroker(RedisStreamBroker):
         if not self.ready_check():
             raise RuntimeError("worker lease or video poller unavailable")
 
-    async def listen(self) -> AsyncGenerator[AckableMessage, None]:
+    async def _listen_streams(self) -> AsyncGenerator[AckableMessage, None]:
         if not self.streams:
             # Video-only processes own the PostgreSQL poll loop.
             while True:
@@ -239,6 +239,29 @@ class WorkerBroker(RedisStreamBroker):
                         yield AckableMessage(
                             data=values[b"data"], ack=self._ack_generator(identifier, stream)
                         )
+
+    async def listen(self) -> AsyncGenerator[AckableMessage, None]:
+        # The receiver calls listen only after broker startup, including schema
+        # checks, Snowflake acquisition and consumer-group initialization.
+        if not self.is_worker_process or os.getenv("KAEDE_WORKER_START_READY") != "1":
+            async for message in self._listen_streams():
+                yield message
+            return
+
+        from app.core.worker_start import READY
+
+        async def heartbeat() -> None:
+            while True:
+                READY.touch()
+                await asyncio.sleep(3)
+
+        pulse = asyncio.create_task(heartbeat())
+        try:
+            async for message in self._listen_streams():
+                yield message
+        finally:
+            pulse.cancel()
+            READY.unlink(missing_ok=True)
 
     def _ack_generator(self, id: str, queue_name: str) -> Callable[[], Awaitable[None]]:
         async def acknowledge() -> None:

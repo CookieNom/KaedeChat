@@ -2,58 +2,118 @@
 
 ## Local cluster
 
-Use a separate checkout for development. You need Docker with Buildx, Git,
-Make, Python 3.11+, Go 1.22+ with toolchain downloads enabled or Go 1.26.12,
-and a Linux systemd user session for background Tilt. Source builds use
-Go 1.26.12. `make dev` builds this checkout's `kaedectl` automatically. You
-don't need host K3s or the production setup wizard. From that checkout, run:
+Development needs Docker with Buildx, Git, Make, Python 3.11+, Go 1.22+ with toolchain downloads and a Linux
+systemd user session. Run `make tools` once per worktree. You can use the
+same checkout for different branches.
 
 ```sh
-make tools
-make dev                 # start in background, using .env when present
-make dev-logs            # follow logs; Ctrl-C stops following only
-make dev-down           # keeps persistent data
-make dev-federation     # opt-in, separate alpha/beta cluster
+make dev                  # create or resume, then start background Tilt
+make dev-logs             # follow builds, migration output and rollout status
+make dev-status
+make dev-down             # stop Tilt and the node, preserving data
+make dev-federation       # separate alpha/beta cluster
+make dev-federation-logs
 make dev-federation-down
-make dev-federation-logs # follow alpha/beta logs
 ```
 
-Without `.env`, development uses disposable test credentials and local Garage,
-with voice, search, scanning, and monitoring off. With `.env`, enabled
-features stay on, but API and gateway concurrency drops to one. Never point a
-development environment at production databases or writable production S3
-buckets.
+`main` has a persistent default node per clone. Feature environments use
+the common Git directory, branch and worktree path. Detached checkouts use
+the commit. Checking out a branch alone creates nothing. Run `make dev`
+after switching branches. Tilt binds to the original environment and checks
+the checkout before deploying. For an interactive session use
+`python3 deploy/kubernetes/dev.py up --foreground`.
 
-Each checkout gets its own k3d cluster. Background Tilt runs as a systemd user
-service, so builds continue after the command returns; it doesn't start at
-boot. To run in the foreground instead:
+The startup output shows the loopback URLs, Tilt port and private kubeconfig.
+Main prefers `http://dev.localhost:28081`. Feature URLs include an environment
+suffix so browser cookies stay separate. The API uses the next port and beta
+adds 100 to both ports. Set `DEV_HTTP_PORT`, `TILT_PORT` or `DEV_SUBNET`
+(an unused private /28 for Docker) before first creation to override allocation.
+The Kubernetes API also binds to loopback. Never publish development credentials.
+
+PostgreSQL, Dragonfly, Garage, credentials and persistent volumes are private
+to each instance. The host Docker cache and content-tagged builds can be reused.
+A development `.env` can supply legal text, landing page, log level and E2EE
+activation settings, plus search and scanning switches on main. Operator
+credentials, production settings, external storage, voice and monitoring are
+excluded. Set `ENV_FILE` on `make dev` to choose a development file.
+
+## Environment lifecycle
 
 ```sh
-make kaedectl-dev
-PATH="$PWD/.kaede-tools/bin:$PATH" python3 deploy/kubernetes/dev.py up --foreground --env-file .env
+make dev-list
+make dev-pin              # exempt this environment until make dev-unpin
+make dev-preview          # show cleanup decisions without stopping anything
+make dev-cleanup          # apply the same rules as the timer
+make dev-restart NAME=kaede-local-...  # restart a listed node
+python3 deploy/kubernetes/dev.py lease -- kubectl -n kaede-dev get pods
 ```
 
-`make dev-down` frees the cluster's CPU and RAM. Don't delete the cluster or
-use `tilt down` to stop it, because either can delete persistent data.
+`dev-start`, `dev-stop` and `dev-restart` control nodes. Use `make dev` to
+start watching files again. Status, pin and node commands accept `NAME`
+from the list. The underlying `python3 deploy/kubernetes/dev.py` commands
+also accept `--federation` or `--name`. To permanently discard one environment,
+back up anything you need first, then run
+`python3 deploy/kubernetes/dev.py delete --name kaede-local-...`.
+Explicit deletion also works on pinned environments and main.
 
-The single-instance edge is `http://dev.localhost:28081`. An existing `.env`
-uses its configured domain and `KAEDE_CADDY_HOST_PORT` with host nginx.
-Alpha and beta use `http://alpha.localhost:28081` and
-`http://beta.localhost:28181`. Set `DEV_HTTP_PORT` before the cluster is first
-created to change the host port. Browser loopback HTTP is fine locally; to
-test from another device, put host nginx with a trusted certificate in front
-and set the development `.env` public URLs to match. Changing a cluster's
-published ports or host mounts means recreating its node, so export its data
-before deleting the cluster.
+The first start installs a systemd user timer named `kaede-clean-*.timer`.
+It runs while the user manager is active. Its script, registration records,
+credentials and kubeconfigs live under `~/.local/state/kaede/`. Keep these
+private and intact. Cleanup skips main, pinned environments and leased
+operations. It stops idle feature nodes after two hours and removes them
+with their private data after seven days. Deleted local branches and branches
+merged into local main qualify for deletion after the two-hour idle period.
+Keep main current and pin any data you want to keep longer.
 
-Default development needs no CA. The federation TLS acceptance checks
-generate a temporary CA inside their disposable cluster and never install it
-into your host trust store. The k3d API and HTTP publications bind loopback,
-k3d passes the `KubeletInUserNamespace` flag to its node, and dev pod and
-service CIDRs don't overlap the host K3s defaults. Host nginx stays outside
-both clusters.
+| Variable | Default | Effect |
+| --- | --- | --- |
+| `DEV_CHECK_MINUTES` | 15 | Timer interval for this clone |
+| `DEV_IDLE_SECONDS` | 7200 | Idle stop and retired branch cleanup |
+| `DEV_EXPIRE_SECONDS` | 604800 | Idle deletion |
+| `DEV_MAX_RUNNING` | 3 | Concurrent feature nodes per clone, 0 for unlimited |
+| `DEV_LRU_SECONDS` | 900 | Minimum inactivity before capacity eviction |
+| `DEV_CPUS`, `DEV_MEMORY` | 4, 6g | Docker limits per feature node |
+
+Export overrides before starting a node. The timer reads saved idle and
+expiry thresholds. At capacity, the least recently used eligible node stops
+and retains its data. If all candidates are busy or protected, startup fails.
+
+Activity includes deployment, tests run via `lease -- COMMAND ...`, new
+connections and established sessions on published HTTP and API ports.
+Internal probes, scheduled jobs and worker traffic do not keep nodes alive.
+Wrap long operations such as port forwarding and test suites in a lease.
+Shared test leases and exclusive deployment locks are released by the OS
+when their processes exit. The existing `make test` and acceptance commands
+use independent disposable clusters outside this registry.
+
+## Failed deployments and recovery
+
+Tilt rebuilds from the Docker cache on changes. Each deployment checks
+PostgreSQL against the target Alembic chain and recorded ancestry. All
+migration and storage jobs must succeed before application rollout.
+Workers can take over a minute to become ready while acquiring their ID.
+Inspect logs with `make dev-logs` and use the printed kubeconfig for kubectl.
+
+If preflight reports an unknown revision, missing parent or divergent heads,
+pin the environment and check the reported branch and revision. Restore
+the matching files or switch back to the owning branch. For a fresh feature
+database use another worktree. If PostgreSQL is unavailable, check its pod
+and volume before retrying. Fix the cause and rerun with
+`python3 deploy/kubernetes/dev.py deploy` or trigger the Tilt resource.
+The tooling never stamps, downgrades or resets a database to recover.
+
+Legacy checkout clusters and unverified resources are left alone. Keep their
+old kubeconfigs for backup and recovery. If ownership validation fails, verify
+the Docker context, node identity and registry before making changes.
+`make dev-prune` and `make dev-federation-prune` remove unused Kaede build
+images from the selected verified node. Older ReplicaSets may need a rebuild.
 
 ## Optional development CloudNativePG
+
+The checkout-scoped launcher retains the older node identity. Use
+`CHECKOUT_DEV=1` to manage existing checkout nodes, or `CNPG=1` for
+CloudNativePG, including on log, prune and stop commands. These nodes are
+separate from branch environments and their automatic cleanup.
 
 Development continues to use the PostgreSQL StatefulSet by default while
 live Tilt qualification is pending. For a fresh isolated checkout run
@@ -68,19 +128,19 @@ scaling down writers. Run these commands from the checkout root.
 
 ```sh
 make tools CNPG=1
-make dev-down
-make dev-cluster
+make dev-down CHECKOUT_DEV=1
+make dev-cluster CHECKOUT_DEV=1
 export PATH="$PWD/.kaede-tools/bin:$PATH" KUBECONFIG="$PWD/.kaede-dev-kubeconfig"
 kaedectl dev metadata
 kubectl config current-context
 # Continue only if the contexts match.
-kubectl -n kaede-dev scale deployment api gateway worker scheduler --replicas=0
+kubectl -n kaede-dev scale deployment api gateway public worker scheduler --replicas=0
 kaedectl dev migrate-db --namespace kaede-dev --env-file .env --yes
 make dev CNPG=1
 ```
 
-For the pair use `make dev-federation-down` and
-`python3 deploy/kubernetes/dev.py cluster --federation` with the tools on
+For the pair use `make dev-federation-down CHECKOUT_DEV=1` and
+`python3 deploy/kubernetes/dev_checkout.py cluster --federation` with the tools on
 PATH. Select `.kaede-federation-kubeconfig`, add `--federation` to both
 `kaedectl dev` calls, and repeat the scale and migration steps for
 `kaede-alpha` and `kaede-beta` before restarting the pair.
@@ -92,17 +152,6 @@ StatefulSet and volume. Tilt scales the old database to zero after migration.
 On interruption inspect both targets before resuming. Avoid deleting either
 database. To check Tilt resource dependencies without starting a cluster,
 run `python3 deploy/tests/tilt_graph.py` after `make tools kaedectl-dev`.
-
-## Reclaiming disk space
-
-Run `make dev-prune` (or `make dev-federation-prune`) while the dev cluster is
-running and Tilt is idle. It runs `crictl rmi --prune` inside this checkout's
-dev node, which removes every unused containerd image there, including old
-`tilt-build-*` images. Images in use by containers are kept. Dev Deployments
-keep two old ReplicaSets, but that doesn't keep their images, so rebuild with
-Tilt rather than rolling back to a pruned image. Production, host Docker
-images, and persistent data aren't touched. Never delete containerd or
-overlay2 files by hand.
 
 ## Pre-commit hooks
 
@@ -176,6 +225,61 @@ ignores. Invalid configuration and scanner errors always fail.
 Lockfile tooling runs as the invoking UID/GID. Native client build
 requirements are in the [desktop](../desktop/README.md) and
 [mobile](../mobile/README.md) READMEs.
+
+## Writing migrations for automatic updates
+
+Run `make migration-safety` to check local migration changes against `HEAD`,
+including untracked files. Use `make migration-safety BASE=origin/main` to
+include commits on your branch. This runs the deployment checker without a
+database or cluster. It exits nonzero if maintenance is needed. CI reports a
+warning on pull requests and pushes to main so intentional maintenance can
+still ship. Production checks every revision since the last successful deploy.
+
+Use ordinary Alembic calls with literal arguments in `upgrade()`. The checker
+reads the source without running it. Helpers, loops, computed SQL and edits
+to deployed revisions require maintenance. Create indexes and seed a singleton
+in the same revision as the new table. The recognized seed form is
+`op.execute("INSERT INTO site (id) VALUES (1)")`. On existing tables, add
+nullable columns or use constant defaults.
+
+For a check on a new nullable column with no default, quote the column name
+and use a simple comparison with a number or boolean. Old writers leave it
+null, which passes the check.
+
+```python
+op.add_column("items", sa.Column("weight", sa.Integer(), nullable=True))
+op.create_check_constraint(
+    op.f("ck_items_weight"), "items", '"weight" >= 0', postgresql_not_valid=True
+)
+```
+
+Validate in a separate revision so the table scan runs after the first
+transaction releases its locks. Make this the only operation in `upgrade()`.
+
+```python
+op.execute("ALTER TABLE items VALIDATE CONSTRAINT ck_items_weight")
+```
+
+### Reviewing changes that affect existing writes
+
+For a replacement check, add it under a new name with `postgresql_not_valid=True`
+while the old one remains. Validate it separately. In a third revision, call
+`op.drop_constraint(op.f("old_name"), "items", type_="check")` followed by
+`op.execute("ALTER TABLE items RENAME CONSTRAINT new_name TO old_name")`.
+The first and last revisions need review. PostgreSQL enforces new checks
+immediately on inserts and updates, even before validation.
+
+For triggers, put each literal `CREATE FUNCTION` and `CREATE TRIGGER ... AFTER`
+in its own reviewed revision using `op.execute`. Check that the previous app
+can still write, read and roll back at each stage. Keep new data formats and
+publication features disabled through the rollback window.
+
+After review, record each eligible revision ID and its file's SHA-256
+(`sha256sum backend/migrations/versions/<file>.py` on Linux with LF endings)
+in [`REVIEWED_STAGES`](../deploy/kubernetes/migration_safety.py) with a comment
+explaining compatibility. Changing the file invalidates the review. Only the
+recognized stages qualify. For examples, see the
+[migration safety tests](../deploy/tests/test_migration_safety.py).
 
 ## Acceptance checks
 

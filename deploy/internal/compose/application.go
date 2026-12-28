@@ -52,7 +52,7 @@ func (b *builder) application() {
 		b.values["KAEDE_PHOTODNA_SCANNER_URL"] = "http://photodna:8310"
 		b.app("photodna", "photodna", config.Pool{})
 	}
-	for _, name := range []string{"api", "gateway", "scheduler", "migrate", "preflight", "storage-init"} {
+	for _, name := range []string{"api", "gateway", "public", "scheduler", "migrate", "preflight", "storage-init"} {
 		b.app(name, name, config.Pool{})
 	}
 	for _, pool := range keys(pools) {
@@ -126,10 +126,17 @@ func (b *builder) app(name, role string, pool config.Pool) {
 		env["PHOTODNA_EDGEHASHGENERATOR"] = "/opt/photodna"
 	}
 	switch role {
-	case "api", "gateway":
+	case "api", "gateway", "public":
 		networks = append(networks, "app-"+role)
 		module, port, size := "app.main:app", "8000", "1048576"
-		if role == "api" {
+		if role == "public" {
+			module, port, size = "app.public_app:app", "8002", "65536"
+			catalog.PublicEnvironment(env, b.credential("KAEDE_GATEWAY_SECRET_KEY"), b.s.Secrets[refs["KAEDE_AFFILIATE_CREDENTIALS"]])
+			networks = append(networks, "out-public")
+			if b.bundledSearch() {
+				networks = append(networks, "search")
+			}
+		} else if role == "api" {
 			networks = append(networks, "out-api")
 			if b.voice() {
 				svc["ports"] = []string{fmt.Sprintf("127.0.0.1:%d:8000", b.integer("KAEDE_API_HOST_PORT", 18082))}
@@ -137,13 +144,13 @@ func (b *builder) app(name, role string, pool config.Pool) {
 			if b.monitoring() {
 				networks = append(networks, "metrics", "monitoring")
 			}
-			if vals["KAEDE_VENDOR_DIR"] != "" {
-				b.hostPath(svc, "KAEDE_VENDOR_DIR", "/opt/kaede/extensions", true)
-				env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
-			}
 		} else {
 			module, port, size = "app.gateway:app", "8001", "65536"
 			svc["scale"] = b.integer("KAEDE_GATEWAY_WORKERS", 1)
+		}
+		if role != "gateway" && vals["KAEDE_VENDOR_DIR"] != "" {
+			b.hostPath(svc, "KAEDE_VENDOR_DIR", "/opt/kaede/extensions", true)
+			env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
 		}
 		cmd := []string{"uvicorn", module, "--host", "0.0.0.0", "--port", port, "--no-access-log", "--ws-max-size", size, "--timeout-graceful-shutdown", "60"}
 		if role == "api" {
@@ -157,7 +164,7 @@ func (b *builder) app(name, role string, pool config.Pool) {
 			svc["command"] = []string{"kaede", "preflight", "--voice"}
 		}
 	case "worker":
-		for _, task := range []string{"federation", "push", "bots", "email", "voice", "background-removal"} {
+		for _, task := range []string{"federation", "push", "bots", "email", "maintenance", "voice", "background-removal"} {
 			if catalog.Needs(pool.Roles, task) {
 				networks = append(networks, "out-"+name)
 				break

@@ -55,7 +55,7 @@ func (p project) resumeSource(active []string) error {
 		switch name {
 		case "caddy", "limits", "tls":
 			edge = append(edge, name)
-		case "api", "gateway", "scheduler", "worker", "photodna", "capacity", "livekit", "frontend":
+		case "api", "gateway", "public", "scheduler", "worker", "photodna", "capacity", "livekit", "frontend":
 			writers = append(writers, name)
 		default:
 			if !strings.HasPrefix(name, "worker-") {

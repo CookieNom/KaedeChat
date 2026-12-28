@@ -2,7 +2,9 @@
 package catalog
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"regexp"
@@ -135,4 +137,35 @@ func LegacyEnvironmentForKeys(role string, values map[string]string, keys []stri
 		env["KAEDE_PUSH_RELAY_VOIP_AVAILABLE"] = strconv.FormatBool(values["KAEDE_PUSH_RELAY_APNS_KEY_B64"] != "")
 	}
 	return env
+}
+
+// PublicEnvironment matches the signed-out service in stack.py. The derived
+// key has no authority over stored data. Never pass the source credentials.
+func PublicEnvironment(env map[string]string, gateway, raw string) {
+	key := sha256.Sum256([]byte("kaede-public-role:" + gateway))
+	env["KAEDE_SECRET_KEY"] = base64.URLEncoding.EncodeToString(key[:])
+	var profiles map[string]map[string]any
+	if json.Unmarshal([]byte(raw), &profiles) != nil || profiles == nil {
+		return
+	}
+	for name, profile := range profiles {
+		if profile == nil {
+			delete(profiles, name)
+			continue
+		}
+		for field, value := range profile {
+			switch field {
+			case "provider", "publisher_id", "channel_id":
+				if _, ok := value.(string); !ok {
+					delete(profile, field)
+				}
+			default:
+				profile[field] = "redacted"
+			}
+		}
+	}
+	data, err := json.Marshal(profiles)
+	if err == nil {
+		env["KAEDE_AFFILIATE_CREDENTIALS"] = string(data)
+	}
 }

@@ -36,11 +36,14 @@
   import Icon from './Icon.svelte';
   import ForumTagEmoji from './ForumTagEmoji.svelte';
   import UploadPreviewTray from './UploadPreviewTray.svelte';
+  import PublicForumNotice from './PublicForumNotice.svelte';
+  import type { PublicStatus } from '$lib/chat/public-forums.svelte';
 
   let {
     guild,
     forum,
     posts,
+    atTop = $bindable(true),
     loading = false,
     loadingMore = false,
     hasMore = false,
@@ -51,6 +54,7 @@
     busy = false,
     uploads = [],
     compact = false,
+    publicStatus = null,
     onCreate,
     onFiltersChange,
     onLoadMore,
@@ -61,6 +65,7 @@
     guild: Guild;
     forum: Channel;
     posts: Channel[];
+    atTop?: boolean;
     loading?: boolean;
     loadingMore?: boolean;
     hasMore?: boolean;
@@ -71,11 +76,13 @@
     busy?: boolean;
     uploads?: PendingUpload[];
     compact?: boolean;
+    publicStatus?: PublicStatus | null;
+    /** Resolves to false when nothing was posted and the draft should stay. */
     onCreate: (draft: {
       name: string;
       content: string;
       appliedTagIds: string[];
-    }) => Promise<void> | void;
+    }) => Promise<boolean | void> | boolean | void;
     onFiltersChange?: (filters: {
       query: string;
       selectedTagIds: string[];
@@ -168,12 +175,12 @@
       !uploadReady
     )
       return;
-    await onCreate({
+    const created = await onCreate({
       name: title.trim(),
       content: expandSpoilerCommand(message.trim()),
       appliedTagIds: postTags
     });
-    if (error) return;
+    if (error || created === false) return;
     title = '';
     message = '';
     postTags = [];
@@ -229,8 +236,9 @@
   }
 
   function forumScrolled(event: Event) {
-    if (!hasMore || loading || loadingMore || !onLoadMore) return;
     const target = event.currentTarget as HTMLElement;
+    atTop = target.scrollTop <= 0;
+    if (!hasMore || loading || loadingMore || !onLoadMore) return;
     if (target.scrollHeight - target.scrollTop - target.clientHeight < 360) void onLoadMore();
   }
 
@@ -367,6 +375,8 @@
   onscroll={forumScrolled}
   oncontextmenu={openForumBoardMenu}
 >
+  <!-- The open topic beside a compact list already shows its own notice. -->
+  {#if composerOpen || !compact}<PublicForumNotice status={publicStatus} />{/if}
   {#if !composerOpen}
     <div class="forum-toolbar">
       <label class="forum-search">

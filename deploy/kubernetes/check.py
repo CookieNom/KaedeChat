@@ -382,7 +382,7 @@ def run_check(action: str) -> None:
                                 namespace,
                                 "logs",
                                 "-l",
-                                "app in (api,gateway,worker,scheduler)",
+                                "app in (api,gateway,public,worker,scheduler)",
                                 "--all-containers=true",
                                 "--prefix=true",
                                 "--tail=300",
@@ -529,7 +529,14 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             for o in objects
             if o["kind"] == "Deployment"
             and o["metadata"]["name"]
-            in {"api", "gateway", "worker", "scheduler", *(["caddy"] if tls else [])}
+            in {
+                "api",
+                "gateway",
+                "public",
+                "worker",
+                "scheduler",
+                *(["caddy"] if tls else []),
+            }
         ]
         apply(cfg, apps)
         deployed.append((dict(cfg), apps))

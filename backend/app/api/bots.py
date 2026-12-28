@@ -1425,6 +1425,26 @@ async def installation_attachment(
     return attachment, owning_installation
 
 
+async def bot_attachment_tickets(
+    session: AsyncSession,
+    settings: Settings,
+    attachment_ids: list[int],
+) -> list[Attachment]:
+    # Only immutable ticket provenance is checked here. Leave row locking and
+    # revalidation to the bind step so we never lock ahead of a media reference.
+    return list(
+        await session.scalars(
+            select(Attachment)
+            .where(
+                Attachment.id.in_(attachment_ids),
+                Attachment.origin_domain == settings.domain,
+                Attachment.deleted_at.is_(None),
+            )
+            .execution_options(populate_existing=True)
+        )
+    )
+
+
 async def require_owned_attachments_for_installation(
     session: AsyncSession,
     settings: Settings,
@@ -1435,17 +1455,7 @@ async def require_owned_attachments_for_installation(
     require_installation_scope(principal, installation, "attachments.write")
     if not attachment_ids:
         return
-    rows = list(
-        await session.scalars(
-            select(Attachment)
-            .where(
-                Attachment.id.in_(attachment_ids),
-                Attachment.origin_domain == settings.domain,
-                Attachment.deleted_at.is_(None),
-            )
-            .with_for_update()
-        )
-    )
+    rows = await bot_attachment_tickets(session, settings, attachment_ids)
     if len(rows) != len(set(attachment_ids)) or any(
         (
             attachment.bot_dm_capability_id

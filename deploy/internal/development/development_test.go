@@ -19,9 +19,9 @@ func TestTiltCompatibility(t *testing.T) {
 			t.Fatal(err)
 		}
 		py := exec.Command("python3", "-B", "-c", `
-import dev,json,sys,pathlib
+import dev,dev_checkout,json,sys,pathlib
 pair=sys.argv[1]=="kaede-alpha"
-print(json.dumps([dev.cluster_name(pair),dev.manifests(pair,pathlib.Path(sys.argv[2]))]))
+print(json.dumps([dev_checkout.cluster_name(pair),dev.manifests(dev.instances(pair,pathlib.Path(sys.argv[2])),reload=True)]))
 `, c.Namespaces[0], missing)
 		py.Dir = "../../kubernetes"
 		expected, err := py.Output()

@@ -10,7 +10,7 @@ KUBE_ARGS := --env-file "$(ENV_FILE)" $(if $(KUBE_CONFIG),--config "$(KUBE_CONFI
 .PHONY: kaedectl-dev dev-logs dev-federation-logs dev-prune dev-federation-prune
 .PHONY: help setup tools deploy status logs exec dev dev-cluster dev-down dev-federation dev-federation-down kubernetes-check env-check legacy-down
 .PHONY: hooks lock generate search-rebuild auto-update-enable auto-update-disable auto-update-status auto-update-run auto-update-check update-notices
-.PHONY: check test audit osv-audit migration migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check nginx-check
+.PHONY: check test audit osv-audit migration migration-safety migration-check identity-check chat-check media-check voice-check release-check federation-check federation-tls-check nginx-check
 .PHONY: mobile-check desktop-codecs desktop-check desktop-lint desktop-test desktop-build desktop-dev
 help:
 	@echo "setup                 Configure production Kubernetes, storage, and host nginx"
@@ -20,6 +20,9 @@ help:
 	@echo "exec                  Run a production command (SERVICE=worker COMMAND='...')"
 	@echo "kaedectl-dev          Build the pinned development CLI for Tilt and acceptance checks"
 	@echo "dev / dev-down        Start Tilt in background / stop Tilt and cluster, retaining data"
+	@echo "dev-list / dev-status List managed environments / show this branch"
+	@echo "dev-preview / dev-cleanup  Preview or run automatic cleanup"
+	@echo "dev-pin / dev-unpin   Protect or release this environment"
 	@echo "dev-prune             Remove unused images from this checkout's running dev node"
 	@echo "dev-federation-prune  Remove unused images from the alpha/beta dev node"
 	@echo "dev-logs              Follow development logs (Ctrl-C stops following)"
@@ -33,6 +36,7 @@ help:
 	@echo "check / test / audit  Run application checks in disposable k3d clusters"
 	@echo "osv-audit             Scan Python, JavaScript, Rust, and Dart lockfiles (Docker + network)"
 	@echo "migration             Generate a migration with m='description'"
+	@echo "migration-safety      Check migrations for automatic deployment (BASE=HEAD)"
 	@echo "migration-check / identity-check / chat-check / media-check / voice-check"
 	@echo "release-check / federation-check / federation-tls-check"
 	@echo "legacy-down           Stop a named legacy Compose project (PROJECT=name); keep volumes"
@@ -43,6 +47,7 @@ hooks:
 	git config --local core.hooksPath .githooks
 
 DEV_CNPG := $(if $(filter 1 true yes,$(CNPG)),--cnpg,)
+DEV_LAUNCHER := deploy/kubernetes/$(if $(or $(DEV_CNPG),$(filter 1,$(CHECKOUT_DEV))),dev_checkout,dev).py
 kaedectl-dev:
 	mkdir -p .kaede-tools/bin
 	cd deploy && CGO_ENABLED=0 GOTOOLCHAIN=go1.26.12 go build -trimpath -mod=readonly -o ../.kaede-tools/bin/kaedectl ./cmd/kaedectl
@@ -113,32 +118,39 @@ migration: kaedectl-dev
 	@test -n "$(m)" || { echo 'usage: make migration m="describe the change"' >&2; exit 2; }
 	REVISION_MESSAGE="$(m)" python3 deploy/kubernetes/check.py migration
 
+migration-safety:
+	@python3 deploy/kubernetes/check_migration_safety.py --base="$${BASE:-HEAD}"
+
 dev: kaedectl-dev
-	python3 deploy/kubernetes/dev.py up --env-file "$(ENV_FILE)" $(DEV_CNPG)
+	python3 $(DEV_LAUNCHER) up --env-file "$(ENV_FILE)" $(DEV_CNPG)
+
+.PHONY: dev-list dev-status dev-preview dev-cleanup dev-pin dev-unpin dev-start dev-stop dev-restart
+dev-list dev-status dev-preview dev-cleanup dev-pin dev-unpin dev-start dev-stop dev-restart:
+	python3 deploy/kubernetes/dev.py $(patsubst dev-%,%,$@) $(if $(NAME),--name "$(NAME)",)
 
 dev-logs:
-	python3 deploy/kubernetes/dev.py logs
+	python3 $(DEV_LAUNCHER) logs
 
 dev-federation-logs:
-	python3 deploy/kubernetes/dev.py logs --federation
+	python3 $(DEV_LAUNCHER) logs --federation
 
 dev-cluster: kaedectl-dev
-	python3 deploy/kubernetes/dev.py cluster --env-file "$(ENV_FILE)" $(DEV_CNPG)
+	python3 $(DEV_LAUNCHER) cluster --env-file "$(ENV_FILE)" $(DEV_CNPG)
 
 dev-prune:
-	python3 deploy/kubernetes/dev.py prune
+	python3 $(DEV_LAUNCHER) prune
 
 dev-federation-prune:
-	python3 deploy/kubernetes/dev.py prune --federation
+	python3 $(DEV_LAUNCHER) prune --federation
 
 dev-down:
-	python3 deploy/kubernetes/dev.py down
+	python3 $(DEV_LAUNCHER) down
 
 dev-federation: kaedectl-dev
-	python3 deploy/kubernetes/dev.py up --federation $(DEV_CNPG)
+	python3 $(DEV_LAUNCHER) up --federation $(DEV_CNPG)
 
 dev-federation-down:
-	python3 deploy/kubernetes/dev.py down --federation
+	python3 $(DEV_LAUNCHER) down --federation
 
 legacy-down:
 	python3 deploy/kubernetes/legacy.py stop --project "$(PROJECT)"

@@ -1,3 +1,5 @@
+import { entityKey } from '$lib/chat/refs';
+import { isThreadChannel } from '$lib/chat/threads';
 import type { Guild, ReadStateStatus } from '$lib/chat/types';
 
 export interface ChannelUnreadPresentation {
@@ -6,10 +8,14 @@ export interface ChannelUnreadPresentation {
   showUnreadDot: boolean;
 }
 
+function isChannelUnread(state: ReadStateStatus | undefined): boolean {
+  return state?.unread === true && state.can_read_history !== false;
+}
+
 export function channelUnreadPresentation(
   state: ReadStateStatus | undefined
 ): ChannelUnreadPresentation {
-  const unread = state?.unread === true;
+  const unread = isChannelUnread(state);
   const mentionCount = unread ? Math.max(0, state?.mention_count ?? 0) : 0;
   return {
     unread,
@@ -25,28 +31,34 @@ export function guildMentionCount(
   return readStates
     .filter(
       (state) =>
-        state.guild_id === guild.id && state.guild_domain === guild.origin_domain && state.unread
+        state.guild_id === guild.id &&
+        state.guild_domain === guild.origin_domain &&
+        isChannelUnread(state)
     )
     .reduce((total, state) => total + state.mention_count, 0);
 }
 
-/**
- * Whether a guild should display the white left-edge unread pill on the guild rail.
- * Per Discord UX: shown when the guild has any unread channel and is NOT muted
- * (even when notification level is 'none'); hidden completely when muted.
- */
+/** Only channels with their own unread indicator contribute to the guild dot. */
 export function guildHasUnread(
   readStates: ReadStateStatus[],
-  guild: Pick<Guild, 'id' | 'origin_domain'>,
+  guild: Pick<Guild, 'id' | 'origin_domain' | 'channels'>,
   guildMuted?: boolean
 ): boolean {
-  if (guildMuted === true) return false;
+  if (guildMuted || !guild.channels?.length) return false;
+  // Read states include forum posts and threads. The open guild may also have threads
+  // merged into its channels, but only regular channel rows display unread dots.
+  const channelKeys = new Set(
+    guild.channels
+      .filter((channel) => channel.type !== 4 && !isThreadChannel(channel))
+      .map(entityKey)
+  );
   return readStates.some(
     (state) =>
       state.guild_id === guild.id &&
       state.guild_domain === guild.origin_domain &&
-      state.unread &&
-      (guildMuted === false ? true : state.muted !== true)
+      isChannelUnread(state) &&
+      !(guildMuted ?? state.muted) &&
+      channelKeys.has(`${state.channel_id}@${state.channel_domain}`)
   );
 }
 
@@ -62,6 +74,7 @@ export function guildHasAnyUnreadOrMention(
     (state) =>
       state.guild_id === guild.id &&
       state.guild_domain === guild.origin_domain &&
+      state.can_read_history !== false &&
       (state.unread || state.mention_count > 0)
   );
 }
@@ -77,7 +90,8 @@ export function taskbarUnreadCount(readStates: ReadStateStatus[]): number {
     directMessageUnreadCount(readStates) +
     readStates.reduce(
       (total, state) =>
-        total + (state.guild_id !== null && state.unread ? Math.max(0, state.mention_count) : 0),
+        total +
+        (state.guild_id !== null && isChannelUnread(state) ? Math.max(0, state.mention_count) : 0),
       0
     )
   );

@@ -10,6 +10,7 @@ export interface LinkRule {
   redirect_template: string | null;
   kind: 'direct' | 'redirect';
   priority: number;
+  payout_rank?: number;
   attribution: string[];
 }
 
@@ -123,6 +124,7 @@ export function shoppingDestination(
 
     const keys = new Set<string>();
     let rule: LinkRule | undefined;
+    let bestRank = -1;
     for (const item of matches) {
       for (const key of [...item.attribution, ...Object.keys(item.parameters)])
         keys.add(keyName(key));
@@ -132,11 +134,17 @@ export function shoppingDestination(
         !Number.isInteger(item.priority)
       )
         continue;
+      const rank = item.payout_rank ?? 0;
+      if (!Number.isSafeInteger(rank) || rank < 0) continue;
       if (
         !rule ||
-        (item.kind === rule.kind ? item.priority < rule.priority : item.kind === 'direct')
-      )
+        rank > bestRank ||
+        (rank === bestRank &&
+          (item.kind === rule.kind ? item.priority < rule.priority : item.kind === 'direct'))
+      ) {
         rule = item;
+        bestRank = rank;
+      }
     }
     if (!rule || !publicDestination(url, keys)) return raw;
     const { replacement_host: host, redirect_template: template, kind } = rule;

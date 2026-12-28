@@ -21,7 +21,11 @@ async def test_expiry_redacts_private_interactions_and_releases_attachments(
     from sqlalchemy import select, text
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from app.db.bot_models import BotInteraction, BotInteractionResponse
+    from app.db.bot_models import (
+        BotInteraction,
+        BotInteractionResponse,
+        FederatedInteractionAttachmentGrant,
+    )
     from app.db.models import Attachment
 
     for table in (
@@ -34,6 +38,7 @@ async def test_expiry_redacts_private_interactions_and_releases_attachments(
         "interaction_create_dispatch_outbox",
         "bot_interaction_polls",
         "federated_interaction_admission_grants",
+        "federated_interaction_attachment_grants",
     ):
         await postgres_schema.execute(
             text(f"CREATE TABLE {table} AS TABLE public.{table} WITH NO DATA")
@@ -64,24 +69,38 @@ async def test_expiry_redacts_private_interactions_and_releases_attachments(
     )
     async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
         unrelated = Attachment(id=32, origin_domain="chat.example", interaction_id=11)
-        foreign = Attachment(id=30, origin_domain="foreign.example", interaction_id=10)
+        # The remote file has the same numeric ID as an unrelated local file.
+        foreign = Attachment(id=32, origin_domain="foreign.example", interaction_id=10)
+        invocation_upload = Attachment(id=33, origin_domain="chat.example")
+        grant = FederatedInteractionAttachmentGrant(
+            grant_id="grant",
+            attachment_id=invocation_upload.id,
+            attachment_domain=invocation_upload.origin_domain,
+            destination_domain="foreign.example",
+            expires_at=now,
+        )
         session.add_all(
-            [interaction, response, invocation_attachment, response_attachment, unrelated, foreign]
+            [
+                interaction,
+                response,
+                invocation_attachment,
+                response_attachment,
+                unrelated,
+                foreign,
+                invocation_upload,
+                grant,
+            ]
         )
         await session.flush()
         lock = AsyncMock()
 
         async def discard_row(session, _settings, attachment):
+            assert lock.await_count == 3, "a quota update preceded a media lock"
             await session.delete(attachment)
 
         discard = AsyncMock(side_effect=discard_row)
         monkeypatch.setattr(tasks, "lock_media_tombstone_ref", lock)
         monkeypatch.setattr(tasks, "discard_attachment", discard)
-        monkeypatch.setattr(
-            tasks,
-            "expire_federated_interaction_attachment_grants",
-            AsyncMock(return_value=[]),
-        )
         monkeypatch.setattr(
             tasks,
             "queue_interaction_response_event",
@@ -104,7 +123,7 @@ async def test_expiry_redacts_private_interactions_and_releases_attachments(
         assert relay_destinations == set()
         assert expired_topics == {"user:chat.example:10"}
         assert events == [(interaction, response)]
-        assert attachments == [invocation_attachment, response_attachment]
+        assert set(attachments) == {invocation_attachment, response_attachment, invocation_upload}
         assert interaction.status == "expired"
         assert interaction.token_hash is None
         assert interaction.dispatch_fingerprint is None
@@ -114,16 +133,14 @@ async def test_expiry_redacts_private_interactions_and_releases_attachments(
         assert [(call.args[1], call.args[2]) for call in lock.await_args_list] == [
             (30, "chat.example"),
             (31, "chat.example"),
+            (33, "chat.example"),
         ]
-        assert [call.args[2] for call in discard.await_args_list] == [
-            invocation_attachment,
-            response_attachment,
-        ]
+        assert [call.args[2] for call in discard.await_args_list] == attachments
         assert set(
             (await session.execute(select(Attachment.id, Attachment.origin_domain))).all()
         ) == {
             (32, "chat.example"),
-            (30, "foreign.example"),
+            (32, "foreign.example"),
         }
 
 

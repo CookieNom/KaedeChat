@@ -29,7 +29,7 @@ func (b *builder) edge() {
 	front := b.service("frontend", "frontend")
 	b.network(front, "web")
 	caddy := b.service("caddy", "caddy")
-	networks := []string{"web", "app-api", "app-gateway", "edge"}
+	networks := []string{"web", "app-api", "app-gateway", "app-public", "edge"}
 	routes := b.asset("Caddyfile")
 	routes = strings.Replace(routes, "auto_https off", "auto_https off\n\tadmin off\n\tpersist_config off", 1)
 	routes = strings.Replace(routes, "\t\troot * /srv/frontend/current\n\t\ttry_files {path} /index.html\n\t\tfile_server", "\t\treverse_proxy frontend:8080", 1)

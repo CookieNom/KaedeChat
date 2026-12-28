@@ -136,6 +136,7 @@
     apply({
       ...draft,
       name: draft.name.trim(),
+      epc_usd: draft.epc_usd ?? undefined,
       kind: method !== 'append' || preset.kind === 'redirect' ? 'redirect' : draft.kind,
       hosts: split(names),
       paths: split(paths),
@@ -402,6 +403,33 @@
       </p>{/if}
   </fieldset>
   <fieldset>
+    <legend>Program priority</legend>
+    {#if draft.reported_epc_usd != null}
+      <p>
+        Over the last 30 days, this program earned ${draft.reported_epc_usd.toLocaleString(
+          'en-US',
+          { maximumSignificantDigits: 5 }
+        )}
+        per click. Leave the estimate blank to use this amount.
+      </p>
+    {/if}
+    <label>
+      Estimated earnings per click (USD, optional)
+      <input
+        class="earnings"
+        type="number"
+        min="0"
+        step="any"
+        placeholder="0.00"
+        bind:value={draft.epc_usd}
+      />
+    </label>
+    <p>
+      A manual estimate overrides synced earnings. The highest eligible amount wins. Without either
+      value, the program ranks at zero.
+    </p>
+  </fieldset>
+  <fieldset>
     <legend>Kaede approval</legend>
     {#if reason}<p>{reason}</p>{/if}
     <label class="check"
@@ -446,6 +474,9 @@
 </form>
 
 <style>
+  .earnings {
+    max-width: 18rem;
+  }
   .platforms {
     display: flex;
     flex-wrap: wrap;

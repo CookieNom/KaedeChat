@@ -1035,6 +1035,17 @@ final class LocalDatabase {
         whereArgs: <Object?>[nonce],
       );
 
+  Future<void> updateOutboxPayload(
+    String nonce,
+    Map<String, Object?> payload,
+  ) async =>
+      database.update(
+        'outbox',
+        <String, Object?>{'payload': await _cipher.encryptJson(payload)},
+        where: 'nonce = ?',
+        whereArgs: <Object?>[nonce],
+      );
+
   Future<void> deleteOutbox(String nonce) => database.delete(
         'outbox',
         where: 'nonce = ?',

@@ -2945,8 +2945,9 @@ async def _run_media_process(
                 private_row = (
                     await session.execute(
                         select(BotInteractionResponse, BotInteraction)
+                        .select_from(BotInteraction)
                         .join(
-                            BotInteraction,
+                            BotInteractionResponse,
                             BotInteraction.id == BotInteractionResponse.interaction_id,
                         )
                         .where(
@@ -2955,7 +2956,9 @@ async def _run_media_process(
                             BotInteractionResponse.deleted_at.is_(None),
                             BotInteraction.expires_at > datetime.now(UTC),
                         )
-                        .with_for_update(of=(BotInteractionResponse, BotInteraction))
+                        .with_for_update(
+                            of=(BotInteraction, BotInteractionResponse), key_share=True
+                        )
                     )
                 ).one_or_none()
                 if private_row is not None:
@@ -3046,14 +3049,16 @@ async def media_remove_background(
         )
 
 
-async def expire_federated_interaction_attachment_grants(
+async def expire_interaction_attachments(
     session: AsyncSession,
     settings: Settings,
     *,
+    interaction_ids: set[int],
+    response_ids: set[int],
     now: datetime,
     limit: int = 300,
 ) -> list[Attachment]:
-    """Release expired A-side media capabilities and C-side projections."""
+    """Release expired media grants, remote projections and local interaction files."""
 
     candidates = list(
         (
@@ -3073,10 +3078,28 @@ async def expire_federated_interaction_attachment_grants(
             )
         ).tuples()
     )
-    local_purges: list[Attachment] = []
+    local_files = (
+        Attachment.origin_domain == settings.domain,
+        Attachment.deleted_at.is_(None),
+        or_(
+            Attachment.interaction_id.in_(interaction_ids),
+            Attachment.interaction_response_id.in_(response_ids),
+        ),
+    )
+    attachment_ids = (
+        set(await session.scalars(select(Attachment.id).where(*local_files)))
+        if interaction_ids
+        else set()
+    )
+    # A worker can reject any upload and release its quota. Take all media
+    # references before the first quota lock, including files from grants.
+    refs = {(domain, item_id) for _, item_id, domain in candidates}
+    refs.update((settings.domain, item_id) for item_id in attachment_ids)
+    for domain, item_id in sorted(refs):
+        await lock_media_tombstone_ref(session, item_id, domain)
+
+    local_purges: dict[int, Attachment] = {}
     for grant_id, attachment_id, attachment_domain in candidates:
-        # Match the live path's media-ref -> grant-row lock order.
-        await lock_media_tombstone_ref(session, attachment_id, attachment_domain)
         grant = await session.scalar(
             select(FederatedInteractionAttachmentGrant)
             .where(
@@ -3105,8 +3128,7 @@ async def expire_federated_interaction_attachment_grants(
                 and attachment.interaction_response_id is None
                 and attachment.asset_binding is None
             ):
-                await discard_attachment(session, settings, attachment)
-                local_purges.append(attachment)
+                local_purges[attachment.id] = attachment
         elif attachment is not None and grant.destination_domain == settings.domain:
             event_id = hashlib.sha256(
                 f"interaction-attachment-expiry:{grant.grant_id}".encode()
@@ -3134,7 +3156,29 @@ async def expire_federated_interaction_attachment_grants(
             )
             await session.delete(attachment)
         await session.delete(grant)
-    return local_purges
+    if attachment_ids:
+        rows = await session.scalars(
+            select(Attachment)
+            .where(*local_files, Attachment.id.in_(attachment_ids))
+            .order_by(Attachment.id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        local_purges.update((row.id, row) for row in rows)
+    # Concurrent SKIP LOCKED batches can contain the same quota owners.
+    purges = sorted(
+        local_purges.values(),
+        key=lambda item: (
+            item.bot_installation_id or 0,
+            item.bot_user_installation_id or 0,
+            item.bot_dm_capability_id or 0,
+            item.uploader_domain,
+            item.uploader_id,
+        ),
+    )
+    for attachment in purges:
+        await discard_attachment(session, settings, attachment)
+    return purges
 
 
 async def expire_bot_interactions_batch(
@@ -3152,10 +3196,11 @@ async def expire_bot_interactions_batch(
 ]:
     """Expire interaction tokens and remove their isolated response data."""
 
-    grant_attachments = await expire_federated_interaction_attachment_grants(
-        session,
-        settings,
-        now=now,
+    # Federated input downloads lock admission before the media reference.
+    await session.execute(
+        delete(FederatedInteractionAdmissionGrant).where(
+            FederatedInteractionAdmissionGrant.expires_at <= now
+        )
     )
     expired_topics = {
         user_topic(str(user_domain), int(user_id))
@@ -3188,6 +3233,8 @@ async def expire_bot_interactions_batch(
         )
     )
 
+    # Both parent rows need writer serialization, but media workers holding
+    # attachment locks must still be able to check their foreign keys.
     interactions = list(
         await session.scalars(
             select(BotInteraction)
@@ -3197,23 +3244,9 @@ async def expire_bot_interactions_batch(
             )
             .order_by(BotInteraction.expires_at, BotInteraction.id)
             .limit(limit)
-            .with_for_update(skip_locked=True)
+            .with_for_update(skip_locked=True, key_share=True)
         )
     )
-    if not interactions:
-        await session.execute(
-            delete(FederatedInteractionAdmissionGrant).where(
-                FederatedInteractionAdmissionGrant.expires_at <= now
-            )
-        )
-        await session.execute(
-            delete(FederatedInteractionResponseLocator).where(
-                FederatedInteractionResponseLocator.expires_at <= now - timedelta(days=1)
-            )
-        )
-        await session.commit()
-        return [], grant_attachments, 0, set(), expired_topics
-
     interaction_by_id = {item.id: item for item in interactions}
     responses = list(
         await session.scalars(
@@ -3227,42 +3260,17 @@ async def expire_bot_interactions_batch(
                 BotInteractionResponse.interaction_id,
                 BotInteractionResponse.sequence,
             )
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
     )
     response_ids = {item.id for item in responses}
-    if response_ids:
-        attachment_query = select(Attachment.id).where(
-            or_(
-                Attachment.interaction_id.in_(interaction_by_id),
-                Attachment.interaction_response_id.in_(response_ids),
-            ),
-            Attachment.deleted_at.is_(None),
-        )
-    else:
-        attachment_query = select(Attachment.id).where(
-            Attachment.interaction_id.in_(interaction_by_id),
-            Attachment.deleted_at.is_(None),
-        )
-    attachment_ids = set(await session.scalars(attachment_query))
-    for attachment_id in sorted(attachment_ids):
-        await lock_media_tombstone_ref(session, attachment_id, settings.domain)
-    attachments: list[Attachment] = []
-    if attachment_ids:
-        attachments = list(
-            await session.scalars(
-                select(Attachment)
-                .where(
-                    Attachment.id.in_(attachment_ids),
-                    Attachment.origin_domain == settings.domain,
-                    Attachment.deleted_at.is_(None),
-                )
-                .order_by(Attachment.id)
-                .with_for_update()
-            )
-        )
-    for attachment in attachments:
-        await discard_attachment(session, settings, attachment)
+    attachments = await expire_interaction_attachments(
+        session,
+        settings,
+        interaction_ids=set(interaction_by_id),
+        response_ids=response_ids,
+        now=now,
+    )
 
     if response_ids:
         # Private poll votes contain user identities and follow the same hard
@@ -3296,23 +3304,14 @@ async def expire_bot_interactions_batch(
         interaction.payload = {}
         interaction.encrypted_payload = None
     await session.execute(
-        delete(FederatedInteractionAdmissionGrant).where(
-            FederatedInteractionAdmissionGrant.expires_at <= now
-        )
-    )
-    await session.execute(
         delete(FederatedInteractionResponseLocator).where(
             FederatedInteractionResponseLocator.expires_at <= now - timedelta(days=1)
         )
     )
     await session.commit()
-    purges = {
-        (attachment.id, attachment.origin_domain): attachment
-        for attachment in (*grant_attachments, *attachments)
-    }
     return (
         expired_events,
-        list(purges.values()),
+        attachments,
         len(interactions),
         relay_destinations,
         expired_topics,
@@ -4833,4 +4832,46 @@ async def delete_account_content() -> int:
         return processed
     finally:
         await redis.aclose()
+        await engine.dispose()
+
+
+@broker.task(task_name="public_pages.sync", schedule=[{"cron": "* * * * *"}])
+@observed_job("public_pages.sync")
+async def public_pages_sync() -> dict[str, int]:
+    """Clear caches and update search soon after public posts change."""
+    from app.public.jobs import intake_guest_reports, process_purges, refresh_visibility
+    from app.public.search import process_outbox
+
+    settings = get_settings()
+    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    try:
+        async with sessionmaker() as session:
+            changed = await refresh_visibility(session)
+            purged = await process_purges(session, settings)
+            reports = (
+                await intake_guest_reports(session, settings, _worker_snowflake)
+                if _worker_snowflake is not None
+                else 0
+            )
+            indexed = await process_outbox(session, settings)
+        return {"changed": changed, "purged": purged, "reports": reports, "indexed": indexed}
+    finally:
+        await engine.dispose()
+
+
+@broker.task(task_name="public_pages.reconcile", schedule=[{"cron": "*/5 * * * *"}])
+@observed_job("public_pages.reconcile")
+async def public_pages_reconcile() -> int:
+    """Withdraw anything the database triggers missed and update Popular."""
+    from app.public.jobs import reconcile_removals, update_scores
+
+    engine, sessionmaker = create_engine_and_sessionmaker(
+        get_settings().database_url.get_secret_value()
+    )
+    try:
+        async with sessionmaker() as session:
+            missed = await reconcile_removals(session)
+            await update_scores(session)
+        return missed
+    finally:
         await engine.dispose()

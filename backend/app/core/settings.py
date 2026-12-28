@@ -48,6 +48,7 @@ AUXILIARY_KAEDE_ENV = {
     "KAEDE_CADDY_HOST_PORT",
     "KAEDE_DEV_HTTP_PORT",
     "KAEDE_DEV_HTTPS_PORT",
+    "KAEDE_DEV_SCHEMA_HEAD",
     "KAEDE_EDGE_SECRET",
     "KAEDE_GATEWAY_SECRET_KEY",
     "KAEDE_GENERATED_OUTPUT",
@@ -55,6 +56,7 @@ AUXILIARY_KAEDE_ENV = {
     "KAEDE_TURN_UDP_PORT",
     "KAEDE_VENDOR_DIR",
     "KAEDE_WORKER_PROBE",
+    "KAEDE_WORKER_START_READY",
     "KAEDE_VOICE_ENABLED",
 }
 HEADER_SECRET_RE = re.compile(r"^[A-Za-z0-9._~-]{1,256}$")
@@ -371,7 +373,7 @@ class Settings(PhotoDNASettings):
     software_version: str = Field(default="development", min_length=1, max_length=110)
     domain: str
     service_role: Literal[
-        "full", "api", "gateway", "worker", "scheduler", "migration", "preflight"
+        "full", "api", "public", "gateway", "worker", "scheduler", "migration", "preflight"
     ] = "full"
     secret_key: SecretStr
     task_routes: Literal["legacy", "roles"] = "legacy"
@@ -640,6 +642,13 @@ class Settings(PhotoDNASettings):
     push_relay_apns_key_id: str | None = None
     push_relay_apns_team_id: str | None = None
     push_relay_apns_topic: str = "chat.kaede.mobile.voip"
+    # Signed-out public pages, served by their own process.
+    public_media_max_streams: int = Field(default=64, ge=1, le=10_000)
+    public_video_enabled: bool = True
+    public_media_cdn_enabled: bool = False
+    cloudflare_zone_id: str | None = Field(default=None, pattern=r"^[0-9a-f]{32}$")
+    cloudflare_purge_token: SecretStr | None = None
+
     push_enabled: bool = False
     push_fcm_service_account_b64: SecretStr | None = None
     mobile_android_package: str = "chat.kaede.mobile"
@@ -696,6 +705,8 @@ class Settings(PhotoDNASettings):
         "klipy_api_key",
         "turnstile_site_key",
         "turnstile_secret",
+        "cloudflare_zone_id",
+        "cloudflare_purge_token",
         "push_relay_fcm_service_account_b64",
         "push_relay_apns_key_b64",
         "push_relay_apns_key_id",
@@ -1251,7 +1262,7 @@ class Settings(PhotoDNASettings):
             self.task_routes, self.task_enabled_roles, self.worker_roles, self.worker_drain_legacy
         )
         worker = self.service_role == "worker"
-        if self.search_enabled and (not worker or "search" in routing.roles):
+        if self.search_enabled and (not worker or {"search", "maintenance"} & routing.roles):
             if (
                 self.search_master_key is None
                 or len(self.search_master_key.get_secret_value()) < 32
@@ -1272,7 +1283,7 @@ class Settings(PhotoDNASettings):
                 raise ValueError(
                     "search_url must be an HTTP(S) origin without a path, credentials, or query"
                 )
-        media_runtime = self.service_role in {"full", "api", "preflight"} or (
+        media_runtime = self.service_role in {"full", "api", "public", "preflight"} or (
             worker and bool(STORAGE_ROLES & routing.roles)
         )
         if (
@@ -1335,11 +1346,16 @@ class Settings(PhotoDNASettings):
             and (self.mailtrap_api_token is None or not self.mailtrap_api_token.get_secret_value())
         ):
             raise ValueError("mailtrap_api_token is required for the mailtrap_api email backend")
-        interaction_runtime = self.service_role in {"full", "api", "preflight"}
-        if interaction_runtime and self.klipy_enabled and self.klipy_api_key is None:
+        interaction_runtime = self.service_role in {"full", "api", "public", "preflight"}
+        if (
+            self.service_role != "public"
+            and interaction_runtime
+            and self.klipy_enabled
+            and self.klipy_api_key is None
+        ):
             raise ValueError("klipy_api_key is required when KLIPY GIF support is enabled")
         if (
-            interaction_runtime
+            (interaction_runtime or self.service_role == "public")
             and self.turnstile_enabled
             and (self.turnstile_site_key is None or self.turnstile_secret is None)
         ):

@@ -59,6 +59,7 @@ mobile/ios/Runner/GoogleService-Info.plist
 mobile/android/app/src/main/jniLibs/
 mobile/ios/KaedeE2EE.xcframework/
 tmp/
+.mcp.json
 
 # Microsoft PhotoDNA SDK is licensed operator material. Keep it local and
 # mount it read-only at runtime; never include it in source distributions.

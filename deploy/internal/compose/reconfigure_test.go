@@ -117,7 +117,7 @@ func TestReconfigureRollsBackOnlyEditedServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	changes, err := next.PreviewChanges(*old)
-	if err != nil || !slices.Equal(changes, []string{"api"}) {
+	if err != nil || !slices.Equal(changes, []string{"api", "public"}) {
 		t.Fatalf("unexpected changes %v %v", changes, err)
 	}
 	// Replace Docker completely. Fail only when the candidate would take over.
@@ -180,11 +180,12 @@ esac
 		t.Fatal(err)
 	}
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 3 {
+	if len(lines) != 5 {
 		t.Fatal("unexpected rollouts", len(lines))
 	}
-	for i, digest := range []string{next.Digest, old.Digest, next.Digest} {
-		if !strings.HasSuffix(lines[i], " 300 api") || !strings.Contains(lines[i], digest) {
+	for i, digest := range []string{next.Digest, old.Digest, old.Digest, next.Digest, next.Digest} {
+		service := []string{"api", "api", "public", "api", "public"}[i]
+		if !strings.HasSuffix(lines[i], " 300 "+service) || !strings.Contains(lines[i], digest) {
 			t.Fatal("wrong revision or services", i)
 		}
 	}

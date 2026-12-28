@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 from datetime import UTC, datetime
@@ -120,6 +121,31 @@ def test_e2ee_attachment_only_report_accepts_explicit_empty_decrypted_evidence()
     assert mode == "e2ee_user_disclosed"
     assert evidence["content"] == ""
     assert cast(dict[str, Any], evidence["disclosure"])["reporter_acknowledged"] is True
+
+
+async def test_report_downgrade_refuses_to_lose_disclosure_mode(postgres_schema) -> None:
+    import importlib
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+    from sqlalchemy import text
+
+    migration = importlib.import_module("migrations.versions.b97ea46d35c1_report_encryption_mode")
+
+    def check_rollback(connection):
+        with Operations.context(MigrationContext.configure(connection)):
+            connection.execute(text("CREATE TABLE abuse_reports (encryption_mode varchar(16))"))
+            migration.upgrade()
+            connection.execute(text("INSERT INTO abuse_reports VALUES ('e2ee_user_disclosed')"))
+            with pytest.raises(RuntimeError, match="disclosed E2EE evidence"):
+                migration.downgrade()
+            mode = text("SELECT encryption_mode FROM abuse_reports")
+            assert connection.scalar(mode) == "e2ee_user_disclosed"
+            connection.execute(text("UPDATE abuse_reports SET encryption_mode = 'e2ee_metadata'"))
+            migration.downgrade()
+            assert connection.scalar(mode) == "e2ee_metadata"
+
+    await postgres_schema.run_sync(check_rollback)
 
 
 @pytest.mark.parametrize("content", ["replacement", ""], ids=["nonempty", "empty"])
@@ -1501,6 +1527,87 @@ async def test_committing_decrypted_evidence_marks_report_as_reporter_disclosed(
     assert cast(dict[str, Any], result["evidence"])["scan_status"] == "pending"
     assert session.committed is True
     wake.assert_awaited_once()
+
+
+async def test_evidence_retries_during_scan_preserve_the_verdict(
+    media_sessions, wait_for_postgres_lock, monkeypatch
+) -> None:
+    sessions, domain = media_sessions
+    settings = SimpleNamespace(domain=domain)
+    monkeypatch.setattr(admin_portal, "enforce_keyed_rate_limit", AsyncMock())
+    monkeypatch.setattr(admin_portal, "enqueue_best_effort", AsyncMock())
+    async with sessions.begin() as seed:
+        seed.add(
+            AbuseReport(
+                id=44,
+                reporter_id=20,
+                reporter_domain=domain,
+                reporter_is_local=True,
+                target_type="message",
+                target_ref=f"9@{domain}",
+                category="harassment",
+                encryption_mode="e2ee_user_disclosed",
+                evidence={"attachment_encryption_mode": "e2ee"},
+            )
+        )
+        await seed.flush()
+        seed.add(
+            Attachment(
+                id=81,
+                origin_domain=domain,
+                uploader_id=20,
+                uploader_domain=domain,
+                report_id=44,
+                filename="evidence.png",
+                content_type="image/png",
+                size=128,
+                object_key="evidence-upload",
+                finalized_at=datetime.now(UTC),
+            )
+        )
+    async with sessions() as worker, sessions() as api:
+        auth = SimpleNamespace(user=await api.get(User, (20, domain)))
+        attachment = await worker.get(Attachment, (81, domain), with_for_update=True)
+        # A duplicate ticket must be rejected without waiting on the scanner.
+        async with sessions() as duplicate, asyncio.timeout(5):
+            with pytest.raises(HTTPException) as raised:
+                await admin_portal.create_report_attachment_evidence_ticket(
+                    44,
+                    ReportAttachmentEvidenceTicketCreate(
+                        filename="evidence.png",
+                        content_type="image/png",
+                        size=128,
+                        disclosure_acknowledged=True,
+                    ),
+                    Response(),
+                    auth,
+                    duplicate,
+                    AsyncMock(),
+                    ReportSnowflake(),
+                    settings,
+                )
+            assert raised.value.detail == {"code": "REPORT_EVIDENCE_ALREADY_CREATED"}
+
+        async with asyncio.TaskGroup() as group:
+            retry = group.create_task(
+                admin_portal.commit_report_attachment_evidence(
+                    44,
+                    ReportAttachmentEvidenceCommit(
+                        attachment_id="81", disclosure_acknowledged=True
+                    ),
+                    auth,
+                    api,
+                    settings,
+                )
+            )
+            await wait_for_postgres_lock(api.bind, retry)
+            attachment.scan_status = "clean"
+            await update_report_evidence_status(worker, attachment, "clean")
+            await worker.commit()
+        assert retry.result()["evidence"]["scan_status"] == "clean"
+        report = await worker.get(AbuseReport, 44, populate_existing=True)
+        assert report.evidence["disclosed_attachment_scan_status"] == "clean"
+        assert report.evidence["disclosed_attachment_ref"] == f"81@{domain}"
 
 
 @pytest.mark.asyncio

@@ -52,8 +52,11 @@ class AdminPrincipal:
     roles: frozenset[str]
     capabilities: frozenset[str]
 
+    def can(self, capability: str) -> bool:
+        return "*" in self.capabilities or capability in self.capabilities
+
     def require(self, capability: str) -> None:
-        if "*" not in self.capabilities and capability not in self.capabilities:
+        if not self.can(capability):
             raise HTTPException(
                 status_code=403,
                 detail={"code": "ADMIN_CAPABILITY_REQUIRED", "capability": capability},

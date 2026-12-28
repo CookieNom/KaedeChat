@@ -30,7 +30,7 @@ with tempfile.TemporaryDirectory() as tmp:
     missing=Path(tmp)/"absent"
     for pair in (False,True):
         for reload in (True,False):
-            items=dev.manifests(pair,missing,reload)
+            items=dev.manifests(dev.instances(pair,missing),reload=reload)
             for name,values in dev.instances(pair,missing).items():
                 selected=[o for o in items if o["metadata"].get("namespace",o["metadata"]["name"])==name]
                 expected=dict(apiVersion="v1",kind="List",items=selected)

@@ -55,6 +55,8 @@ def main():
     if kind == "decoder":
         target = subprocess.check_output(["rustc", "+" + env["RUST_VERSION"], "-vV"], text=True)
         target = re.search(r"^host: (.+)$", target, re.M)[1]
+        if env.get("KAEDE_CROSS_MAC_INTEL") == "1":
+            target = "x86_64-apple-darwin"
     key = fingerprint(kind, target)
     registry = f"ghcr.io/{repo.lower()}-{kind}"
     digest = None

@@ -407,3 +407,27 @@ def test_local_readiness_rejects_stale_leases_and_reused_pids(tmp_path, monkeypa
     assert worker_probe.ready_processes() == 1
     probe.update(False)
     assert worker_probe.ready_processes() == 0
+
+
+@pytest.mark.parametrize(
+    ("failure", "attempts"),
+    [(RuntimeError("incompatible schema"), 1), (ConnectionRefusedError(), 4)],
+)
+def test_worker_startup_failure_exits_before_listening(monkeypatch, tmp_path, failure, attempts):
+    from unittest.mock import Mock
+
+    from app.core import worker_start
+
+    check = AsyncMock(side_effect=failure)
+    listener = Mock()
+    ready = tmp_path / "ready"
+    ready.touch()
+    monkeypatch.setattr(worker_start, "READY", ready)
+    monkeypatch.setattr(worker_start, "validate", check)
+    monkeypatch.setattr(worker_start.asyncio, "sleep", AsyncMock())
+    monkeypatch.setattr(worker_start, "start_listen", listener)
+    with pytest.raises(type(failure)):
+        worker_start.main()
+    assert not ready.exists()
+    assert check.await_count == attempts
+    listener.assert_not_called()

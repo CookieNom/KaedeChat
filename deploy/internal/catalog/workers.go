@@ -17,8 +17,8 @@ func Needs(roles []string, service string) bool {
 	switch service {
 	case "garage":
 		return slices.ContainsFunc(roles, func(r string) bool { return slices.Contains(storageRoles, r) })
-	case "meilisearch":
-		return slices.Contains(roles, "search")
+	case "meilisearch", "search":
+		return slices.Contains(roles, "search") || slices.Contains(roles, "maintenance")
 	case "photodna", "clamav":
 		return slices.Contains(roles, "media") || slices.Contains(roles, "animation")
 	case "postgres", "dragonfly":
@@ -34,7 +34,7 @@ func PoolEnvironment(roles []string, values, credentials map[string]string) (map
 	credentials = maps.Clone(credentials)
 	for key, service := range map[string]string{
 		"KAEDE_MEDIA_S3_ACCESS_KEY": "garage", "KAEDE_MEDIA_S3_SECRET_KEY": "garage", "KAEDE_MEDIA_S3_SESSION_TOKEN": "garage",
-		"KAEDE_SEARCH_MASTER_KEY": "search", "KAEDE_SMTP_URL": "email", "KAEDE_MAILTRAP_API_TOKEN": "email",
+		"KAEDE_CLOUDFLARE_PURGE_TOKEN": "maintenance", "KAEDE_SEARCH_MASTER_KEY": "search", "KAEDE_SMTP_URL": "email", "KAEDE_MAILTRAP_API_TOKEN": "email",
 		"KAEDE_VOICE_API_KEY": "voice", "KAEDE_VOICE_API_SECRET": "voice", "LIVEKIT_API_KEY": "voice", "LIVEKIT_API_SECRET": "voice",
 		"KAEDE_PHOTODNA_SUBSCRIPTION_KEY": "photodna", "KAEDE_PHOTODNA_SCANNER_TOKEN": "photodna",
 	} {

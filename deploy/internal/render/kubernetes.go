@@ -380,6 +380,14 @@ func (r *renderer) storageAndPolicies() {
 	}{
 		{"postgres", 5432, "api gateway worker migrate"}, {"dragonfly", 6379, "api gateway worker scheduler"}, {"garage", 3900, "api worker caddy storage-init"}, {"clamav", 3310, "api worker"}, {"meilisearch", 7700, "api worker"}, {"garage", 3901, "garage"},
 	} {
+		if r.Setup == nil || r.setupRoles["public"] != nil {
+			switch rule.target {
+			case "postgres", "dragonfly":
+				rule.roles = strings.Replace(rule.roles, "gateway worker", "gateway public worker", 1)
+			case "garage", "meilisearch":
+				rule.roles = strings.Replace(rule.roles, "api worker", "api public worker", 1)
+			}
+		}
 		if r.stateful[rule.target] {
 			r.policy(rule.target, rule.port, r.consumers(rule.target, strings.Fields(rule.roles)), "", "")
 		}

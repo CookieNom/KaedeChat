@@ -249,7 +249,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
     _clearPingInterval();
   }
 
-  void _sendRequest(
+  bool _sendRequest(
     lk_rtc.SignalRequest req, {
     bool enqueueIfReconnecting = true,
   }) {
@@ -265,25 +265,25 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
 
     if (isDisposed) {
       logger.warning('[$objectId] Could not send message, already disposed');
-      return;
+      return false;
     }
 
     if (connectionState == ConnectionState.reconnecting && req._canQueue() && enqueueIfReconnecting) {
       _queue.add(req);
       if (offer) events.emit(const NegotiationStepEvent(NegotiationStep.offerQueued));
-      return;
+      return true;
     }
 
     if (connectionState != ConnectionState.connected) {
       report(false);
       logger.warning('[$objectId] Could not send message, socket not connected');
-      return;
+      return false;
     }
 
     final socket = _ws;
     if (socket == null) {
       report(false);
-      return;
+      return false;
     }
     try {
       socket.send(req.writeToBuffer());
@@ -292,6 +292,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
       rethrow;
     }
     report(true);
+    return true;
   }
 
   Future<void> _onSocketData(dynamic message) async {
@@ -310,7 +311,7 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
         events.emit(SignalJoinResponseEvent(response: msg.join));
         break;
       case lk_rtc.SignalResponse_Message.answer:
-        events.emit(SignalAnswerEvent(sd: msg.answer.toSDKType()));
+        events.emit(SignalAnswerEvent(sd: msg.answer.toSDKType(), offerId: msg.answer.id));
         break;
       case lk_rtc.SignalResponse_Message.offer:
         events.emit(SignalOfferEvent(sd: msg.offer.toSDKType()));
@@ -497,9 +498,9 @@ class SignalClient extends Disposable with EventsEmittable<SignalEvent> {
 
 extension SignalClientRequests on SignalClient {
   @internal
-  void sendOffer(rtc.RTCSessionDescription offer) => _sendRequest(
+  bool sendOffer(rtc.RTCSessionDescription offer, {int offerId = 0}) => _sendRequest(
     lk_rtc.SignalRequest(
-      offer: offer.toPBType(),
+      offer: offer.toPBType()..id = offerId,
     ),
   );
 

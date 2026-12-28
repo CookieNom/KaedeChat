@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
@@ -11,6 +12,7 @@ from pydantic import ValidationError
 from sqlalchemy import create_engine
 from starlette.requests import Request
 
+from app.admin import report_enforcement
 from app.admin.auth import ROLE_CAPABILITIES, AdminPrincipal, require_manageable_account
 from app.api import admin_portal
 from app.api.admin_portal import ReportActionCreate, ReportPatch, report_subject_ref
@@ -21,7 +23,8 @@ from app.auth.account_status import (
     account_is_temporarily_suspended,
 )
 from app.db.bot_models import AbuseReport, InstanceAdminGrant
-from app.db.models import InstanceUserRestriction, User
+from app.db.models import Attachment, InstanceUserRestriction, Message, User
+from app.federation.terminal_rooms import lock_terminal_room
 
 
 @pytest.mark.asyncio
@@ -217,6 +220,79 @@ async def test_owner_restores_prior_operator_grant_in_place(expired, monkeypatch
 class FakeSnowflake:
     async def mint(self) -> int:
         return 123
+
+
+async def test_purge_allows_inflight_media_publish_without_deleting_unlocked_messages(
+    media_channel_sessions, wait_for_postgres_lock, monkeypatch
+) -> None:
+    sessions, domain = media_channel_sessions
+    monkeypatch.setattr(admin_portal, "audit", AsyncMock())
+    monkeypatch.setattr(admin_portal, "publish_message_purge", AsyncMock())
+    monkeypatch.setattr(report_enforcement, "queue_guild_mutation", AsyncMock())
+
+    def message(identifier: int) -> Message:
+        return Message(
+            id=identifier,
+            origin_domain=domain,
+            channel_id=31,
+            channel_domain=domain,
+            author_id=20,
+            author_domain=domain,
+            content="message",
+        )
+
+    async with sessions.begin() as seed:
+        seed.add(
+            AbuseReport(
+                id=44,
+                reporter_id=20,
+                reporter_domain=domain,
+                reporter_is_local=True,
+                target_type="user",
+                target_ref=f"20@{domain}",
+                category="spam",
+            )
+        )
+        seed.add(message(40))
+
+    async with sessions() as publisher, sessions() as api:
+        actor = await api.get(User, (20, domain))
+        await lock_terminal_room(publisher, "guild", 30, domain)
+        async with asyncio.TaskGroup() as group:
+            purge = group.create_task(
+                admin_portal.enforce_report(
+                    44,
+                    ReportActionCreate(message_action="delete_all", reason="spam"),
+                    AdminPrincipal(actor, frozenset({"owner"}), frozenset({"*"})),
+                    api,
+                    AsyncMock(),
+                    FakeSnowflake(),
+                    SimpleNamespace(domain=domain, access_token_ttl_seconds=60),
+                )
+            )
+            await wait_for_postgres_lock(api.bind, purge)
+            # Publishing must still be able to validate the author and uploader
+            # foreign keys while the purge is waiting for the room.
+            publisher.add(message(41))
+            await publisher.flush()
+            publisher.add(
+                Attachment(
+                    id=81,
+                    origin_domain=domain,
+                    uploader_id=20,
+                    uploader_domain=domain,
+                    message_id=41,
+                    message_domain=domain,
+                    filename="media.png",
+                    content_type="image/png",
+                    object_key="media-upload",
+                    size=128,
+                )
+            )
+            await publisher.commit()
+        assert purge.result()["enforcement"]["messages_deleted"] == 1
+        assert (await publisher.get(Message, (40, domain))).deleted_at is not None
+        assert (await publisher.get(Message, (41, domain))).deleted_at is None
 
 
 class FakeTokenStore:

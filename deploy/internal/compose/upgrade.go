@@ -50,7 +50,7 @@ func (p *Project) stageImages(source, target map[string]string, maintenance, per
 		svc, ok := item.(object)
 		role := name
 		switch name {
-		case "capacity", "api", "gateway", "scheduler", "preflight", "migrate", "storage-init", "photodna", "worker":
+		case "capacity", "api", "gateway", "public", "scheduler", "preflight", "migrate", "storage-init", "photodna", "worker":
 			role = "backend"
 		case "tls":
 			role = "caddy"
@@ -91,7 +91,7 @@ func (p *Project) switchApplication(ctx context.Context) error {
 			workers = append(workers, name)
 		}
 	}
-	for _, group := range [][]string{{"capacity", "photodna"}, workers, {"api"}, {"gateway"}, {"scheduler"}, {"frontend"}} {
+	for _, group := range [][]string{{"capacity", "photodna"}, workers, {"api"}, {"gateway"}, {"public"}, {"scheduler"}, {"frontend"}} {
 		if !slices.ContainsFunc(group, func(name string) bool { return slices.Contains(p.Services, name) }) {
 			continue
 		}

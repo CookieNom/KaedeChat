@@ -906,6 +906,7 @@ final class KaedeRepository {
     List<EntityRef> attachments = const <EntityRef>[],
     List<EntityRef> mentionUsers = const <EntityRef>[],
     String? nonce,
+    bool publicAcknowledged = false,
   }) async =>
       KaedeChannel.fromJson(await api.sendJson(
         'POST',
@@ -918,6 +919,7 @@ final class KaedeRepository {
           if (rateLimitPerUser != null) 'rate_limit_per_user': rateLimitPerUser,
           if (invitable != null) 'invitable': invitable,
           if (appliedTagIds.isNotEmpty) 'applied_tag_ids': appliedTagIds,
+          if (publicAcknowledged) 'public_acknowledged': true,
           if (content?.trim().isNotEmpty == true || attachments.isNotEmpty)
             'message': <String, Object?>{
               if (content?.trim().isNotEmpty == true)
@@ -1177,9 +1179,11 @@ final class KaedeRepository {
     String? nonce,
     bool tts = false,
     bool voiceMessage = false,
+    bool publicAcknowledged = false,
   }) =>
       api.sendJson('POST', '/api/v1/channels/${channel.wire}/messages',
           data: <String, Object?>{
+            if (publicAcknowledged) 'public_acknowledged': true,
             if (content?.isNotEmpty == true) 'content': content,
             if (e2ee != null) 'e2ee': e2ee,
             if (tts) 'tts': true,
@@ -1202,9 +1206,14 @@ final class KaedeRepository {
 
   Future<KaedeMessage> createPollMessage(
     EntityRef channel,
-    RichPollDraft poll,
-  ) async =>
-      KaedeMessage.fromJson(await sendMessage(channel, poll: poll));
+    RichPollDraft poll, {
+    bool publicAcknowledged = false,
+  }) async =>
+      KaedeMessage.fromJson(await sendMessage(
+        channel,
+        poll: poll,
+        publicAcknowledged: publicAcknowledged,
+      ));
 
   Future<MessageForwardResult> forwardMessage({
     required EntityRef sourceChannel,

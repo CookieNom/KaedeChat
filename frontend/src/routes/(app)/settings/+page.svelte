@@ -29,6 +29,7 @@
   import NativeThemeSettings from '$lib/components/NativeThemeSettings.svelte';
   import { desktopThemes, selectDesktopTheme } from '$lib/ui/desktop-themes';
   import E2EESettings from '$lib/components/E2EESettings.svelte';
+  import MyPublicPosts from '$lib/components/MyPublicPosts.svelte';
   import UserApplicationInstallations from '$lib/components/UserApplicationInstallations.svelte';
   import { clearActiveE2EEState } from '$lib/e2ee/client';
   import { isNativeDesktop, nativeError, nativeInvoke } from '$lib/platform/native';
@@ -1005,6 +1006,7 @@
           title: $t('ui_account_7e1b0d56'),
           links: [
             { href: '#privacy', icon: 'lock', label: $t('ui_privacy_54a57c31') },
+            { href: '#public-posts', icon: 'globe', label: $t('public_posts_title') },
             { href: '#authorized-apps', icon: 'grid', label: $t('ui_authorized_apps_c3ecd1b4') },
             { href: '#security', icon: 'shield', label: $t('ui_security_8f6fb4eb') },
             { href: resolve('reports'), icon: 'inbox', label: $t('ui_my_reports_cc6e3f45') }
@@ -1516,6 +1518,8 @@
           {/if}
         </div>
       </section>
+
+      <MyPublicPosts />
 
       <UserApplicationInstallations />
 

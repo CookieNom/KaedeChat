@@ -397,17 +397,20 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: macos-26
-            arch: arm64
-          - runner: macos-15-intel
-            arch: x86_64
-    runs-on: ${{ matrix.runner }}
+          - arch: arm64
+            target: aarch64-apple-darwin
+          - arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: kaede-mac
     # Intel's cold build takes about 40 minutes before Apple's notarization wait.
     timeout-minutes: 120
+    env:
+      # The runner is Apple Silicon, so Intel packages are cross-compiled.
+      KAEDE_CROSS_MAC_INTEL: ${{ matrix.arch == 'x86_64' && '1' || '0' }}
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
       - uses: ./.github/actions/prepare-desktop-codecs
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
+      - uses: ./.github/actions/setup-python
         with: { python-version: "3.13.15" }
       - id: dependencies
         shell: bash
@@ -425,7 +428,11 @@ jobs:
           cache: pnpm
           cache-dependency-path: frontend/pnpm-lock.yaml
       - name: Install pinned Rust toolchain
-        run: bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup toolchain install "$RUST_VERSION" --profile minimal
+        shell: bash
+        run: |
+          bash "$GITHUB_WORKSPACE/.github/scripts/install-rust.sh"
+          export PATH="$HOME/.cargo/bin:$PATH"
+          bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" rustup target add --toolchain "$RUST_VERSION" "${{ matrix.target }}"
       - name: Install verified Tauri CLI
         shell: bash
         run: bash .github/scripts/install-tauri.sh
@@ -468,6 +475,7 @@ jobs:
       - name: Build, sign, and notarize macOS packages
         working-directory: desktop/tauri
         env:
+          MAC_TARGET: ${{ matrix.target }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
           APPLE_API_KEY: ${{ secrets.APP_STORE_CONNECT_KEY_ID }}
           APPLE_API_ISSUER: ${{ secrets.APP_STORE_CONNECT_ISSUER_ID }}
@@ -492,6 +500,7 @@ jobs:
           trap 'rm -f "$APPLE_API_KEY_PATH" "$dmg_log"' EXIT
           for attempt in 1 2 3; do
             if bash "$GITHUB_WORKSPACE/.github/scripts/retry-network.sh" cargo +"$RUST_VERSION" tauri build --verbose \
+              --target "$MAC_TARGET" \
               --config src-tauri/tauri.decoder.conf.json \
               --bundles app,dmg -- --locked 2>&1 | tee "$dmg_log"; then
               break
@@ -513,16 +522,16 @@ jobs:
           set -euo pipefail
           mkdir -p release-assets
           arch="${{ matrix.arch }}"
-          dmg="$(find desktop/target/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' -print -quit)"
+          dmg="$(find desktop/target/${{ matrix.target }}/release/bundle/dmg -maxdepth 1 -type f -name '*.dmg' -print -quit)"
           test -n "$dmg"
           test -s "$dmg"
           cp "$dmg" "release-assets/Kaede-Chat-${GITHUB_REF_NAME}-macos-${arch}.dmg"
-          app="$(find desktop/target/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
+          app="$(find desktop/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -type d -name '*.app' -print -quit)"
           if [ -n "$app" ]; then
             ditto -c -k --sequesterRsrc --keepParent "$app" \
               "release-assets/Kaede-Chat-${GITHUB_REF_NAME}-macos-${arch}.zip"
           fi
-          updater="$(find desktop/target/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)"
+          updater="$(find desktop/target/${{ matrix.target }}/release/bundle/macos -maxdepth 1 -type f -name '*.app.tar.gz' -print -quit)"
           test -n "$updater"
           updater_destination="release-assets/Kaede-Chat-${GITHUB_REF_NAME}-macos-${arch}.app.tar.gz"
           cp "$updater" "$updater_destination"
@@ -702,7 +711,7 @@ jobs:
     needs: [preflight, ci]
     name: iOS IPA
     if: needs.preflight.outputs.ios == 'true' && vars.IOS_RELEASE_ENABLED == 'true'
-    runs-on: xcode-27
+    runs-on: kaede-mac
     timeout-minutes: 90
     defaults:
       run:
@@ -867,7 +876,7 @@ jobs:
       needs.publish.result == 'success' &&
       needs.ios.result == 'success' &&
       vars.IOS_TESTFLIGHT_UPLOAD_ENABLED == 'true'
-    runs-on: xcode-27
+    runs-on: kaede-mac
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0

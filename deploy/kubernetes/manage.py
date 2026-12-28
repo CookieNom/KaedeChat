@@ -298,6 +298,62 @@ def deployment_lease(cfg: dict, namespace: dict):
         kubectl(cfg, "replace", "-f", "-", data=json.dumps(obj))
 
 
+def rollout_apps(
+    cfg: dict, apps: list[dict], *, restore: bool, maintenance: bool = False,
+    development: bool = False,
+) -> None:
+    # The scheduler's Recreate strategy prevents overlapping schedulers.
+    saved = json.loads(
+        kubectl(
+            cfg,
+            "get",
+            "deployments",
+            "-l",
+            "app.kubernetes.io/part-of=kaede",
+            "-o",
+            "json",
+            capture=True,
+        )
+    )["items"]
+    try:
+        # Maintenance patches own replicas as Update operations, separately from
+        # Apply even with the same manager name. Reclaim the desired app specs.
+        # Upgrade consumers before producers enqueue work with a new payload.
+        # Public pages must be ready before the edge routes to them.
+        # Frontend goes last so new controls reach users after the API is ready.
+        order = {
+            "worker": 0,
+            "api": 1,
+            "gateway": 2,
+            "public": 2,
+            "scheduler": 3,
+            "frontend": 5,
+        }
+        # Local pods can acquire their Snowflake IDs concurrently after the
+        # migration gate. Each overlapping rollout otherwise adds a minute.
+        if development:
+            apply(cfg, apps)
+        for obj in sorted(apps, key=lambda o: order.get(o["metadata"]["name"], 4)):
+            if not development:
+                apply(cfg, [obj], force_conflicts=maintenance)
+            wait_workload(cfg, obj)
+    except subprocess.CalledProcessError:
+        if restore and not maintenance:
+            print(
+                "Rollout failed; restoring the previous application specifications",
+                file=sys.stderr,
+            )
+            for obj in saved:
+                obj.pop("status", None)
+                obj["metadata"] = {
+                    k: obj["metadata"][k] for k in ("name", "namespace", "labels")
+                }
+            apply(cfg, saved)
+            for obj in saved:
+                wait_workload(cfg, obj)
+        raise
+
+
 def deploy(
     cfg: dict, values: dict, revision: str, images: tuple[str, str], maintenance: bool
 ) -> None:
@@ -339,6 +395,7 @@ def deploy_locked(cfg, values, revision, images, maintenance, objects):
     writers = {obj["metadata"]["name"] for obj in live} & {
         "api",
         "gateway",
+        "public",
         "worker",
         "scheduler",
     }
@@ -457,43 +514,7 @@ def deploy_locked(cfg, values, revision, images, maintenance, objects):
         job(cfg, jobs["migrate"])
     job(cfg, jobs["storage-init"])
     apps = [o for o in objects if o["kind"] == "Deployment"]
-    # The scheduler's Recreate strategy prevents overlapping schedulers.
-    saved = json.loads(
-        kubectl(
-            cfg,
-            "get",
-            "deployments",
-            "-l",
-            "app.kubernetes.io/part-of=kaede",
-            "-o",
-            "json",
-            capture=True,
-        )
-    )["items"]
-    try:
-        # Maintenance patches own replicas as Update operations, separately from
-        # Apply even with the same manager name. Reclaim the desired app specs.
-        # Upgrade consumers before producers enqueue work with a new payload.
-        # Frontend goes last so new controls reach users after the API is ready.
-        order = {"worker": 0, "api": 1, "gateway": 2, "scheduler": 3, "frontend": 5}
-        for obj in sorted(apps, key=lambda o: order.get(o["metadata"]["name"], 4)):
-            apply(cfg, [obj], force_conflicts=maintenance)
-            wait_workload(cfg, obj)
-    except subprocess.CalledProcessError:
-        if previous and not maintenance:
-            print(
-                "Rollout failed; restoring the previous application specifications",
-                file=sys.stderr,
-            )
-            for obj in saved:
-                obj.pop("status", None)
-                obj["metadata"] = {
-                    k: obj["metadata"][k] for k in ("name", "namespace", "labels")
-                }
-            apply(cfg, saved)
-            for obj in saved:
-                wait_workload(cfg, obj)
-        raise
+    rollout_apps(cfg, apps, restore=bool(previous), maintenance=maintenance)
     apply(
         cfg,
         [

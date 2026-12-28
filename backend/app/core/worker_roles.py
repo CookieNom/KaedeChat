@@ -63,6 +63,8 @@ TASK_ROLES = {
     "polls.expiry_sweep": "chat",
     "presence.schedule_sweep": "chat",
     "profile.expire_statuses": "chat",
+    "public_pages.sync": "maintenance",
+    "public_pages.reconcile": "maintenance",
     "retention.prune": "maintenance",
     "safety.evidence_retry": "safety",
     "safety.media_removal": "safety",

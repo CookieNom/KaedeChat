@@ -4,6 +4,9 @@
   import { paneError } from './panes';
   import { changes, newAccount, type Account, type AffiliatePane } from './affiliate';
   import MerchantCatalog from './MerchantCatalog.svelte';
+  import PublicShoppingSwitch from './PublicShoppingSwitch.svelte';
+  import { isNativeDesktop } from '$lib/platform/native';
+  import { t } from '$lib/ui/locale';
 
   let { pane }: { pane: AffiliatePane } = $props();
   const path = '/administration/extensions/affiliate';
@@ -151,6 +154,7 @@
 </script>
 
 <div class="shopping-admin">
+  {#if !editing}<PublicShoppingSwitch />{/if}
   {#if !editing}
     <section aria-label="Affiliate accounts">
       <div class="row">
@@ -226,6 +230,25 @@
             Enable only after the provider accepts this account. Each merchant also needs approval
             for use in Kaede.
           </p>
+          {#if account.public_hosts || pane.records.some((item) => item.public_hosts)}
+            <!-- The desktop app has no public hostname of its own to approve. -->
+            <label class="check">
+              <input
+                type="checkbox"
+                checked={isNativeDesktop()
+                  ? Boolean(account.public_hosts?.length)
+                  : Boolean(account.public_hosts?.includes(location.hostname))}
+                disabled={isNativeDesktop()}
+                onchange={(event) => {
+                  account!.public_hosts = event.currentTarget.checked ? [location.hostname] : [];
+                }}
+              />
+              {isNativeDesktop()
+                ? $t('public_shopping_approve_web_only')
+                : $t('public_shopping_approve', { hostname: location.hostname })}
+            </label>
+            <p>{$t('public_shopping_approve_help')}</p>
+          {/if}
           {#key account.id}
             <details open={!saved}>
               <summary>Account settings</summary>
@@ -256,7 +279,10 @@
                     </label>
                   {/if}
                 </div>
-                <p>Direct links take priority. Lower numbers come first within each link type.</p>
+                <p>
+                  Higher earnings per click come first. Ties favor direct links, then lower priority
+                  numbers.
+                </p>
                 {#if preset.discovery}
                   <h4>Merchant discovery</h4>
                   <div class="columns">
@@ -332,6 +358,9 @@
             {#if !account.credential || !profiles.some((item) => item.key === account?.credential)}
               <p>Select server credentials in Account settings to sync.</p>
             {:else if dirty}<p>Save changes before syncing.</p>{/if}
+            {#if account.earnings_status && !account.error && !identityChanged && account.status === 'success'}
+              <p>{account.earnings_status}</p>
+            {/if}
             {#if account.error}<p class="error" role="alert">{account.error}</p>{/if}
           {/if}
         </fieldset>

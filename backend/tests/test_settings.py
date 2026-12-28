@@ -552,15 +552,36 @@ def test_unknown_kaede_environment_setting_is_rejected(monkeypatch: pytest.Monke
     [
         ("KAEDE_VOICE_ENABLED", "false"),
         ("KAEDE_WORKER_PROBE", "1"),
+        ("KAEDE_DEV_SCHEMA_HEAD", "a4d81c6f20be"),
+        ("KAEDE_WORKER_START_READY", "1"),
     ],
 )
 def test_deployment_only_setting_is_allowed(
+    monkeypatch: pytest.MonkeyPatch, name: str, value: str
+) -> None:
+    monkeypatch.setenv(name, value)
+    assert settings().environment == "test"
+
+
+@pytest.mark.parametrize(
+    ("name", "value"),
+    [
+        ("KAEDE_LANDING_PAGE", "custom"),
+        ("KAEDE_LEGAL_INSTANCE_NAME", "Kaede Test"),
+        ("KAEDE_LEGAL_OPERATOR_NAME", "Test Operator"),
+        ("KAEDE_LEGAL_EFFECTIVE_DATE", "2026-08-29"),
+        ("KAEDE_LEGAL_MINIMUM_AGE", "16"),
+        ("KAEDE_LEGAL_JURISDICTION", "Test Jurisdiction"),
+    ],
+)
+def test_incomplete_legal_environment_is_rejected(
     monkeypatch: pytest.MonkeyPatch,
     name: str,
     value: str,
 ) -> None:
     monkeypatch.setenv(name, value)
-    assert settings().environment == "test"
+    with pytest.raises(ValueError, match="complete operator legal"):
+        settings()
 
 
 def test_committed_environment_templates_use_known_kaede_settings() -> None:

@@ -120,7 +120,7 @@ func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 		switch name {
 		case "preflight", "migrate", "storage-init":
 			continue
-		case "api", "scheduler", "gateway", "photodna", "worker":
+		case "api", "scheduler", "gateway", "public", "photodna", "worker":
 		default:
 			if !strings.HasPrefix(name, "worker-") {
 				return nil, fmt.Errorf("%s: %w", name, config.ErrMaintenance)
@@ -138,7 +138,7 @@ func (p *Project) applySettings(ctx context.Context, changed []string) error {
 			workers = append(workers, name)
 		}
 	}
-	for _, group := range [][]string{{"photodna"}, workers, {"api"}, {"gateway"}, {"scheduler"}} {
+	for _, group := range [][]string{{"photodna"}, workers, {"api"}, {"gateway"}, {"public"}, {"scheduler"}} {
 		args := []string{"up", "-d", "--no-deps", "--force-recreate", "--wait", "--wait-timeout", "300"}
 		count := len(args)
 		for _, name := range group {

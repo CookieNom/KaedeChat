@@ -35,6 +35,9 @@ class _Keys extends Fake implements BaseKeyProvider {}
 
 class _Microphone extends Mock implements LocalAudioTrack {}
 
+class _MicPublication extends Mock
+    implements LocalTrackPublication<LocalAudioTrack> {}
+
 class _Transceiver extends Fake implements rtc.RTCRtpTransceiver {}
 
 class _Sender extends Fake implements rtc.RTCRtpSender {}
@@ -139,6 +142,51 @@ void main() {
       expect(local.audioTrackPublications, isEmpty);
     });
   }
+
+  test('a pending camera publish cannot delay muting a live microphone',
+      () async {
+    final room = _Room();
+    final engine = _Engine();
+    final events = EventsEmitter<RoomEvent>();
+    addTearDown(events.dispose);
+    when(() => room.events).thenReturn(events);
+    when(() => room.engine).thenReturn(engine);
+    when(() => room.roomOptions).thenReturn(const RoomOptions());
+    when(() => engine.isClosed).thenReturn(false);
+    final local = await LocalParticipant.createFromInfo(
+        room: room, info: models.ParticipantInfo(identity: 'alice'));
+    addTearDown(local.dispose);
+    final mic = _MicPublication();
+    var muted = false;
+    when(() => mic.source).thenReturn(TrackSource.microphone);
+    when(() => mic.mute()).thenAnswer((_) async {
+      muted = true;
+    });
+    when(mic.dispose).thenAnswer((_) async => true);
+    local.trackPublications['mic'] = mic;
+
+    final stream = _MediaStream();
+    final capture = _MediaStreamTrack();
+    when(capture.stop).thenAnswer((_) async {});
+    when(stream.dispose).thenAnswer((_) async {});
+    final camera = LocalVideoTrack(
+        TrackSource.camera, stream, capture, const CameraCaptureOptions());
+    addTearDown(camera.dispose);
+    final preparation = Completer<void>();
+    final options = VideoPublishOptions(
+        configureEncodings: (_, __, ___) => preparation.future);
+    final publishing = expectLater(
+        local.publishVideoTrack(camera, publishOptions: options),
+        throwsStateError);
+    final mute = local.setMicrophoneEnabled(false);
+    await Future<void>.delayed(Duration.zero);
+    final mutedDuringPublish = muted;
+    preparation.completeError(StateError('video unavailable'));
+    await publishing;
+    await mute;
+    expect(mutedDuringPublish, isTrue);
+    verify(capture.stop).called(1);
+  });
 
   test('closed engine rejects audio publication before starting capture',
       () async {

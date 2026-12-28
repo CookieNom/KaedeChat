@@ -196,28 +196,35 @@ class KubernetesTests(unittest.TestCase):
                 )
                 sleep.assert_called_once_with(5)
 
-    def test_prune_targets_only_this_checkouts_selected_dev_node(self):
-        for federation in (False, True):
-            with self.subTest(federation=federation):
-                argv = ["dev.py", "prune"] + (["--federation"] if federation else [])
-                with patch.object(sys, "argv", argv), patch("dev.run") as run:
-                    dev.main()
-                run.assert_called_once_with(
-                    [
-                        "docker",
-                        "exec",
-                        f"k3d-{dev.cluster_name(federation)}-server-0",
-                        "crictl",
-                        "rmi",
-                        "--prune",
-                    ]
-                )
+    def test_prune_requires_registered_verified_node(self):
         with (
+            tempfile.TemporaryDirectory() as state,
+            patch("dev.life.directory", return_value=Path(state)),
             patch.object(sys, "argv", ["dev.py", "prune"]),
-            patch("dev.run", side_effect=subprocess.CalledProcessError(1, "docker")),
-            self.assertRaises(subprocess.CalledProcessError),
+            patch("dev.run") as run,
         ):
-            dev.main()
+            with self.assertRaisesRegex(ValueError, "No registered environment"):
+                dev.main()
+            run.assert_not_called()
+            env = {"name": dev.cluster_name(), "node": "verified-id"}
+            with (
+                patch("dev.life.records", return_value=[env]),
+                patch("dev.life.inspect_node", return_value=True),
+            ):
+                tag = "docker.io/library/kaede-backend:dev-" + "a"*64
+                run.side_effect = [
+                    json.dumps({"containers": [{"imageRef": "used", "image": {"image": "other"}}]}),
+                    json.dumps({"images": [
+                        {"id": "used", "repoTags": [tag]},
+                        {"id": "foreign", "repoTags": ["other-project"]},
+                        {"id": "stale", "repoTags": [tag[:-1]+"b"]},
+                    ]}),
+                    "",
+                ]
+                dev.main()
+                self.assertEqual(run.call_count, 3)
+                self.assertEqual(run.call_args.args[0],
+                    ["docker", "exec", "verified-id", "crictl", "rmi", "stale"])
 
     def test_update_notice_maintenance_classification(self):
         previous = {"schema": "same-schema", "infrastructure": "same-infra"}
@@ -344,13 +351,24 @@ class KubernetesTests(unittest.TestCase):
             self.assertEqual(source.read_text(), "# baseline\n")
 
     def test_role_credentials_and_rollout_contract(self):
+        profiles = json.dumps(
+            {
+                "uk": {
+                    "provider": "awin",
+                    "publisher_id": "123",
+                    "access_token": "private-token",
+                }
+            }
+        )
         items = render(
             self.values
             | {
                 "KAEDE_PHOTODNA_ENABLED": "true",
                 "PHOTODNA_EDGEHASHGENERATOR": "/opt/vendor-sdk",
                 "KAEDE_VENDOR_DIR": "/srv/extensions",
-                "KAEDE_AFFILIATE_CREDENTIALS": "private-profiles",
+                "KAEDE_AFFILIATE_CREDENTIALS": profiles,
+                "KAEDE_CLOUDFLARE_PURGE_TOKEN": "purge-credential",
+                "KAEDE_API_WORKERS": "8",
             },
             "kaede-test",
         )["items"]
@@ -367,7 +385,7 @@ class KubernetesTests(unittest.TestCase):
             }
 
         api_pod = index[("Deployment", "api")]["spec"]["template"]["spec"]
-        self.assertEqual(env("api")["KAEDE_AFFILIATE_CREDENTIALS"], "private-profiles")
+        self.assertEqual(env("api")["KAEDE_AFFILIATE_CREDENTIALS"], profiles)
         for role in ("gateway", "worker", "scheduler"):
             self.assertNotIn("KAEDE_AFFILIATE_CREDENTIALS", env(role))
         self.assertEqual(env("api")["KAEDE_VENDOR_DIR"], "/opt/kaede/extensions")
@@ -386,6 +404,44 @@ class KubernetesTests(unittest.TestCase):
             },
             api_pod["containers"][0]["volumeMounts"],
         )
+        public = index[("Deployment", "public")]["spec"]
+        public_container = public["template"]["spec"]["containers"][0]
+        self.assertEqual(env("public")["KAEDE_VENDOR_DIR"], "/opt/kaede/extensions")
+        self.assertIn(
+            {"name": "extensions", "mountPath": "/opt/kaede/extensions", "readOnly": True},
+            public_container["volumeMounts"],
+        )
+        # Public pages check that a profile exists, without holding its API secrets.
+        self.assertEqual(
+            json.loads(env("public")["KAEDE_AFFILIATE_CREDENTIALS"]),
+            {
+                "uk": {
+                    "provider": "awin",
+                    "publisher_id": "123",
+                    "access_token": "redacted",
+                }
+            },
+        )
+        # The stream cap is per process, so exactly one may serve public media.
+        self.assertEqual(public["replicas"], 1)
+        command = public_container["command"]
+        self.assertEqual(command[command.index("--workers") + 1], "1")
+        self.assertTrue(
+            {
+                "KAEDE_ADMIN_TOKEN",
+                "KAEDE_CLOUDFLARE_PURGE_TOKEN",
+                "KAEDE_GATEWAY_SECRET_KEY",
+                "KAEDE_SAFETY_EVIDENCE_KEY",
+            }.isdisjoint(env("public"))
+        )
+        self.assertNotIn(
+            env("public")["KAEDE_SECRET_KEY"],
+            {self.values["KAEDE_SECRET_KEY"], self.values["KAEDE_GATEWAY_SECRET_KEY"]},
+        )
+        for role in ("api", "worker"):
+            self.assertEqual(
+                env(role)["KAEDE_CLOUDFLARE_PURGE_TOKEN"], "purge-credential"
+            )
         storage_env = env("storage-init", "Job")
         self.assertIn("KAEDE_MEDIA_S3_SECRET_KEY", storage_env)
         self.assertTrue(
@@ -417,6 +473,10 @@ class KubernetesTests(unittest.TestCase):
         self.assertEqual(allowed["caddy"], {("garage", 3900)})
         self.assertEqual(allowed["scheduler"], {("dragonfly", 6379)})
         self.assertEqual(allowed["migrate"], {("postgres", 5432)})
+        self.assertEqual(
+            allowed["public"],
+            {("postgres", 5432), ("dragonfly", 6379), ("garage", 3900)},
+        )
         self.assertNotIn("frontend", allowed)
         self.assertEqual(allowed["garage"], {("garage", 3901)})
         self.assertNotIn("KAEDE_DATABASE_URL", env("scheduler"))
@@ -430,7 +490,7 @@ class KubernetesTests(unittest.TestCase):
         self.assertNotEqual(
             env("gateway")["KAEDE_SECRET_KEY"], env("api")["KAEDE_SECRET_KEY"]
         )
-        for role in ("api", "gateway"):
+        for role in ("api", "gateway", "public"):
             obj = index[("Deployment", role)]
             self.assertEqual(
                 obj["spec"]["strategy"]["rollingUpdate"]["maxUnavailable"], 0
@@ -457,6 +517,26 @@ class KubernetesTests(unittest.TestCase):
             if obj["kind"] == "Service":
                 self.assertNotIn("nodePort", obj["spec"]["ports"][0])
                 self.assertNotEqual(obj["spec"].get("type"), "LoadBalancer")
+
+    def test_public_paths_reach_the_public_service_before_the_api(self):
+        for development in (False, True):
+            items = render(self.values, "kaede-test", development=development)["items"]
+            edge = next(
+                o["data"]["Caddyfile"]
+                for o in items
+                if o["kind"] == "ConfigMap" and o["metadata"]["name"].startswith("caddy-")
+            )
+            self.assertIn("reverse_proxy frontend:", edge)
+            self.assertNotIn("file_server", edge)
+            route = edge.index("@public path ")
+            self.assertLess(route, edge.index("@api path "))
+            paths = edge[route:].splitlines()[0].removeprefix("@public path ")
+            self.assertIn("/media/public/*", paths.split())
+            # The policy matchers must cover the same paths as the route.
+            self.assertIn(f"@public_pages path {paths}\n", edge)
+            self.assertIn(f"@not_public_pages not path {paths}\n", edge)
+            # Replacing the policy here would discard the app's stricter one.
+            self.assertIn("+Content-Security-Policy", edge)
 
     def test_external_s3_and_search_do_not_start_bundled_services(self):
         values = self.values | {
@@ -514,6 +594,7 @@ class KubernetesTests(unittest.TestCase):
             if obj["kind"] == "Deployment" and obj["metadata"]["name"] in {
                 "api",
                 "gateway",
+                "public",
             }:
                 self.assertEqual(obj["spec"]["replicas"], 1)
         self.assertEqual(
@@ -602,7 +683,7 @@ class KubernetesTests(unittest.TestCase):
     def test_maintenance_stops_writers_before_migration_and_restores_replicas(self):
         cfg = {"namespace": "kaede-test", "context": "test"}
         self.values["AUTO_UPDATE_WAIT_TIMEOUT_SECONDS"] = "420"
-        writers = ["api", "gateway", "scheduler", "worker"]
+        writers = ["api", "gateway", "public", "scheduler", "worker"]
         events = []
 
         def kubectl(_cfg, *args, **kwargs):
@@ -641,7 +722,7 @@ class KubernetesTests(unittest.TestCase):
             )
 
         self.assertEqual(
-            events[:9],
+            events[:11],
             [
                 ("job", "preflight"),
                 *[
@@ -669,11 +750,13 @@ class KubernetesTests(unittest.TestCase):
             ],
         )
         migration = events.index(("job", "migrate"))
-        self.assertGreaterEqual(migration, 9)
+        self.assertGreaterEqual(migration, 11)
         for name in writers:
             restored = next(event for event in events if event[:2] == ("restore", name))
             self.assertGreater(restored[2], 0)
             self.assertGreater(events.index(restored), migration)
+        rollout = [event[1] for event in events if event[0] == "restore"]
+        self.assertLess(rollout.index("public"), rollout.index("caddy"))
 
     def test_online_migration_failure_and_rollout_recovery(self):
         from migration_safety import manifest

@@ -200,9 +200,11 @@ class E2EEManager {
     required RTCRtpSender sender,
     required String identity,
     required String sid,
+    Future<void>? peerClosing,
   }) async {
-    // Detach first so a later negotiation cannot send unprotected media.
-    await sender.replaceTrack(null);
+    // Once shutdown starts the native sender may no longer exist. In either
+    // case wait until media cannot flow before removing its encryption.
+    await (peerClosing ?? sender.replaceTrack(null));
     final cryptor = _frameCryptors.remove((identity: identity, sid: sid, endpoint: sender.senderId));
     await cryptor?.dispose();
   }

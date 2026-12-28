@@ -754,6 +754,33 @@ void main() {
       );
     });
 
+    test('live updates keep loaded pages in place and drop inaccessible posts',
+        () {
+      final forum = EntityRef.parse('15@chat.example');
+      KaedeChannel readable(String id) => applyThreadPermissionUpdate(
+            _post(id, createdAt: '2026-08-24T09:00:00Z'),
+            Permission.viewChannel | Permission.readMessageHistory,
+          );
+      final first = readable('1');
+      final older = readable('2');
+      final removed = readable('3');
+      final hidden = readable('4');
+      final updated = older.copyWith(messageCount: 5);
+      final revoked =
+          applyThreadPermissionUpdate(hidden, Permission.viewChannel);
+
+      expect(
+        updateLoadedForumPosts(
+          [first, older, removed, hidden],
+          [readable('5'), updated, revoked, first],
+          forum,
+        ),
+        [first, updated],
+      );
+      expect(forumThreadFeedRevision([hidden], forum),
+          isNot(forumThreadFeedRevision([revoked], forum)));
+    });
+
     test('does not re-sort a globally ordered date-posted page', () {
       final posts = mergeForumPostPages(
         <KaedeChannel>[
