@@ -199,6 +199,29 @@ jobs:
       - run: uv run pytest --cov=app
         env:
           TEST_REDIS_URL: redis://127.0.0.1:6379/0
+      - name: Exercise queue recovery and Lua contracts with the deployment Dragonfly image
+        run: |
+          image=$(python3 -c 'import json; print(json.load(open("../deploy/server-images.json"))["dragonfly"])')
+          id=$(docker run --detach --rm --memory=1g --cpus=2 --publish 127.0.0.1::6379 "$image" --force_epoll --proactor_threads=2 --maxmemory=512mb --dbfilename=)
+          trap 'docker stop -t 3 "$id" >/dev/null' EXIT
+          port=$(docker port "$id" 6379/tcp | cut -d: -f2)
+          test -n "$port"
+          export TEST_REDIS_URL="redis://127.0.0.1:$port/0"
+          export KAEDE_DRAGONFLY_URL="$TEST_REDIS_URL"
+          uv run python - <<'PY'
+          import os, time
+          from redis import Redis, RedisError
+          client = Redis.from_url(os.environ["TEST_REDIS_URL"], socket_timeout=1)
+          for _ in range(50):
+              try:
+                  if client.ping():
+                      break
+              except RedisError:
+                  time.sleep(0.2)
+          else:
+              raise SystemExit("Dragonfly did not start")
+          PY
+          uv run pytest -q -m "not postgres" tests/test_{task_worker,capacity,transport,redis_protocols,m5_voice}.py
       - name: Test Python SDK with the locked backend test dependencies
         env:
           PYTHONPATH: ../sdk/python
