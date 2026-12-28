@@ -6,6 +6,16 @@ import (
 	"testing"
 )
 
+func TestDeniedResourceExcludesPrivateDetails(t *testing.T) {
+	got := deniedResource.FindStringSubmatch(`Error from server (Forbidden): pods "private-name" is forbidden: User "private-id" cannot create resource "pods/exec" in API group "" in the namespace "private-ns"`)
+	if len(got) != 3 || got[1] != "create" || got[2] != "pods/exec" {
+		t.Fatal("expected only the verb and subresource")
+	}
+	if deniedResource.MatchString(`is forbidden: User "private-id" cannot create resource "key=value" in API group ""`) {
+		t.Fatal("unexpected field accepted as a resource")
+	}
+}
+
 func TestLogTailPinsWorkloadAndCluster(t *testing.T) {
 	calls := 0
 	client := &Client{target: Target{ClusterUID: "expected"}}

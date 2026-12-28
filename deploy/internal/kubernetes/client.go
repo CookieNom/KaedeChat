@@ -67,6 +67,12 @@ func Connect(ctx context.Context, t Target) (*Client, error) {
 			if len(args) == 5 && args[0] == "exec" && args[1] == "deployment/api" && args[2] == "--" && args[3] == "kaede" && json.Valid(out) {
 				return out, errors.New("application diagnostic failed")
 			}
+			var exit *exec.ExitError
+			if errors.As(err, &exit) {
+				if denied := deniedResource.FindSubmatch(exit.Stderr); denied != nil {
+					return nil, errors.New("Kubernetes permission denied: " + string(denied[1]) + " " + string(denied[2]))
+				}
+			}
 			return nil, errors.New("kubectl request failed, check context, connectivity and permissions")
 		}
 		return out, nil
@@ -76,6 +82,9 @@ func Connect(ctx context.Context, t Target) (*Client, error) {
 	}
 	return c, nil
 }
+
+// Extract only RBAC verb and resource. Never echo the user, object or manifest.
+var deniedResource = regexp.MustCompile(`is forbidden: User "[^"\r\n]+" cannot (get|list|watch|create|update|patch|delete|deletecollection) resource "([a-z][a-z0-9.-]*(?:/[a-z][a-z0-9.-]*)?)" in API group "`)
 
 func (c *Client) verify(ctx context.Context) error {
 	result, err := c.run(ctx, nil, "get", "namespace", "kube-system", "-o", "jsonpath={.metadata.uid}")

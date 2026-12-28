@@ -1338,6 +1338,42 @@ digest before an upgrade. For an older installation, replay the unchanged
 deployment with its original installer if it supports saving inventories.
 Otherwise the new installer must reproduce the installed digest exactly.
 
+### Kubernetes permissions
+
+Use a dedicated application namespace. Treat access to Secrets, pod exec
+and workload creation as access to the installation's credentials. Keep
+shared controller installation and cluster administration separate.
+
+- Every target needs API discovery and `get` on the `kube-system` Namespace
+  to verify the cluster UID. Allow `get` on the target Namespace. Creating
+  or applying a Namespace requires cluster-level create or patch rights.
+- Planning reads installed objects. Server-side dry runs require the same
+  write permissions as applying the plan. Grant get, create and patch on
+  the rendered ConfigMaps, Secrets, Services, persistent volume claims,
+  Deployments, StatefulSets, Jobs and NetworkPolicies in the target namespace.
+  Allow update on ConfigMaps and get, create and update on coordination
+  Leases for progress tracking and locking.
+- Diagnostics and maintenance need get, list and watch on pods and Jobs,
+  get on pod logs, get and create on pod exec, and get, patch and update
+  on Deployment scale. Cleanup can delete temporary Jobs and NetworkPolicies
+  and retired worker Deployments. Restore needs access to the new namespace.
+- Platform assessment lists nodes, ServiceCIDRs, StorageClasses, GatewayClasses,
+  IngressClasses and ClusterIssuers, plus Deployments and DaemonSets across
+  namespaces. Allow pod discovery for DNS and CloudNativePG and get on the
+  selected Gateway. Managed installations also apply CloudNativePG Clusters,
+  ScheduledBackups, HTTPRoutes and disruption budgets where configured,
+  and list Backups. Image policy management needs cluster-level access to
+  get, create and update Kyverno ImageValidatingPolicies and permission to
+  create pods in the target namespace for admission dry runs.
+
+Check the actual installer identity before maintenance. For example,
+
+```sh
+kubectl --kubeconfig "$FILE" --context "$CTX" auth can-i get namespaces/kube-system
+kubectl --kubeconfig "$FILE" --context "$CTX" -n "$NS" auth can-i update leases.coordination.k8s.io
+kubectl --kubeconfig "$FILE" --context "$CTX" -n "$NS" auth can-i create pods --subresource=exec
+```
+
 ### Bundled single-node Production
 
 In the JSON file passed to `--cluster`, add an optional `bundled` object
@@ -1469,6 +1505,25 @@ Record enforcement as `unsupported` if the requested size is not a quota.
 Test free-space alerts on the filesystems holding PostgreSQL data and WAL
 before setting `assessment.observed.checks.free_space_alerts` to `verified`.
 Keep the CNPG capacity reporter enabled.
+
+**Planned downtime for one CloudNativePG instance.** The primary's
+disruption budget blocks eviction, including automatic node drains.
+Schedule a write outage, verify a recoverable backup and recent WAL,
+stop writers and pause automated updates. Confirm the original node and
+its volume will return. A local volume cannot follow a replacement node.
+Never use this procedure for HA or force-delete the pod or its claim.
+
+1. Verify the context, namespace, node and healthy single instance.
+   Cordon the node. In the application namespace temporarily run
+   `kubectl patch clusters.postgresql.cnpg.io kaede-pg --type=merge -p '{"spec":{"enablePDB":false}}'`.
+2. Wait for `kaede-pg-primary` to disappear from `kubectl get pdb`.
+   Use normal eviction for maintenance. Respect other workloads' budgets.
+3. Uncordon the same node and wait for the database to become Ready on
+   its original claim. Restore protection with
+   `kubectl patch clusters.postgresql.cnpg.io kaede-pg --type=merge -p '{"spec":{"enablePDB":true}}'`.
+   Restore protection even if maintenance is aborted.
+4. Confirm the primary budget allows zero disruptions and verify data and
+   WAL archiving before resuming writers and automated updates.
 
 HA requires three independent domains, external redundant S3 storage, two
 ClamAV replicas, verified broker fencing and spare capacity. For a new
