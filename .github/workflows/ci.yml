@@ -90,6 +90,7 @@ jobs:
         working-directory: deploy
       - run: go build -mod=readonly ./cmd/kaedectl
         working-directory: deploy
+      - run: python .github/scripts/smoke-installer.py deploy/kaedectl.exe
 
   infrastructure-helper:
     runs-on: ubuntu-24.04
@@ -107,6 +108,8 @@ jobs:
         run: |
           go list -deps ./cmd/kaedectl > "$RUNNER_TEMP/installer-deps"
           if grep -q 'github.com/pulumi/' "$RUNNER_TEMP/installer-deps"; then exit 1; fi
+          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl" ./cmd/kaedectl
+          python3 ../.github/scripts/smoke-installer.py "$RUNNER_TEMP/kaedectl"
 
   dependency-audit:
     runs-on: ubuntu-24.04

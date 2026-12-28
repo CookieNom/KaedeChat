@@ -87,6 +87,7 @@ jobs:
           renderer=$(python3 ../.github/scripts/server_renderer.py)
           [[ "$renderer" =~ ^[a-f0-9]{64}$ ]]
           go build -mod=readonly -trimpath -ldflags "-X github.com/CookieNom/KaedeChat/deploy/internal/cli.installerVersion=${GITHUB_REF_NAME#server-v} -X github.com/CookieNom/KaedeChat/deploy/internal/release.rendererSHA256=$renderer" -o "$tool" ./cmd/kaedectl
+          python3 ../.github/scripts/smoke-installer.py "$tool"
           "$tool" config schema > schema.json
           "$tool" provider list
           if [ "$TARGET" = linux-amd64 ]; then cp schema.json ../assets/kaede.schema.json; fi
