@@ -75,9 +75,12 @@ class Telemetry:
     async def _post(self, client: httpx.AsyncClient, url: str, data: dict[str, Any]) -> None:
         try:
             async with asyncio.timeout(3):
-                async with client.stream("POST", url, json=data) as response:
+                headers = {"Accept-Encoding": "identity"}
+                async with client.stream("POST", url, json=data, headers=headers) as response:
                     response.raise_for_status()
-        except (TimeoutError, httpx.HTTPError):
+                    if url == self.traces and not await _accepted_spans(response):
+                        self.failed += 1
+        except (TimeoutError, httpx.HTTPError, ValueError, RecursionError):
             self.failed += 1
 
     async def flush(self, client: httpx.AsyncClient) -> None:
@@ -105,6 +108,29 @@ class Telemetry:
             while True:
                 await asyncio.sleep(0.25)
                 await self.flush(client)
+
+
+async def _accepted_spans(response: httpx.Response) -> bool:
+    # OTLP can reject part of a batch with HTTP 200. Never retry an accepted
+    # subset or log the collector's diagnostic, which can contain span data.
+    if (
+        response.status_code != 200
+        or response.headers.get("content-encoding", "identity") != "identity"
+    ):
+        return False
+    raw = bytearray()
+    async for chunk in response.aiter_bytes():
+        if len(raw) + len(chunk) > 65536:
+            return False
+        raw.extend(chunk)
+    result = json.loads(raw)
+    if not isinstance(result, dict):
+        return False
+    partial = result.get("partialSuccess", {})
+    if not isinstance(partial, dict):
+        return False
+    rejected = partial.get("rejectedSpans", 0)
+    return rejected == "0" or (type(rejected) is int and rejected == 0)
 
 
 async def monitoring_status(client: httpx.AsyncClient) -> dict[str, bool]:
