@@ -152,4 +152,72 @@ services:
 	if err = p.withStoppedWriters(false, &Receipt{}, nil, func(adapter) error { t.Fatal("ordinary backup proceeded after stopped source"); return nil }); err == nil {
 		t.Fatal("accepted stopped source")
 	}
+	if err = p.resumeSource([]string{"api", "migrate"}); err == nil {
+		t.Fatal("allowed unrecorded job")
+	}
+	if err = p.resumeSource([]string{"api", "worker", "caddy"}); err == nil {
+		t.Fatal("opened edge with unhealthy worker")
+	}
+	live, err = p.running()
+	if err != nil || slices.Contains(live, "caddy") {
+		t.Fatal("edge reopened before writer readiness")
+	}
+	if err = p.resumeSource([]string{"api", "caddy"}); err != nil {
+		t.Fatal(err)
+	}
+	live, err = p.running()
+	if err != nil || !slices.Contains(live, "caddy") || slices.Contains(live, "tls") || slices.Contains(live, "inactive") {
+		t.Fatal("did not respect recorded service selection")
+	}
+
+}
+
+func TestResumeCommunityRequiresMatchingMove(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "kaede.yaml")
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	s, err := config.New("community", "resume.example.org")
+	check(err)
+	check(s.Save(path))
+	images := map[string]string{}
+	for _, name := range strings.Fields("backend frontend postgres garage dragonfly caddy clamav") {
+		images[name] = name + "@sha256:" + strings.Repeat("a", 64)
+	}
+	installed, err := compose.Stage(s, compose.Options{Images: images, ConfigPath: path})
+	check(err)
+	d := config.Deployment{Project: installed.Name, Profile: "community", Revision: s.Revision, Digest: installed.Digest, Version: "1.0.0"}
+	check(d.Record(path))
+	check(os.WriteFile(filepath.Join(root, "docker"), []byte(`#!/bin/sh
+case "$*" in
+ *" start "*) echo "$*" >> "$HOME/starts" ;;
+ *" ps "*) echo '[{"Service":"api","State":"running"},{"Service":"caddy","State":"running"}]' ;;
+ *) exit 1 ;;
+esac
+`), 0700))
+	t.Setenv("PATH", root)
+	t.Setenv("HOME", root)
+	ctx := context.Background()
+	previous := d
+	previous.Version = "0.9.0"
+	check(saveFence(path, previous, []string{"api"}))
+	if ResumeCommunity(ctx, path) == nil {
+		t.Fatal("resumed a different deployment")
+	}
+	check(saveFence(path, d, []string{"api", "caddy"}))
+	check((Status{Started: time.Now(), State: "failed"}).record(path))
+	check(ResumeCommunity(ctx, path))
+	if ResumeCommunity(ctx, path) == nil {
+		t.Fatal("reused a consumed move record")
+	}
+	data, err := os.ReadFile(filepath.Join(root, "starts"))
+	check(err)
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 || !strings.HasSuffix(lines[0], " start api") || !strings.HasSuffix(lines[1], " start caddy") {
+		t.Fatal("unexpected restart sequence")
+	}
 }

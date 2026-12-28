@@ -140,7 +140,18 @@ func (o *options) backup() *cobra.Command {
 	schedule.Flags().StringVar(&at, "at", "", "local time in HH:MM")
 	schedule.Flags().BoolVar(&maintenance, "maintenance", false, "accept daily service interruption")
 	schedule.Flags().StringVar(&offsite, "offsite-dir", "", "existing independent mounted directory")
-	root.AddCommand(key, create, verify, list, schedule, o.planPITR())
+	var fenced bool
+	resume := &cobra.Command{Use: "resume-community", Short: "Restart previously active Community services after abandoning a move", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if !fenced || !o.yes {
+			return errors.New("confirm that no destination can write with --destination-fenced --yes. Any previous move archive will cease to be final")
+		}
+		if err := backup.ResumeCommunity(cmd.Context(), o.path); err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, map[string]string{"source": "resumed", "warning": "Create a new final archive before moving again. Discard earlier cutover plans."})
+	}}
+	resume.Flags().BoolVar(&fenced, "destination-fenced", false, "confirm that every destination is isolated and cannot accept writes")
+	root.AddCommand(key, create, verify, list, schedule, resume, o.planPITR())
 	return root
 }
 

@@ -1306,7 +1306,8 @@ database operator and database remain active. Fence all other clients too.
 Ordinary backups require a running API and attempt to restart previously
 active workloads even if capture fails or you interrupt the command. Allow
 cleanup to finish. Community also requires the configured edge services to
-be running. After capture it waits up to five minutes for the API, then tries
+be running. After capture it waits up to five minutes for the API and
+services whose health checks are still starting, then tries
 to reopen the previously active edge even if a service failed to recover.
 Check `restart_warnings` in the receipt and diagnostics. A completed archive
 and verified copy can coexist with a service outage. Use `--stay-stopped` for moves to keep writers fenced,
@@ -1704,6 +1705,16 @@ attempt. Once final capture starts, writers can remain stopped even on
 failure. Keep the destination isolated, check the source backup status and
 verify the archive before retrying restore. Schedule public cutover
 separately. Never run both installations as writers.
+
+To abandon a move, first verify that **every destination is fenced** and
+has accepted no writes. On the original Community host, run
+`kaedectl --config SOURCE.yaml backup resume-community --destination-fenced --yes`.
+This requires the recorded source release and an API that was running when
+the final capture started. It restarts previously active application
+containers before the edge. If a health check fails, fix the issue and
+repeat the command. After resuming, retire all earlier cutover plans and
+create a new final archive for any later move. Previously exported archives
+cannot detect that the source has resumed.
 
 The original Python tools can also restore the legacy export into a fresh
 namespace with the same component versions:

@@ -101,11 +101,13 @@ func (p project) restart(services []string) error {
 			}
 		}
 		var pending []string
+		starting := false
 		for _, name := range services {
 			found, ready := false, true
 			for _, row := range rows {
 				if row.Service == name {
 					found = true
+					starting = starting || row.Health == "starting"
 					if row.State != "running" || row.Health != "" && row.Health != "healthy" {
 						ready = false
 					}
@@ -118,7 +120,7 @@ func (p project) restart(services []string) error {
 		if len(pending) == 0 {
 			return nil
 		}
-		if !slices.Contains(pending, "api") {
+		if !starting && !slices.Contains(pending, "api") {
 			return fmt.Errorf("check restarted services not yet ready: %s", strings.Join(pending, ", "))
 		}
 		select {
@@ -510,6 +512,11 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			apply = func() error { return handoff(ctx, receipt, nil) }
 		}
 		return p.withWriterHandoff(stayStopped, &receipt, func(names []string) error {
+			if stayStopped {
+				if err := saveFence(path, *d, names); err != nil {
+					return err
+				}
+			}
 			state.ActiveBeforeStop = names
 			return state.record(path)
 		}, capture, apply)
@@ -754,7 +761,7 @@ func MoveCommunity(ctx context.Context, path, archive, recipient, identity, vers
 		})
 		if err != nil {
 			if attempted {
-				return fmt.Errorf("final capture began and Community writers may be stopped. Keep the target isolated and check source and archive status before retrying: %w", err)
+				return fmt.Errorf("final capture began and Community writers may be stopped. Keep the target isolated and check source and archive status. To abandon the move after fencing the destination, use kaedectl backup resume-community --destination-fenced --yes: %w", err)
 			}
 			return fmt.Errorf("target preparation failed before stopping Community writers. Inspect the new directory and namespace before retrying: %w", err)
 		}
