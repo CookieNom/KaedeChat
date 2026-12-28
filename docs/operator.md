@@ -2889,6 +2889,20 @@ If a dependency alert fires, check connectivity and pool capacity from the
 affected API pods. If probe data is missing, check API availability and the
 Prometheus targets before assuming a database or broker outage.
 
+`KaedeQueueUnattended` identifies a configured queue with no ready consumers
+for two minutes. Check the assigned worker pool, broker connectivity and
+available scratch space. `KaedeSchedulerInactive` fires when the scheduler's
+100-second publication marker is missing or points to a different route
+for two minutes. Check scheduler logs and compare its routing settings
+with the API before restarting it.
+
+Kubernetes checks the API, public service and gateway at `/health/live`.
+Worker and scheduler liveness checks use local event-loop heartbeats so a
+broker outage alone does not trigger a restart. Compose reports unhealthy
+containers but only restarts processes that exit. After correcting the
+cause, restart an unresponsive service in the affected project and verify
+the alerts clear.
+
 For delivery of the bundled rules, set `settings.PROMETHEUS_ALERTMANAGER`
 to a DNS name and port such as `alerts.example.com:443` when configuring
 monitoring. Leave it unset for local evaluation only. Prometheus sends

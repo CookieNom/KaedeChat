@@ -404,6 +404,10 @@ def test_local_readiness_rejects_stale_leases_and_reused_pids(tmp_path, monkeypa
 
     monkeypatch.setattr(worker_probe.tempfile, "tempdir", str(tmp_path))
     probe = worker_probe.WorkerProbe()
+    pulse = worker_probe.WorkerProbe(live=True)
+    pulse.update(True)
+    assert worker_probe.ready_processes(live=True) == 1
+    assert worker_probe.ready_processes() == 0
     probe.update(True)
     assert probe.marker and worker_probe.ready_processes() == 1
     # Old files may survive a container restart in the same pod.
@@ -418,6 +422,10 @@ def test_local_readiness_rejects_stale_leases_and_reused_pids(tmp_path, monkeypa
     assert worker_probe.ready_processes() == 1
     probe.update(False)
     assert worker_probe.ready_processes() == 0
+    assert worker_probe.ready_processes(live=True) == 1
+    assert pulse.marker
+    os.utime(pulse.marker, (1, 1))
+    assert worker_probe.ready_processes(live=True) == 0
 
 
 @pytest.mark.parametrize(

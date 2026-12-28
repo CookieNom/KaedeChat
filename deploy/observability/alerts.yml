@@ -21,6 +21,16 @@ groups:
         for: 2m
         labels: { severity: warning }
         annotations: { summary: "Prometheus cannot collect API dependency checks" }
+      - alert: KaedeQueueUnattended
+        expr: max by (queue) (kaede_queue_ready_consumers) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "No ready worker consumes {{ $labels.queue }}" }
+      - alert: KaedeSchedulerInactive
+        expr: max(kaede_scheduler_publishing) == 0
+        for: 2m
+        labels: { severity: critical }
+        annotations: { summary: "No recent scheduler publication on the configured routes" }
       - alert: KaedeFederationBacklog
         expr: kaede_federation_outbox_pending > 1000
         for: 15m

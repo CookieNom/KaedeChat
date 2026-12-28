@@ -55,18 +55,23 @@ class _Redis:
             yield "low"
 
     async def get(self, _key: str) -> int | str:
+        if _key == "taskiq:last-scheduler-route":
+            return "legacy"
         if _key == "old":
             return "{}"
         if _key in ("healthy", "low"):
             return json.dumps(
                 {
+                    "consume_roles": True,
+                    "legacy": _key == "low",
+                    "roles": ["chat"],
                     "scratch": {
                         "device": "a",
                         "sampled_at": int(time.time()),
                         "free_bytes": 9 if _key == "low" else 85,
                         "total_bytes": 100,
                         "state": "low" if _key == "low" else "normal",
-                    }
+                    },
                 }
             )
         return 0
@@ -76,13 +81,17 @@ class _Redis:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("routes", ["legacy", "roles"])
 async def test_metrics_expose_federation_capacity_and_replica_pauses(
     monkeypatch: pytest.MonkeyPatch,
+    routes: str,
 ) -> None:
     monkeypatch.setattr(
         metrics,
         "get_settings",
         lambda: SimpleNamespace(
+            task_routes=routes,
+            task_enabled_roles=None,
             federation_inbox_max_events_total=5_000,
             federation_inbox_max_bytes_total=50_000,
             media_remote_cache_bytes=500_000,
@@ -96,6 +105,13 @@ async def test_metrics_expose_federation_capacity_and_replica_pauses(
     rendered = await metrics.render_metrics(_Redis(), lambda: _SessionContext())  # type: ignore[arg-type]
 
     samples = set(rendered.splitlines())
+    if routes == "roles":
+        assert 'kaede_queue_ready_consumers{queue="taskiq:role:chat"} 2' in samples
+        assert 'kaede_queue_ready_consumers{queue="taskiq:role:federation"} 0' in samples
+        assert "kaede_scheduler_publishing 0" in samples
+    else:
+        assert 'kaede_queue_ready_consumers{queue="taskiq"} 1' in samples
+        assert "kaede_scheduler_publishing 1" in samples
 
     assert "kaede_federation_inbox_capacity_events 5000" in samples
     assert "kaede_federation_inbox_capacity_bytes 50000" in samples

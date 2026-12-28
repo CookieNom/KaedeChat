@@ -212,6 +212,10 @@ func TestBundledProductionTarget(t *testing.T) {
 			pod := spec["template"].(object)["spec"].(object)
 			cmd := pod["containers"].([]object)[0]["command"].([]string)
 			probe := pod["containers"].([]object)[0]["readinessProbe"].(object)["exec"].(object)["command"].([]string)
+			live := pod["containers"].([]object)[0]["livenessProbe"].(object)["exec"].(object)["command"].([]string)
+			if strings.Join(live, " ") != "python -m app.core.worker_probe 4 --live" {
+				t.Fatal("liveness must count every event loop independently of broker readiness")
+			}
 			worker = spec["replicas"] == 3 && strings.Contains(strings.Join(cmd, " "), "--workers 4 ") && strings.Join(probe, " ") == "python -m app.core.worker_probe 4"
 		}
 		if item["kind"] == "Deployment" && strings.HasSuffix(name, "-bridge") {

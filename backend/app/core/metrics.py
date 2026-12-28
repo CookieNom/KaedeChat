@@ -16,6 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 from app.core.capacity import STALE, decode, monitored_readings, provider_state
 from app.core.settings import get_settings
 from app.core.worker_health import ready_workers
+from app.core.worker_roles import WorkerRouting
 from app.db.models import (
     Attachment,
     FederationOutbox,
@@ -350,16 +351,30 @@ async def render_metrics(redis: Redis, sessionmaker: async_sessionmaker[AsyncSes
     ):
         if limit is not None:
             lines.append(_sample(f"kaede_federation_replica_capacity_{unit}", limit))
+    routing = WorkerRouting.resolve(settings.task_routes, settings.task_enabled_roles)
+    queues = dict.fromkeys(routing.streams("taskiq"), 0)
+    route = await redis.get("taskiq:last-scheduler-route")
+    publishing = route in (settings.task_routes, settings.task_routes.encode())
+    lines.append(_sample("kaede_scheduler_publishing", int(publishing)))
     # Take minima, never a sum. Multiple consumers can share a scratch volume.
     scratch = []
     counts = dict.fromkeys(("normal", "low", "critical", "unknown"), 0)
     async for worker in ready_workers(redis):
+        if worker.get("legacy") and "taskiq" in queues:
+            queues["taskiq"] += 1
+        if worker.get("consume_roles"):
+            for role in worker["roles"]:
+                queue = f"taskiq:role:{role}"
+                if queue in queues:
+                    queues[queue] += 1
         reading = decode(json.dumps(worker.get("scratch")))
         if reading and abs(now - reading.sampled_at) <= STALE:
             scratch.append(reading)
             counts[reading.state] += 1
         else:
             counts["unknown"] += 1
+    for queue, count in queues.items():
+        lines.append(_sample("kaede_queue_ready_consumers", count, labels={"queue": queue}))
     for state, count in counts.items():
         lines.append(_sample("kaede_worker_scratch_consumers", count, labels={"state": state}))
     if scratch:

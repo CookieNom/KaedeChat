@@ -158,6 +158,9 @@ func (b *builder) app(name, role string, pool config.Pool) {
 		}
 		svc["command"] = cmd
 		svc["healthcheck"] = httpProbe(port, "/health/ready")
+	case "scheduler":
+		env["KAEDE_WORKER_PROBE"] = "1"
+		svc["healthcheck"] = object{"test": []string{"CMD", "python", "-m", "app.core.worker_probe", "1", "--live"}, "interval": "10s", "timeout": "5s", "start_period": "100s", "retries": 6}
 	case "preflight":
 		svc["network_mode"] = "none"
 		if b.voice() {

@@ -125,6 +125,10 @@ func (r *renderer) application() {
 			}
 		case "scheduler":
 			w.command = []string{"taskiq", "scheduler", "app.scheduler:scheduler"}
+			if r.snapshot != nil && !r.Development {
+				env["KAEDE_WORKER_PROBE"] = "1"
+				workerProbe = []string{"python", "-m", "app.core.worker_probe", "1", "--live"}
+			}
 			if reload {
 				w.command = []string{"watchfiles", "--filter", "python", "taskiq scheduler app.scheduler:scheduler", "/workspace/app"}
 			}
@@ -173,6 +177,11 @@ func (r *renderer) application() {
 		}
 		if workerProbe != nil {
 			obj.container["readinessProbe"] = object{"exec": object{"command": workerProbe}, "periodSeconds": 5, "timeoutSeconds": 5, "failureThreshold": 2}
+			live := workerProbe
+			if role == "worker" {
+				live = append(live, "--live")
+			}
+			obj.container["livenessProbe"] = object{"exec": object{"command": live}, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 18}
 		}
 		if !w.job {
 			obj.spec["minReadySeconds"] = 10
@@ -226,6 +235,9 @@ func (r *renderer) application() {
 			}
 			obj.container["readinessProbe"] = object{"httpGet": object{"path": "/health/ready", "port": w.ports[0]}, "periodSeconds": 3}
 			obj.container["startupProbe"] = object{"httpGet": object{"path": "/health/live", "port": w.ports[0]}, "periodSeconds": 3, "failureThreshold": 60}
+			if r.snapshot != nil && !r.Development {
+				obj.container["livenessProbe"] = object{"httpGet": object{"path": "/health/live", "port": w.ports[0]}, "periodSeconds": 10, "timeoutSeconds": 5, "failureThreshold": 6}
+			}
 			obj.container["lifecycle"] = object{"preStop": object{"exec": object{"command": []string{"python", "-c", fmt.Sprintf("import time; time.sleep(%d)", sleep)}}}}
 		}
 	}

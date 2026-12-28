@@ -67,6 +67,7 @@ class WorkerBroker(RedisStreamBroker):
     ) -> None:
         self.routing = routing or WorkerRouting.resolve()
         self._health_task: asyncio.Task[None] | None = None
+        self._live_task: asyncio.Task[None] | None = None
         self._probe = WorkerProbe() if os.getenv("KAEDE_WORKER_PROBE") == "1" else None
         self.ready_check: Callable[[], Awaitable[bool]] | None = None
         self.prefix = queue_name
@@ -112,13 +113,35 @@ class WorkerBroker(RedisStreamBroker):
             except (RedisError, OSError):
                 logger.warning("worker readiness lease unavailable")
 
+    async def _liveness(self) -> None:
+        # Keep ticking independently of broker I/O and Snowflake ownership.
+        pulse = WorkerProbe(live=True)
+        try:
+            while True:
+                with suppress(OSError):
+                    pulse.update(True)
+                await asyncio.sleep(HEARTBEAT_SECONDS)
+        finally:
+            with suppress(OSError):
+                pulse.update(False)
+
     async def startup(self) -> None:
         await super().startup()
         if self.is_worker_process and self._health_task is None:
             await self._refresh_readiness()
             self._health_task = asyncio.create_task(self._heartbeat())
+        if (
+            self._probe
+            and (self.is_worker_process or self.is_scheduler_process)
+            and self._live_task is None
+        ):
+            self._live_task = asyncio.create_task(self._liveness())
 
     async def shutdown(self) -> None:
+        if self._live_task is not None:
+            self._live_task.cancel()
+            await asyncio.gather(self._live_task, return_exceptions=True)
+            self._live_task = None
         if self._health_task is not None:
             self._health_task.cancel()
             await asyncio.gather(self._health_task, return_exceptions=True)
