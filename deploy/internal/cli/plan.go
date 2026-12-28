@@ -312,6 +312,10 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		if err != nil {
 			return plan, err
 		}
+		if oldSettings != nil && config.BrokerChanged(oldSettings, s) {
+			check := kubernetes.Change{Resource: kubernetes.Resource{Kind: "Job", Name: "preflight"}, Action: "verify-broker"}
+			plan.Changes = append([]kubernetes.Change{check}, plan.Changes...)
+		}
 		if oldSettings != nil && config.S3Changed(oldSettings, s) {
 			plan.Changes = append([]kubernetes.Change{storageVerification()}, plan.Changes...)
 		}

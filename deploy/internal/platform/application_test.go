@@ -92,14 +92,60 @@ func TestHAInventory(t *testing.T) {
 	for _, k := range strings.Fields("postgres dragonfly backend frontend clamav caddy nginx cnpg-postgres") {
 		images[k] = "registry.example.org/" + k + "@sha256:" + strings.Repeat("a", 64)
 	}
-	list, err := render.KubernetesWithFiles(draft, render.Options{Namespace: "chat", Images: images, Backend: images["backend"], Frontend: images["frontend"], StorageClass: "ssd"})
-	if err != nil {
-		t.Fatal(err)
+	inventory := func(prepared *config.Snapshot) []object {
+		t.Helper()
+		list, err := render.KubernetesWithFiles(prepared, render.Options{Namespace: "chat", Images: images, Backend: images["backend"], Frontend: images["frontend"], StorageClass: "ssd"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		items, err := spec.Configure(prepared, list, images)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return items
 	}
-	items, err := spec.Configure(draft, list, images)
-	if err != nil {
-		t.Fatal(err)
-	}
+	items := inventory(draft)
+	t.Run("rotate external broker", func(t *testing.T) {
+		pass := strings.Repeat("replacement", 4)
+		for _, raw := range []string{values["KAEDE_DRAGONFLY_URL"], "rediss://:" + pass + "@other.example.org:6379/0", "rediss://:" + pass + "@ha.example.org:6379/1", "rediss://other:" + pass + "@ha.example.org:6379/0"} {
+			if err := os.WriteFile(broker, []byte(raw), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := s.PrepareSecret("external-broker", broker, true); err == nil {
+				t.Fatal("accepted unchanged password or queue migration")
+			}
+		}
+		if err := os.WriteFile(broker, []byte("rediss://:"+pass+"@ha.example.org:6379/0"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		next, _, err := s.PrepareSecret("external-broker", broker, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = config.CompatibleSettings(s, next); err != nil {
+			t.Fatal(err)
+		}
+		prepared, err := spec.Prepare(next, "chat", "uid")
+		if err != nil {
+			t.Fatal(err)
+		}
+		pods := func(list []object) map[string]string {
+			m := map[string]string{}
+			for _, item := range list {
+				if item["kind"] == "Deployment" || item["kind"] == "Job" {
+					raw, _ := json.Marshal(item["spec"].(object)["template"])
+					m[item["metadata"].(object)["name"].(string)] = string(raw)
+				}
+			}
+			return m
+		}
+		before, after := pods(items), pods(inventory(prepared))
+		for _, role := range []string{"api", "worker", "scheduler", "gateway", "preflight", "cnpg-capacity"} {
+			if before[role] == "" || after[role] == "" || before[role] == after[role] {
+				t.Errorf("broker credential did not roll %s", role)
+			}
+		}
+	})
 	seen := map[string]bool{}
 	for _, item := range items {
 		name := item["metadata"].(object)["name"].(string)

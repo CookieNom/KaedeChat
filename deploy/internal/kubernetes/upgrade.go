@@ -141,9 +141,10 @@ func (c *Client) rolloutSource(ctx context.Context, previous []Object, next map[
 }
 
 type UpgradeOptions struct {
-	Baseline []byte
-	Rollback bool
-	CheckS3  bool
+	Baseline    []byte
+	Rollback    bool
+	CheckS3     bool
+	CheckBroker bool
 }
 
 func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before, after config.Deployment, target *release.Manifest, options UpgradeOptions, journal func(context.Context, config.Deployment) error) error {
@@ -224,6 +225,11 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		preflight := next[Resource{"Job", "preflight"}]
 		if _, err = c.oneOff(op, "preflight", preflight); err != nil {
 			return err
+		}
+		if options.CheckBroker {
+			if _, err = c.oneOff(op, "preflight", preflight, "python", "-c", config.VerifyBroker); err != nil {
+				return err
+			}
 		}
 		if options.CheckS3 {
 			if _, err = c.oneOff(op, "storage-init", next[Resource{"Job", "storage-init"}], "python", "-c", config.VerifyS3); err != nil {

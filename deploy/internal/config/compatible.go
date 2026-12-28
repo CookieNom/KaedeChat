@@ -83,6 +83,9 @@ func CompatibleSettings(old, next *Snapshot) error {
 			return fmt.Errorf("%s: %w", key, ErrMaintenance)
 		}
 	}
+	if BrokerChanged(old, next) && !sameExternalBroker(old, next) {
+		return fmt.Errorf("broker endpoint or account change: %w", ErrMaintenance)
+	}
 	if S3Changed(old, next) {
 		if a.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "s3" || !validS3Keys(next) ||
 			a.Settings["KAEDE_MEDIA_S3_ADDRESSING_STYLE"] != b.Settings["KAEDE_MEDIA_S3_ADDRESSING_STYLE"] ||
@@ -92,7 +95,7 @@ func CompatibleSettings(old, next *Snapshot) error {
 	}
 	for _, key := range []string{
 		"KAEDE_SECRET_KEY", "KAEDE_GATEWAY_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "KAEDE_PROXY_SECRET",
-		"KAEDE_EDGE_SECRET", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD",
+		"KAEDE_EDGE_SECRET", "KAEDE_DATABASE_URL", "POSTGRES_PASSWORD",
 		"GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN",
 		"KAEDE_PHOTODNA_SCANNER_TOKEN", "KAEDE_SEARCH_MASTER_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD",
 	} {

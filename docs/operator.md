@@ -1536,8 +1536,24 @@ HA requires three independent domains, external redundant S3 storage, two
 ClamAV replicas, verified broker fencing and spare capacity. For a new
 installation pass `--broker-file PATH` to `kaedectl init --profile production`.
 Use a private 0600 file containing the authenticated external `rediss://`
-URL and a URL-safe password of at least 32 characters. Do not use this flag
-to rotate credentials or move existing queues. Multi-node LiveKit is blocked
+URL and a URL-safe password of at least 32 characters.
+
+To rotate an external HA broker password, the broker must support two
+active passwords for the same account. Keep the old password active and
+add a new one. Put the same URL with only the password changed in a new
+0600 file without a trailing newline. Run
+`kaedectl secrets rotate external-broker --file PATH --dry-run`, then
+repeat with `--yes` in place of `--dry-run`. If using Infisical, stage
+the updated role mappings. Plan and deploy with the installed release
+and HA platform. Deployment tests a TLS connection and PING from a
+preflight Job before replacing consumers. This does not test queue
+permissions. Check job delivery, gateway traffic and capacity reporting
+before revoking the old password. If a check fails, retain both passwords
+while recovering. Re-enable the old password before rolling back to a
+revision that uses it. This procedure cannot move queues or rotate
+bundled Dragonfly credentials.
+
+Multi-node LiveKit is blocked
 until shared state and failover are qualified. Exercise database failover,
 archive restoration, media authorization, broker isolation and reconnect
 behavior on the actual platform before switching DNS.

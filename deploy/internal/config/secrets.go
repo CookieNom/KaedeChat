@@ -25,6 +25,9 @@ type SecretChange struct {
 
 func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, SecretChange, error) {
 	var change SecretChange
+	if key == "external-broker" && rotate {
+		return s.rotateBroker(file)
+	}
 	if key == "media-s3" && rotate {
 		return s.rotateS3(file)
 	}
