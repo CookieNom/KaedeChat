@@ -45,9 +45,9 @@ var images = settings{
 	"meilisearch": "getmeili/meilisearch:v1.51.0",
 	"caddy":       "caddy:2.11.9-alpine",
 	"livekit":     "livekit/livekit-server:v1.14.1",
-	"prometheus":  "prom/prometheus:v3.13.1",
+	"prometheus":  "prom/prometheus:v3.13.7",
 	"grafana":     "grafana/grafana:13.1.13",
-	"loki":        "grafana/loki:3.7.3",
+	"loki":        "grafana/loki:3.7.11",
 }
 
 type renderer struct {
@@ -252,6 +252,10 @@ func (r *renderer) add(w workload) rendered {
 			image = "postgres:16.14-alpine"
 		case images["clamav"]:
 			image = "clamav/clamav:1.5.3"
+		case images["prometheus"]:
+			image = "prom/prometheus:v3.13.1"
+		case images["loki"]:
+			image = "grafana/loki:3.7.3"
 		case images["grafana"]:
 			image = "grafana/grafana:13.1.0"
 		case images["caddy"]:
