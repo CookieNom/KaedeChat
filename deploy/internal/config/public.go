@@ -17,6 +17,16 @@ var email = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
 func (c *Config) validatePublic() error {
 	values := c.Settings
+	if target := values["PROMETHEUS_ALERTMANAGER"]; target != "" {
+		host, raw, err := net.SplitHostPort(target)
+		port, e := strconv.Atoi(raw)
+		if err != nil || len(host) > 253 || !domain.MatchString(host) || net.ParseIP(host) != nil || e != nil || port < 1 || port > 65535 || strconv.Itoa(port) != raw {
+			return errors.New("PROMETHEUS_ALERTMANAGER requires a DNS hostname and TCP port, for example alerts.example.org:443")
+		}
+		if values["KAEDE_OBSERVABILITY_ENABLED"] != "true" {
+			return errors.New("enable monitoring before setting PROMETHEUS_ALERTMANAGER")
+		}
+	}
 	if host := values["LIVEKIT_TURN_DOMAIN"]; host != "" {
 		if len(host) > 253 || !domain.MatchString(host) || !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".localhost") {
 			return errors.New("LIVEKIT_TURN_DOMAIN requires a public DNS hostname")
@@ -73,4 +83,25 @@ func (c *Config) validatePublic() error {
 		}
 	}
 	return nil
+}
+
+// Prometheus keeps the original configuration byte-for-byte unless the
+// operator has configured an independent HTTPS notification destination.
+func (c *Config) Prometheus(base string) string {
+	target := c.Settings["PROMETHEUS_ALERTMANAGER"]
+	if target == "" {
+		return base
+	}
+	return base + fmt.Sprintf(`
+alerting:
+  alert_relabel_configs:
+    - target_label: kaede_domain
+      replacement: %q
+  alertmanagers:
+    - scheme: https
+      api_version: v2
+      follow_redirects: false
+      static_configs:
+        - targets: [%q]
+`, c.Domain, target)
 }

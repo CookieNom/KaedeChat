@@ -52,6 +52,32 @@ func TestSchema(t *testing.T) {
 		t.Fatal("unrelated change to edited YAML")
 	}
 }
+func TestAlertmanagerTarget(t *testing.T) {
+	c, err := Parse([]byte(sample))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = "settings.PROMETHEUS_ALERTMANAGER"
+	if c.Prometheus("base") != "base" || c.Set(key, "alerts.example.org:443") == nil {
+		t.Fatal("delivery enabled without monitoring")
+	}
+	if err = c.Set("settings.KAEDE_OBSERVABILITY_ENABLED", "true"); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"https://alerts.example.org:443", "user@host:443", "alerts.example.org:443/token", "alerts.example.org:0", "alerts.example.org:65536", "127.0.0.1:443"} {
+		if c.Set(key, target) == nil {
+			t.Fatal("invalid target accepted", target)
+		}
+	}
+	if err = c.Set(key, "alerts.example.org:443"); err != nil {
+		t.Fatal(err)
+	}
+	rendered := c.Prometheus("base")
+	if !strings.Contains(rendered, "alerts.example.org:443") || !strings.Contains(rendered, c.Domain) || !strings.Contains(rendered, "scheme: https") {
+		t.Fatal(rendered)
+	}
+}
+
 func TestLegacyIsolation(t *testing.T) {
 	data, err := os.ReadFile("../../.env.schema")
 	if err != nil {

@@ -143,6 +143,9 @@ func TestComposeConfig(t *testing.T) {
 						t.Fatal(err)
 					}
 				}
+				if err := s.Config.Set("settings.PROMETHEUS_ALERTMANAGER", "alerts.example.org:443"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if mode == "external" {
 				if err := s.Config.Set("settings.KAEDE_MEDIA_STORAGE_BACKEND", "s3"); err != nil {
@@ -192,6 +195,9 @@ func TestComposeConfig(t *testing.T) {
 			}
 			probe := result.Services["capacity"]
 			if mode == "full" {
+				if !strings.Contains(string(p.YAML), "alerts.example.org:443") || !strings.Contains(string(p.YAML), "out-prometheus") {
+					t.Fatal("missing alert delivery")
+				}
 				raw, err := os.ReadFile(filepath.Join(filepath.Dir(p.File), "livekit.json"))
 				var lk struct{ Turn struct{ Domain string } }
 				if err != nil || json.Unmarshal(raw, &lk) != nil || lk.Turn.Domain != "turn.example.org" {

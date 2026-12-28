@@ -578,6 +578,7 @@
     "LIVEKIT_TURN_TLS_PORT": "integer",
     "PHOTODNA_EDGEHASHGENERATOR": "string",
     "POSTGRES_PASSWORD": "secret",
+    "PROMETHEUS_ALERTMANAGER": "string",
     "REMBG_HOME": "string",
     "TURNSTILE_SECRET": "secret"
   },

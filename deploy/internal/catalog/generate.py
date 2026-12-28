@@ -22,7 +22,7 @@ keys = set().union(*roles.values())
 keys.update(
     re.findall(r"^(\w+)=", (DEPLOY / "reference.env.example").read_text(), re.M)
 )
-keys.update(("KAEDE_NAMESPACE", "KAEDE_IMAGE_REPOSITORY", "LIVEKIT_TURN_DOMAIN"))
+keys.update(("KAEDE_NAMESPACE", "KAEDE_IMAGE_REPOSITORY", "LIVEKIT_TURN_DOMAIN", "PROMETHEUS_ALERTMANAGER"))
 fields = {k: "string" for k in keys}
 for node in ast.parse(
     (DEPLOY.parent / "backend/app/core/settings.py").read_text()

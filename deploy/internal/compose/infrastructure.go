@@ -126,7 +126,11 @@ func (b *builder) livekit() {
 func (b *builder) observability() {
 	b.values["KAEDE_METRICS_ENABLED"] = "true"
 	prom := b.service("prometheus", "prometheus")
-	b.network(prom, "metrics", "monitoring")
+	networks := []string{"metrics", "monitoring"}
+	if b.values["PROMETHEUS_ALERTMANAGER"] != "" {
+		networks = append(networks, "out-prometheus")
+	}
+	b.network(prom, networks...)
 	for _, f := range []string{"prometheus.yml", "alerts.yml"} {
 		b.config(prom, f, "/etc/prometheus/"+f, "observability/"+f)
 	}
@@ -146,7 +150,11 @@ func (b *builder) observability() {
 	b.config(grafana, "overview", "/var/lib/grafana/dashboards/kaede-overview.json", "observability/grafana/dashboards/kaede-overview.json")
 }
 func (b *builder) config(svc object, key, target, src string) {
-	b.configs[key] = object{"content": escape(b.asset(src))}
+	content := b.asset(src)
+	if src == "observability/prometheus.yml" {
+		content = b.s.Config.Prometheus(content)
+	}
+	b.configs[key] = object{"content": escape(content)}
 	mounts, _ := svc["configs"].([]object)
 	svc["configs"] = append(mounts, object{"source": key, "target": target})
 }

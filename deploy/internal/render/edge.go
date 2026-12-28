@@ -129,7 +129,11 @@ func (r *renderer) directory(dir, suffix string) settings {
 	return files
 }
 func (r *renderer) observability() {
-	cm := r.versioned("ConfigMap", "prometheus", r.directory("observability", ".yml"))
+	files := r.directory("observability", ".yml")
+	if r.snapshot != nil {
+		files["prometheus.yml"] = r.snapshot.Config.Prometheus(files["prometheus.yml"])
+	}
+	cm := r.versioned("ConfigMap", "prometheus", files)
 	r.add(workload{name: "prometheus", ports: []int{9090}, stateful: true, mounts: []mount{config("config", cm, "/etc/prometheus"), pvc("data", "prometheus-data", "/prometheus")}})
 	r.add(workload{name: "loki", ports: []int{3100}, command: []string{"/usr/bin/loki", "-config.file=/etc/loki/local-config.yaml"}})
 	mounts := []mount{pvc("data", "grafana-data", "/var/lib/grafana")}

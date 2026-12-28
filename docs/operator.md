@@ -356,8 +356,8 @@ five-minute timeout limits; the main host stays at 2 MiB. If you raise
 
 ### PostgreSQL connections
 
-Use `kaedectl plan` to see how many connections the API and gateway pools
-can open. Each process can use its pool size plus overflow. For Kubernetes
+Use `kaedectl plan` to see how many connections the API, public pages and
+gateway pools can open. Each process can use its pool size plus overflow. For Kubernetes
 the plan also budgets one additional pod of each during a rollout. Allow
 extra connections for workers, migrations, backups, terminating pods and
 administration. Check `SHOW max_connections` and reserved slots on the
@@ -377,8 +377,8 @@ settings:
 
 The public pages process shares the API pool limits. With four API
 processes, one public pages process and two gateway processes these limits
-allow 33 connections, or 62 with the three extra pods. Lower limits can increase the
-wait for a connection under load. Check request latency after changes.
+allow 33 connections, or 62 with the three extra pods. Lower limits can
+increase the wait for a connection under load. Check request latency after changes.
 
 ### Worker pools
 
@@ -2668,6 +2668,16 @@ alert rules, and Loki. Grafana is reachable on a loopback bridge at
 `GRAFANA_ADMIN_PASSWORD` of at least 20 characters.
 
 Use this bundle or equivalent external monitoring for Production.
+For delivery of the bundled rules, set `settings.PROMETHEUS_ALERTMANAGER`
+to a DNS name and port such as `alerts.example.com:443` when configuring
+monitoring. Leave it unset for local evaluation only. Prometheus sends
+alerts over HTTPS to the Alertmanager v2 API with a `kaede_domain` label.
+Allow outbound access from Prometheus to this endpoint. Use a private,
+trusted receiver with a valid certificate and restrict access to the
+installation. The setting accepts no URL path or credentials. Configure
+the receiver and test notification delivery separately from rule evaluation.
+Use the [backup check](#backup-alerts) on the operator host as well so
+a stopped instance can still report a failed recovery set.
 On Kubernetes, use a private port forward to the Grafana Service.
 Run `kaedectl doctor` with the deployed revision and, for Kubernetes,
 `--cluster TARGET.json`. The monitoring check verifies Prometheus scrapes,
