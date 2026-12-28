@@ -114,11 +114,14 @@ async def requested_mode(session: AsyncSession, guild_id: int, origin: str) -> s
     return Limits.model_validate(rule.limits).delivery if rule else None
 
 
+async def supports_delivery(session: AsyncSession, origin: str) -> bool:
+    return await peer_advertises(session, origin, CAPABILITY) and await peer_advertises(
+        session, origin, "guild-history-page/1"
+    )
+
+
 async def require_support(session: AsyncSession, origin: str) -> None:
-    if not (
-        await peer_advertises(session, origin, CAPABILITY)
-        and await peer_advertises(session, origin, "guild-history-page/1")
-    ):
+    if not await supports_delivery(session, origin):
         raise HTTPException(409, detail={"code": "GUILD_DELIVERY_UNSUPPORTED"})
 
 
@@ -201,7 +204,11 @@ async def delivery_envelope(
         return envelope
     guild_id = database_snowflake(context.get("guild_id"), "guild")
     agreement = await session.get(GuildSubscription, (guild_id, settings.domain, destination))
-    if agreement is None:
+    # A selective subscriber can receive full events after a downgrade.
+    # A proxy agreement must never fall back to sending message bodies.
+    if agreement is None or (
+        agreement.mode == "selective" and not await supports_delivery(session, destination)
+    ):
         return envelope
     from app.chat.guild_revision import build_guild_authority_envelope, guild_authority_owner
 

@@ -1137,6 +1137,7 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
         remote_history_reads=True,
         encryption_mode="plaintext",
     )
+    advertised = Instance(capabilities=["guild-subscriptions/1", "guild-history-page/1"])
     subscription = GuildSubscription(mode="selective", warm={"10": 1})
     subscriber = "local.example"
     member = SimpleNamespace(joined_at=datetime.fromtimestamp(0, UTC))
@@ -1145,6 +1146,8 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
         if model is GuildMember:
             assert key == (42, guild.origin_domain, 99, guild.origin_domain)
             return member
+        if model is Instance:
+            return advertised
         if model is GuildSubscription:
             return subscription if key[-1] == subscriber else None
         return {Channel: channel, Guild: guild}[model]
@@ -1178,6 +1181,11 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     webhook = event | {"content": {"message": raw | {"webhook": {"name": "private"}}}}
     assert await deliver(poll) is poll
     assert await deliver(webhook) is webhook
+    for missing in advertised.capabilities:
+        original = advertised.capabilities
+        advertised.capabilities = [cap for cap in original if cap != missing]
+        assert await deliver() is event
+        advertised.capabilities = original
     cold = await deliver()
     assert cold["type"] == "guild.event.redacted"
     assert cold["context"]["seq"] == "5"
@@ -1191,6 +1199,7 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     await warm_after_read(session, guild.id, guild.origin_domain, subscriber, 10)
     assert await deliver() is event
     subscription.mode = "proxy"
+    advertised.capabilities = []
     assert await deliver() == cold
     assert await deliver(poll) == cold
     assert await deliver(webhook) == cold

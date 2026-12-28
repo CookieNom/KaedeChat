@@ -511,6 +511,14 @@ async def read_gap(
         .with_for_update()
         .execution_options(populate_existing=True)
     )
+    # Older Kaede routers use HTTP_404 for an unmatched path. Only that
+    # response may fall back to authorized local rows. Channel denials and
+    # ambiguous or malformed replies must still fail closed.
+    if response is not None and response.status_code == 404:
+        with contextlib.suppress(FederationNetworkError):
+            error = decode_federation_response_json(response, max_response_bytes=4096)
+            if isinstance(error, dict) and error.get("code") == "HTTP_404":
+                response = None
     if live is None or response is not None and response.status_code in {403, 404, 410}:
         raise HTTPException(404, detail={"code": "CHANNEL_NOT_FOUND"})
     session.expire(channel)

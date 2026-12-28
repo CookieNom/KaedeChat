@@ -1717,6 +1717,22 @@ async def test_interactive_history_authority_opt_in_and_revocation(
             assert guild.replica_evicted_through_id == mid + 1
             assert await session.scalar(text("SELECT count(*) FROM messages")) == 2
             assert await session.scalar(text("SELECT count(*) FROM guild_history_imports")) == 0
+        with monkeypatch.context() as patch:
+            request = AsyncMock(return_value=httpx.Response(404, json={"code": "HTTP_404"}))
+            patch.setattr(guild_pages, "signed_request", request)
+            anchor = EntityRef(f"{mid + 1}@home.example")
+            local = [{"id": str(mid), "origin_domain": "home.example"}]
+            partial = await guild_pages.read_gap(
+                session, reader, guild, channel, actor, local, anchor, None, None, 3
+            )
+            assert partial[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+            for body in (b'{"code":"CHANNEL_NOT_FOUND"}', b"not json"):
+                request.return_value = httpx.Response(404, content=body)
+                with pytest.raises(HTTPException) as denied:
+                    await guild_pages.read_gap(
+                        session, reader, guild, channel, actor, local, anchor, None, None, 3
+                    )
+                assert denied.value.status_code == 404
         guild.replica_evicted_through_id = None
         await session.flush()
         for direction in ("latest", "after"):
