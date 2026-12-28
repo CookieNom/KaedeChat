@@ -46,6 +46,9 @@ func setup(t *testing.T, id, stage string) Input {
 	switch id {
 	case "proxmoxve":
 		r.Size = ""
+		if stage == "provision" {
+			r.Resources[0].VMID = 201
+		}
 		r.Proxmox = &ProxmoxVM{Cores: 6, CPUType: "host", MemoryMiB: 18432, DiskGiB: 90, Interface: "scsi0", Datastore: "pool"}
 		e.Template = &ProxmoxTemplate{Image: r.Image, Node: r.Region, Interface: "scsi0", DiskGiB: 32}
 		r.Subnets = []string{"10.3.1.0/24"}
@@ -130,6 +133,9 @@ func TestProxmoxSizing(t *testing.T) {
 	for _, change := range []func(*Input){
 		func(i *Input) { i.Request.Size = "small" },
 		func(i *Input) { i.Request.Proxmox = nil },
+		func(i *Input) { i.Request.Resources[0].VMID = 0 },
+		func(i *Input) { i.Request.Resources[0].VMID = 101 },
+		func(i *Input) { n := host(t, 1); n.VMID = 201; i.Request.Resources = append(i.Request.Resources, n) },
 		func(i *Input) { i.Request.Proxmox.Cores = 0 },
 		func(i *Input) { i.Request.Proxmox.MemoryMiB = -1 },
 		func(i *Input) { i.Request.Proxmox.Datastore = "" },

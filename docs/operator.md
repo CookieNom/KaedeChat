@@ -869,9 +869,18 @@ the agent and assigned addresses on the existing VMs. Preview the same
 stack again. Proxmox previews and applies refresh provider state. Confirm
 that no duplicate clones are planned before approving the new digest.
 
+If Pulumi reports pending operations, stop and check for an active writer.
+Back up the encrypted stack, then match each pending operation against the
+provider's inventory. Reconcile any existing resource with its Pulumi
+identity before clearing a pending create. Clearing a lock alone can leave
+an untracked server. Review a fresh preview before continuing.
+
 For a full clone set `request.image` to the template ID,
 `request.region` to its source node and each resource's `zone` to the
-destination node. Omit `size`. Supply both of the following objects.
+destination node. Set each resource's `vm_id` to a distinct reserved
+integer (100–999999999) and keep it unchanged across retries. For an
+existing stack, use each clone's actual ID. Omit `size`. Supply both of
+the following objects.
 
 - Set `request.proxmox` to the per-VM allocation, for example
   `{"cores":6,"cpu_type":"host","memory_mib":18432,"disk_gib":90,"interface":"scsi0","datastore":"pool"}`.

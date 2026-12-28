@@ -47,6 +47,7 @@ func TestProvisionAdapters(t *testing.T) {
 			if id == "proxmoxve" {
 				r.Network = "vmbr0"
 				r.Resources[0].Zone = "lab"
+				r.Resources[0].VMID = 201
 				r.Resources[0].User = "operator"
 				r.Proxmox = &infra.ProxmoxVM{Cores: 6, CPUType: "host", MemoryMiB: 18432, DiskGiB: 90, Interface: "scsi0", Datastore: "pool"}
 			}
@@ -60,6 +61,9 @@ func TestProvisionAdapters(t *testing.T) {
 			}
 			for _, a := range m.resources {
 				if id == "proxmoxve" {
+					if a.Inputs["vmId"].NumberValue() != 201 {
+						t.Fatal("unstable VM ID")
+					}
 					cpu := a.Inputs["cpu"].ObjectValue()
 					disk := a.Inputs["disks"].ArrayValue()[0].ObjectValue()
 					if cpu["cores"].NumberValue() != 6 || cpu["sockets"].NumberValue() != 1 || cpu["type"].StringValue() != "host" || a.Inputs["memory"].ObjectValue()["dedicated"].NumberValue() != 18432 || disk["interface"].StringValue() != "scsi0" || disk["size"].NumberValue() != 90 {

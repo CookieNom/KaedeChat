@@ -96,6 +96,7 @@ func provision(ctx *p.Context, r infra.Request) error {
 			}
 			store := p.String(vm.Datastore)
 			args["tags"] = p.ToStringArray([]string{"kaede-stack-" + r.Stack, "managed-by-kaedectl"})
+			args["vmId"] = p.Int(n.VMID)
 			args["clone"] = p.Map{"vmId": p.Int(template), "full": p.Bool(true), "nodeName": p.String(r.Region), "datastoreId": store}
 			args["cpu"] = p.Map{"cores": p.Int(vm.Cores), "sockets": p.Int(1), "type": p.String(vm.CPUType)}
 			args["memory"] = p.Map{"dedicated": p.Int(vm.MemoryMiB)}

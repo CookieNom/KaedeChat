@@ -81,6 +81,9 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 	cmd.Stdin = bytes.NewReader(payload)
 	cmd.Env = helperEnvironment(run.Input.Request, dir, os.Environ())
 	output, err := cmd.Output()
+	if failure, ok := err.(*exec.ExitError); ok && failure.ExitCode() == ExitPending {
+		return Report{}, errors.New("Pulumi has pending operations. Match the stack to provider resources and resolve interrupted operations before retrying")
+	}
 	if failure, ok := err.(*exec.ExitError); ok && failure.ExitCode() == ExitUnverified && run.Approval != "" {
 		if check.Provider == "proxmoxve" {
 			return Report{}, errors.New("Proxmox applied the plan but the VM inventory is unverified. Check guest agents and addresses, then review a fresh preview on the same stack before retrying")
@@ -95,6 +98,9 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 
 // ExitUnverified signals that Up succeeded but the inventory did not match.
 const ExitUnverified = 3
+
+// ExitPending blocks a retry after an interrupted provider change.
+const ExitPending = 4
 
 // Pulumi passes the environment to child plugins. Select credentials by
 // project and backend, and prevent fallback to the caller's home directory.

@@ -48,6 +48,9 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	if err := execute(ctx); err != nil {
+		if errors.Is(err, pending) {
+			os.Exit(infra.ExitPending)
+		}
 		if errors.Is(err, unverified) {
 			fmt.Fprintln(os.Stderr, unverified)
 			os.Exit(infra.ExitUnverified)
@@ -58,6 +61,7 @@ func main() {
 	}
 }
 
+var pending = errors.New("unresolved Pulumi operations")
 var unverified = errors.New("Infrastructure applied but outputs could not be verified. Inspect the existing stack before retrying.")
 var invalid = errors.New("invalid or blocked infrastructure operation")
 
@@ -182,6 +186,9 @@ func execute(ctx context.Context) error {
 		if run.Approval != result.Digest {
 			return invalid
 		}
+		if err := checkPending(ctx, &stack); err != nil {
+			return err
+		}
 		up, err := stack.Up(ctx, applyOptions...)
 		if err != nil {
 			return err
@@ -223,6 +230,35 @@ func eksKubernetesProvider(_ context.Context, args *p.ResourceTransformArgs) *p.
 	return &p.ResourceTransformResult{Props: args.Props, Opts: opts}
 }
 
+// The Automation API Export method requests plaintext secrets. Use the
+// encrypted CLI export and inspect only the operation list, even on a
+// seemingly empty stack (the first create may have been interrupted).
+func checkPending(ctx context.Context, stack *auto.Stack) error {
+	w := stack.Workspace()
+	var env []string
+	if home := w.PulumiHome(); home != "" {
+		env = append(env, "PULUMI_HOME="+home)
+	}
+	raw, _, _, err := w.PulumiCommand().Run(ctx, w.WorkDir(), nil, nil, nil, env,
+		"stack", "export", "--stack", stack.Name())
+	if err != nil {
+		return invalid
+	}
+	var state struct {
+		Version    int
+		Deployment *struct {
+			Pending []json.RawMessage `json:"pending_operations"`
+		}
+	}
+	if json.Unmarshal([]byte(raw), &state) != nil || state.Version != apitype.DeploymentSchemaVersionCurrent || state.Deployment == nil {
+		return invalid
+	}
+	if len(state.Deployment.Pending) != 0 {
+		return pending
+	}
+	return nil
+}
+
 // A newly initialized stack has no deployment to refresh config from. Never
 // treat an error reading an existing deployment as an empty configuration.
 func prepareStack(ctx context.Context, stack *auto.Stack) error {
@@ -232,6 +268,9 @@ func prepareStack(ctx context.Context, stack *auto.Stack) error {
 	}
 	if !info.Current || info.UpdateInProgress {
 		return invalid
+	}
+	if err := checkPending(ctx, stack); err != nil {
+		return err
 	}
 	if info.LastUpdate == "" && info.ResourceCount != nil && *info.ResourceCount == 0 {
 		return nil

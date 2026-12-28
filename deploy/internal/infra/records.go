@@ -14,6 +14,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 
 	"golang.org/x/crypto/ssh"
@@ -51,6 +52,7 @@ func Lookup(id string) (Provider, bool) {
 }
 
 type Node struct {
+	VMID       int      `json:"vm_id,omitempty"`
 	SSHAddress string   `json:"ssh_address,omitempty"`
 	Name       string   `json:"name"`
 	User       string   `json:"user"`
@@ -477,6 +479,9 @@ func (r Request) provision() error {
 		return err
 	}
 	for _, n := range r.Resources {
+		if r.Provider != "proxmoxve" && n.VMID != 0 {
+			return errors.New("vm_id requires Proxmox")
+		}
 		if len(n.Addresses) != 1 || !netip.MustParseAddr(n.Addresses[0]).Is4() {
 			return errors.New("provisioning requires one IPv4 address per node")
 		}
@@ -511,7 +516,13 @@ func (r Request) provision() error {
 		if err != nil || !subnet.Addr().Is4() || subnet.Masked() != subnet || !subnet.Contains(netip.MustParseAddr(r.Gateway)) {
 			return bad
 		}
+		ids := map[int]bool{}
 		for _, node := range r.Resources {
+			if node.VMID < 100 || node.VMID > 999999999 || ids[node.VMID] || strconv.Itoa(node.VMID) == r.Image {
+				return errors.New("assign each Proxmox resource a unique vm_id from 100 to 999999999 distinct from the template")
+			}
+			ids[node.VMID] = true
+
 			if !subnet.Contains(netip.MustParseAddr(node.Addresses[0])) {
 				return errors.New("node IP outside Proxmox subnet")
 			}

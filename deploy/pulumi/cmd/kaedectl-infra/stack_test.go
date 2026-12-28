@@ -1,6 +1,7 @@
 package main
 
 import (
+	"encoding/json"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -154,5 +155,30 @@ func TestLocalStackLifecycle(t *testing.T) {
 	info, err := stack.Info(ctx)
 	if err != nil || info.ResourceCount == nil || *info.ResourceCount != 0 {
 		t.Fatal("disposable stack still contains resources", err)
+	}
+
+	// An interrupted first create can leave no registered resources.
+	// Pulumi import clears pending operations. Simulate the saved
+	// checkpoint directly in this test's private file backend.
+	path := filepath.Join(root, "state", ".pulumi", "stacks", "kaede-provision", "local.json")
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot map[string]any
+	if err := json.Unmarshal(raw, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	deployment := snapshot["checkpoint"].(map[string]any)["latest"].(map[string]any)
+	deployment["pending_operations"] = json.RawMessage(`[{"type":"creating","resource":{"urn":"urn:pulumi:local::kaede-provision::test:local:Component::example","type":"test:local:Component","custom":false}}]`)
+	raw, err = json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepareStack(ctx, &stack); err != pending {
+		t.Fatalf("pending create did not stop preview: %v", err)
 	}
 }
