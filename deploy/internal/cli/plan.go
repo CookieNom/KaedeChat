@@ -341,9 +341,9 @@ func (o *options) plan() *cobra.Command {
 				cmd.Printf("  %s\n", service)
 			}
 			if db := plan.Database; db != nil {
-				cmd.Printf("PostgreSQL web pools can use %d connections (%d API processes × %d, %d gateway processes × %d).\n", db.WebTotal, db.APIProcesses, db.APIConnections, db.GatewayProcesses, db.GatewayConnections)
+				cmd.Printf("PostgreSQL web pools can use %d connections (%d API and %d public pages processes × %d each, %d gateway processes × %d).\n", db.WebTotal, db.APIProcesses, db.PublicProcesses, db.APIConnections, db.GatewayProcesses, db.GatewayConnections)
 				if db.WithSurge > db.WebTotal {
-					cmd.Printf("Allow %d with an extra API and gateway pod.\n", db.WithSurge)
+					cmd.Printf("Allow %d with one extra pod each for API, public pages and gateway.\n", db.WithSurge)
 				}
 				cmd.Println("Reserve additional connections for workers, migrations and administration.")
 				if db.WithSurge >= 97 {
