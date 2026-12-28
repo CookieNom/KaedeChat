@@ -319,6 +319,10 @@ func (p *Project) Command(ctx context.Context, args ...string) *exec.Cmd {
 	base := []string{"compose", "--env-file", os.DevNull, "--project-name", p.Name, "--file", p.File}
 	cmd := exec.CommandContext(ctx, "docker", append(base, args...)...)
 	cmd.Dir = filepath.Dir(p.File)
-	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "COMPOSE_DISABLE_ENV_FILE=1", "DOCKER_CONTEXT=default"}
+	cmd.Env = composeEnvironment()
 	return cmd
+}
+
+func composeEnvironment() []string {
+	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "COMPOSE_DISABLE_ENV_FILE=1", "DOCKER_CONTEXT=default"}
 }

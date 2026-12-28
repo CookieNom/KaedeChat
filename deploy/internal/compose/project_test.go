@@ -258,17 +258,42 @@ func TestComposeConfig(t *testing.T) {
 	}
 }
 
+func TestRawEnvironmentVersionCheck(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	for version, want := range map[string]string{
+		"2.26.1": "2.26.1", "v2.29.9": "2.29.9", "private": "unrecognized",
+		"2.30.0": "", "v2.31.0-desktop.2": "", "5.8.0": "",
+	} {
+		script := "#!/bin/sh\n[ \"$*\" = 'compose version --short' ] || exit 1\necho " + version + "\n"
+		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+			t.Fatal(err)
+		}
+		err := CheckVersion(context.Background())
+		if (err == nil) != (want == "") || err != nil && (!strings.Contains(err.Error(), want) || !strings.Contains(err.Error(), "2.30.0") || strings.Contains(err.Error(), "private")) {
+			t.Fatalf("unexpected result for %s: %v", version, err)
+		}
+	}
+}
+
 func TestStartupNetworkDiagnostic(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "docker")
 	t.Setenv("PATH", dir)
 	p := &Project{Name: "test", File: filepath.Join(dir, "compose.yaml")}
-	for _, message := range []string{"all predefined address pools have been fully subnetted", "unrelated failure"} {
+	for message, hint := range map[string]string{
+		"all predefined address pools have been fully subnetted":         "--subnet-pool",
+		"permission denied while connecting to the Docker daemon socket": "socket permissions",
+		"cannot connect to the Docker daemon":                            "default info",
+		"port is already allocated":                                      "host port",
+		"no space left on device":                                        "inodes",
+		"unrelated failure":                                              "startup failed",
+	} {
 		if err := os.WriteFile(path, []byte("#!/bin/sh\necho 'sensitive "+message+"' >&2\nexit 1\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 		err := p.run(context.Background(), "startup", "up", "-d")
-		if err == nil || strings.Contains(err.Error(), "sensitive") || strings.Contains(err.Error(), "--subnet-pool") != strings.HasPrefix(message, "all predefined") {
+		if err == nil || strings.Contains(err.Error(), "sensitive") || !strings.Contains(err.Error(), hint) {
 			t.Fatalf("unexpected diagnostic %v", err)
 		}
 	}

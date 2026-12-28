@@ -90,6 +90,9 @@ func (o *options) deploy() *cobra.Command {
 			if f.cluster != "" || f.namespace != "" || f.platform != "" || f.infisical != "" {
 				return errors.New("Kubernetes options cannot apply to Community")
 			}
+			if err := compose.CheckVersion(cmd.Context()); err != nil {
+				return err
+			}
 			project, err := compose.Stage(s, f.community(o.path, images))
 			if err != nil {
 				return err

@@ -122,6 +122,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					}
 					return o.previewSwitch(cmd, old, next, rollback, maintenance, composeRoles(previous.YAML), composeRoles(target.YAML))
 				}
+				if err := compose.CheckVersion(cmd.Context()); err != nil {
+					return err
+				}
 				stage := previous.StageApplication
 				if maintenance {
 					stage = previous.StageMaintenance

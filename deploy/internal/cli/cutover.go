@@ -3,6 +3,7 @@ package cli
 import (
 	"errors"
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
 	"github.com/spf13/cobra"
@@ -39,6 +40,9 @@ func (o *options) cutover() *cobra.Command {
 				}
 				err = backup.CutoverKubernetes(ctx, s, d, opt, c)
 			} else {
+				if err = compose.CheckVersion(ctx); err != nil {
+					return err
+				}
 				err = backup.CutoverCommunity(ctx, s, d, opt)
 			}
 			if err != nil {

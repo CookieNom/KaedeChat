@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,12 +31,34 @@ func Installed(path string, d config.Deployment) (*Project, error) {
 	return staged(path, d)
 }
 
+// Raw env_file values preserve literal credential bytes starting with 2.30.
+func CheckVersion(ctx context.Context) error {
+	op, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(op, "docker", "compose", "version", "--short")
+	cmd.Env = composeEnvironment()
+	raw, err := cmd.Output()
+	if err != nil {
+		return errors.Join(config.ErrPreflight, errors.New("Docker Compose 2.30.0 or newer required, check docker compose version --short"))
+	}
+	match := regexp.MustCompile(`^v?([0-9]{1,6})\.([0-9]{1,6})\.([0-9]{1,6})(?:[-+][A-Za-z0-9.+_-]+)?$`).FindStringSubmatch(strings.TrimSpace(string(raw)))
+	if match == nil {
+		return errors.Join(config.ErrPreflight, errors.New("unrecognized Docker Compose version, install 2.30.0 or newer"))
+	}
+	major, _ := strconv.Atoi(match[1])
+	minor, _ := strconv.Atoi(match[2])
+	if major < 2 || major == 2 && minor < 30 {
+		return errors.Join(config.ErrPreflight, fmt.Errorf("Docker Compose %s.%s.%s is too old for raw environment files, install 2.30.0 or newer", match[1], match[2], match[3]))
+	}
+	return nil
+}
+
 func (p *Project) run(ctx context.Context, phase string, args ...string) error {
 	op, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	cmd := p.Command(op, args...)
 	var err error
-	if phase == "startup" {
+	if phase == "startup" || phase == "validation" || phase == "pull" {
 		// Detached Compose writes daemon errors to stderr. Output retains
 		// bounded stderr on failure. Never echo the raw diagnostic.
 		_, err = cmd.Output()
@@ -43,13 +66,32 @@ func (p *Project) run(ctx context.Context, phase string, args ...string) error {
 		err = cmd.Run()
 	}
 	if err != nil {
-		var exit *exec.ExitError
-		if errors.As(err, &exit) && bytes.Contains(exit.Stderr, []byte("all predefined address pools have been fully subnetted")) {
-			return fmt.Errorf("Docker has no default subnets left for %s. For a fresh installation use --subnet-pool with an unused private range. Keep the same network settings when retrying an interrupted deployment", p.Name)
-		}
-		return fmt.Errorf("Compose %s failed, inspect %s with docker compose ps", phase, p.Name)
+		return p.failure(phase, err)
 	}
 	return nil
+}
+
+func (p *Project) failure(phase string, err error) error {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		message := bytes.ToLower(exit.Stderr)
+		has := func(s string) bool { return bytes.Contains(message, []byte(s)) }
+		switch {
+		case has("all predefined address pools have been fully subnetted"):
+			return fmt.Errorf("Docker has no default subnets left for %s. For a fresh installation use --subnet-pool with an unused private range. Keep the same network settings when retrying an interrupted deployment", p.Name)
+		case has("permission denied") && (has("docker.sock") || has("docker daemon")):
+			return errors.New("access to the Docker daemon was denied, check socket permissions with docker info as the installer user")
+		case has("cannot connect to the docker daemon") || has("failed to connect to the docker api"):
+			return errors.New("Docker daemon unavailable, check docker --context default info")
+		case has("port is already allocated") || has("address already in use"):
+			return errors.New("Docker could not bind a host port, check the configured listeners and running containers")
+		case has("no space left on device"):
+			return errors.New("Docker ran out of space, check free space and inodes on its storage filesystem")
+		case phase == "pull" && (has("denied") || has("unauthorized")):
+			return errors.New("image pull denied, check registry access for the installer user")
+		}
+	}
+	return fmt.Errorf("Compose %s failed for project %s", phase, p.Name)
 }
 
 func (p *Project) Check(ctx context.Context) (err error) {
@@ -145,7 +187,10 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 	}
 	if pending == nil || correcting {
 		out, err := p.Command(ctx, "ps", "--all", "--quiet").Output()
-		if err != nil || len(out) != 0 {
+		if err != nil {
+			return p.failure("project inspection", err)
+		}
+		if len(out) != 0 {
 			return errors.New("could not establish an empty Compose project")
 		}
 	}

@@ -213,6 +213,11 @@ func (o *options) restore() *cobra.Command {
 				return err
 			}
 		}
+		if client == nil {
+			if err := compose.CheckVersion(cmd.Context()); err != nil {
+				return err
+			}
+		}
 		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{PublicTLS: f.publicTLS, EdgePort: f.port, Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client, policy)
 		if err != nil {
 			return err
