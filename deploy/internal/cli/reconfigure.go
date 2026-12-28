@@ -7,6 +7,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -124,4 +125,30 @@ func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, 
 		return err
 	}
 	return client.Upgrade(ctx, previous, items, before, after, &release.Manifest{Images: images}, nil, false, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
+}
+
+// Check against the installed settings even if the operator has already
+// staged several unrelated edits. The renderer still verifies the final diff.
+func (o *options) checkEdit(next *config.Snapshot) error {
+	d, err := config.ReadDeployment(o.path, false)
+	if err != nil || d == nil {
+		return err
+	}
+	if op, err := config.ReadDeployment(o.path, true); err != nil || op != nil {
+		return config.ErrRecovery
+	}
+	if adoption.Adopted(d) {
+		return errors.New("convert the adopted installation before changing its settings")
+	}
+	old, err := config.SavedRevision(o.path, d.Revision)
+	if err != nil {
+		return err
+	}
+	if err = config.CompatibleSettings(old, next); err != nil {
+		return err
+	}
+	if d.Profile != "community" {
+		return nil
+	}
+	return compose.CheckLayout(o.path, *d, old.Config.Settings, next.Config.Settings)
 }

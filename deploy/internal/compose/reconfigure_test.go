@@ -44,6 +44,21 @@ func TestReconfigureRejectsUnsafeChanges(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if CheckLayout(opt.ConfigPath, deployment(old), nil, settings{"KAEDE_SEARCH_ENABLED": "true"}) == nil {
+		t.Fatal("implicit bundled search accepted")
+	}
+	for _, tls := range []bool{false, true} {
+		options := opt
+		options.PublicTLS = tls
+		project, err := Prepare(s, options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		err = CheckLayout(opt.ConfigPath, deployment(project), nil, settings{"KAEDE_MEDIA_MAX_ATTACHMENT_BYTES": "123456"})
+		if (err != nil) != tls {
+			t.Fatalf("upload limit check with public TLS %v: %v", tls, err)
+		}
+	}
 	for _, edit := range []string{"edge", "subnets", "image", "credential"} {
 		t.Run(edit, func(t *testing.T) {
 			options := opt

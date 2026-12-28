@@ -372,6 +372,12 @@ func atomic(path string, data []byte) error {
 var ErrChanged = errors.New("installation changed, reopen before saving")
 
 func (s *Snapshot) Save(path string) error {
+	return s.SaveChecked(path, nil)
+}
+
+// SaveChecked runs the editor's deployment checks under the publication lock.
+// Import and restore write snapshots for a different, isolated installation.
+func (s *Snapshot) SaveChecked(path string, checkEdit func(*Snapshot) error) error {
 	if _, err := s.Environment(); err != nil {
 		return err
 	}
@@ -424,6 +430,11 @@ func (s *Snapshot) Save(path string) error {
 		}
 		if bytes.Equal(data, saved) && equal(previous.Secrets, s.Secrets) && equal(previous.Quarantine, s.Quarantine) {
 			return nil
+		}
+	}
+	if checkEdit != nil {
+		if err := checkEdit(s); err != nil {
+			return err
 		}
 	}
 	rev, err := random(16)

@@ -116,12 +116,15 @@ func (o *options) save(cmd *cobra.Command, s *config.Snapshot) error {
 		return err
 	}
 	if o.dry {
+		if err := o.checkEdit(s); err != nil {
+			return err
+		}
 		return o.showSettings(cmd, s)
 	}
 	if !o.yes {
 		return errors.New("review the installation path and pass --yes to save")
 	}
-	if err := s.Save(o.path); err != nil {
+	if err := s.SaveChecked(o.path, o.checkEdit); err != nil {
 		return err
 	}
 	return o.report(cmd, s, "Saved")

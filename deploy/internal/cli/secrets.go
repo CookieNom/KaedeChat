@@ -30,6 +30,9 @@ func (o *options) secrets() *cobra.Command {
 				return err
 			}
 			if dry {
+				if err := o.checkEdit(draft); err != nil {
+					return err
+				}
 				if o.output == "json" {
 					return json.NewEncoder(cmd.OutOrStdout()).Encode(change)
 				}

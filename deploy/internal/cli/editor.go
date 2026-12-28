@@ -112,9 +112,12 @@ func (o *options) finish(cmd *cobra.Command, s *config.Snapshot, err error) erro
 		return err
 	}
 	if o.dry {
+		if err := o.checkEdit(s); err != nil {
+			return err
+		}
 		return o.report(cmd, s, "Preview")
 	}
-	if err = s.Save(o.path); err != nil {
+	if err = s.SaveChecked(o.path, o.checkEdit); err != nil {
 		return err
 	}
 	if err = o.report(cmd, s, "Saved"); err != nil {

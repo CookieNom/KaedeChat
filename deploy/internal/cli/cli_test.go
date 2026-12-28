@@ -72,6 +72,14 @@ func TestOfflineConfiguration(t *testing.T) {
 	if _, err := config.SavedRevision(path, changed); err != nil {
 		t.Fatal("lost pending revision", err)
 	}
+	run(2, "config", "set", "network.public_tls", "true", "--yes")
+	run(2, "secrets", "rotate", "KAEDE_GATEWAY_SECRET_KEY", "--maintenance", "--yes")
+	run(2, "secrets", "rotate", "KAEDE_PROXY_SECRET", "--dry-run")
+	if read(state) != original {
+		t.Fatal("unsupported edits replaced the deployed revision")
+	}
+	run(0, "config", "set", "federation.replicas.total", "1TiB", "--yes")
+	run(0, "config", "discard", "--yes")
 	installed.Phase = "online-migration"
 	if err := installed.Record(path); err != nil {
 		t.Fatal(err)

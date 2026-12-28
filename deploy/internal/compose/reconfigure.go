@@ -233,3 +233,38 @@ func releaseFiles(dir, digest string) (map[string][]byte, error) {
 	}
 	return files, nil
 }
+
+// CheckLayout rejects edits requiring service, volume or edge changes
+// before publishing a draft. Public TLS can also be selected by a CLI flag.
+func CheckLayout(path string, d config.Deployment, a, b map[string]string) error {
+	prior, desired := builder{values: a}, builder{values: b}
+	for _, key := range []string{"KAEDE_VOICE_ENABLED", "KAEDE_OBSERVABILITY_ENABLED", "KAEDE_MEDIA_STICKER_BACKGROUND_REMOVAL_ENABLED", "KAEDE_PUSH_RELAY_SERVICE_ENABLED"} {
+		if (a[key] == "true") != (b[key] == "true") {
+			return errors.New(key + " changes the installed service layout")
+		}
+	}
+	if prior.bundledSearch() != desired.bundledSearch() {
+		return errors.New("changing bundled search requires a service migration")
+	}
+	if a["KAEDE_VOICE_ENABLED"] == "true" {
+		for _, key := range []string{"LIVEKIT_CONTROL_PORT", "LIVEKIT_RTC_TCP_PORT", "LIVEKIT_RTC_UDP_PORT", "LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH"} {
+			if a[key] != b[key] {
+				return errors.New(key + " changes the installed voice service")
+			}
+		}
+	}
+	if a["KAEDE_MEDIA_MAX_ATTACHMENT_BYTES"] != b["KAEDE_MEDIA_MAX_ATTACHMENT_BYTES"] || a["KAEDE_CADDY_HOST_PORT"] != b["KAEDE_CADDY_HOST_PORT"] {
+		installed, err := Installed(path, d)
+		if err != nil {
+			return err
+		}
+		if slices.Contains(installed.Services, "tls") {
+			if a["KAEDE_MEDIA_MAX_ATTACHMENT_BYTES"] != b["KAEDE_MEDIA_MAX_ATTACHMENT_BYTES"] {
+				return errors.New("the public HTTPS upload limit requires an edge migration")
+			}
+		} else if a["KAEDE_CADDY_HOST_PORT"] != b["KAEDE_CADDY_HOST_PORT"] {
+			return errors.New("changing the installed edge port requires a service migration")
+		}
+	}
+	return nil
+}

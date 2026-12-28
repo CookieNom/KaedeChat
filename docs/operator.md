@@ -591,11 +591,12 @@ hard links, junctions or alternate streams.
 
 Use `kaedectl secrets rotate KEY --dry-run` to see affected services.
 For provider integrations add `--file PATH` with the new private value.
-For generated proxy, gateway, LiveKit, search or scanner credentials, leave
-off `--file`. Repeat without `--dry-run` and with `--yes`, acknowledging
-coordinated restarts with `--maintenance` where requested. This stages a
-revision only. Update the external edge if applicable and deploy during the
-reviewed window. Verify access before retiring previous credentials. Use
+Repeat without `--dry-run` and with `--yes` to stage a compatible change.
+Deploy the saved revision. On an installed system the editor refuses changes
+to shared proxy, gateway, LiveKit, search and scanner credentials. These need
+coordinated service changes. The `--maintenance` acknowledgement alone cannot
+apply them. Configure bundled services, public TLS and worker assignments
+before initial deployment. Verify access before retiring previous credentials. Use
 `secrets generate KEY` only for a missing optional service credential. Never
 replace application or evidence keys with fresh random values on an existing
 instance. These keys protect stored data.
