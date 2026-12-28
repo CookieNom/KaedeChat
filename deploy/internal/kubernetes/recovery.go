@@ -199,10 +199,10 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 }
 
 func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
-	// An adopted image handoff can also recover from a failed capture.
+	// Maintenance and adopted image switches can recover from a failed capture.
 	// Never restart the prior release once the image switch may have begun.
 	ordinary := !stay && handoff == nil && prepare == nil
-	recoverCapture := ordinary || (!stay && handoff != nil)
+	recoverCapture := ordinary || handoff != nil
 	leaseCtx := ctx
 	if recoverCapture {
 		if err := ctx.Err(); err != nil {
@@ -278,7 +278,7 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		})
 		var stopped []deployment
 		defer func() {
-			if stay || len(stopped) == 0 || (result != nil && !recoverCapture) {
+			if len(stopped) == 0 || (result == nil && stay) || (result != nil && !recoverCapture) {
 				return
 			}
 			// The helper uses the API label. Never start services while its

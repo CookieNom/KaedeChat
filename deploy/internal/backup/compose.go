@@ -266,20 +266,29 @@ func (c cluster) database(in io.Reader, out io.Writer, args ...string) error {
 func (c cluster) checkStopped() error { return c.CheckQuiesced(c.Context) }
 
 func Create(ctx context.Context, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client) (Receipt, error) {
-	return CreateWithHandoff(ctx, path, destination, recipient, offsite, stayStopped, client, nil, nil)
+	return CreateWithHandoff(ctx, path, destination, recipient, offsite, stayStopped, client, nil)
+}
+
+// Handoff must verify a fresh archive of the expected installation before
+// starting any migration or image replacement.
+type Handoff struct {
+	Before   config.Deployment
+	Identity string
+	Prepare  func(context.Context) error
+	Apply    func(context.Context, Receipt) error
 }
 
 // CreateWithHandoff runs handoff under the same installation lock and
 // Kubernetes lease, before any stopped writer is allowed to restart.
-func CreateWithHandoff(ctx context.Context, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
+func CreateWithHandoff(ctx context.Context, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, transition *Handoff) (Receipt, error) {
 	var receipt Receipt
 	lock := config.WithSnapshot
-	if prepare == nil && handoff == nil && !stayStopped {
+	if transition == nil && !stayStopped {
 		lock = config.WithDeployedSnapshot
 	}
 	err := lock(path, func(s *config.Snapshot) error {
 		var err error
-		receipt, err = createLocked(ctx, s, path, destination, recipient, offsite, stayStopped, client, prepare, handoff)
+		receipt, err = createLocked(ctx, s, path, destination, recipient, offsite, stayStopped, client, transition)
 		return err
 	})
 	return receipt, err
@@ -297,12 +306,9 @@ func MaintainCommunity(ctx context.Context, s *config.Snapshot, path, destinatio
 	if err := CheckIdentity(path, recipient, identity); err != nil {
 		return err
 	}
-	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, false, nil, m.Prepare, func(op context.Context, saved Receipt) error {
-		check, e := Verify(saved.Path, identity)
-		if e != nil || check.SHA256 != saved.SHA256 || check.Manifest.Deployment != m.Before {
-			return errors.New("fresh recovery set failed verification before migration")
-		}
-		return m.Apply(op, path)
+	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, false, nil, &Handoff{
+		Before: m.Before, Identity: identity, Prepare: m.Prepare,
+		Apply: func(op context.Context, _ Receipt) error { return m.Apply(op, path) },
 	})
 	return err
 }
@@ -322,14 +328,10 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 	if err := CheckIdentity(path, recipient, identity); err != nil {
 		return err
 	}
-	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, true, client, func(op context.Context) error {
-		return client.PrepareMaintenance(op, m)
-	}, func(op context.Context, saved Receipt) error {
-		check, e := Verify(saved.Path, identity)
-		if e != nil || check.SHA256 != saved.SHA256 || check.Manifest.Deployment != m.Before {
-			return errors.New("fresh recovery set failed verification, writers remain stopped")
-		}
-		return client.ResumeMaintenance(op, m, path)
+	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, true, client, &Handoff{
+		Before: m.Before, Identity: identity,
+		Prepare: func(op context.Context) error { return client.PrepareMaintenance(op, m) },
+		Apply:   func(op context.Context, _ Receipt) error { return client.ResumeMaintenance(op, m, path) },
 	})
 	return err
 }
@@ -361,7 +363,7 @@ func (state Status) finish(path string, receipt *Receipt, offsite Offsite, resul
 	return errors.Join(result, state.record(path))
 }
 
-func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, prepare func(context.Context) error, handoff func(context.Context, Receipt) error) (Receipt, error) {
+func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, transition *Handoff) (Receipt, error) {
 	var receipt Receipt
 	err := func() (result error) {
 		state := Status{State: "running", Started: time.Now().UTC()}
@@ -372,6 +374,14 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 		d, err := config.ReadDeployment(path, false)
 		if err != nil || d == nil || d.Profile != s.Config.Profile || s.Revision != d.Revision {
 			return errors.New("select the matching deployed revision")
+		}
+		var prepare func(context.Context) error
+		var handoff func(context.Context, Receipt) error
+		if transition != nil {
+			if transition.Before != *d || transition.Identity == "" || transition.Prepare == nil || transition.Apply == nil {
+				return errors.New("invalid backup handoff or changed installation")
+			}
+			prepare, handoff = transition.Prepare, transition.Apply
 		}
 		if pending, e := config.ReadDeployment(path, true); e != nil || pending != nil {
 			return errors.New("finish interrupted operations before backup")
@@ -408,7 +418,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 		if err != nil {
 			return err
 		}
-		manifest := Manifest{StayStopped: stayStopped, Domain: s.Config.Domain, Deployment: *d}
+		manifest := Manifest{StayStopped: stayStopped && transition == nil, Domain: s.Config.Domain, Deployment: *d}
 		capture := func(p adapter) error {
 			if err = p.transfer("drain", nil, nil); err != nil {
 				return err
@@ -429,6 +439,12 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			})
 			if err != nil {
 				return err
+			}
+			if transition != nil {
+				check, e := Verify(receipt.Path, transition.Identity)
+				if e != nil || check.SHA256 != receipt.SHA256 || check.Manifest.Deployment != transition.Before {
+					return errors.New("fresh recovery set failed verification before handoff")
+				}
 			}
 			return nil
 		}

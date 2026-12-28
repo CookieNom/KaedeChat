@@ -1544,8 +1544,11 @@ For bundled Production, include `--cluster TARGET.json`. For either profile,
 schedule downtime and add `--maintenance` for a capacity reporter update or a
 signed maintenance path. Use a **new** backup path in a private directory.
 Configure the matching age recipient or pass `--recipient`. The installer
-stops writers and verifies the new archive before migration. Once migration
-starts, a failure requires recovery. Do not start the old writers or attempt
+stops writers and verifies the new archive before migration. If capture or
+verification fails, it attempts to restart the original services. Check their
+status before retrying. A maintenance archive is a recovery point and lacks
+the final stopped capture marker. Once migration starts, a failure requires
+recovery. Do not start the old writers or attempt
 application rollback across a signed maintenance path.
 
 Kubernetes runs short-lived `image-check` Jobs before stopping writers for

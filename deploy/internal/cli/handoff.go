@@ -143,11 +143,7 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 			}
 			return client.CheckImages(op, items, map[string]string{"backend": m.Images["backend"], "frontend": m.Images["frontend"]})
 		}
-		receipt, err := backup.CreateWithHandoff(ctx, o.path, archive, recipient, backup.Offsite{}, false, client, prepare, func(op context.Context, saved backup.Receipt) error {
-			verified, err := backup.Verify(saved.Path, identity)
-			if err != nil || verified.SHA256 != saved.SHA256 || saved.Manifest.Deployment != *d {
-				return errors.New("fresh recovery set failed verification, writers remain stopped")
-			}
+		apply := func(op context.Context, saved backup.Receipt) error {
 			uid, err := client.NamespaceUID(op)
 			if err != nil {
 				return err
@@ -162,6 +158,9 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 				return err
 			}
 			return client.SignLegacy(op, items, record)
+		}
+		receipt, err := backup.CreateWithHandoff(ctx, o.path, archive, recipient, backup.Offsite{}, false, client, &backup.Handoff{
+			Before: *d, Identity: identity, Prepare: prepare, Apply: apply,
 		})
 		if err != nil {
 			return err
