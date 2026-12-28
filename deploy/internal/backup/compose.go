@@ -475,7 +475,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				secrets = catalog.LegacyEnvironment("api", raw)
 				revision, digest = record.Release["revision"], record.Release["inventory"]
 			} else {
-				client, secrets, err = client.CaptureTarget(ctx, s, stayStopped || prepare != nil || handoff != nil)
+				client, secrets, err = client.CaptureTarget(ctx, s, transition != nil)
 				if err != nil {
 					return err
 				}

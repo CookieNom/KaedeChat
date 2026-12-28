@@ -1167,13 +1167,15 @@ the object sizes, digests and bucket end markers. These checks cannot prove
 that a broker can load its snapshots or that the application can read every
 referenced object. Run an isolated restore before relying on a recovery set.
 
-For a single CloudNativePG instance with bundled Dragonfly, ordinary capture
+For a single CloudNativePG instance with bundled Dragonfly, capture
 checks the primary pod and database owner before stopping writers. It takes
 a logical dump and rechecks the primary after streaming. A primary change
 invalidates the attempt. Keep the saved revision unchanged, including its
 original database URL. Rehearse recovery into an isolated bundled target.
 This path does not provide point-in-time restore, import into CloudNativePG,
-HA broker capture or a stopped handoff. Keep independent WAL backups.
+or HA broker capture. Keep independent WAL backups. For a planned move,
+`--stay-stopped` leaves the application and capacity reporter stopped. The
+database operator and database remain active. Fence all other clients too.
 
 Ordinary backups require a running API and attempt to restart previously
 active workloads even if capture fails or you interrupt the command. Allow

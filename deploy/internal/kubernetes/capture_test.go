@@ -31,11 +31,28 @@ func TestDisposableManagedCapture(t *testing.T) {
 	if target.capturePrimary == nil || c.capturePrimary != nil {
 		t.Fatal("primary pin scope")
 	}
-	if err = target.CheckQuiesced(ctx); err != nil {
-		t.Fatal(err)
-	}
 	var dump bytes.Buffer
-	if err = target.RecoveryExec(ctx, true, nil, &dump, "pg_dump", "-U", "kaede", "-d", "kaede", "--format=custom", "--no-owner", "--no-acl"); err != nil {
+	capture := func(op context.Context) error {
+		if err := target.CheckQuiesced(op); err != nil {
+			return err
+		}
+		return target.RecoveryExec(op, true, nil, &dump, "pg_dump", "-U", "kaede", "-d", "kaede", "--format=custom", "--no-owner", "--no-acl")
+	}
+	if os.Getenv("KAEDECTL_TEST_CNPG_WRITERS") == "1" {
+		for _, stay := range []bool{false, true} {
+			dump.Reset()
+			err = target.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "fixture"}, stay, nil, capture, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, name := range []string{"api", "cnpg-capacity"} {
+				var live deployment
+				if ok, e := target.get(ctx, "deployment", name, &live); e != nil || !ok || live.Spec.Replicas != map[bool]int{true: 0, false: 1}[stay] {
+					t.Fatalf("unexpected replicas for %s after stay=%t", name, stay)
+				}
+			}
+		}
+	} else if err = capture(ctx); err != nil {
 		t.Fatal(err)
 	}
 	if !bytes.HasPrefix(dump.Bytes(), []byte("PGDMP")) || !bytes.Contains(dump.Bytes(), []byte("drill")) {
@@ -83,9 +100,9 @@ func TestManagedCaptureRefusesUnsafeSource(t *testing.T) {
 			return nil, nil
 		}
 	}
-	reject := func(stopped bool, reason string) {
+	reject := func(handoff bool, reason string) {
 		t.Helper()
-		if _, _, err := c.CaptureTarget(ctx, nil, stopped); err == nil || !strings.Contains(err.Error(), reason) {
+		if _, _, err := c.CaptureTarget(ctx, nil, handoff); err == nil || !strings.Contains(err.Error(), reason) {
 			t.Fatalf("expected %s refusal, got %v", reason, err)
 		}
 	}

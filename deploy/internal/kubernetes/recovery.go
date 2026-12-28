@@ -266,8 +266,8 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 			}
 		}
 		if c.capturePrimary != nil {
-			if !ordinary {
-				return errors.New("managed database support is limited to ordinary capture")
+			if prepare != nil || handoff != nil {
+				return errors.New("managed database capture cannot switch workloads")
 			}
 			if err = c.checkPrimary(op); err != nil {
 				return err

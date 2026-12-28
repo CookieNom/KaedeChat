@@ -26,7 +26,7 @@ func (c Client) CaptureTarget(ctx context.Context, s *config.Snapshot, handoff b
 		return &c, s.Secrets, nil
 	}
 	if handoff {
-		return nil, nil, errors.New("managed PostgreSQL does not support a stopped handoff or maintenance upgrade")
+		return nil, nil, errors.New("managed PostgreSQL does not support an image handoff or maintenance upgrade")
 	}
 	primary, err := c.primary(ctx)
 	if err != nil {
