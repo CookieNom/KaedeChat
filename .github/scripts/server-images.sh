@@ -50,6 +50,19 @@ assert callable(rembg.remove)
 ' "$version"
       else
         docker run --rm --network none "$pin" caddy validate --config /etc/caddy/Caddyfile
+        (
+          web=$(docker run -d --network none "$pin")
+          trap 'docker rm -f "$web" >/dev/null' EXIT
+          for attempt in {1..45}; do
+            case "$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' "$web")" in
+              running/healthy) exit 0 ;;
+              running/starting) sleep 1 ;;
+              *) break ;;
+            esac
+          done
+          echo "Frontend did not serve its homepage on linux/$arch" >&2
+          exit 1
+        )
       fi
       echo "$role=$pin" >> "$GITHUB_OUTPUT"
     done
