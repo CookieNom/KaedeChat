@@ -117,6 +117,9 @@ func TestComposeConfig(t *testing.T) {
 			s, opt := fixture(t)
 			if mode == "full" {
 				opt.PublicTLS = true
+				if err := s.Config.Set("settings.LIVEKIT_TURN_DOMAIN", "turn.example.org"); err != nil {
+					t.Fatal(err)
+				}
 				opt.DockerGateway = "172.17.0.1"
 				for _, key := range []string{"LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH"} {
 					path := filepath.Join(filepath.Dir(opt.ConfigPath), key)
@@ -189,6 +192,11 @@ func TestComposeConfig(t *testing.T) {
 			}
 			probe := result.Services["capacity"]
 			if mode == "full" {
+				raw, err := os.ReadFile(filepath.Join(filepath.Dir(p.File), "livekit.json"))
+				var lk struct{ Turn struct{ Domain string } }
+				if err != nil || json.Unmarshal(raw, &lk) != nil || lk.Turn.Domain != "turn.example.org" {
+					t.Fatal("incorrect advertised TURN domain", err)
+				}
 				paths := map[string]bool{}
 				for _, mount := range result.Services["livekit"].Volumes {
 					target := mount["target"].(string)

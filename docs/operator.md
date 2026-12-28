@@ -20,7 +20,21 @@ LiveKit uses host networking and runs only when `KAEDE_VOICE_ENABLED=true`
 (otherwise the edge returns 404 for `/livekit`). With kaedectl, omit both TURN
 paths to disable the relay. Some restricted networks require TURN for calls.
 To enable it, set `LIVEKIT_TURN_CERT_PATH` and `LIVEKIT_TURN_KEY_PATH` to
-absolute host paths. The certificate must cover `KAEDE_DOMAIN`. Compose
+absolute host paths. For kaedectl installations, set
+`settings.LIVEKIT_TURN_DOMAIN` to a dedicated DNS name such as
+`turn.example.com`. The certificate must cover this name. Omitting it
+preserves the existing instance hostname.
+
+LiveKit advertises TURN over TLS on TCP 443 even when it listens on 5349.
+Forward public TCP 443 for the TURN name to the media node's TLS listener.
+Use a separate public IP or a TCP proxy with TLS passthrough that selects
+the backend by SNI when sharing an IP with HTTPS. A DNS alias alone sends
+both services to the same listener. Keep the HTTPS and TURN names distinct
+for SNI routing. Label the selected Kubernetes node `kaede.media=true`.
+Run `kaedectl doctor --public` to check public DNS, certificate validation
+and a STUN Binding response on 443. Verify a relay-only call separately.
+
+Compose
 resolves certificate symlinks during rendering. After renewal, render again
 and recreate LiveKit so it mounts the renewed files.
 
@@ -31,7 +45,7 @@ and recreate LiveKit so it mounts the renewed files.
 | `LIVEKIT_CONTROL_PORT` | TCP 7880 | Block externally |
 | `LIVEKIT_RTC_TCP_PORT` | TCP 7881 | Public, when voice is on |
 | `LIVEKIT_RTC_UDP_PORT` | UDP 7882 | Public, when voice is on |
-| `LIVEKIT_TURN_TLS_PORT` | TCP 5349 | Public, when TURN is on |
+| `LIVEKIT_TURN_TLS_PORT` | TCP 5349 | Forward public TCP 443 here when TURN is on |
 | `KAEDE_TURN_UDP_PORT` | UDP 13478 | Public, when TURN is on |
 
 Open the public voice ports in both host and provider firewalls. Each

@@ -1,6 +1,7 @@
 package render
 
 import (
+	"cmp"
 	"fmt"
 	"path"
 	"strings"
@@ -102,7 +103,7 @@ func (r *renderer) livekit() {
 	tls, udp := r.integer("LIVEKIT_TURN_TLS_PORT", 5349), r.integer("KAEDE_TURN_UDP_PORT", 13478)
 	var mounts []mount
 	if v["LIVEKIT_TURN_CERT_PATH"] != "" && v["LIVEKIT_TURN_KEY_PATH"] != "" {
-		cfg.Turn = &turnConfig{true, v["KAEDE_DOMAIN"], udp, tls, "/tls/tls.crt", "/tls/tls.key"}
+		cfg.Turn = &turnConfig{true, cmp.Or(v["LIVEKIT_TURN_DOMAIN"], v["KAEDE_DOMAIN"]), udp, tls, "/tls/tls.crt", "/tls/tls.key"}
 		mounts = []mount{host("cert", cfg.Turn.Cert, v["LIVEKIT_TURN_CERT_PATH"], "File"), host("key", cfg.Turn.Key, v["LIVEKIT_TURN_KEY_PATH"], "File")}
 	}
 	data, err := legacy.Marshal(cfg)

@@ -2,8 +2,10 @@ package cli
 
 import (
 	"context"
+	"crypto/rand"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"io"
@@ -18,7 +20,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
-// Public checks use only the configured instance domain. Resolve once, reject
+// Public checks use only configured instance and TURN domains. Resolve once, reject
 // mixed public/private answers and never follow redirects or proxy settings.
 type publicProbe struct {
 	lookup func(context.Context, string, string) ([]netip.Addr, error)
@@ -27,6 +29,7 @@ type publicProbe struct {
 }
 
 type publicReport struct {
+	TURN    map[string]string      `json:"turn_tls,omitempty"`
 	DNS     string                 `json:"dns"`
 	Answers int                    `json:"answers"`
 	Routes  map[string]*edgeResult `json:"routes,omitempty"`
@@ -70,34 +73,11 @@ func publicIP(ip netip.Addr) bool {
 func (p publicProbe) check(ctx context.Context, c *config.Config) (publicReport, []string) {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
-	fail := func(reason string) (publicReport, []string) {
+	routes, count, reason := p.resolve(ctx, c.Domain)
+	if reason != "" {
 		return publicReport{DNS: reason}, []string{"Public DNS " + reason + ". Verify the instance A and AAAA records and retry kaedectl doctor --public."}
 	}
-	if !strings.Contains(c.Domain, ".") || strings.HasSuffix(c.Domain, ".localhost") || net.ParseIP(c.Domain) != nil {
-		return fail("requires a public hostname")
-	}
-	dns, stop := context.WithTimeout(ctx, 5*time.Second)
-	addresses, err := p.lookup(dns, "ip", c.Domain+".")
-	stop()
-	if err != nil || len(addresses) == 0 {
-		return fail("lookup failed")
-	}
-	// Sample one endpoint per protocol family. A broken IPv6 route must not
-	// disappear behind an automatic IPv4 fallback.
-	routes := map[string]netip.Addr{}
-	for _, ip := range addresses {
-		if !publicIP(ip) {
-			return fail("returned a non-public address")
-		}
-		family := "IPv4"
-		if ip.Unmap().Is6() {
-			family = "IPv6"
-		}
-		if _, ok := routes[family]; !ok {
-			routes[family] = ip.Unmap()
-		}
-	}
-	report := publicReport{DNS: "resolved", Answers: len(addresses), Routes: map[string]*edgeResult{}}
+	report := publicReport{DNS: "resolved", Answers: count, Routes: map[string]*edgeResult{}}
 	var issues []string
 	for _, family := range []string{"IPv4", "IPv6"} {
 		ip, ok := routes[family]
@@ -110,7 +90,62 @@ func (p publicProbe) check(ctx context.Context, c *config.Config) (publicReport,
 			issues = append(issues, family+" "+reason+" Retry kaedectl doctor --public after correction.")
 		})
 	}
+	if c.Settings["KAEDE_VOICE_ENABLED"] == "true" && c.Settings["LIVEKIT_TURN_CERT_PATH"] != "" && c.Settings["LIVEKIT_TURN_KEY_PATH"] != "" {
+		host := c.Settings["LIVEKIT_TURN_DOMAIN"]
+		if host == "" {
+			host = c.Domain
+		}
+		if host != c.Domain {
+			routes, _, reason = p.resolve(ctx, host)
+			if reason != "" {
+				issues = append(issues, "TURN DNS "+reason+". Check the public TURN hostname.")
+			}
+		}
+		report.TURN = map[string]string{}
+		for _, family := range []string{"IPv4", "IPv6"} {
+			ip, ok := routes[family]
+			if !ok {
+				continue
+			}
+			result := p.voicePort(ctx, ip, "", 443, &tls.Config{ServerName: host, RootCAs: p.roots, MinVersion: tls.VersionTLS12})
+			report.TURN[family] = result
+			if host == c.Domain {
+				report.Routes[family].TURN = result
+			}
+			if result != "reachable" {
+				issues = append(issues, family+" TURN TLS failed. Check certificate and TCP 443 forwarding to LiveKit.")
+			}
+		}
+	}
 	return report, issues
+}
+
+func (p publicProbe) resolve(ctx context.Context, host string) (map[string]netip.Addr, int, string) {
+	if !strings.Contains(host, ".") || strings.HasSuffix(host, ".localhost") || net.ParseIP(host) != nil {
+		return nil, 0, "requires a public hostname"
+	}
+	dns, stop := context.WithTimeout(ctx, 5*time.Second)
+	addresses, err := p.lookup(dns, "ip", host+".")
+	stop()
+	if err != nil || len(addresses) == 0 {
+		return nil, 0, "lookup failed"
+	}
+	// Sample one endpoint per protocol family. A broken IPv6 route must not
+	// disappear behind an automatic IPv4 fallback.
+	routes := map[string]netip.Addr{}
+	for _, ip := range addresses {
+		if !publicIP(ip) {
+			return nil, 0, "returned a non-public address"
+		}
+		family := "IPv4"
+		if ip.Unmap().Is6() {
+			family = "IPv6"
+		}
+		if _, ok := routes[family]; !ok {
+			routes[family] = ip.Unmap()
+		}
+	}
+	return routes, len(addresses), ""
 }
 
 func publicGet(ctx context.Context, client *http.Client, host, path string) (*http.Response, []byte, error) {
@@ -207,12 +242,7 @@ func (p publicProbe) route(ctx context.Context, c *config.Config, ip netip.Addr,
 	if r.RTC != "reachable" {
 		issue("RTC TCP failed. Check media host routing and the public LiveKit TCP port.")
 	}
-	if c.Settings["LIVEKIT_TURN_CERT_PATH"] != "" && c.Settings["LIVEKIT_TURN_KEY_PATH"] != "" {
-		r.TURN = p.voicePort(ctx, ip, c.Settings["LIVEKIT_TURN_TLS_PORT"], 5349, tlsConfig)
-		if r.TURN != "reachable" {
-			issue("TURN TLS failed. Check the TURN listener, hostname and certificate.")
-		}
-	}
+
 }
 
 func (p publicProbe) voicePort(ctx context.Context, ip netip.Addr, raw string, port int, secure *tls.Config) string {
@@ -229,12 +259,54 @@ func (p publicProbe) voicePort(ctx context.Context, ip netip.Addr, raw string, p
 		return "connection failed"
 	}
 	defer conn.Close()
-	if secure != nil && tls.Client(conn, secure).HandshakeContext(op) != nil {
-		return "TLS failed"
+	if secure != nil {
+		stream := tls.Client(conn, secure)
+		deadline, _ := op.Deadline()
+		if conn.SetDeadline(deadline) != nil || stream.HandshakeContext(op) != nil {
+			return "TLS failed"
+		}
+		if !stunBinding(stream) {
+			return "STUN binding failed"
+		}
 	}
 	return "reachable"
 }
 
 func publicDiagnostics(ctx context.Context, c *config.Config) (publicReport, []string) {
 	return (publicProbe{lookup: net.DefaultResolver.LookupNetIP, dial: (&net.Dialer{}).DialContext}).check(ctx, c)
+}
+
+// A successful HTTPS handshake on port 443 does not establish TURN routing.
+// RFC 8489 Binding uses no credentials and creates no relay allocation.
+func stunBinding(stream io.ReadWriter) bool {
+	request := [20]byte{0, 1, 0, 0, 0x21, 0x12, 0xa4, 0x42}
+	if _, err := rand.Read(request[8:]); err != nil {
+		return false
+	}
+	if n, err := stream.Write(request[:]); err != nil || n != len(request) {
+		return false
+	}
+	var reply [20]byte
+	if _, err := io.ReadFull(stream, reply[:]); err != nil || reply[0] != 1 || reply[1] != 1 || string(reply[4:]) != string(request[4:]) {
+		return false
+	}
+	size := int(binary.BigEndian.Uint16(reply[2:]))
+	if size > 4096 || size%4 != 0 {
+		return false
+	}
+	data := make([]byte, size)
+	if _, err := io.ReadFull(stream, data); err != nil {
+		return false
+	}
+	for len(data) >= 4 {
+		n := int(binary.BigEndian.Uint16(data[2:]))
+		if n > len(data)-4 {
+			return false
+		}
+		if binary.BigEndian.Uint16(data) == 0x0020 && ((n == 8 && data[5] == 1) || (n == 20 && data[5] == 2)) {
+			return true
+		}
+		data = data[4+((n+3)&^3):]
+	}
+	return false
 }

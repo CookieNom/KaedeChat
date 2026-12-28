@@ -341,7 +341,7 @@ func (o *options) status() *cobra.Command {
 func (o *options) doctor() *cobra.Command {
 	var cluster string
 	cmd := &cobra.Command{Use: "doctor", Short: "Check API readiness, replica budgets, workers and scanners", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, true, cluster) }}
-	cmd.Flags().Bool("public", false, "contact the instance domain to check DNS, HTTPS, clock skew, discovery and enabled voice ports")
+	cmd.Flags().Bool("public", false, "contact the instance and configured TURN domains to check DNS, HTTPS, clock skew, discovery and enabled voice ports")
 	cmd.Flags().StringVar(&cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
 	return cmd
 }

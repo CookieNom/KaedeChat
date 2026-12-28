@@ -241,3 +241,51 @@ func TestBundledProductionTarget(t *testing.T) {
 		}
 	}
 }
+
+func TestProductionTURNHostname(t *testing.T) {
+	s, err := cfg.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, key := range []string{"LIVEKIT_API_KEY", "LIVEKIT_API_SECRET"} {
+		if err := s.SetSecret(key, strings.Repeat("a1", 20)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err = s.Config.SetFields(map[string]string{
+		"settings.KAEDE_VOICE_ENABLED":    "true",
+		"settings.LIVEKIT_TURN_CERT_PATH": "/tls/fullchain.pem",
+		"settings.LIVEKIT_TURN_KEY_PATH":  "/tls/privkey.pem",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if s.Config.Set("settings.LIVEKIT_TURN_DOMAIN", "https://turn.example.org:443") == nil {
+		t.Fatal("URL accepted as TURN hostname")
+	}
+	for _, host := range []string{"chat.example.org", "turn.example.org"} {
+		if host != s.Config.Domain {
+			if err = s.Config.Set("settings.LIVEKIT_TURN_DOMAIN", host); err != nil {
+				t.Fatal(err)
+			}
+		}
+		list, err := KubernetesWithFiles(s, Options{Namespace: "test"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lk livekitConfig
+		for _, item := range list["items"].([]object) {
+			if item["kind"] != "Secret" {
+				continue
+			}
+			if raw := item["data"].(settings)["LIVEKIT_CONFIG"]; raw != "" {
+				data, err := base64.StdEncoding.DecodeString(raw)
+				if err != nil || json.Unmarshal(data, &lk) != nil {
+					t.Fatal("invalid LiveKit config")
+				}
+			}
+		}
+		if lk.Turn == nil || lk.Turn.Domain != host || lk.Turn.TLS != 5349 {
+			t.Fatal("wrong TURN hostname or listener", host)
+		}
+	}
+}

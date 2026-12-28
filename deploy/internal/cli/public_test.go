@@ -2,9 +2,11 @@ package cli
 
 import (
 	"context"
+	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -12,6 +14,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -77,14 +80,21 @@ func (l *diagnosticListener) Addr() net.Addr {
 func (l *diagnosticListener) Close() error { l.once.Do(func() { close(l.done) }); return nil }
 
 func TestPublicEdgeChecks(t *testing.T) {
-	for _, scenario := range []string{"success", "no-voice", "wrong-host", "spa", "redirect", "skew", "wrong-instance"} {
+	for _, scenario := range []string{"success", "web-only", "private-turn", "no-voice", "wrong-host", "spa", "redirect", "skew", "wrong-instance"} {
 		t.Run(scenario, func(t *testing.T) {
-			c := &config.Config{Domain: "example.com", Settings: map[string]string{"KAEDE_VOICE_ENABLED": "true", "LIVEKIT_TURN_CERT_PATH": "configured", "LIVEKIT_TURN_KEY_PATH": "configured"}}
+			c := &config.Config{Domain: "example.com", Settings: map[string]string{"KAEDE_VOICE_ENABLED": "true"}}
+			if scenario == "success" || scenario == "web-only" || scenario == "private-turn" || scenario == "no-voice" {
+				c.Settings["LIVEKIT_TURN_CERT_PATH"] = "configured"
+				c.Settings["LIVEKIT_TURN_KEY_PATH"] = "configured"
+			}
 			if scenario == "no-voice" {
 				c.Settings["KAEDE_VOICE_ENABLED"] = "false"
 			}
 			if scenario == "wrong-host" {
 				c.Domain = "different.invalid"
+			}
+			if scenario == "success" || scenario == "private-turn" {
+				c.Settings["LIVEKIT_TURN_DOMAIN"] = "www.example.com"
 			}
 			listener := &diagnosticListener{clients: make(chan net.Conn), done: make(chan struct{})}
 			server := &httptest.Server{Listener: listener, Config: &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -126,8 +136,15 @@ func TestPublicEdgeChecks(t *testing.T) {
 			roots := x509.NewCertPool()
 			roots.AddCert(server.Certificate())
 			calls := 0
+			var webDials atomic.Int32
 			probe := publicProbe{roots: roots, lookup: func(_ context.Context, network, host string) ([]netip.Addr, error) {
 				calls++
+				if host == "www.example.com." {
+					if scenario == "private-turn" {
+						return []netip.Addr{netip.MustParseAddr("10.1.2.3")}, nil
+					}
+					return []netip.Addr{netip.MustParseAddr("9.9.9.9")}, nil
+				}
 				if host != c.Domain+"." || network != "ip" {
 					t.Error("wrong DNS request")
 				}
@@ -135,7 +152,32 @@ func TestPublicEdgeChecks(t *testing.T) {
 			}, dial: func(ctx context.Context, network, target string) (net.Conn, error) {
 
 				host, port, err := net.SplitHostPort(target)
-				if err != nil || host != "8.8.8.8" || network != "tcp" || port != "443" && port != "7881" && port != "5349" {
+				if target == "8.8.8.8:443" {
+					webDials.Add(1)
+				}
+				if target == "9.9.9.9:443" && scenario == "success" || scenario == "web-only" && target == "8.8.8.8:443" && webDials.Load() > 1 {
+					client, conn := net.Pipe()
+					go func() {
+						defer conn.Close()
+						stream := tls.Server(conn, server.TLS)
+						var msg [20]byte
+						if _, err := io.ReadFull(stream, msg[:]); err != nil || msg[1] != 1 {
+							return
+						}
+						if scenario == "web-only" {
+							io.WriteString(stream, "HTTP/1.1 400 Bad Request\r\n\r\n")
+							return
+						}
+						if stream.ConnectionState().ServerName != "www.example.com" {
+							return
+						}
+						msg[0] = 1
+						msg[3] = 12
+						stream.Write(append(msg[:], 0, 32, 0, 8, 0, 1, 0, 0, 0, 0, 0, 0))
+					}()
+					return client, nil
+				}
+				if err != nil || host != "8.8.8.8" || network != "tcp" || port != "443" && port != "7881" {
 					return nil, fmt.Errorf("unexpected destination")
 				}
 				client, conn := net.Pipe()
@@ -149,7 +191,11 @@ func TestPublicEdgeChecks(t *testing.T) {
 				}
 			}}
 			report, issues := probe.check(context.Background(), c)
-			if calls != 1 {
+			want := 1
+			if c.Settings["LIVEKIT_TURN_DOMAIN"] != "" {
+				want = 2
+			}
+			if calls != want {
 				t.Fatalf("resolved %d times", calls)
 			}
 			r := report.Routes["IPv4"]
@@ -160,11 +206,14 @@ func TestPublicEdgeChecks(t *testing.T) {
 			if strings.Contains(string(data)+strings.Join(issues, ""), "secret") {
 				t.Fatal("echoed remote text")
 			}
+			if scenario == "web-only" && r.TURN != "STUN binding failed" {
+				t.Fatal(report, issues)
+			}
 			if scenario == "success" || scenario == "no-voice" {
 				if len(issues) != 0 || !r.Ready || !r.Discovery || r.ClockOffset == nil || r.CertificateExpires == nil {
 					t.Fatal(string(data), issues)
 				}
-				if scenario == "success" && (r.Voice != "reachable" || r.RTC != "reachable" || r.TURN != "reachable") {
+				if scenario == "success" && (r.Voice != "reachable" || r.RTC != "reachable" || report.TURN["IPv4"] != "reachable") {
 					t.Fatal(string(data))
 				}
 				if scenario == "no-voice" && (r.Voice != "" || r.RTC != "" || r.TURN != "") {

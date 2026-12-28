@@ -1,6 +1,7 @@
 package compose
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -112,7 +113,7 @@ func (b *builder) livekit() {
 	if b.values["LIVEKIT_TURN_CERT_PATH"] != "" || b.values["LIVEKIT_TURN_KEY_PATH"] != "" {
 		b.hostPath(svc, "LIVEKIT_TURN_CERT_PATH", "/tls/tls.crt", false)
 		b.hostPath(svc, "LIVEKIT_TURN_KEY_PATH", "/tls/tls.key", false)
-		config["turn"] = object{"enabled": true, "domain": b.s.Config.Domain, "udp_port": b.integer("KAEDE_TURN_UDP_PORT", 13478), "tls_port": b.integer("LIVEKIT_TURN_TLS_PORT", 5349), "cert_file": "/tls/tls.crt", "key_file": "/tls/tls.key"}
+		config["turn"] = object{"enabled": true, "domain": cmp.Or(b.values["LIVEKIT_TURN_DOMAIN"], b.s.Config.Domain), "udp_port": b.integer("KAEDE_TURN_UDP_PORT", 13478), "tls_port": b.integer("LIVEKIT_TURN_TLS_PORT", 5349), "cert_file": "/tls/tls.crt", "key_file": "/tls/tls.key"}
 	}
 	data, err := json.Marshal(config)
 	if err != nil {

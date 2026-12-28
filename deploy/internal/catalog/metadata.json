@@ -564,6 +564,7 @@
     "LIVEKIT_RTC_TCP_PORT": "integer",
     "LIVEKIT_RTC_UDP_PORT": "integer",
     "LIVEKIT_TURN_CERT_PATH": "string",
+    "LIVEKIT_TURN_DOMAIN": "string",
     "LIVEKIT_TURN_KEY_PATH": "string",
     "LIVEKIT_TURN_TLS_PORT": "integer",
     "PHOTODNA_EDGEHASHGENERATOR": "string",

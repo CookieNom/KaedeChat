@@ -17,6 +17,11 @@ var email = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
 
 func (c *Config) validatePublic() error {
 	values := c.Settings
+	if host := values["LIVEKIT_TURN_DOMAIN"]; host != "" {
+		if len(host) > 253 || !domain.MatchString(host) || !strings.Contains(host, ".") || net.ParseIP(host) != nil || strings.HasSuffix(host, ".localhost") {
+			return errors.New("LIVEKIT_TURN_DOMAIN requires a public DNS hostname")
+		}
+	}
 	for _, raw := range strings.Fields(strings.ReplaceAll(values["KAEDE_MEDIA_UPLOAD_ORIGINS"], ",", " ")) {
 		u, err := url.Parse(raw)
 		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Path != "" && u.Path != "/" {
