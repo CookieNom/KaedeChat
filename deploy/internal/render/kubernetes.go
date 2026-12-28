@@ -25,7 +25,7 @@ type settings = map[string]string
 
 // SetupLayout reproduces the pre-kaedectl renderer for adoption only.
 // Never use these assets to provision or update platform components.
-type SetupLayout struct{ Caddyfile, Alerts, EnvironmentKeys string }
+type SetupLayout struct{ Caddyfile, Alerts, Prometheus, EnvironmentKeys string }
 
 type Options struct {
 	Setup                                                                    *SetupLayout

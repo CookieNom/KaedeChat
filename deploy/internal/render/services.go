@@ -16,6 +16,10 @@ func (r *renderer) asset(path string) string {
 		switch path {
 		case "Caddyfile":
 			return r.Setup.Caddyfile
+		case "observability/prometheus.yml":
+			if r.Setup.Prometheus != "" {
+				return r.Setup.Prometheus
+			}
 		case "observability/alerts.yml":
 			return r.Setup.Alerts
 		}

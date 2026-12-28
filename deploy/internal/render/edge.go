@@ -131,7 +131,22 @@ func (r *renderer) directory(dir, suffix string) settings {
 func (r *renderer) observability() {
 	files := r.directory("observability", ".yml")
 	if r.snapshot != nil {
-		files["prometheus.yml"] = r.snapshot.Config.Prometheus(files["prometheus.yml"])
+		// Discover unready API pods without sending any client traffic to them.
+		r.resource("Service", "api-metrics", object{"spec": object{
+			"clusterIP": "None", "publishNotReadyAddresses": true,
+			"selector": object{"app": "api", "app.kubernetes.io/part-of": "kaede"},
+			"ports":    []object{{"name": "metrics", "port": 8000, "targetPort": 8000}},
+		}})
+		const static = "    static_configs:\n      - targets: [\"api:8000\"]"
+		const discover = `    dns_sd_configs:
+      - names: ["_metrics._tcp.api-metrics"]
+        type: SRV
+        refresh_interval: 15s`
+		if strings.Count(files["prometheus.yml"], static) != 2 {
+			r.err = fmt.Errorf("unexpected Prometheus API scrape configuration")
+			return
+		}
+		files["prometheus.yml"] = r.snapshot.Config.Prometheus(strings.ReplaceAll(files["prometheus.yml"], static, discover))
 	}
 	cm := r.versioned("ConfigMap", "prometheus", files)
 	r.add(workload{name: "prometheus", ports: []int{9090}, stateful: true, mounts: []mount{config("config", cm, "/etc/prometheus"), pvc("data", "prometheus-data", "/prometheus")}})

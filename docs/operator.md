@@ -2668,6 +2668,13 @@ alert rules, and Loki. Grafana is reachable on a loopback bridge at
 `GRAFANA_ADMIN_PASSWORD` of at least 20 characters.
 
 Use this bundle or equivalent external monitoring for Production.
+Prometheus checks PostgreSQL and Dragonfly separately through the private
+API endpoint `/metrics/dependencies`. On Kubernetes it also scrapes unready
+API pods through the headless `api-metrics` Service. Keep this Service internal.
+If a dependency alert fires, check connectivity and pool capacity from the
+affected API pods. If probe data is missing, check API availability and the
+Prometheus targets before assuming a database or broker outage.
+
 For delivery of the bundled rules, set `settings.PROMETHEUS_ALERTMANAGER`
 to a DNS name and port such as `alerts.example.com:443` when configuring
 monitoring. Leave it unset for local evaluation only. Prometheus sends

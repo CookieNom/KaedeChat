@@ -95,7 +95,7 @@ from app.core.errors import (
 )
 from app.core.json_limits import federation_request_allows_floats, strict_json_loads
 from app.core.logging import configure_logging
-from app.core.metrics import render_metrics
+from app.core.metrics import dependency_metrics, render_metrics
 from app.core.settings import get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.core.telemetry import Telemetry
@@ -409,6 +409,16 @@ async def ready(request: Request) -> JSONResponse:
             message="Kaede is still starting or one of its required services is unavailable.",
         )
     return JSONResponse({"status": "ready"})
+
+
+@app.get("/metrics/dependencies", include_in_schema=False)
+async def dependencies(request: Request) -> PlainTextResponse:
+    if not settings.metrics_enabled:
+        return PlainTextResponse("Metrics are disabled on this server.\n", status_code=404)
+    return PlainTextResponse(
+        await dependency_metrics(request.app.state.redis, request.app.state.engine),
+        media_type="text/plain; version=0.0.4",
+    )
 
 
 @app.get("/metrics", include_in_schema=False)

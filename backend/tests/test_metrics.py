@@ -118,3 +118,23 @@ async def test_metrics_expose_federation_capacity_and_replica_pauses(
     assert "kaede_worker_scratch_min_free_bytes 9" in samples
     assert 'kaede_worker_scratch_consumers{state="low"} 1' in samples
     assert 'kaede_worker_scratch_consumers{state="unknown"} 1' in samples
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("database_down", [True, False])
+async def test_dependency_failure_isolated_and_redacted(database_down: bool) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    engine = MagicMock()
+    query = engine.connect.return_value.__aenter__.return_value.scalar
+    query.return_value = 1
+    broker = AsyncMock()
+    broker.ping.return_value = True
+    failed = query if database_down else broker.ping
+    failed.side_effect = ConnectionError("private connection details")
+
+    body = await metrics.dependency_metrics(broker, engine)
+
+    assert "private" not in body
+    assert f'kaede_dependency_up{{service="postgres"}} {int(not database_down)}' in body
+    assert f'kaede_dependency_up{{service="dragonfly"}} {int(database_down)}' in body

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 import time
@@ -10,7 +11,7 @@ from typing import ParamSpec, TypeVar
 
 from redis.asyncio import Redis
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker
 
 from app.core.capacity import STALE, decode, monitored_readings, provider_state
 from app.core.settings import get_settings
@@ -89,6 +90,36 @@ def _sample(name: str, value: int | float, *, labels: dict[str, str] | None = No
             pairs.append(f'{key}="{safe}"')
         rendered_labels = "{" + ",".join(pairs) + "}"
     return f"{name}{rendered_labels} {value}"
+
+
+async def dependency_metrics(redis: Redis, engine: AsyncEngine) -> str:
+    """Probe each service even if the other prevents a normal metrics scrape."""
+
+    async def database() -> bool:
+        async with engine.connect() as connection:
+            return bool(await connection.scalar(select(1)) == 1)
+
+    async def probe(check: Callable[[], Awaitable[bool]]) -> int:
+        try:
+            async with asyncio.timeout(3):
+                return int(await check())
+        except Exception:
+            # Avoid exporting connection strings, SQL or upstream error text.
+            return 0
+
+    async def broker() -> bool:
+        return bool(await redis.ping())
+
+    postgres, dragonfly = await asyncio.gather(probe(database), probe(broker))
+    return "\n".join(
+        [
+            "# HELP kaede_dependency_up Whether this API process can use a required service.",
+            "# TYPE kaede_dependency_up gauge",
+            _sample("kaede_dependency_up", postgres, labels={"service": "postgres"}),
+            _sample("kaede_dependency_up", dragonfly, labels={"service": "dragonfly"}),
+            "",
+        ]
+    )
 
 
 async def render_metrics(redis: Redis, sessionmaker: async_sessionmaker[AsyncSession]) -> str:

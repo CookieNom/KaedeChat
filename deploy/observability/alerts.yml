@@ -6,6 +6,21 @@ groups:
         for: 2m
         labels: { severity: critical }
         annotations: { summary: "Kaede API metrics are unavailable" }
+      - alert: KaedeDatabaseUnavailable
+        expr: min(kaede_dependency_up{service="postgres"}) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "An API process cannot query PostgreSQL within three seconds" }
+      - alert: KaedeBrokerUnavailable
+        expr: min(kaede_dependency_up{service="dragonfly"}) == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "An API process cannot ping the broker within three seconds" }
+      - alert: KaedeDependencyProbeMissing
+        expr: absent(kaede_dependency_up) or min(up{job="kaede-dependencies"}) == 0
+        for: 2m
+        labels: { severity: warning }
+        annotations: { summary: "Prometheus cannot collect API dependency checks" }
       - alert: KaedeFederationBacklog
         expr: kaede_federation_outbox_pending > 1000
         for: 15m

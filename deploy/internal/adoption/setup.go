@@ -143,11 +143,15 @@ func setupLayout(root, revision string) (*render.SetupLayout, error) {
 	if err != nil {
 		return nil, err
 	}
+	prometheus, err := read("observability/prometheus.yml")
+	if err != nil {
+		return nil, err
+	}
 	keys, err := read("kubernetes/environment-keys.json")
 	if err != nil {
 		return nil, err
 	}
-	return &render.SetupLayout{Caddyfile: caddy, Alerts: alerts, EnvironmentKeys: keys}, nil
+	return &render.SetupLayout{Caddyfile: caddy, Alerts: alerts, Prometheus: prometheus, EnvironmentKeys: keys}, nil
 }
 
 func port(values map[string]string, key string, fallback int) (int, error) {
