@@ -32,8 +32,8 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		if resume && (maintenance || auto || !o.yes) {
 			return errors.New("resume requires manual --yes for an interrupted online transition")
 		}
-		if maintenance && (auto || f.platform != "") {
-			return errors.New("maintenance requires manual confirmation and bundled storage")
+		if maintenance && auto {
+			return errors.New("maintenance requires manual confirmation")
 		}
 		if !maintenance && recipient != "" {
 			return errors.New("--recipient requires --maintenance")
@@ -222,7 +222,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 	f.bind(cmd)
 	cmd.Flags().BoolVar(&preview, "dry-run", false, "compare signed workload images and credentials without switching or checking a backup")
 	cmd.Flags().BoolVar(&resume, "resume", false, "retry the exact interrupted online migration or application switch")
-	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop writers and verify a fresh recovery set before a reviewed bundled upgrade")
+	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop writers and verify a fresh recovery set before a reviewed upgrade")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "age recipient for a new maintenance backup")
 	cmd.Flags().StringVar(&from, "from-release", "", "installed release.json with its signed channel and migrations.json")
 	cmd.Flags().StringVar(&archive, "backup", "", "recent recovery set or a new destination with --maintenance")

@@ -143,7 +143,7 @@ func (o *options) handoff(repeat bool) *cobra.Command {
 			}
 			return client.CheckImages(op, items, map[string]string{"backend": m.Images["backend"], "frontend": m.Images["frontend"]})
 		}
-		apply := func(op context.Context, saved backup.Receipt) error {
+		apply := func(op context.Context, saved backup.Receipt, _ *kubernetes.Client) error {
 			uid, err := client.NamespaceUID(op)
 			if err != nil {
 				return err

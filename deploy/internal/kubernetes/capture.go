@@ -14,8 +14,9 @@ type databasePrimary struct{ Name, PodUID, ClusterUID string }
 
 var primaryName = regexp.MustCompile(`^kaede-pg-[1-9][0-9]*$`)
 
-// CaptureTarget scopes a primary pin to one backup. Restore, maintenance and
-// adoption must never inherit its ability to execute in an operator-owned pod.
+// CaptureTarget scopes a primary pin to one backup. For maintenance
+// the same pin must survive through migration and readiness checks. Restore
+// and adoption cannot inherit access to the operator-owned pod.
 func (c Client) CaptureTarget(ctx context.Context, s *config.Snapshot, handoff bool) (*Client, map[string]string, error) {
 	if err := c.verify(ctx); err != nil {
 		return nil, nil, err
@@ -26,7 +27,7 @@ func (c Client) CaptureTarget(ctx context.Context, s *config.Snapshot, handoff b
 		return &c, s.Secrets, nil
 	}
 	if handoff {
-		return nil, nil, errors.New("managed PostgreSQL does not support an image handoff or maintenance upgrade")
+		return nil, nil, errors.New("managed PostgreSQL does not support an adopted image handoff")
 	}
 	primary, err := c.primary(ctx)
 	if err != nil {
@@ -85,7 +86,7 @@ func (c *Client) primary(ctx context.Context) (databasePrimary, error) {
 func (c *Client) checkPrimary(ctx context.Context) error {
 	current, err := c.primary(ctx)
 	if err != nil || c.capturePrimary == nil || current != *c.capturePrimary {
-		return errors.New("managed database primary changed during capture")
+		return errors.New("managed database primary changed during recovery or maintenance")
 	}
 	// Use local peer authentication. Never pass a database password to kubectl.
 	out, err := c.run(ctx, nil, "exec", current.Name, "-c", "postgres", "--", "psql", "-XAtw", "-U", "postgres", "-d", "kaede", "-c", "SELECT NOT pg_is_in_recovery() AND pg_get_userbyid(datdba)='kaede' FROM pg_database WHERE datname=current_database()")

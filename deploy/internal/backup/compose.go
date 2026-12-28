@@ -275,7 +275,7 @@ type Handoff struct {
 	Before   config.Deployment
 	Identity string
 	Prepare  func(context.Context) error
-	Apply    func(context.Context, Receipt) error
+	Apply    func(context.Context, Receipt, *kubernetes.Client) error
 }
 
 // CreateWithHandoff runs handoff under the same installation lock and
@@ -308,7 +308,7 @@ func MaintainCommunity(ctx context.Context, s *config.Snapshot, path, destinatio
 	}
 	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, false, nil, &Handoff{
 		Before: m.Before, Identity: identity, Prepare: m.Prepare,
-		Apply: func(op context.Context, _ Receipt) error { return m.Apply(op, path) },
+		Apply: func(op context.Context, _ Receipt, _ *kubernetes.Client) error { return m.Apply(op, path) },
 	})
 	return err
 }
@@ -331,7 +331,9 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 	_, err := createLocked(ctx, s, path, destination, recipient, Offsite{}, true, client, &Handoff{
 		Before: m.Before, Identity: identity,
 		Prepare: func(op context.Context) error { return client.PrepareMaintenance(op, m) },
-		Apply:   func(op context.Context, _ Receipt) error { return client.ResumeMaintenance(op, m, path) },
+		Apply: func(op context.Context, _ Receipt, pinned *kubernetes.Client) error {
+			return pinned.ResumeMaintenance(op, m, path)
+		},
 	})
 	return err
 }
@@ -376,7 +378,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			return errors.New("select the matching deployed revision")
 		}
 		var prepare func(context.Context) error
-		var handoff func(context.Context, Receipt) error
+		var handoff func(context.Context, Receipt, *kubernetes.Client) error
 		if transition != nil {
 			if transition.Before != *d || transition.Identity == "" || transition.Prepare == nil || transition.Apply == nil {
 				return errors.New("invalid backup handoff or changed installation")
@@ -475,14 +477,14 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				secrets = catalog.LegacyEnvironment("api", raw)
 				revision, digest = record.Release["revision"], record.Release["inventory"]
 			} else {
-				client, secrets, err = client.CaptureTarget(ctx, s, transition != nil)
+				client, secrets, err = client.CaptureTarget(ctx, s, transition != nil && !stayStopped)
 				if err != nil {
 					return err
 				}
 			}
 			var afterCapture func(context.Context) error
 			if handoff != nil {
-				afterCapture = func(op context.Context) error { return handoff(op, receipt) }
+				afterCapture = func(op context.Context) error { return handoff(op, receipt, client) }
 			}
 			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, prepare, func(op context.Context) error {
 				return capture(cluster{client, op})
@@ -505,7 +507,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			if err = prepare(ctx); err != nil {
 				return err
 			}
-			apply = func() error { return handoff(ctx, receipt) }
+			apply = func() error { return handoff(ctx, receipt, nil) }
 		}
 		return p.withWriterHandoff(stayStopped, &receipt, func(names []string) error {
 			state.ActiveBeforeStop = names

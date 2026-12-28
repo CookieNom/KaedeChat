@@ -1542,8 +1542,15 @@ kaedectl upgrade --from-release "$CURRENT/release.json" \
   --backup "$ARCHIVE" --identity "$IDENTITY" --yes
 ```
 
-For bundled Production, include `--cluster TARGET.json`. For either profile,
-schedule downtime and add `--maintenance` for a capacity reporter update or a
+For Production, include `--cluster TARGET.json`. For a single CloudNativePG
+instance with bundled Dragonfly, also supply the unchanged
+`--platform platform.json`. Maintenance checks the same primary before and
+after migration and before opening the edge. Changes to the database
+cluster or backup schedule require separate planning. If the primary
+changes during migration, keep writers stopped and inspect the database
+before attempting recovery.
+
+For either profile, schedule downtime and add `--maintenance` for a capacity reporter update or a
 signed maintenance path. Use a **new** backup path in a private directory.
 Configure the matching age recipient or pass `--recipient`. The installer
 stops writers and verifies the new archive before migration. If capture or

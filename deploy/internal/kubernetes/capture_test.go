@@ -40,10 +40,29 @@ func TestDisposableManagedCapture(t *testing.T) {
 	}
 	if os.Getenv("KAEDECTL_TEST_CNPG_WRITERS") == "1" {
 		for _, stay := range []bool{false, true} {
+			var prepare, handoff func(context.Context) error
+			checked := false
+			if stay {
+				prepare = func(context.Context) error { return target.checkPrimary(ctx) }
+				handoff = func(op context.Context) error {
+					inventory := map[Resource]Object{{"Cluster", "kaede-pg"}: {}}
+					if err := target.checkMaintenanceStopped(op, inventory); err != nil {
+						return err
+					}
+					if c.checkMaintenanceDatabase(op, inventory) == nil {
+						t.Fatal("maintenance accepted unpinned primary")
+					}
+					checked = true
+					return nil
+				}
+			}
 			dump.Reset()
-			err = target.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "fixture"}, stay, nil, capture, nil)
+			err = target.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "fixture"}, stay, prepare, capture, handoff)
 			if err != nil {
 				t.Fatal(err)
+			}
+			if checked != stay {
+				t.Fatal("maintenance verification skipped")
 			}
 			for _, name := range []string{"api", "cnpg-capacity"} {
 				var live deployment
@@ -72,7 +91,7 @@ func TestDisposableManagedCapture(t *testing.T) {
 		t.Fatal("restored row or owner mismatch", err)
 	}
 	target.capturePrimary.PodUID = "replaced"
-	if target.checkPrimary(ctx) == nil || target.CheckQuiesced(ctx) == nil {
+	if target.checkMaintenanceDatabase(ctx, map[Resource]Object{{"Cluster", "kaede-pg"}: {}}) == nil || target.CheckQuiesced(ctx) == nil {
 		t.Fatal("different pod accepted")
 	}
 }

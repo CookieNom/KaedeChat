@@ -142,6 +142,24 @@ func (c *Client) PrepareMaintenance(ctx context.Context, m Maintenance) error {
 	return nil
 }
 
+func (c *Client) checkMaintenanceDatabase(ctx context.Context, next map[Resource]Object) error {
+	managed := next[Resource{"Cluster", "kaede-pg"}] != nil
+	if managed != (c.capturePrimary != nil) || managed == (next[Resource{"StatefulSet", "postgres"}] != nil) {
+		return errors.New("maintenance database differs from capture target")
+	}
+	if managed {
+		return c.checkPrimary(ctx)
+	}
+	return nil
+}
+
+func (c *Client) checkMaintenanceStopped(ctx context.Context, next map[Resource]Object) error {
+	if err := c.checkMaintenanceDatabase(ctx, next); err != nil {
+		return err
+	}
+	return c.CheckQuiesced(ctx)
+}
+
 // ResumeMaintenance requires a freshly verified backup and stopped writers.
 // On failure leave an interrupted operation and fence any resumed deployments.
 func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path string) (result error) {
@@ -149,7 +167,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 	if err != nil {
 		return err
 	}
-	if err = c.CheckQuiesced(ctx); err != nil {
+	if err = c.checkMaintenanceStopped(ctx, next); err != nil {
 		return err
 	}
 	after := m.After
@@ -175,7 +193,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 			return err
 		}
 	}
-	if err = c.CheckQuiesced(ctx); err != nil {
+	if err = c.checkMaintenanceStopped(ctx, next); err != nil {
 		return err
 	}
 	if !m.Rollback {
@@ -187,12 +205,15 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 			return err
 		}
 	}
-	if err = c.CheckQuiesced(ctx); err != nil {
+	if err = c.checkMaintenanceStopped(ctx, next); err != nil {
 		return err
 	}
 	checked := false
 	resultRecord := map[string]string{"version": after.Version, "inventory": after.Digest, "revision": after.Revision, "backend": m.Target.Images["backend"], "frontend": m.Target.Images["frontend"]}
 	verify := func() error {
+		if err := c.checkMaintenanceDatabase(ctx, next); err != nil {
+			return err
+		}
 		if !c.Ready(ctx) {
 			return errors.New("API not ready after maintenance")
 		}
