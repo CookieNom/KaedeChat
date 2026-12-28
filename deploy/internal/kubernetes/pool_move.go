@@ -229,6 +229,10 @@ func (c *Client) switchPools(ctx context.Context, m poolMove, current map[Resour
 			}
 			current[r] = m.next[r]
 		}
+	}
+	// Each process waits for its worker ID to be safe to reuse. Let
+	// those waits overlap while the original consumers remain active.
+	for _, r := range m.added {
 		if err := c.wait(ctx, r); err != nil {
 			return err
 		}
