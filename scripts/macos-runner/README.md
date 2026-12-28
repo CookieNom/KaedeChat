@@ -2,8 +2,9 @@
 
 macOS and iOS jobs run on the `kaede-mac` label: client releases, signing,
 TestFlight uploads, native package builds and most of CI. Two CI jobs stay on
-NoMac (`nomac`): the release input check, so a busy Mac does not hold up the whole
-run, and the Intel desktop build. Each job on this Mac gets a fresh
+NoMac (`nomac`) for the macOS release input check and the Intel desktop build.
+The iOS build waits for the podspec checks. Other platforms can proceed while
+NoMac is queued. Each job on this Mac gets a fresh
 copy of the `kaede-ci-base` Tart VM, which is deleted afterwards. Signing
 secrets still come from GitHub Actions secrets.
 
