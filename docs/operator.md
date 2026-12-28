@@ -1676,6 +1676,34 @@ completed. `kaedectl doctor` flags failed backups and samples older than
 26 hours.
 A successful read-back does not replace a periodic isolated restore.
 
+### Backup alerts
+
+Run this check every five minutes from a separate timer on the operator
+host, including when the daily backup job fails to start. Use the same
+configuration path and operator account as the backup job.
+
+```sh
+kaedectl --config /srv/kaede/kaede.yaml backup check --require-copy \
+  --instance chat.example.com --alertmanager https://alerts.example.com
+```
+
+For managed PostgreSQL, add `--cluster /srv/kaede/target.json` to check
+WAL and scheduled base backups. Omit `--require-copy` only if a separate
+check verifies independent retention. A missing, failed or stale backup,
+a restart warning, a run over two hours or a retry without a recent
+successful predecessor makes the check exit nonzero. The freshness limit
+is 26 hours from the start of capture.
+
+The check runs independently of the API and bundled monitoring. Without
+`--alertmanager` it only reports locally. With it, use a trusted HTTPS
+origin or a loopback HTTP proxy to the Alertmanager v2 API. Keep credentials
+out of the URL. Route `KaedeBackupUnhealthy` to the on-call receiver.
+Route `KaedeBackupWatchdog` to an independent heartbeat monitor with a
+repeat interval below 15 minutes. Monitor missing heartbeats and nonzero
+timer exits, since a host or delivery failure can prevent notifications.
+Alerts expire 15 minutes after their last refresh. A resolved notification
+alone cannot establish that backups resumed.
+
 ### Manual recovery boundary
 
 Back up these together as one recovery set:

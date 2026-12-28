@@ -161,7 +161,7 @@ func (o *options) backup() *cobra.Command {
 		return o.recoveryOutput(cmd, map[string]string{"source": "resumed", "warning": "Create a new final archive before moving again. Discard earlier cutover plans."})
 	}}
 	resume.Flags().BoolVar(&fenced, "destination-fenced", false, "confirm that every destination is isolated and cannot accept writes")
-	root.AddCommand(key, create, verify, list, schedule, resume, o.planPITR())
+	root.AddCommand(key, create, verify, list, schedule, resume, o.planPITR(), o.backupCheck())
 	return root
 }
 

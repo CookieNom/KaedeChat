@@ -341,6 +341,7 @@ func Maintain(ctx context.Context, s *config.Snapshot, path, destination, recipi
 }
 
 func (state Status) finish(path string, receipt *Receipt, offsite Offsite, result error) error {
+	state.PreviousStart, state.PreviousCopied = nil, false
 	state.RestartWarnings = receipt.RestartWarnings
 	if receipt.SHA256 != "" {
 		if info, e := os.Lstat(receipt.Path); e == nil && info.Mode().IsRegular() {
@@ -379,7 +380,12 @@ func (state Status) finish(path string, receipt *Receipt, offsite Offsite, resul
 func createLocked(ctx context.Context, s *config.Snapshot, path, destination, recipient string, offsite Offsite, stayStopped bool, client *kubernetes.Client, transition *Handoff) (Receipt, error) {
 	var receipt Receipt
 	err := func() (result error) {
-		state := Status{State: "running", Started: time.Now().UTC(), LastArchiveBytes: Health(path).LastArchiveBytes}
+		prior := Health(path)
+		state := Status{State: "running", Started: time.Now().UTC(), LastArchiveBytes: prior.LastArchiveBytes}
+		// Starting another attempt must not clear an alert after a failure.
+		if prior.State == "complete" && len(prior.RestartWarnings) == 0 {
+			state.PreviousStart, state.PreviousCopied = &prior.Started, prior.Copied
+		}
 		if err := state.record(path); err != nil {
 			return err
 		}

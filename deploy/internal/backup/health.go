@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,6 +10,8 @@ import (
 )
 
 type Status struct {
+	PreviousStart    *time.Time `json:"previous_success_started,omitempty"`
+	PreviousCopied   bool       `json:"previous_independent_copy_checked,omitempty"`
 	LastArchiveBytes uint64     `json:"last_archive_bytes,omitempty"`
 	RestartWarnings  []string   `json:"restart_warnings,omitempty"`
 	ActiveBeforeStop []string   `json:"active_before_stop,omitempty"`
@@ -52,7 +55,8 @@ func Health(path string) Status {
 	if time.Since(state.Started) > 26*time.Hour || time.Since(state.Started) < 0 {
 		state.State = "stale"
 	}
-	if state.State == "complete" && (state.Completed == nil || state.SHA256 == "") {
+	digest, err := hex.DecodeString(state.SHA256)
+	if state.State == "complete" && (state.Completed == nil || state.Completed.Before(state.Started) || state.Completed.After(time.Now()) || err != nil || len(digest) != 32) {
 		state.State = "unknown"
 	}
 	return state
