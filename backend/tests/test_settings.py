@@ -551,6 +551,7 @@ def test_unknown_kaede_environment_setting_is_rejected(monkeypatch: pytest.Monke
     ("name", "value"),
     [
         ("KAEDE_VOICE_ENABLED", "false"),
+        ("KAEDE_WORKER_PROBE", "1"),
     ],
 )
 def test_deployment_only_setting_is_allowed(
