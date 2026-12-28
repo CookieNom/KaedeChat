@@ -411,23 +411,52 @@ async def read_gap(
         )
     )
     floor = eviction_floor(guild, channel)
-    # Only an empty follow-up at a known, ready anchor is a live-end
-    # probe. A snapshot can have skipped events between two stored rows.
+    snapshot_head = getattr(channel, "replica_snapshot_through_id", None)
+    boundary = max(snapshot_head or 0, floor or 0)
+    full_ready = (
+        mode is None and not had_checkpoints and not missing_anchor and guild.sync_status == "ready"
+    )
+    # An older home does not send history heads. Preserve its empty live
+    # probe, but never infer continuity between two stored messages.
     if (
-        direction == "after"
-        and not local
+        full_ready
+        and direction == "after"
         and cursor is not None
-        and guild.sync_status == "ready"
-        and mode is None
-        and not had_checkpoints
-        and not missing_anchor
-        and channel.last_message_domain == guild.origin_domain
-        and channel.last_message_id == cursor
         and (floor is None or cursor > floor)
+        and cursor >= (snapshot_head or 0)
+        and (
+            snapshot_head is not None
+            or (
+                not local
+                and channel.last_message_domain == guild.origin_domain
+                and channel.last_message_id == cursor
+            )
+        )
     ):
-        return []
+        return local
+    ids = [int(str(item["id"])) for item in local]
+    if full_ready and snapshot_head is not None:
+        if direction in {"before", "latest"} and boundary == 0:
+            if local and len(local) < limit:
+                local[-1]["history_page_complete"] = True
+            return local
+        if direction == "around" and cursor is not None and cursor in ids:
+            enough_older = sum(mid < cursor for mid in ids) == limit // 2
+            if boundary == 0 or (min(ids) > boundary and enough_older):
+                if boundary == 0 and not enough_older:
+                    local[-1]["history_page_complete"] = True
+                return local
+    snapshot_gap = (
+        snapshot_head is not None
+        and snapshot_head > 0
+        and (
+            not ids
+            or min(ids) <= snapshot_head
+            or (direction == "after" and cursor is not None and cursor < snapshot_head)
+        )
+    )
     renew = mode == "selective" and direction == "latest" and channel.encryption_mode == "plaintext"
-    if not (renew or had_checkpoints or missing_anchor) and not needs_page(
+    if not (renew or had_checkpoints or missing_anchor or snapshot_gap) and not needs_page(
         floor, local, direction, cursor, limit
     ):
         # A short live tail can be followed by uncached history. Defer the
@@ -442,7 +471,7 @@ async def read_gap(
     if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
         if mode == "proxy":
             return unavailable([])
-        if direction == "latest" and floor is None and channel.last_message_id is None:
+        if direction == "latest" and not boundary and channel.last_message_id is None:
             return local
         return unavailable(local)
     page = Page(
@@ -502,7 +531,7 @@ async def read_gap(
             and response.status_code == 409
             and mode != "proxy"
             and direction == "latest"
-            and floor is None
+            and not boundary
             and channel.last_message_id is None
         ):
             return local
@@ -554,6 +583,9 @@ async def read_gap(
             user_payload(author) if author is not None and not row.get("webhook") else None
         )
         result.append(row)
-    if result and len(rows) < limit and direction in {"latest", "before"}:
-        result[-1]["history_page_complete"] = True
+    if hidden and not result and len(rows) == limit:
+        # No safe row can carry the next cursor. Never signal end of history.
+        return unavailable([])
+    if result and direction != "around":
+        result[-1]["history_page_complete"] = len(rows) < limit
     return result

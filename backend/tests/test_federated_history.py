@@ -1554,6 +1554,23 @@ async def test_interactive_history_live_end_is_not_a_gap(monkeypatch):
     around = [*tail, {"id": "97", "origin_domain": "home.example"}]
     page = await guild_pages.read_gap(*args, around, None, None, latest, 3)
     assert page[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
+    channel.replica_snapshot_through_id = 96
+    clean = [{"id": "102", "origin_domain": "home.example"}]
+    assert await guild_pages.read_gap(*args, clean, None, previous, None, 50) == clean
+    assert "history_page_error_code" not in clean[-1]
+    channel.replica_snapshot_through_id = 101
+    # A single retained row is a full limit=1 page. The snapshot still
+    # skipped part of the range after the anchor.
+    page = await guild_pages.read_gap(*args, clean, None, previous, None, 1)
+    assert page[-1]["history_page_error_code"] == guild_pages.UNAVAILABLE
+    assert await guild_pages.read_gap(*args, [], None, latest, None, 1) == []
+    channel.replica_snapshot_through_id = 108
+    with pytest.raises(HTTPException):
+        await guild_pages.read_gap(*args, [], None, latest, None, 1)
+    channel.replica_snapshot_through_id = 0
+    guild.replica_evicted_through_id = None
+    assert await guild_pages.read_gap(*args, [], previous, None, None, 50) == []
+    channel.replica_snapshot_through_id = None
     guild.sync_status = "stale"
     with pytest.raises(HTTPException):
         await guild_pages.read_gap(*args, [], None, latest, None, 1)
@@ -1656,7 +1673,7 @@ async def test_interactive_history_authority_opt_in_and_revocation(
         async def reply(*args, **kwargs):
             assert kwargs["required_capability"] == guild_pages.CAPABILITY
             if kwargs["query"]["direction"] != "around":
-                selected = payload["messages"][:1]
+                selected = payload["messages"][: 2 if kwargs["query"]["limit"] == "2" else 1]
                 return httpx.Response(
                     200,
                     json={
@@ -1708,6 +1725,19 @@ async def test_interactive_history_authority_opt_in_and_revocation(
                 session, reader, guild, channel, actor, [], None, anchor, None, 3
             )
             assert response
+        await session.execute(
+            text(
+                "UPDATE messages SET deleted_at=now(),content=NULL,forward_snapshot=NULL,"
+                "forwarded_message_id=NULL,forwarded_message_domain=NULL,"
+                "forwarded_channel_id=NULL,forwarded_channel_domain=NULL WHERE id=:id"
+            ),
+            {"id": mid + 2},
+        )
+        filtered = await guild_pages.read_gap(
+            session, reader, guild, channel, actor, [], None, None, None, 2
+        )
+        assert [item["id"] for item in filtered] == [str(mid + 1)]
+        assert filtered[-1]["history_page_complete"] is False
         await session.execute(text("DELETE FROM guild_members WHERE guild_id=42"))
         with pytest.raises(HTTPException) as revoked:
             await serve_page(session, configured, page)
@@ -1759,3 +1789,38 @@ async def test_interactive_private_thread_rechecks_membership(postgres_schema, m
         with pytest.raises(HTTPException) as revoked:
             await serve_page(session, configured, page)
         assert revoked.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_interactive_history_snapshot_tracks_a_skipped_tail(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api import federation
+    from app.federation.security import FederationPrincipal
+
+    from .test_settings import settings
+
+    mid = await seed_interactive_history(postgres_schema, migrate_to)
+    monkeypatch.setattr(federation, "enforce_federation_route_rate_limit", AsyncMock())
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        channel = await session.get(Channel, (10, "home.example"))
+        channel.last_message_id = mid + 2
+        channel.last_message_domain = "home.example"
+        await session.flush()
+        snapshot = await federation.federation_guild_snapshot(
+            42,
+            None,
+            None,
+            None,
+            None,
+            None,
+            FederationPrincipal("reader.example", "test"),
+            session,
+            AsyncMock(),
+            settings(domain="home.example"),
+        )
+        assert snapshot["history_heads"] == {"10": str(mid + 2)}

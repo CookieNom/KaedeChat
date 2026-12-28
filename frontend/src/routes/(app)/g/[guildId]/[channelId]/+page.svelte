@@ -4329,7 +4329,7 @@
       );
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       const byKey = Object.create(null) as Record<string, Message>;
-      const { unavailable } = guildHistoryBoundary(newer);
+      const { unavailable, hasEarlier: hasMore } = guildHistoryBoundary(newer);
       let decryptedNewer = newer.reverse();
       if (channel?.encryption_mode === 'e2ee' && e2eeClient)
         decryptedNewer = await decryptConversationMessages(e2eeClient, channel, decryptedNewer);
@@ -4337,7 +4337,7 @@
       for (const message of decryptedNewer) byKey[entityKey(message)] = message;
       for (const message of messages) byKey[entityKey(message)] = message;
       setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
-      hasLater = unavailable || newer.length === 50;
+      hasLater = unavailable || hasMore;
       laterHistoryGap = unavailable;
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;

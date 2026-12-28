@@ -10926,6 +10926,10 @@ body.media-viewer-open {
     padding-inline: 0.35rem;
   }
 
+  .virtual-message-content > .history-button:last-child {
+    margin-bottom: 3.25rem;
+  }
+
   .composer-wrap {
     padding-inline: 0.55rem;
   }

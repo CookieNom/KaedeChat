@@ -6893,6 +6893,10 @@ async def apply_guild_snapshot(
     )
     guild.federated_history_policy = str(raw_guild.get("federated_history_policy", "disabled"))
     guild.history_policy_generation = int(raw_guild.get("history_policy_generation", 1))
+    advanced_snapshot = new_guild or int(snapshot["snapshot_seq"]) > guild.last_event_seq
+    history_heads = snapshot.get("history_heads", {})
+    if not isinstance(history_heads, dict) or len(history_heads) > len(snapshot_channels):
+        raise ValueError("invalid snapshot history heads")
     guild.last_event_seq = int(snapshot["snapshot_seq"])
     guild.next_event_seq = guild.last_event_seq + 1
     guild.sync_status = "ready"
@@ -7039,6 +7043,24 @@ async def apply_guild_snapshot(
             guild.origin_domain,
         ):
             raise ValueError("snapshot channel identity conflicts with another guild")
+        if (
+            advanced_snapshot
+            or loaded_channel.unavailable
+            or loaded_channel.last_message_id is None
+        ):
+            raw_head = history_heads.get(str(loaded_channel.id))
+            if raw_head is None:
+                loaded_channel.replica_snapshot_through_id = None
+            else:
+                head = database_snowflake(raw_head, "snapshot channel head")
+                # This is a read boundary, never an eviction floor. Late
+                # retained events and bulk imports must still fill this range.
+                if loaded_channel.replica_snapshot_through_id is None or head > (
+                    loaded_channel.last_message_id or 0
+                ):
+                    loaded_channel.replica_snapshot_through_id = max(
+                        loaded_channel.replica_snapshot_through_id or 0, head
+                    )
         loaded_channel.federation_delivery = delivery
         loaded_channel.unavailable = False
         loaded_channel.type = int(raw["type"])

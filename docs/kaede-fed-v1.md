@@ -976,6 +976,12 @@ clears its own pending intent. A retry renews the two-minute window in which
 pre-snapshot events can request redelivery. An abandoned attempt cannot grant
 new local membership or hold up delivery after this window.
 
+The first snapshot page can include `history_heads`, mapping each visible
+channel ID to its latest message ID, or `"0"` for an empty channel. Both IDs
+are decimal strings. The replica uses these initial values to detect gaps
+when a snapshot advances past messages. They never prevent later imports or
+event replay. Subsequent member pages omit the map.
+
 The snapshot carries `snapshot_seq`; live application begins after it. Member pages
 use a `(origin_domain,id)` keyset cursor plus an initial membership-time watermark,
 so concurrent joins cannot shift an offset and duplicate or skip already-paged
@@ -1268,6 +1274,9 @@ The home returns a `request` object echoing the query plus `origin`, `guild_id`
 and `channel_id` as strings, and a descending `messages` array. Receivers check
 the binding, page bounds, message projections and current access before
 display. Interactive pages never stage an import or change the eviction cursor.
+On a directional page the replica sets `history_page_complete` on the last
+visible row from the home page's original length. Removing protected rows
+locally cannot turn a full page into an apparent end of history.
 Local rows remain readable during outages. An incomplete response carries
 `history_page_error_code=FEDERATED_GUILD_HISTORY_UNAVAILABLE` on the oldest
 local row or returns 503 with that code when the requested gap has no local rows.

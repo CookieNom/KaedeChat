@@ -11412,6 +11412,14 @@ async def federation_guild_snapshot(
         next_member_cursor=next_member_cursor,
         snapshot_seq=snapshot_seq,
     )
+    if not cursor_present:
+        # Message traffic can continue during member pagination. Carry the
+        # initial heads outside the structural fields compared on every page.
+        payload["history_heads"] = {
+            str(channel.id): str(channel.last_message_id or 0)
+            for channel in channels
+            if channel.last_message_id is None or channel.last_message_domain == guild.origin_domain
+        }
     await record_room_federation_recipient(
         session,
         ("guild", guild.id, guild.origin_domain),
