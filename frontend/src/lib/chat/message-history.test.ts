@@ -1,12 +1,28 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiError } from '$lib/api/client';
 import { checkMediaAccess, versionMatches } from './device-cache';
-import { guildHistoryBoundary, initialGuildHistory, loadMessageHistory } from './message-history';
+import {
+  guildHistoryBoundary,
+  initialGuildHistory,
+  loadMessageHistory,
+  newerMessagePath
+} from './message-history';
 import type { Message } from './types';
 
 const message = (id: string) => ({ id, origin_domain: 'chat.example' }) as Message;
 
 describe('message history newer boundary', () => {
+  it('catches up past the last confirmed row when a local send is still queued or failed', () => {
+    const local = [
+      { ...message('pending-2'), queued: true },
+      { ...message('pending-3'), failed: true }
+    ];
+    expect(newerMessagePath('5@chat.example', [message('10'), ...local])).toBe(
+      '/channels/5%40chat.example/messages?after=10%40chat.example'
+    );
+    expect(newerMessagePath('5@chat.example', local)).toBe('/channels/5%40chat.example/messages');
+  });
+
   it.each([1, 50])(
     'does not offer newer messages when all %i loaded messages reach the end',
     async (size) => {

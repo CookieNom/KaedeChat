@@ -1,5 +1,6 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { ApiError } from '$lib/api/client';
 import { mount, unmount, flushSync, tick } from 'svelte';
 import Route from '../../routes/(app)/g/[guildId]/[channelId]/+page.svelte';
 import { acknowledgeEncryptedRoom } from '$lib/e2ee/disclosures';
@@ -1055,4 +1056,50 @@ it('sends proxy text once without saving a draft or leaving a pending message', 
   await retry();
   expect(nonces()).toHaveLength(3);
   expect(nonces()[2]).not.toBe(first);
+});
+
+it('loads the missing message before showing a proxy send that beat its checkpoint', async () => {
+  guild.channels![0].federation_delivery = 'proxy';
+  const base = network.api.getMockImplementation()!;
+  const previous = {
+    ...message,
+    id: '20',
+    author_id: '99',
+    content: 'Earlier remote post',
+    history_transient: true
+  };
+  const saved = { ...message, id: '30', content: 'My remote post', history_transient: true };
+  const pages: string[] = [];
+  network.api.mockImplementation(async (path: string, options?: RequestInit) => {
+    if (path === room + '/messages' && options?.method === 'POST') return saved;
+    if (path.startsWith(room + '/messages?after=')) {
+      pages.push(path);
+      if (pages.length === 1)
+        throw new ApiError('FEDERATED_GUILD_HISTORY_UNAVAILABLE', 'Retry', 503, {
+          retry_after_ms: 500
+        });
+      return path === room + '/messages?after=10%40chat.example' ? [saved, previous] : [];
+    }
+    return base(path, options);
+  });
+  await render();
+  const field = document.querySelector('textarea')!;
+  field.value = saved.content!;
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  await tick();
+  field.closest('form')!.dispatchEvent(new Event('submit', { cancelable: true }));
+  await vi.waitFor(() => expect(pages).toHaveLength(1));
+  expect(chatEntities.messages.values.map((m) => m.id)).toEqual(['10']);
+  await vi.waitFor(
+    () => expect(chatEntities.messages.values.map((m) => m.id)).toEqual(['10', '20', '30']),
+    { timeout: 2000 }
+  );
+  expect(pages).toEqual([
+    room + '/messages?after=10%40chat.example',
+    room + '/messages?after=10%40chat.example'
+  ]);
+  for (const row of [previous, saved])
+    dispatch('MESSAGE_CREATE', { ...row, content: null, history_checkpoint: true });
+  await tick();
+  expect(chatEntities.messages.values.map((m) => m.id)).toEqual(['10', '20', '30']);
 });

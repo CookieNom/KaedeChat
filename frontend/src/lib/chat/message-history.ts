@@ -18,6 +18,16 @@ export function guildHistoryBoundary(messages: Message[], around = false) {
   };
 }
 
+// Only server rows form a paging boundary. A local send may sort after
+// the newest contiguous message while it is queued or waiting for retry.
+export function newerMessagePath(channel: string, messages: Message[]) {
+  const path = `/channels/${encodeURIComponent(channel)}/messages`;
+  const cursor = messages.findLast(
+    (row) => !row.pending && !row.failed && !row.queued && /^\d+$/.test(row.id)
+  );
+  return cursor ? `${path}?after=${encodeURIComponent(entityRef(cursor))}` : path;
+}
+
 export async function loadMessageHistory(
   channelRef: string,
   around: string | null,

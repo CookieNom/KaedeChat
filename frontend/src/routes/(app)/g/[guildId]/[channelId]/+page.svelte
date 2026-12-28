@@ -191,6 +191,7 @@
     guildHistoryBoundary,
     initialGuildHistory,
     loadMessageHistory,
+    newerMessagePath,
     watchHistoryCounts
   } from '$lib/chat/message-history';
   import { createTypingState } from '$lib/chat/typing';
@@ -2734,20 +2735,28 @@
   }
 
   let refreshCheckpoint = $state(false);
+  let checkpointRetry = $state<number | null>(null);
+  let missedCheckpoint = $state(false);
+
+  $effect(() => {
+    if (checkpointRetry === null || !timelineAtBottom || !channelReady || jumpingHistory) return;
+    const timer = window.setTimeout(() => {
+      checkpointRetry = null;
+      refreshCheckpoint = true;
+    }, checkpointRetry);
+    return () => window.clearTimeout(timer);
+  });
+
   $effect(() => {
     if (!refreshCheckpoint || !channelReady || jumpingHistory || loadingEarlier || loadingLater)
       return;
     refreshCheckpoint = false;
-    if (hasLater || !timelineAtBottom) {
+    if ((hasLater && !missedCheckpoint) || (!timelineAtBottom && messages.length)) {
       hasLater = true;
       return;
     }
-    if (messages.length) {
-      hasLater = true;
-      untrack(() => void loadLater());
-    } else {
-      untrack(() => void jumpHistory(null));
-    }
+    hasLater = true;
+    untrack(() => void loadLater(true));
   });
 
   function applyDispatch(dispatch: Dispatch, decryptedUpdate = false) {
@@ -3735,6 +3744,8 @@
       proxyNonce = undefined;
       editVersions.clear();
       refreshCheckpoint = false;
+      checkpointRetry = null;
+      missedCheckpoint = false;
       selfModeration = null;
       selfModerationWarning = '';
       selfModerationRequest += 1;
@@ -4316,17 +4327,16 @@
     }
   }
 
-  async function loadLater() {
+  async function loadLater(live = false) {
     const generation = loadGeneration;
     const targetChannel = channelId;
-    const newest = messages.at(-1);
-    if (!canReadMessageHistory || !newest || loadingLater || !hasLater) return;
+    if (!canReadMessageHistory || loadingLater || !hasLater) return;
+    const retry = missedCheckpoint;
+    checkpointRetry = null;
     loadingLater = true;
     const finishCounts = trackHistoryCounts();
     try {
-      const newer = await api<Message[]>(
-        `/channels/${encodeURIComponent(targetChannel)}/messages?after=${encodeURIComponent(entityRef(newest))}`
-      );
+      const newer = await api<Message[]>(newerMessagePath(targetChannel, messages));
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       const byKey = Object.create(null) as Record<string, Message>;
       const { unavailable, hasEarlier: hasMore } = guildHistoryBoundary(newer);
@@ -4339,10 +4349,17 @@
       setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
       hasLater = unavailable || hasMore;
       laterHistoryGap = unavailable;
+      missedCheckpoint = live && unavailable;
+      if (missedCheckpoint && !retry) checkpointRetry = 2000;
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
-      if (caught instanceof ApiError && caught.code === 'FEDERATED_GUILD_HISTORY_UNAVAILABLE') {
+      missedCheckpoint = live;
+      if (
+        caught instanceof ApiError &&
+        (caught.code === 'FEDERATED_GUILD_HISTORY_UNAVAILABLE' || (live && caught.status === 503))
+      ) {
         laterHistoryGap = true;
+        if (live && !retry) checkpointRetry = Math.max(500, caught.retryAfterMs ?? 2000);
         return;
       }
       error = userErrorMessage(caught, $t('ui_could_not_load_newer_messages_try_again_e1bc8d7b'));
@@ -5346,10 +5363,11 @@
       if (!saved.history_transient || !saved.id) throw new Error(historyUnavailable);
       proxyText = '';
       proxyNonce = undefined;
-      reconcile(saved);
+      // The POST can beat earlier checkpoints. Only a history page can
+      // advance the visible and acknowledged cursor past those messages.
+      refreshCheckpoint = true;
       if (channel.rate_limit_per_user > 0 && !canBypassSlowmode)
         startSlowmode(channel.rate_limit_per_user * 1000);
-      await acknowledge(saved);
     } catch (caught) {
       if (generation === loadGeneration) error = userErrorMessage(caught, historyUnavailable);
     } finally {
@@ -6682,6 +6700,8 @@
         history = await decryptConversationMessages(e2eeClient, targetChannel, history);
       if (generation !== loadGeneration) return;
       historyTarget = reference;
+      checkpointRetry = null;
+      missedCheckpoint = false;
       timelineAtBottom = false;
       const boundary = guildHistoryBoundary(history, Boolean(reference));
       hasEarlier = boundary.hasEarlier;
@@ -7849,7 +7869,7 @@
                 {hasLater}
                 {loadingLater}
                 onLoadEarlier={loadEarlier}
-                onLoadLater={loadLater}
+                onLoadLater={() => loadLater()}
                 targetKey={targetTimelineKey}
                 onRead={acknowledgeVisible}
                 canJumpToRead={Boolean(visitReadRef) &&
