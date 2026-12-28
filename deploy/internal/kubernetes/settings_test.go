@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"os"
 	"path/filepath"
 	"slices"
 	"testing"
@@ -62,5 +63,64 @@ func TestSettingsRevisionRollout(t *testing.T) {
 	delete(after, Resource{"Deployment", "api"})
 	if _, _, err = applicationChanges(before, after, true); err == nil {
 		t.Fatal("allowed workload deletion")
+	}
+}
+
+func TestStoredInventoryAcrossRendererChange(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	s, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	renderList := func(backend string) []Object {
+		list, e := render.KubernetesWithFiles(s, render.Options{Namespace: "test", Backend: backend})
+		if e != nil {
+			t.Fatal(e)
+		}
+		return list["items"].([]Object)
+	}
+	original := renderList("backend:v1")
+	candidate := renderList("backend:v2")
+	hash, err := Fingerprint(original)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = config.InstalledInventory(path, hash, original); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = config.InstalledInventory(path, hash, candidate); err == nil {
+		t.Fatal("unverified fallback accepted")
+	}
+	if err = config.SaveInventory(path, hash, original); err != nil {
+		t.Fatal(err)
+	}
+	saved, err := config.InstalledInventory(path, hash, candidate)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if actual, e := Fingerprint(saved); e != nil || actual != hash {
+		t.Fatal("inventory changed during reload")
+	}
+	if err = config.SaveInventory(path, hash, candidate); err == nil {
+		t.Fatal("overwrote saved release")
+	}
+	before, _ := index("test", saved)
+	after, _ := index("test", original)
+	updates, inputs, err := applicationChanges(before, after, false)
+	if err != nil || len(updates)+len(inputs) != 0 {
+		t.Fatal("JSON round trip introduced drift", err)
+	}
+	file := filepath.Join(filepath.Dir(path), ".kaede", "state", "inventory-"+hash+".json")
+	if err = os.WriteFile(file, []byte("[]"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = config.InstalledInventory(path, hash, original); err == nil {
+		t.Fatal("tampering hidden by fallback")
+	}
+	if err = config.SaveInventory(path, hash, original); err == nil {
+		t.Fatal("replay hid damaged inventory")
 	}
 }

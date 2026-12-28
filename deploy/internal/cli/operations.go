@@ -47,6 +47,9 @@ func (o *options) deploy() *cobra.Command {
 					version = "local"
 				}
 				d := config.Deployment{Revision: s.Revision, Version: version, Profile: s.Config.Profile, Digest: digest, Infisical: f.mapping, Phase: "kubernetes", Project: client.Identity()}
+				if err = config.SaveInventory(o.path, digest, items); err != nil {
+					return err
+				}
 				if oldSettings != nil {
 					if f.resumeSettings {
 						d.Phase = "application"

@@ -82,7 +82,7 @@ func (f targetFlags) community(path string, images map[string]string) compose.Op
 	return compose.Options{ConfigPath: path, Images: images, SubnetPool: f.subnets, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: f.local != ""}
 }
 
-func (f targetFlags) previousInventory(ctx context.Context, desired *kubernetes.Client, s *config.Snapshot, images map[string]string, d *config.Deployment) ([]kubernetes.Object, error) {
+func (f targetFlags) previousInventory(ctx context.Context, path string, desired *kubernetes.Client, s *config.Snapshot, images map[string]string, d *config.Deployment) ([]kubernetes.Object, error) {
 	// A mutable operator file can already describe the next revision.
 	// Pre-mapping records may instead be re-pinned with the original
 	// operator file, but only if it reproduces the exact deployed digest.
@@ -101,22 +101,27 @@ func (f targetFlags) previousInventory(ctx context.Context, desired *kubernetes.
 		}
 		hash, err = kubernetes.Fingerprint(items)
 	}
+	// An edit cannot carry a new renderer or a different image set into
+	// service. Those changes require a separate release transition.
 	if err != nil || client == nil || client.Identity() != d.Project || hash != d.Digest {
 		return nil, errors.New("previous release inventory mismatch")
 	}
 	if err = desired.PreviousBindings(client); err != nil {
 		return nil, err
 	}
-	return items, nil
+	return config.InstalledInventory(path, d.Digest, items)
 }
 
 func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, f targetFlags, images map[string]string, old *config.Snapshot, items []kubernetes.Object, before, after config.Deployment) error {
-	previous, err := f.previousInventory(ctx, client, old, images, &before)
+	previous, err := f.previousInventory(ctx, o.path, client, old, images, &before)
 	if err != nil {
 		return err
 	}
 	if after.Project != before.Project {
 		return errors.New("target changed during planning")
+	}
+	if err = config.SaveInventory(o.path, before.Digest, previous); err != nil {
+		return err
 	}
 	return client.Upgrade(ctx, previous, items, before, after, &release.Manifest{Images: images}, nil, false, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
 }

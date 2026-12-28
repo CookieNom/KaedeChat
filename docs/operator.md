@@ -925,6 +925,14 @@ suits a small instance. Never make the kubeconfig world-readable. Keep TCP
 6443 private, and don't expose Flannel UDP 8472 or the NodePort range. A
 provider firewall is enough; UFW isn't required.
 
+Keep `.kaede/state/inventory-*.json` private. These files contain Kubernetes
+Secrets, including inputs for previous or attempted releases. Retain them
+with the installation state on encrypted storage. Never include them in a
+support request. The installer verifies the inventory against the recorded
+digest before an upgrade. For an older installation, replay the unchanged
+deployment with its original installer if it supports saving inventories.
+Otherwise the new installer must reproduce the installed digest exactly.
+
 ### Bundled single-node Production
 
 In the JSON file passed to `--cluster`, add an optional `bundled` object

@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -292,6 +293,14 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 	})
 }
 
+// Stored JSON uses generic maps, lists and numbers. Compare the exact
+// serialized resources, independent of the renderer's Go container types.
+func sameResource(a, b Object) bool {
+	left, e := json.Marshal(a)
+	right, err := json.Marshal(b)
+	return err == nil && e == nil && bytes.Equal(left, right)
+}
+
 func applicationChanges(old, next map[Resource]Object, settings bool) (updates, inputs []Resource, err error) {
 	versioned := func(r Resource) bool { return settings && (r.Kind == "ConfigMap" || r.Kind == "Secret") }
 	for r := range old {
@@ -307,7 +316,7 @@ func applicationChanges(old, next map[Resource]Object, settings bool) (updates, 
 			inputs = append(inputs, r)
 			continue
 		}
-		if reflect.DeepEqual(old[r], item) || r.Kind == "Job" {
+		if sameResource(old[r], item) || r.Kind == "Job" {
 			continue
 		}
 		if r.Kind != "Deployment" || r.disruptive() {

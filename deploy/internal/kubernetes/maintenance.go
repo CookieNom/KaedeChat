@@ -56,7 +56,7 @@ func (m Maintenance) inventory(ns string) (map[Resource]Object, []Resource, erro
 	}
 	var order []Resource
 	for r, item := range next {
-		if r.Kind == "StatefulSet" && before[r] != nil && !reflect.DeepEqual(before[r], item) {
+		if r.Kind == "StatefulSet" && before[r] != nil && !sameResource(before[r], item) {
 			if !capacityOnly(before[r], item, capacity.Image(m.Source.Images), capacity.Image(m.Target.Images)) {
 				return nil, nil, fmt.Errorf("unsupported data changes to %s", r.Name)
 			}

@@ -206,19 +206,22 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			if installed["inventory"] != before.Digest || installed["revision"] != before.Revision || installed["version"] != before.Version {
 				return plan, errors.New("cluster release differs from local deployment")
 			}
-			previous, e := f.previousInventory(ctx, client, oldSettings, images, before)
+			previous, e := f.previousInventory(ctx, o.path, client, oldSettings, images, before)
 			if e != nil {
 				return plan, e
 			}
 			saved = kubernetes.Workloads(previous)
 			items = kubernetes.Workloads(items)
 		} else if installed != nil {
-			digest, err := kubernetes.Fingerprint(items)
-			if err != nil || installed["inventory"] != digest {
-				return plan, errors.New("existing release requires a verified previous inventory before upgrade")
+			if before == nil || before.Project != client.Identity() || installed["inventory"] != before.Digest || installed["revision"] != before.Revision || installed["version"] != before.Version {
+				return plan, errors.New("cluster release differs from local deployment")
 			}
-			saved = kubernetes.Workloads(items)
-			items = saved
+			previous, e := config.InstalledInventory(o.path, before.Digest, items)
+			if e != nil {
+				return plan, e
+			}
+			saved = kubernetes.Workloads(previous)
+			items = kubernetes.Workloads(items)
 		}
 		plan.Changes, err = client.Preview(ctx, saved, items)
 		if err != nil {

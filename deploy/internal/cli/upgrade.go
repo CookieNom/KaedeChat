@@ -135,6 +135,18 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if client == nil || client.Identity() != d.Project {
 					return errors.New("select the previously installed cluster and namespace")
 				}
+				// Only an explicit native release transition can cross a renderer
+				// change. Automatic or externally bound transitions still require
+				// exact reproduction of the installed mounts and pod templates.
+				if auto || d.Infisical != "" {
+					if hash, e := kubernetes.Fingerprint(items); e != nil || hash != d.Digest {
+						return errors.New("installed renderer changed, review the release transition and credential bindings")
+					}
+				}
+				items, err = config.InstalledInventory(o.path, d.Digest, items)
+				if err != nil {
+					return err
+				}
 				previousHash, err := kubernetes.Fingerprint(items)
 				if err != nil || previousHash != d.Digest {
 					return errors.New("previous release inventory mismatch")
@@ -148,6 +160,12 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					return err
 				}
 				if err = verifyRecovery(after); err != nil {
+					return err
+				}
+				if err = config.SaveInventory(o.path, d.Digest, items); err != nil {
+					return err
+				}
+				if err = config.SaveInventory(o.path, after.Digest, desired); err != nil {
 					return err
 				}
 				if maintenance {

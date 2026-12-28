@@ -605,6 +605,9 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 				return err
 			}
 			d := config.Deployment{Revision: restored.Revision, Version: version, Digest: digest, Project: client.Identity(), Profile: profile, Phase: "isolated-restore", ArchiveSHA256: archive.SHA256}
+			if err = config.SaveInventory(opt.ConfigPath, digest, items); err != nil {
+				return err
+			}
 			if err = d.Record(opt.ConfigPath); err != nil {
 				return err
 			}
