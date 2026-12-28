@@ -31,6 +31,16 @@ import (
 //go:embed transfer.py
 var helper string
 
+//go:embed rotate_application.py
+var rotateApplication string
+
+func transferScript(step string) string {
+	if step == "rotate-application" {
+		return rotateApplication
+	}
+	return helper
+}
+
 type project struct {
 	*compose.Project
 	context.Context
@@ -53,7 +63,7 @@ func (p project) transfer(step string, input io.Reader, output io.Writer) error 
 	case "load-broker":
 		args = append(args, "--volume", p.Name+"_dragonfly-data:/broker", "--user", "0:0", "--cap-add", "DAC_OVERRIDE")
 	}
-	return p.run(step, input, output, append(args, "api", "python", "-c", helper, step)...)
+	return p.run(step, input, output, append(args, "api", "python", "-c", transferScript(step), step)...)
 }
 func bytesSource(data []byte) producer {
 	return func(w io.Writer) error { _, err := w.Write(data); return err }
@@ -259,7 +269,7 @@ type cluster struct {
 }
 
 func (c cluster) transfer(mode string, in io.Reader, out io.Writer) error {
-	if err := c.RecoveryExec(c.Context, false, in, out, "python", "-c", helper, mode); err != nil {
+	if err := c.RecoveryExec(c.Context, false, in, out, "python", "-c", transferScript(mode), mode); err != nil {
 		return fmt.Errorf("%s: %w", mode, err)
 	}
 	return nil
@@ -637,8 +647,9 @@ func recoveryModel(p *compose.Project, model *[]byte) error {
 }
 
 type restoreChanges struct {
-	migration           *release.MigrationPath
-	previousEvidenceKey string
+	migration              *release.MigrationPath
+	previousEvidenceKey    string
+	previousApplicationKey string
 }
 
 func (p project) load(dir string, stopped bool, changes restoreChanges) error {
@@ -670,6 +681,11 @@ func load(dir string, p adapter, stopped bool, changes restoreChanges, startBrok
 			return err
 		}
 		if err = p.transfer("migrate-setup", bytes.NewReader(plan), nil); err != nil {
+			return err
+		}
+	}
+	if changes.previousApplicationKey != "" {
+		if err = p.transfer("rotate-application", strings.NewReader(changes.previousApplicationKey), nil); err != nil {
 			return err
 		}
 	}
@@ -709,10 +725,11 @@ func load(dir string, p adapter, stopped bool, changes restoreChanges, startBrok
 }
 
 type RestorePolicy struct {
-	Signed         *release.Manifest
-	MigrateSetup   bool
-	RotateBundled  bool
-	RotateEvidence bool
+	Signed            *release.Manifest
+	MigrateSetup      bool
+	RotateBundled     bool
+	RotateEvidence    bool
+	RotateApplication bool
 }
 
 func (p RestorePolicy) migration(m Manifest, version string) (*release.MigrationPath, error) {
@@ -769,6 +786,12 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		return "", err
 	}
 	changes := restoreChanges{migration: migration}
+	if policy.RotateApplication {
+		changes.previousApplicationKey, err = s.ReplaceApplicationKey()
+		if err != nil {
+			return "", err
+		}
+	}
 	if policy.RotateEvidence {
 		changes.previousEvidenceKey, err = s.ReplaceEvidenceKey()
 		if err != nil {

@@ -91,6 +91,9 @@ func TestRecoveryAndRotation(t *testing.T) {
 			t.Fatal("unsafe key rotation")
 		}
 	}
+	if value, err := s.ReplaceApplicationKey(); err == nil || value != "" {
+		t.Fatal("replaced an installed application key")
+	}
 	if value, err := s.ReplaceEvidenceKey(); err == nil || value != "" {
 		t.Fatal("allowed replacement of a live evidence key")
 	}
@@ -112,5 +115,21 @@ func TestRecoveryAndRotation(t *testing.T) {
 	original, err := os.ReadFile(filepath.Join(dir, ".kaede", "revisions", s.Revision, "secrets", "kaede_proxy_secret"))
 	if err != nil || string(original) != old {
 		t.Fatal("rotation deleted rollback credential")
+	}
+}
+
+func TestRestoreApplicationKeyEncoding(t *testing.T) {
+	s, err := New("community", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := s.Secrets["application_key"]
+	s.Secrets["application_key"] = original[:42] + "!"
+	if old, err := s.ReplaceApplicationKey(); err == nil || old != "" || s.Secrets["application_key"] != original[:42]+"!" {
+		t.Fatal("accepted or changed an invalid key")
+	}
+	s.Secrets["application_key"] = original + "="
+	if old, err := s.ReplaceApplicationKey(); err != nil || old != original+"=" || s.Secrets["application_key"] == original {
+		t.Fatal("failed to rotate a padded legacy key", err)
 	}
 }

@@ -44,7 +44,7 @@ func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, Secr
 	case "KAEDE_SAFETY_EVIDENCE_KEY":
 		return nil, change, errors.New("rotate preserved evidence on an isolated destination with restore --rotate-evidence-key")
 	case "KAEDE_SECRET_KEY":
-		return nil, change, errors.New("stored data depends on this key. Rotation is unsupported")
+		return nil, change, errors.New("rotate stored application secrets on an isolated destination with restore --rotate-application-key")
 	case "GRAFANA_ADMIN_PASSWORD":
 		return nil, change, errors.New("changing the initial password cannot reset an existing Grafana account")
 	}
@@ -278,6 +278,31 @@ func (s *Snapshot) ReplaceEvidenceKey() (string, error) {
 		return "", err
 	}
 	if err = s.SetSecret(key, value); err != nil {
+		return "", err
+	}
+	return previous, nil
+}
+
+// ReplaceApplicationKey only changes the unsaved copy read from an archive.
+// Pass the old key to the destination re-encryption process over stdin.
+func (s *Snapshot) ReplaceApplicationKey() (string, error) {
+	const key = "KAEDE_SECRET_KEY"
+	previous := credential(s, key)
+	if s.Revision != "" || s.original != ([32]byte{}) {
+		return "", errors.New("application key replacement requires an isolated recovery snapshot")
+	}
+	encoding := base64.RawURLEncoding
+	if len(previous) == 44 {
+		encoding = base64.URLEncoding
+	}
+	if decoded, err := encoding.DecodeString(previous); err != nil || len(decoded) != 32 || len(previous) != encoding.EncodedLen(32) {
+		return "", errors.New("invalid recovery application key")
+	}
+	var raw [32]byte
+	if _, err := rand.Read(raw[:]); err != nil {
+		return "", err
+	}
+	if err := s.SetSecret(key, base64.RawURLEncoding.EncodeToString(raw[:])); err != nil {
 		return "", err
 	}
 	return previous, nil

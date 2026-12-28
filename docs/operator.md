@@ -173,9 +173,9 @@ credentials. For voice, set `KAEDE_VOICE_ENABLED=true`,
 ports, and the certificate paths; the port in `KAEDE_VOICE_LIVEKIT_URL` must
 match `LIVEKIT_CONTROL_PORT`.
 
-Never lose or change `KAEDE_SECRET_KEY`. It decrypts the instance signing key,
-pending outbox mail, and other protected data in PostgreSQL, and v1 has no
-rotation for it (see [v1 boundaries](#explicit-v1-operational-boundaries)).
+Keep `KAEDE_SECRET_KEY` with each database backup. It decrypts the instance
+signing key, pending outbox mail and other protected data in PostgreSQL.
+Change it only through [isolated restore](#backup-and-restore-boundary).
 Keep the separate `KAEDE_GATEWAY_SECRET_KEY` too, which lets the gateway run
 without the master key.
 
@@ -1848,6 +1848,17 @@ Keep the old installation fenced after cutover. The original services
 still accept the old passwords until retired. Capture a fresh encrypted
 backup of the new installation before resuming routine operations.
 
+To rotate `KAEDE_SECRET_KEY`, add `--rotate-application-key` to restore.
+Use a backend image matching the recovered schema. The restore re-encrypts
+the instance signing key, authenticator secrets, pending email changes,
+outbox messages, webhook tokens, push credentials and voice credentials
+in one database transaction. It verifies the same public federation identity
+before and after the change. Allow space for database updates and WAL.
+Previously signed tracker cursors and temporary history media links may need
+to be requested again. The gateway and evidence keys are independent.
+You can combine all three restore rotation flags. Retain the original keys
+for older backups and back up the new keys before cutover.
+
 To rotate `KAEDE_SAFETY_EVIDENCE_KEY`, add `--rotate-evidence-key` to
 the restore command. This re-encrypts case and report snapshots, buffered
 evidence in PostgreSQL and private evidence objects in the new installation.
@@ -3175,8 +3186,8 @@ Parked failures need investigation before retrying.
 
 ## Explicit v1 operational boundaries
 
-- There's no rotation for `KAEDE_SECRET_KEY`; federation key rotation doesn't
-  touch it. Keep it unchanged and restore it with the database.
+- Federation key rotation leaves `KAEDE_SECRET_KEY` unchanged. Rotating
+  the application key requires an isolated restore and a separate cutover.
 - The general Taskiq worker handles email, federation, media, and voice, so it
   holds all their credentials. Protect it accordingly, or split the queues
   and settings if you need isolation.

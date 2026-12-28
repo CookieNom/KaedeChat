@@ -78,9 +78,42 @@ from datetime import datetime, timezone
 from app.db.session import create_engine_and_sessionmaker
 from app.safety.models import ChildSafetyCase, ChildSafetyReport, ChildSafetyEvidence
 from app.safety.storage import encrypt, encrypt_metadata, EvidenceStorage
-async def seed_evidence():
+from datetime import timedelta
+from app.auth.security import encrypt_secret
+from app.db.models import User, RTCConfiguration, EmailOutbox, OneTimeToken
+from app.email.outbox import encrypt_email_payload, OutboundEmail
+from app.voice.rtc import seal as seal_rtc
+from app.db.models import PushDevice, PushRelaySubscription
+from app.push.service import PUSH_TOKEN_CONTEXT
+from app.push.relay import encrypt_provider_token, encrypt_wake_secret
+async def seed_records():
     engine, factory = create_engine_and_sessionmaker(s.database_url.get_secret_value())
     async with factory.begin() as session:
+        expires = datetime.now(timezone.utc) + timedelta(days=1)
+        session.add(User(id=103,origin_domain=s.domain,username="otp_probe",is_local=True,
+            account_type="human",password_hash="fixture",
+            password_kdf_version=2,password_auth_salt=b"a"*16,e2ee_vault_salt=b"b"*16,
+            totp_secret_encrypted=encrypt_secret("sample",s.secret_key_bytes,context=f"totp:103@{s.domain}".encode())))
+        await session.flush()
+        session.add(PushDevice(id="direct",user_id=103,user_domain=s.domain,platform="android",
+            transport="direct_fcm",token_hash=hashlib.sha256(b"direct").digest(),
+            token_encrypted=encrypt_secret("direct",s.secret_key_bytes,context=PUSH_TOKEN_CONTEXT)))
+        session.add(PushDevice(id="relay",user_id=103,user_domain=s.domain,platform="ios",
+            relay_origin=s.domain,relay_subscription_id="sub",relay_route_id="route",
+            relay_wake_secret_encrypted=encrypt_wake_secret("wake",s),
+            relay_voip_subscription_id="call",relay_voip_route_id="voice",
+            relay_voip_wake_secret_encrypted=encrypt_wake_secret("call",s)))
+        session.add(PushRelaySubscription(id="sub",grant_id="grant",home_origin=s.domain,
+            app_id="fixture",platform="ios",route_id="route",expires_at=expires,
+            management_secret_hash=b"m"*32,provider_token_hash=hashlib.sha256(b"provider").digest(),
+            provider_token_encrypted=encrypt_provider_token("provider",s)))
+        session.add(OneTimeToken(id="change",purpose="email_change",user_id=103,user_domain=s.domain,
+            expires_at=expires,token_hash=b"t"*32,payload={"email_encrypted":encrypt_secret(
+                "test@example.org",s.secret_key_bytes,context=b"kaede-email-change:v1:change").hex()}))
+        await session.flush()
+        session.add(EmailOutbox(id="mail",one_time_token_id="change",expires_at=expires,
+            encrypted_payload=encrypt_email_payload(s,"mail","change",OutboundEmail("test@example.org","test","sample"))))
+        session.add(RTCConfiguration(domain=s.domain,configuration={},credentials=seal_rtc(s,{"token":"sample"})))
         def seal(name):
             return encrypt_metadata(s, {"fixture": name}, name + ":42")
         session.add(ChildSafetyCase(id=42, source="user", details=seal("case"),
@@ -98,7 +131,7 @@ async def seed_evidence():
                 filename="sample.txt",content_type="text/plain",stored_at=datetime.now(timezone.utc),
                 pending_blob=encrypt(s,data,key) if name=="buffered" else None))
     await engine.dispose()
-asyncio.run(seed_evidence())
+asyncio.run(seed_records())
 `
 	checked(p.run("synthetic objects", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
 	sql := func(statement string) {
@@ -138,6 +171,15 @@ asyncio.run(seed_evidence())
 	if os.Getenv("KAEDE_REHEARSAL_LEGACY") == "1" {
 		archive, rec = rehearseLegacy(t, ctx, p, source, opt, recipient, identity)
 	}
+	rotation := RestorePolicy{RotateBundled: true, RotateEvidence: true, RotateApplication: true}
+	checkRotation := func(before, after *config.Snapshot) {
+		t.Helper()
+		for _, key := range []string{"KAEDE_SAFETY_EVIDENCE_KEY", "KAEDE_SECRET_KEY"} {
+			if after.Secrets[after.Config.Credentials[key]] == before.Secrets[before.Config.Credentials[key]] {
+				t.Fatalf("restored the original %s", key)
+			}
+		}
+	}
 	if pinned := os.Getenv("KAEDE_REHEARSAL_EMPTY_TARGET"); pinned != "" {
 		cluster, err := kubernetes.OpenTarget(ctx, pinned)
 		checked(err)
@@ -154,7 +196,7 @@ asyncio.run(seed_evidence())
 				t.Fatal("move did not produce a final archive")
 			}
 		} else {
-			restoredName, e := Restore(ctx, archive, identity, rec.SHA256, "local", option, cluster, RestorePolicy{})
+			restoredName, e := Restore(ctx, archive, identity, rec.SHA256, "local", option, cluster, rotation)
 			checked(e)
 			if restoredName != name {
 				t.Fatal("wrong Kubernetes destination")
@@ -200,7 +242,7 @@ asyncio.run(seed_evidence())
 	restored := opt
 	restored.ConfigPath = filepath.Join(root, "drill", "kaede.yaml")
 	restored.SubnetPool = "10.222.8.0/21"
-	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{RotateBundled: true, RotateEvidence: true})
+	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, rotation)
 	if name != "" {
 		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml"))
 		if len(files) == 1 {
@@ -209,11 +251,8 @@ asyncio.run(seed_evidence())
 			if err == nil {
 				recovered, e := config.Open(restored.ConfigPath)
 				checked(e)
-				key := "KAEDE_SAFETY_EVIDENCE_KEY"
-				if recovered.Secrets[recovered.Config.Credentials[key]] == source.Secrets[source.Config.Credentials[key]] {
-					t.Fatal("restored the original evidence key")
-				}
-				const verifyEvidence = `
+				checkRotation(source, recovered)
+				const verifySecrets = `
 import asyncio, base64
 from app.core.settings import get_settings
 from app.db.session import create_engine_and_sessionmaker
@@ -224,6 +263,28 @@ s=get_settings()
 async def check():
     engine, factory = create_engine_and_sessionmaker(s.database_url.get_secret_value())
     async with factory() as session:
+        from app.auth.security import decrypt_secret
+        from app.db.models import User, RTCConfiguration, EmailOutbox, OneTimeToken
+        from app.email.outbox import decrypt_email_payload
+        from app.voice.rtc import unseal
+        from app.db.models import PushDevice, PushRelaySubscription
+        from app.push.service import decrypt_device_token
+        from app.push.relay import decrypt_provider_token, decrypt_wake_secret
+        assert decrypt_device_token(await session.get(PushDevice,"direct"),s)=="direct"
+        device=await session.get(PushDevice,"relay")
+        assert decrypt_wake_secret(device.relay_wake_secret_encrypted,s)=="wake"
+        assert decrypt_wake_secret(device.relay_voip_wake_secret_encrypted,s)=="call"
+        sub=await session.get(PushRelaySubscription,"sub")
+        assert decrypt_provider_token(sub.provider_token_encrypted,s)=="provider"
+        user=await session.get(User,(103,s.domain))
+        assert decrypt_secret(user.totp_secret_encrypted,s.secret_key_bytes,context=f"totp:103@{s.domain}".encode())=="sample"
+        change=await session.get(OneTimeToken,"change")
+        assert decrypt_secret(bytes.fromhex(change.payload["email_encrypted"]),s.secret_key_bytes,
+            context=b"kaede-email-change:v1:change")=="test@example.org"
+        mail=await session.get(EmailOutbox,"mail")
+        assert mail.created_at==mail.updated_at
+        assert decrypt_email_payload(s,"mail","change",mail.encrypted_payload).text=="sample"
+        assert unseal(s,(await session.get(RTCConfiguration,s.domain)).credentials)=={"token":"sample"}
         case=await session.get(ChildSafetyCase,42)
         report=await session.get(ChildSafetyReport,42)
         assert case.created_at == case.updated_at
@@ -237,7 +298,7 @@ async def check():
     await engine.dispose()
 asyncio.run(check())
 `
-				checked((project{target, ctx}).run("verify rotated evidence", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifyEvidence))
+				checked((project{target, ctx}).run("verify rotated secrets", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifySecrets))
 				var result bytes.Buffer
 				expected := "last_event_seq>1000000000000000"
 				if rec.Manifest.StayStopped {
