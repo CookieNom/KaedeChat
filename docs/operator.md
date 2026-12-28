@@ -1227,6 +1227,11 @@ for a full read. It starts workers and opens the application edge without
 rerunning bootstrap or migrations. Check readiness, messaging and media
 before directing traffic to the new installation.
 
+Community waits for ClamAV before switching the recovered data services.
+If scanner startup times out and status still says `isolated-verified`,
+confirm only the three restored data services are running. Keep the source
+stopped and repeat the original cutover command.
+
 If cutover is interrupted, keep both edges closed and the source stopped.
 Check `kaedectl status` and both installations for active writers, including
 workers that may already have consumed jobs. Reconcile any new writes before

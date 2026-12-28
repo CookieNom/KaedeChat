@@ -193,11 +193,11 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 // Cutover preserves the restored volumes and never runs bootstrap, storage
 // initialization or migrations. Recheck the data after switching restart
 // policies and before starting anything that can consume the restored queues.
-func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment, verify func() error) error {
+func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment, verify func(bool) error) error {
 	if d.Phase != "isolated-verified" || d.Project != p.Name || d.Digest != p.Digest || verify == nil {
 		return errors.New("expected a verified isolated restore")
 	}
-	if err := verify(); err != nil {
+	if err := verify(false); err != nil {
 		return err
 	}
 	if err := p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
@@ -206,17 +206,27 @@ func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment,
 	if err := p.Check(ctx); err != nil {
 		return err
 	}
+	// ClamAV has no application credentials or recovery data mounts.
+	// Wait for its signatures before making the cutover irreversible.
+	stopScanner := func(cause error) error {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+		defer cancel()
+		return errors.Join(cause, p.run(cleanup, "stop scanner", "stop", "--timeout", "30", "clamav"))
+	}
+	if err := p.start(ctx, "clamav"); err != nil {
+		return stopScanner(err)
+	}
 	d.Phase = "cutover"
 	if err := d.Record(path); err != nil {
-		return err
+		return stopScanner(err)
 	}
 	if err := p.start(ctx, "postgres", "dragonfly", "garage"); err != nil {
 		return err
 	}
-	if err := verify(); err != nil {
+	if err := verify(true); err != nil {
 		return err
 	}
-	if err := p.start(ctx, "meilisearch", "clamav", "capacity"); err != nil {
+	if err := p.start(ctx, "meilisearch", "capacity"); err != nil {
 		return err
 	}
 	err := p.activate(ctx, nil)

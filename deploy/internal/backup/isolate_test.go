@@ -97,7 +97,7 @@ func TestIsolatedComposePreservesStagedRelease(t *testing.T) {
 }
 
 func TestCommunityCutover(t *testing.T) {
-	for _, mode := range []string{"changed-before", "changed-after", "failed-writer", "success"} {
+	for _, mode := range []string{"changed-before", "changed-after", "slow-scanner", "failed-writer", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			check := func(e error) {
@@ -128,6 +128,11 @@ case "$last" in
 --services) printf 'postgres\ndragonfly\ngarage\n' ;;
 proof)
   if test "$MODE" = changed-before || { test "$MODE" = changed-after && test -f "$HOME/restarted"; }; then printf '%064d' 1; else printf '%s' "$PROOF"; fi ;;
+clamav)
+ case "$*" in
+ *" stop "*) : > "$HOME/stopped" ;;
+ *) if test "$MODE" = slow-scanner && ! test -f "$HOME/stopped"; then exit 1; fi ;;
+ esac ;;
 garage) : > "$HOME/restarted" ;;
 *) case "$*" in
   *" up "*" worker"*) if test "$MODE" = failed-writer; then exit 1; fi ;;
@@ -150,6 +155,18 @@ esac
 			check(e)
 			pending, e := config.ReadDeployment(opt.ConfigPath, true)
 			check(e)
+			if mode == "slow-scanner" {
+				if err == nil || current != nil || pending == nil || *pending != d || bytes.Contains(log, []byte("garage")) || bytes.Contains(log, []byte("worker")) {
+					t.Fatal("premature cutover", err, string(log))
+				}
+				check(CutoverCommunity(context.Background(), s, *pending, opt))
+				installed, e := config.ReadDeployment(opt.ConfigPath, false)
+				check(e)
+				if installed == nil || installed.Digest != d.Digest {
+					t.Fatal("scanner retry did not finish")
+				}
+				return
+			}
 			if mode == "success" {
 				if err != nil || pending != nil || current == nil || current.ArchiveSHA256 != "" || current.RecoverySHA256 != "" || !bytes.Contains(log, []byte("caddy")) {
 					t.Fatal("cutover failed", err, string(log))

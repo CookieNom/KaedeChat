@@ -60,8 +60,11 @@ func CutoverCommunity(ctx context.Context, s *config.Snapshot, d config.Deployme
 		return errors.New("isolated Compose model changed")
 	}
 	p := project{&isolated, ctx}
-	verify := func() error {
+	verify := func(scannerStarted bool) error {
 		running, err := p.running()
+		if scannerStarted {
+			running = slices.DeleteFunc(running, func(name string) bool { return name == "clamav" })
+		}
 		slices.Sort(running)
 		if err != nil || strings.Join(running, ",") != "dragonfly,garage,postgres" {
 			return errors.New("expected only the three recovered data services")
