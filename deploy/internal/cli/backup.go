@@ -173,8 +173,8 @@ func (o *options) restore() *cobra.Command {
 		if policy.MigrateSetup && (management || f.local != "" || f.platform != "" || f.infisical != "") {
 			return errors.New("use --migrate-setup only for a new isolated restore with a signed release")
 		}
-		if management && policy.RotateBundled {
-			return errors.New("management recovery must retain existing service credentials")
+		if management && (policy.RotateBundled || policy.RotateEvidence) {
+			return errors.New("management recovery must retain existing credentials")
 		}
 		if management {
 			if f.cluster == "" || f.platform != "" || f.infisical != "" || f.local != "" {
@@ -228,6 +228,7 @@ func (o *options) restore() *cobra.Command {
 		return o.recoveryOutput(cmd, map[string]string{"project": name, "phase": "isolated-verified", "config": o.path})
 	}}
 	f.bind(cmd)
+	cmd.Flags().BoolVar(&policy.RotateEvidence, "rotate-evidence-key", false, "re-encrypt preserved evidence with a fresh key in the isolated destination")
 	cmd.Flags().BoolVar(&policy.RotateBundled, "rotate-bundled-credentials", false, "generate fresh PostgreSQL, Dragonfly and Garage credentials on the isolated target")
 	cmd.Flags().BoolVar(&policy.MigrateSetup, "migrate-setup", false, "apply a signed setup migration path to the isolated database copy")
 	cmd.Flags().BoolVar(&management, "management-only", false, "rebuild local management state against the unchanged installed Kubernetes release")

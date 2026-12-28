@@ -91,6 +91,9 @@ func TestRecoveryAndRotation(t *testing.T) {
 			t.Fatal("unsafe key rotation")
 		}
 	}
+	if value, err := s.ReplaceEvidenceKey(); err == nil || value != "" {
+		t.Fatal("allowed replacement of a live evidence key")
+	}
 	old := s.Secrets["kaede_proxy_secret"]
 	draft, change, err := s.PrepareSecret("KAEDE_PROXY_SECRET", "", true)
 	if err != nil || !change.Maintenance || draft.Secrets["kaede_proxy_secret"] == old || s.Secrets["kaede_proxy_secret"] != old {

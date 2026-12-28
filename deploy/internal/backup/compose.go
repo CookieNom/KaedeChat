@@ -636,7 +636,12 @@ func recoveryModel(p *compose.Project, model *[]byte) error {
 	return nil
 }
 
-func (p project) load(dir string, stopped bool, migration *release.MigrationPath) error {
+type restoreChanges struct {
+	migration           *release.MigrationPath
+	previousEvidenceKey string
+}
+
+func (p project) load(dir string, stopped bool, changes restoreChanges) error {
 	if err := p.run("database startup", nil, nil, "up", "-d", "--wait", "--wait-timeout", "180", "--no-deps", "postgres", "garage"); err != nil {
 		return err
 	}
@@ -646,10 +651,10 @@ func (p project) load(dir string, stopped bool, migration *release.MigrationPath
 	if err := p.run("broker preparation", nil, nil, "create", "dragonfly"); err != nil {
 		return err
 	}
-	return load(dir, p, stopped, migration, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
+	return load(dir, p, stopped, changes, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
 }
 
-func load(dir string, p adapter, stopped bool, migration *release.MigrationPath, startBroker func() error) error {
+func load(dir string, p adapter, stopped bool, changes restoreChanges, startBroker func() error) error {
 	open := func(name string) (*os.File, error) { return os.Open(filepath.Join(dir, name)) }
 	db, err := open("postgres.dump")
 	if err != nil {
@@ -659,8 +664,8 @@ func load(dir string, p adapter, stopped bool, migration *release.MigrationPath,
 	if err = p.database(db, nil, "pg_restore", "--single-transaction", "--exit-on-error", "--no-owner", "--no-acl", "-U", "kaede", "-d", "kaede"); err != nil {
 		return err
 	}
-	if migration != nil {
-		plan, err := json.Marshal(migration)
+	if changes.migration != nil {
+		plan, err := json.Marshal(changes.migration)
 		if err != nil {
 			return err
 		}
@@ -688,7 +693,13 @@ func load(dir string, p adapter, stopped bool, migration *release.MigrationPath,
 		return err
 	}
 	defer objects.Close()
-	if err = p.transfer("load-objects", objects, nil); err != nil {
+	step, input := "load-objects", io.Reader(objects)
+	if changes.previousEvidenceKey != "" {
+		// Fixed-width input, never a process argument or a target file.
+		step = "rekey-objects"
+		input = io.MultiReader(strings.NewReader(changes.previousEvidenceKey), objects)
+	}
+	if err = p.transfer(step, input, nil); err != nil {
 		return err
 	}
 	if !stopped {
@@ -698,9 +709,10 @@ func load(dir string, p adapter, stopped bool, migration *release.MigrationPath,
 }
 
 type RestorePolicy struct {
-	Signed        *release.Manifest
-	MigrateSetup  bool
-	RotateBundled bool
+	Signed         *release.Manifest
+	MigrateSetup   bool
+	RotateBundled  bool
+	RotateEvidence bool
 }
 
 func (p RestorePolicy) migration(m Manifest, version string) (*release.MigrationPath, error) {
@@ -756,6 +768,13 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	if err = s.Retarget(profile, uid, ns); err != nil {
 		return "", err
 	}
+	changes := restoreChanges{migration: migration}
+	if policy.RotateEvidence {
+		changes.previousEvidenceKey, err = s.ReplaceEvidenceKey()
+		if err != nil {
+			return "", err
+		}
+	}
 	if policy.RotateBundled {
 		if err = s.RefreshBundledCredentials(); err != nil {
 			return "", err
@@ -767,7 +786,7 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		}
 		opt.EdgePort = 0
 	}
-	return restorePrepared(ctx, s, work, version, opt, client, archive.Receipt, migration, nil)
+	return restorePrepared(ctx, s, work, version, opt, client, archive.Receipt, changes, nil)
 }
 
 // MoveCommunity holds the source lock while preparing an isolated target.
@@ -809,7 +828,7 @@ func MoveCommunity(ctx context.Context, path, archive, recipient, identity, vers
 		}
 		defer os.RemoveAll(work)
 		attempted := false
-		_, err = restorePrepared(ctx, target, work, version, opt, client, Receipt{}, nil, func(op context.Context) (Receipt, error) {
+		_, err = restorePrepared(ctx, target, work, version, opt, client, Receipt{}, restoreChanges{}, func(op context.Context) (Receipt, error) {
 			attempted = true
 			var e error
 			receipt, e = createLocked(op, source, path, archive, recipient, Offsite{}, true, nil, nil)
@@ -836,7 +855,7 @@ func MoveCommunity(ctx context.Context, path, archive, recipient, identity, vers
 	return receipt, err
 }
 
-func restorePrepared(ctx context.Context, s *config.Snapshot, work, version string, opt compose.Options, client *kubernetes.Client, archive Receipt, migration *release.MigrationPath, capture func(context.Context) (Receipt, error)) (string, error) {
+func restorePrepared(ctx context.Context, s *config.Snapshot, work, version string, opt compose.Options, client *kubernetes.Client, archive Receipt, changes restoreChanges, capture func(context.Context) (Receipt, error)) (string, error) {
 	parent := filepath.Dir(opt.ConfigPath)
 	profile, ns := s.Config.Profile, s.Config.Settings["KAEDE_NAMESPACE"]
 	var err error
@@ -887,7 +906,7 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 					}
 				}
 				target := cluster{client, op}
-				if e := load(work, target, archive.Manifest.StayStopped, migration, start); e != nil {
+				if e := load(work, target, archive.Manifest.StayStopped, changes, start); e != nil {
 					return e
 				}
 				proof, e := recoveryProof(target)
@@ -916,7 +935,7 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 		if err = d.Record(opt.ConfigPath); err != nil {
 			return err
 		}
-		if err = p.load(work, archive.Manifest.StayStopped, migration); err != nil {
+		if err = p.load(work, archive.Manifest.StayStopped, changes); err != nil {
 			return err
 		}
 		if d.RecoverySHA256, err = recoveryProof(p); err != nil {

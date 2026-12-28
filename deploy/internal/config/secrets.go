@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,7 +41,9 @@ func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, Secr
 	switch key {
 	case "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN":
 		return nil, change, errors.New("replace bundled credentials on an isolated destination with restore --rotate-bundled-credentials. For external HA brokers use secrets rotate external-broker")
-	case "KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY":
+	case "KAEDE_SAFETY_EVIDENCE_KEY":
+		return nil, change, errors.New("rotate preserved evidence on an isolated destination with restore --rotate-evidence-key")
+	case "KAEDE_SECRET_KEY":
 		return nil, change, errors.New("stored data depends on this key. Rotation is unsupported")
 	case "GRAFANA_ADMIN_PASSWORD":
 		return nil, change, errors.New("changing the initial password cannot reset an existing Grafana account")
@@ -257,4 +260,25 @@ func writeMissingRoot(path, value string) error {
 		os.Remove(path)
 	}
 	return err
+}
+
+// ReplaceEvidenceKey prepares only the unsaved copy read from an archive.
+// Return the previous key for the isolated transfer process, never for logs.
+func (s *Snapshot) ReplaceEvidenceKey() (string, error) {
+	const key = "KAEDE_SAFETY_EVIDENCE_KEY"
+	previous := credential(s, key)
+	if s.Revision != "" || s.original != ([32]byte{}) || len(previous) != 64 {
+		return "", errors.New("evidence key replacement requires an isolated recovery snapshot")
+	}
+	if _, err := hex.DecodeString(previous); err != nil {
+		return "", errors.New("invalid recovery evidence key")
+	}
+	value, err := random(32)
+	if err != nil {
+		return "", err
+	}
+	if err = s.SetSecret(key, value); err != nil {
+		return "", err
+	}
+	return previous, nil
 }

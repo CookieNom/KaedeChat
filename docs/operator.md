@@ -626,10 +626,10 @@ scanner, API and scanning workers. Restrict access to the private
 Dragonfly after SDK validation. During outages affected uploads remain
 unavailable and remote reads fail until scanning succeeds.
 
-`setup.sh` generates `KAEDE_SAFETY_EVIDENCE_KEY`. On an existing install, use
-`openssl rand -hex 32`. Back it up for as long as any evidence exists; losing
-it makes evidence unreadable, and a missing key leaves matching content
-unavailable.
+`setup.sh` generates `KAEDE_SAFETY_EVIDENCE_KEY`. Use `openssl rand -hex 32`
+only for an initial key. A replacement cannot decrypt existing evidence.
+Recover a missing key from the matching offline export. To rotate it,
+use [isolated restore](#backup-and-restore-boundary) with `--rotate-evidence-key`.
 
 Deploy the API, worker, media proxy, and client updates together after
 migrations.
@@ -1848,8 +1848,17 @@ Keep the old installation fenced after cutover. The original services
 still accept the old passwords until retired. Capture a fresh encrypted
 backup of the new installation before resuming routine operations.
 
-External S3 objects are copied to a
-fresh bundled Garage. Allow space for a full local copy of the objects.
+To rotate `KAEDE_SAFETY_EVIDENCE_KEY`, add `--rotate-evidence-key` to
+the restore command. This re-encrypts case and report snapshots, buffered
+evidence in PostgreSQL and private evidence objects in the new installation.
+It can be combined with `--rotate-bundled-credentials`. Allow space for
+database updates and WAL. If verification fails, keep the destination
+isolated and retry in a new directory with the original archive. After a
+successful restore, export the new root keys and take a fresh backup.
+Retain the original keys with older recovery sets for their full retention
+period. Rotation cannot revoke access to previously copied data.
+
+External S3 objects are copied to a fresh bundled Garage. Allow space for a full local copy of the objects.
 New Community backups remember the deployed HTTPS or loopback listener,
 including command-line overrides. For older archives or a move from
 Kubernetes, choose `restore --public-tls` for built-in HTTPS or

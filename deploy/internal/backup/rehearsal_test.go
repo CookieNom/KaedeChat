@@ -72,6 +72,33 @@ r.xadd('taskiq:role:test',{'data':'pending'})
 r.xgroup_create('taskiq:role:test','taskiq',id='0')
 r.xreadgroup('taskiq','test',{'taskiq:role:test':'>'},count=1)
 asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','synthetic'.encode(),'text/plain'))
+
+import base64, hashlib
+from datetime import datetime, timezone
+from app.db.session import create_engine_and_sessionmaker
+from app.safety.models import ChildSafetyCase, ChildSafetyReport, ChildSafetyEvidence
+from app.safety.storage import encrypt, encrypt_metadata, EvidenceStorage
+async def seed_evidence():
+    engine, factory = create_engine_and_sessionmaker(s.database_url.get_secret_value())
+    async with factory.begin() as session:
+        def seal(name):
+            return encrypt_metadata(s, {"fixture": name}, name + ":42")
+        session.add(ChildSafetyCase(id=42, source="user", details=seal("case"),
+            subject_snapshot=seal("subject"),
+            message_snapshot={"sealed":base64.b64encode(seal("message")).decode()}))
+        await session.flush()
+        session.add(ChildSafetyReport(report_id=42,case_id=42,snapshot=seal("report")))
+        for name in ("buffered", "uploaded"):
+            key = "evidence/42/" + name
+            data = name.encode()
+            if name == "uploaded":
+                await EvidenceStorage(s).put(key,data)
+            session.add(ChildSafetyEvidence(id=name,case_id=42,provenance="local_upload",
+                object_key=key,size=len(data),sha256=hashlib.sha256(data).hexdigest(),
+                filename="sample.txt",content_type="text/plain",stored_at=datetime.now(timezone.utc),
+                pending_blob=encrypt(s,data,key) if name=="buffered" else None))
+    await engine.dispose()
+asyncio.run(seed_evidence())
 `
 	checked(p.run("synthetic objects", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
 	sql := func(statement string) {
@@ -173,13 +200,44 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	restored := opt
 	restored.ConfigPath = filepath.Join(root, "drill", "kaede.yaml")
 	restored.SubnetPool = "10.222.8.0/21"
-	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{RotateBundled: true})
+	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{RotateBundled: true, RotateEvidence: true})
 	if name != "" {
 		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml"))
 		if len(files) == 1 {
 			target := &compose.Project{Name: name, File: files[0]}
 			defer cleanup(target)
 			if err == nil {
+				recovered, e := config.Open(restored.ConfigPath)
+				checked(e)
+				key := "KAEDE_SAFETY_EVIDENCE_KEY"
+				if recovered.Secrets[recovered.Config.Credentials[key]] == source.Secrets[source.Config.Credentials[key]] {
+					t.Fatal("restored the original evidence key")
+				}
+				const verifyEvidence = `
+import asyncio, base64
+from app.core.settings import get_settings
+from app.db.session import create_engine_and_sessionmaker
+from app.safety.models import ChildSafetyCase, ChildSafetyReport, ChildSafetyEvidence
+from app.safety.service import read_evidence
+from app.safety.storage import decrypt_metadata
+s=get_settings()
+async def check():
+    engine, factory = create_engine_and_sessionmaker(s.database_url.get_secret_value())
+    async with factory() as session:
+        case=await session.get(ChildSafetyCase,42)
+        report=await session.get(ChildSafetyReport,42)
+        assert case.created_at == case.updated_at
+        for name,raw in (("case",case.details),("subject",case.subject_snapshot),
+                         ("message",base64.b64decode(case.message_snapshot["sealed"])),
+                         ("report",report.snapshot)):
+            assert decrypt_metadata(s,raw,name+":42") == {"fixture":name}
+        for name in ("uploaded","buffered"):
+            item=await session.get(ChildSafetyEvidence,name)
+            assert await read_evidence(s,item) == name.encode()
+    await engine.dispose()
+asyncio.run(check())
+`
+				checked((project{target, ctx}).run("verify rotated evidence", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifyEvidence))
 				var result bytes.Buffer
 				expected := "last_event_seq>1000000000000000"
 				if rec.Manifest.StayStopped {

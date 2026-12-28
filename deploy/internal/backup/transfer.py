@@ -1,6 +1,7 @@
 """Run only inside the pinned backend image. No shell or archive-provided code."""
 
 import asyncio
+import base64
 import hashlib
 import io
 import json
@@ -22,8 +23,9 @@ from app.db.models import Instance
 from app.db.schema_compatibility import assert_schema_compatible
 from app.db.session import create_engine_and_sessionmaker
 from app.media.storage import EMPTY_SHA256, S3Storage, _query, _target
-from app.safety.models import ChildSafetyEvidence
-from app.safety.storage import EvidenceStorage
+from app.safety.models import ChildSafetyCase, ChildSafetyEvidence, ChildSafetyReport
+from app.safety.service import read_evidence
+from app.safety.storage import PREFIX, decrypt, encrypt
 
 settings = get_settings()
 storage = S3Storage(settings)
@@ -62,7 +64,11 @@ def migrate_setup():
         )
         try:
             async with factory() as session:
-                return (await session.scalars(text("SELECT version_num FROM alembic_version"))).one()
+                return (
+                    await session.scalars(
+                        text("SELECT version_num FROM alembic_version")
+                    )
+                ).one()
         finally:
             await engine.dispose()
 
@@ -72,8 +78,72 @@ def migrate_setup():
     revisions = [revision.revision for revision in reversed(pending)]
     require(head and revisions and revisions == plan["revisions"])
     # env.py rechecks the exact pending set under its advisory lock.
-    main(argv=["-x", "maintenance=true", "-x", "approved=" + ",".join(revisions), "upgrade", "head"])
+    main(
+        argv=[
+            "-x",
+            "maintenance=true",
+            "-x",
+            "approved=" + ",".join(revisions),
+            "upgrade",
+            "head",
+        ]
+    )
     require(asyncio.run(current_head()) == head)
+
+
+def reseal(previous, envelope, context):
+    plain = decrypt(previous, envelope, context)
+    replacement = encrypt(settings, plain, context)
+    require(decrypt(settings, replacement, context) == plain)
+    return replacement
+
+
+async def rotate_evidence(previous):
+    # Only the newly restored database is reachable. Never change case review
+    # timestamps or retention metadata while replacing encrypted columns.
+    engine, factory = create_engine_and_sessionmaker(
+        settings.database_url.get_secret_value()
+    )
+    try:
+        async with factory.begin() as session:
+            cases = await session.stream_scalars(
+                select(ChildSafetyCase).execution_options(yield_per=32)
+            )
+            async for case in cases:
+                case.details = reseal(previous, case.details, f"case:{case.id}")
+                if case.subject_snapshot is not None:
+                    case.subject_snapshot = reseal(
+                        previous, case.subject_snapshot, f"subject:{case.id}"
+                    )
+                if case.message_snapshot:
+                    require(set(case.message_snapshot) == {"sealed"})
+                    raw = base64.b64decode(
+                        case.message_snapshot["sealed"], validate=True
+                    )
+                    sealed = reseal(previous, raw, f"message:{case.id}")
+                    case.message_snapshot = {
+                        "sealed": base64.b64encode(sealed).decode("ascii")
+                    }
+                case.updated_at = ChildSafetyCase.updated_at
+                await session.flush()
+            reports = await session.stream_scalars(
+                select(ChildSafetyReport).execution_options(yield_per=32)
+            )
+            async for report in reports:
+                report.snapshot = reseal(
+                    previous, report.snapshot, f"report:{report.report_id}"
+                )
+                await session.flush()
+            pending = await session.stream_scalars(
+                select(ChildSafetyEvidence)
+                .where(ChildSafetyEvidence.pending_blob.is_not(None))
+                .execution_options(yield_per=1)
+            )
+            async for item in pending:
+                item.pending_blob = reseal(previous, item.pending_blob, item.object_key)
+                await session.flush()
+    finally:
+        await engine.dispose()
 
 
 async def verify_database(proof=None):
@@ -103,15 +173,16 @@ async def verify_database(proof=None):
             if mode in {"verify", "verify-recovery"}:
                 with httpx.Client(trust_env=False, timeout=120) as client:
                     await check_attachments(session, listed(client, buckets[0]))
-            evidence = EvidenceStorage(settings)
             rows = await session.stream_scalars(
-                select(ChildSafetyEvidence).where(
+                select(ChildSafetyEvidence)
+                .where(
                     ChildSafetyEvidence.stored_at.is_not(None),
                     ChildSafetyEvidence.deleted_at.is_(None),
                 )
+                .execution_options(yield_per=1)
             )
             async for item in rows:
-                await evidence.get(item.object_key, size=item.size, sha256=item.sha256)
+                await read_evidence(settings, item)
             if mode == "verify-recovery":
                 # Peers may have seen later events. Leave a deliberate gap
                 # before any new deliveries so their next sync needs a
@@ -354,6 +425,20 @@ async def objects(client):
 
 
 def load_objects(client):
+    previous = None
+    if mode == "rekey-objects":
+        from pydantic import SecretStr
+
+        key = source.read(64)
+        require(re.fullmatch(rb"[a-fA-F0-9]{64}", key))
+        previous = settings.model_copy(
+            update={"safety_evidence_key": SecretStr(key.decode("ascii"))}
+        )
+        require(
+            previous.safety_evidence_key_bytes != settings.safety_evidence_key_bytes
+        )
+        asyncio.run(rotate_evidence(previous))
+
     for bucket in buckets:
         require(next(keys(client, bucket), None) is None)
         count = 0
@@ -380,6 +465,18 @@ def load_objects(client):
                     remaining -= len(chunk)
                 require(source.read(32) == digest.digest())
                 data.seek(0)
+                if (
+                    previous is not None
+                    and bucket == buckets[0]
+                    and key.startswith(PREFIX)
+                ):
+                    replacement = reseal(previous, data.read(), key)
+                    require(len(replacement) == size)
+                    data.seek(0)
+                    data.write(replacement)
+                    digest = hashlib.sha256(replacement)
+                    del replacement
+                    data.seek(0)
                 with request(
                     client,
                     "PUT",
@@ -452,7 +549,7 @@ elif mode in {"drain", "verify", "verify-recovery"}:
     asyncio.run(verify_database())
 elif mode in {"save-broker", "load-broker", "check-broker"}:
     broker()
-elif mode in {"objects", "load-objects"}:
+elif mode in {"objects", "load-objects", "rekey-objects"}:
     with httpx.Client(trust_env=False, timeout=120) as client:
         if mode == "objects":
             asyncio.run(objects(client))
