@@ -57,7 +57,7 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 				if operatorDown {
 					return nil, errors.New("operator offline")
 				}
-				return []byte(`{"metadata":{"labels":{"app.kubernetes.io/version":"0.11.0"}},"status":{"conditions":[{"type":"Available","status":"True"}]}}`), nil
+				return []byte(`{"metadata":{"labels":{"app.kubernetes.io/version":"v0.11.0"}},"status":{"conditions":[{"type":"Available","status":"True"}]}}`), nil
 			case "infisicalauths.secrets.infisical.com":
 				return []byte("{}"), nil
 			case syncResource:
@@ -86,6 +86,10 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 			}
 			if doc["kind"] != "InfisicalStaticSecret" || args[0] != "create" {
 				t.Fatal("wrote to operator-owned Secret")
+			}
+			sync := doc["spec"].(Object)["syncOptions"].(Object)
+			if sync["refreshInterval"] != "5m" || sync["instantUpdates"] != false {
+				t.Fatal("invalid folder refresh policy")
 			}
 			for _, value := range s.Secrets {
 				if strings.Contains(string(data), value) {

@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"os/exec"
-	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
@@ -109,7 +108,7 @@ func (c *Client) ImagePolicy(ctx context.Context, controllerNS string, enforce, 
 		found := false
 		for _, d := range deployments {
 			meta := d.Metadata
-			if meta.Namespace == controllerNS && meta.Labels["app.kubernetes.io/name"] == "kyverno" && (meta.Labels["app.kubernetes.io/component"] == "admission-controller" || strings.HasSuffix(meta.Name, "-admission-controller")) && strings.TrimPrefix(meta.Labels["app.kubernetes.io/version"], "v") == platform.KyvernoVersion && d.ready("Available") {
+			if meta.Namespace == controllerNS && d.kyvernoAdmission() && d.controllerVersion("kyverno", "kyverno") == platform.KyvernoVersion && d.ready("Available") {
 				found = true
 			}
 		}

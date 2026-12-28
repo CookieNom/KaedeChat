@@ -30,6 +30,11 @@ func TestDiscoverIsReadOnly(t *testing.T) {
 				return []byte("uid"), nil
 			case "nodes":
 				return []byte(`{"items":[{"metadata":{"labels":{"topology.kubernetes.io/zone":"a"}},"spec":{"podCIDRs":["10.42.1.0/24"]},"status":{"conditions":[{"type":"Ready","status":"True"}]}},{"metadata":{"name":"not-ready"}}]}`), nil
+			case "deployments":
+				return []byte(`{"items":[
+                {"metadata":{"labels":{"app.kubernetes.io/name":"cloudnative-pg"}},"spec":{"template":{"spec":{"containers":[{"image":"ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0"}]}}},"status":{"conditions":[{"type":"Available","status":"True"}]}},
+                {"metadata":{"labels":{"app":"barman-cloud"}},"spec":{"template":{"spec":{"containers":[{"image":"ghcr.io/cloudnative-pg/plugin-barman-cloud:v0.16.0"}]}}},"status":{"conditions":[{"type":"Available","status":"True"}]}}
+            ]}`), nil
 			case "storageclasses.storage.k8s.io":
 				return []byte(`{"items":[{"metadata":{"name":"test"},"allowVolumeExpansion":true}]}`), nil
 			default:
@@ -43,6 +48,9 @@ func TestDiscoverIsReadOnly(t *testing.T) {
 	e, err := c.Discover(ctx, "kubernetes", "lab")
 	if err != nil {
 		t.Fatal(err)
+	}
+	if e.Platform.CNPG != "1.31.0" || e.Platform.BackupPlugin != "0.16.0" {
+		t.Fatalf("missing upstream operator versions: %+v", e.Platform)
 	}
 	if e.Cluster.Nodes != 1 || len(e.Cluster.Domains) != 1 || len(e.Storage) != 1 || e.Storage[0].Enforcement != infra.Unknown || e.Network.Policy != infra.Unknown {
 		t.Fatal("inferred unverified capabilities")
@@ -167,6 +175,21 @@ func TestManagedDatabaseCapacityGate(t *testing.T) {
 	} {
 		if databaseCapacityReady([]byte(invalid)) {
 			t.Fatalf("accepted incomplete capacity report %s", invalid)
+		}
+	}
+}
+
+func TestControllerVersionsRequireConsistentEvidence(t *testing.T) {
+	var item observedItem
+	item.Metadata.Labels = map[string]string{platform.Owner: "cloudnative-pg", platform.Release: "1.31.0"}
+	item.Spec.Template.Spec.Containers = []struct{ Image string }{{"mirror:5000/path/cloudnative-pg@sha256:" + strings.Repeat("a", 64)}}
+	if item.controllerVersion("cloudnative-pg", "cloudnative-pg") != "1.31.0" {
+		t.Fatal("pinned package version missing")
+	}
+	for _, tag := range []string{"latest", "v1.30.0", "1.31.0-rc1"} {
+		item.Spec.Template.Spec.Containers[0].Image = "mirror:5000/path/cloudnative-pg:" + tag
+		if item.controllerVersion("cloudnative-pg", "cloudnative-pg") != "" {
+			t.Fatalf("accepted conflicting image tag %s", tag)
 		}
 	}
 }

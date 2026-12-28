@@ -84,6 +84,7 @@ func (s Infisical) binding(role string, expected map[string]string) (binding, er
 		"apiVersion": syncAPI, "kind": "InfisicalStaticSecret",
 		"metadata": Object{"namespace": s.Namespace, "name": name, "labels": Object{"kaede.chat/credential-role": role, "kaede.chat/operator-version": s.OperatorVersion}},
 		"spec": Object{
+			"syncOptions":      Object{"refreshInterval": "5m", "instantUpdates": false},
 			"infisicalAuthRef": Object{"name": s.Auth, "namespace": s.Namespace},
 			"sources":          []Object{{"projectId": s.Project, "environmentSlug": s.Environment, "secretPath": path}},
 			"targets":          []Object{{"name": name, "namespace": s.Namespace, "kind": "Secret", "creationPolicy": "Owner"}},
@@ -274,7 +275,7 @@ func (c *Client) Sync(ctx context.Context, s Infisical, items []Object, apply bo
 		if apply {
 			raw, err := c.run(ctx, nil, "get", "deployment", s.OperatorName, "--namespace="+s.OperatorNamespace, "-o", "json")
 			var operator observedItem
-			if err != nil || json.Unmarshal(raw, &operator) != nil || !operator.ready("Available") || operator.Metadata.Labels["app.kubernetes.io/version"] != s.OperatorVersion {
+			if err != nil || json.Unmarshal(raw, &operator) != nil || !operator.ready("Available") || operator.controllerVersion("infisical-secrets-operator", "kubernetes-operator") != strings.TrimPrefix(s.OperatorVersion, "v") {
 				return errors.New("pinned Infisical operator unavailable")
 			}
 			var auth observedItem

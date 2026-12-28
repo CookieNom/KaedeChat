@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/netip"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -53,6 +54,47 @@ func (nodes observedItem) ready(kind string) bool {
 		}
 	}
 	return false
+}
+
+var controllerRelease = regexp.MustCompile(`^v?([0-9]+[.][0-9]+[.][0-9]+)$`)
+
+func (v observedItem) controllerVersion(component, imageName string) string {
+	labels := v.Metadata.Labels
+	version := ""
+	accept := func(raw string) bool {
+		if raw == "" {
+			return true
+		}
+		match := controllerRelease.FindStringSubmatch(raw)
+		if match == nil || version != "" && match[1] != version {
+			return false
+		}
+		version = match[1]
+		return true
+	}
+	if !accept(labels["app.kubernetes.io/version"]) {
+		return ""
+	}
+	if labels[platform.Owner] == component && !accept(labels[platform.Release]) {
+		return ""
+	}
+	for _, c := range v.Spec.Template.Spec.Containers {
+		ref, _, pinned := strings.Cut(c.Image, "@")
+		name, tag, _ := strings.Cut(ref[strings.LastIndexByte(ref, '/')+1:], ":")
+		if name == imageName && (tag == "" && !pinned || !accept(tag)) {
+			return ""
+		}
+	}
+	return version
+}
+
+func (v observedItem) kyvernoAdmission() bool {
+	labels := v.Metadata.Labels
+	component := labels["app.kubernetes.io/component"]
+	if labels["app.kubernetes.io/part-of"] == "kyverno" && component == "admission-controller" {
+		return true
+	}
+	return labels["app.kubernetes.io/name"] == "kyverno" && (component == "admission-controller" || component == "" && strings.HasSuffix(v.Metadata.Name, "-admission-controller"))
 }
 
 // Discover returns partial observations. Missing APIs and permissions never
@@ -150,15 +192,22 @@ func (c *Client) Discover(ctx context.Context, provider, stack string) (infra.Ev
 			continue
 		}
 		name := v.Metadata.Labels["app.kubernetes.io/name"]
+		switch {
+		case v.Metadata.Labels["app"] == "barman-cloud":
+			name = "plugin-barman-cloud"
+		case v.kyvernoAdmission():
+			name = "kyverno"
+		case v.Metadata.Labels[platform.Owner] == "infisical-secrets-operator" || name == "secrets-operator":
+			name = "infisical-secrets-operator"
+		}
 		switch name {
 		case "cloudnative-pg", "plugin-barman-cloud", "envoy-gateway", "cert-manager", "infisical-secrets-operator", "kyverno":
 			installed.Services = append(installed.Services, name)
-			version := v.Metadata.Labels["app.kubernetes.io/version"]
 			if name == "cloudnative-pg" {
-				installed.CNPG = version
+				installed.CNPG = v.controllerVersion(name, name)
 			}
 			if name == "plugin-barman-cloud" {
-				installed.BackupPlugin = version
+				installed.BackupPlugin = v.controllerVersion(name, name)
 			}
 		}
 	}

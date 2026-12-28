@@ -43,7 +43,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 			case "namespace":
 				return []byte("uid"), nil
 			case "deployments":
-				return []byte(`{"items":[{"metadata":{"name":"kyverno-admission-controller","namespace":"platform","labels":{"app.kubernetes.io/version":"v1.20.0","app.kubernetes.io/name":"kyverno"}},"status":{"conditions":[{"type":"Available","status":"True"}]}}]}`), nil
+				return []byte(`{"items":[{"metadata":{"name":"kyverno-admission-controller","namespace":"platform","labels":{"app.kubernetes.io/version":"v1.20.0","app.kubernetes.io/name":"kyverno-admission-controller","app.kubernetes.io/part-of":"kyverno","app.kubernetes.io/component":"admission-controller"}},"spec":{"template":{"spec":{"containers":[{"image":"reg.kyverno.io/kyverno/kyverno:v1.20.0"}]}}},"status":{"conditions":[{"type":"Available","status":"True"}]}}]}`), nil
 			case platform.PolicyKind:
 				if live == nil {
 					return nil, nil

@@ -625,11 +625,11 @@ deployment. Keep the local revision for verification and recovery.
    `--platform` option used by the deployment. Add `--yes` to create missing
    sync resources. Recheck without `--yes` until every role is ready. The
    command never writes to provider folders or takes over existing Secrets.
-4. Pass the same mapping to planning and deployment. For rotation, stage new
-   folders and change only their revision IDs. An outage leaves already
-   synchronized Secrets available. Pending or mismatched targets block new
-   workloads. During handover, keep both old and new destinations until the
-   new workloads are healthy. Never give both controllers the same destination.
+   The operator polls every five minutes. Instant updates are disabled.
+4. Pass the same mapping to planning and deployment. Keep that mapping and
+   the pinned folders immutable. An outage leaves synchronized Secrets
+   available. Pending or mismatched targets block new workloads. In-place
+   rotation and handover to native Secrets are currently unsupported.
 
 ### Offline server releases
 
