@@ -21,6 +21,7 @@ from taskiq_redis import RedisStreamBroker
 
 from app.core.capacity import scratch_reading
 from app.core.retry import retry_delay
+from app.core.transport import BROKER_TCP
 from app.core.worker_health import HEARTBEAT_SECONDS
 from app.core.worker_roles import TASK_ROLES, WorkerRouting
 
@@ -74,7 +75,7 @@ class WorkerBroker(RedisStreamBroker):
             queue_name=self.streams[0] if self.streams else queue_name,
             consumer_id="0",
             additional_streams=dict.fromkeys(self.streams[1:], ">"),
-            **kwargs,
+            **(BROKER_TCP | kwargs),
         )
 
     @property

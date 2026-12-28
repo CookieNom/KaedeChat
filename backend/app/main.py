@@ -11,7 +11,6 @@ import structlog
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse
-from redis.asyncio import Redis
 from sqlalchemy import text
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
@@ -100,6 +99,7 @@ from app.core.metrics import render_metrics
 from app.core.settings import get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.core.telemetry import Telemetry
+from app.core.transport import broker_client
 from app.db.schema_compatibility import assert_schema_compatible
 from app.db.session import create_engine_and_sessionmaker
 from app.federation.delivery import FederationOutboxCapacityExceeded
@@ -129,7 +129,7 @@ def safe_trace_id(candidate: str | None) -> str:
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     snowflake: SnowflakeGenerator | None = None
     voice_task: asyncio.Task[None] | None = None
     webhook_task: asyncio.Task[None] | None = None

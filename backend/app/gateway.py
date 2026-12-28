@@ -65,6 +65,7 @@ from app.core.permissions import Permission
 from app.core.proxy import connection_client_ip
 from app.core.settings import get_settings
 from app.core.task_wake import enqueue_best_effort
+from app.core.transport import broker_client
 from app.core.types import EntityRef, EntityReference, validate_entity_reference
 from app.db.models import (
     Channel,
@@ -877,7 +878,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     except Exception:
         await engine.dispose()
         raise
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     app.state.engine = engine
     app.state.sessionmaker = sessionmaker
     app.state.redis = redis

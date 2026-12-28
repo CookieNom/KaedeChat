@@ -73,6 +73,7 @@ from app.core.settings import Settings, get_settings
 from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.core.task_wake import enqueue_best_effort
 from app.core.task_worker import WorkerBroker, WorkerMiddleware
+from app.core.transport import broker_client
 from app.core.types import EntityRef
 from app.core.worker_roles import WorkerRouting
 from app.db.bot_models import (
@@ -280,7 +281,7 @@ async def acquire_worker_snowflake(_state: TaskiqState) -> None:
         await assert_schema_compatible(engine)
     finally:
         await engine.dispose()
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         lease = await WorkerLease.acquire_with_retry(redis)
     except BaseException:
@@ -352,7 +353,7 @@ async def expire_custom_statuses() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             users = list(
@@ -393,7 +394,7 @@ async def presence_schedule_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         if not await redis.exists(PRESENCE_TRANSITIONS_SEEDED_KEY):
             await seed_presence_transitions(redis, sessionmaker)
@@ -409,7 +410,7 @@ async def voice_call_room_gc() -> int:
     settings = get_settings()
     if not settings.voice_enabled:
         return 0
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         return await cleanup_orphaned_dm_rooms(redis, settings)
     finally:
@@ -426,7 +427,7 @@ async def voice_replicate_room(room: str) -> int:
     if not settings.voice_enabled or kind not in {"g", "d"}:
         return 0
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         return await replicate_room(redis, sessionmaker, settings, room)
     finally:
@@ -454,7 +455,7 @@ async def federation_presence_fanout(
     ):
         return 0
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         current_generation = await redis.get(f"presence:generation:{user_domain}:{user_id}")
         if current_generation is None or int(current_generation) != generation:
@@ -794,7 +795,7 @@ async def mobile_push_message(
         raise ValueError("invalid push message identity")
 
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     delivered = 0
     next_cursor: int | None = None
     invalid_device_ids: list[str] = []
@@ -1217,7 +1218,7 @@ async def mobile_push_activity(
         raise ValueError("invalid activity event identity")
 
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     delivered = 0
     invalid_device_ids: list[str] = []
     try:
@@ -1365,7 +1366,7 @@ async def push_relay_outbox_sweep() -> int:
     if not settings.push_relay_enabled:
         return 0
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     accepted = 0
     try:
         async with sessionmaker() as session:
@@ -1643,7 +1644,7 @@ async def mentions_fanout(message_id: int, message_domain: str) -> int:
     if not 0 <= message_id <= (1 << 63) - 1:
         raise ValueError("invalid message identity")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await project_message_record(
@@ -1672,7 +1673,7 @@ async def poll_expiry_sweep() -> int:
     if snowflake is None:
         raise RuntimeError("poll expiry sweep requires the worker Snowflake lease")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     finalized = 0
     try:
         for _ in range(100):
@@ -1793,7 +1794,7 @@ async def poll_expiry_sweep() -> int:
 async def message_projection_sweep() -> int:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     projected = 0
     try:
         async with sessionmaker() as session:
@@ -1956,7 +1957,7 @@ async def thread_auto_archive_sweep_in_session(
 async def thread_auto_archive_sweep() -> int:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await thread_auto_archive_sweep_in_session(session, redis, settings)
@@ -1973,7 +1974,7 @@ async def scheduled_event_lifecycle_sweep() -> int:
     if snowflake is None or not snowflake.available:
         raise RuntimeError("Taskiq Snowflake worker lease is unavailable")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await advance_scheduled_event_lifecycle(
@@ -1997,7 +1998,7 @@ async def stage_lifecycle_sweep() -> int:
         # unavailable. Taskiq retries on the next scheduled sweep.
         raise RuntimeError("Taskiq Snowflake worker lease is unavailable")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await advance_stage_instance_lifecycle(
@@ -2046,7 +2047,7 @@ async def tracker_dispatch_outbox_drain() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await drain_tracker_dispatch_outbox(session, redis)
@@ -2065,7 +2066,7 @@ async def interaction_dispatch_outbox_drain() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await drain_interaction_dispatch_outbox(session, redis)
@@ -2084,7 +2085,7 @@ async def interaction_create_dispatch_outbox_drain() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             delivered = 0
@@ -2135,7 +2136,7 @@ async def federation_dm_cache_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         dispatches: list[tuple[int, dict[str, object]]] = []
         async with sessionmaker() as session:
@@ -2209,7 +2210,7 @@ async def federation_history_sync(guild_id: int, guild_domain: str, user_id: int
     if guild_domain == settings.domain:
         return 0
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             guild = await session.get(Guild, (guild_id, guild_domain))
@@ -2409,7 +2410,7 @@ async def federation_history_sweep() -> int:
     if not settings.federation_history_import_enabled or await imports_paused(settings):
         return 0
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             candidates = (
@@ -2484,7 +2485,7 @@ async def federation_history_revocation_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     removed = 0
     try:
         async with sessionmaker() as session:
@@ -2716,7 +2717,7 @@ async def media_terminal_asset_digest_repair(digest: str) -> int:
             if more and processed:
                 await enqueue_best_effort(media_terminal_asset_digest_repair, digest)
             if invalidations:
-                redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+                redis = broker_client(settings.dragonfly_url.get_secret_value())
                 for invalidation in invalidations:
                     await _publish_terminal_asset_invalidation(
                         session,
@@ -2807,7 +2808,7 @@ async def federation_video_ready(identifier: int, after: str = "") -> None:
 
 async def _video_worker(settings: Settings) -> None:
     engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
 
     async def notify(session: AsyncSession, attachment: Attachment) -> None:
         await _publish_attachment_update(session, redis, settings, attachment)
@@ -2842,7 +2843,7 @@ async def _run_media_process(
     if origin_domain != settings.domain or not 0 <= attachment_id <= (1 << 63) - 1:
         raise ValueError("invalid local attachment identity")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     try:
         async with sessionmaker() as session:
             tombstone_destinations: set[str] = set()
@@ -3325,7 +3326,7 @@ async def bot_interaction_expiry_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     try:
         async with sessionmaker() as session:
             (
@@ -3576,7 +3577,7 @@ async def media_terminal_tombstone_sweep(after_attachment_id: int = 0) -> int:
                     await enqueue_best_effort(media_terminal_asset_digest_repair, digest)
                 if asset_invalidations:
                     if redis is None:
-                        redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+                        redis = broker_client(settings.dragonfly_url.get_secret_value())
                     for invalidation in asset_invalidations:
                         await _publish_terminal_asset_invalidation(
                             session,
@@ -3683,7 +3684,7 @@ async def media_blob_backfill() -> int:
 
     settings = get_settings()
     engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with factory() as session:
             return await backfill(session, settings, S3Storage(settings), limit=20, redis=redis)
@@ -3879,7 +3880,7 @@ async def purge_remote_member_private_state(
 async def moderation_expiry_sweep() -> dict[str, int]:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
             return await moderation_expiry_sweep_in_session(session, redis, settings)
@@ -4038,7 +4039,7 @@ async def safety_retention() -> int:
 async def cache_warmup() -> None:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         await warm_identify_cache(redis, sessionmaker, settings)
     finally:
@@ -4051,7 +4052,7 @@ async def cache_warmup() -> None:
 async def federation_deliver(destination: str, *, check_recovery: bool = False) -> int:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     try:
         return await drain_destination(
             sessionmaker,
@@ -4207,7 +4208,7 @@ async def federation_guild_sync(origin: str, guild_id: int) -> int:
     if origin == settings.domain or not 0 <= guild_id <= (1 << 63) - 1:
         raise ValueError("invalid replicated guild identity")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     try:
         async with sessionmaker() as session:
             # Coalesce duplicate sender retries for the same replica and bound a
@@ -4315,7 +4316,7 @@ async def federation_guild_sync(origin: str, guild_id: int) -> int:
 async def federation_outbox_sweep() -> int:
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     try:
         async with sessionmaker() as session:
             await repair_terminal_room_delivery_acks(session)
@@ -4373,7 +4374,7 @@ async def bot_user_installation_lease_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     try:
         async with sessionmaker() as session:
             expired, destinations, paused_channels = await expire_foreign_user_installation_leases(
@@ -4425,7 +4426,7 @@ async def federation_user_refresh(username: str, domain: str) -> bool:
     if domain == settings.domain or not username:
         raise ValueError("invalid remote profile refresh target")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
     refresh_key = f"federation:user-lookup:refresh:{domain}:{username}"
     try:
         async with sessionmaker() as session:
@@ -4446,7 +4447,7 @@ async def federation_user_ref_refresh(user_id: int, domain: str) -> bool:
     if domain == settings.domain or not 0 <= user_id < 1 << 63:
         raise ValueError("invalid remote profile reference refresh target")
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     refresh_key = f"federation:user-ref-refresh:{domain}:{user_id}"
     try:
         async with sessionmaker() as session:
@@ -4467,7 +4468,7 @@ async def federation_user_ref_refresh_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     queued = 0
     try:
         async with sessionmaker() as session:
@@ -4771,7 +4772,7 @@ async def delete_account_content() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
-    redis = Redis.from_url(settings.dragonfly_url.get_secret_value(), decode_responses=True)
+    redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     processed = 0
     try:
         async with sessionmaker() as session:
