@@ -322,3 +322,29 @@ combined_worker:
 		}
 	}
 }
+
+func TestWorkerPlacement(t *testing.T) {
+	const valid = `version: 1
+domain: chat.example
+profile: production
+combined_worker:
+  placement:
+    node_selector:
+      - {key: kubernetes.io/os, value: linux}
+      - {key: pool, value: video}
+    tolerations:
+      - {key: dedicated, value: "", effect: NoSchedule}
+`
+	c, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SetFields(map[string]string{"combined_worker.concurrency": "2"}); err != nil || c.CombinedWorker.Placement.NodeSelector["pool"] != "video" {
+		t.Fatal("lost placement during resize", err)
+	}
+	for before, after := range map[string]string{"production": "community", "kubernetes.io/os": "pool", "pool": "bad..domain/pool", "linux": "true", "dedicated": "*", "NoSchedule": "Never", "value: \"\"": "operator: Exists", "video": "video, effect: NoSchedule"} {
+		if _, err := Parse([]byte(strings.Replace(valid, before, after, 1))); err == nil {
+			t.Errorf("accepted %s in place of %s", after, before)
+		}
+	}
+}

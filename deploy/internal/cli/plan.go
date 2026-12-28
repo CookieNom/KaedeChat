@@ -97,12 +97,13 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 const bundledDatabaseWarning = "Bundled PostgreSQL has no continuous WAL archive or point-in-time recovery. Writes since the last backup can be lost. For a new managed installation, review --platform before deploying."
 
 type workerPlan struct {
-	Name      string            `json:"name"`
-	Roles     []string          `json:"roles,omitempty"`
-	Replicas  int               `json:"replicas"`
-	Processes int               `json:"processes_per_replica"`
-	Requests  kubernetes.Object `json:"requests,omitempty"`
-	Limits    kubernetes.Object `json:"limits,omitempty"`
+	Placement *config.WorkerPlacement `json:"placement,omitempty"`
+	Name      string                  `json:"name"`
+	Roles     []string                `json:"roles,omitempty"`
+	Replicas  int                     `json:"replicas"`
+	Processes int                     `json:"processes_per_replica"`
+	Requests  kubernetes.Object       `json:"requests,omitempty"`
+	Limits    kubernetes.Object       `json:"limits,omitempty"`
 }
 
 func (p *overview) workers(c *config.Config, items []kubernetes.Object) {
@@ -114,7 +115,7 @@ func (p *overview) workers(c *config.Config, items []kubernetes.Object) {
 		pools["worker-"+name] = pool
 	}
 	for name, pool := range pools {
-		w := workerPlan{Name: name, Roles: pool.Roles, Replicas: pool.Replicas, Processes: pool.Concurrency}
+		w := workerPlan{Name: name, Placement: pool.Placement, Roles: pool.Roles, Replicas: pool.Replicas, Processes: pool.Concurrency}
 		// The managed platform can raise replica counts for availability.
 		for _, item := range items {
 			if item["kind"] != "Deployment" || item["metadata"].(kubernetes.Object)["name"] != name {
@@ -313,6 +314,14 @@ func (o *options) plan() *cobra.Command {
 					roles = "shared queue"
 				}
 				cmd.Printf("  %s (%s)   Replicas %d, processes per replica %d\n", worker.Name, roles, worker.Replicas, worker.Processes)
+				if placement := worker.Placement; placement != nil {
+					if len(placement.NodeSelector) > 0 {
+						cmd.Printf("    Required node labels %v\n", placement.NodeSelector)
+					}
+					for _, t := range placement.Tolerations {
+						cmd.Printf("    Tolerates %s=%s (%s)\n", t.Key, t.Value, t.Effect)
+					}
+				}
 				for _, key := range []string{"cpu", "memory", "ephemeral-storage"} {
 					if value, ok := worker.Requests[key]; ok {
 						cmd.Printf("    %s request %v", key, value)

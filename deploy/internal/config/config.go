@@ -34,6 +34,7 @@ type Scanner struct {
 	Replicas int
 }
 type Pool struct {
+	Placement   *WorkerPlacement
 	Resources   *WorkerResources
 	Roles       []string
 	Replicas    int
@@ -194,6 +195,14 @@ func (c *Config) walk(n *yaml.Node, prefix string) error {
 	for i := 0; i < len(n.Content); i += 2 {
 		k, v := n.Content[i], n.Content[i+1]
 		p := prefix + k.Value
+		if p == "combined_worker.placement" {
+			placement, err := workerPlacement(v)
+			if err != nil {
+				return err
+			}
+			c.CombinedWorker.Placement = placement
+			continue
+		}
 		if p == "combined_worker.resources" {
 			resources, err := workerResources(v)
 			if err != nil {
@@ -295,6 +304,12 @@ func (c *Config) pools(n *yaml.Node) error {
 		for j := 0; j < len(v.Content); j += 2 {
 			k, a := v.Content[j].Value, v.Content[j+1]
 			switch k {
+			case "placement":
+				placement, err := workerPlacement(a)
+				if err != nil {
+					return err
+				}
+				pool.Placement = placement
 			case "resources":
 				resources, err := workerResources(a)
 				if err != nil {
@@ -364,12 +379,12 @@ func (c *Config) Validate() error {
 		return errors.New("cluster pin requires a production namespace and valid cluster UID")
 	}
 	if c.Profile != "production" {
-		if c.CombinedWorker.Resources != nil {
-			return errors.New("worker resource budgets require Production")
+		if c.CombinedWorker.Resources != nil || c.CombinedWorker.Placement != nil {
+			return errors.New("worker resource budgets and placement require Production")
 		}
 		for _, pool := range c.Workers {
-			if pool.Resources != nil {
-				return errors.New("worker resource budgets require Production")
+			if pool.Resources != nil || pool.Placement != nil {
+				return errors.New("worker resource budgets and placement require Production")
 			}
 		}
 	}
@@ -519,10 +534,12 @@ func Schema() ([]byte, error) {
 		}
 		o["properties"].(object)[keys[len(keys)-1]] = leaf
 	}
-	root["properties"].(object)["combined_worker"].(object)["properties"].(object)["resources"] = workerResourceSchema()
+	combined := root["properties"].(object)["combined_worker"].(object)["properties"].(object)
+	combined["resources"] = workerResourceSchema()
+	combined["placement"] = workerPlacementSchema()
 	root["not"] = object{"required": []string{"workers", "combined_worker"}}
 	count := object{"type": "integer", "minimum": 1}
-	root["properties"].(object)["workers"] = object{"type": "object", "propertyNames": object{"pattern": poolName.String()}, "additionalProperties": object{"type": "object", "required": []string{"replicas", "roles"}, "additionalProperties": false, "properties": object{"roles": object{"type": "array", "items": object{"enum": roleNames}, "uniqueItems": true, "minItems": 1}, "replicas": count, "concurrency": count, "resources": workerResourceSchema()}}}
+	root["properties"].(object)["workers"] = object{"type": "object", "propertyNames": object{"pattern": poolName.String()}, "additionalProperties": object{"type": "object", "required": []string{"replicas", "roles"}, "additionalProperties": false, "properties": object{"roles": object{"type": "array", "items": object{"enum": roleNames}, "uniqueItems": true, "minItems": 1}, "replicas": count, "concurrency": count, "resources": workerResourceSchema(), "placement": workerPlacementSchema()}}}
 	root["properties"].(object)["scanners"] = object{"type": "object", "additionalProperties": false, "properties": object{
 		"clamav":   object{"type": "object", "additionalProperties": false, "properties": object{"replicas": count}},
 		"photodna": object{"type": "object", "additionalProperties": false, "properties": object{"mode": object{"enum": []string{"embedded", "dedicated"}}, "replicas": count}},

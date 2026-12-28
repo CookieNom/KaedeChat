@@ -140,6 +140,26 @@ func (r *renderer) application() {
 		}
 		if role == "worker" && !r.Development {
 			obj.container["resources"] = object{"requests": object{"cpu": "500m", "memory": "1Gi"}, "limits": object{"cpu": "4", "memory": "4Gi"}}
+			if placement := pool.Placement; placement != nil {
+				if len(placement.NodeSelector) > 0 {
+					selector := object{}
+					for key, value := range placement.NodeSelector {
+						selector[key] = value
+					}
+					obj.pod["nodeSelector"] = selector
+				}
+				if len(placement.Tolerations) > 0 {
+					var tolerations []object
+					for _, t := range placement.Tolerations {
+						tol := object{"key": t.Key, "operator": "Equal", "effect": t.Effect}
+						if t.Value != "" {
+							tol["value"] = t.Value
+						}
+						tolerations = append(tolerations, tol)
+					}
+					obj.pod["tolerations"] = tolerations
+				}
+			}
 			if resources := pool.Resources; resources != nil {
 				limits := workerBudget(resources.Limits)
 				obj.container["resources"] = object{"requests": workerBudget(resources.Requests), "limits": limits}
@@ -163,6 +183,19 @@ func (r *renderer) application() {
 	}
 }
 
+// Match the API server's canonical quantities. The inventory compares
+// strings, so equivalent units such as 1024Mi and 1Gi would signal drift.
 func workerBudget(b cfg.ResourceBudget) object {
-	return object{"cpu": strconv.Itoa(b.CPUMillis) + "m", "memory": strconv.Itoa(b.MemoryMiB) + "Mi", "ephemeral-storage": strconv.Itoa(b.ScratchMiB) + "Mi"}
+	quantity := func(value, base int, units ...string) string {
+		for len(units) > 1 && value%base == 0 {
+			value /= base
+			units = units[1:]
+		}
+		return strconv.Itoa(value) + units[0]
+	}
+	return object{
+		"cpu":               quantity(b.CPUMillis, 1000, "m", "", "k", "M"),
+		"memory":            quantity(b.MemoryMiB, 1024, "Mi", "Gi", "Ti", "Pi"),
+		"ephemeral-storage": quantity(b.ScratchMiB, 1024, "Mi", "Gi", "Ti", "Pi"),
+	}
 }

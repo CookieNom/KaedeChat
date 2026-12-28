@@ -35,6 +35,11 @@ workers:
     roles: [media, image, animation, video]
     replicas: 3
     concurrency: 4
+    placement:
+      node_selector:
+        - {key: example.org/pool, value: media}
+      tolerations:
+        - {key: example.org/reserved, value: media, effect: NoSchedule}
     resources:
       requests: {cpu_millis: 750, memory_mib: 1536, scratch_mib: 4096}
       limits: {cpu_millis: 3000, memory_mib: 4096, scratch_mib: 8192}
@@ -105,7 +110,14 @@ scanners:
 		}
 		pod := workloads[name]["template"].(object)["spec"].(object)
 		container := pod["containers"].([]object)[0]
+		if name != "worker-media" && (pod["nodeSelector"] != nil || pod["tolerations"] != nil) {
+			t.Fatal("placement leaked to", name)
+		}
 		if name == "worker-media" {
+			tol := pod["tolerations"].([]object)[0]
+			if pod["nodeSelector"].(object)["example.org/pool"] != "media" || tol["operator"] != "Equal" || tol["key"] != "example.org/reserved" || tol["value"] != "media" || tol["effect"] != "NoSchedule" {
+				t.Fatal("wrong placement", tol)
+			}
 			res := container["resources"].(object)
 			req := res["requests"].(object)
 			limits := res["limits"].(object)
@@ -115,7 +127,7 @@ scanners:
 					scratch = vol["emptyDir"].(object)["sizeLimit"]
 				}
 			}
-			if req["cpu"] != "750m" || req["memory"] != "1536Mi" || req["ephemeral-storage"] != "4096Mi" || limits["cpu"] != "3000m" || limits["memory"] != "4096Mi" || limits["ephemeral-storage"] != "8192Mi" || scratch != "8192Mi" {
+			if req["cpu"] != "750m" || req["memory"] != "1536Mi" || req["ephemeral-storage"] != "4Gi" || limits["cpu"] != "3" || limits["memory"] != "4Gi" || limits["ephemeral-storage"] != "8Gi" || scratch != "8Gi" {
 				t.Fatal(res, scratch)
 			}
 		}

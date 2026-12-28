@@ -379,6 +379,25 @@ the `/tmp` volume. Leave room for logs and other temporary files within
 the ephemeral storage limit. Check node capacity for a rolling replacement
 before applying the change.
 
+To run a pool on dedicated nodes, set `placement` alongside its
+`resources`. For example, this selects nodes labeled
+`example.org/pool=video` and allows the matching reservation taint.
+
+```yaml
+placement:
+  node_selector:
+    - {key: example.org/pool, value: video}
+  tolerations:
+    - {key: example.org/dedicated, value: video, effect: NoSchedule}
+```
+
+All selected labels must match. A toleration alone permits scheduling
+without reserving the node. Use exact string values (quote numbers,
+booleans and empty strings) and specify `NoSchedule`, `PreferNoSchedule`
+or `NoExecute`. Review the assignment with `kaedectl plan`. Keep the
+current volume's node eligible for rolling updates of a worker that uses
+the single-writer model cache.
+
 Run `kaede worker-status` inside the API container. It reports live consumer
 counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
