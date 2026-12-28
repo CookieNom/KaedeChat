@@ -646,7 +646,7 @@ jobs:
     timeout-minutes: 15
     services:
       postgres:
-        image: postgres:16.14-alpine
+        image: postgres:16.16-alpine
         env: { POSTGRES_DB: kaede, POSTGRES_USER: kaede, POSTGRES_PASSWORD: kaede }
         ports: ["5432:5432"]
         options: >-
@@ -767,7 +767,7 @@ jobs:
       - name: Exercise backup failure recovery on isolated Compose services
         working-directory: deploy
         run: |
-          docker pull postgres:16.14-alpine
+          docker pull postgres:16.16-alpine
           KAEDE_REHEARSAL_COMPOSE_STOP=1 go test -count=1 -run '^TestComposeBackupRestart$' ./internal/backup
       - name: Exercise installer recovery, ownership and lease checks on disposable K3s
         shell: bash
@@ -789,7 +789,7 @@ jobs:
           export KAEDECTL_TEST_KUBECONFIG="$KUBECONFIG" KAEDECTL_TEST_CONTEXT="k3d-$name"
           test "$(kubectl config current-context)" = "$KAEDECTL_TEST_CONTEXT"
           KAEDECTL_TEST_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
-          export KAEDECTL_TEST_UID KAEDECTL_TEST_IMAGE=postgres:16.14-alpine
+          export KAEDECTL_TEST_UID KAEDECTL_TEST_IMAGE=postgres:16.16-alpine
           kubectl create namespace kaedectl-lease-test
           kubectl create namespace kaedectl-pool-test
           python3 -c 'import sys,dev; dev.import_images(sys.argv[1], [sys.argv[2]])' "$name" "$KAEDECTL_TEST_IMAGE"

@@ -26,7 +26,7 @@ func TestComposeBackupRestart(t *testing.T) {
 	defer cancel()
 	p := project{&compose.Project{Name: fmt.Sprintf("kaede-resume-%d", time.Now().UnixNano()), File: filepath.Join(t.TempDir(), "compose.yaml")}, ctx}
 	const model = `x-stub: &stub
-  image: postgres:16.14-alpine
+  image: postgres:16.16-alpine
   network_mode: none
   entrypoint: ["sleep", "300"]
   init: true

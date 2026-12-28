@@ -21,15 +21,15 @@ from validate_deploy_env import read_env_file  # noqa: E402
 
 ROLE_KEYS = json.loads((Path(__file__).parent / "environment-keys.json").read_text())
 IMAGES = {
-    "postgres": "postgres:16.14-alpine",
+    "postgres": "postgres:16.16-alpine",
     "dragonfly": "docker.dragonflydb.io/dragonflydb/dragonfly:v1.39.0",
     "garage": "dxflrs/garage:v2.3.0",
-    "clamav": "clamav/clamav:1.5.3",
+    "clamav": "clamav/clamav:1.5.5-debian",
     "meilisearch": "getmeili/meilisearch:v1.51.0",
     "caddy": "caddy:2.11.9-alpine",
     "livekit": "livekit/livekit-server:v1.14.1",
     "prometheus": "prom/prometheus:v3.13.1",
-    "grafana": "grafana/grafana:13.1.0",
+    "grafana": "grafana/grafana:13.1.13",
     "loki": "grafana/loki:3.7.3",
 }
 
