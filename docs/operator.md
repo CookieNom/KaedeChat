@@ -1059,6 +1059,8 @@ systemd units, Helm and `/opt/kaede/cilium.tgz` on clean hosts. Pin
 `k3s_sha256`, `cilium_sha256`, `pod_cidr` and `service_cidr` in the request.
 Verify the nodes, firewall, address allocation and recovery facilities before
 reporting `clean_hosts`, `k3s_binary`, `cilium` and `recovery` as verified.
+Rehearse [K3s control plane recovery](#k3s-control-plane-recovery) before
+relying on the cluster.
 
 For new multi-node clusters, bootstrap enables the [K3s embedded
 mirror](https://docs.k3s.io/installation/registry-mirror). Allow TCP 5001
@@ -1098,6 +1100,75 @@ unchanged resources only. Reconcile interrupted operations in the Pulumi
 backend and repeat the preview. Never use application maintenance permission
 to delete or replace infrastructure. Provider-specific live qualification is
 required before relying on a configuration for production.
+
+### K3s control plane recovery
+
+Keep the [K3s datastore and server token](https://docs.k3s.io/datastore/backup-restore)
+together. This restores Kubernetes objects and Secrets. Continue taking
+[application backups](#backup-and-restore-boundary) for databases, objects
+and volume data. Keep a protected copy of the matching K3s version, server
+configuration, node names, addressing and network settings separately.
+
+On one managed server with the default data directory, schedule the following
+as root at your recovery interval and after token rotation. Supply an offline
+age public recipient from `kaedectl backup keygen`. Use a dedicated off-cluster
+mount that supports hard links. Confirm its source before each run. The command
+checks for a different filesystem and verifies the encrypted copy by reading
+it back. It cannot establish where the filesystem is hosted.
+
+```sh
+set -eu
+mountpoint -q /mnt/control
+kaedectl infra backup-k3s "/mnt/control/k3s-$(date -u +%Y%m%dT%H%M%SZ).age" \
+  --recipient "$RECIPIENT" --yes
+```
+
+Retain the printed SHA-256 receipt independently. Alert on a failed or missed
+run and apply retention on the backup store. Leave room on the server for
+one private temporary snapshot. SQLite requires `/usr/bin/sqlite3` and uses
+an online backup including committed WAL changes. Embedded etcd uses
+`/usr/local/bin/k3s etcd-snapshot save`. Do not rotate tokens during capture.
+
+For a drill, isolate the recovery network from the original cluster, storage,
+cloud APIs and public traffic before starting any server. For a real recovery,
+fence the old nodes first. Restored controllers can start writing immediately.
+Use clean hosts with the same K3s version and original configuration. Keep
+services stopped. On a private recovery machine, verify and extract into a
+new directory with the offline identity and saved receipt.
+
+```sh
+kaedectl infra unpack-k3s "$ARCHIVE" /secure/recovery \
+  --identity /offline/control.agekey --sha256 "$TRUSTED_SHA256" --yes
+```
+
+Transfer the extracted pair securely to the first replacement server. Keep
+the identity offline. As root, with the files in `/secure/recovery`, use
+the original first server's configuration without any join endpoint.
+
+```sh
+set -eu
+server=/var/lib/rancher/k3s/server
+test ! -e "$server"
+install -d -m 0700 "$server/db"
+install -m 0600 /secure/recovery/token "$server/token"
+if test -f /secure/recovery/state.db; then
+  install -m 0600 /secure/recovery/state.db "$server/db/state.db"
+else
+  test -s /secure/recovery/snapshot
+  /usr/local/bin/k3s server --cluster-reset --etcd-s3=false \
+    --token-file="$server/token" \
+    --cluster-reset-restore-path=/secure/recovery/snapshot
+fi
+systemctl start k3s
+```
+
+For [embedded etcd recovery](https://docs.k3s.io/cli/etcd-snapshot),
+run reset once on the first replacement server only. Confirm the membership
+reset and start normally without reset flags. Verify API readiness, cluster
+identity and a known encrypted Secret. Join the other clean servers one at
+a time, then agents. Check quorum and confirm a test write from a second
+server. Reconcile storage and application recovery before enabling traffic.
+Remove private staging files after verification.
 
 ### Removing a disposable infrastructure stack
 

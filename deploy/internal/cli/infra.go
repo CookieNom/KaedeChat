@@ -30,7 +30,7 @@ func (o *options) provider() *cobra.Command {
 }
 func (o *options) infra() *cobra.Command {
 	parent := &cobra.Command{Use: "infra", Short: "Review and provision infrastructure independently of applications"}
-	parent.AddCommand(o.imagePolicy(), o.network(), o.discover(), o.component(false), o.component(true))
+	parent.AddCommand(o.k3sBackup(), o.k3sUnpack(), o.imagePolicy(), o.network(), o.discover(), o.component(false), o.component(true))
 	for _, action := range []string{"plan", "apply"} {
 		var file, bundle, manifest, version, approval, trustRoot string
 		var live bool
