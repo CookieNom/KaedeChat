@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import secrets
-from collections.abc import Iterable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -397,6 +397,7 @@ async def drain_destination(
     redis: Redis | None = None,
     *,
     check_recovery: bool = False,
+    wake_next: Callable[[], Awaitable[bool]] | None = None,
 ) -> int:
     now = datetime.now(UTC)
     async with sessionmaker() as session:
@@ -429,7 +430,7 @@ async def drain_destination(
                     ),
                 )
                 .order_by(FederationOutbox.id)
-                .limit(MAX_BATCH_EVENTS)
+                .limit(MAX_BATCH_EVENTS + 1)
                 .with_for_update(skip_locked=True)
             )
         )
@@ -444,7 +445,8 @@ async def drain_destination(
         rows = due_ordered_prefix(rows, now, peer_active=peer_active)
         if not rows:
             return 0
-        rows = without_event_id_collisions(rows)
+        due_count = len(rows)
+        rows = without_event_id_collisions(rows[:MAX_BATCH_EVENTS])
         event_refs = [(row.event_origin_domain, row.event_id) for row in rows]
         events = list(
             await session.scalars(
@@ -711,6 +713,11 @@ async def drain_destination(
                         }
                     },
                 )
+        # Yield to other destinations between bounded transactions. Only a
+        # fully acknowledged prefix can advance immediately. A rate limit,
+        # retry or missing result leaves the periodic sweep in charge.
+        if wake_next is not None and delivered == len(rows) < due_count:
+            await wake_next()
         return delivered
 
 

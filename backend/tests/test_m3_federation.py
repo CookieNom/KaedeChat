@@ -949,9 +949,14 @@ async def test_peer_return_and_guild_resync_release_ordered_dm(
         }
     )
     monkeypatch.setattr(federation_delivery, "send_link_batch", send)
+    wake_next = AsyncMock()
     assert await drain_destination(maker, settings(), peer) == 0
     send.assert_not_awaited()
-    assert await drain_destination(maker, settings(), peer, check_recovery=True) == 0
+    assert (
+        await drain_destination(maker, settings(), peer, check_recovery=True, wake_next=wake_next)
+        == 0
+    )
+    wake_next.assert_not_awaited()
     assert send.await_args.args[-1] == events
     async with maker() as session:
         guild, dm = await session.scalars(select(FederationOutbox).order_by(FederationOutbox.id))
@@ -967,8 +972,16 @@ async def test_peer_return_and_guild_resync_release_ordered_dm(
             {"event_id": "dm", "status": "accepted"},
         ]
     }
-    assert await drain_destination(maker, settings(), peer, check_recovery=True) == 2
-    assert send.await_args.args[-1] == events
+    monkeypatch.setattr(federation_delivery, "MAX_BATCH_EVENTS", 1)
+    assert (
+        await drain_destination(maker, settings(), peer, check_recovery=True, wake_next=wake_next)
+        == 1
+    )
+    assert send.await_args.args[-1] == events[:1]
+    wake_next.assert_awaited_once_with()
+    assert await drain_destination(maker, settings(), peer, wake_next=wake_next) == 1
+    assert send.await_args.args[-1] == events[1:]
+    wake_next.assert_awaited_once_with()
     async with maker() as session:
         assert await federation_delivery.due_destinations(session) == []
 

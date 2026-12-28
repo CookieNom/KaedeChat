@@ -4054,7 +4054,14 @@ async def federation_deliver(destination: str, *, check_recovery: bool = False) 
     redis = Redis.from_url(settings.dragonfly_url.get_secret_value())
     try:
         return await drain_destination(
-            sessionmaker, settings, destination, redis, check_recovery=check_recovery
+            sessionmaker,
+            settings,
+            destination,
+            redis,
+            check_recovery=check_recovery,
+            wake_next=lambda: enqueue_best_effort(
+                federation_deliver, destination, check_recovery=check_recovery
+            ),
         )
     finally:
         await redis.aclose()
