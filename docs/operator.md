@@ -440,7 +440,33 @@ Taskiq uses the same
 `XLEN` and `XPENDING` on each affected stream. Abandoned claims can take ten
 minutes to return. Never trim these streams or add another consumer group.
 
-For a legacy handover, keep a combined consumer on `taskiq` until all
+To move from the default combined worker to named pools on Kubernetes with
+native Secrets, remove `combined_worker` if present and set `workers` in a
+separate edit. Include every role, even for optional features, so queued
+retries have a destination. For example, use the following layout to give
+chat its own capacity.
+
+```yaml
+workers:
+  messages:
+    roles: [chat]
+    replicas: 1
+  general:
+    roles: [maintenance, federation, bots, voice, push, email, search,
+            media, image, animation, background-removal, video, safety]
+    replicas: 1
+```
+
+Allow space for the old worker, its rolling replacement and the new pools.
+Use the same save, plan and deploy steps above. The installer verifies new
+consumers before switching the combined worker, API, gateway and scheduler.
+It checks the scheduler route and allows up to 15 minutes for the old queue
+to drain before attempting recovery. If recovery is interrupted, keep all
+remaining consumers running and retry the exact revision with `--resume`.
+After success, keep using named pools. To consolidate, assign every role to
+a single new named pool.
+
+For a manual handover, keep a combined consumer on `taskiq` until all
 producers, including scheduler and retrying workers, publish to role streams
 and the old queue and pending list are empty. A combined worker with
 `KAEDE_TASK_ROUTES=roles` and `KAEDE_WORKER_DRAIN_LEGACY=true` can consume
@@ -641,7 +667,7 @@ edit. Use the same release, cluster and network flags with `kaedectl deploy
 --yes`. The installer compares the previous revision with the new settings,
 runs preflight and restarts affected application services. Keep earlier
 revisions for rollback. Changes to storage, shared internal credentials,
-the legacy shared queue or the deployment target need a separate migration.
+the Community shared queue or the deployment target need a separate migration.
 See [Worker pools](#worker-pools) for supported pool changes. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 

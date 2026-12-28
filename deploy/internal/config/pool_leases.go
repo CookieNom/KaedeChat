@@ -1,11 +1,13 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 )
 
 func VerifyPoolLeases(pools map[string]Pool, raw []byte) error {
@@ -24,4 +26,66 @@ func VerifyPoolLeases(pools map[string]Pool, raw []byte) error {
 		}
 	}
 	return nil
+}
+
+type WorkerProbe func(context.Context, string) (json.RawMessage, error)
+
+// QueueDrained checks the retiring streams. Work on the destination
+// streams is allowed to continue throughout the handover.
+func QueueDrained(raw []byte, rollback bool) bool {
+	var report struct {
+		Ready           bool
+		LegacyDrained   bool   `json:"legacy_drained"`
+		Recent          *bool  `json:"recent_legacy_activity"`
+		Scheduler       string `json:"scheduler_route"`
+		LegacyConsumers int    `json:"legacy_consumers"`
+		Streams         map[string]struct{ Entries, Pending *int }
+	}
+	if json.Unmarshal(raw, &report) != nil || !report.Ready || report.Streams == nil {
+		return false
+	}
+	if rollback {
+		if report.Scheduler != "legacy" || report.LegacyConsumers < 1 {
+			return false
+		}
+	} else if report.Scheduler != "roles" || report.Recent == nil || *report.Recent || !report.LegacyDrained {
+		return false
+	}
+	if _, ok := report.Streams["taskiq"]; !ok {
+		return false
+	}
+	for name, q := range report.Streams {
+		if (name == "taskiq" && !rollback) || (strings.HasPrefix(name, "taskiq:role:") && rollback) {
+			if q.Entries == nil || q.Pending == nil || *q.Entries != 0 || *q.Pending != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func ConfirmDrain(ctx context.Context, probe WorkerProbe, rollback bool) error {
+	raw, err := probe(ctx, "worker-status")
+	if err != nil {
+		return err
+	}
+	if !QueueDrained(raw, rollback) {
+		return errors.New("queue activity resumed during worker retirement")
+	}
+	return nil
+}
+
+func AwaitDrain(ctx context.Context, probe WorkerProbe, rollback bool) error {
+	wait, cancel := context.WithTimeout(ctx, 15*time.Minute)
+	defer cancel()
+	for {
+		if ConfirmDrain(wait, probe, rollback) == nil {
+			return nil
+		}
+		select {
+		case <-wait.Done():
+			return errors.New("queue drain or scheduler route not confirmed")
+		case <-time.After(5 * time.Second):
+		}
+	}
 }

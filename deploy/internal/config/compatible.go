@@ -21,12 +21,23 @@ func CompatibleSettings(old, next *Snapshot) error {
 	}
 	replacing := NamedPoolChange(a, b)
 	if replacing {
-		if (a.Profile != "community" && a.Profile != "production") || len(a.Workers) == 0 || len(b.Workers) == 0 {
+		if (a.Profile != "community" && a.Profile != "production") || (len(a.Workers) == 0 && a.Profile != "production") || len(b.Workers) == 0 {
 			return ErrMaintenance
 		}
-		// A named split/merge moves consumers, never publishers or streams.
+		// A legacy consumer handles every role, including optional ones.
+		// Preserve those destinations for retries from the shared stream.
+		if len(a.Workers) == 0 {
+			for _, key := range []string{"KAEDE_TASK_ROUTES", "KAEDE_TASK_ENABLED_ROLES", "KAEDE_WORKER_DRAIN_LEGACY", "KAEDE_WORKER_ROLES"} {
+				if a.Settings[key] != "" {
+					return ErrMaintenance
+				}
+			}
+		}
 		roles := func(c *Config) []string {
 			var out []string
+			if len(c.Workers) == 0 {
+				out = slices.Clone(roleNames)
+			}
 			for _, pool := range c.Workers {
 				out = append(out, pool.Roles...)
 			}
