@@ -120,6 +120,16 @@ class ServerReleaseTests(unittest.TestCase):
                 server.assemble(args)
             ha = assets / "platform-cloudnative-pg-ha-1.31.0.yaml"
             ha.write_text("replicated")
+            with patch.object(args, "baseline", []):
+                server.assemble(args)
+            first = json.loads((assets / "release.json").read_text())
+            schema = first["migration_sha256"]
+            self.assertEqual(first["minimum_upgrade"], first["version"])
+            self.assertEqual(first["paths"], [{
+                "baseline_sha256": schema, "target_sha256": schema, "revisions": []
+            }])
+            for name in ("channel.json", "release.json", "SHA256SUMS"):
+                (assets / name).unlink()
             server.assemble(args)
             manifest = assets / "release.json"
             release = json.loads(manifest.read_text())

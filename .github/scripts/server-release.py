@@ -76,6 +76,13 @@ def assemble(args):
         parents[revision] = {"file": name, "parent": meta["down_revision"]}
     write(out / "migration-parents.json", parents)
     paths = {}
+    if not args.baseline:
+        # The first release has no signed predecessor. Permit adoption of
+        # this exact migration manifest without lowering minimum_upgrade.
+        schema = digest(out / "migrations.json")
+        paths[schema] = {
+            "baseline_sha256": schema, "target_sha256": schema, "revisions": []
+        }
     maintenance = {}
     approvals = APPROVALS
     reviewed = json.loads(approvals.read_text()).get(version, {}) if approvals.exists() else {}
