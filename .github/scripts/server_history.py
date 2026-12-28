@@ -23,6 +23,8 @@ def baselines(pages, target):
             raise ValueError("invalid release page")
         for release in page:
             tag = release["tag_name"]
+            if tag == target:
+                raise ValueError("server release already exists for the selected tag")
             if not tag.startswith("server-v") or release["draft"] or release["prerelease"]:
                 continue
             if not release["published_at"] or version(tag) >= current or tag in published:

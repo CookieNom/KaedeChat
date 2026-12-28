@@ -40,6 +40,9 @@ class ServerReleaseTests(unittest.TestCase):
             [],
             pages + [pages[1]],
             [[release("server-v1.12.0")]],
+            [[release("server-v1.12.0", draft=True)]],
+            [[release("server-v1.12.0", prerelease=True)]],
+            [[release("server-v1.13.0")]],
             [[release("server-v1.10.0", published_at=None)]],
         ):
             with self.assertRaises(ValueError):

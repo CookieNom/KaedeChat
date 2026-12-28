@@ -27,12 +27,10 @@ jobs:
       - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
         with:
           fetch-depth: 0
-      - name: Reject prereleases and stale channel updates
+      - name: Require a stable server tag on main
         run: |
           [[ "$GITHUB_REF_NAME" =~ ^server-v(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]]
           git merge-base --is-ancestor HEAD origin/main
-          newest=$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')
-          test "$newest" = "$GITHUB_REF_NAME"
       - name: Install pinned Cosign
         run: |
           mkdir "$RUNNER_TEMP/signing"
@@ -46,10 +44,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          set -o pipefail
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            python3 .github/scripts/server_history.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/server-baselines"
-          echo "history=$(sha256sum "$RUNNER_TEMP/server-baselines" | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          bash .github/scripts/server-baselines.sh record
           bash .github/scripts/capacity-base.sh
   checks:
     needs: guard
@@ -204,11 +199,7 @@ jobs:
           HISTORY: ${{ needs.guard.outputs.history }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          test "$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')" = "$GITHUB_REF_NAME"
-          set -o pipefail
-          gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            python3 .github/scripts/server_history.py "$GITHUB_REF_NAME" > "$RUNNER_TEMP/server-baselines"
-          test "$(sha256sum "$RUNNER_TEMP/server-baselines" | cut -d' ' -f1)" = "$HISTORY"
+          bash .github/scripts/server-baselines.sh verify
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           if ! command -v skopeo >/dev/null; then
             sudo bash .github/scripts/update-runner-apt.sh
@@ -285,10 +276,10 @@ jobs:
           push-to-registry: true
       - name: Publish without moving the desktop updater
         env:
+          HISTORY: ${{ needs.guard.outputs.history }}
           GH_TOKEN: ${{ github.token }}
         run: |
-          git fetch --tags origin
-          test "$(git tag --list 'server-v*' --sort=-version:refname | sed -n '1p')" = "$GITHUB_REF_NAME"
+          bash .github/scripts/server-baselines.sh verify
           prior=$(gh api "repos/$GITHUB_REPOSITORY/releases/latest" --jq .id)
           gh release create "$GITHUB_REF_NAME" assets/* --verify-tag --draft --latest=false --generate-notes
           gh release edit "$GITHUB_REF_NAME" --draft=false --latest=false
