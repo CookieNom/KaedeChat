@@ -200,6 +200,13 @@ func (o *options) configuration() *cobra.Command {
 				return err
 			}
 			return o.report(cmd, s, "Validated")
+		}}, &cobra.Command{Use: "save", Short: "Validate manual edits and save a revision without deploying", Args: cobra.NoArgs,
+		RunE: func(cmd *cobra.Command, _ []string) error {
+			s, err := config.Open(o.path)
+			if err != nil {
+				return err
+			}
+			return o.save(cmd, s)
 		}}, &cobra.Command{Use: "set FIELD VALUE", Short: "Update a public setting using a YAML scalar", Args: cobra.ExactArgs(2),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := config.Open(o.path)

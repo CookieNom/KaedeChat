@@ -135,6 +135,7 @@ func (p *overview) workers(c *config.Config, items []kubernetes.Object) {
 }
 
 type overview struct {
+	Unsaved  bool                `json:"unsaved_edits,omitempty"`
 	Workers  []workerPlan        `json:"worker_pools,omitempty"`
 	Warning  string              `json:"warning,omitempty"`
 	Profile  string              `json:"profile"`
@@ -173,6 +174,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if err != nil {
 		return plan, err
 	}
+	plan.Unsaved = s.Modified()
 	plan.Profile = s.Config.Profile
 	plan.Revision = s.Revision
 	plan.Verified = f.local == ""
@@ -299,6 +301,9 @@ func (o *options) plan() *cobra.Command {
 				return json.NewEncoder(cmd.OutOrStdout()).Encode(plan)
 			}
 			cmd.Printf("%s revision %s\n", plan.Profile, plan.Revision)
+			if plan.Unsaved {
+				cmd.Println("Preview includes unsaved edits. Run kaedectl config save --yes and review the saved revision before deployment.")
+			}
 			if plan.Warning != "" {
 				cmd.Println(plan.Warning)
 			}

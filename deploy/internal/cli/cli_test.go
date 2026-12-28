@@ -80,13 +80,56 @@ func TestOfflineConfiguration(t *testing.T) {
 	if read(state) != original {
 		t.Fatal("unsupported edits replaced the deployed revision")
 	}
-	run(0, "config", "set", "federation.replicas.total", "1TiB", "--yes")
+	edit := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+		s, err := config.Open(path)
+		if err != nil || !s.Modified() {
+			t.Fatal("manual change not detected", err)
+		}
+	}
+	saved := read(path)
+	edit(saved + "combined_worker:\n    replicas: 3\n")
+	draft, err := config.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, previous, err := (&options{path: path}).previousSettings(&targetFlags{version: installed.Version}, draft)
+	if err != nil || previous == nil || previous.Config.CombinedWorker.Replicas != 1 {
+		t.Fatal("preview ignored manual edits", err)
+	}
+	run(0, "config", "save", "--dry-run")
+	run(2, "config", "save")
+	if read(state) != original {
+		t.Fatal("unconfirmed file edit was saved")
+	}
+	run(0, "config", "save", "--yes")
+	updated := read(state)
+	s, err := config.SavedRevision(path, updated)
+	if err != nil || s.Config.CombinedWorker.Replicas != 3 || updated == original || key() != firstKey {
+		t.Fatal("manual resize was not preserved", err)
+	}
+	edit(read(path) + "\n")
+	run(0, "config", "save", "--yes")
+	if read(state) != updated {
+		t.Fatal("formatting alone created another revision")
+	}
+	if err := config.WithSnapshot(path, func(*config.Snapshot) error { return nil }); err != nil {
+		t.Fatal("saved file still blocks deployment", err)
+	}
 	run(0, "config", "discard", "--yes")
 	installed.Phase = "online-migration"
 	if err := installed.Record(path); err != nil {
 		t.Fatal(err)
 	}
 	run(6, "config", "discard", "--yes")
+	edit(saved + "combined_worker:\n    replicas: 2\n")
+	run(6, "config", "save", "--yes")
+	if read(state) != original {
+		t.Fatal("manual save bypassed pending operation")
+	}
 	if !json.Valid([]byte(read(filepath.Join(root, "kaede.schema.json")))) {
 		t.Fatal("invalid editor schema")
 	}

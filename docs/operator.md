@@ -348,7 +348,8 @@ HA uses separate temporary caches and spreads replicas across domains.
 
 To resize the default worker without changing queues, use **Capacity →
 Worker pools** in the configuration editor or set the following in
-`kaede.yaml`. Review the plan and deploy the revision. Do not combine
+`kaede.yaml`. Save manual edits with `kaedectl config save --yes`, then
+review the plan and deploy the revision. Do not combine
 `combined_worker` with named `workers` pools.
 
 ```yaml
@@ -587,6 +588,11 @@ file. Save only after checking the domain, storage budgets and configured
 integrations. Saving creates `kaede.yaml`, `kaede.schema.json` and a private
 `.kaede/` directory. Keep these together and protect backups of the entire
 directory. Services change only through a separate deployment.
+
+After editing `kaede.yaml` directly, run `kaedectl config save --dry-run`
+to validate the changes. Run `kaedectl config save --yes` to record the
+revision, then review `kaedectl plan` with your usual target and release
+options. Saving leaves running services unchanged.
 
 On a Docker host with limited default network space, choose an unused private
 range before the first Community deployment. For example, pass

@@ -57,7 +57,7 @@ func (o *options) previousSettings(f *targetFlags, s *config.Snapshot) (*config.
 	if err = f.pinMapping(d); err != nil {
 		return nil, nil, err
 	}
-	if d == nil || s.Revision == d.Revision && d.Infisical == f.mapping {
+	if d == nil || s.Revision == d.Revision && d.Infisical == f.mapping && !s.Modified() {
 		if f.resumeSettings {
 			return nil, nil, config.ErrRecovery
 		}

@@ -25,6 +25,7 @@ type Snapshot struct {
 	Secrets, Quarantine map[string]string
 	Revision            string
 	original            [32]byte
+	unsavedFile         bool
 }
 
 func random(n int) (string, error) {
@@ -339,7 +340,7 @@ func readRevision(root, path string, current []byte) (*Snapshot, error) {
 	if c.Domain != previous.Domain || c.Profile != previous.Profile {
 		return nil, errors.New("domain and profile changes require a migration")
 	}
-	s := &Snapshot{Config: c, Revision: string(current), Secrets: map[string]string{}, original: sha256.Sum256(data)}
+	s := &Snapshot{Config: c, Revision: string(current), Secrets: map[string]string{}, original: sha256.Sum256(data), unsavedFile: !bytes.Equal(stored, data)}
 	for key, ref := range previous.Credentials {
 		if c.Credentials[key] != ref {
 			return nil, fmt.Errorf("credential reference changed for %s", key)
@@ -455,6 +456,20 @@ func (s *Snapshot) save(path string, checkEdit func(*Snapshot) error, rev string
 			return err
 		}
 		if bytes.Equal(data, saved) && equal(previous.Secrets, s.Secrets) && equal(previous.Quarantine, s.Quarantine) {
+			// Even a formatting-only edit leaves the deployment byte check
+			// unsatisfied until the working file matches the saved revision.
+			if previous.unsavedFile {
+				if checkEdit != nil {
+					if err = checkEdit(s); err != nil {
+						return err
+					}
+				}
+				if err = atomic(path, saved); err != nil {
+					return err
+				}
+				s.original = sha256.Sum256(saved)
+				s.unsavedFile = false
+			}
 			return nil
 		}
 	}
@@ -499,6 +514,7 @@ func (s *Snapshot) save(path string, checkEdit func(*Snapshot) error, rev string
 	}
 	s.Revision = rev
 	s.original = sha256.Sum256(data)
+	s.unsavedFile = false
 	return nil
 }
 func equal(a, b map[string]string) bool {

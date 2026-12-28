@@ -66,7 +66,7 @@ func withInstallation(path string, deployed bool, work func(*Snapshot) error) er
 	}
 	data, err := private(path)
 	if err != nil || !bytes.Equal(saved, data) {
-		return errors.New("save the edited configuration before deployment")
+		return errors.New("review the edited configuration and run kaedectl config save --yes before deployment")
 	}
 	return work(s)
 }
@@ -164,7 +164,7 @@ func (d Deployment) Record(path string) error {
 
 func (s *Snapshot) Modified() bool {
 	data, err := s.Config.YAML()
-	return err != nil || sha256.Sum256(data) != s.original
+	return s.unsavedFile || err != nil || sha256.Sum256(data) != s.original
 }
 
 // ReadPrivate rejects links and verifies the operator's access controls.
