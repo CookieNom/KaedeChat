@@ -772,12 +772,16 @@ before initial deployment. Verify access before retiring previous credentials. U
 replace application or evidence keys with fresh random values on an existing
 instance. These keys protect stored data.
 
-For an existing admin token or push integration, use the following private
+For an existing admin token, affiliate profile or push integration, use these private
 file formats with `secrets rotate KEY --file PATH --dry-run`.
 
 - `KAEDE_ADMIN_TOKEN` takes a new random URL-safe token of 32–256 characters.
   Update admin clients when the API rolls over. During a rolling restart,
   some replicas may still accept the old token.
+- `KAEDE_AFFILIATE_CREDENTIALS` takes the complete JSON object with updated
+  private values. Keep all profiles, field names, providers, publisher IDs
+  and channel IDs unchanged. Use the private original, since the public
+  copy contains redacted values.
 - `KAEDE_PUSH_FCM_SERVICE_ACCOUNT_B64` and
   `KAEDE_PUSH_RELAY_FCM_SERVICE_ACCOUNT_B64` take a single line containing
   the base64-encoded Firebase service account JSON with a PKCS#8 RSA key.

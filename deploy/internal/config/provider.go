@@ -13,10 +13,13 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/legacy"
 )
 
 const (
 	adminToken = "KAEDE_ADMIN_TOKEN"
+	affiliate  = "KAEDE_AFFILIATE_CREDENTIALS"
 	relayFCM   = "KAEDE_PUSH_RELAY_FCM_SERVICE_ACCOUNT_B64"
 	relayAPNS  = "KAEDE_PUSH_RELAY_APNS_KEY_B64"
 	relayID    = "KAEDE_PUSH_RELAY_APNS_KEY_ID"
@@ -52,6 +55,43 @@ func validFirebase(value string) bool {
 	return ok
 }
 
+// Keep the signed-out profile projection and field names fixed. Reject
+// duplicate names before decoding to maps, which would silently collapse them.
+func affiliateRotation(old, next string) bool {
+	if legacy.PublicProfiles(old) == "" || legacy.PublicProfiles(next) == "" {
+		return false
+	}
+	var a, b map[string]map[string]string
+	if json.Unmarshal([]byte(old), &a) != nil || json.Unmarshal([]byte(next), &b) != nil || len(a) != len(b) {
+		return false
+	}
+	changed := false
+	for name, profile := range a {
+		replacement, ok := b[name]
+		if !ok || len(profile) != len(replacement) {
+			return false
+		}
+		for field, previous := range profile {
+			value, exists := replacement[field]
+			if !exists {
+				return false
+			}
+			if value == previous {
+				continue
+			}
+			switch field {
+			case "provider", "publisher_id", "channel_id":
+				return false
+			}
+			if strings.TrimSpace(value) == "" || value == "redacted" {
+				return false
+			}
+			changed = true
+		}
+	}
+	return changed
+}
+
 // Only replace configured credentials. In particular, rotating a token must
 // never enable admin access on an installation that had it disabled.
 func (s *Snapshot) replaceProvider(key, file string) error {
@@ -61,6 +101,10 @@ func (s *Snapshot) replaceProvider(key, file string) error {
 	}
 	value := strings.TrimSuffix(strings.TrimSuffix(string(data), "\n"), "\r")
 	switch key {
+	case affiliate:
+		if !affiliateRotation(credential(s, key), value) {
+			return errors.New("replace private affiliate values while keeping the same profiles, fields and public identifiers")
+		}
 	case adminToken:
 		lower := strings.ToLower(value)
 		if !adminPattern.MatchString(value) || strings.HasPrefix(lower, "replace") || strings.HasPrefix(lower, "change-me") {

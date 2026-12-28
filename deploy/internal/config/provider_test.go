@@ -31,6 +31,31 @@ func TestProviderReplacement(t *testing.T) {
 	if _, _, err := replace(s, adminToken, strings.Repeat("n", 40)); err == nil {
 		t.Fatal("enabled admin access through rotation")
 	}
+	t.Run("affiliate private fields", func(t *testing.T) {
+		draft, err := s.Copy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		const original = `{"eu":{"provider":"vendor","access_token":"prior"}}`
+		if err = draft.SetSecret(affiliate, original); err != nil {
+			t.Fatal(err)
+		}
+		for _, bad := range []string{
+			`{"eu":{"provider":"other","access_token":"new"}}`,
+			`{"eu":{"provider":"vendor","access_token":"new","access_token":"again"}}`,
+			`{"eu":{"provider":"vendor","access_token":"redacted"}}`,
+			`{"eu":{"provider":"vendor","password":"new"}}`,
+		} {
+			if _, _, err := replace(draft, affiliate, bad); err == nil {
+				t.Fatal("accepted ambiguous profile or changed public data")
+			}
+		}
+		const updated = `{"eu":{"access_token":"new","provider":"vendor"}}`
+		next, change, err := replace(draft, affiliate, updated)
+		if err != nil || !slices.Equal(change.Roles, []string{"api"}) || credential(next, affiliate) != updated || credential(draft, affiliate) != original {
+			t.Fatal("incorrect affiliate rotation", change.Roles, err)
+		}
+	})
 	encode := base64.StdEncoding.EncodeToString
 	signing := func(key any) string {
 		der, err := x509.MarshalPKCS8PrivateKey(key)

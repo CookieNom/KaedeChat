@@ -47,7 +47,7 @@ func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, Secr
 	}
 	var extra []string
 	switch key {
-	case adminToken, relayFCM, relayAPNS, "KAEDE_PUSH_FCM_SERVICE_ACCOUNT_B64":
+	case adminToken, affiliate, relayFCM, relayAPNS, "KAEDE_PUSH_FCM_SERVICE_ACCOUNT_B64":
 		if !rotate || file == "" {
 			return nil, change, errors.New("use rotate with a private replacement file")
 		}
