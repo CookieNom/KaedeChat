@@ -33,7 +33,10 @@ class ToolInstallerTests(unittest.TestCase):
         timeout = urllib.error.URLError(TimeoutError())
         missing = urllib.error.HTTPError(url, 404, "missing", {}, None)
         with (
-            patch("urllib.request.urlopen", side_effect=[timeout, timeout, io.BytesIO(b"ok"), missing]),
+            patch(
+                "urllib.request.urlopen",
+                side_effect=[timeout, timeout, io.BytesIO(b"ok"), missing],
+            ),
             patch("time.sleep") as sleep,
         ):
             self.assertEqual(tools.fetch(url), b"ok")
@@ -114,7 +117,9 @@ class KubernetesTests(unittest.TestCase):
             with (
                 self.subTest(action=action),
                 patch("check.api_address", return_value="127.0.0.1:1234"),
-                patch("check.run", side_effect=["", RuntimeError("cluster create")]) as run,
+                patch(
+                    "check.run", side_effect=["", RuntimeError("cluster create")]
+                ) as run,
                 self.assertRaisesRegex(RuntimeError, "cluster create"),
             ):
                 check.run_check(action)
@@ -356,8 +361,21 @@ class KubernetesTests(unittest.TestCase):
         for role in ("gateway", "worker", "scheduler"):
             self.assertNotIn("KAEDE_AFFILIATE_CREDENTIALS", env(role))
         self.assertEqual(env("api")["KAEDE_VENDOR_DIR"], "/opt/kaede/extensions")
-        self.assertIn({"name": "extensions", "hostPath": {"path": "/srv/extensions", "type": "Directory"}}, api_pod["volumes"])
-        self.assertIn({"name": "extensions", "mountPath": "/opt/kaede/extensions", "readOnly": True}, api_pod["containers"][0]["volumeMounts"])
+        self.assertIn(
+            {
+                "name": "extensions",
+                "hostPath": {"path": "/srv/extensions", "type": "Directory"},
+            },
+            api_pod["volumes"],
+        )
+        self.assertIn(
+            {
+                "name": "extensions",
+                "mountPath": "/opt/kaede/extensions",
+                "readOnly": True,
+            },
+            api_pod["containers"][0]["volumeMounts"],
+        )
         storage_env = env("storage-init", "Job")
         self.assertIn("KAEDE_MEDIA_S3_SECRET_KEY", storage_env)
         self.assertTrue(
@@ -493,6 +511,62 @@ class KubernetesTests(unittest.TestCase):
             "http://beta.localhost:28181",
         )
 
+    def test_legacy_deployment_fenced_by_adoption(self):
+        cfg = {"namespace": "kaede-test"}
+        for holder in ("", "active"):
+            lease = {
+                "metadata": {"resourceVersion": "1"},
+                "spec": {"holderIdentity": holder},
+            }
+            with patch(
+                "manage.kubectl", side_effect=["namespace", json.dumps(lease)]
+            ) as command:
+                with self.assertRaisesRegex(ValueError, "kaedectl"):
+                    with manage.deployment_lease(cfg, {}):
+                        self.fail("entered managed namespace")
+                self.assertEqual(command.call_count, 2)
+        with patch(
+            "manage.kubectl", return_value='{"data":{"inventory":"signed"}}'
+        ) as command:
+            with self.assertRaisesRegex(ValueError, "kaedectl"):
+                manage.deploy_locked(cfg, {}, "new", (), True, [])
+            command.assert_called_once()
+
+    def test_legacy_deployment_releases_only_its_own_version_after_failure(self):
+        cfg = {"namespace": "kaede-test"}
+        idle = {
+            "metadata": {
+                "annotations": {"kaede.chat/legacy-idle": "true"},
+                "resourceVersion": "41",
+            },
+            "spec": {},
+        }
+        with (
+            patch("manage.verify_cluster"),
+            patch(
+                "manage.kubectl",
+                side_effect=[
+                    "namespace",
+                    json.dumps(idle),
+                    '{"metadata":{"resourceVersion":"42"}}',
+                    "",
+                ],
+            ) as command,
+        ):
+            with self.assertRaisesRegex(ValueError, "interrupted"):
+                with manage.deployment_lease(cfg, {}):
+                    raise ValueError("interrupted")
+            held, released = [
+                json.loads(call.kwargs["data"]) for call in command.call_args_list[-2:]
+            ]
+            self.assertEqual(held["metadata"]["resourceVersion"], "41")
+            self.assertEqual(held["spec"]["holderIdentity"], "manage.py")
+            self.assertEqual(released["metadata"]["resourceVersion"], "42")
+            self.assertEqual(
+                released["metadata"]["annotations"], idle["metadata"]["annotations"]
+            )
+            self.assertFalse(released["spec"]["holderIdentity"])
+
     def test_wrong_cluster_and_migration_refuse_before_workload_changes(self):
         cfg = {
             "namespace": "kaede-test",
@@ -505,6 +579,7 @@ class KubernetesTests(unittest.TestCase):
         current = json.dumps({"data": {"schema": "old", "revision": "previous"}})
         with (
             patch("manage.verify_cluster"),
+            patch("manage.deployment_lease"),
             patch("manage.kubectl", return_value=current),
             patch("manage.apply") as apply,
         ):
@@ -512,8 +587,7 @@ class KubernetesTests(unittest.TestCase):
                 manage.deploy(
                     cfg, self.values, "new", ("backend:new", "frontend:new"), False
                 )
-            self.assertEqual(len(apply.call_args_list), 1)
-            self.assertEqual(apply.call_args.args[1][0]["kind"], "Namespace")
+            apply.assert_not_called()
 
     def test_maintenance_stops_writers_before_migration_and_restores_replicas(self):
         cfg = {"namespace": "kaede-test", "context": "test"}
@@ -546,6 +620,7 @@ class KubernetesTests(unittest.TestCase):
 
         with (
             patch("manage.verify_cluster"),
+            patch("manage.deployment_lease"),
             patch("manage.kubectl", side_effect=kubectl),
             patch("manage.job", side_effect=job),
             patch("manage.wait_workload"),
@@ -650,6 +725,7 @@ class KubernetesTests(unittest.TestCase):
 
                 with (
                     patch("manage.verify_cluster"),
+                    patch("manage.deployment_lease"),
                     patch("manage.sources", return_value=files),
                     patch("manage.kubectl", side_effect=kubectl),
                     patch("manage.job", side_effect=job),
@@ -748,6 +824,7 @@ class KubernetesTests(unittest.TestCase):
 
         with (
             patch("manage.verify_cluster"),
+            patch("manage.deployment_lease"),
             patch("manage.kubectl", side_effect=kubectl),
             patch("manage.job"),
             patch("manage.wait_workload", side_effect=wait),

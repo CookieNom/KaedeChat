@@ -1339,6 +1339,18 @@ finish. Re-run the command with `--reviewed FINGERPRINT --rehearsal-verified
 against the adopted configuration before transferring automation. A change
 to a bound volume, installed image or migration baseline needs reconciliation.
 
+The current Python deployer needs get, create and update access to the
+`kaede-deployment` Lease. The first acquisition by `kaedectl` blocks further
+Python deployments, even if adoption stops midway. Retry with `kaedectl`.
+Older checkouts lack this guard, so disable their automation on every host.
+If Python crashes while holding the Lease, first stop every old updater and
+check for running migration Jobs or incomplete rollouts. Only for an
+unadopted installation with a confirmed stale `manage.py` holder, use
+`kubectl edit lease kaede-deployment` in the pinned context and namespace.
+Keep the resource version, clear `spec.holderIdentity`, set
+`spec.leaseDurationSeconds` to 90 and add the annotation
+`kaede.chat/legacy-idle: "true"`. Never reset a managed release this way.
+
 Preview the first signed handoff with `kaedectl migrate first-signed --cluster
 TARGET.json --release release.json --server-version X.Y.Z`. This path accepts
 the same source or a signed path with the same schema and no migrations.

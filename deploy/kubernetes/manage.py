@@ -12,6 +12,8 @@ import time
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
 
 from stack import ROOT, digest, read_env_file, render, resource
@@ -160,8 +162,15 @@ def build(cfg: dict, values: dict, revision: str) -> tuple[str, str]:
             if (ROOT / ".git").exists():
                 version = run(
                     [
-                        "git", "-C", str(ROOT), "describe", "--tags", "--match",
-                        "v[0-9]*", "--always", "--dirty",
+                        "git",
+                        "-C",
+                        str(ROOT),
+                        "describe",
+                        "--tags",
+                        "--match",
+                        "v[0-9]*",
+                        "--always",
+                        "--dirty",
                     ],
                     capture=True,
                 ).strip()
@@ -228,13 +237,77 @@ def deployment(cfg: dict, values: dict, images: tuple[str, str]) -> dict:
     return result
 
 
+@contextmanager
+def deployment_lease(cfg: dict, namespace: dict):
+    # Only bootstrap a missing namespace. Never apply to an adopted namespace.
+    if not kubectl(
+        cfg,
+        "get",
+        "namespace",
+        cfg["namespace"],
+        "--ignore-not-found",
+        "-o",
+        "name",
+        capture=True,
+    ).strip():
+        kubectl(cfg, "create", "-f", "-", data=json.dumps(namespace))
+    kind = "lease.coordination.k8s.io"
+    name = "kaede-deployment"
+    current = kubectl(
+        cfg, "get", kind, name, "--ignore-not-found", "-o", "json", capture=True
+    )
+    metadata = {"name": name, "namespace": cfg["namespace"]}
+    verb = "create"
+    if current.strip():
+        lease = json.loads(current)
+        previous = lease["metadata"]
+        if (
+            previous.get("annotations", {}).get("kaede.chat/legacy-idle") != "true"
+            or lease["spec"].get("holderIdentity")
+            or not previous.get("resourceVersion")
+        ):
+            raise ValueError("Deployment locked or managed by kaedectl")
+        metadata["resourceVersion"] = previous["resourceVersion"]
+        verb = "replace"
+
+    # Go accepts only 90-second leases. Keep adoption fenced even during a
+    # long migration or process crash. Both transitions use optimistic writes.
+    spec = {
+        "holderIdentity": "manage.py",
+        "leaseDurationSeconds": 86400,
+        "renewTime": datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%fZ"),
+    }
+    obj = {
+        "apiVersion": "coordination.k8s.io/v1",
+        "kind": "Lease",
+        "metadata": metadata,
+        "spec": spec,
+    }
+    held = json.loads(
+        kubectl(cfg, verb, "-f", "-", "-o", "json", data=json.dumps(obj), capture=True)
+    )
+    metadata["resourceVersion"] = held["metadata"]["resourceVersion"]
+    try:
+        yield
+    finally:
+        verify_cluster(cfg)
+        # kaedectl replaces the whole Lease on acquisition, dropping this
+        # marker permanently, including after its own release.
+        metadata["annotations"] = {"kaede.chat/legacy-idle": "true"}
+        spec.update(holderIdentity="", leaseDurationSeconds=90)
+        kubectl(cfg, "replace", "-f", "-", data=json.dumps(obj))
+
+
 def deploy(
     cfg: dict, values: dict, revision: str, images: tuple[str, str], maintenance: bool
 ) -> None:
     verify_cluster(cfg)
     objects = deployment(cfg, values, images)["items"]
-    namespace = objects[0]
-    apply(cfg, [namespace])
+    with deployment_lease(cfg, objects[0]):
+        deploy_locked(cfg, values, revision, images, maintenance, objects)
+
+
+def deploy_locked(cfg, values, revision, images, maintenance, objects):
     current = json.loads(
         kubectl(
             cfg,
@@ -249,6 +322,8 @@ def deploy(
         or "{}"
     )
     previous = current.get("data", {})
+    if "inventory" in previous or "version" in previous:
+        raise ValueError("Release managed by kaedectl")
     live = json.loads(
         kubectl(
             cfg,

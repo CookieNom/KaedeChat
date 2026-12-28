@@ -46,6 +46,9 @@ func (c *Client) changeLease(ctx context.Context, owner string, acquiring, relea
 	now := time.Now().UTC().Truncate(time.Microsecond)
 	verb := "create"
 	if found {
+		if l.Spec.Holder == "manage.py" {
+			return fmt.Errorf("%w: legacy manage.py deployment holds the namespace, check the old updater before adoption", errLeaseLost)
+		}
 		renewed, parseErr := time.Parse(microTime, l.Spec.Renew)
 		if l.Metadata.Version == "" || l.Metadata.Namespace != c.target.Namespace || l.Metadata.Name != leaseName || l.Spec.Duration != int(lifetime/time.Second) || parseErr != nil {
 			return fmt.Errorf("%w: unrecognized lease", errLeaseLost)
