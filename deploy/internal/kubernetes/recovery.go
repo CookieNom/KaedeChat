@@ -199,11 +199,12 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 }
 
 func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
-	// Keep renewing the lease during ordinary cancellation cleanup. Losing
-	// the lease itself must still cancel both capture and restart immediately.
+	// An adopted image handoff can also recover from a failed capture.
+	// Never restart the prior release once the image switch may have begun.
 	ordinary := !stay && handoff == nil && prepare == nil
+	recoverCapture := ordinary || (!stay && handoff != nil)
 	leaseCtx := ctx
-	if ordinary {
+	if recoverCapture {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
@@ -248,7 +249,7 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		if managed != (c.capturePrimary != nil) {
 			return errors.New("database topology differs from installed capacity reporter")
 		}
-		if ordinary && api.Spec.Replicas == 0 {
+		if recoverCapture && api.Spec.Replicas == 0 {
 			return errors.New("API already stopped, recover the installation before retrying or explicitly use --stay-stopped")
 		}
 		job, secret, err := recoveryTemplate(c.target.Namespace, api, true)
@@ -277,7 +278,7 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		})
 		var stopped []deployment
 		defer func() {
-			if stay || len(stopped) == 0 || (result != nil && !ordinary) {
+			if stay || len(stopped) == 0 || (result != nil && !recoverCapture) {
 				return
 			}
 			// The helper uses the API label. Never start services while its
@@ -321,6 +322,10 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 			return err
 		}
 		if handoff != nil {
+			if err := op.Err(); err != nil {
+				return err
+			}
+			recoverCapture = false
 			return handoff(op)
 		}
 		return nil

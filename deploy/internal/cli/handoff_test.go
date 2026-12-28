@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
+	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
@@ -74,5 +76,49 @@ func TestAdoptedSignedTransition(t *testing.T) {
 	current.Release["backend"] = "different"
 	if adoptedTransition(&previous, &next, current) == nil {
 		t.Fatal("drifted baseline accepted")
+	}
+}
+
+func TestAdoptedHandoffCheckpoints(t *testing.T) {
+	for _, phase := range []string{"first-signed", "update-signed"} {
+		t.Run(phase, func(t *testing.T) {
+			source := config.Deployment{Version: "setup-old", Revision: "rev", Profile: "production", Project: "cluster", Digest: "old"}
+			if phase == "update-signed" {
+				source.Version = "setup-signed-1.0.0"
+			}
+			receipt := backup.Receipt{Manifest: backup.Manifest{Deployment: source}, SHA256: "archive"}
+			m := release.Manifest{Version: "1.1.0", Digest: "manifest"}
+			final := source
+			final.Version = "setup-signed-1.1.0"
+			final.Digest = "new"
+			pending := final
+			pending.Phase = phase
+			pending.ArchiveSHA256 = "archive"
+			pending.HandoffSHA256 = "manifest"
+			pending.NamespaceUID = "uid"
+			check := func(installed, operation config.Deployment) bool {
+				got, err := handoffTarget(phase, "cluster", "uid", "rev", &installed, &operation, receipt, &m, "new")
+				return err == nil && got == final
+			}
+			if !check(source, pending) || !check(final, pending) {
+				t.Fatal("did not recover both local commit boundaries")
+			}
+			for _, alter := range []func(*config.Deployment){
+				func(d *config.Deployment) { d.NamespaceUID = "recreated" },
+				func(d *config.Deployment) { d.HandoffSHA256 = "replacement" },
+				func(d *config.Deployment) { d.ArchiveSHA256 = "earlier" },
+				func(d *config.Deployment) { d.Digest = "changed" },
+				func(d *config.Deployment) { d.Phase = "maintenance" },
+			} {
+				changed := pending
+				alter(&changed)
+				if check(source, changed) {
+					t.Fatal("accepted a mismatched checkpoint")
+				}
+			}
+			if check(config.Deployment{}, pending) {
+				t.Fatal("accepted unrelated installation")
+			}
+		})
 	}
 }

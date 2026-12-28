@@ -1354,6 +1354,17 @@ OLD/release.json` with the same preview and maintenance flags, pointing
 `--release` and `--server-version` at the new version. Keep the previous
 signed bundle. This requires a compatible queue protocol, unchanged settings
 and infrastructure images, and an explicit path with no migrations.
+If capture fails before the handoff starts, the installer attempts to
+restart the old workloads under the lease. After the image switch starts,
+keep traffic closed. If all signed workloads are already ready but local
+recording was interrupted, repeat the same migration command with
+`--resume --maintenance --yes` and the original archive, identity, target
+and release. This verifies the recorded archive and release digests,
+namespace, volume bindings, running images, schema and database identity
+before finishing local records. It cannot restart a partial image rollout.
+Older interrupted operations without these checkpoints require manual
+reconciliation.
+
 For changes outside that scope, restore a final backup into a new native installation at
 the same signed version and follow [verified cutover](#activating-a-verified-restore).
 Re-enable only one updater after verification.

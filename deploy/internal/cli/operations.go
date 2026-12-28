@@ -162,6 +162,8 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 				command = "deploy"
 			}
 			state.Issues = append(state.Issues, "Interrupted during "+state.Operation.Phase+". Verify the previous attempt has stopped and repeat the original "+command+" command with --resume --yes.")
+		case "first-signed", "update-signed":
+			state.Issues = append(state.Issues, "Keep traffic closed. If the signed workloads are ready, repeat migrate "+state.Operation.Phase+" with the original archive and --resume --maintenance --yes to verify and finish local records.")
 		case "isolated-restore":
 			state.Issues = append(state.Issues, "Restore incomplete. Keep the target isolated and repeat recovery in a new destination.")
 		case "isolated-verified":

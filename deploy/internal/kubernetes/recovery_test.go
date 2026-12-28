@@ -9,7 +9,7 @@ import (
 )
 
 func TestBackupRestartsAfterCaptureError(t *testing.T) {
-	for _, scenario := range []string{"capture", "cancel", "stay", "helper-stuck", "partial-stop", "stopped"} {
+	for _, scenario := range []string{"capture", "cancel", "handoff-capture", "handoff-cancel", "handoff-started", "stay", "helper-stuck", "partial-stop", "stopped"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
@@ -81,12 +81,25 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 				return nil, nil
 			}
 			failure := errors.New("archive full")
-			err := c.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "x"}, scenario == "stay", nil, func(context.Context) error {
-				if scenario == "cancel" {
+			var prepare, handoff func(context.Context) error
+			if strings.HasPrefix(scenario, "handoff-") {
+				prepare = func(context.Context) error { return nil }
+				handoff = func(context.Context) error {
+					if scenario != "handoff-started" {
+						t.Fatal("handoff entered after failed capture")
+					}
+					return failure
+				}
+			}
+			err := c.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "x"}, scenario == "stay", prepare, func(context.Context) error {
+				if scenario == "handoff-started" {
+					return nil
+				}
+				if scenario == "cancel" || scenario == "handoff-cancel" {
 					cancel()
 				}
 				return failure
-			}, nil)
+			}, handoff)
 			want := "caddy=0 api=0 api=2 caddy=1"
 			switch scenario {
 			case "partial-stop":
@@ -97,7 +110,7 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 				if !errors.Is(err, failure) {
 					t.Fatalf("lost capture failure: %v", err)
 				}
-				if scenario == "stay" || scenario == "helper-stuck" {
+				if scenario == "stay" || scenario == "helper-stuck" || scenario == "handoff-started" {
 					want = "caddy=0 api=0"
 				}
 			}

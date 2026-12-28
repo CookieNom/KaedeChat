@@ -80,6 +80,7 @@ type Deployment struct {
 	Project        string `json:"project"`
 	Digest         string `json:"digest"`
 	Phase          string `json:"phase,omitempty"`
+	HandoffSHA256  string `json:"handoff_sha256,omitempty"`
 	ArchiveSHA256  string `json:"archive_sha256,omitempty"`
 	RecoverySHA256 string `json:"recovery_sha256,omitempty"`
 	NamespaceUID   string `json:"namespace_uid,omitempty"`
