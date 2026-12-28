@@ -1293,6 +1293,14 @@ older archives lack the marker. To activate one, also pass
 `--accept-data-loss` after accepting that all later writes may be lost.
 This flag never replaces `--source-fenced` or receipt verification.
 
+Check the destination clock before restoring a non-final backup. Restore
+advances local guild event numbers to the current Unix time in microseconds
+to trigger a fresh snapshot when peers see the gap. It leaves remote guild
+cursors unchanged. If the clock is behind a previous recovery, peers may
+already have higher numbers. Verify a new guild change and message deletion
+on a peer before reopening public access. A snapshot cannot recover writes
+lost since the backup.
+
 ```sh
 kaedectl cutover /mnt/independent/SET.age --config /recovery/NEW/kaede.yaml \
   --identity /offline/kaede.agekey --sha256 TRUSTED_RECEIPT_HASH \

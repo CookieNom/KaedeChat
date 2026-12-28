@@ -80,6 +80,10 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 	}
 	sql(`INSERT INTO users (id, origin_domain, username, is_local, account_type)
 	     VALUES (101, 'rehearsal.example.org', 'recovery_probe', true, 'bot');
+	     INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain)
+	     VALUES (102,'rehearsal.example.org','Recovery',101,'rehearsal.example.org');
+	     INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at)
+	     VALUES (102,'rehearsal.example.org',101,'rehearsal.example.org',now());
 	     INSERT INTO attachments (id, origin_domain, uploader_id, uploader_domain, filename,
 	                              content_type, size, object_key, scan_status, finalized_at, content_sha256)
 	     SELECT n, 'rehearsal.example.org', 101, 'rehearsal.example.org', 'probe',
@@ -165,6 +169,16 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 			target := &compose.Project{Name: name, File: files[0]}
 			defer cleanup(target)
 			if err == nil {
+				var result bytes.Buffer
+				expected := "last_event_seq>1000000000000000"
+				if rec.Manifest.StayStopped {
+					expected = "last_event_seq=0"
+				}
+				checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
+					"SELECT next_event_seq=last_event_seq+1 AND "+expected+" FROM guilds WHERE id=102"))
+				if result.String() != "t\n" {
+					t.Fatal("unexpected restored federation cursor", result.String())
+				}
 				running, e := target.Command(ctx, "ps", "--services", "--status", "running").Output()
 				checked(e)
 				if bytes.Contains(running, []byte("api")) || bytes.Contains(running, []byte("worker")) {

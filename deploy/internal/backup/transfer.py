@@ -66,7 +66,7 @@ async def verify_database(proof=None):
                 if remaining and remaining > 0:
                     require(remaining <= 3600)
                     await asyncio.sleep(float(remaining) + 1)
-            if mode == "verify":
+            if mode in {"verify", "verify-recovery"}:
                 with httpx.Client(trust_env=False, timeout=120) as client:
                     await check_attachments(session, listed(client, buckets[0]))
             evidence = EvidenceStorage(settings)
@@ -78,6 +78,21 @@ async def verify_database(proof=None):
             )
             async for item in rows:
                 await evidence.get(item.object_key, size=item.size, sha256=item.sha256)
+            if mode == "verify-recovery":
+                # Peers may have seen later events. Leave a deliberate gap
+                # before any new deliveries so their next sync needs a
+                # snapshot. Never move a replica's inbound cursor.
+                floor = time.time_ns() // 1000
+                await session.execute(
+                    text(
+                        "UPDATE guilds SET "
+                        "last_event_seq=greatest(next_event_seq, :floor), "
+                        "next_event_seq=greatest(next_event_seq, :floor)+1 "
+                        "WHERE origin_domain=:domain"
+                    ),
+                    {"floor": floor, "domain": instance.domain},
+                )
+                await session.commit()
             if proof is not None:
                 system = await session.scalar(
                     text("SELECT system_identifier FROM pg_control_system()")
@@ -397,7 +412,7 @@ if mode in {"objects", "save-broker"}:
 
 if mode == "proof":
     recovery_proof()
-elif mode in {"drain", "verify"}:
+elif mode in {"drain", "verify", "verify-recovery"}:
     asyncio.run(verify_database())
 elif mode in {"save-broker", "load-broker", "check-broker"}:
     broker()

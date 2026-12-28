@@ -586,7 +586,7 @@ func recoveryModel(p *compose.Project, model *[]byte) error {
 	return nil
 }
 
-func (p project) load(dir string) error {
+func (p project) load(dir string, stopped bool) error {
 	if err := p.run("database startup", nil, nil, "up", "-d", "--wait", "--wait-timeout", "180", "--no-deps", "postgres", "garage"); err != nil {
 		return err
 	}
@@ -596,10 +596,10 @@ func (p project) load(dir string) error {
 	if err := p.run("broker preparation", nil, nil, "create", "dragonfly"); err != nil {
 		return err
 	}
-	return load(dir, p, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
+	return load(dir, p, stopped, func() error { return p.run("broker startup", nil, nil, "start", "dragonfly") })
 }
 
-func load(dir string, p adapter, startBroker func() error) error {
+func load(dir string, p adapter, stopped bool, startBroker func() error) error {
 	open := func(name string) (*os.File, error) { return os.Open(filepath.Join(dir, name)) }
 	db, err := open("postgres.dump")
 	if err != nil {
@@ -631,6 +631,9 @@ func load(dir string, p adapter, startBroker func() error) error {
 	defer objects.Close()
 	if err = p.transfer("load-objects", objects, nil); err != nil {
 		return err
+	}
+	if !stopped {
+		return p.transfer("verify-recovery", nil, nil)
 	}
 	return p.transfer("verify", nil, nil)
 }
@@ -701,7 +704,7 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 			}
 			if err = client.NewRecoveryNamespace(ctx, items, func(op context.Context, start func() error) error {
 				target := cluster{client, op}
-				if e := load(work, target, start); e != nil {
+				if e := load(work, target, archive.Manifest.StayStopped, start); e != nil {
 					return e
 				}
 				proof, e := recoveryProof(target)
@@ -730,7 +733,7 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		if err = d.Record(opt.ConfigPath); err != nil {
 			return err
 		}
-		if err = p.load(work); err != nil {
+		if err = p.load(work, archive.Manifest.StayStopped); err != nil {
 			return err
 		}
 		if d.RecoverySHA256, err = recoveryProof(p); err != nil {

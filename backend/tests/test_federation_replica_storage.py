@@ -1216,7 +1216,11 @@ async def test_snapshot_does_not_swallow_queued_moderation(postgres_schema, migr
 
     from sqlalchemy import text
 
-    from app.federation.guilds import apply_guild_mutation_event
+    from app.federation.guilds import (
+        GuildSequenceGap,
+        apply_guild_mutation_event,
+        guild_history_requires_snapshot,
+    )
 
     await _seed_remote_guild(postgres_schema, migrate_to)
     domain = "remote.example"
@@ -1327,6 +1331,22 @@ async def test_snapshot_does_not_swallow_queued_moderation(postgres_schema, migr
             guild.permission_generation,
             guild.sync_status,
         ) == (22, 23, 4, "stale")
+
+        # An authority restored from an older archive deliberately leaves a
+        # gap. The first deletion must survive a snapshot followed by retry.
+        seq = 1_800_000_000_000_001
+        guild.sync_status = "ready"
+        with pytest.raises(GuildSequenceGap):
+            await apply(seq, "delete", message=ref(103), deleted_at=now.isoformat())
+        assert guild.sync_status == "stale"
+        assert guild_history_requires_snapshot(
+            after_seq=guild.last_event_seq, latest_seq=seq, first_retained_seq=seq
+        )
+        guild.last_event_seq, guild.next_event_seq = seq, seq + 1
+        guild.sync_status = "ready"
+        assert await apply(seq, "delete", message=ref(103), deleted_at=now.isoformat())
+        await session.flush()
+        assert await session.scalar(text("SELECT deleted_at FROM messages WHERE id=103"))
 
 
 @pytest.mark.asyncio
