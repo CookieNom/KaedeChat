@@ -26,6 +26,9 @@ func (m *monitor) NewResource(a p.MockResourceArgs) (string, res.PropertyMap, er
 	if a.TypeToken == "command:remote:Command" {
 		out["stdout"] = res.MakeSecret(res.NewStringProperty("DO_NOT_PRINT"))
 	}
+	if a.TypeToken == "aws:iam/role:Role" {
+		out["arn"] = res.NewStringProperty("arn:aws:iam::123456789012:role/kaede-test-ebs")
+	}
 	if a.TypeToken == "eks:index:Cluster" {
 		out["clusterSecurityGroupId"] = res.NewStringProperty("sg-87654321")
 		out["kubeconfigJson"] = res.MakeSecret(res.NewStringProperty("DO_NOT_PRINT"))
@@ -41,6 +44,8 @@ func TestProvisionAdapters(t *testing.T) {
 			if id == "aws" {
 				r.Image = "ami-0123456789abcdef0"
 				r.EKSVersion = "1.35"
+				r.EBSVersion = "v1.52.0-eksbuild.1"
+				r.IdentityVersion = "v1.3.10-eksbuild.1"
 				r.OperatorGroup = "sg-12345678"
 				r.EKSRole = "arn:aws:iam::123456789012:role/demo"
 			}
@@ -55,7 +60,7 @@ func TestProvisionAdapters(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			expected := map[string]int{"aws": 3, "hcloud": 3, "proxmoxve": 1, "openstack": 1}[id]
+			expected := map[string]int{"aws": 7, "hcloud": 3, "proxmoxve": 1, "openstack": 1}[id]
 			if len(m.resources) != expected {
 				t.Fatalf("got %d resources", len(m.resources))
 			}
@@ -85,6 +90,22 @@ func TestProvisionAdapters(t *testing.T) {
 					}
 					if a.Inputs["authenticationMode"].StringValue() != "API" || a.Inputs["endpointPublicAccess"].BoolValue() || a.Inputs["providerCredentialOpts"].ObjectValue()["roleArn"].StringValue() != r.EKSRole {
 						t.Fatal("invalid private cluster access")
+					}
+				case "aws:iam/role:Role":
+					policy := a.Inputs["assumeRolePolicy"].StringValue()
+					for _, s := range []string{"pods.eks.amazonaws.com", "arn:aws:eks:default:123456789012:cluster/kaede-test", "kube-system", "ebs-csi-controller-sa"} {
+						if !strings.Contains(policy, s) {
+							t.Fatal("unscoped storage role")
+						}
+					}
+				case "aws:eks/addon:Addon":
+					if a.Inputs["addonName"].StringValue() == "aws-ebs-csi-driver" {
+						association := a.Inputs["podIdentityAssociations"].ArrayValue()[0].ObjectValue()
+						if a.Inputs["addonVersion"].StringValue() != r.EBSVersion || association["roleArn"].StringValue() != "arn:aws:iam::123456789012:role/kaede-test-ebs" || association["serviceAccount"].StringValue() != "ebs-csi-controller-sa" {
+							t.Fatal("wrong EBS driver identity")
+						}
+					} else if a.Inputs["addonName"].StringValue() != "eks-pod-identity-agent" || a.Inputs["addonVersion"].StringValue() != r.IdentityVersion {
+						t.Fatal("unexpected Pod Identity agent")
 					}
 				case "aws:ec2/securityGroupRule:SecurityGroupRule":
 					if a.Inputs["fromPort"].NumberValue() != 443 || a.Inputs["toPort"].NumberValue() != 443 || a.Inputs["sourceSecurityGroupId"].StringValue() != r.OperatorGroup || a.Inputs["securityGroupId"].StringValue() != "sg-87654321" {

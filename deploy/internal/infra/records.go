@@ -139,34 +139,36 @@ type Evidence struct {
 	Checks      map[string]Status `json:"checks"`
 }
 type Request struct {
-	K3sAPIIP      string      `json:"k3s_api_ip,omitempty"`
-	EKSVersion    string      `json:"eks_version,omitempty"`
-	EKSRole       string      `json:"eks_role_arn,omitempty"`
-	OperatorGroup string      `json:"operator_security_group,omitempty"`
-	Proxmox       *ProxmoxVM  `json:"proxmox,omitempty"`
-	Addressing    *Addressing `json:"addressing,omitempty"`
-	K3sSHA256     string      `json:"k3s_sha256,omitempty"`
-	CiliumSHA256  string      `json:"cilium_sha256,omitempty"`
-	Version       int         `json:"version"`
-	Provider      string      `json:"provider"`
-	Stack         string      `json:"stack"`
-	Stage         string      `json:"stage"`
-	HA            bool        `json:"ha"`
-	Voice         bool        `json:"voice"`
-	ClusterUID    string      `json:"cluster_uid,omitempty"`
-	Namespace     string      `json:"namespace,omitempty"`
-	StorageClass  string      `json:"storage_class,omitempty"`
-	Region        string      `json:"region,omitempty"`
-	Size          string      `json:"size,omitempty"`
-	Image         string      `json:"image,omitempty"`
-	Network       string      `json:"network,omitempty"`
-	Subnets       []string    `json:"subnets,omitempty"`
-	Gateway       string      `json:"gateway,omitempty"`
-	Firewall      string      `json:"firewall,omitempty"`
-	SSHKey        string      `json:"ssh_key,omitempty"`
-	PodCIDR       string      `json:"pod_cidr,omitempty"`
-	ServiceCIDR   string      `json:"service_cidr,omitempty"`
-	Resources     []Node      `json:"resources,omitempty"`
+	K3sAPIIP        string      `json:"k3s_api_ip,omitempty"`
+	EBSVersion      string      `json:"ebs_csi_version,omitempty"`
+	IdentityVersion string      `json:"pod_identity_version,omitempty"`
+	EKSVersion      string      `json:"eks_version,omitempty"`
+	EKSRole         string      `json:"eks_role_arn,omitempty"`
+	OperatorGroup   string      `json:"operator_security_group,omitempty"`
+	Proxmox         *ProxmoxVM  `json:"proxmox,omitempty"`
+	Addressing      *Addressing `json:"addressing,omitempty"`
+	K3sSHA256       string      `json:"k3s_sha256,omitempty"`
+	CiliumSHA256    string      `json:"cilium_sha256,omitempty"`
+	Version         int         `json:"version"`
+	Provider        string      `json:"provider"`
+	Stack           string      `json:"stack"`
+	Stage           string      `json:"stage"`
+	HA              bool        `json:"ha"`
+	Voice           bool        `json:"voice"`
+	ClusterUID      string      `json:"cluster_uid,omitempty"`
+	Namespace       string      `json:"namespace,omitempty"`
+	StorageClass    string      `json:"storage_class,omitempty"`
+	Region          string      `json:"region,omitempty"`
+	Size            string      `json:"size,omitempty"`
+	Image           string      `json:"image,omitempty"`
+	Network         string      `json:"network,omitempty"`
+	Subnets         []string    `json:"subnets,omitempty"`
+	Gateway         string      `json:"gateway,omitempty"`
+	Firewall        string      `json:"firewall,omitempty"`
+	SSHKey          string      `json:"ssh_key,omitempty"`
+	PodCIDR         string      `json:"pod_cidr,omitempty"`
+	ServiceCIDR     string      `json:"service_cidr,omitempty"`
+	Resources       []Node      `json:"resources,omitempty"`
 }
 type Input struct {
 	Request  Request  `json:"request"`
@@ -469,6 +471,10 @@ func (r Request) provision() error {
 		if !regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/([a-zA-Z0-9+=,.@_-]+/)*[a-zA-Z0-9+=,.@_-]{1,64}$`).MatchString(r.EKSRole) ||
 			!regexp.MustCompile(`^sg-([0-9a-f]{8}|[0-9a-f]{17})$`).MatchString(r.OperatorGroup) {
 			return errors.New("select an EKS creation role ARN and the operator host security group")
+		}
+		addon := regexp.MustCompile(`^v[0-9]+\.[0-9]+\.[0-9]+-eksbuild\.[0-9]+$`)
+		if !addon.MatchString(r.EBSVersion) || !addon.MatchString(r.IdentityVersion) {
+			return errors.New("pin compatible EBS CSI and Pod Identity agent add-on versions")
 		}
 		if !regexp.MustCompile(`^ami-[0-9a-f]{17}$`).MatchString(r.Image) || !regexp.MustCompile(`^1\.[1-9][0-9]$`).MatchString(r.EKSVersion) {
 			return errors.New("pin the EKS Kubernetes minor version and a matching regional node AMI")

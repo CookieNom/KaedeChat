@@ -68,6 +68,9 @@ func provision(ctx *p.Context, r infra.Request) error {
 		if err := ctx.RegisterResource("aws:ec2/securityGroupRule:SecurityGroupRule", r.Stack+"-operator-api", rule, &api, p.Provider(&provider), p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
 			return err
 		}
+		if err := storage(ctx, r, &provider, &cluster, labels); err != nil {
+			return err
+		}
 		ctx.Export("connection", p.ToSecret(cluster.Connection))
 		return nil
 	}

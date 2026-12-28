@@ -62,6 +62,8 @@ func setup(t *testing.T, id, stage string) Input {
 		r.Network = "vpc-demo"
 		r.Region = "eu-west-1"
 		r.EKSVersion = "1.35"
+		r.EBSVersion = "v1.52.0-eksbuild.1"
+		r.IdentityVersion = "v1.3.10-eksbuild.1"
 		r.Image = "ami-0123456789abcdef0"
 		e.SubnetZones = map[string]string{"subnet-1": "eu-west-1a", "subnet-2": "eu-west-1b"}
 		r.Resources = nil
@@ -119,6 +121,8 @@ func TestEKSAccess(t *testing.T) {
 		func(r *Request) { r.HA = true },
 		func(r *Request) { r.Image = "latest" },
 		func(r *Request) { r.EKSVersion = "" },
+		func(r *Request) { r.EBSVersion = "latest" },
+		func(r *Request) { r.IdentityVersion = "" },
 	} {
 		in := setup(t, "aws", "provision")
 		change(&in.Request)

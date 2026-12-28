@@ -1025,6 +1025,8 @@ unsupported prerequisite blocks the operation.
     "stage": "provision",
     "region": "eu-west-1",
     "eks_version": "1.35",
+    "ebs_csi_version": "v1.52.0-eksbuild.1",
+    "pod_identity_version": "v1.3.10-eksbuild.1",
     "image": "ami-0123456789abcdef0",
     "eks_role_arn": "arn:aws:iam::123456789012:role/kaede-lab",
     "operator_security_group": "sg-0123456789abcdef0",
@@ -1051,6 +1053,19 @@ Replace the example image with an EKS-optimized node AMI for the selected
 Kubernetes minor version, instance architecture and region. Record each
 subnet's observed availability zone. Install the AWS CLI in `/usr/bin` or
 `/usr/local/bin` on the helper host.
+
+Replace both example add-on versions with builds available for the chosen
+region and Kubernetes version. Run `aws eks describe-addon-versions
+--region REGION --kubernetes-version VERSION --addon-name NAME` for each
+of `eks-pod-identity-agent` and `aws-ebs-csi-driver`. The creation role
+needs permission to manage these add-ons, create and pass the dedicated
+`<stack>-ebs` role and associate it with the controller. Review the
+[EBS CSI driver permissions](https://docs.aws.amazon.com/eks/latest/userguide/ebs-csi.html)
+before approval. The helper attaches `AmazonEBSCSIDriverPolicyV2` and
+limits [Pod Identity](https://docs.aws.amazon.com/eks/latest/userguide/pod-id-role.html)
+to this cluster's `kube-system/ebs-csi-controller-sa`. Keep session tags
+enabled. Confirm both add-ons are active and test a disposable volume
+with the intended storage class in each zone before deploying Kaede.
 
 For EKS, choose an account-wide unique stack name of at most 46 characters
 without the `sg-` prefix. The helper uses predictable names for AWS
