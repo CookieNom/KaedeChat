@@ -461,6 +461,11 @@ func (r Request) provision() error {
 		return errors.New("provide request.region")
 	}
 	if r.Provider == "aws" {
+		// The pinned EKS component uses the stack name for its security
+		// groups and appends this suffix to the longest IAM role name.
+		if len(r.Stack+"-instanceRole-role") > 64 || strings.HasPrefix(r.Stack, "sg-") {
+			return errors.New("use an EKS stack name up to 46 characters without the sg- prefix")
+		}
 		if !regexp.MustCompile(`^arn:aws:iam::[0-9]{12}:role/([a-zA-Z0-9+=,.@_-]+/)*[a-zA-Z0-9+=,.@_-]{1,64}$`).MatchString(r.EKSRole) ||
 			!regexp.MustCompile(`^sg-([0-9a-f]{8}|[0-9a-f]{17})$`).MatchString(r.OperatorGroup) {
 			return errors.New("select an EKS creation role ARN and the operator host security group")

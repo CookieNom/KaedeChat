@@ -1,4 +1,10 @@
 name: kaede-provision
+config:
+  pulumi:autonaming:
+    value:
+      providers:
+        aws:
+          mode: verbatim
 runtime:
   name: go
   options:

@@ -1019,6 +1019,13 @@ Kubernetes minor version, instance architecture and region. Record each
 subnet's observed availability zone. Install the AWS CLI in `/usr/bin` or
 `/usr/local/bin` on the helper host.
 
+For EKS, choose an account-wide unique stack name of at most 46 characters
+without the `sg-` prefix. The helper uses predictable names for AWS
+resources so repeated previews agree. This leaves room for the generated
+[IAM role suffix](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_iam-quotas.html)
+and respects [security group naming rules](https://docs.aws.amazon.com/vpc/latest/userguide/vpc-security-groups.html).
+Check that these names are unused before creating a cluster.
+
 For new EKS clusters, select a dedicated creation role that your source
 credentials can assume. The role receives cluster administrator access
 and the generated connection assumes that same role. The cluster uses EKS

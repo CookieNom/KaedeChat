@@ -244,6 +244,29 @@ func TestCommandApprovalBindsInventoryAndScriptAcrossReencryption(t *testing.T) 
 	}
 }
 
+func TestPlanApprovalTreatsOnlyDependenciesAsSets(t *testing.T) {
+	digest := func(dependencies, subnets []string) string {
+		t.Helper()
+		goal := map[string]any{
+			"type": "aws:autoscaling/group:Group", "protect": true,
+			"dependencies":         dependencies,
+			"propertyDependencies": map[string][]string{"tags": dependencies},
+			"inputDiff":            map[string]any{"adds": map[string]any{"vpcZoneIdentifiers": subnets}},
+		}
+		plan, _ := json.Marshal(map[string]any{"resourcePlans": map[string]any{"nodes": map[string]any{"goal": goal, "steps": []string{"create"}}}})
+		d, err := reviewPlan(plan, "request", "backend", "1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return d
+	}
+	a, b := []string{"first", "second"}, []string{"second", "first"}
+	want := digest(a, a)
+	if digest(b, a) != want || digest(a[:1], a) == want || digest(a, b) == want {
+		t.Fatal("approval must bind every dependency and ordered provider input")
+	}
+}
+
 func TestStackApprovalIgnoresOnlyEncryptedExportPredictions(t *testing.T) {
 	digest := func(diff, field, ciphertext string) string {
 		t.Helper()

@@ -95,6 +95,13 @@ func TestBootstrapAddress(t *testing.T) {
 }
 
 func TestEKSAccess(t *testing.T) {
+	for _, stack := range []string{strings.Repeat("a", 46), strings.Repeat("a", 47), "sg-lab"} {
+		in := setup(t, "aws", "provision")
+		in.Request.Stack, in.Observed.Target = stack, stack
+		if _, err := in.Review(); (err == nil) != (len(stack) == 46) {
+			t.Fatalf("unexpected EKS naming decision for %s: %v", stack, err)
+		}
+	}
 	ha := setup(t, "aws", "provision")
 	ha.Request.HA = true
 	ha.Request.Subnets = append(ha.Request.Subnets, "subnet-3")

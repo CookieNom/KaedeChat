@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 
@@ -295,6 +296,12 @@ func reviewPlan(raw []byte, digest, backend, release string) (string, error) {
 		}
 		if !strings.HasPrefix(string(res.Goal.Type), "pulumi:") && !res.Goal.Protect {
 			return "", invalid
+		}
+		// The EKS component registers dependencies concurrently. These URN
+		// lists describe sets, unlike ordered provider inputs such as subnets.
+		slices.Sort(res.Goal.Dependencies)
+		for _, dependencies := range res.Goal.PropertyDependencies {
+			slices.Sort(dependencies)
 		}
 		// Pulumi repeats the encrypted stack exports in goal.outputDiff as
 		// well as state. They are predictions, never provisioning inputs.
