@@ -2692,6 +2692,14 @@ alert evaluation, Grafana database connectivity and Loki readiness.
 Add `--public` only when public probes are authorized. It checks DNS, HTTPS,
 clock offset, discovery and configured voice endpoints on one public address
 per IP family. Verify UDP media separately with a real call.
+The public check warns when the HTTPS or TURN leaf certificate has 14 days
+or less remaining. To send public check failures and renewal warnings, run
+`kaedectl doctor --public --alertmanager https://alerts.example.com --instance chat`
+every five minutes from the operator host. Replace the example origin and
+label and include the usual configuration and cluster arguments. Route
+`KaedePublicUnhealthy` to the operator and monitor the absence of
+`KaedePublicWatchdog` separately. Both expire after 15 minutes without
+refresh. Only public probe results go to this receiver.
 
 Use `kaedectl logs video --tail 50` to find the deployed worker pool and
 show sanitized events. Use `kaedectl support-bundle > support.json` for an

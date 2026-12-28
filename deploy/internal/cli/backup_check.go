@@ -21,22 +21,24 @@ import (
 
 // Only transmit fixed descriptions and an operator-selected label. In
 // particular, restart errors can contain local paths and command output.
-type backupAlert struct {
+type monitorAlert struct {
 	Labels      map[string]string `json:"labels"`
 	Annotations map[string]string `json:"annotations"`
 	EndsAt      time.Time         `json:"endsAt"`
 }
 
+var alertInstance = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$`)
+
 func (o *options) backupCheck() *cobra.Command {
 	var endpoint, instance, cluster string
 	var requireCopy bool
 	cmd := &cobra.Command{Use: "check", Short: "Check recovery sets and managed database archives independently of API availability", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
-		if endpoint != "" && !regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,252}$`).MatchString(instance) {
+		if endpoint != "" && !alertInstance.MatchString(instance) {
 			return errors.New("set --instance to a stable, non-secret installation label for Alertmanager")
 		}
 		issues := o.backupIssues(cmd.Context(), cluster, requireCopy)
 		if endpoint != "" {
-			if err := publishBackupAlerts(cmd.Context(), endpoint, instance, issues); err != nil {
+			if err := publishAlerts(cmd.Context(), endpoint, instance, "Backup", issues); err != nil {
 				return err
 			}
 		}
@@ -113,19 +115,19 @@ func (o *options) backupIssues(ctx context.Context, cluster string, requireCopy 
 	return issues
 }
 
-func publishBackupAlerts(ctx context.Context, endpoint, instance string, issues []string) error {
+func publishAlerts(ctx context.Context, endpoint, instance, check string, issues []string) error {
 	u, err := url.Parse(endpoint)
 	if err != nil || u.Hostname() == "" || u.User != nil || u.Path != "" && u.Path != "/" || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" ||
 		(u.Scheme != "https" && (u.Scheme != "http" || !net.ParseIP(u.Hostname()).IsLoopback())) {
 		return errors.New("use an HTTPS Alertmanager origin without credentials or a loopback HTTP origin")
 	}
 	until := time.Now().UTC().Add(15 * time.Minute)
-	alert := func(name, severity, summary string) backupAlert {
-		return backupAlert{Labels: map[string]string{"alertname": name, "instance": instance, "severity": severity}, Annotations: map[string]string{"summary": summary}, EndsAt: until}
+	alert := func(name, severity, summary string) monitorAlert {
+		return monitorAlert{Labels: map[string]string{"alertname": name, "instance": instance, "severity": severity}, Annotations: map[string]string{"summary": summary}, EndsAt: until}
 	}
-	alerts := []backupAlert{alert("KaedeBackupWatchdog", "none", "Kaede backup check is running.")}
+	alerts := []monitorAlert{alert("Kaede"+check+"Watchdog", "none", "Kaede "+strings.ToLower(check)+" check is running.")}
 	if len(issues) > 0 {
-		alerts = append(alerts, alert("KaedeBackupUnhealthy", "critical", strings.Join(issues, " ")))
+		alerts = append(alerts, alert("Kaede"+check+"Unhealthy", "critical", strings.Join(issues, " ")))
 	}
 	body, err := json.Marshal(alerts)
 	if err != nil {
@@ -140,11 +142,11 @@ func publishBackupAlerts(ctx context.Context, endpoint, instance string, issues 
 	client := http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{DisableKeepAlives: true}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
-		return errors.New("cannot deliver backup alerts to Alertmanager")
+		return errors.New("cannot deliver alerts to Alertmanager")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode/100 != 2 {
-		return errors.New("Alertmanager rejected backup alerts")
+		return errors.New("Alertmanager rejected alerts")
 	}
 	return nil
 }

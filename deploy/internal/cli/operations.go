@@ -257,6 +257,12 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 				}
 			}
 			report, issues := publicDiagnostics(cmd.Context(), active.Config)
+			if endpoint, _ := cmd.Flags().GetString("alertmanager"); endpoint != "" {
+				instance, _ := cmd.Flags().GetString("instance")
+				if err := publishAlerts(cmd.Context(), endpoint, instance, "Public", issues); err != nil {
+					return err
+				}
+			}
 			data, err := json.Marshal(report)
 			if err != nil {
 				return err
@@ -340,7 +346,18 @@ func (o *options) status() *cobra.Command {
 }
 func (o *options) doctor() *cobra.Command {
 	var cluster string
-	cmd := &cobra.Command{Use: "doctor", Short: "Check API readiness, replica budgets, workers and scanners", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error { return o.inspect(cmd, true, cluster) }}
+	cmd := &cobra.Command{Use: "doctor", Short: "Check API readiness, replica budgets, workers and scanners", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if endpoint, _ := cmd.Flags().GetString("alertmanager"); endpoint != "" {
+			public, _ := cmd.Flags().GetBool("public")
+			instance, _ := cmd.Flags().GetString("instance")
+			if !public || !alertInstance.MatchString(instance) {
+				return errors.New("set --public and a stable, non-secret --instance label for Alertmanager")
+			}
+		}
+		return o.inspect(cmd, true, cluster)
+	}}
+	cmd.Flags().String("alertmanager", "", "send public probe alerts and a heartbeat to this Alertmanager origin")
+	cmd.Flags().String("instance", "", "public installation label for Alertmanager")
 	cmd.Flags().Bool("public", false, "contact the instance and configured TURN domains to check DNS, HTTPS, clock skew, discovery and enabled voice ports")
 	cmd.Flags().StringVar(&cluster, "cluster", "", "pinned Kubernetes target JSON for live checks")
 	return cmd

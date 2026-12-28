@@ -25,12 +25,12 @@ func TestBackupCheckDelivery(t *testing.T) {
 	if err := (config.Deployment{Profile: "community", Version: "local", Revision: strings.Repeat("a", 32)}).Record(path); err != nil {
 		t.Fatal(err)
 	}
-	payloads := make(chan []backupAlert, 1)
+	payloads := make(chan []monitorAlert, 1)
 	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != "POST" || r.URL.Path != "/api/v2/alerts" {
 			t.Error("incorrect Alertmanager request")
 		}
-		var alerts []backupAlert
+		var alerts []monitorAlert
 		if err := json.NewDecoder(r.Body).Decode(&alerts); err != nil {
 			t.Error(err)
 		}
@@ -70,7 +70,7 @@ func TestBackupCheckDelivery(t *testing.T) {
 			}
 			var output bytes.Buffer
 			code := Run([]string{"--config", path, "backup", "check", "--require-copy", "--instance", "drill", "--alertmanager", receiver.URL}, &output, &output)
-			var alerts []backupAlert
+			var alerts []monitorAlert
 			select {
 			case alerts = <-payloads:
 			default:

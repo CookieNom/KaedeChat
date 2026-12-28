@@ -28,11 +28,16 @@ type publicProbe struct {
 	roots  *x509.CertPool
 }
 
+func renewalDue(expires, now time.Time) bool {
+	return !expires.After(now.Add(14 * 24 * time.Hour))
+}
+
 type publicReport struct {
-	TURN    map[string]string      `json:"turn_tls,omitempty"`
-	DNS     string                 `json:"dns"`
-	Answers int                    `json:"answers"`
-	Routes  map[string]*edgeResult `json:"routes,omitempty"`
+	TURNExpires map[string]time.Time   `json:"turn_certificate_expires,omitempty"`
+	TURN        map[string]string      `json:"turn_tls,omitempty"`
+	DNS         string                 `json:"dns"`
+	Answers     int                    `json:"answers"`
+	Routes      map[string]*edgeResult `json:"routes,omitempty"`
 }
 type edgeResult struct {
 	HTTPS              string     `json:"https"`
@@ -102,12 +107,20 @@ func (p publicProbe) check(ctx context.Context, c *config.Config) (publicReport,
 			}
 		}
 		report.TURN = map[string]string{}
+		report.TURNExpires = map[string]time.Time{}
 		for _, family := range []string{"IPv4", "IPv6"} {
 			ip, ok := routes[family]
 			if !ok {
 				continue
 			}
-			result := p.voicePort(ctx, ip, "", 443, &tls.Config{ServerName: host, RootCAs: p.roots, MinVersion: tls.VersionTLS12})
+			result := p.voicePort(ctx, ip, "", 443, &tls.Config{ServerName: host, RootCAs: p.roots, MinVersion: tls.VersionTLS12, VerifyConnection: func(state tls.ConnectionState) error {
+				expires := state.PeerCertificates[0].NotAfter.UTC()
+				report.TURNExpires[family] = expires
+				if renewalDue(expires, time.Now()) {
+					issues = append(issues, family+" TURN certificate expires within 14 days. Renew it and reload LiveKit.")
+				}
+				return nil
+			}})
 			report.TURN[family] = result
 			if host == c.Domain {
 				report.Routes[family].TURN = result
@@ -191,6 +204,9 @@ func (p publicProbe) route(ctx context.Context, c *config.Config, ip netip.Addr,
 	r.HTTPS = "verified"
 	expires := resp.TLS.PeerCertificates[0].NotAfter.UTC()
 	r.CertificateExpires = &expires
+	if renewalDue(expires, time.Now()) {
+		issue("HTTPS certificate expires within 14 days. Check renewal and the certificate served by the edge.")
+	}
 	r.Status = resp.StatusCode
 	date, e := http.ParseTime(resp.Header.Get("Date"))
 	if e != nil {

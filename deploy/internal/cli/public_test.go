@@ -213,7 +213,7 @@ func TestPublicEdgeChecks(t *testing.T) {
 				if len(issues) != 0 || !r.Ready || !r.Discovery || r.ClockOffset == nil || r.CertificateExpires == nil {
 					t.Fatal(string(data), issues)
 				}
-				if scenario == "success" && (r.Voice != "reachable" || r.RTC != "reachable" || report.TURN["IPv4"] != "reachable") {
+				if scenario == "success" && (r.Voice != "reachable" || r.RTC != "reachable" || report.TURN["IPv4"] != "reachable" || report.TURNExpires["IPv4"].IsZero()) {
 					t.Fatal(string(data))
 				}
 				if scenario == "no-voice" && (r.Voice != "" || r.RTC != "" || r.TURN != "") {
@@ -223,5 +223,43 @@ func TestPublicEdgeChecks(t *testing.T) {
 				t.Fatal("did not reject unhealthy edge", string(data))
 			}
 		})
+	}
+}
+
+func TestPublicAlertDelivery(t *testing.T) {
+	now := time.Now()
+	deadline := now.Add(14 * 24 * time.Hour)
+	if !renewalDue(deadline, now) || renewalDue(deadline.Add(time.Second), now) {
+		t.Fatal("expected a two week renewal warning")
+	}
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	snapshot, err := config.New("community", "test.localhost")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = snapshot.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	payloads := make(chan []monitorAlert, 2)
+	receiver := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var alerts []monitorAlert
+		if err := json.NewDecoder(r.Body).Decode(&alerts); err != nil {
+			t.Error(err)
+		}
+		payloads <- alerts
+	}))
+	defer receiver.Close()
+	args := []string{"--config", path, "doctor", "--alertmanager", receiver.URL, "--instance", "drill"}
+	var out strings.Builder
+	if Run(args, &out, &out) == 0 || len(payloads) != 0 {
+		t.Fatal("sent alerts without public opt-in")
+	}
+	out.Reset()
+	if Run(append(args, "--public"), &out, &out) != 0 || len(payloads) != 1 {
+		t.Fatal(out.String())
+	}
+	alerts := <-payloads
+	if len(alerts) != 2 || alerts[0].Labels["alertname"] != "KaedePublicWatchdog" || alerts[1].Labels["alertname"] != "KaedePublicUnhealthy" || !strings.Contains(alerts[1].Annotations["summary"], "DNS") {
+		t.Fatal(alerts)
 	}
 }
