@@ -1413,13 +1413,21 @@ kaedectl upgrade --from-release "$CURRENT/release.json" \
   --backup "$ARCHIVE" --identity "$IDENTITY" --yes
 ```
 
-For bundled Production, include `--cluster TARGET.json`. If the capacity
-reporter image changes, schedule downtime and add `--maintenance`. In that
-mode use a **new** backup path in a private directory. Configure the matching
-age recipient or pass `--recipient`. The installer stops writers and verifies
-the new archive before restarting storage pods. This does not authorize
-database engine changes, incompatible migrations or queue protocol changes.
-Managed platforms and Infisical bindings need a separate maintenance plan.
+For bundled Production, include `--cluster TARGET.json`. For either profile,
+schedule downtime and add `--maintenance` for a capacity reporter update or a
+signed maintenance path. Use a **new** backup path in a private directory.
+Configure the matching age recipient or pass `--recipient`. The installer
+stops writers and verifies the new archive before migration. Once migration
+starts, a failure requires recovery. Do not start the old writers or attempt
+application rollback across a signed maintenance path.
+
+Release maintainers can authorize an exact upgrade in `deploy/maintenance.json`
+using `{"1.2.4":{"<SHA-256 of previous release.json>":["revision1","revision2"]}}`.
+List every new revision in order. Use an empty array for a settings schema or
+proxy image change without migrations. Review the migrations and rehearse a
+restore before signing. Existing settings must validate. Changes to migration
+history, storage engines, queue protocols and topology require separate
+conversion. Managed platforms are excluded. Keep secret bindings unchanged.
 
 Use `kaedectl rollback` with the currently installed release as the source
 and the compatible older release as the target. This switches application

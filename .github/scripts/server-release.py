@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "backend"))
 from app.core import migration_safety as safety  # noqa: E402
 
+APPROVALS = ROOT / "deploy/maintenance.json"
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 PIN = re.compile(r"[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}")
 
@@ -68,6 +69,11 @@ def assemble(args):
         parents[revision] = {"file": name, "parent": meta["down_revision"]}
     write(out / "migration-parents.json", parents)
     paths = {}
+    maintenance = {}
+    approvals = APPROVALS
+    reviewed = json.loads(approvals.read_text()).get(version, {}) if approvals.exists() else {}
+    if not isinstance(reviewed, dict):
+        raise ValueError("expected reviewed maintenance sources")
     minimum = version
     renderer = server_renderer.fingerprint()
     installer = version
@@ -81,11 +87,21 @@ def assemble(args):
         if previous.get("renderer_sha256") == renderer:
             installer = min(installer, prior, key=lambda v: tuple(map(int, v.split("."))))
         report = safety.migration_plan(baseline.read_text(), ROOT / "backend/migrations")
+        source_digest = digest(baseline.with_name("release.json"))
+        if source_digest in reviewed:
+            revisions = safety.appended_revisions(baseline.read_text(), files, online=False)
+            if revisions != reviewed[source_digest] or previous["queue_protocol"] != 1:
+                raise ValueError("reviewed maintenance chain or queue protocol changed")
+            maintenance[source_digest] = {
+                key: report[key] for key in ("baseline_sha256", "target_sha256", "revisions")
+            }
         if report["mode"] == "online":
             paths[report["baseline_sha256"]] = {
                 key: report[key] for key in ("baseline_sha256", "target_sha256", "revisions")
             }
             minimum = min(minimum, prior, key=lambda v: tuple(map(int,v.split("."))))
+    if maintenance.keys() != reviewed.keys():
+        raise ValueError("unverified maintenance source")
     assets = {}
     for path in sorted(out.iterdir()):
         if path.is_symlink() or not path.is_file() or not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9._-]*", path.name):
@@ -97,7 +113,8 @@ def assemble(args):
         "format": 1, "version": version, "source": args.source,
         "renderer_sha256": renderer, "minimum_installer": installer, "minimum_upgrade": minimum, "queue_protocol": 1,
         "images": images, "artifacts": assets, "settings_sha256": assets["kaede.schema.json"],
-        "migration_sha256": assets["migrations.json"], "paths": list(paths.values())
+        "migration_sha256": assets["migrations.json"], "paths": list(paths.values()),
+        "maintenance_paths": maintenance,
     })
     revoked = json.loads((ROOT / "deploy/revoked.json").read_text())
     if not isinstance(revoked,list) or not all(re.fullmatch("[0-9a-f]{64}", v) for v in revoked):

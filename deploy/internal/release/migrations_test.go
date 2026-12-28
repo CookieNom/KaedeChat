@@ -66,6 +66,37 @@ with tempfile.TemporaryDirectory() as d:
 	if err = p.CheckOnline([]byte(previous), parts[2]); err != nil {
 		t.Fatalf("%v: %s", err, parts[2])
 	}
+	var unsafe MigrationPath
+	if err = json.Unmarshal(parts[3], &unsafe); err != nil || len(unsafe.Revisions) != 1 || unsafe.Revisions[0] != "b" {
+		t.Fatal("missing maintenance chain")
+	}
+	source := Manifest{Digest: hash([]byte("prior")), Version: "1.0.0", QueueProtocol: 1, SettingsSHA256: "old", MigrationSHA256: unsafe.Baseline, Images: map[string]string{"caddy": "old", "postgres": "stable"}}
+	next := Manifest{Version: "1.0.1", QueueProtocol: 1, SettingsSHA256: "new", MigrationSHA256: unsafe.Target, Images: map[string]string{"caddy": "new", "postgres": "stable"}, MaintenancePaths: map[string]MigrationPath{source.Digest: unsafe}}
+	if Transition(&source, &next, false) == nil || MaintenanceTransition(&source, &next, false) != nil || MaintenanceTransition(&next, &source, true) == nil {
+		t.Fatal("incorrect transition gate")
+	}
+	if err = next.CheckMaintenance(&source, []byte(previous), parts[3]); err != nil {
+		t.Fatal(err)
+	}
+	if err = next.CheckMaintenance(&source, []byte(previous), parts[2]); err == nil {
+		t.Fatal("wrong target matched")
+	}
+	argsMaintenance, err := next.MaintenanceCommand(&source, []byte(previous))
+	if err != nil || strings.Join(argsMaintenance, " ") != "alembic -x maintenance=true -x approved=b upgrade head" {
+		t.Fatal(cmd, err)
+	}
+	next.QueueProtocol++
+	if MaintenanceTransition(&source, &next, false) == nil {
+		t.Fatal("changed queue protocol accepted")
+	}
+	next.QueueProtocol--
+	next.Images["postgres"] = "new"
+	if MaintenanceTransition(&source, &next, false) == nil {
+		t.Fatal("changed storage image accepted")
+	}
+	if unsafe.CheckOnline([]byte(previous), parts[3]) == nil {
+		t.Fatal("maintenance chain allowed online")
+	}
 	if p.CheckOnline([]byte(previous), parts[3]) == nil {
 		t.Fatal("allowed destructive upgrade")
 	}

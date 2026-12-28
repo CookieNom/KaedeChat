@@ -19,6 +19,16 @@ import (
 // Only the two signed application image references may change. In particular,
 // a new installer must not silently replace edge rules or storage options.
 func (p *Project) StageApplication(source, target map[string]string) (*Project, error) {
+	return p.stageImages(source, target, false)
+}
+
+// StageMaintenance also permits reviewed edge image updates, preserving
+// the installed listener configuration and all storage images.
+func (p *Project) StageMaintenance(source, target map[string]string) (*Project, error) {
+	return p.stageImages(source, target, true)
+}
+
+func (p *Project) stageImages(source, target map[string]string, maintenance bool) (*Project, error) {
 	dir := filepath.Dir(p.File)
 	files, err := releaseFiles(dir, p.Digest)
 	if err != nil {
@@ -50,7 +60,7 @@ func (p *Project) StageApplication(source, target map[string]string) (*Project, 
 		if !ok || !pinned.MatchString(source[role]) || svc["image"] != source[role] || !pinned.MatchString(target[role]) || svc["pull_policy"] == "never" {
 			return nil, fmt.Errorf("installed service %s does not match the signed release", name)
 		}
-		if role != "backend" && role != "frontend" && target[role] != source[role] {
+		if role != "backend" && role != "frontend" && !(maintenance && (role == "caddy" || role == "nginx")) && target[role] != source[role] {
 			return nil, config.ErrMaintenance
 		}
 		svc["image"] = target[role]

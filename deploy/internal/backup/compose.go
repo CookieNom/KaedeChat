@@ -128,6 +128,10 @@ func (p project) restart(services []string) error {
 }
 
 func (p project) withStoppedWriters(stay bool, receipt *Receipt, before func([]string) error, capture func(adapter) error) (result error) {
+	return p.withWriterHandoff(stay, receipt, before, capture, nil)
+}
+
+func (p project) withWriterHandoff(stay bool, receipt *Receipt, before func([]string) error, capture func(adapter) error, handoff func() error) (result error) {
 	services, err := p.running()
 	if err != nil {
 		return err
@@ -159,9 +163,13 @@ func (p project) withStoppedWriters(stay bool, receipt *Receipt, before func([]s
 	}
 	// A stop can partially succeed. Restore only the previously active groups
 	// we attempted, including on capture failure or caller cancellation.
+	handedOff := false
 	var attempted [][]string
 	if !stay {
 		defer func() {
+			if handedOff {
+				return
+			}
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(p.Context), 11*time.Minute)
 			defer cancel()
 			p.Context = ctx
@@ -186,7 +194,23 @@ func (p project) withStoppedWriters(stay bool, receipt *Receipt, before func([]s
 	if err = p.checkStopped(); err != nil {
 		return err
 	}
-	return capture(p)
+	if err = capture(p); err != nil {
+		return err
+	}
+	if handoff != nil {
+		if err = p.checkStopped(); err != nil {
+			return err
+		}
+		// Once execution enters the maintenance checkpoint the handoff
+		// must fence its own writers. A failed verification can still restart.
+		handedOff = true
+		err = handoff()
+		if err != nil && !errors.Is(err, config.ErrRecovery) {
+			handedOff = false
+		}
+		return err
+	}
+	return nil
 }
 func (p project) checkStopped() error {
 	active, err := p.running()
@@ -248,6 +272,28 @@ func CreateWithHandoff(ctx context.Context, path, destination, recipient, offsit
 		return err
 	})
 	return receipt, err
+}
+
+// MaintainCommunity shares ordinary backup recovery until a verified
+// archive is available. Subsequent failures must keep old writers fenced.
+func MaintainCommunity(ctx context.Context, s *config.Snapshot, path, destination, recipient, identity string, m compose.Maintenance) error {
+	if recipient == "" {
+		recipient = s.Config.BackupRecipient
+	}
+	if recipient == "" {
+		return errors.New("missing backup recipient")
+	}
+	if err := CheckIdentity(path, recipient, identity); err != nil {
+		return err
+	}
+	_, err := createLocked(ctx, s, path, destination, recipient, "", false, nil, m.Prepare, func(op context.Context, saved Receipt) error {
+		check, e := Verify(saved.Path, identity)
+		if e != nil || check.SHA256 != saved.SHA256 || check.Manifest.Deployment != m.Before {
+			return errors.New("fresh recovery set failed verification before migration")
+		}
+		return m.Apply(op, path)
+	})
+	return err
 }
 
 // Maintain runs under the caller's configuration lock. The lease spans
@@ -405,7 +451,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 				return capture(cluster{client, op})
 			}, afterCapture)
 		}
-		if d.Profile != "community" || handoff != nil {
+		if d.Profile != "community" || handoff != nil && (prepare == nil || stayStopped) {
 			return errors.New("Production requires --cluster")
 		}
 		target, err := compose.Installed(path, *d)
@@ -413,10 +459,17 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			return err
 		}
 		p := project{target, ctx}
-		return p.withStoppedWriters(stayStopped, &receipt, func(names []string) error {
+		var apply func() error
+		if handoff != nil {
+			if err = prepare(ctx); err != nil {
+				return err
+			}
+			apply = func() error { return handoff(ctx, receipt) }
+		}
+		return p.withWriterHandoff(stayStopped, &receipt, func(names []string) error {
 			state.ActiveBeforeStop = names
 			return state.record(path)
-		}, capture)
+		}, capture, apply)
 	}()
 	return receipt, err
 }

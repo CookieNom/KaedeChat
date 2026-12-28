@@ -24,7 +24,11 @@ func hash(data []byte) string { return fmt.Sprintf("%x", sha256.Sum256(data)) }
 // CheckOnline requires exact agreement between the local baseline, signed path
 // and backend's conservative classification. An error blocks unattended updates.
 func (p MigrationPath) CheckOnline(previous, output []byte) error {
-	invalid := errors.New("invalid migration plan, automatic upgrade blocked")
+	return p.check(previous, output, false)
+}
+
+func (p MigrationPath) check(previous, output []byte, maintenance bool) error {
+	invalid := errors.New("invalid migration plan, upgrade blocked")
 	digest, err := hex.DecodeString(p.Target)
 	if err != nil || len(digest) != 32 || len(previous) == 0 || p.Baseline != hash(previous) || len(output) > 1<<20 || p.Revisions == nil {
 		return invalid
@@ -60,6 +64,9 @@ func (p MigrationPath) CheckOnline(previous, output []byte) error {
 	}
 	if version != 1 || path.Baseline != p.Baseline || path.Target != p.Target {
 		return invalid
+	}
+	if maintenance && mode == "maintenance" && reason != "" && len(p.Revisions) > 0 && slices.Equal(path.Revisions, p.Revisions) {
+		return nil
 	}
 	if mode == "maintenance" {
 		return errors.New("migration requires reviewed maintenance")

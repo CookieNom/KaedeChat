@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"sort"
 	"strconv"
+	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/capacity"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -26,6 +27,10 @@ type Maintenance struct {
 }
 
 func capacityOnly(before, after Object, source, target string) bool {
+	return containerImageOnly(before, after, "capacity", source, target)
+}
+
+func containerImageOnly(before, after Object, name, source, target string) bool {
 	raw, err := json.Marshal([]Object{before, after})
 	var normalized []Object
 	if err != nil || json.Unmarshal(raw, &normalized) != nil {
@@ -37,7 +42,7 @@ func capacityOnly(before, after Object, source, target string) bool {
 	containers, _ := pod["containers"].([]any)
 	for _, item := range containers {
 		container, _ := item.(Object)
-		if container["name"] == "capacity" && container["image"] == source {
+		if container["name"] == name && container["image"] == source {
 			container["image"] = target
 			return reflect.DeepEqual(normalized[0], normalized[1])
 		}
@@ -63,6 +68,12 @@ func (m Maintenance) inventory(ns string) (map[Resource]Object, []Resource, erro
 			before[r] = item
 			order = append(order, r)
 		} else if r.Kind == "Deployment" {
+			if r.disruptive() && before[r] != nil && !sameResource(before[r], item) {
+				if !strings.HasSuffix(r.Name, "-bridge") || !containerImageOnly(before[r], item, r.Name, m.Source.Images["caddy"], m.Target.Images["caddy"]) {
+					return nil, nil, errors.New("bridge change exceeds the approved image update")
+				}
+				before[r] = item
+			}
 			order = append(order, r)
 		}
 	}
@@ -81,6 +92,9 @@ func (m Maintenance) inventory(ns string) (map[Resource]Object, []Resource, erro
 // PrepareMaintenance runs under the same lease as the backup before stopping
 // writers. Compare the installed release and admission results before downtime.
 func (c *Client) PrepareMaintenance(ctx context.Context, m Maintenance) error {
+	if err := release.MaintenanceTransition(m.Source, m.Target, m.Rollback); err != nil {
+		return err
+	}
 	next, _, err := m.inventory(c.target.Namespace)
 	if err != nil {
 		return err
@@ -114,7 +128,7 @@ func (c *Client) PrepareMaintenance(ctx context.Context, m Maintenance) error {
 		if e != nil {
 			return e
 		}
-		return m.Target.UpgradePath(m.Before.Version, m.Baseline, report)
+		return m.Target.CheckMaintenance(m.Source, m.Baseline, report)
 	}
 	return nil
 }
@@ -156,7 +170,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 		return err
 	}
 	if !m.Rollback {
-		command, err := m.Target.MigrationCommand(m.Baseline)
+		command, err := m.Target.MaintenanceCommand(m.Source, m.Baseline)
 		if err != nil {
 			return err
 		}

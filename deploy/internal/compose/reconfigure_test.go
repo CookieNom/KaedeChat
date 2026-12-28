@@ -404,7 +404,18 @@ func TestApplicationSwitchPreservesInstalledAssets(t *testing.T) {
 	if err != nil || restored.Digest != prior.Digest {
 		t.Fatalf("failed round trip %v", err)
 	}
+	images["caddy"] = "caddy@sha256:" + strings.Repeat("e", 64)
+	if _, err = prior.StageApplication(opt.Images, images); !errors.Is(err, config.ErrMaintenance) {
+		t.Fatal("online edge change accepted", err)
+	}
+	edge, err := prior.StageMaintenance(opt.Images, images)
+	if err != nil || !strings.Contains(string(edge.YAML), images["caddy"]) || edge.auxiliaryDigest != prior.auxiliaryDigest {
+		t.Fatal("maintenance failed to preserve edge assets", err)
+	}
 	images["postgres"] = "postgres@sha256:" + strings.Repeat("c", 64)
+	if _, err = prior.StageMaintenance(opt.Images, images); !errors.Is(err, config.ErrMaintenance) {
+		t.Fatal("storage change accepted", err)
+	}
 	if _, err = prior.StageApplication(opt.Images, images); !errors.Is(err, config.ErrMaintenance) {
 		t.Fatal("infrastructure switch accepted", err)
 	}

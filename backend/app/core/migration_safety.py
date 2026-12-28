@@ -241,6 +241,11 @@ def safe_upgrade(tree: ast.Module) -> bool:
 
 def online_revisions(previous: str | None, files: dict[str, str]) -> list[str]:
     """Return the approved chain or raise with an actionable maintenance reason."""
+    return appended_revisions(previous, files, online=True)
+
+
+def appended_revisions(previous: str | None, files: dict[str, str], *, online: bool) -> list[str]:
+    """Check the same history and ancestry even when downtime is authorized."""
     try:
         baseline = json.loads(previous or "null")
         hashes = json.loads(manifest(files))
@@ -264,7 +269,7 @@ def online_revisions(previous: str | None, files: dict[str, str]) -> list[str]:
                 or not (parent is None or isinstance(parent, str))
             ):
                 raise ValueError("migration history is not a unique linear chain")
-            if path in added and not safe_upgrade(tree):
+            if online and path in added and not safe_upgrade(tree):
                 raise ValueError(f"{Path(path).name} contains operations not proven online-safe")
             revisions[revision] = (parent, path)
         heads = set(revisions) - {parent for parent, _ in revisions.values()}
@@ -305,5 +310,9 @@ def migration_plan(previous: str, directory: Path) -> dict[str, object]:
     try:
         revisions = online_revisions(previous, files)
     except ValueError as error:
-        return report | {"mode": "maintenance", "reason": str(error), "revisions": []}
+        try:
+            revisions = appended_revisions(previous, files, online=False)
+        except ValueError:
+            revisions = []
+        return report | {"mode": "maintenance", "reason": str(error), "revisions": revisions}
     return report | {"mode": "online", "reason": "", "revisions": revisions}

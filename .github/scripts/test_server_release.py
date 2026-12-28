@@ -6,6 +6,7 @@ import tomllib
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
+from unittest.mock import patch
 
 import server_infra
 import server_mirrors
@@ -93,7 +94,7 @@ class ServerReleaseTests(unittest.TestCase):
                 server.safety.manifest(server.safety.sources(server.ROOT)), newline=""
             )
             server.write(previous.with_name("release.json"), {
-                "version": "1.2.3", "migration_sha256": server.digest(previous),
+                "version": "1.2.3", "migration_sha256": server.digest(previous), "queue_protocol": 1,
                 "renderer_sha256": "a" * 64,
             })
             args = SimpleNamespace(
@@ -137,5 +138,13 @@ class ServerReleaseTests(unittest.TestCase):
             metadata = json.loads(previous_manifest.read_text())
             metadata["renderer_sha256"] = release["renderer_sha256"]
             server.write(previous_manifest, metadata)
-            server.assemble(args)
+            source = server.digest(previous_manifest)
+            approvals = root / "maintenance.json"
+            with patch.object(server, "APPROVALS", approvals):
+                server.write(approvals, {"1.2.4": {source: ["wrong"]}})
+                with self.assertRaisesRegex(ValueError, "maintenance chain"):
+                    server.assemble(args)
+                server.write(approvals, {"1.2.4": {source: []}})
+                server.assemble(args)
+            self.assertEqual(json.loads(manifest.read_text())["maintenance_paths"][source]["revisions"], [])
             self.assertEqual(json.loads(manifest.read_text())["minimum_installer"], "1.2.3")

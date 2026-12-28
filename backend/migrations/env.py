@@ -55,12 +55,16 @@ def run_migrations_offline() -> None:
 def do_run_migrations(connection: Connection) -> None:
     options = context.get_x_argument(as_dictionary=True)
     online = options.get("online") == "true"
-    if online:
+    maintenance = options.get("maintenance") == "true"
+    if online and maintenance:
+        raise RuntimeError("Select one migration mode")
+    if online or maintenance:
         # Session lock survives per-revision commits; released on disconnect.
         if not connection.execute(text("SELECT pg_try_advisory_lock(1262572613, 1)")).scalar():
-            raise RuntimeError("Another online migration is running")
-        connection.execute(text("SET lock_timeout = '1s'"))
-        connection.execute(text("SET statement_timeout = '30s'"))
+            raise RuntimeError("Another migration is running")
+        if online:
+            connection.execute(text("SET lock_timeout = '1s'"))
+            connection.execute(text("SET statement_timeout = '30s'"))
         connection.commit()
     context.configure(
         connection=connection,
@@ -70,11 +74,13 @@ def do_run_migrations(connection: Connection) -> None:
         compare_server_default=True,
         include_object=include_object,
     )
-    if online:
+    if online or maintenance:
         approved = set(filter(None, options.get("approved", "").split(",")))
         current = context.get_context().get_current_heads()
         script = ScriptDirectory.from_config(config)
         pending = {r.revision for r in script.iterate_revisions("heads", current)}
+        if maintenance and (len(current) != 1 or pending != approved):
+            raise RuntimeError("Database revision differs from the approved maintenance chain")
         if not pending <= approved:
             raise RuntimeError("Database revision differs from the approved online migration chain")
         connection.commit()

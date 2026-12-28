@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
 // Exercise real Compose service selection and readiness waits without exposing
@@ -113,6 +114,25 @@ services:
 		t.Fatal(err)
 	}
 	failure := errors.New("out of space")
+	for _, checkpoint := range []bool{false, true} {
+		err = p.withWriterHandoff(false, &Receipt{}, nil, func(adapter) error { return nil }, func() error {
+			if checkpoint {
+				return errors.Join(config.ErrRecovery, failure)
+			}
+			return failure
+		})
+		if !errors.Is(err, failure) {
+			t.Fatal(err)
+		}
+		live, e := p.running()
+		slices.Sort(live)
+		if e != nil || (!checkpoint && !slices.Equal(live, active)) || (checkpoint && len(live) != 2) {
+			t.Fatal(checkpoint, live, e)
+		}
+	}
+	if err = p.run("restore", nil, nil, "start", "api", "worker", "limits", "tls", "caddy"); err != nil {
+		t.Fatal(err)
+	}
 	for _, stay := range []bool{false, true} {
 		var receipt Receipt
 		err = p.withStoppedWriters(stay, &receipt, nil, func(adapter) error { return failure })

@@ -237,26 +237,31 @@ func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment,
 	if err != nil {
 		// Once consumers have started, the source can no longer safely
 		// resume. Stop new traffic and consumers, retaining all data.
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
-		defer cancel()
-		var edge, writers []string
-		for _, name := range p.Services {
-			switch name {
-			case "caddy", "limits", "tls":
-				edge = append(edge, name)
-			case "postgres", "garage", "dragonfly", "storage-init", "migrate", "preflight":
-			default:
-				writers = append(writers, name)
-			}
-		}
-		for _, group := range [][]string{edge, writers} {
-			if len(group) > 0 {
-				err = errors.Join(err, p.run(cleanup, "fence failed cutover", append([]string{"stop", "--timeout", "120"}, group...)...))
-			}
-		}
-		return errors.Join(err, config.ErrRecovery)
+		return errors.Join(err, config.ErrRecovery, p.fenceApplication(ctx))
 	}
 	return nil
+}
+
+func (p *Project) fenceApplication(ctx context.Context) error {
+	var err error
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Minute)
+	defer cancel()
+	var edge, writers []string
+	for _, name := range p.Services {
+		switch name {
+		case "caddy", "limits", "tls":
+			edge = append(edge, name)
+		case "postgres", "garage", "dragonfly", "storage-init", "migrate", "preflight":
+		default:
+			writers = append(writers, name)
+		}
+	}
+	for _, group := range [][]string{edge, writers} {
+		if len(group) > 0 {
+			err = errors.Join(err, p.run(cleanup, "fence application", append([]string{"stop", "--timeout", "120"}, group...)...))
+		}
+	}
+	return err
 }
 
 func (p *Project) activate(ctx context.Context, beforeEdge func() error) error {

@@ -29,8 +29,8 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		if resume && (maintenance || auto || !o.yes) {
 			return errors.New("resume requires manual --yes for an interrupted online transition")
 		}
-		if maintenance && (auto || f.cluster == "" || f.platform != "") {
-			return errors.New("maintenance requires manual confirmation and a bundled Production cluster")
+		if maintenance && (auto || f.platform != "") {
+			return errors.New("maintenance requires manual confirmation and bundled storage")
 		}
 		if !maintenance && recipient != "" {
 			return errors.New("--recipient requires --maintenance")
@@ -67,7 +67,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				cmd.PrintErrln("Warning: the installed release or an artifact was withdrawn. Only the verified destination is eligible for installation.")
 			}
 			transition := release.Transition
-			if maintenance || d.Profile == "community" {
+			if maintenance {
+				transition = release.MaintenanceTransition
+			} else if d.Profile == "community" {
 				transition = release.TransitionWithReporterChange
 			}
 			if err = transition(old, next, rollback); err != nil {
@@ -107,13 +109,24 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				target, err := previous.StageApplication(old.Images, next.Images)
+				stage := previous.StageApplication
+				if maintenance {
+					stage = previous.StageMaintenance
+				}
+				target, err := stage(old.Images, next.Images)
 				if err != nil {
 					return err
 				}
 				after.Digest = target.Digest
 				if err = verifyRecovery(after); err != nil {
 					return err
+				}
+				if maintenance {
+					m := compose.Maintenance{Source: old, Target: next, Previous: previous, Desired: target, Before: *d, After: after, Baseline: baseline, Rollback: rollback}
+					if err = backup.MaintainCommunity(ctx, s, o.path, archive, recipient, identity, m); err != nil {
+						return err
+					}
+					return o.report(cmd, s, "Deployed")
 				}
 				if pending != nil {
 					after.Phase = pending.Phase
@@ -192,7 +205,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 	}}
 	f.bind(cmd)
 	cmd.Flags().BoolVar(&resume, "resume", false, "retry the exact interrupted online migration or application switch")
-	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop bundled Production writers and verify a new recovery set before restarting capacity reporters")
+	cmd.Flags().BoolVar(&maintenance, "maintenance", false, "stop writers and verify a fresh recovery set before a reviewed bundled upgrade")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "age recipient for a new maintenance backup")
 	cmd.Flags().StringVar(&from, "from-release", "", "installed release.json with its signed channel and migrations.json")
 	cmd.Flags().StringVar(&archive, "backup", "", "recent recovery set or a new destination with --maintenance")
