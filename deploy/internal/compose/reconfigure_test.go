@@ -476,3 +476,47 @@ func TestResizeCombinedWorker(t *testing.T) {
 		t.Fatal("worker sizing did not reach Compose")
 	}
 }
+
+func TestRepeatDeployRequiresEveryService(t *testing.T) {
+	s, opt := fixture(t)
+	p, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := deployment(p)
+	if err = d.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	t.Setenv("PATH", bin)
+	script := `#!/bin/sh
+case "$*" in
+ *"ps --all --format json"*)
+ echo '{"Service":"api","State":"running","Health":"healthy","Command":"private-marker"}'
+ echo '{"Service":"scheduler","State":"exited"}'
+ echo '{"Service":"caddy","State":"running","Health":"unhealthy"}'
+ echo '{"Service":"scheduler","State":"running","Labels":"com.docker.compose.oneoff=True"}'
+ ;;
+ *) exit 1 ;;
+esac
+`
+	if err = os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	err = p.Install(context.Background(), opt.ConfigPath, d, true)
+	if err == nil || !strings.Contains(err.Error(), "scheduler (0 ready") || !strings.Contains(err.Error(), "caddy (0 ready") || strings.Contains(err.Error(), "private-marker") || strings.Contains(err.Error(), "migrate (") || strings.Contains(err.Error(), "api (") {
+		t.Fatal("incorrect service report", err)
+	}
+}
+func TestCommunityReplicaHealth(t *testing.T) {
+	m := model{Services: map[string]object{"worker": {"scale": 2}, "api": {"healthcheck": object{}}}}
+	data := []byte(`[{"Service":"worker","State":"running"},{"Service":"api","State":"running","Health":"healthy"},{"Service":"worker","State":"running"}]`)
+	if err := m.checkServices(data); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"", "broken", strings.Replace(string(data), "healthy", "starting", 1), strings.Replace(string(data), "running", "restarting", 1)} {
+		if err := m.checkServices([]byte(bad)); err == nil {
+			t.Fatal("accepted incomplete services")
+		}
+	}
+}

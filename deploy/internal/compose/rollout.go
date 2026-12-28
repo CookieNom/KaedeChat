@@ -129,6 +129,9 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 			return errors.New("existing deployment requires upgrade and backup checks")
 		}
 		// Only verify the live application. Never turn a second init into a reset.
+		if err = p.CheckServices(ctx); err != nil {
+			return err
+		}
 		if err = p.run(ctx, "readiness", "exec", "-T", "api", "python", "-c", apiReady); err != nil {
 			return err
 		}

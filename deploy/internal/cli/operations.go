@@ -188,9 +188,13 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		if cluster != "" {
 			return errors.New("Kubernetes target cannot apply to Community")
 		}
-		p, err = compose.Installed(o.path, *d)
+		project, err := compose.Installed(o.path, *d)
 		if err != nil {
 			return err
+		}
+		p = project
+		if err = project.CheckServices(cmd.Context()); err != nil {
+			state.Issues = append(state.Issues, err.Error())
 		}
 	} else if d != nil && cluster != "" {
 		client, err := kubernetes.OpenTarget(cmd.Context(), cluster)
