@@ -165,15 +165,22 @@ func Parse(data []byte) (*Config, error) {
 	if child(doc, "version") == nil {
 		return nil, errors.New("version required")
 	}
+	processes := 1
+	if c.Profile == "production" {
+		processes = 2
+	}
+	for name, pool := range c.Workers {
+		if pool.Concurrency == 0 {
+			pool.Concurrency = processes
+			c.Workers[name] = pool
+		}
+	}
 	if len(c.Workers) == 0 {
 		if c.CombinedWorker.Replicas == 0 {
 			c.CombinedWorker.Replicas = 1
 		}
 		if c.CombinedWorker.Concurrency == 0 {
-			c.CombinedWorker.Concurrency = 1
-			if c.Profile == "production" {
-				c.CombinedWorker.Concurrency = 2
-			}
+			c.CombinedWorker.Concurrency = processes
 		}
 	} else if child(doc, "combined_worker") != nil {
 		return nil, errors.New("choose either combined_worker or named worker pools")

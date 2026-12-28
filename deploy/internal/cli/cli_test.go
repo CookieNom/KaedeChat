@@ -123,6 +123,13 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 			if json.Unmarshal(out.Bytes(), &result) != nil || result.Verified || result.Live || len(result.Services) < 6 {
 				t.Fatal("incorrect offline plan")
 			}
+			if len(result.Workers) != 1 || result.Workers[0].Name != "worker" || result.Workers[0].Replicas != 1 {
+				t.Fatal(result.Workers)
+			}
+			worker := result.Workers[0]
+			if profile == "production" && (worker.Processes != 2 || worker.Requests["cpu"] != "500m" || worker.Limits["memory"] != "4Gi") || profile == "community" && (worker.Processes != 1 || worker.Requests != nil) {
+				t.Fatal(worker)
+			}
 			if (profile == "production") != strings.Contains(result.Warning, "point-in-time recovery") {
 				t.Fatal("incorrect database recovery warning")
 			}

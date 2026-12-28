@@ -8,6 +8,7 @@ import (
 	"os"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
@@ -95,7 +96,45 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 
 const bundledDatabaseWarning = "Bundled PostgreSQL has no continuous WAL archive or point-in-time recovery. Writes since the last backup can be lost. For a new managed installation, review --platform before deploying."
 
+type workerPlan struct {
+	Name      string            `json:"name"`
+	Roles     []string          `json:"roles,omitempty"`
+	Replicas  int               `json:"replicas"`
+	Processes int               `json:"processes_per_replica"`
+	Requests  kubernetes.Object `json:"requests,omitempty"`
+	Limits    kubernetes.Object `json:"limits,omitempty"`
+}
+
+func (p *overview) workers(c *config.Config, items []kubernetes.Object) {
+	pools := map[string]config.Pool{}
+	if len(c.Workers) == 0 {
+		pools["worker"] = c.CombinedWorker
+	}
+	for name, pool := range c.Workers {
+		pools["worker-"+name] = pool
+	}
+	for name, pool := range pools {
+		w := workerPlan{Name: name, Roles: pool.Roles, Replicas: pool.Replicas, Processes: pool.Concurrency}
+		// The managed platform can raise replica counts for availability.
+		for _, item := range items {
+			if item["kind"] != "Deployment" || item["metadata"].(kubernetes.Object)["name"] != name {
+				continue
+			}
+			spec := item["spec"].(kubernetes.Object)
+			w.Replicas = spec["replicas"].(int)
+			pod := spec["template"].(kubernetes.Object)["spec"].(kubernetes.Object)
+			resources := pod["containers"].([]kubernetes.Object)[0]["resources"].(kubernetes.Object)
+			w.Requests, _ = resources["requests"].(kubernetes.Object)
+			w.Limits, _ = resources["limits"].(kubernetes.Object)
+			break
+		}
+		p.Workers = append(p.Workers, w)
+	}
+	sort.Slice(p.Workers, func(i, j int) bool { return p.Workers[i].Name < p.Workers[j].Name })
+}
+
 type overview struct {
+	Workers  []workerPlan        `json:"worker_pools,omitempty"`
 	Warning  string              `json:"warning,omitempty"`
 	Profile  string              `json:"profile"`
 	Revision string              `json:"revision"`
@@ -173,12 +212,14 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			}
 		}
 		plan.Services = p.Services
+		plan.workers(s.Config, nil)
 		return plan, nil
 	}
 	client, items, err := f.kubernetes(ctx, s, images)
 	if err != nil {
 		return plan, err
 	}
+	plan.workers(s.Config, items)
 	for _, item := range items {
 		switch item["kind"] {
 		case "Deployment", "StatefulSet", "Job", "Cluster":
@@ -265,6 +306,22 @@ func (o *options) plan() *cobra.Command {
 			}
 			for _, service := range plan.Services {
 				cmd.Printf("  %s\n", service)
+			}
+			for _, worker := range plan.Workers {
+				roles := strings.Join(worker.Roles, ", ")
+				if roles == "" {
+					roles = "shared queue"
+				}
+				cmd.Printf("  %s (%s)   Replicas %d, processes per replica %d\n", worker.Name, roles, worker.Replicas, worker.Processes)
+				for _, key := range []string{"cpu", "memory", "ephemeral-storage"} {
+					if value, ok := worker.Requests[key]; ok {
+						cmd.Printf("    %s request %v", key, value)
+						if limit, ok := worker.Limits[key]; ok {
+							cmd.Printf(", limit %v", limit)
+						}
+						cmd.Println()
+					}
+				}
 			}
 			for _, change := range plan.Changes {
 				fmt.Fprintf(cmd.OutOrStdout(), "%s %s/%s\n", change.Action, change.Kind, change.Name)
