@@ -85,6 +85,7 @@ from app.api.vendor import router as vendor_router
 from app.api.voice import router as voice_router
 from app.api.webhook_e2ee import router as webhook_e2ee_router
 from app.api.webhooks import router as webhooks_router
+from app.core.capacity import watch_scratch
 from app.core.errors import (
     API_ERROR_RESPONSES,
     apply_response_cache_policy,
@@ -147,6 +148,8 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
             webhook_worker(sessionmaker, redis, settings),
             name="rtc-webhooks",
         )
+        if settings.capacity_protection_enabled:
+            background_tasks.append(asyncio.create_task(watch_scratch(), name="api-scratch"))
         if settings.voice_enabled:
             voice_task = asyncio.create_task(
                 voice_coordinator(redis, sessionmaker, settings),

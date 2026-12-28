@@ -36,6 +36,36 @@ def test_pressure_recovery_requires_contiguous_headroom(tmp_path, monkeypatch):
     assert capacity.measure(tmp_path, 400, row).state == "critical"
 
 
+async def test_api_scratch_recovers_between_sparse_requests(monkeypatch, tmp_path):
+    import asyncio
+
+    now = 100
+    used = SimpleNamespace(f_blocks=10_000, f_frsize=1 << 20, f_bavail=900)
+    conf = settings(capacity_protection_enabled=True)
+    monkeypatch.setattr(capacity, "_scratch", None)
+    monkeypatch.setattr(capacity, "tempfile", SimpleNamespace(gettempdir=lambda: tmp_path))
+    monkeypatch.setattr(capacity, "time", SimpleNamespace(time=lambda: now))
+    monkeypatch.setattr(capacity.os, "statvfs", lambda _: used)
+    requests = []
+
+    async def advance(seconds):
+        nonlocal now
+        end = now + seconds
+        used.f_bavail = 5000
+        for request in (145, 190, 235):
+            if now < request <= end:
+                now = request
+                requests.append(capacity.scratch_paused(conf))
+        now = end
+        if now >= 235:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(capacity, "asyncio", SimpleNamespace(sleep=advance))
+    with pytest.raises(asyncio.CancelledError):
+        await capacity.watch_scratch()
+    assert requests == [True, True, False]
+
+
 async def test_real_measurements_and_independent_pressure(redis_scope, tmp_path, monkeypatch):
     redis, key = redis_scope
     monkeypatch.setattr(capacity, "PREFIX", key + ":")

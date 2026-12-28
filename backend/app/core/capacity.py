@@ -198,6 +198,13 @@ def scratch_reading() -> Reading | None:
         return None
 
 
+async def watch_scratch() -> None:
+    """Keep the recovery window moving even when requests are infrequent."""
+    while True:
+        scratch_reading()
+        await asyncio.sleep(INTERVAL)
+
+
 def scratch_paused(settings: "Settings") -> bool:
     if not getattr(settings, "capacity_protection_enabled", False):
         return False
