@@ -97,16 +97,17 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 const bundledDatabaseWarning = "Bundled PostgreSQL has no continuous WAL archive or point-in-time recovery. Writes since the last backup can be lost. For a new managed installation, review --platform before deploying."
 
 type workerPlan struct {
-	Placement *config.WorkerPlacement `json:"placement,omitempty"`
-	Name      string                  `json:"name"`
-	Roles     []string                `json:"roles,omitempty"`
-	Replicas  int                     `json:"replicas"`
-	Processes int                     `json:"processes_per_replica"`
-	Requests  kubernetes.Object       `json:"requests,omitempty"`
-	Limits    kubernetes.Object       `json:"limits,omitempty"`
+	Credentials []string                `json:"credential_references,omitempty"`
+	Placement   *config.WorkerPlacement `json:"placement,omitempty"`
+	Name        string                  `json:"name"`
+	Roles       []string                `json:"roles,omitempty"`
+	Replicas    int                     `json:"replicas"`
+	Processes   int                     `json:"processes_per_replica"`
+	Requests    kubernetes.Object       `json:"requests,omitempty"`
+	Limits      kubernetes.Object       `json:"limits,omitempty"`
 }
 
-func (p *overview) workers(c *config.Config, items []kubernetes.Object) {
+func (p *overview) workers(c *config.Config, items []kubernetes.Object, access roleSet) {
 	pools := map[string]config.Pool{}
 	if len(c.Workers) == 0 {
 		pools["worker"] = c.CombinedWorker
@@ -116,6 +117,13 @@ func (p *overview) workers(c *config.Config, items []kubernetes.Object) {
 	}
 	for name, pool := range pools {
 		w := workerPlan{Name: name, Placement: pool.Placement, Roles: pool.Roles, Replicas: pool.Replicas, Processes: pool.Concurrency}
+		for key, role := range access {
+			if key == name || strings.HasPrefix(key, "Deployment/"+name+"/") {
+				w.Credentials = append(w.Credentials, role.Credentials...)
+			}
+		}
+		slices.Sort(w.Credentials)
+		w.Credentials = slices.Compact(w.Credentials)
 		// The managed platform can raise replica counts for availability.
 		for _, item := range items {
 			if item["kind"] != "Deployment" || item["metadata"].(kubernetes.Object)["name"] != name {
@@ -211,18 +219,24 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 				return plan, e
 			}
 			for _, name := range roles {
-				plan.Changes = append(plan.Changes, kubernetes.Change{Resource: kubernetes.Resource{Kind: "Service", Name: name}, Action: "recreate"})
+				action := "recreate"
+				if !slices.Contains(previous.Services, name) {
+					action = "start"
+				} else if !slices.Contains(p.Services, name) {
+					action = "retire"
+				}
+				plan.Changes = append(plan.Changes, kubernetes.Change{Resource: kubernetes.Resource{Kind: "Service", Name: name}, Action: action})
 			}
 		}
 		plan.Services = p.Services
-		plan.workers(s.Config, nil)
+		plan.workers(s.Config, nil, composeRoles(p.YAML))
 		return plan, nil
 	}
 	client, items, err := f.kubernetes(ctx, s, images)
 	if err != nil {
 		return plan, err
 	}
-	plan.workers(s.Config, items)
+	plan.workers(s.Config, items, clusterRoles(items))
 	for _, item := range items {
 		switch item["kind"] {
 		case "Deployment", "StatefulSet", "Job", "Cluster":
@@ -325,6 +339,9 @@ func (o *options) plan() *cobra.Command {
 					roles = "shared queue"
 				}
 				cmd.Printf("  %s (%s)   Replicas %d, processes per replica %d\n", worker.Name, roles, worker.Replicas, worker.Processes)
+				if len(worker.Credentials) > 0 {
+					cmd.Printf("    Credential references %s\n", strings.Join(worker.Credentials, ", "))
+				}
 				if placement := worker.Placement; placement != nil {
 					if len(placement.NodeSelector) > 0 {
 						cmd.Printf("    Required node labels %v\n", placement.NodeSelector)

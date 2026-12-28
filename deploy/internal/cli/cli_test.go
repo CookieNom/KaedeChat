@@ -170,6 +170,9 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 				t.Fatal(result.Workers)
 			}
 			worker := result.Workers[0]
+			if len(worker.Credentials) == 0 {
+				t.Fatal("missing worker credential references")
+			}
 			if profile == "production" && (worker.Processes != 2 || worker.Requests["cpu"] != "500m" || worker.Limits["memory"] != "4Gi") || profile == "community" && (worker.Processes != 1 || worker.Requests != nil) {
 				t.Fatal(worker)
 			}

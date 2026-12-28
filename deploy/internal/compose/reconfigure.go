@@ -63,7 +63,7 @@ func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 	if p.Name == "" || p.Name != previous.Name || p.configPath != previous.configPath {
 		return nil, errors.New("settings must target the installed Compose project")
 	}
-	if !slices.Equal(p.Services, previous.Services) || p.auxiliaryDigest != previous.auxiliaryDigest {
+	if p.auxiliaryDigest != previous.auxiliaryDigest {
 		return nil, config.ErrMaintenance
 	}
 	a, err := previous.model()
@@ -87,6 +87,9 @@ func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 	}
 	if err = config.CompatibleSettings(old, next); err != nil {
 		return nil, err
+	}
+	if !slices.Equal(p.Services, previous.Services) {
+		return previewPoolMove(a, b, old.Config, next.Config)
 	}
 	changed := []string{}
 	for _, name := range p.Services {
@@ -184,6 +187,12 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 	if err != nil {
 		return err
 	}
+	moving := !slices.Equal(target.Services, old.Services)
+	if moving && !resume {
+		if err = target.checkPoolNames(ctx, old); err != nil {
+			return err
+		}
+	}
 	if err = target.Check(ctx); err != nil {
 		return err
 	}
@@ -203,10 +212,16 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 	if err = record.Record(path); err != nil {
 		return err
 	}
-	if err = target.applySettings(ctx, changed); err != nil {
+	apply := func(op context.Context, to, from *Project) error {
+		if moving {
+			return to.movePools(op, from)
+		}
+		return to.applySettings(op, changed)
+	}
+	if err = apply(ctx, target, old); err != nil {
 		op, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
 		defer cancel()
-		if recovery := old.applySettings(op, changed); recovery != nil {
+		if recovery := apply(op, old, target); recovery != nil {
 			return errors.Join(err, fmt.Errorf("previous settings recovery failed: %w", recovery))
 		}
 		return config.Restored(err, before.Record(path))

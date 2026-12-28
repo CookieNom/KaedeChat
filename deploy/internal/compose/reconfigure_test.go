@@ -520,3 +520,47 @@ func TestCommunityReplicaHealth(t *testing.T) {
 		}
 	}
 }
+
+func TestFailedPoolHandoverKeepsOriginalConsumers(t *testing.T) {
+	s, opt := fixture(t)
+	old, next := poolProjects(t, s, opt)
+	before := deployment(old)
+	if err := before.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	// Docker sees ready containers for both layouts, but only the original
+	// consumers have reported role leases. Never retire those consumers.
+	script := `#!/bin/sh
+case "$*" in
+ *" ps --all --quiet "*) ;;
+ *" ps --all --format json"*)
+    for name in ` + strings.Join(append(slices.Clone(old.Services), next.newPools(old)...), " ") + `; do
+        printf '{"Service":"%s","State":"running","Health":"healthy"}\n' "$name"
+    done ;;
+ *" worker-status") echo '{"ready":true,"destination_pools":{"bots,email,federation,maintenance,push,safety":1,"animation,chat,image,media,video":1}}' ;;
+ *" stop "*|*" rm "*|*" up "*) echo "$*" >> "$HOME/calls" ;;
+ *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root)
+	t.Setenv("HOME", root)
+	err := next.Reconfigure(context.Background(), *old, deployment(next))
+	if !errors.Is(err, config.ErrRestored) || !strings.Contains(err.Error(), "consumer leases") {
+		t.Fatal(err)
+	}
+	log, e := os.ReadFile(filepath.Join(root, "calls"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	calls := string(log)
+	if strings.Contains(calls, "stop --timeout 120 worker-shared") || strings.Contains(calls, "rm --force worker-shared") || strings.Contains(calls, "scheduler") || !strings.Contains(calls, "rm --force worker-files worker-messages") {
+		t.Fatal("unsafe rollback", calls)
+	}
+	if current, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || current == nil || *current != before {
+		t.Fatal("failed to preserve original deployment", e)
+	}
+}

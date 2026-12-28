@@ -3,6 +3,7 @@ package config
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"reflect"
 	"slices"
 )
@@ -15,11 +16,40 @@ func credential(s *Snapshot, key string) string { return s.Secrets[s.Config.Cred
 // credentials before either renderer permits an online application change.
 func CompatibleSettings(old, next *Snapshot) error {
 	a, b := old.Config, next.Config
-	if a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || b.Profile != a.Profile || a.PublicTLS != b.PublicTLS || !reflect.DeepEqual(a.Scanners, b.Scanners) || len(a.Workers) != len(b.Workers) {
+	if a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || b.Profile != a.Profile || a.PublicTLS != b.PublicTLS || !reflect.DeepEqual(a.Scanners, b.Scanners) {
 		return ErrMaintenance
+	}
+	replacing := len(a.Workers) != len(b.Workers)
+	for name := range a.Workers {
+		if _, ok := b.Workers[name]; !ok {
+			replacing = true
+		}
+	}
+	if replacing {
+		if a.Profile != "community" || len(a.Workers) == 0 || len(b.Workers) == 0 {
+			return ErrMaintenance
+		}
+		// A named split/merge moves consumers, never publishers or streams.
+		roles := func(c *Config) []string {
+			var out []string
+			for _, pool := range c.Workers {
+				out = append(out, pool.Roles...)
+			}
+			slices.Sort(out)
+			return out
+		}
+		if !slices.Equal(roles(a), roles(b)) || !maps.Equal(a.Settings, b.Settings) || !maps.Equal(a.Credentials, b.Credentials) || !maps.Equal(old.Secrets, next.Secrets) || a.BackupRecipient != b.BackupRecipient || a.BackupMinimumFree != b.BackupMinimumFree {
+			return errors.New("move named worker pools separately with the same enabled roles and credentials")
+		}
 	}
 	for pool, v := range a.Workers {
 		w, ok := b.Workers[pool]
+		if replacing && !ok {
+			continue
+		}
+		if replacing && !reflect.DeepEqual(v, w) {
+			return errors.New("use fresh pool names for moved roles and keep other pools unchanged")
+		}
 		if !ok || !slices.Equal(v.Roles, w.Roles) {
 			return errors.New("drain worker roles before changing pool assignments")
 		}

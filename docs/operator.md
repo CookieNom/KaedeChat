@@ -410,7 +410,23 @@ counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
 route means no scheduled delivery was observed in the last 100 seconds.
 
-When changing pools, start the new consumers first. Confirm they can claim
+On Community installations already using named role streams, split or
+merge pools in a separate settings edit. Give **each replacement** a fresh
+name. Keep the same set of enabled roles and leave all other pools and
+settings unchanged. For example, replace `shared` handling `chat` and
+`media` with `messages` handling `chat` and `uploads` handling `media`.
+Keep enough capacity for both layouts. A change to Docker networks,
+including a new outbound network, requires separate maintenance.
+
+Run `kaedectl config save --yes` and review `kaedectl plan` with the
+installed release. Check the credential references and the services marked
+`start` and `retire`. Use `kaedectl deploy --yes` with the same inputs.
+The installer checks worker health and consumer leases before stopping
+and removing old pools. It keeps the scheduler in place. On failure it
+tries the previous assignment first. Use `--resume` with the exact saved
+settings if the operation remains interrupted.
+
+For manual changes, start the new consumers first. Confirm they can claim
 and finish jobs before stopping retiring workers. Run
 `kaede worker-status --require-pool chat,email --require-pool media,image`
 with each destination's exact comma-separated roles. Repeat the flag once per
@@ -622,7 +638,8 @@ edit. Use the same release, cluster and network flags with `kaedectl deploy
 --yes`. The installer compares the previous revision with the new settings,
 runs preflight and restarts affected application services. Keep earlier
 revisions for rollback. Changes to storage, shared internal credentials,
-pool assignments or the deployment target need a separate migration. A failed
+the legacy shared queue or the deployment target need a separate migration.
+See [Worker pools](#worker-pools) for supported pool changes. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 
 If the first Community install stops at `preflight`, correct the settings
