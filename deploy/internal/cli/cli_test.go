@@ -146,3 +146,45 @@ func TestRecoveryExitCodes(t *testing.T) {
 		}
 	}
 }
+
+func TestInstalledFolderRevisionSurvivesMappingChange(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "kaede.yaml")
+	s, err := config.New("production", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	mapping := filepath.Join(root, "roles.json")
+	write := func(revision string) {
+		data := `{"version":1,"cluster_uid":"uid","namespace":"chat","auth":"auth","project_id":"sample","environment":"prod","folder":"/kaede","operator_namespace":"operator","operator_name":"controller","operator_version":"0.11.0","revisions":{"api":"` + revision + `"}}`
+		if err := os.WriteFile(mapping, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("previous")
+	o := options{path: path}
+	f := targetFlags{cluster: "target", infisical: mapping, version: "1.0.0"}
+	if _, _, err = o.previousSettings(&f, s); err != nil {
+		t.Fatal(err)
+	}
+	d := config.Deployment{Infisical: f.mapping, Profile: "production", Revision: s.Revision, Version: f.version}
+	if err = d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	write("replacement")
+	before, old, err := o.previousSettings(&f, s)
+	if err != nil || old == nil || before.Infisical != d.Infisical || !strings.Contains(f.mapping, "replacement") || !strings.Contains(before.Infisical, "previous") {
+		t.Fatal("lost independent folder revisions", err)
+	}
+	f.infisical = ""
+	if _, _, err = o.previousSettings(&f, s); err == nil {
+		t.Fatal("accidental handover")
+	}
+	f.nativeSecrets = true
+	if _, old, err = o.previousSettings(&f, s); err != nil || old == nil || f.mapping != "" {
+		t.Fatal("explicit native handover unavailable", err)
+	}
+}

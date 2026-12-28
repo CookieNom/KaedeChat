@@ -42,6 +42,8 @@ func WithSnapshot(path string, work func(*Snapshot) error) error {
 }
 
 type Deployment struct {
+	// Canonical references only, never authentication material or secret values.
+	Infisical      string `json:"infisical_mapping,omitempty"`
 	Revision       string `json:"revision"`
 	Version        string `json:"version"`
 	Profile        string `json:"profile"`

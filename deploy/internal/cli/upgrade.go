@@ -29,7 +29,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		if resume && (maintenance || auto || !o.yes) {
 			return errors.New("resume requires manual --yes for an interrupted online transition")
 		}
-		if maintenance && (auto || f.cluster == "" || f.platform != "" || f.infisical != "") {
+		if maintenance && (auto || f.cluster == "" || f.platform != "") {
 			return errors.New("maintenance requires manual confirmation and a bundled Production cluster")
 		}
 		if !maintenance && recipient != "" {
@@ -122,6 +122,12 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					return err
 				}
 			} else {
+				if err = f.pinMapping(d); err != nil {
+					return err
+				}
+				if f.mapping != d.Infisical {
+					return errors.New("change Infisical bindings separately from release upgrades")
+				}
 				client, items, err := f.kubernetes(ctx, s, old.Images)
 				if err != nil {
 					return err

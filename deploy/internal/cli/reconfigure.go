@@ -2,7 +2,10 @@ package cli
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+
+	"github.com/spf13/cobra"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -17,10 +20,44 @@ func (f targetFlags) installedVersion() string {
 	return f.version
 }
 
-func (o *options) previousSettings(f targetFlags, s *config.Snapshot) (*config.Deployment, *config.Snapshot, error) {
+func (f *targetFlags) bindHandover(cmd *cobra.Command) {
+	cmd.Flags().BoolVar(&f.nativeSecrets, "native-secrets", false, "explicitly switch a deployed Infisical installation to native Secrets")
+}
+
+func (f *targetFlags) pinMapping(d *config.Deployment) error {
+	f.mapping = ""
+	if f.nativeSecrets {
+		if d == nil || d.Infisical == "" || f.infisical != "" || f.cluster == "" {
+			return errors.New("--native-secrets requires an installed Infisical mapping, a cluster and no --infisical")
+		}
+		return nil
+	}
+	if f.infisical != "" {
+		spec, err := kubernetes.LoadInfisical(f.infisical)
+		if err != nil {
+			return err
+		}
+		raw, err := json.Marshal(spec)
+		if err != nil {
+			return err
+		}
+		f.mapping = string(raw)
+	} else if d != nil && d.Infisical != "" {
+		return errors.New("provide --infisical or request a handover with --native-secrets")
+	}
+	return nil
+}
+
+func (o *options) previousSettings(f *targetFlags, s *config.Snapshot) (*config.Deployment, *config.Snapshot, error) {
 	d, err := config.ReadDeployment(o.path, false)
-	if err != nil || d == nil || s.Revision == d.Revision {
-		return d, nil, err
+	if err != nil {
+		return nil, nil, err
+	}
+	if err = f.pinMapping(d); err != nil {
+		return nil, nil, err
+	}
+	if d == nil || s.Revision == d.Revision && d.Infisical == f.mapping {
+		return d, nil, nil
 	}
 	if d.Profile != s.Config.Profile || d.Version != f.installedVersion() {
 		return nil, nil, errors.New("apply settings separately from release or profile changes")
@@ -42,20 +79,36 @@ func (f targetFlags) community(path string, images map[string]string) compose.Op
 	return compose.Options{ConfigPath: path, Images: images, SubnetPool: f.subnets, PublicTLS: f.publicTLS, EdgePort: f.port, DockerGateway: f.gateway, AllowLocalImages: f.local != ""}
 }
 
-func (f targetFlags) previousInventory(ctx context.Context, s *config.Snapshot, images map[string]string, d *config.Deployment) ([]kubernetes.Object, error) {
+func (f targetFlags) previousInventory(ctx context.Context, desired *kubernetes.Client, s *config.Snapshot, images map[string]string, d *config.Deployment) ([]kubernetes.Object, error) {
+	// A mutable operator file can already describe the next revision.
+	// Pre-mapping records may instead be re-pinned with the original
+	// operator file, but only if it reproduces the exact deployed digest.
+	supplied := f.mapping
+	f.infisical, f.mapping = "", d.Infisical
 	client, items, err := f.kubernetes(ctx, s, images)
 	if err != nil {
 		return nil, err
 	}
 	hash, err := kubernetes.Fingerprint(items)
+	if err == nil && hash != d.Digest && d.Infisical == "" && supplied != "" {
+		f.mapping = supplied
+		client, items, err = f.kubernetes(ctx, s, images)
+		if err != nil {
+			return nil, err
+		}
+		hash, err = kubernetes.Fingerprint(items)
+	}
 	if err != nil || client == nil || client.Identity() != d.Project || hash != d.Digest {
 		return nil, errors.New("previous release inventory mismatch")
+	}
+	if err = desired.PreviousBindings(client); err != nil {
+		return nil, err
 	}
 	return items, nil
 }
 
 func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, f targetFlags, images map[string]string, old *config.Snapshot, items []kubernetes.Object, before, after config.Deployment) error {
-	previous, err := f.previousInventory(ctx, old, images, &before)
+	previous, err := f.previousInventory(ctx, client, old, images, &before)
 	if err != nil {
 		return err
 	}

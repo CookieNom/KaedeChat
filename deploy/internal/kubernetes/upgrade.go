@@ -91,6 +91,15 @@ func (c *Client) migrationReport(ctx context.Context, image string, baseline []b
 	return c.run(ctx, nil, "logs", "job/"+name)
 }
 
+// PreviousBindings keeps the rollback inputs separate from the desired ones.
+func (c *Client) PreviousBindings(previous *Client) error {
+	if previous.target != c.target {
+		return errors.New("credential targets differ")
+	}
+	c.previousBindings = previous.bindings
+	return nil
+}
+
 func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before, after config.Deployment, target *release.Manifest, baseline []byte, rollback bool, journal func(context.Context, config.Deployment) error) error {
 	old, err := index(c.target.Namespace, previous)
 	if err != nil {
@@ -100,12 +109,19 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 	if err != nil {
 		return err
 	}
-	settings := before.Version == after.Version && before.Revision != after.Revision
+	settings := before.Version == after.Version && (before.Revision != after.Revision || before.Infisical != after.Infisical)
 	updates, inputs, err := applicationChanges(old, next, settings)
 	if err != nil {
 		return err
 	}
 	return c.WithLease(ctx, func(op context.Context) error {
+		source := *c
+		if settings {
+			source.bindings = c.previousBindings
+			if err := source.verifyBindings(op, ""); err != nil {
+				return err
+			}
+		}
 		if err := c.verifyBindings(op, ""); err != nil {
 			return err
 		}
@@ -170,8 +186,8 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		if err = journal(op, after); err != nil {
 			return err
 		}
-		apply := func(r Resource, item Object) error {
-			if err := c.verifyBindings(op, r.Name); err != nil {
+		apply := func(bindingClient *Client, r Resource, item Object) error {
+			if err := bindingClient.verifyBindings(op, r.Name); err != nil {
 				return err
 			}
 			if err := c.write(op, "apply", item); err != nil {
@@ -182,7 +198,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		recoverApp := func(applied []Resource, cause error) error {
 			for i := len(applied) - 1; i >= 0; i-- {
 				r := applied[i]
-				if e := apply(r, old[r]); e != nil {
+				if e := apply(&source, r, old[r]); e != nil {
 					return errors.Join(cause, e)
 				}
 			}
@@ -192,7 +208,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 			return config.Restored(cause, journal(op, before))
 		}
 		for i, r := range updates {
-			if err = apply(r, next[r]); err != nil {
+			if err = apply(c, r, next[r]); err != nil {
 				return recoverApp(updates[:i+1], err)
 			}
 		}

@@ -22,6 +22,8 @@ import (
 var installerVersion = "0.0.0"
 
 type targetFlags struct {
+	nativeSecrets                                                              bool
+	mapping                                                                    string
 	subnets, trustedRoot, mirrors                                              string
 	manifest, version, local, cluster, namespace, gateway, platform, infisical string
 	publicTLS                                                                  bool
@@ -103,7 +105,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if d, e := config.ReadDeployment(o.path, false); e != nil {
 		return plan, e
 	} else if adoption.Adopted(d) {
-		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.trustedRoot != "" || f.mirrors != "" || f.platform != "" || f.infisical != "" || d.Revision != s.Revision || s.Modified() {
+		if f.cluster == "" || f.local != "" || f.manifest != "" || f.version != "" || f.trustedRoot != "" || f.mirrors != "" || f.platform != "" || f.infisical != "" || f.nativeSecrets || d.Revision != s.Revision || s.Modified() {
 			return plan, errors.New("use --cluster alone to verify the unchanged adopted release before its first signed upgrade")
 		}
 		c, e := kubernetes.OpenTarget(ctx, f.cluster)
@@ -118,7 +120,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 	if err != nil {
 		return plan, err
 	}
-	before, oldSettings, err := o.previousSettings(f, s)
+	before, oldSettings, err := o.previousSettings(&f, s)
 	if err != nil {
 		return plan, err
 	}
@@ -186,7 +188,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			if e != nil {
 				return plan, e
 			}
-			target := config.Deployment{Revision: s.Revision, Version: f.installedVersion(), Profile: s.Config.Profile, Digest: hash, Phase: "kubernetes", Project: client.Identity()}
+			target := config.Deployment{Revision: s.Revision, Version: f.installedVersion(), Profile: s.Config.Profile, Digest: hash, Infisical: f.mapping, Phase: "kubernetes", Project: client.Identity()}
 			oldHash, e := o.installCheckpoint(nil, target)
 			if e != nil {
 				return plan, e
@@ -199,7 +201,7 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			if installed["inventory"] != before.Digest || installed["revision"] != before.Revision || installed["version"] != before.Version {
 				return plan, errors.New("cluster release differs from local deployment")
 			}
-			previous, e := f.previousInventory(ctx, oldSettings, images, before)
+			previous, e := f.previousInventory(ctx, client, oldSettings, images, before)
 			if e != nil {
 				return plan, e
 			}
@@ -249,6 +251,7 @@ func (o *options) plan() *cobra.Command {
 			return nil
 		}}
 	flags.bind(cmd)
+	flags.bindHandover(cmd)
 	return cmd
 }
 
@@ -312,11 +315,16 @@ func (f targetFlags) kubernetes(ctx context.Context, s *config.Snapshot, images 
 			return nil, nil, err
 		}
 	}
-	if f.infisical != "" {
+	if f.infisical != "" || f.mapping != "" {
 		if client == nil || s.Config.Profile != "production" {
 			return nil, nil, errors.New("Infisical requires a pinned Production --cluster for sync verification")
 		}
-		spec, err := kubernetes.LoadInfisical(f.infisical)
+		var spec kubernetes.Infisical
+		if f.mapping != "" {
+			spec, err = kubernetes.DecodeInfisical([]byte(f.mapping))
+		} else {
+			spec, err = kubernetes.LoadInfisical(f.infisical)
+		}
 		if err != nil {
 			return nil, nil, err
 		}

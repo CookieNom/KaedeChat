@@ -26,7 +26,7 @@ func (o *options) deploy() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			before, oldSettings, err := o.previousSettings(f, s)
+			before, oldSettings, err := o.previousSettings(&f, s)
 			if err != nil {
 				return err
 			}
@@ -46,7 +46,7 @@ func (o *options) deploy() *cobra.Command {
 				if f.local != "" {
 					version = "local"
 				}
-				d := config.Deployment{Revision: s.Revision, Version: version, Profile: s.Config.Profile, Digest: digest, Phase: "kubernetes", Project: client.Identity()}
+				d := config.Deployment{Revision: s.Revision, Version: version, Profile: s.Config.Profile, Digest: digest, Infisical: f.mapping, Phase: "kubernetes", Project: client.Identity()}
 				if oldSettings != nil {
 					if err = o.applySettings(cmd.Context(), client, f, images, oldSettings, items, *before, d); err != nil {
 						return err
@@ -99,6 +99,7 @@ func (o *options) deploy() *cobra.Command {
 		})
 	}}
 	f.bind(cmd)
+	f.bindHandover(cmd)
 	return cmd
 }
 
@@ -127,6 +128,12 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	state.Operation, err = config.ReadDeployment(o.path, true)
 	if err != nil {
 		return err
+	}
+	// Keep operator project and folder names out of status output.
+	for _, record := range []*config.Deployment{state.Deployment, state.Operation} {
+		if record != nil {
+			record.Infisical = ""
+		}
 	}
 	d := state.Deployment
 	state.Pending = d == nil || d.Revision != s.Revision || s.Modified()
@@ -286,7 +293,7 @@ func (o *options) installCheckpoint(before *config.Deployment, target config.Dep
 	}
 	if before == nil && pending.Phase == "kubernetes" && pending.Profile == "production" {
 		old := pending.Digest
-		pending.Digest, pending.Revision = target.Digest, target.Revision
+		pending.Digest, pending.Revision, pending.Infisical = target.Digest, target.Revision, target.Infisical
 		return old, pending.CheckInstall(target)
 	}
 	return "", pending.CheckInstall(target)

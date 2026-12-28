@@ -144,6 +144,39 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 	if _, err = c.BindInfisical(ctx, spec, inventory()); err != nil {
 		t.Fatal("outage destroyed prior sync", err)
 	}
+	prior := c
+	operatorDown = false
+	spec.Revisions["api"] = "next"
+	if _, err = c.Sync(ctx, spec, inventory(), true); err != nil {
+		t.Fatal(err)
+	}
+	_, replacements, err := spec.bind(inventory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, replacement := range replacements {
+		if replacement.status.Role == "api" {
+			secrets[replacement.target] = Object{"metadata": Object{"ownerReferences": []Object{{"apiVersion": syncAPI, "kind": "InfisicalStaticSecret", "controller": true, "name": replacement.target, "uid": replacement.target + "-id"}}}, "data": replacement.expected}
+		}
+	}
+	rotated, err := c.BindInfisical(ctx, spec, inventory())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.PreviousBindings(&prior); err != nil {
+		t.Fatal(err)
+	}
+	source, _ := index("chat", list)
+	destination, _ := index("chat", rotated)
+	updates, _, err := applicationChanges(source, destination, true)
+	if err != nil || len(updates) != 1 || updates[0].Name != "api" {
+		t.Fatal("rotation changed unrelated services", updates, err)
+	}
+	native, _ := index("chat", inventory())
+	if _, inputs, err := applicationChanges(destination, native, true); err != nil || len(inputs) != len(bindings) {
+		t.Fatal("native handover missing inputs", err)
+	}
+	spec.Revisions["api"] = "v1"
 	secrets[b.target]["metadata"] = Object{}
 	if _, err = c.BindInfisical(ctx, spec, inventory()); err == nil {
 		t.Fatal("unmanaged target accepted")

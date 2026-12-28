@@ -51,9 +51,16 @@ var projectID = regexp.MustCompile(`^[a-zA-Z0-9-]{1,128}$`)
 var operatorVersion = regexp.MustCompile(`^v?0\.(1[1-9]|[2-9][0-9])\.[0-9]+$`)
 
 func LoadInfisical(path string) (Infisical, error) {
-	var s Infisical
 	data, err := os.ReadFile(path)
-	if err != nil || infra.Decode(data, &s) != nil {
+	if err != nil {
+		return Infisical{}, errors.New("cannot read Infisical folder mapping")
+	}
+	return DecodeInfisical(data)
+}
+
+func DecodeInfisical(data []byte) (Infisical, error) {
+	var s Infisical
+	if infra.Decode(data, &s) != nil {
 		return s, errors.New("invalid Infisical folder mapping")
 	}
 	return s, s.validate()

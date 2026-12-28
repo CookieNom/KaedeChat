@@ -626,10 +626,22 @@ deployment. Keep the local revision for verification and recovery.
    sync resources. Recheck without `--yes` until every role is ready. The
    command never writes to provider folders or takes over existing Secrets.
    The operator polls every five minutes. Instant updates are disabled.
-4. Pass the same mapping to planning and deployment. Keep that mapping and
-   the pinned folders immutable. An outage leaves synchronized Secrets
-   available. Pending or mismatched targets block new workloads. In-place
-   rotation and handover to native Secrets are currently unsupported.
+4. Pass the mapping to `plan` and `deploy`. Keep both the local revision
+   and the pinned folders. An outage leaves synchronized Secrets available.
+   Pending or mismatched targets block new workloads.
+
+For a compatible service credential rotation, save the new local revision,
+stage new folders for affected roles and repeat steps 3 and 4 with the new
+mapping. Keep the old folders and synchronized Secrets through rollback.
+The deployment record stores the previous mapping without any key material.
+For an older record, first run `plan` and `deploy` with the unchanged mapping
+to record it. To switch back to native Secrets, use `--native-secrets`
+instead of `--infisical MAP.json` on both commands. Verify readiness before
+retiring any old targets.
+
+Change mappings separately from server upgrades. Supply the installed
+mapping for a release change, including bundled database maintenance.
+Internal database, broker and storage key rotation remains separate.
 
 ### Offline server releases
 

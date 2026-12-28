@@ -22,10 +22,11 @@ type Target struct {
 }
 
 type Client struct {
-	admit    func(context.Context, []byte) (admissionResult, error)
-	bindings []binding
-	target   Target
-	run      func(context.Context, []byte, ...string) ([]byte, error)
+	admit            func(context.Context, []byte) (admissionResult, error)
+	bindings         []binding
+	previousBindings []binding
+	target           Target
+	run              func(context.Context, []byte, ...string) ([]byte, error)
 }
 
 var label = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
