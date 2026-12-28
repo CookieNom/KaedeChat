@@ -1178,8 +1178,15 @@ for this stack. Keep `infrastructure.json` for every preview, apply and
 retry. If an ID becomes occupied, reconcile the stack and verify ownership
 before changing the request. Never reassign a clone that may already exist.
 
-Proxmox templates need a working
-QEMU guest agent. If apply succeeds but inventory verification fails, check
+Deleting a guest can remove permissions granted directly on `/vms/<id>`.
+Before reusing a free ID, check the token's effective permissions with
+`GET /api2/json/access/permissions?path=/vms/<id>`. If `VM.Allocate` is
+missing, have the administrator restore the scoped grants for the user
+and its privilege-separated token. A preview can succeed even when the
+clone request will return HTTP 403.
+
+Proxmox templates need a working QEMU guest agent.
+If apply succeeds but inventory verification fails, check
 the agent and assigned addresses on the existing VMs. Preview the same
 stack again. Proxmox previews and applies refresh provider state. Confirm
 that no duplicate clones are planned before approving the new digest.
