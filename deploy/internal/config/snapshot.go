@@ -237,14 +237,19 @@ func makeDir(path string) error {
 
 var revision = regexp.MustCompile("^[a-f0-9]{32}$")
 
-func Open(path string) (*Snapshot, error) {
+func lockInstallation(path string) (func(), error) {
 	root := filepath.Join(filepath.Dir(path), ".kaede")
 	for _, dir := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "revisions")} {
 		if err := check(dir, true); err != nil {
 			return nil, err
 		}
 	}
-	unlock, err := lock(filepath.Join(root, "state", "operation.lock"))
+	return lock(filepath.Join(root, "state", "operation.lock"))
+}
+
+func Open(path string) (*Snapshot, error) {
+	root := filepath.Join(filepath.Dir(path), ".kaede")
+	unlock, err := lockInstallation(path)
 	if err != nil {
 		return nil, err
 	}
@@ -314,6 +319,10 @@ func SavedRevision(path, id string) (*Snapshot, error) {
 }
 
 func readRevision(root, path string, current []byte) (*Snapshot, error) {
+	return readWithRecovery(root, path, current, nil)
+}
+
+func readWithRecovery(root, path string, current []byte, recovery *rootRecovery) (*Snapshot, error) {
 	if !revision.Match(current) {
 		return nil, errors.New("invalid saved revision")
 	}
@@ -354,6 +363,10 @@ func readRevision(root, path string, current []byte) (*Snapshot, error) {
 			return nil, fmt.Errorf("credential reference changed for %s", key)
 		}
 		secret, err := private(filepath.Join(base, "secrets", ref))
+		if recovery != nil && os.IsNotExist(err) && recovery.Credentials[key] != "" {
+			recovery.missing = append(recovery.missing, key)
+			secret, err = []byte(recovery.Credentials[key]), nil
+		}
 		if err != nil || len(secret) == 0 {
 			return nil, fmt.Errorf("missing or unsafe credential for %s", key)
 		}

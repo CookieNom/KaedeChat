@@ -61,14 +61,32 @@ func (o *options) secrets() *cobra.Command {
 			return errors.New("review the saved backup recipient and provide --destination and --yes")
 		}
 		return config.WithSnapshot(o.path, func(s *config.Snapshot) error {
-			if err := s.ExportRoot(dest); err != nil {
+			digest, err := s.ExportRoot(dest)
+			if err != nil {
 				return err
 			}
-			return o.report(cmd, s, "Exported encrypted root material for")
+			return o.recoveryOutput(cmd, map[string]any{"action": "Exported encrypted root material for", "config": o.path, "domain": s.Config.Domain, "profile": s.Config.Profile, "quarantined": len(s.Quarantine), "revision": s.Revision, "sha256": digest})
 		})
 	}}
 	export.Flags().StringVar(&dest, "destination", "", "new file for the encrypted keys")
-	root.AddCommand(export, o.syncSecrets(), o.secretRoles())
+	var identity, digest string
+	recoverRoot := &cobra.Command{Use: "recover-root ARCHIVE", Short: "Verify an offline root export or restore missing keys for the same saved revision", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		if identity == "" || digest == "" || o.dry == o.yes {
+			return errors.New("supply --identity, trusted --sha256 and either --dry-run or --yes on an offline installation copy")
+		}
+		missing, err := config.RecoverRoot(o.path, args[0], identity, digest, o.yes)
+		if err != nil {
+			return err
+		}
+		if missing == nil {
+			missing = []string{}
+		}
+		return o.recoveryOutput(cmd, map[string]any{"verified": true, "missing_before": missing, "restored": o.yes && len(missing) > 0})
+	}}
+	recoverRoot.Flags().BoolVar(&o.dry, "dry-run", false, "verify the export and report missing keys without writing")
+	recoverRoot.Flags().StringVar(&identity, "identity", "", "private offline age identity file")
+	recoverRoot.Flags().StringVar(&digest, "sha256", "", "independently saved SHA-256 from export-root")
+	root.AddCommand(export, recoverRoot, o.syncSecrets(), o.secretRoles())
 	return root
 }
 

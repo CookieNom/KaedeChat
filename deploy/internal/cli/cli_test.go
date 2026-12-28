@@ -196,6 +196,30 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 	}
 }
 
+func TestOfflineRootRecoveryReceipt(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "kaede.yaml")
+	id := filepath.Join(dir, "recovery.key")
+	archive := filepath.Join(dir, "root.age")
+	run := func(args ...string) map[string]any {
+		t.Helper()
+		var out, stderr bytes.Buffer
+		var result map[string]any
+		if Run(append([]string{"--config", path, "--non-interactive", "--output", "json"}, args...), &out, &stderr) != 0 || stderr.Len() != 0 || json.Unmarshal(out.Bytes(), &result) != nil {
+			t.Fatalf("unexpected result for %s %s", args[0], args[1])
+		}
+		return result
+	}
+	run("init", "--domain", "chat.example.org", "--yes")
+	recipient := run("backup", "keygen", id, "--yes")["recipient"].(string)
+	run("config", "set", "backup.recipient", recipient, "--yes")
+	receipt := run("secrets", "export-root", "--destination", archive, "--yes")
+	preview := run("secrets", "recover-root", archive, "--identity", id, "--sha256", receipt["sha256"].(string), "--dry-run")
+	if preview["verified"] != true || preview["restored"] != false || len(preview["missing_before"].([]any)) != 0 {
+		t.Fatal("offline verification should not change the installation")
+	}
+}
+
 func TestRecoveryExitCodes(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kaede.yaml")
 	s, err := config.New("community", "chat.example.org")

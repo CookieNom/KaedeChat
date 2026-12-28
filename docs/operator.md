@@ -773,9 +773,25 @@ replace application or evidence keys with fresh random values on an existing
 instance. These keys protect stored data.
 
 With a saved backup recipient, `kaedectl secrets export-root --destination
-NEW.age --yes` encrypts the application, gateway and safety keys. Protect
-the matching private recovery identity offline. A complete database and
-media backup is still needed for restoration.
+NEW.age --yes` encrypts the application, gateway and safety keys. Save the
+printed revision and SHA-256 separately from the archive. Anyone with the
+public recipient can encrypt a file, so a digest computed after a loss cannot
+authenticate a recovered archive. Protect the private identity offline.
+
+To rehearse recovery, use a private offline copy of `kaede.yaml` and
+`.kaede/` from the exact exported revision. Set `ROOT_SHA256` to the
+independently recorded digest and run from the copy.
+
+```sh
+kaedectl secrets recover-root NEW.age --identity /offline/kaede.agekey --sha256 "$ROOT_SHA256" --dry-run
+```
+
+The preview checks the export and names any missing root credentials.
+Replace `--dry-run` with `--yes` to recreate only those missing files, then
+run `kaedectl config validate`. Recovery refuses conflicting or unsafe
+files, unsaved edits and other missing credentials. If interrupted during
+a write, start from a fresh offline copy. Export again after changing the
+saved revision. Keep full backups for data and whole-installation recovery.
 
 For Production, configure an independently recovered Infisical service
 and a pinned operator with the v1beta1 API. Keep Infisical's own encryption

@@ -28,10 +28,11 @@ func TestRecoveryAndRotation(t *testing.T) {
 		t.Fatal(err)
 	}
 	dest := filepath.Join(dir, "root.age")
-	if err = s.ExportRoot(dest); err != nil {
+	digest, err := s.ExportRoot(dest)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if err = s.ExportRoot(dest); err == nil {
+	if _, err = s.ExportRoot(dest); err == nil {
 		t.Fatal("overwrote root export")
 	}
 	ciphertext, err := ReadPrivate(dest)
@@ -47,6 +48,44 @@ func TestRecoveryAndRotation(t *testing.T) {
 	if err != nil || json.Unmarshal(data, &backup) != nil || backup.Credentials["KAEDE_SECRET_KEY"] != s.Secrets["application_key"] || len(backup.Credentials) != 3 {
 		t.Fatal("wrong root material")
 	}
+	identity := filepath.Join(dir, "identity")
+	if err = atomic(identity, []byte(id.String()+"\n")); err != nil {
+		t.Fatal(err)
+	}
+	base := filepath.Join(dir, ".kaede", "revisions", s.Revision, "secrets")
+	lost := filepath.Join(base, s.Config.Credentials["KAEDE_SECRET_KEY"])
+	if err = os.Remove(lost); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = RecoverRoot(path, dest, identity, "wrong", true); err == nil {
+		t.Fatal("untrusted export accepted")
+	}
+	other := filepath.Join(base, s.Config.Credentials["KAEDE_GATEWAY_SECRET_KEY"])
+	if err = atomic(other, []byte("conflicting")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = RecoverRoot(path, dest, identity, digest, true); err == nil {
+		t.Fatal("conflicting key accepted")
+	}
+	if err = atomic(other, []byte(backup.Credentials["KAEDE_GATEWAY_SECRET_KEY"])); err != nil {
+		t.Fatal(err)
+	}
+	missing, err := RecoverRoot(path, dest, identity, digest, false)
+	if err != nil || len(missing) != 1 || missing[0] != "KAEDE_SECRET_KEY" {
+		t.Fatal("incorrect recovery preview", err)
+	}
+	if _, err = os.Lstat(lost); !os.IsNotExist(err) {
+		t.Fatal("preview wrote a key")
+	}
+	if _, err = RecoverRoot(path, dest, identity, digest, true); err != nil {
+		t.Fatal(err)
+	}
+	if missing, err = RecoverRoot(path, dest, identity, digest, true); err != nil || len(missing) != 0 {
+		t.Fatal("retry changed credentials", err)
+	}
+	if restored, err := Open(path); err != nil || !equal(restored.Secrets, s.Secrets) || restored.Revision != s.Revision {
+		t.Fatal("failed to recover the exact revision", err)
+	}
 	for _, key := range []string{"KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD"} {
 		if _, _, err = s.PrepareSecret(key, "", true); err == nil {
 			t.Fatal("unsafe key rotation")
@@ -59,6 +98,9 @@ func TestRecoveryAndRotation(t *testing.T) {
 	}
 	if err = draft.Save(path); err != nil {
 		t.Fatal(err)
+	}
+	if _, err = RecoverRoot(path, dest, identity, digest, true); err == nil {
+		t.Fatal("old export accepted after revision change")
 	}
 	saved, err := Open(path)
 	if err != nil || saved.Revision == s.Revision || saved.Secrets["kaede_proxy_secret"] != draft.Secrets["kaede_proxy_secret"] || saved.Secrets["application_key"] != s.Secrets["application_key"] {

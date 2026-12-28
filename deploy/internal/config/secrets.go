@@ -1,12 +1,16 @@
 package config
 
 import (
+	"bytes"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 
@@ -84,6 +88,8 @@ func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, Secr
 	return draft, change, nil
 }
 
+var rootKeys = []string{"KAEDE_SECRET_KEY", "KAEDE_GATEWAY_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY"}
+
 type rootMaterial struct {
 	Version     int               `json:"version"`
 	Domain      string            `json:"domain"`
@@ -93,25 +99,25 @@ type rootMaterial struct {
 
 // ExportRoot writes a new age ciphertext using the already saved public
 // recipient. It never accepts an arbitrary destination recipient on the CLI.
-func (s *Snapshot) ExportRoot(dest string) error {
+func (s *Snapshot) ExportRoot(dest string) (string, error) {
 	if s.Modified() || s.Revision == "" {
-		return errors.New("export requires a saved configuration revision")
+		return "", errors.New("export requires a saved configuration revision")
 	}
 	recipient, err := age.ParseX25519Recipient(s.Config.BackupRecipient)
 	if err != nil {
-		return errors.New("configure a public backup recipient before exporting")
+		return "", errors.New("configure a public backup recipient before exporting")
 	}
 	material := rootMaterial{Version: 1, Domain: s.Config.Domain, Revision: s.Revision, Credentials: map[string]string{}}
-	for _, key := range []string{"KAEDE_SECRET_KEY", "KAEDE_GATEWAY_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY"} {
+	for _, key := range rootKeys {
 		value := s.Secrets[s.Config.Credentials[key]]
 		if value == "" {
-			return fmt.Errorf("recover missing %s before exporting", key)
+			return "", fmt.Errorf("recover missing %s before exporting", key)
 		}
 		material.Credentials[key] = value
 	}
 	f, err := CreatePrivate(dest)
 	if err != nil {
-		return errors.New("provide a new private destination for the encrypted recovery keys")
+		return "", errors.New("provide a new private destination for the encrypted recovery keys")
 	}
 	complete := false
 	defer func() {
@@ -120,22 +126,111 @@ func (s *Snapshot) ExportRoot(dest string) error {
 			os.Remove(dest)
 		}
 	}()
-	enc, err := age.Encrypt(f, recipient)
+	digest := sha256.New()
+	enc, err := age.Encrypt(io.MultiWriter(f, digest), recipient)
+	if err != nil {
+		return "", err
+	}
+	if err = json.NewEncoder(enc).Encode(material); err != nil {
+		return "", err
+	}
+	if err = enc.Close(); err != nil {
+		return "", err
+	}
+	if err = f.Sync(); err != nil {
+		return "", err
+	}
+	if err = f.Close(); err != nil {
+		return "", err
+	}
+	complete = true
+	return fmt.Sprintf("%x", digest.Sum(nil)), nil
+}
+
+type rootRecovery struct {
+	rootMaterial
+	missing []string
+}
+
+// RecoverRoot verifies the entire current revision before creating any missing
+// root file. The trusted digest authenticates the export independently of age,
+// since anyone who knows the public recipient can encrypt a replacement.
+func RecoverRoot(path, archive, identity, digest string, apply bool) ([]string, error) {
+	ciphertext, err := private(archive)
+	if err != nil || fmt.Sprintf("%x", sha256.Sum256(ciphertext)) != digest {
+		return nil, errors.New("root export is unavailable or differs from the trusted digest")
+	}
+	raw, err := private(identity)
+	if err != nil {
+		return nil, errors.New("provide the matching private recovery identity")
+	}
+	keys, err := age.ParseIdentities(bytes.NewReader(raw))
+	if err != nil {
+		return nil, errors.New("invalid offline identity")
+	}
+	reader, err := age.Decrypt(bytes.NewReader(ciphertext), keys...)
+	if err != nil {
+		return nil, errors.New("cannot decrypt root export")
+	}
+	plain, err := io.ReadAll(io.LimitReader(reader, 65537))
+	var recovery rootRecovery
+	if err != nil || len(plain) > 65536 || json.Unmarshal(plain, &recovery.rootMaterial) != nil || recovery.Version != 1 || len(recovery.Credentials) != len(rootKeys) {
+		return nil, errors.New("invalid encrypted root material")
+	}
+	unlock, err := lockInstallation(path)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
+	root := filepath.Join(filepath.Dir(path), ".kaede")
+	if _, err := os.Lstat(filepath.Join(root, "state", "pending")); !os.IsNotExist(err) {
+		return nil, errors.New("resolve the interrupted edit before root recovery")
+	}
+	current, err := private(filepath.Join(root, "state", "current"))
+	if err != nil || string(current) != recovery.Revision {
+		return nil, errors.New("root export is for a different revision")
+	}
+	s, err := readWithRecovery(root, path, current, &recovery)
+	if err != nil {
+		return nil, err
+	}
+	if s.Modified() || s.Config.Domain != recovery.Domain || !slices.ContainsFunc(keys, func(key age.Identity) bool {
+		id, ok := key.(*age.X25519Identity)
+		return ok && id.Recipient().String() == s.Config.BackupRecipient
+	}) {
+		return nil, errors.New("root recovery requires the unchanged settings and saved recipient")
+	}
+	for _, key := range rootKeys {
+		value := recovery.Credentials[key]
+		if value == "" || s.Secrets[s.Config.Credentials[key]] != value {
+			return nil, errors.New("root export conflicts with existing credentials")
+		}
+	}
+	sort.Strings(recovery.missing)
+	if apply {
+		for _, key := range recovery.missing {
+			dest := filepath.Join(root, "revisions", s.Revision, "secrets", s.Config.Credentials[key])
+			if err = writeMissingRoot(dest, recovery.Credentials[key]); err != nil {
+				return nil, errors.New("root file creation failed, check the offline copy before retrying")
+			}
+		}
+		if _, err = openLocked(path); err != nil {
+			return nil, err
+		}
+	}
+	return recovery.missing, nil
+}
+
+func writeMissingRoot(path, value string) error {
+	f, err := CreatePrivate(path)
 	if err != nil {
 		return err
 	}
-	if err = json.NewEncoder(enc).Encode(material); err != nil {
-		return err
+	if _, err = f.WriteString(value); err == nil {
+		err = f.Sync()
 	}
-	if err = enc.Close(); err != nil {
-		return err
+	if err = errors.Join(err, f.Close()); err != nil {
+		os.Remove(path)
 	}
-	if err = f.Sync(); err != nil {
-		return err
-	}
-	if err = f.Close(); err != nil {
-		return err
-	}
-	complete = true
-	return nil
+	return err
 }
