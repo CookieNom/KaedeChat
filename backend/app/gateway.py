@@ -872,7 +872,11 @@ async def presence_reaper(redis: Redis, sessionmaker: async_sessionmaker[AsyncSe
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    engine, sessionmaker = create_engine_and_sessionmaker(
+        settings.database_url.get_secret_value(),
+        pool_size=settings.gateway_db_pool_size,
+        max_overflow=settings.gateway_db_max_overflow,
+    )
     try:
         await assert_schema_compatible(engine)
     except Exception:

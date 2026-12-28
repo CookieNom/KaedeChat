@@ -169,6 +169,10 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 			if len(result.Workers) != 1 || result.Workers[0].Name != "worker" || result.Workers[0].Replicas != 1 {
 				t.Fatal(result.Workers)
 			}
+			db := result.Database
+			if db == nil || profile == "production" && (db.WebTotal != 28 || db.WithSurge != 52) || profile == "community" && (db.WebTotal != 30 || db.WithSurge != 30) {
+				t.Fatal("unexpected web pool estimate", db)
+			}
 			worker := result.Workers[0]
 			if len(worker.Credentials) == 0 {
 				t.Fatal("missing worker credential references")

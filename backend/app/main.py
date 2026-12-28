@@ -128,7 +128,11 @@ def safe_trace_id(candidate: str | None) -> str:
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-    engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    engine, sessionmaker = create_engine_and_sessionmaker(
+        settings.database_url.get_secret_value(),
+        pool_size=settings.api_db_pool_size,
+        max_overflow=settings.api_db_max_overflow,
+    )
     redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     snowflake: SnowflakeGenerator | None = None
     voice_task: asyncio.Task[None] | None = None

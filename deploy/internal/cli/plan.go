@@ -108,6 +108,7 @@ type workerPlan struct {
 }
 
 func (p *overview) workers(c *config.Config, items []kubernetes.Object, access roleSet) {
+	p.Database = webConnections(c, items)
 	pools := map[string]config.Pool{}
 	if len(c.Workers) == 0 {
 		pools["worker"] = c.CombinedWorker
@@ -143,6 +144,7 @@ func (p *overview) workers(c *config.Config, items []kubernetes.Object, access r
 }
 
 type overview struct {
+	Database *databasePlan       `json:"postgres_connections,omitempty"`
 	Unsaved  bool                `json:"unsaved_edits,omitempty"`
 	Workers  []workerPlan        `json:"worker_pools,omitempty"`
 	Warning  string              `json:"warning,omitempty"`
@@ -337,6 +339,16 @@ func (o *options) plan() *cobra.Command {
 			}
 			for _, service := range plan.Services {
 				cmd.Printf("  %s\n", service)
+			}
+			if db := plan.Database; db != nil {
+				cmd.Printf("PostgreSQL web pools can use %d connections (%d API processes × %d, %d gateway processes × %d).\n", db.WebTotal, db.APIProcesses, db.APIConnections, db.GatewayProcesses, db.GatewayConnections)
+				if db.WithSurge > db.WebTotal {
+					cmd.Printf("Allow %d with an extra API and gateway pod.\n", db.WithSurge)
+				}
+				cmd.Println("Reserve additional connections for workers, migrations and administration.")
+				if db.WithSurge >= 97 {
+					cmd.Println("Warning: web pools alone could exhaust a default 100-connection PostgreSQL server. Check server limits before deployment.")
+				}
 			}
 			for _, worker := range plan.Workers {
 				roles := strings.Join(worker.Roles, ", ")

@@ -41,6 +41,14 @@ func New(profile, domain string) (*Snapshot, error) {
 		"KAEDE_ENVIRONMENT": "production", "KAEDE_MEDIA_STORAGE_BACKEND": "garage",
 		"KAEDE_MEDIA_S3_REGION": "kaede", "KAEDE_MEDIA_S3_ENDPOINT": "http://garage:3900", "KAEDE_MEDIA_S3_ADDRESSING_STYLE": "path", "KAEDE_MEDIA_S3_CREATE_BUCKETS": "true", "KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media." + domain,
 	}
+	// Only new Production installations opt into smaller per-process pools.
+	// Existing installations retain their previous SQLAlchemy defaults.
+	if profile == "production" {
+		values["KAEDE_API_DB_POOL_SIZE"] = "3"
+		values["KAEDE_API_DB_MAX_OVERFLOW"] = "2"
+		values["KAEDE_GATEWAY_DB_POOL_SIZE"] = "3"
+		values["KAEDE_GATEWAY_DB_MAX_OVERFLOW"] = "1"
+	}
 	if profile == "development" {
 		values["KAEDE_ENVIRONMENT"] = "development"
 	}

@@ -394,6 +394,10 @@ class Settings(PhotoDNASettings):
 
     # Persistence and queues
     database_url: SecretStr
+    api_db_pool_size: int = Field(default=5, ge=1, le=200)
+    api_db_max_overflow: int = Field(default=10, ge=0, le=200)
+    gateway_db_pool_size: int = Field(default=5, ge=1, le=200)
+    gateway_db_max_overflow: int = Field(default=10, ge=0, le=200)
     capacity_protection_enabled: bool = False
     dragonfly_url: SecretStr
 

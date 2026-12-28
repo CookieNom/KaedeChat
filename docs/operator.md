@@ -334,6 +334,31 @@ five-minute timeout limits; the main host stays at 2 MiB. If you raise
 `KAEDE_MEDIA_MAX_ATTACHMENT_BYTES`, raise the media server's
 `client_max_body_size` too.
 
+### PostgreSQL connections
+
+Use `kaedectl plan` to see how many connections the API and gateway pools
+can open. Each process can use its pool size plus overflow. For Kubernetes
+the plan also budgets one additional pod of each during a rollout. Allow
+extra connections for workers, migrations, backups, terminating pods and
+administration. Check `SHOW max_connections` and reserved slots on the
+actual database before increasing process counts.
+
+New Production installations use these settings under `settings` in
+`kaede.yaml`. Existing configurations with no explicit limits retain five
+pooled connections and ten overflow connections per web process.
+
+```yaml
+settings:
+  KAEDE_API_DB_POOL_SIZE: 3
+  KAEDE_API_DB_MAX_OVERFLOW: 2
+  KAEDE_GATEWAY_DB_POOL_SIZE: 3
+  KAEDE_GATEWAY_DB_MAX_OVERFLOW: 1
+```
+
+With four API processes and two gateway processes these limits allow 28
+connections, or 52 with the two extra pods. Lower limits can increase the
+wait for a connection under load. Check request latency after changes.
+
 ### Worker pools
 
 A combined worker can process every role. In a split deployment, each

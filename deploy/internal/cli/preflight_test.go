@@ -88,6 +88,12 @@ func TestBackendPreflight(t *testing.T) {
 					if err != nil {
 						t.Fatal(err)
 					}
+					if profile == "production" && (role == "api" || role == "gateway") {
+						prefix := "KAEDE_" + strings.ToUpper(role) + "_DB_"
+						if env[prefix+"POOL_SIZE"] != "3" || env[prefix+"MAX_OVERFLOW"] != map[string]string{"api": "2", "gateway": "1"}[role] {
+							t.Fatal("missing web pool limits")
+						}
+					}
 					if profile == "turn" && (env["LIVEKIT_TURN_CERT_PATH"] != "/tls/fullchain.pem" || env["LIVEKIT_TURN_KEY_PATH"] != "/tls/privkey.pem") {
 						t.Fatal("preflight missing TURN certificate paths")
 					}
