@@ -284,6 +284,11 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			if e != nil {
 				return plan, e
 			}
+			if config.NamedPoolChange(oldSettings.Config, s.Config) {
+				if err = client.CheckPoolMove(previous, items, before.Infisical, f.mapping); err != nil {
+					return plan, err
+				}
+			}
 			saved = kubernetes.Workloads(previous)
 			items = kubernetes.Workloads(items)
 		} else if installed != nil {

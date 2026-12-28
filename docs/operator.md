@@ -410,8 +410,9 @@ counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
 route means no scheduled delivery was observed in the last 100 seconds.
 
-On Community installations already using named role streams, split or
-merge pools in a separate settings edit. Give **each replacement** a fresh
+On Community and Production installations already using named role streams,
+split or merge pools in a separate settings edit. Production requires native
+Kubernetes Secrets for this operation. Give **each replacement** a fresh
 name. Keep the same set of enabled roles and leave all other pools and
 settings unchanged. For example, replace `shared` handling `chat` and
 `media` with `messages` handling `chat` and `uploads` handling `media`.
@@ -422,8 +423,10 @@ Run `kaedectl config save --yes` and review `kaedectl plan` with the
 installed release. Check the credential references and the services marked
 `start` and `retire`. Use `kaedectl deploy --yes` with the same inputs.
 The installer checks worker health and consumer leases before stopping
-and removing old pools. It keeps the scheduler in place. On failure it
-tries the previous assignment first. Use `--resume` with the exact saved
+and removing old pools. It keeps the scheduler in place. Kubernetes temporarily
+allows both sets of workers through the data services’ ingress policies.
+The installer verifies the final policies after retirement. If the switch
+fails, it tries to restore the previous assignment. Use `--resume` with the exact saved
 settings if the operation remains interrupted.
 
 For manual changes, start the new consumers first. Confirm they can claim

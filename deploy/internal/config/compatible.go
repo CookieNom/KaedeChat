@@ -19,14 +19,9 @@ func CompatibleSettings(old, next *Snapshot) error {
 	if a.Domain != b.Domain || a.ClusterUID != b.ClusterUID || b.Profile != a.Profile || a.PublicTLS != b.PublicTLS || !reflect.DeepEqual(a.Scanners, b.Scanners) {
 		return ErrMaintenance
 	}
-	replacing := len(a.Workers) != len(b.Workers)
-	for name := range a.Workers {
-		if _, ok := b.Workers[name]; !ok {
-			replacing = true
-		}
-	}
+	replacing := NamedPoolChange(a, b)
 	if replacing {
-		if a.Profile != "community" || len(a.Workers) == 0 || len(b.Workers) == 0 {
+		if (a.Profile != "community" && a.Profile != "production") || len(a.Workers) == 0 || len(b.Workers) == 0 {
 			return ErrMaintenance
 		}
 		// A named split/merge moves consumers, never publishers or streams.
@@ -75,4 +70,14 @@ func CompatibleSettings(old, next *Snapshot) error {
 		}
 	}
 	return nil
+}
+
+func NamedPoolChange(a, b *Config) bool {
+	replacing := len(a.Workers) != len(b.Workers)
+	for name := range a.Workers {
+		if _, ok := b.Workers[name]; !ok {
+			replacing = true
+		}
+	}
+	return replacing
 }

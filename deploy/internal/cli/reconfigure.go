@@ -113,7 +113,7 @@ func (f targetFlags) previousInventory(ctx context.Context, path string, desired
 	return config.InstalledInventory(path, d.Digest, items)
 }
 
-func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, f targetFlags, images map[string]string, old *config.Snapshot, items []kubernetes.Object, before, after config.Deployment) error {
+func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, f targetFlags, images map[string]string, old, next *config.Snapshot, items []kubernetes.Object, before, after config.Deployment) error {
 	previous, err := f.previousInventory(ctx, o.path, client, old, images, &before)
 	if err != nil {
 		return err
@@ -123,6 +123,9 @@ func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, 
 	}
 	if err = config.SaveInventory(o.path, before.Digest, previous); err != nil {
 		return err
+	}
+	if config.NamedPoolChange(old.Config, next.Config) {
+		return client.MovePools(ctx, previous, items, old.Config, next.Config, before, after, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
 	}
 	return client.Upgrade(ctx, previous, items, before, after, &release.Manifest{Images: images}, nil, false, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
 }

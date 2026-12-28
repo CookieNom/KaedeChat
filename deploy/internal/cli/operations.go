@@ -68,7 +68,7 @@ func (o *options) deploy() *cobra.Command {
 							return config.ErrRecovery
 						}
 					}
-					if err = o.applySettings(cmd.Context(), client, f, images, oldSettings, items, *before, d); err != nil {
+					if err = o.applySettings(cmd.Context(), client, f, images, oldSettings, s, items, *before, d); err != nil {
 						return err
 					}
 					return o.report(cmd, s, "Deployed")

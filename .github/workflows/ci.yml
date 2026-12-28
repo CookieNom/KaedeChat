@@ -749,9 +749,10 @@ jobs:
           KAEDECTL_TEST_UID=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
           export KAEDECTL_TEST_UID KAEDECTL_TEST_IMAGE=postgres:16.14-alpine
           kubectl create namespace kaedectl-lease-test
+          kubectl create namespace kaedectl-pool-test
           python3 -c 'import sys,dev; dev.import_images(sys.argv[1], [sys.argv[2]])' "$name" "$KAEDECTL_TEST_IMAGE"
           cd deploy
-          go test -count=1 -v -run '^TestDisposable(Lease|Preview|ComponentUpdate|ImageCheck|FailedPreflight)$' ./internal/kubernetes
+          go test -count=1 -v -run '^TestDisposable(Lease|Preview|ComponentUpdate|ImageCheck|FailedPreflight|PoolMove)$' ./internal/kubernetes
       - run: make nginx-check
       - name: Validate media access gate configuration
         run: |

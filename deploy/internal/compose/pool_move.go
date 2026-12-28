@@ -3,7 +3,6 @@ package compose
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"reflect"
@@ -77,21 +76,10 @@ func (p *Project) verifyPools(ctx context.Context) error {
 		return err
 	}
 	raw, err := p.Probe(ctx, "worker-status")
-	var status struct {
-		Ready bool
-		Pools map[string]int `json:"destination_pools"`
+	if err != nil {
+		return err
 	}
-	if err != nil || json.Unmarshal(raw, &status) != nil || !status.Ready {
-		return errors.New("role streams or destination worker leases are not ready")
-	}
-	for name, pool := range snapshot.Config.Workers {
-		roles := slices.Clone(pool.Roles)
-		slices.Sort(roles)
-		if status.Pools[strings.Join(roles, ",")]/max(1, pool.Concurrency) < pool.Replicas {
-			return fmt.Errorf("worker-%s is missing destination consumer leases", name)
-		}
-	}
-	return nil
+	return config.VerifyPoolLeases(snapshot.Config.Workers, raw)
 }
 
 // The reverse path uses the same order. Never remove a consumer until
