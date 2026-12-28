@@ -3,7 +3,6 @@ package render
 
 import (
 	"cmp"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -88,10 +87,7 @@ func Kubernetes(input settings, opt Options) (object, error) {
 	return kubernetes(input, opt, nil)
 }
 func kubernetes(input settings, opt Options, snapshot *cfg.Snapshot) (object, error) {
-	if opt.Setup != nil && (snapshot != nil || opt.Development || opt.Bundled != nil || opt.Images != nil ||
-		fmt.Sprintf("%x", sha256.Sum256([]byte(opt.Setup.Caddyfile))) != "025d4e5d1d64b0b766eb854782f347c2f8fcf3cbdf8ced8d80b71915a351ab0e" ||
-		fmt.Sprintf("%x", sha256.Sum256([]byte(opt.Setup.EnvironmentKeys))) != "61a231c7c2bf27d0e4b8082d36108a0829a3b0b6393990598daac1f1bfa74392" ||
-		fmt.Sprintf("%x", sha256.Sum256([]byte(opt.Setup.Alerts))) != "5a1d9e4ff1c04866fa70137b61c7c7f703af3d084e56eb74113f6c0fc2f42809") {
+	if opt.Setup != nil && (snapshot != nil || opt.Development || opt.Bundled != nil || opt.Images != nil || !opt.Setup.supported()) {
 		return nil, errors.New("unsupported legacy setup assets")
 	}
 	if !namespace.MatchString(opt.Namespace) {

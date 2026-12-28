@@ -71,38 +71,57 @@ func TestSignedHandoffPreservesNonApplicationResources(t *testing.T) {
 	}
 }
 
-func TestPreBranchSetupLayout(t *testing.T) {
-	const rev = "fbbde11f015e510c65fa3a3658d36e51d78f9d18"
-	if exec.Command("git", "cat-file", "-e", rev).Run() != nil {
-		t.Skip("requires pre-branch checkout history")
-	}
-	layout, err := setupLayout(".", rev)
-	if err != nil || layout == nil {
-		t.Fatal("missing pre-branch layout", err)
-	}
-	env, err := exec.Command("git", "show", rev+":deploy/.env.schema").Output()
-	if err != nil {
-		t.Fatal(err)
-	}
-	r := Record{Layout: layout, Environment: env, Release: map[string]string{"frontend": "front:v2", "backend": "back:v1"}, Setup: Setup{StorageSize: "40Gi", StorageClass: "fast", Pull: "test-pull"}}
-	raw, err := json.Marshal(r)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var saved Record
-	if err := json.Unmarshal(raw, &saved); err != nil {
-		t.Fatal(err)
-	}
-	items, err := saved.Items("production")
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Fingerprint of the production fixture from the original Python renderer.
-	if digest, err := kubernetes.Fingerprint(items); err != nil || digest != "596738e8f71a5c49832d6711649725b9b0f28f5565e03b942b96215b467c8f9a" {
-		t.Fatal("legacy resources changed", digest, err)
-	}
-	saved.Layout.Alerts += "extra"
-	if _, err := saved.Items("production"); err == nil {
-		t.Fatal("modified legacy template accepted")
+func TestSetupLayouts(t *testing.T) {
+	// Fingerprints from each original Python renderer and its own schema fixture.
+	for _, tc := range []struct{ rev, base, monitored string }{
+		{"fbbde11f015e510c65fa3a3658d36e51d78f9d18", "596738e8f71a5c49832d6711649725b9b0f28f5565e03b942b96215b467c8f9a", "4e8a3879daf15f9d35f0363d8c5d68301d3ca2b535aeb6a70cb5034cc851dbb3"},
+		{"74cbda8d11056d9b759502cc92162be5a1848e9d", "0b9baa5eb6873c32727ffc8f139108b02936a04756b2e4b01321b616aa00149f", "712efb1b559810be15de480d8f444979d552862833a131a905625b9e228f66e4"},
+	} {
+		t.Run(tc.rev[:8], func(t *testing.T) {
+			rev := tc.rev
+			if exec.Command("git", "cat-file", "-e", rev).Run() != nil {
+				t.Skip("requires pre-branch checkout history")
+			}
+			layout, err := setupLayout(".", rev)
+			if err != nil || layout == nil {
+				t.Fatal("missing pre-branch layout", err)
+			}
+			env, err := exec.Command("git", "show", rev+":deploy/.env.schema").Output()
+			if err != nil {
+				t.Fatal(err)
+			}
+			r := Record{Layout: layout, Environment: env, Release: map[string]string{"frontend": "front:v2", "backend": "back:v1"}, Setup: Setup{StorageSize: "40Gi", StorageClass: "fast", Pull: "test-pull"}}
+			raw, err := json.Marshal(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var saved Record
+			if err := json.Unmarshal(raw, &saved); err != nil {
+				t.Fatal(err)
+			}
+			check := func(want string) {
+				t.Helper()
+				items, err := saved.Items("production")
+				if err != nil {
+					t.Fatal(err)
+				}
+				if digest, err := kubernetes.Fingerprint(items); err != nil || digest != want {
+					t.Fatal("legacy resources changed", digest, err)
+				}
+			}
+			check(tc.base)
+			saved.Environment = append(saved.Environment, []byte("\nKAEDE_OBSERVABILITY_ENABLED=true\nGRAFANA_ADMIN_PASSWORD=fixture-only-0123456789\n")...)
+			check(tc.monitored)
+			saved.Layout.Prometheus = "untrusted"
+			if _, err := saved.Items("production"); err == nil {
+				t.Fatal("modified scrape targets accepted")
+			}
+			saved.Layout.Prometheus = ""
+			check(tc.monitored)
+			saved.Layout.Alerts += "extra"
+			if _, err := saved.Items("production"); err == nil {
+				t.Fatal("modified legacy template accepted")
+			}
+		})
 	}
 }

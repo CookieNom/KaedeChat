@@ -41,3 +41,15 @@ with tempfile.TemporaryDirectory() as tmp:
 		}
 	}
 }
+
+func TestPublicProfilesRejectAmbiguousCredentials(t *testing.T) {
+	for _, raw := range []string{
+		`{"uk":{"provider":"awin","access_token":{"value":"private"}}}`,
+		`{"uk":{"provider":"awin","provider":"private"}}`,
+		`{"uk":{"provider":"awin"},"uk":{"access_token":"private"}}`,
+	} {
+		if PublicProfiles(raw) != "" {
+			t.Fatal("ambiguous affiliate profile exposed to public service")
+		}
+	}
+}

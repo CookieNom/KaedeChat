@@ -21,7 +21,7 @@ def add(options,values,expected):
 for name,values in {
     "production":schema,
     "external":schema|dict(KAEDE_MEDIA_STORAGE_BACKEND="s3",KAEDE_SEARCH_ENABLED="true",KAEDE_SEARCH_URL="https://search.example",KAEDE_VOICE_ENABLED="true",LIVEKIT_TURN_CERT_PATH="",KAEDE_MEDIA_SCAN_ENABLED="false"),
-    "optional":schema|dict(KAEDE_VOICE_ENABLED="true",LIVEKIT_TURN_CERT_PATH="/etc/test.crt",LIVEKIT_TURN_KEY_PATH="/etc/test.key",KAEDE_OBSERVABILITY_ENABLED="true",GRAFANA_ADMIN_PASSWORD="test",KAEDE_SEARCH_ENABLED="true",KAEDE_SEARCH_MASTER_KEY="test",KAEDE_PHOTODNA_ENABLED="true",PHOTODNA_EDGEHASHGENERATOR="/test",KAEDE_VENDOR_DIR="/test/vendor",KAEDE_GATEWAY_WORKERS="7",KAEDE_LEGAL_INSTANCE_NAME="🍁 & café"),
+    "optional":schema|dict(KAEDE_VOICE_ENABLED="true",LIVEKIT_TURN_CERT_PATH="/etc/test.crt",LIVEKIT_TURN_KEY_PATH="/etc/test.key",KAEDE_OBSERVABILITY_ENABLED="true",GRAFANA_ADMIN_PASSWORD="test",KAEDE_SEARCH_ENABLED="true",KAEDE_SEARCH_MASTER_KEY="test",KAEDE_PHOTODNA_ENABLED="true",PHOTODNA_EDGEHASHGENERATOR="/test",KAEDE_VENDOR_DIR="/test/vendor",KAEDE_GATEWAY_WORKERS="7",KAEDE_LEGAL_INSTANCE_NAME="🍁 & café",KAEDE_AFFILIATE_CREDENTIALS=json.dumps({"uk":{"provider":"awin","publisher_id":"123","access_token":"private"},"eu":{"channel_id":"é🍁","password":""}})),
 }.items():
     cfg=dict(namespace=name,image_pull_secret="test-pull",storage_size="40Gi",storage_class="fast")
     opts=dict(Namespace=name,Backend="back:v1",Frontend="front:v2",ImagePullSecret="test-pull",StorageSize="40Gi",StorageClass="fast",EdgePort=int(values["KAEDE_CADDY_HOST_PORT"]),APIPort=int(values["KAEDE_API_HOST_PORT"]))

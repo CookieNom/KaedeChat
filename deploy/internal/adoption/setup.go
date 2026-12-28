@@ -132,7 +132,10 @@ func setupLayout(root, revision string) (*render.SetupLayout, error) {
 	if err != nil {
 		return nil, errors.New("cannot verify legacy renderer")
 	}
-	if fmt.Sprintf("%x", sha256.Sum256([]byte(stack))) != "13fffa04a4cec7afbdf367b7170cf510e9f229b52a9200fa6c55d98cf3cc7491" {
+	switch fmt.Sprintf("%x", sha256.Sum256([]byte(stack))) {
+	case "13fffa04a4cec7afbdf367b7170cf510e9f229b52a9200fa6c55d98cf3cc7491", // fbbde11f
+		"b6c41e11a00da30c5478eb642d9974dab666c0797aadc304eb4fdf46d1d102e8": // 74cbda8d
+	default:
 		return nil, nil
 	}
 	caddy, err := read("Caddyfile")

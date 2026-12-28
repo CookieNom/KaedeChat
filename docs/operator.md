@@ -1834,8 +1834,10 @@ new directory. The first command checks the live namespace, image identities,
 volume bindings, migration files and stored signing identity. It prints the
 inventory fingerprint and credential references without changing workloads.
 
-For the setup layout shipped at `fbbde11f`, the installer saves the
-verified Caddy, alert and environment templates from the original revision.
+For the setup layouts shipped at `fbbde11f` and `74cbda8d`, the installer
+saves the verified Caddy, monitoring and environment templates from the
+original revision. The latter layout includes the public pages service
+and two workers with startup and readiness probes.
 Adoption preserves the existing Caddy and LiveKit images and logging
 behavior. Keep access restricted until you have reviewed the old edge
 configuration. A signed application handoff leaves those components in place.

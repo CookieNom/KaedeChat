@@ -731,6 +731,11 @@ jobs:
         run: |
           make tools kaedectl-dev
           python3 deploy/tests/tilt_graph.py
+      - name: Load both setup.sh baselines for adoption tests
+        run: |
+          git fetch --no-tags --depth=1 origin \
+            fbbde11f015e510c65fa3a3658d36e51d78f9d18 \
+            74cbda8d11056d9b759502cc92162be5a1848e9d
       - name: Check Go deployment compatibility
         env:
           KAEDECTL_TEST_OFFSITE_ROOT: /dev/shm

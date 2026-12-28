@@ -9,6 +9,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	cfg "github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/legacy"
 )
 
 func (r *renderer) asset(path string) string {
@@ -17,9 +18,7 @@ func (r *renderer) asset(path string) string {
 		case "Caddyfile":
 			return r.Setup.Caddyfile
 		case "observability/prometheus.yml":
-			if r.Setup.Prometheus != "" {
-				return r.Setup.Prometheus
-			}
+			return setupPrometheus
 		case "observability/alerts.yml":
 			return r.Setup.Alerts
 		}
@@ -89,7 +88,15 @@ func (r *renderer) application() {
 		}
 		env := w.env
 		if role == "public" {
-			catalog.PublicEnvironment(env, v["KAEDE_GATEWAY_SECRET_KEY"], v["KAEDE_AFFILIATE_CREDENTIALS"])
+			profiles := v["KAEDE_AFFILIATE_CREDENTIALS"]
+			if r.snapshot == nil {
+				catalog.PublicEnvironment(env, v["KAEDE_GATEWAY_SECRET_KEY"], "")
+				if visible := legacy.PublicProfiles(profiles); visible != "" {
+					env["KAEDE_AFFILIATE_CREDENTIALS"] = visible
+				}
+			} else {
+				catalog.PublicEnvironment(env, v["KAEDE_GATEWAY_SECRET_KEY"], profiles)
+			}
 		}
 		if (role == "api" || role == "public") && v["KAEDE_VENDOR_DIR"] != "" {
 			env["KAEDE_VENDOR_DIR"] = "/opt/kaede/extensions"
