@@ -21,7 +21,7 @@ func CompatibleSettings(old, next *Snapshot) error {
 	}
 	replacing := NamedPoolChange(a, b)
 	if replacing {
-		if (a.Profile != "community" && a.Profile != "production") || (len(a.Workers) == 0 && a.Profile != "production") || len(b.Workers) == 0 {
+		if (a.Profile != "community" && a.Profile != "production") || len(b.Workers) == 0 {
 			return ErrMaintenance
 		}
 		// A legacy consumer handles every role, including optional ones.

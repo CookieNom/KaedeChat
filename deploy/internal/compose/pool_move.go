@@ -46,7 +46,7 @@ func previewPoolMove(a, b model, old, next *config.Config) ([]string, error) {
 func (p *Project) newPools(old *Project) []string {
 	var added []string
 	for _, name := range p.Services {
-		if strings.HasPrefix(name, "worker-") && !slices.Contains(old.Services, name) {
+		if (name == "worker" || strings.HasPrefix(name, "worker-")) && !slices.Contains(old.Services, name) {
 			added = append(added, name)
 		}
 	}

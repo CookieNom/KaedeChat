@@ -74,9 +74,6 @@ func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
-	if !reflect.DeepEqual(a.Infrastructure, b.Infrastructure) {
-		return nil, config.ErrMaintenance
-	}
 	old, err := config.SavedRevision(p.configPath, previous.revisionID)
 	if err != nil {
 		return nil, err
@@ -87,6 +84,12 @@ func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 	}
 	if err = config.CompatibleSettings(old, next); err != nil {
 		return nil, err
+	}
+	if len(old.Config.Workers) == 0 && len(next.Config.Workers) > 0 {
+		return previewLegacyMove(a, b, next.Config)
+	}
+	if !reflect.DeepEqual(a.Infrastructure, b.Infrastructure) {
+		return nil, config.ErrMaintenance
 	}
 	if !slices.Equal(p.Services, previous.Services) {
 		return previewPoolMove(a, b, old.Config, next.Config)
@@ -214,12 +217,19 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 	}
 	apply := func(op context.Context, to, from *Project) error {
 		if moving {
+			if slices.Contains(old.Services, "worker") {
+				return to.moveLegacy(op, from, to == old)
+			}
 			return to.movePools(op, from)
 		}
 		return to.applySettings(op, changed)
 	}
 	if err = apply(ctx, target, old); err != nil {
-		op, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Minute)
+		timeout := 10 * time.Minute
+		if moving && slices.Contains(old.Services, "worker") {
+			timeout = 30 * time.Minute
+		}
+		op, cancel := context.WithTimeout(context.WithoutCancel(ctx), timeout)
 		defer cancel()
 		if recovery := apply(op, old, target); recovery != nil {
 			return errors.Join(err, fmt.Errorf("previous settings recovery failed: %w", recovery))

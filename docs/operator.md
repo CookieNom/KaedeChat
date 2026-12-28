@@ -440,9 +440,11 @@ Taskiq uses the same
 `XLEN` and `XPENDING` on each affected stream. Abandoned claims can take ten
 minutes to return. Never trim these streams or add another consumer group.
 
-To move from the default combined worker to named pools on Kubernetes with
-native Secrets, remove `combined_worker` if present and set `workers` in a
-separate edit. Include every role, even for optional features, so queued
+To move from the default combined worker to named pools, remove
+`combined_worker` if present and set `workers` in a separate edit.
+Kubernetes requires native Secrets. On Community, let Docker allocate
+the new outbound networks. Installations with a custom `--subnet-pool`
+need separate maintenance to avoid overlapping the old worker network. Include every role, even for optional features, so queued
 retries have a destination. For example, use the following layout to give
 chat its own capacity.
 
@@ -666,8 +668,8 @@ leave GIF search off. Rerun `kaedectl plan` with the selected release after an
 edit. Use the same release, cluster and network flags with `kaedectl deploy
 --yes`. The installer compares the previous revision with the new settings,
 runs preflight and restarts affected application services. Keep earlier
-revisions for rollback. Changes to storage, shared internal credentials,
-the Community shared queue or the deployment target need a separate migration.
+revisions for rollback. Changes to storage, shared internal credentials
+or the deployment target need a separate migration.
 See [Worker pools](#worker-pools) for supported pool changes. A failed
 rollout leaves the edit pending. Check `kaedectl status` before retrying.
 

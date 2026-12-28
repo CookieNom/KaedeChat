@@ -564,3 +564,50 @@ esac
 		t.Fatal("failed to preserve original deployment", e)
 	}
 }
+
+func TestLegacyMoveFailedSchedulerRestoresConsumers(t *testing.T) {
+	s, opt := fixture(t)
+	old, next := legacyProjects(t, opt, s)
+	before := deployment(old)
+	if err := before.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	root := t.TempDir()
+	script := `#!/bin/sh
+case "$*" in
+ *" ps --all --quiet "*) ;;
+ *" ps --all --format json"*)
+ for name in ` + strings.Join(append(slices.Clone(old.Services), next.newPools(old)...), " ") + `;do
+ printf '{"Service":"%s","State":"running","Health":"healthy"}\n' "$name"
+ done ;;
+ *" worker-status") echo '{"ready":true,"legacy_consumers":1,"scheduler_route":"legacy","streams":{"taskiq":{"entries":1,"pending":1},"taskiq:role:chat":{"entries":0,"pending":0}},"destination_pools":{"chat":1,"animation,background-removal,bots,email,federation,image,maintenance,media,push,safety,search,video,voice":1}}' ;;
+ *" up "*|*" stop "*|*" rm "*) echo "$*" >> "$HOME/calls"
+ case "$*" in *"` + next.File + ` up "*" scheduler") exit 1;; esac ;;
+ *) echo '{}' ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root)
+	t.Setenv("HOME", root)
+	err := next.Reconfigure(context.Background(), *old, deployment(next))
+	if !errors.Is(err, config.ErrRestored) || !strings.Contains(err.Error(), "startup") {
+		t.Fatal(err)
+	}
+	log, e := os.ReadFile(filepath.Join(root, "calls"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	calls := string(log)
+	if strings.Contains(calls, "stop --timeout 120 worker\n") || strings.Contains(calls, "rm --force worker\n") {
+		t.Fatal("retired legacy consumer", calls)
+	}
+	for _, part := range []string{"--no-deps worker-messages worker-others", "--file - up", "--no-deps api gateway", "stop --timeout 120 scheduler", "--no-deps scheduler", "--no-deps worker\n", "--no-deps api gateway", "--no-deps scheduler", "rm --force worker-messages worker-others"} {
+		_, rest, ok := strings.Cut(calls, part)
+		if !ok {
+			t.Fatal("missing rollout step", part, string(log))
+		}
+		calls = rest
+	}
+}

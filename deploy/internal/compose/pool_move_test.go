@@ -55,3 +55,49 @@ func TestPreviewNamedSplitMerge(t *testing.T) {
 		t.Fatal("accepted non-pool service")
 	}
 }
+
+func legacyProjects(t *testing.T, opt Options, s *config.Snapshot) (*Project, *Project) {
+	t.Helper()
+	source, e := Prepare(s, opt)
+	if e != nil {
+		t.Fatal(e)
+	}
+	raw, e := s.Config.YAML()
+	if e != nil {
+		t.Fatal(e)
+	}
+	data := string(raw) + "\nworkers:\n  messages: {roles: [chat], replicas: 1}\n  others: {roles: [bots, maintenance, email, federation, safety, push, media, image, animation, video, voice, search, background-removal], replicas: 1}\n"
+	if e = os.WriteFile(opt.ConfigPath, []byte(data), 0600); e != nil {
+		t.Fatal(e)
+	}
+	draft, e := config.Open(opt.ConfigPath)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = draft.Save(opt.ConfigPath); e != nil {
+		t.Fatal(e)
+	}
+	target, e := Prepare(draft, opt)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return source, target
+}
+
+func TestPreviewLegacyMove(t *testing.T) {
+	s, opt := fixture(t)
+	old, next := legacyProjects(t, opt, s)
+	changes, err := next.PreviewChanges(*old)
+	if err != nil || !slices.Equal(changes, []string{"worker-messages", "worker-others", "api", "gateway", "scheduler", "worker"}) {
+		t.Fatal(changes, err)
+	}
+	if _, err = old.PreviewChanges(*next); err == nil {
+		t.Fatal("unexpected reverse migration")
+	}
+	s, opt = fixture(t)
+	opt.SubnetPool = "10.222.0.0/21"
+	old, next = legacyProjects(t, opt, s)
+	if _, err = next.PreviewChanges(*old); err == nil {
+		t.Fatal("unsafe subnet overlap accepted")
+	}
+}
