@@ -20,6 +20,9 @@ K3S_IMAGE = "rancher/k3s:v1.36.4-k3s1"
 
 
 def import_images(name: str, images: list[str]) -> None:
+    # k3d can report a successful batch after skipping missing tags.
+    # Check the complete local set before sending anything to the node.
+    run(["docker", "image", "inspect", "--format", "{{.Id}}", "--", *images], capture=True)
     for attempt in range(3):
         try:
             # The tools-node importer can lose its shared tarball and still exit zero.
