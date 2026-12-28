@@ -2814,7 +2814,7 @@ async def _video_worker(settings: Settings) -> None:
         await enqueue_best_effort(federation_video_ready, attachment.id)
 
     try:
-        while True:
+        while worker_ready():
             try:
                 if scratch_paused(settings) or not await work_one(factory, settings, notify):
                     await asyncio.sleep(2)

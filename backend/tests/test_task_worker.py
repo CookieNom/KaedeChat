@@ -23,6 +23,13 @@ async def test_ack_only_removes_completed_stream_entry(redis_scope) -> None:
         await first.ack()
         assert [entry["data"] for _, entry in await redis.xrange(stream)] == ["pending", "unread"]
         assert (await redis.xpending(stream, "taskiq"))["pending"] == 1
+        broker.ready_check = lambda: False
+        with pytest.raises(RuntimeError, match="worker lease"):
+            await anext(messages)
+        with pytest.raises(RuntimeError, match="worker lease"):
+            await anext(broker.listen())
+        assert (await redis.xpending(stream, "taskiq"))["pending"] == 1
+        assert await redis.xlen(stream) == 2
     finally:
         await messages.aclose()
         await broker.shutdown()

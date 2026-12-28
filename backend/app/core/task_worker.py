@@ -176,11 +176,18 @@ class WorkerBroker(RedisStreamBroker):
             else:
                 await client.xadd(stream, {b"data": message.message})
 
+    def _require_consumer(self) -> None:
+        # A lost Snowflake lease never becomes valid again. Let the worker
+        # supervisor restart acquisition. Pending entries remain reclaimable.
+        if not self.ready_check():
+            raise RuntimeError("worker lease or video poller unavailable")
+
     async def listen(self) -> AsyncGenerator[AckableMessage, None]:
         if not self.streams:
             # Video-only processes own the PostgreSQL poll loop.
-            await asyncio.Event().wait()
-            return
+            while True:
+                self._require_consumer()
+                await asyncio.sleep(HEARTBEAT_SECONDS)
         # Redis XAUTOCLAIM already claims atomically. An unbounded distributed
         # listener lock can survive a killed worker and prevent all recovery.
         next_claim = 0.0
@@ -192,6 +199,7 @@ class WorkerBroker(RedisStreamBroker):
                     # Walk another page promptly when an idle scan was truncated.
                     next_claim = time.monotonic() + min(15.0, self.idle_timeout / 1000)
                     for stream in self.streams:
+                        self._require_consumer()
                         pending = await client.xautoclaim(
                             stream,
                             self.consumer_group_name,
@@ -202,11 +210,13 @@ class WorkerBroker(RedisStreamBroker):
                         )
                         cursors[stream] = pending[0]
                         for identifier, values in pending[1]:
+                            self._require_consumer()
                             yield AckableMessage(
                                 data=values[b"data"], ack=self._ack_generator(identifier, stream)
                             )
                         if pending[0] != b"0-0":
                             next_claim = 0.0
+                self._require_consumer()
                 batches = await client.xreadgroup(
                     self.consumer_group_name,
                     self.consumer_name,
@@ -216,6 +226,7 @@ class WorkerBroker(RedisStreamBroker):
                 )
                 for stream, entries in batches:
                     for identifier, values in entries:
+                        self._require_consumer()
                         yield AckableMessage(
                             data=values[b"data"], ack=self._ack_generator(identifier, stream)
                         )
