@@ -29,6 +29,8 @@ type checksum struct {
 	SHA256 string `json:"sha256"`
 }
 type Manifest struct {
+	PublicTLS   bool                `json:"public_tls,omitempty"`
+	EdgePort    int                 `json:"edge_port,omitempty"`
 	StayStopped bool                `json:"stay_stopped,omitempty"`
 	Format      int                 `json:"format"`
 	Created     time.Time           `json:"created"`

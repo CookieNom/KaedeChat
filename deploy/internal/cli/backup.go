@@ -148,7 +148,7 @@ func (o *options) restore() *cobra.Command {
 	var management bool
 	var f targetFlags
 	cmd := &cobra.Command{Use: "restore ARCHIVE", Short: "Recover into a new isolated target without cutover", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
-		if !o.yes || sha == "" || identity == "" || f.publicTLS || (f.cluster != "" && (f.subnets != "" || f.gateway != "")) || f.namespace != "" || f.port != 0 {
+		if !o.yes || sha == "" || identity == "" || (f.cluster != "" && (f.subnets != "" || f.gateway != "" || f.publicTLS || f.port != 0)) || f.namespace != "" || (f.publicTLS && f.port != 0) {
 			return errors.New("select a new isolated target, --identity, trusted --sha256, matching release and --yes")
 		}
 		if management {
@@ -191,7 +191,7 @@ func (o *options) restore() *cobra.Command {
 				return err
 			}
 		}
-		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client, source)
+		name, err := backup.Restore(cmd.Context(), args[0], identity, sha, version, compose.Options{PublicTLS: f.publicTLS, EdgePort: f.port, Images: images, ConfigPath: o.path, AllowLocalImages: f.local != "", SubnetPool: f.subnets, DockerGateway: f.gateway}, client, source)
 		if err != nil {
 			return err
 		}

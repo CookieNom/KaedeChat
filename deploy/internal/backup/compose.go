@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -407,11 +408,13 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 		if err != nil {
 			return err
 		}
+		manifest := Manifest{StayStopped: stayStopped, Domain: s.Config.Domain, Deployment: *d}
 		capture := func(p adapter) error {
 			if err = p.transfer("drain", nil, nil); err != nil {
 				return err
 			}
-			receipt, err = publish(destination, recipient, Manifest{StayStopped: stayStopped, Domain: s.Config.Domain, Created: time.Now().UTC(), Deployment: *d}, map[string]producer{
+			manifest.Created = time.Now().UTC()
+			receipt, err = publish(destination, recipient, manifest, map[string]producer{
 				"kaede.yaml": bytesSource(yamlData), "credentials.json": bytesSource(creds),
 				"postgres.dump": func(w io.Writer) error {
 					return p.database(nil, w, "pg_dump", "-U", "kaede", "-d", "kaede", "--format=custom", "--no-owner", "--no-acl")
@@ -473,6 +476,10 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			return errors.New("Production requires --cluster")
 		}
 		target, err := compose.Installed(path, *d)
+		if err != nil {
+			return err
+		}
+		manifest.PublicTLS, manifest.EdgePort, err = target.InstalledEdge()
 		if err != nil {
 			return err
 		}
@@ -660,6 +667,12 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	if err = s.Retarget(profile, uid, ns); err != nil {
 		return "", err
 	}
+	if client == nil {
+		if err = restoreEdge(s, archive.Manifest, opt); err != nil {
+			return "", err
+		}
+		opt.EdgePort = 0
+	}
 	if err = os.Mkdir(parent, 0700); err != nil {
 		return "", err
 	}
@@ -727,4 +740,29 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		return d.Record(opt.ConfigPath)
 	})
 	return projectName, err
+}
+
+func restoreEdge(s *config.Snapshot, m Manifest, opt compose.Options) error {
+	if opt.PublicTLS && opt.EdgePort != 0 {
+		return errors.New("choose public TLS or a loopback port")
+	}
+	tls, port := m.PublicTLS || s.Config.PublicTLS, m.EdgePort
+	if opt.PublicTLS {
+		tls, port = true, 0
+	}
+	if opt.EdgePort != 0 {
+		tls, port = false, opt.EdgePort
+	}
+	if tls && port != 0 || port != 0 && (port < 1024 || port > 65535) {
+		return errors.New("invalid Community recovery listener")
+	}
+	if tls != s.Config.PublicTLS {
+		if err := s.Config.Set("network.public_tls", strconv.FormatBool(tls)); err != nil {
+			return err
+		}
+	}
+	if port != 0 {
+		return s.Config.Set("settings.KAEDE_CADDY_HOST_PORT", strconv.Itoa(port))
+	}
+	return nil
 }

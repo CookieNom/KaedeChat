@@ -54,6 +54,10 @@ func TestReconfigureRejectsUnsafeChanges(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		public, port, edgeErr := project.InstalledEdge()
+		if edgeErr != nil || public != tls || (!public && port != 18081) {
+			t.Fatal("incorrect captured listener", public, port, edgeErr)
+		}
 		err = CheckLayout(opt.ConfigPath, deployment(project), nil, settings{"KAEDE_MEDIA_MAX_ATTACHMENT_BYTES": "123456"})
 		if (err != nil) != tls {
 			t.Fatalf("upload limit check with public TLS %v: %v", tls, err)

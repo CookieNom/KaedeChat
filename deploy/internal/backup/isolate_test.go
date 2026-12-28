@@ -6,9 +6,11 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -97,7 +99,7 @@ func TestIsolatedComposePreservesStagedRelease(t *testing.T) {
 }
 
 func TestCommunityCutover(t *testing.T) {
-	for _, mode := range []string{"changed-before", "changed-after", "slow-scanner", "failed-writer", "success"} {
+	for _, mode := range []string{"changed-before", "changed-after", "slow-scanner", "port-conflict", "failed-writer", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			check := func(e error) {
@@ -112,6 +114,13 @@ func TestCommunityCutover(t *testing.T) {
 			}
 			s, err := config.New("community", "cut.example.org")
 			check(err)
+			listener, err := net.Listen("tcp4", "127.0.0.1:0")
+			check(err)
+			defer listener.Close()
+			check(s.Config.Set("settings.KAEDE_CADDY_HOST_PORT", strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)))
+			if mode != "port-conflict" {
+				check(listener.Close())
+			}
 			check(s.Save(opt.ConfigPath))
 			target, err := compose.Prepare(s, opt)
 			check(err)
@@ -155,7 +164,13 @@ esac
 			check(e)
 			pending, e := config.ReadDeployment(opt.ConfigPath, true)
 			check(e)
-			if mode == "slow-scanner" {
+			if mode == "slow-scanner" || mode == "port-conflict" {
+				if mode == "port-conflict" {
+					check(listener.Close())
+					if err == nil || !strings.Contains(err.Error(), "caddy port") {
+						t.Fatal(err)
+					}
+				}
 				if err == nil || current != nil || pending == nil || *pending != d || bytes.Contains(log, []byte("garage")) || bytes.Contains(log, []byte("worker")) {
 					t.Fatal("premature cutover", err, string(log))
 				}
@@ -163,7 +178,7 @@ esac
 				installed, e := config.ReadDeployment(opt.ConfigPath, false)
 				check(e)
 				if installed == nil || installed.Digest != d.Digest {
-					t.Fatal("scanner retry did not finish")
+					t.Fatal("cutover retry did not finish")
 				}
 				return
 			}
@@ -188,5 +203,24 @@ esac
 				check(e)
 			}
 		})
+	}
+}
+
+func TestRestoreCommunityListener(t *testing.T) {
+	s, err := config.New("community", "test.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = restoreEdge(s, Manifest{PublicTLS: true}, compose.Options{}); err != nil || !s.Config.PublicTLS {
+		t.Fatal("lost TLS", err)
+	}
+	if err = restoreEdge(s, Manifest{PublicTLS: true}, compose.Options{EdgePort: 19876}); err != nil || s.Config.PublicTLS || s.Config.Settings["KAEDE_CADDY_HOST_PORT"] != "19876" {
+		t.Fatal("loopback override", err)
+	}
+	if err = restoreEdge(s, Manifest{EdgePort: 19234}, compose.Options{}); err != nil || s.Config.Settings["KAEDE_CADDY_HOST_PORT"] != "19234" {
+		t.Fatal("lost saved loopback override", err)
+	}
+	if err = restoreEdge(s, Manifest{}, compose.Options{PublicTLS: true}); err != nil || !s.Config.PublicTLS {
+		t.Fatal("legacy TLS override", err)
 	}
 }

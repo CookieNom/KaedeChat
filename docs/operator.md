@@ -1231,6 +1231,11 @@ components. It uses new volumes, verifies the original domain and keys,
 checks stored evidence, reads objects back and compares pending queue counts.
 The restored services stay isolated. External S3 objects are copied to a
 fresh bundled Garage. Allow space for a full local copy of the objects.
+New Community backups remember the deployed HTTPS or loopback listener,
+including command-line overrides. For older archives or a move from
+Kubernetes, choose `restore --public-tls` for built-in HTTPS or
+`restore --edge-port PORT` for a loopback reverse proxy. Restore saves the
+choice for cutover and keeps the listener offline during verification.
 Restore replaces the S3 credentials and public media URL. Before cutover,
 configure DNS, TLS and the proxy for `media.<domain>` and verify downloads.
 No public traffic or federation delivery
@@ -1266,7 +1271,11 @@ public key for older archives.
 
 Only promote the final restore from a signed release. Keep public traffic in
 maintenance. Stop source writers, uploads, federation workers and automatic
-restarts. Confirm the backup contains every accepted write. If the source
+restarts. On a shared host also stop source listeners such as Grafana.
+Community checks loopback port availability before committing to cutover.
+If the check fails, free the port and retry. Docker can still detect a
+conflict on another interface or a privileged port later in startup.
+Confirm the backup contains every accepted write. If the source
 accepted writes after capture, take another backup and restore to a new
 destination. Keep the destination configuration and data unchanged.
 For a planned move, create the final archive with `backup create --stay-stopped`.

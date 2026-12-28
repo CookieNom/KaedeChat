@@ -6,10 +6,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net"
 	"os/exec"
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
+	"syscall"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -216,6 +219,9 @@ func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment,
 	if err := p.start(ctx, "clamav"); err != nil {
 		return stopScanner(err)
 	}
+	if err := p.checkPublishedPorts(); err != nil {
+		return stopScanner(err)
+	}
 	d.Phase = "cutover"
 	if err := d.Record(path); err != nil {
 		return stopScanner(err)
@@ -341,4 +347,44 @@ func (p *Project) PreviewReplicas(ctx context.Context, draft *config.Config) (js
 	}
 	data, err := p.Command(ctx, append([]string{"exec", "-T", "api", "kaede"}, args...)...).Output()
 	return data, err
+}
+
+// Probe generated host bindings just before committing to cutover. Use
+// loopback even for wildcard ports to avoid exposing a test listener.
+// Docker remains authoritative for privileged and non-loopback binds.
+func (p *Project) checkPublishedPorts() error {
+	m, err := p.model()
+	if err != nil {
+		return err
+	}
+	for name, svc := range m.Services {
+		ports, _ := svc["ports"].([]any)
+		for _, published := range ports {
+			mapping, _ := published.(string)
+			spec, protocol, _ := strings.Cut(mapping, "/")
+			port, _, ok := strings.Cut(strings.TrimPrefix(spec, "127.0.0.1:"), ":")
+			if !ok {
+				return errors.New("unknown Compose port mapping")
+			}
+			address := net.JoinHostPort("127.0.0.1", port)
+			if protocol == "udp" {
+				conn, e := net.ListenPacket("udp4", address)
+				err = e
+				if e == nil {
+					defer conn.Close()
+				}
+			} else {
+				protocol = "tcp"
+				listener, e := net.Listen("tcp4", address)
+				err = e
+				if e == nil {
+					defer listener.Close()
+				}
+			}
+			if err != nil && !((port == "80" || port == "443") && errors.Is(err, syscall.EACCES)) {
+				return fmt.Errorf("cannot reserve %s port %s/%s, release the source listener before retrying cutover: %w", name, port, protocol, err)
+			}
+		}
+	}
+	return nil
 }

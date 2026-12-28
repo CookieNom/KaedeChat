@@ -89,3 +89,23 @@ func (b *builder) edge() {
 	}
 	b.network(caddy, networks...)
 }
+
+// InstalledEdge reads the immutable model, including overrides supplied only
+// on the original deploy command line.
+func (p *Project) InstalledEdge() (bool, int, error) {
+	m, err := p.model()
+	if err != nil {
+		return false, 0, err
+	}
+	ports, _ := m.Services["caddy"]["ports"].([]any)
+	if m.Services["tls"] != nil && m.Services["limits"] != nil && len(ports) == 0 {
+		return true, 0, nil
+	}
+	if m.Services["tls"] == nil && len(ports) == 1 {
+		var port int
+		if n, _ := fmt.Sscanf(fmt.Sprint(ports[0]), "127.0.0.1:%d:80", &port); n == 1 && port >= 1024 && port <= 65535 && ports[0] == fmt.Sprintf("127.0.0.1:%d:80", port) {
+			return false, port, nil
+		}
+	}
+	return false, 0, errors.New("unknown installed Community edge layout")
+}
