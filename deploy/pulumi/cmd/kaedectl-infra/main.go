@@ -9,7 +9,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"os/signal"
 	"path/filepath"
@@ -132,20 +131,7 @@ func execute(ctx context.Context) error {
 		return err
 	}
 	backend := os.Getenv("PULUMI_BACKEND_URL")
-	u, err := url.Parse(backend)
-	if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-		return invalid
-	}
-	switch u.Scheme {
-	case "file":
-		if !filepath.IsAbs(u.Path) || u.Host != "" {
-			return invalid
-		}
-	case "s3", "https":
-		if u.Host == "" {
-			return invalid
-		}
-	default:
+	if !infra.ValidBackend(backend) {
 		return invalid
 	}
 	cli, err := auto.NewPulumiCommand(&auto.PulumiCommandOptions{Root: root})

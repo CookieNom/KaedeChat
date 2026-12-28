@@ -1000,7 +1000,21 @@ The helper starts with an empty home directory. Use explicit credential
 paths such as `AWS_SHARED_CREDENTIALS_FILE` and `OS_CLIENT_CONFIG_FILE` or
 the selected provider's environment credentials. Set
 `PULUMI_CONFIG_PASSPHRASE_FILE` for passphrase-backed state. S3 backends
-also receive AWS credentials. Use `SSH_AUTH_SOCK` for host bootstrap.
+also receive AWS credentials. For S3-compatible state storage, specify an
+HTTPS endpoint trusted by the operator machine, the region and path style
+in the backend URL. For example, with a separate Garage installation,
+
+```sh
+export PULUMI_BACKEND_URL='s3://kaede-state/test?endpoint=https%3A%2F%2Fobjects.example.org&region=garage&s3ForcePathStyle=true'
+```
+
+Keep credentials outside the URL. The helper accepts only `endpoint`,
+`region` and `s3ForcePathStyle` as S3 query options. Use the same URL for
+preview and apply. The state backend and AWS provisioning share the AWS
+credential environment. If they need different keys, use a separate
+backend such as Pulumi Cloud or an independently backed-up file store.
+
+Use `SSH_AUTH_SOCK` for host bootstrap.
 Provision one IPv4 address per new VM. Proxmox templates need a working
 QEMU guest agent. If apply succeeds but inventory verification fails, check
 the agent and assigned addresses on the existing VMs. Preview the same

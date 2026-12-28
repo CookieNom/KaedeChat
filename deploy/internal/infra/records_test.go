@@ -272,6 +272,7 @@ func TestExistingCluster(t *testing.T) {
 	}
 }
 func TestRejectUnverifiedHelper(t *testing.T) {
+	t.Setenv("PULUMI_BACKEND_URL", "s3://test-state?region=garage&s3ForcePathStyle=true")
 	for _, data := range []string{`{"request":{},"Request":{}}`, `{"request":{"provider":"aws","provider":"hcloud"}}`, `{"provider_token":"fake"}`, `{} {}`} {
 		if err := Decode([]byte(data), new(Input)); err == nil {
 			t.Fatal("ambiguous input accepted")

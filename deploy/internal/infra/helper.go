@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -40,6 +41,57 @@ func Assets(r Request) map[string]string {
 	}
 	return assets
 }
+
+// ValidBackend limits backend options to non-secret settings for the selected
+// store. Never pass custom storage endpoints to cloud resource providers.
+func ValidBackend(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.User != nil || u.Opaque != "" || strings.Contains(raw, "#") || !strings.HasPrefix(raw, u.Scheme+":") {
+		return false
+	}
+	switch u.Scheme {
+	case "file":
+		return filepath.IsAbs(u.Path) && u.Host == "" && u.RawQuery == ""
+	case "https":
+		return u.Hostname() != "" && u.RawQuery == ""
+	case "s3":
+		if !name.MatchString(u.Host) {
+			return false
+		}
+	default:
+		return false
+	}
+	options, err := url.ParseQuery(u.RawQuery)
+	if err != nil {
+		return false
+	}
+	for key, values := range options {
+		if len(values) != 1 {
+			return false
+		}
+		value := values[0]
+		switch key {
+		case "endpoint":
+			endpoint, err := url.Parse(value)
+			if err != nil || endpoint.Scheme != "https" || endpoint.Hostname() == "" || endpoint.User != nil ||
+				(endpoint.Path != "" && endpoint.Path != "/") || strings.ContainsAny(value, "?#") {
+				return false
+			}
+		case "region":
+			if !name.MatchString(value) {
+				return false
+			}
+		case "s3ForcePathStyle":
+			if value != "true" && value != "false" {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (Report, error) {
 	var result Report
 	check, err := run.Input.Review()
@@ -48,6 +100,9 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 	}
 	if len(check.Blockers) != 0 || run.Input.Request.Stage == "inspect" || run.Release != m.Version {
 		return result, errors.New("resolve infrastructure preflight before executing a project")
+	}
+	if !ValidBackend(os.Getenv("PULUMI_BACKEND_URL")) {
+		return result, errors.New("select a file, HTTPS or S3 PULUMI_BACKEND_URL with supported options and no embedded credentials")
 	}
 	dir, err := os.MkdirTemp("", "kaedectl-infra-*")
 	if err != nil {

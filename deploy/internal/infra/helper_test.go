@@ -40,3 +40,25 @@ func TestHelperCredentialScope(t *testing.T) {
 		}
 	}
 }
+
+func TestBackendOptions(t *testing.T) {
+	for _, raw := range []string{
+		"https://api.pulumi.com", "s3://state-bucket/project",
+		"s3://state-bucket/project?endpoint=https%3A%2F%2Fobjects.example.org%3A8443&region=garage&s3ForcePathStyle=true",
+	} {
+		if !ValidBackend(raw) {
+			t.Fatalf("rejected %s", raw)
+		}
+	}
+	for _, raw := range []string{
+		"s3://state?endpoint=http://objects.example.org", "s3://state?endpoint=https://user:pass@objects.example.org",
+		"s3://state?endpoint=https://objects.example.org%3Ftoken=example",
+		"s3://state?endpoint=https://one&endpoint=https://two", "s3://state?region=us-east-1&region=garage",
+		"s3://state?s3ForcePathStyle=yes", "s3://state?profile=other", "s3://state?region=bad%zz",
+		"https://api.pulumi.com?region=garage", "file:///tmp/state?region=garage", "s3://user@state",
+	} {
+		if ValidBackend(raw) {
+			t.Fatalf("accepted %s", raw)
+		}
+	}
+}
