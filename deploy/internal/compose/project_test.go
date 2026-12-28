@@ -184,6 +184,8 @@ func TestComposeConfig(t *testing.T) {
 				Name     string
 				Services map[string]struct {
 					Init        bool
+					Memory      string `json:"mem_limit"`
+					Tmpfs       []string
 					Ports       []any
 					Environment settings
 					Secrets     []object
@@ -192,6 +194,12 @@ func TestComposeConfig(t *testing.T) {
 			}
 			if err = json.Unmarshal(out, &result); err != nil {
 				t.Fatal(err)
+			}
+			for _, name := range []string{"api", "worker"} {
+				svc := result.Services[name]
+				if svc.Memory != "4294967296" || len(svc.Tmpfs) != 1 || !strings.Contains(svc.Tmpfs[0], "size=2g") {
+					t.Fatalf("unexpected %s limits %q %v", name, svc.Memory, svc.Tmpfs)
+				}
 			}
 			probe := result.Services["capacity"]
 			if mode == "full" {

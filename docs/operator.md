@@ -426,6 +426,16 @@ are one replica with one process for Community and two processes for
 Production. Account for database connections, memory and scratch space
 across all processes.
 
+Community caps the API container and each worker container at 4 GiB
+of memory, including up to 2 GiB of RAM-backed `/tmp` space. All processes
+in one container share both limits. Other backend containers have a
+512 MiB temporary directory. With one API and one worker, allow for up
+to 8 GiB combined plus the OS, PostgreSQL, antivirus, storage and other
+services. These limits do not reserve host memory. Check `docker stats`
+during concurrent uploads and transcodes before adding workers. If
+temporary space runs low, reduce concurrency or separate video jobs
+into their own worker pool.
+
 On Kubernetes, add a `resources` block under `combined_worker` or any
 `workers.<name>` pool to reserve resources and cap usage per replica.
 For example, the following reserves half a CPU, 1 GiB of memory and

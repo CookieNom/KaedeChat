@@ -89,7 +89,14 @@ func (b *builder) app(name, role string, pool config.Pool) {
 	// unprivileged with that identity rather than making credential files public.
 	svc["user"] = runtimeUser()
 	svc["read_only"] = true
-	svc["tmpfs"] = []string{"/tmp:rw,nosuid,nodev,mode=1777"}
+	// Linux charges tmpfs pages to the container. Bound scratch separately
+	// so a full spool still leaves memory for the process to report it.
+	scratch := "512m"
+	if role == "api" || role == "worker" {
+		scratch = "2g"
+		svc["mem_limit"] = "4g"
+	}
+	svc["tmpfs"] = []string{"/tmp:rw,nosuid,nodev,mode=1777,size=" + scratch}
 	svc["security_opt"] = []string{"no-new-privileges:true"}
 	svc["cap_drop"] = []string{"ALL"}
 	svc["init"] = true
