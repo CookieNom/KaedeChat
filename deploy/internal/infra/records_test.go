@@ -147,6 +147,17 @@ func TestProxmoxSizing(t *testing.T) {
 		func(i *Input) { i.Request.Proxmox = nil },
 		func(i *Input) { i.Request.Resources[0].VMID = 0 },
 		func(i *Input) { i.Request.Resources[0].VMID = 101 },
+		func(i *Input) { i.Request.Resources[0].MACAddress = "00:00:00:00:00:00" },
+		func(i *Input) { i.Request.Resources[0].MACAddress = "01:00:00:00:00:01" },
+		func(i *Input) { i.Request.Resources[0].MACAddress = "02:00:00:00:00:01:02:03" },
+		func(i *Input) {
+			i.Request.Resources[0].MACAddress = "02:00:00:00:00:af"
+			n := host(t, 1)
+			n.VMID = 202
+			n.MACAddress = "02:00:00:00:00:AF"
+			n.Roles = []string{"agent"}
+			i.Request.Resources = append(i.Request.Resources, n)
+		},
 		func(i *Input) { n := host(t, 1); n.VMID = 201; i.Request.Resources = append(i.Request.Resources, n) },
 		func(i *Input) { i.Request.Proxmox.Cores = 0 },
 		func(i *Input) { i.Request.Proxmox.MemoryMiB = -1 },

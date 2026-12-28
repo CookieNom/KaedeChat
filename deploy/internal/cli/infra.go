@@ -30,7 +30,7 @@ func (o *options) provider() *cobra.Command {
 }
 func (o *options) infra() *cobra.Command {
 	parent := &cobra.Command{Use: "infra", Short: "Review and provision infrastructure independently of applications"}
-	parent.AddCommand(o.k3sBackup(), o.k3sUnpack(), o.imagePolicy(), o.network(), o.discover(), o.component(false), o.component(true))
+	parent.AddCommand(interruptible(assignVMIDs()), o.k3sBackup(), o.k3sUnpack(), o.imagePolicy(), o.network(), o.discover(), o.component(false), o.component(true))
 	for _, action := range []string{"plan", "apply"} {
 		var file, bundle, manifest, version, approval, trustRoot string
 		var live bool
@@ -119,4 +119,47 @@ func verifyInfraRelease(ctx context.Context, manifest, version, bundle, root str
 		}
 	}
 	return release.Verify(ctx, manifest, version, release.Policy{Installer: installerVersion, TrustedRoot: root})
+}
+
+func assignVMIDs() *cobra.Command {
+	var file, out string
+	cmd := &cobra.Command{Use: "assign-vm-ids", Short: "Save an initial Proxmox request with missing VM IDs filled in", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+		if file == "" || out == "" {
+			return errors.New("provide --input and a new --out file")
+		}
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		var in infra.Input
+		if err = infra.Decode(raw, &in); err != nil {
+			return err
+		}
+		resolved, err := in.AssignVMIDs(cmd.Context())
+		if err != nil {
+			return err
+		}
+		data, err := json.MarshalIndent(resolved, "", "  ")
+		if err != nil {
+			return err
+		}
+		f, err := os.OpenFile(out, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		_, err = f.Write(append(data, '\n'))
+		if err == nil {
+			err = f.Sync()
+		}
+		if e := f.Close(); err == nil {
+			err = e
+		}
+		if err != nil {
+			os.Remove(out)
+		}
+		return err
+	}}
+	cmd.Flags().StringVar(&file, "input", "", "Proxmox provisioning request")
+	cmd.Flags().StringVar(&out, "out", "", "new request to reuse for planning, applying and retries")
+	return cmd
 }

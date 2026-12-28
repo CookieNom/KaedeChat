@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/netip"
 	"path/filepath"
 	"regexp"
@@ -52,6 +53,7 @@ func Lookup(id string) (Provider, bool) {
 }
 
 type Node struct {
+	MACAddress string   `json:"mac_address,omitempty"`
 	VMID       int      `json:"vm_id,omitempty"`
 	SSHAddress string   `json:"ssh_address,omitempty"`
 	Name       string   `json:"name"`
@@ -493,8 +495,8 @@ func (r Request) provision() error {
 		return err
 	}
 	for _, n := range r.Resources {
-		if r.Provider != "proxmoxve" && n.VMID != 0 {
-			return errors.New("vm_id requires Proxmox")
+		if r.Provider != "proxmoxve" && (n.VMID != 0 || n.MACAddress != "") {
+			return errors.New("vm_id and mac_address require Proxmox")
 		}
 		if len(n.Addresses) != 1 || !netip.MustParseAddr(n.Addresses[0]).Is4() {
 			return errors.New("provisioning requires one IPv4 address per node")
@@ -569,11 +571,19 @@ func (r Request) provision() error {
 			return errors.New("request.gateway must be an IPv4 address inside the Proxmox subnet")
 		}
 		ids := map[int]bool{}
+		macs := map[string]bool{}
 		for _, node := range r.Resources {
 			if node.VMID < 100 || node.VMID > 999999999 || ids[node.VMID] || strconv.Itoa(node.VMID) == r.Image {
 				return errors.New("assign each Proxmox resource a unique vm_id from 100 to 999999999 distinct from the template")
 			}
 			ids[node.VMID] = true
+			if node.MACAddress != "" {
+				mac, err := net.ParseMAC(node.MACAddress)
+				if err != nil || len(mac) != 6 || !strings.EqualFold(mac.String(), node.MACAddress) || mac[0]&1 != 0 || mac.String() == "00:00:00:00:00:00" || macs[mac.String()] {
+					return errors.New("provide unique colon-separated unicast Ethernet addresses in mac_address")
+				}
+				macs[mac.String()] = true
+			}
 
 			if node.Addresses[0] == r.Gateway || !subnet.Contains(netip.MustParseAddr(node.Addresses[0])) {
 				return errors.New("use a Proxmox node address inside the subnet distinct from request.gateway")

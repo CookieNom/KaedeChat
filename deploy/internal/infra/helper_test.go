@@ -9,13 +9,13 @@ func TestHelperCredentialScope(t *testing.T) {
 	for _, tc := range []struct{ stage, provider, backend, want string }{
 		{"provision", "hcloud", "file:///state", "HCLOUD_TOKEN"},
 		{"provision", "openstack", "https://api.pulumi.com", "OS_PASSWORD PULUMI_ACCESS_TOKEN"},
-		{"provision", "proxmoxve", "file:///state", "PROXMOX_VE_API_TOKEN SSH_AUTH_SOCK"},
+		{"provision", "proxmoxve", "file:///state", "PROXMOX_VE_API_TOKEN SSL_CERT_FILE SSH_AUTH_SOCK"},
 		{"provision", "aws", "file:///state", "AWS_SECRET_ACCESS_KEY"},
 		{"platform", "aws", "file:///state", "SSH_AUTH_SOCK"},
 		{"platform", "hcloud", "s3://stack", "AWS_SECRET_ACCESS_KEY SSH_AUTH_SOCK"},
 	} {
 		ambient := []string{"PULUMI_BACKEND_URL=" + tc.backend, "HOME=/ambient", "PATH=/ambient", "PULUMI_HOME=/ambient"}
-		sensitive := strings.Fields("OS_PASSWORD AWS_SECRET_ACCESS_KEY HCLOUD_TOKEN PROXMOX_VE_API_TOKEN SSH_AUTH_SOCK PULUMI_ACCESS_TOKEN PULUMI_CONFIG_PASSPHRASE GITHUB_TOKEN MYSQL_PASSWORD KAEDE_DATABASE_URL LD_PRELOAD")
+		sensitive := strings.Fields("OS_PASSWORD AWS_SECRET_ACCESS_KEY HCLOUD_TOKEN PROXMOX_VE_API_TOKEN SSL_CERT_FILE SSH_AUTH_SOCK PULUMI_ACCESS_TOKEN PULUMI_CONFIG_PASSPHRASE GITHUB_TOKEN MYSQL_PASSWORD KAEDE_DATABASE_URL LD_PRELOAD")
 		for _, key := range sensitive {
 			ambient = append(ambient, key+"=synthetic")
 		}

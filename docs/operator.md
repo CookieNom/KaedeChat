@@ -1153,7 +1153,32 @@ credential environment. If they need different keys, use a separate
 backend such as Pulumi Cloud or an independently backed-up file store.
 
 Use `SSH_AUTH_SOCK` for host bootstrap.
-Provision one IPv4 address per new VM. Proxmox templates need a working
+Provision one IPv4 address per new VM. When a Proxmox bridge requires a
+provider-assigned virtual MAC, set `mac_address` on the corresponding
+`request.resources` entry (for example `"02:00:00:00:00:af"`). Confirm the
+old guest no longer uses that IP or MAC before booting the clone. Omit
+the field for automatic MAC assignment.
+
+For Proxmox token authentication, set `PROXMOX_VE_ENDPOINT` to the HTTPS
+base URL and supply `PROXMOX_VE_API_TOKEN` privately in
+`user@realm!tokenid=secret` format. For a private CA, point `SSL_CERT_FILE`
+at an absolute path to a trusted PEM bundle. Include the roots needed by
+the Pulumi state backend. Verify the CA through a trusted host console.
+
+For a new Proxmox stack, omit unassigned VM IDs and run this command once
+before planning. It queries the cluster for free IDs and writes a new file.
+It does not reserve IDs in Proxmox or modify the cluster.
+
+```sh
+kaedectl infra assign-vm-ids --input draft.json --out infrastructure.json
+```
+
+Check the selected IDs against the token's permissions and reserve them
+for this stack. Keep `infrastructure.json` for every preview, apply and
+retry. If an ID becomes occupied, reconcile the stack and verify ownership
+before changing the request. Never reassign a clone that may already exist.
+
+Proxmox templates need a working
 QEMU guest agent. If apply succeeds but inventory verification fails, check
 the agent and assigned addresses on the existing VMs. Preview the same
 stack again. Proxmox previews and applies refresh provider state. Confirm

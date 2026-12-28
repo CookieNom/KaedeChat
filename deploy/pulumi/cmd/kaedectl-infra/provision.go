@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/netip"
 	"strconv"
+	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/infra"
 	p "github.com/pulumi/pulumi/sdk/v3/go/pulumi"
@@ -106,7 +107,11 @@ func provision(ctx *p.Context, r infra.Request) error {
 			args["memory"] = p.Map{"dedicated": p.Int(vm.MemoryMiB)}
 			args["disks"] = p.Array{p.Map{"interface": p.String(vm.Interface), "size": p.Int(vm.DiskGiB), "datastoreId": store}}
 			args["nodeName"] = p.String(n.Zone)
-			args["networkDevices"] = p.Array{p.Map{"bridge": p.String(r.Network), "firewall": p.Bool(true)}}
+			device := p.Map{"bridge": p.String(r.Network), "firewall": p.Bool(true)}
+			if n.MACAddress != "" {
+				device["macAddress"] = p.String(strings.ToUpper(n.MACAddress))
+			}
+			args["networkDevices"] = p.Array{device}
 			bits := netip.MustParsePrefix(r.Subnets[0]).Bits()
 			args["initialization"] = p.Map{"datastoreId": store, "userAccount": p.Map{"username": p.String(n.User), "keys": p.StringArray{p.String(r.SSHKey)}}, "ipConfigs": p.Array{p.Map{"ipv4": p.Map{"address": p.String(fmt.Sprintf("%s/%d", n.Addresses[0], bits)), "gateway": p.String(r.Gateway)}}}}
 			args["protection"] = p.Bool(true)

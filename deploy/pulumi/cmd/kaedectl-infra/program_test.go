@@ -53,6 +53,7 @@ func TestProvisionAdapters(t *testing.T) {
 				r.Network = "vmbr0"
 				r.Resources[0].Zone = "lab"
 				r.Resources[0].VMID = 201
+				r.Resources[0].MACAddress = "02:00:00:00:00:af"
 				r.Resources[0].User = "operator"
 				r.Proxmox = &infra.ProxmoxVM{Cores: 6, CPUType: "host", MemoryMiB: 18432, DiskGiB: 90, Interface: "scsi0", Datastore: "pool"}
 			}
@@ -68,6 +69,10 @@ func TestProvisionAdapters(t *testing.T) {
 				if id == "proxmoxve" {
 					if a.Inputs["vmId"].NumberValue() != 201 {
 						t.Fatal("unstable VM ID")
+					}
+					nic := a.Inputs["networkDevices"].ArrayValue()[0].ObjectValue()
+					if nic["macAddress"].StringValue() != "02:00:00:00:00:AF" || !nic["firewall"].BoolValue() || nic["bridge"].StringValue() != "vmbr0" {
+						t.Fatal("clone changed the assigned network device")
 					}
 					cpu := a.Inputs["cpu"].ObjectValue()
 					disk := a.Inputs["disks"].ArrayValue()[0].ObjectValue()
