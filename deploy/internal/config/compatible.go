@@ -70,10 +70,17 @@ func CompatibleSettings(old, next *Snapshot) error {
 			return fmt.Errorf("%s: %w", key, ErrMaintenance)
 		}
 	}
+	if S3Changed(old, next) {
+		if a.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "s3" || !validS3Keys(next) ||
+			a.Settings["KAEDE_MEDIA_S3_ADDRESSING_STYLE"] != b.Settings["KAEDE_MEDIA_S3_ADDRESSING_STYLE"] ||
+			a.Settings["KAEDE_MEDIA_S3_CREATE_BUCKETS"] != b.Settings["KAEDE_MEDIA_S3_CREATE_BUCKETS"] {
+			return fmt.Errorf("rotate only external S3 credentials against the same storage configuration: %w", ErrMaintenance)
+		}
+	}
 	for _, key := range []string{
 		"KAEDE_SECRET_KEY", "KAEDE_GATEWAY_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "KAEDE_PROXY_SECRET",
 		"KAEDE_EDGE_SECRET", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD",
-		"KAEDE_MEDIA_S3_ACCESS_KEY", "KAEDE_MEDIA_S3_SECRET_KEY", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN",
+		"GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN",
 		"KAEDE_PHOTODNA_SCANNER_TOKEN", "KAEDE_SEARCH_MASTER_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "GRAFANA_ADMIN_PASSWORD",
 	} {
 		if credential(old, key) != credential(next, key) {

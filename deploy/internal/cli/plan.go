@@ -221,6 +221,10 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 				return plan, e
 			}
 			for _, name := range roles {
+				if name == "storage-init" {
+					plan.Changes = append(plan.Changes, storageVerification())
+					continue
+				}
 				action := "recreate"
 				if !slices.Contains(previous.Services, name) {
 					action = "start"
@@ -308,9 +312,16 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		if err != nil {
 			return plan, err
 		}
+		if oldSettings != nil && config.S3Changed(oldSettings, s) {
+			plan.Changes = append([]kubernetes.Change{storageVerification()}, plan.Changes...)
+		}
 		plan.Live = true
 	}
 	return plan, nil
+}
+
+func storageVerification() kubernetes.Change {
+	return kubernetes.Change{Resource: kubernetes.Resource{Kind: "Job", Name: "storage-init"}, Action: "verify"}
 }
 
 func (o *options) plan() *cobra.Command {

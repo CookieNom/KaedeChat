@@ -58,7 +58,7 @@ func (p *Project) model() (model, error) {
 }
 
 // PreviewChanges ignores changed revision paths for unchanged secret bytes.
-// Jobs are validated but never restarted as part of an application edit.
+// During credential rotation storage-init runs in verify-only mode.
 func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 	if p.Name == "" || p.Name != previous.Name || p.configPath != previous.configPath {
 		return nil, errors.New("settings must target the installed Compose project")
@@ -95,6 +95,9 @@ func (p *Project) PreviewChanges(previous Project) ([]string, error) {
 		return previewPoolMove(a, b, old.Config, next.Config)
 	}
 	changed := []string{}
+	if config.S3Changed(old, next) {
+		changed = append(changed, "storage-init")
+	}
 	for _, name := range p.Services {
 		prior, desired := a.Services[name], b.Services[name]
 		if prior["image"] != desired["image"] {
@@ -198,6 +201,11 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 	}
 	if err = target.Check(ctx); err != nil {
 		return err
+	}
+	if slices.Contains(changed, "storage-init") {
+		if err = target.run(ctx, "external storage check", "run", "--no-deps", "--rm", "-T", "storage-init", "python", "-c", config.VerifyS3); err != nil {
+			return errors.Join(config.ErrPreflight, err)
+		}
 	}
 	if resume {
 		if err = old.requireActiveAPI(ctx); err != nil {

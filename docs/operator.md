@@ -772,6 +772,25 @@ before initial deployment. Verify access before retiring previous credentials. U
 replace application or evidence keys with fresh random values on an existing
 instance. These keys protect stored data.
 
+For an existing external S3 backend with local credentials, keep the old
+key active and put the replacement in a private file (mode `0600` on Unix).
+Use one `NAME=value` line each for `KAEDE_MEDIA_S3_ACCESS_KEY` and
+`KAEDE_MEDIA_S3_SECRET_KEY`. Include `KAEDE_MEDIA_S3_SESSION_TOKEN` for
+temporary credentials. Omitting it clears the previous token.
+
+Run `kaedectl secrets rotate media-s3 --file PATH --dry-run` to validate
+the file locally. Repeat with `--yes` in place of `--dry-run`, review the
+plan and deploy with the original target flags. Before restarting consumers,
+the installer checks all three buckets with HeadBucket. It creates no
+buckets. If this fails before rollout, correct permissions and retry or
+use `config discard`. For an interrupted rollout, check status and resume
+with `deploy --resume` using the same revision.
+
+Read an existing attachment and test writing, reading and deleting a new
+object in each bucket. Let outstanding requests finish and take a fresh
+backup with working credentials before revoking the old key. This procedure
+does not rotate bundled Garage credentials.
+
 With a saved backup recipient, `kaedectl secrets export-root --destination
 NEW.age --yes` encrypts the application, gateway and safety keys. Save the
 printed revision and SHA-256 separately from the archive. Anyone with the

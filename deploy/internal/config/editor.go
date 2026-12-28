@@ -107,9 +107,14 @@ func (s *Snapshot) RemoveIntegrationSecret(key string) error {
 	if feature == "" || !(s.Config.Settings[feature] == "false" || s.Config.Settings[feature] == "disabled") {
 		return errors.New("disable this integration before removing its credential")
 	}
+	s.removeCredential(key)
+	return nil
+}
+
+func (s *Snapshot) removeCredential(key string) {
 	refs := child(s.Config.doc, "credentials")
 	if refs == nil {
-		return nil
+		return
 	}
 	for i := 0; i < len(refs.Content); i += 2 {
 		if refs.Content[i].Value == key {
@@ -119,7 +124,6 @@ func (s *Snapshot) RemoveIntegrationSecret(key string) error {
 			break
 		}
 	}
-	return nil
 }
 
 var apiKey = regexp.MustCompile(`^[A-Za-z0-9_-]{8,256}$`)

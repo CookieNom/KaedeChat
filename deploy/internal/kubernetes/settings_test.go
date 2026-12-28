@@ -49,6 +49,47 @@ func TestSettingsRevisionRollout(t *testing.T) {
 		}
 		return items
 	}
+	t.Run("external S3 session credentials", func(t *testing.T) {
+		s, err := s.Copy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if e := s.Config.SetFields(map[string]string{
+			"settings.KAEDE_MEDIA_STORAGE_BACKEND": "s3",
+			"settings.KAEDE_MEDIA_S3_ENDPOINT":     "https://storage.example.org",
+			"settings.KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media.example.org",
+		}); e != nil {
+			t.Fatal(e)
+		}
+		keys := filepath.Join(t.TempDir(), "keys")
+		if e := os.WriteFile(keys, []byte("KAEDE_MEDIA_S3_ACCESS_KEY=replacement-access-key\nKAEDE_MEDIA_S3_SECRET_KEY=replacement-secret-key\nKAEDE_MEDIA_S3_SESSION_TOKEN=temporary-session-token\n"), 0600); e != nil {
+			t.Fatal(e)
+		}
+		next, _, e := s.PrepareSecret("media-s3", keys, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		if e = config.CompatibleSettings(s, next); e != nil {
+			t.Fatal(e)
+		}
+		a, b := inventory(s), inventory(next)
+		updates, _, e := applicationChanges(a, b, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		job := Resource{"Job", "storage-init"}
+		if a[job] == nil || b[job] == nil || sameResource(a[job], b[job]) {
+			t.Fatal("storage probe retained old credentials")
+		}
+		for _, role := range []string{"api", "public", "worker"} {
+			if !slices.Contains(updates, Resource{"Deployment", role}) {
+				t.Fatalf("missing %s rollout: %v", role, updates)
+			}
+		}
+		if slices.Contains(updates, Resource{"Deployment", "gateway"}) {
+			t.Fatal("gateway should not receive storage credentials")
+		}
+	})
 	before, after := inventory(old), inventory(s)
 	updates, inputs, err := applicationChanges(before, after, true)
 	if err != nil {

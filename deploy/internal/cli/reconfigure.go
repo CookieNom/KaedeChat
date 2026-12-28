@@ -127,7 +127,7 @@ func (o *options) applySettings(ctx context.Context, client *kubernetes.Client, 
 	if config.NamedPoolChange(old.Config, next.Config) {
 		return client.MovePools(ctx, previous, items, old.Config, next.Config, before, after, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
 	}
-	return client.Upgrade(ctx, previous, items, before, after, &release.Manifest{Images: images}, nil, false, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
+	return client.Upgrade(ctx, previous, items, before, after, &release.Manifest{Images: images}, kubernetes.UpgradeOptions{CheckS3: config.S3Changed(old, next)}, func(_ context.Context, d config.Deployment) error { return d.Record(o.path) })
 }
 
 // Check against the installed settings even if the operator has already

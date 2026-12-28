@@ -612,3 +612,92 @@ esac
 		calls = rest
 	}
 }
+
+func TestExternalS3RotationChecksBucketsBeforeRollout(t *testing.T) {
+	s, opt := fixture(t)
+	dir := t.TempDir()
+	file := filepath.Join(dir, "keys")
+	write := func(data string) {
+		t.Helper()
+		if err := os.WriteFile(file, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	const pair = "KAEDE_MEDIA_S3_ACCESS_KEY=updated-access-key\nKAEDE_MEDIA_S3_SECRET_KEY=secret-credential-1+/=\n"
+	write(pair)
+	if _, _, err := s.PrepareSecret("media-s3", file, true); err == nil {
+		t.Fatal("allowed changing bundled Garage")
+	}
+	if err := s.Config.SetFields(settings{"settings.KAEDE_MEDIA_STORAGE_BACKEND": "s3", "settings.KAEDE_MEDIA_S3_ENDPOINT": "https://objects.example.org", "settings.KAEDE_MEDIA_PUBLIC_BASE_URL": "https://media.example.org"}); err != nil {
+		t.Fatal(err)
+	}
+	const token = "KAEDE_MEDIA_S3_SESSION_TOKEN"
+	if err := s.SetSecret(token, "old-session-token"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	old, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := deployment(old)
+	if err = before.Record(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	for _, bad := range []string{"KAEDE_MEDIA_S3_ACCESS_KEY=updated-access-key", pair + "UNKNOWN=x", pair + pair, pair + token + "=short"} {
+		write(bad)
+		if _, _, err = s.PrepareSecret("media-s3", file, true); err == nil {
+			t.Fatal("invalid S3 replacement accepted")
+		}
+	}
+	write(pair)
+	draft, _, err := s.PrepareSecret("media-s3", file, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if draft.Config.Credentials[token] != "" || s.Config.Credentials[token] == "" {
+		t.Fatal("stale token or original revision changed")
+	}
+	if err = draft.Save(opt.ConfigPath); err != nil {
+		t.Fatal(err)
+	}
+	next, err := Prepare(draft, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changes, err := next.PreviewChanges(*old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, role := range []string{"storage-init", "api", "worker", "public"} {
+		if !slices.Contains(changes, role) {
+			t.Fatalf("%s omitted from rotation: %v", role, changes)
+		}
+	}
+	marker := filepath.Join(dir, "probed")
+	script := fmt.Sprintf(`#!/bin/sh
+case "$*" in
+  *"storage-init python -c "*"CREATE_BUCKETS"*) echo checked > %q; exit 1;;
+  *" up "*) echo restarted > %q;;
+esac
+`, marker, marker)
+	if err = os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir)
+	err = next.Reconfigure(context.Background(), *old, deployment(next))
+	if !errors.Is(err, config.ErrPreflight) {
+		t.Fatal("bad credentials did not fail preflight", err)
+	}
+	if data, e := os.ReadFile(marker); e != nil || string(data) != "checked\n" {
+		t.Fatal("unexpected storage probe order", e)
+	}
+	if d, e := config.ReadDeployment(opt.ConfigPath, false); e != nil || d == nil || *d != before {
+		t.Fatal("changed installed record")
+	}
+	if d, e := config.ReadDeployment(opt.ConfigPath, true); e != nil || d != nil {
+		t.Fatal("left a pending rollout")
+	}
+}

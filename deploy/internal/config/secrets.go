@@ -25,7 +25,13 @@ type SecretChange struct {
 
 func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, SecretChange, error) {
 	var change SecretChange
-	if slices.Contains([]string{"KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "KAEDE_MEDIA_S3_ACCESS_KEY", "KAEDE_MEDIA_S3_SECRET_KEY", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN", "GRAFANA_ADMIN_PASSWORD"}, key) {
+	if key == "media-s3" && rotate {
+		return s.rotateS3(file)
+	}
+	if slices.Contains(s3Keys, key) {
+		return nil, change, errors.New("rotate external storage credentials together with secrets rotate media-s3")
+	}
+	if slices.Contains([]string{"KAEDE_SECRET_KEY", "KAEDE_SAFETY_EVIDENCE_KEY", "POSTGRES_PASSWORD", "DRAGONFLY_PASSWORD", "KAEDE_DRAGONFLY_URL", "KAEDE_DATABASE_URL", "GARAGE_RPC_SECRET", "GARAGE_ADMIN_TOKEN", "GRAFANA_ADMIN_PASSWORD"}, key) {
 		return nil, change, errors.New("this credential requires a coordinated data or service migration")
 	}
 	old := s.Secrets[s.Config.Credentials[key]]

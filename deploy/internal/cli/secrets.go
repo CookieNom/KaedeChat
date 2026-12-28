@@ -50,6 +50,7 @@ func (o *options) secrets() *cobra.Command {
 		}}
 		cmd.Flags().BoolVar(&dry, "dry-run", false, "validate and review affected services without saving")
 		if action == "rotate" {
+			cmd.Example = "  kaedectl secrets rotate media-s3 --file PATH --dry-run"
 			cmd.Flags().StringVar(&file, "file", "", "private replacement file for an external integration")
 			cmd.Flags().BoolVar(&maintenance, "maintenance", false, "acknowledge coordinated restart requirements")
 		}
