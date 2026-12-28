@@ -4,6 +4,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
+import structlog
 from redis.asyncio import Redis
 from sqlalchemy import event
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -11,6 +12,8 @@ from sqlalchemy.orm import Session, SessionTransaction
 
 from app.chat.events import publish_dispatch
 
+log = structlog.get_logger()
+_PENDING_EVICTIONS = "kaede_pending_evictions"
 _LISTENERS_INSTALLED = "kaede_postcommit_listeners_installed"
 _PENDING_DISPATCHES = "kaede_pending_dispatches"
 _COMMITTED_DISPATCHES = "kaede_committed_dispatches"
@@ -32,6 +35,13 @@ def _transaction(session: Session) -> SessionTransaction:
 
 def _after_commit(session: Session) -> None:
     transaction = _transaction(session)
+    evictions = session.info.get(_PENDING_EVICTIONS, {})
+    batches = evictions.pop(transaction, [])
+    if batches and transaction.nested:
+        evictions.setdefault(transaction.parent, []).extend(batches)
+    else:
+        for batch in batches:
+            log.info("replica_history_evicted", **batch)
     for pending_key, committed_key, factory in (
         (_PENDING_DISPATCHES, _COMMITTED_DISPATCHES, list),
         (_PENDING_FEDERATION_WAKES, _COMMITTED_FEDERATION_WAKES, set),
@@ -54,7 +64,7 @@ def _after_commit(session: Session) -> None:
 def _after_transaction_end(session: Session, transaction: SessionTransaction) -> None:
     # Released savepoints were merged by after_commit; rollback/close discards
     # only the ended scope, preserving events queued by its outer transaction.
-    for key in (_PENDING_DISPATCHES, _PENDING_FEDERATION_WAKES):
+    for key in (_PENDING_DISPATCHES, _PENDING_FEDERATION_WAKES, _PENDING_EVICTIONS):
         session.info.get(key, {}).pop(transaction, None)
 
 
@@ -144,3 +154,14 @@ async def publish_committed_dispatches(session: AsyncSession, redis: Redis) -> i
 
         await wake_federation_destinations(destinations)
     return len(queued) + len(destinations)
+
+
+def queue_eviction_log(
+    session: AsyncSession, *, guild_id: int, origin: str, reason: str, messages: int, staged: int
+) -> None:
+    sync = _install_listeners(session)
+    if sync is None or not (messages or staged):
+        return
+    sync.info.setdefault(_PENDING_EVICTIONS, {}).setdefault(_transaction(sync), []).append(
+        dict(guild_id=str(guild_id), origin=origin, reason=reason, messages=messages, staged=staged)
+    )

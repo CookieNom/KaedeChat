@@ -1772,6 +1772,15 @@ Run `kaede replica-usage` in the backend container to list paused guilds and
 media reservations. Add proposed limits such as `--total-bytes 549755813888`
 to preview affected guilds without changing data. A shared limit can affect
 every guild in its scope. The report shows the first blocking limit per guild.
+With proposed limits it also counts eligible cached and staged messages across
+all batches. This can take time on large replicas. Counts can change during
+the scan and represent possible removals, not a prediction of the next batch.
+
+In `kaedectl configure capacity`, choose **Check affected guilds on this
+installation** for a read-only preview before accepting the budgets.
+On Kubernetes, supply `--cluster` with the installed target file. Offline
+review skips the check. Look for `replica_history_evicted` in application
+logs for committed counts per guild and the reason (`quota` or `rolling`).
 Each total must cover its origin limit, which must cover its guild limit. The ledger counts every
 replicated row; downloaded media counts against
 `KAEDE_MEDIA_REMOTE_CACHE_BYTES` instead. Size PostgreSQL with these minimum

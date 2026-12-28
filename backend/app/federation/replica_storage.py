@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
+from app.chat.postcommit import queue_eviction_log
 from app.core.capacity import replica_writes_paused
 from app.core.settings import Settings
 from app.db.base import Base
@@ -213,9 +214,13 @@ async def evict_replica_history_batch(
         .returning(GuildHistoryStagedMessage.channel_id, GuildHistoryStagedMessage.message_id)
     )
     boundaries: dict[int, int] = {}
+    staged = 0
     for channel_id, identifier in removed:
+        staged += 1
         boundaries[channel_id] = max(boundaries.get(channel_id, 0), identifier)
-    await discard_replica_messages(session, guild, retained_ids, boundaries)
+    await discard_replica_messages(
+        session, guild, retained_ids, boundaries, reason="quota", staged=staged
+    )
     return True
 
 
@@ -230,9 +235,16 @@ def eviction_floor(guild: Guild, channel: Channel) -> int | None:
 
 
 async def discard_replica_messages(
-    session: AsyncSession, guild: Guild, retained_ids: set[int], boundaries: dict[int, int]
+    session: AsyncSession,
+    guild: Guild,
+    retained_ids: set[int],
+    boundaries: dict[int, int],
+    *,
+    reason: str,
+    staged: int = 0,
 ) -> None:
     """Release charges for locked candidates and record the history gap."""
+    messages = 0
     if retained_ids:
         refs = [(identifier, guild.origin_domain) for identifier in retained_ids]
         attachment_refs = select(Attachment.id, Attachment.origin_domain).where(
@@ -259,6 +271,7 @@ async def discard_replica_messages(
             .returning(Message.channel_id, Message.id)
         )
         for channel_id, identifier in deleted:
+            messages += 1
             boundaries[channel_id] = max(boundaries.get(channel_id, 0), identifier)
     if boundaries:
         # Refresh any loaded Channel objects without manufacturing a new
@@ -282,6 +295,14 @@ async def discard_replica_messages(
         )
         updated.all()
     await session.flush()
+    queue_eviction_log(
+        session,
+        guild_id=guild.id,
+        origin=guild.origin_domain,
+        reason=reason,
+        messages=messages,
+        staged=staged,
+    )
 
 
 async def replica_storage_usage(session: AsyncSession, guild: Guild) -> ReplicaStorageUsage:

@@ -824,6 +824,7 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
     postgres_schema,
     migrate_to,
     quota_scope,
+    monkeypatch,
 ):
     from sqlalchemy import text
 
@@ -844,11 +845,35 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
                 ): before.guild_rows - 1,
             }
         )
+        from unittest.mock import Mock
+
         from app.federation.storage_report import storage_report
 
-        preview = await storage_report(session, configured)
+        log = Mock()
+        monkeypatch.setattr("app.chat.postcommit.log", log)
+        preview = await storage_report(session, configured, preview=True)
+        assert preview["replicas"]["eligible_messages"] == 5
+        assert preview["replicas"]["eligible_staged"] == 1
+        assert preview["replicas"]["affected_guilds"][0]["name"] == "Remote"
         assert preview["replicas"]["affected_guilds"][0]["blocked_by"]["scope"] == quota_scope
         assert await replica_storage_usage(session, guild) == before
+        if quota_scope == "instance":
+            async with session.begin_nested() as bulk:
+                await session.execute(
+                    text(
+                        "INSERT INTO messages (id,origin_domain,channel_id,channel_domain,"
+                        "author_id,author_domain,content) SELECT id,'remote.example',10,"
+                        "'remote.example',99,'remote.example','cached' "
+                        "FROM generate_series(200,699) AS id"
+                    )
+                )
+                full = await storage_report(session, configured, preview=True)
+                assert full["replicas"]["eligible_messages"] == 504
+                await bulk.rollback()
+        async with session.begin_nested() as savepoint:
+            await admit_replica_storage(session, configured, guild)
+            await savepoint.rollback()
+        await session.refresh(guild)
         guild.last_event_seq = 500
         guild.next_event_seq = 501
         usage = await admit_replica_storage(session, configured, guild)
@@ -887,6 +912,16 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
         )
         await reconcile_replica_storage(session, guild.id, guild.origin_domain)
         assert await replica_storage_usage(session, guild) == usage
+        log.info.assert_not_called()
+        await session.commit()
+        log.info.assert_called_once_with(
+            "replica_history_evicted",
+            guild_id="42",
+            origin="remote.example",
+            reason="quota",
+            messages=5,
+            staged=1,
+        )
 
 
 @pytest.mark.asyncio

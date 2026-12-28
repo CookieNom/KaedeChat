@@ -351,7 +351,7 @@ async def sweep_guild(
         raise ValueError("cleanup candidates changed, review the latest preview")
     selected = {item.id for item in verified}
     if selected:
-        await discard_replica_messages(session, live, selected, {})
+        await discard_replica_messages(session, live, selected, {}, reason="rolling")
     return len(selected)
 
 

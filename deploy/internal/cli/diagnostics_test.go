@@ -108,3 +108,18 @@ func TestSupportBundleOffline(t *testing.T) {
 		t.Fatal("attempted to contact an unrecorded deployment")
 	}
 }
+
+func TestReplicaPreview(t *testing.T) {
+	draft := &config.Config{Settings: map[string]string{"KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD": "1073741824"}}
+	args, err := draft.ReplicaPreviewArgs()
+	if err != nil || strings.Join(args, " ") != "replica-usage --guild-bytes 1073741824 --origin-bytes 343597383680 --uncapped-total-bytes" {
+		t.Fatal(args, err)
+	}
+	if !strings.Contains(replicaPreview([]byte(`{"replicas":{"affected_guilds":[]}}`)), "did not return") {
+		t.Fatal("accepted old report as zero impact")
+	}
+	got := replicaPreview([]byte(`{"replicas":{"eligible_messages":501,"eligible_staged":1,"affected_guilds":[{"name":"Guild\u001b[31m","guild_id":"42","domain":"example.test","eligible_messages":501,"eligible_staged":1}]}}`))
+	if strings.Contains(got, "\x1b") || !strings.Contains(got, "42@example.test") || !strings.Contains(got, "501 cached") {
+		t.Fatal(got)
+	}
+}

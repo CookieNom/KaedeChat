@@ -333,3 +333,12 @@ func (p *Project) requireHealthy(ctx context.Context) error {
 	}
 	return nil
 }
+
+func (p *Project) PreviewReplicas(ctx context.Context, draft *config.Config) (json.RawMessage, error) {
+	args, err := draft.ReplicaPreviewArgs()
+	if err != nil {
+		return nil, err
+	}
+	data, err := p.Command(ctx, append([]string{"exec", "-T", "api", "kaede"}, args...)...).Output()
+	return data, err
+}

@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 )
 
@@ -177,5 +178,17 @@ func (c *Client) Probe(ctx context.Context, name string) (json.RawMessage, error
 	if len(data) > 8<<20 || !json.Valid(data) {
 		return nil, errors.New("diagnostic unavailable")
 	}
+	return data, err
+}
+
+func (c *Client) PreviewReplicas(ctx context.Context, draft *config.Config) (json.RawMessage, error) {
+	args, err := draft.ReplicaPreviewArgs()
+	if err != nil {
+		return nil, err
+	}
+	if err = c.verify(ctx); err != nil {
+		return nil, err
+	}
+	data, err := c.run(ctx, nil, append([]string{"exec", "deployment/api", "--", "kaede"}, args...)...)
 	return data, err
 }

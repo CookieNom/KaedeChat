@@ -504,3 +504,28 @@ func (c *Config) scanners(n *yaml.Node) error {
 	}
 	return nil
 }
+
+// ReplicaPreviewArgs supplies the draft's byte budgets, including removed caps.
+func (c *Config) ReplicaPreviewArgs() ([]string, error) {
+	args := []string{"replica-usage"}
+	for _, field := range []struct{ key, flag, fallback string }{
+		{"PER_GUILD", "--guild-bytes", "68719476736"},
+		{"PER_ORIGIN", "--origin-bytes", "343597383680"},
+		{"TOTAL", "--total-bytes", ""},
+	} {
+		value := c.Settings["KAEDE_FEDERATION_REPLICA_MAX_BYTES_"+field.key]
+		if value == "" {
+			value = field.fallback
+		}
+		if value == "" {
+			args = append(args, "--uncapped-total-bytes")
+			continue
+		}
+		n, err := strconv.ParseInt(value, 10, 64)
+		if err != nil || n < 1 {
+			return nil, errors.New("invalid replica capacity")
+		}
+		args = append(args, field.flag, strconv.FormatInt(n, 10))
+	}
+	return args, nil
+}

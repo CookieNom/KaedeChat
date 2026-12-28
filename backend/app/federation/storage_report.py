@@ -5,11 +5,24 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.capacity import capacity_report
 from app.core.settings import Settings
-from app.db.models import FederationReplicaUsage, Guild, RemoteMediaCache, RemoteMediaOrphan
-from app.federation.replica_storage import ReplicaStorageUsage, replica_storage_quota_violation
+from app.db.models import (
+    Channel,
+    FederationReplicaUsage,
+    Guild,
+    GuildHistoryStagedMessage,
+    RemoteMediaCache,
+    RemoteMediaOrphan,
+)
+from app.federation.replica_storage import (
+    ReplicaStorageUsage,
+    replica_message_candidates,
+    replica_storage_quota_violation,
+)
 
 
-async def storage_report(session: AsyncSession, settings: Settings) -> dict[str, object]:
+async def storage_report(
+    session: AsyncSession, settings: Settings, *, preview: bool = False
+) -> dict[str, object]:
     ledger = FederationReplicaUsage
     statement = (
         select(
@@ -28,6 +41,7 @@ async def storage_report(session: AsyncSession, settings: Settings) -> dict[str,
         .order_by(ledger.guild_domain, ledger.guild_id)
     )
     guilds = []
+    messages = staged = 0
     total_rows = total_bytes = 0
     for row in await session.execute(statement):
         domain, guild_id, status, code, *counts = row
@@ -53,6 +67,34 @@ async def storage_report(session: AsyncSession, settings: Settings) -> dict[str,
                     },
                 }
             )
+            if preview and violation:
+                guild = await session.get(Guild, (guild_id, domain))
+                if guild is None:
+                    continue
+                # Count every eligible row, including batches beyond the first 500.
+                candidates = (
+                    replica_message_candidates(settings, guild, lock=False)
+                    .order_by(None)
+                    .limit(None)
+                )
+                eligible = await session.scalar(
+                    select(func.count()).select_from(candidates.subquery())
+                )
+                queued = await session.scalar(
+                    select(func.count())
+                    .select_from(GuildHistoryStagedMessage)
+                    .join(
+                        Channel,
+                        (Channel.id == GuildHistoryStagedMessage.channel_id)
+                        & (Channel.origin_domain == GuildHistoryStagedMessage.channel_domain),
+                    )
+                    .where(Channel.guild_id == guild_id, Channel.guild_domain == domain)
+                )
+                guilds[-1].update(
+                    name=guild.name, eligible_messages=eligible, eligible_staged=queued
+                )
+                messages += eligible or 0
+                staged += queued or 0
     cached, pending = await remote_cache_usage(session)
     return {
         "version": 1,
@@ -63,6 +105,7 @@ async def storage_report(session: AsyncSession, settings: Settings) -> dict[str,
             "row_limit": settings.federation_replica_max_rows_total,
             "byte_limit": settings.federation_replica_max_bytes_total,
             "affected_guilds": guilds,
+            **({"eligible_messages": messages, "eligible_staged": staged} if preview else {}),
         },
         "remote_media": {
             "cached_bytes": int(cached),

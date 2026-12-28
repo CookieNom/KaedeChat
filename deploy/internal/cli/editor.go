@@ -1,12 +1,15 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/tui"
@@ -127,10 +130,35 @@ func (o *options) finish(cmd *cobra.Command, s *config.Snapshot, err error) erro
 	return nil
 }
 func (o *options) edit(cmd *cobra.Command, u *tui.UI, s *config.Snapshot, section string) error {
-	if d, err := config.ReadDeployment(o.path, false); err != nil {
+	installed, err := config.ReadDeployment(o.path, false)
+	if err != nil {
 		return err
-	} else if d != nil && (d.Revision != s.Revision || s.Modified()) {
+	}
+	if installed != nil && (installed.Revision != s.Revision || s.Modified()) {
 		cmd.Println("Earlier changes are still pending deployment.")
+	}
+	u.PreviewReplicas = nil
+	if installed != nil {
+		u.PreviewReplicas = func(draft *config.Config) string {
+			cluster, _ := cmd.Flags().GetString("cluster")
+			if installed.Profile != "community" && cluster == "" {
+				return "For a live preview, run kaedectl configure capacity --cluster with your target file."
+			}
+			ctx, cancel := context.WithTimeout(cmd.Context(), 45*time.Second)
+			defer cancel()
+			client, err := o.diagnostics(ctx, installed, cluster)
+			if err == nil {
+				if reader, ok := client.(interface {
+					PreviewReplicas(context.Context, *config.Config) (json.RawMessage, error)
+				}); ok {
+					data, err := reader.PreviewReplicas(ctx, draft)
+					if err == nil {
+						return replicaPreview(data)
+					}
+				}
+			}
+			return "Preview unavailable. Check the installed API and proposed limits before saving."
+		}
 	}
 	for {
 		edited, err := u.Edit(s, o.path, section, o.dry)
@@ -166,6 +194,7 @@ func (o *options) configure() *cobra.Command {
 		}
 		return errors.New("configure requires an interactive terminal, use config set for automation")
 	}}
+	cmd.Flags().String("cluster", "", "Kubernetes target file for an optional replica budget preview")
 	cmd.Flags().BoolVar(&o.dry, "dry-run", false, "review without saving")
 	return cmd
 }
@@ -228,4 +257,38 @@ func (o *options) secret() *cobra.Command {
 	}}
 	cmd.Flags().StringVar(&file, "file", "", "private file containing the exact credential bytes")
 	return cmd
+}
+
+// Only show escaped, bounded peer-controlled fields in the operator terminal.
+func replicaPreview(data []byte) string {
+	var report struct {
+		Replicas struct {
+			Messages *uint64 `json:"eligible_messages"`
+			Staged   *uint64 `json:"eligible_staged"`
+			Guilds   []struct {
+				Name     string
+				Domain   string
+				ID       string  `json:"guild_id"`
+				Messages *uint64 `json:"eligible_messages"`
+				Staged   *uint64 `json:"eligible_staged"`
+			} `json:"affected_guilds"`
+		}
+	}
+	r := &report.Replicas
+	if len(data) > 8<<20 || json.Unmarshal(data, &report) != nil || r.Messages == nil || r.Staged == nil {
+		return "This API did not return an eviction preview. Check replica usage before saving."
+	}
+	lines := []string{fmt.Sprintf("Eligible for removal across over-budget guilds · %d cached messages and %d staged messages", *r.Messages, *r.Staged)}
+	for _, g := range r.Guilds {
+		if g.Messages == nil || g.Staged == nil {
+			continue
+		}
+		if len(lines) > 6 {
+			lines = append(lines, "More guilds listed in kaede replica-usage with these limits.")
+			break
+		}
+		label := fmt.Sprintf("%.48s (%.20s@%.64s)", g.Name, g.ID, g.Domain)
+		lines = append(lines, fmt.Sprintf("%s · %d cached, %d staged", strconv.QuoteToGraphic(label), *g.Messages, *g.Staged))
+	}
+	return strings.Join(lines, "\n")
 }

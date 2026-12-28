@@ -350,6 +350,7 @@ def replica_usage(
     origin_bytes: Annotated[int | None, typer.Option(min=1)] = None,
     total_rows: Annotated[int | None, typer.Option(min=1)] = None,
     total_bytes: Annotated[int | None, typer.Option(min=1)] = None,
+    uncapped_total_bytes: bool = False,
     remote_media_bytes: Annotated[int | None, typer.Option(min=1)] = None,
 ) -> None:
     """Report usage and preview proposed limits without changing any data."""
@@ -365,7 +366,12 @@ def replica_usage(
         "media_remote_cache_bytes": remote_media_bytes,
     }
     try:
-        settings = Settings(**{k: v for k, v in proposals.items() if v is not None})
+        supplied: dict[str, int | None] = {k: v for k, v in proposals.items() if v is not None}
+        if uncapped_total_bytes:
+            if total_bytes is not None:
+                raise ValueError("conflicting instance limits")
+            supplied["federation_replica_max_bytes_total"] = None
+        settings = Settings(**supplied)
     except ValueError:
         raise typer.BadParameter("invalid configuration or incompatible storage limits") from None
 
@@ -373,7 +379,8 @@ def replica_usage(
         engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
         try:
             async with factory() as session:
-                typer.echo(json.dumps(await storage_report(session, settings)))
+                report = await storage_report(session, settings, preview=bool(supplied))
+                typer.echo(json.dumps(report))
         finally:
             await engine.dispose()
 

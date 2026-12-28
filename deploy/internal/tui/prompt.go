@@ -13,6 +13,7 @@ import (
 	"strings"
 	"unicode"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	_ "github.com/CookieNom/KaedeChat/deploy/internal/tui/terminaldefaults"
 	"github.com/charmbracelet/bubbles/key"
 	tea "github.com/charmbracelet/bubbletea"
@@ -25,11 +26,12 @@ var ErrCancel = errors.New("discarded changes")
 var back = errors.New("back")
 
 type UI struct {
-	in, out *os.File
-	reader  *bufio.Reader
-	plain   bool
-	ctx     context.Context
-	active  string
+	PreviewReplicas func(*config.Config) string
+	in, out         *os.File
+	reader          *bufio.Reader
+	plain           bool
+	ctx             context.Context
+	active          string
 }
 
 func Available(in io.Reader, out io.Writer) bool {
