@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 	"net/url"
+	"reflect"
 	"regexp"
 	"sort"
 	"strconv"
@@ -211,7 +212,7 @@ func (s *Snapshot) ValidateFeatures() error {
 func ChangedServices(a, b *Snapshot) []string {
 	names := []string{}
 	for role, keys := range catalog.Roles {
-		if role == "worker" && (a.Config.CombinedWorker.Replicas != b.Config.CombinedWorker.Replicas || a.Config.CombinedWorker.Concurrency != b.Config.CombinedWorker.Concurrency) {
+		if role == "worker" && (!reflect.DeepEqual(a.Config.CombinedWorker, b.Config.CombinedWorker) || !reflect.DeepEqual(a.Config.Workers, b.Config.Workers)) {
 			names = append(names, role)
 			continue
 		}

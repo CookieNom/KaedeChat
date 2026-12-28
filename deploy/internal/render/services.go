@@ -8,6 +8,7 @@ import (
 
 	"github.com/CookieNom/KaedeChat/deploy"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
+	cfg "github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
 func (r *renderer) asset(path string) string {
@@ -139,6 +140,15 @@ func (r *renderer) application() {
 		}
 		if role == "worker" && !r.Development {
 			obj.container["resources"] = object{"requests": object{"cpu": "500m", "memory": "1Gi"}, "limits": object{"cpu": "4", "memory": "4Gi"}}
+			if resources := pool.Resources; resources != nil {
+				limits := workerBudget(resources.Limits)
+				obj.container["resources"] = object{"requests": workerBudget(resources.Requests), "limits": limits}
+				for _, volume := range obj.pod["volumes"].([]object) {
+					if volume["name"] == "tmp" {
+						volume["emptyDir"].(object)["sizeLimit"] = limits["ephemeral-storage"]
+					}
+				}
+			}
 		}
 		if len(w.ports) > 0 {
 			sleep := 5
@@ -151,4 +161,8 @@ func (r *renderer) application() {
 			obj.container["lifecycle"] = object{"preStop": object{"exec": object{"command": []string{"python", "-c", fmt.Sprintf("import time; time.sleep(%d)", sleep)}}}}
 		}
 	}
+}
+
+func workerBudget(b cfg.ResourceBudget) object {
+	return object{"cpu": strconv.Itoa(b.CPUMillis) + "m", "memory": strconv.Itoa(b.MemoryMiB) + "Mi", "ephemeral-storage": strconv.Itoa(b.ScratchMiB) + "Mi"}
 }

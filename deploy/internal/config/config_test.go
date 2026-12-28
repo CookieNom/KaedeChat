@@ -299,3 +299,26 @@ func TestCommunityBudgetsOnlyOnNewInstall(t *testing.T) {
 		t.Fatal("legacy budgets were changed")
 	}
 }
+
+func TestCombinedWorkerResources(t *testing.T) {
+	const valid = `version: 1
+domain: chat.example
+profile: production
+combined_worker:
+  resources:
+    requests: {cpu_millis: 500, memory_mib: 1024, scratch_mib: 2048}
+    limits: {cpu_millis: 2000, memory_mib: 4096, scratch_mib: 8192}
+`
+	c, err := Parse([]byte(valid))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.SetFields(map[string]string{"combined_worker.replicas": "3"}); err != nil || c.CombinedWorker.Resources.Requests.ScratchMiB != 2048 {
+		t.Fatal("resize lost request", err)
+	}
+	for before, after := range map[string]string{"production": "community", "500": "0", "1024": "4097", "2048": "8193", "2000": "499", "8192": "2147483648", "scratch_mib": "scratch_mb", "4096": "4Gi"} {
+		if _, err := Parse([]byte(strings.Replace(valid, before, after, 1))); err == nil {
+			t.Errorf("accepted %s in place of %s", after, before)
+		}
+	}
+}

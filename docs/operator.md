@@ -362,6 +362,23 @@ are one replica with one process for Community and two processes for
 Production. Account for database connections, memory and scratch space
 across all processes.
 
+On Kubernetes, add a `resources` block under `combined_worker` or any
+`workers.<name>` pool to reserve resources and cap usage per replica.
+For example, the following reserves half a CPU, 1 GiB of memory and
+4 GiB of ephemeral storage for each worker container.
+
+```yaml
+combined_worker:
+  resources:
+    requests: {cpu_millis: 500, memory_mib: 1024, scratch_mib: 4096}
+    limits: {cpu_millis: 2000, memory_mib: 4096, scratch_mib: 8192}
+```
+
+Supply all six values as positive integers. The scratch limit also caps
+the `/tmp` volume. Leave room for logs and other temporary files within
+the ephemeral storage limit. Check node capacity for a rolling replacement
+before applying the change.
+
 Run `kaede worker-status` inside the API container. It reports live consumer
 counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
