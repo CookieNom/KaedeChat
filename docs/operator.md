@@ -2415,6 +2415,32 @@ incident and notify peers first.
 Set `KAEDE_FEDERATION_MODE=allowlist` to require explicit peer approval. The
 admin API uses `KAEDE_ADMIN_TOKEN`; send it in a header, never a URL.
 
+For a new `kaedectl` installation, create an admin token in a private
+directory outside the project. Keep it in a password manager. Anyone with
+the token can administer federation. Skip token creation and setup if you
+already have one.
+
+```sh
+(umask 077 && set -C && openssl rand -hex 32 > "$HOME/kaede-admin.token")
+kaedectl config credential KAEDE_ADMIN_TOKEN --file "$HOME/kaede-admin.token" --yes
+kaedectl config set settings.KAEDE_FEDERATION_MODE allowlist --yes
+```
+
+Review the plan and deploy the saved revision. Replace `chat.example.org`
+with your own HTTPS domain and `peer.example.org` with the peer to approve.
+The following commands pass the header through stdin. Check that the
+returned peer list shows `approved` as true.
+
+```sh
+admin_header() {
+  printf 'Authorization: Bearer %s\n' "$(cat "$HOME/kaede-admin.token")"
+}
+admin_header | curl --fail --header @- --request PUT \
+  https://chat.example.org/api/v1/admin/federation/peers/peer.example.org
+admin_header | curl --fail --header @- \
+  https://chat.example.org/api/v1/admin/federation/peers
+```
+
 - `GET /api/v1/admin/federation/blocks/export` produces Mastodon-compatible
   CSV.
 - `POST /api/v1/admin/federation/blocks/import` accepts a bounded CSV body.

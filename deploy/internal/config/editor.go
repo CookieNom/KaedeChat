@@ -246,6 +246,11 @@ func ChangedServices(a, b *Snapshot) []string {
 // application and recovery keys require separate rotation procedures.
 func (s *Snapshot) SupplyCredential(key, path string) error {
 	switch key {
+	case adminToken:
+		if s.Config.Credentials[key] != "" {
+			return errors.New("use secrets rotate KAEDE_ADMIN_TOKEN to replace the configured token")
+		}
+		return s.readProviderCredential(key, path)
 	case "media-s3":
 		if s.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] != "garage" {
 			return errors.New("for existing S3 storage use secrets rotate media-s3")

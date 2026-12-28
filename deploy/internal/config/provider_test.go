@@ -30,6 +30,18 @@ func TestProviderReplacement(t *testing.T) {
 	if _, _, err := replace(s, adminToken, strings.Repeat("n", 40)); err == nil {
 		t.Fatal("enabled admin access through rotation")
 	}
+	t.Run("explicit admin setup", func(t *testing.T) {
+		draft, err := s.Copy()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = draft.SupplyCredential(adminToken, file); err != nil {
+			t.Fatal(err)
+		}
+		if credential(draft, adminToken) != strings.Repeat("n", 40) || draft.SupplyCredential(adminToken, file) == nil {
+			t.Fatal("admin setup did not require explicit rotation for a configured token")
+		}
+	})
 	t.Run("affiliate private fields", func(t *testing.T) {
 		draft, err := s.Copy()
 		if err != nil {

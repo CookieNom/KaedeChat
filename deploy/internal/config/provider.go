@@ -92,9 +92,7 @@ func affiliateRotation(old, next string) bool {
 	return changed
 }
 
-// Only replace configured credentials. In particular, rotating a token must
-// never enable admin access on an installation that had it disabled.
-func (s *Snapshot) replaceProvider(key, file string) error {
+func (s *Snapshot) readProviderCredential(key, file string) error {
 	data, err := private(file)
 	if err != nil {
 		return errors.New("expected a private replacement credential file")
