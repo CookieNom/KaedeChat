@@ -772,6 +772,23 @@ before initial deployment. Verify access before retiring previous credentials. U
 replace application or evidence keys with fresh random values on an existing
 instance. These keys protect stored data.
 
+For an existing admin token or push integration, use the following private
+file formats with `secrets rotate KEY --file PATH --dry-run`.
+
+- `KAEDE_ADMIN_TOKEN` takes a new random URL-safe token of 32–256 characters.
+  Update admin clients when the API rolls over. During a rolling restart,
+  some replicas may still accept the old token.
+- `KAEDE_PUSH_FCM_SERVICE_ACCOUNT_B64` and
+  `KAEDE_PUSH_RELAY_FCM_SERVICE_ACCOUNT_B64` take a single line containing
+  the base64-encoded Firebase service account JSON with a PKCS#8 RSA key.
+- `KAEDE_PUSH_RELAY_APNS_KEY_B64` takes two `NAME=value` lines in one file.
+  Set `KAEDE_PUSH_RELAY_APNS_KEY_ID` to the new key ID and
+  `KAEDE_PUSH_RELAY_APNS_KEY_B64` to the base64-encoded Apple signing key
+  for the configured team.
+
+The preview checks the file locally. After deploying, verify admin access
+or send a test push to a device you control before retiring the old key.
+
 For an existing external S3 backend with local credentials, keep the old
 key active and put the replacement in a private file (mode `0600` on Unix).
 Use one `NAME=value` line each for `KAEDE_MEDIA_S3_ACCESS_KEY` and

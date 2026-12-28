@@ -47,6 +47,13 @@ func (s *Snapshot) PrepareSecret(key, file string, rotate bool) (*Snapshot, Secr
 	}
 	var extra []string
 	switch key {
+	case adminToken, relayFCM, relayAPNS, "KAEDE_PUSH_FCM_SERVICE_ACCOUNT_B64":
+		if !rotate || file == "" {
+			return nil, change, errors.New("use rotate with a private replacement file")
+		}
+		if err = draft.replaceProvider(key, file); err != nil {
+			return nil, change, err
+		}
 	case "KAEDE_PROXY_SECRET", "KAEDE_EDGE_SECRET", "KAEDE_GATEWAY_SECRET_KEY", "KAEDE_PHOTODNA_SCANNER_TOKEN", "KAEDE_SEARCH_MASTER_KEY", "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET":
 		if file != "" {
 			return nil, change, errors.New("internal credentials use generated randomness")
