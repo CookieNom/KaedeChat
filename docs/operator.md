@@ -1692,8 +1692,18 @@ kaedectl migrate from-compose /path/to/new-backup --project kaede-chat \
 
 For a Community project already managed by `kaedectl`, use `kaedectl migrate
 compose-to-kubernetes` with the matching release, `--cluster`, `--destination`,
-`--identity`, `--archive`, `--maintenance` and `--yes`. The source stays stopped
-and the destination remains isolated. Schedule public cutover separately.
+`--identity`, `--archive`, `--maintenance` and `--yes`. The installer prepares
+the isolated namespace, starts PostgreSQL and Garage, mounts broker storage
+and checks application images before stopping Community writers. Allow
+space for both installations. These checks cannot guarantee that all data
+will fit or that every replica can run simultaneously.
+
+If preparation fails, Community keeps its current state. Inspect the
+partial destination and use a new directory and namespace for another
+attempt. Once final capture starts, writers can remain stopped even on
+failure. Keep the destination isolated, check the source backup status and
+verify the archive before retrying restore. Schedule public cutover
+separately. Never run both installations as writers.
 
 The original Python tools can also restore the legacy export into a fresh
 namespace with the same component versions:

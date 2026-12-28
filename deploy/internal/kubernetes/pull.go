@@ -14,7 +14,7 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 	wanted := map[string]string{}
 	for role, image := range images {
 		switch role {
-		case "postgres", "dragonfly", "garage", "cnpg-postgres":
+		case "postgres", "garage", "cnpg-postgres":
 			continue
 		}
 		if image != "" {
@@ -46,6 +46,10 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 			command := []string{"/bin/sh", "-ec", ":"}
 			if role == "loki" {
 				command = []string{"/usr/bin/loki", "-version"}
+			} else if role == "dragonfly" {
+				// Recovery mounts the broker volume before capture but
+				// cannot start the broker until its snapshot is in place.
+				command = []string{"/usr/local/bin/dragonfly", "--version"}
 			}
 			container := Object{"name": "probe", "image": ctr.Image, "command": command,
 				"securityContext": Object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsNonRoot": true, "runAsUser": 10001, "capabilities": Object{"drop": []string{"ALL"}}, "seccompProfile": Object{"type": "RuntimeDefault"}}}

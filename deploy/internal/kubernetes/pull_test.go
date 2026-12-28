@@ -30,6 +30,9 @@ func TestImageCheckIsolation(t *testing.T) {
 			return []byte(`{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`), nil
 		case "create":
 			count++
+			if strings.Contains(string(raw), "broker-image") && !strings.Contains(string(raw), `"/usr/local/bin/dragonfly","--version"`) {
+				t.Fatal("broker check must exit without serving")
+			}
 			for _, part := range []string{"private", "hostNetwork", "TOKEN", "volumes"} {
 				if strings.Contains(string(raw), part) {
 					t.Fatal("included workload runtime data", part)
@@ -45,7 +48,9 @@ func TestImageCheckIsolation(t *testing.T) {
 		return nil, errors.New("unexpected cluster mutation")
 	}
 	fixture := sampleFrontend("test-image")
-	if err := c.CheckImages(context.Background(), []Object{fixture, fixture}, map[string]string{"frontend": "test-image"}); err != nil || count != 1 {
+	broker := sampleFrontend("broker-image")
+	broker["kind"] = "StatefulSet"
+	if err := c.CheckImages(context.Background(), []Object{fixture, fixture, broker}, map[string]string{"frontend": "test-image", "dragonfly": "broker-image"}); err != nil || count != 2 {
 		t.Fatal(count, err)
 	}
 }

@@ -25,7 +25,7 @@ func TestIsolatedRehearsal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 7*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 12*time.Minute)
 	defer cancel()
 	root := t.TempDir()
 	if err := os.Chmod(root, 0700); err != nil {
@@ -117,10 +117,21 @@ asyncio.run(S3Storage(s).put(s.media_attachments_bucket,'private/seed','syntheti
 		option := opt
 		option.SubnetPool = ""
 		option.ConfigPath = filepath.Join(root, "cluster", "kaede.yaml")
-		name, err := Restore(ctx, archive, identity, rec.SHA256, "local", option, cluster)
-		checked(err)
-		if name != cluster.Target().Namespace {
-			t.Fatal("wrong Kubernetes destination")
+		name := cluster.Target().Namespace
+		if os.Getenv("KAEDE_REHEARSAL_MOVE") == "1" {
+			checked(cluster.RequireNewNamespace(ctx))
+			archive = filepath.Join(root, "move.age")
+			rec, err = MoveCommunity(ctx, opt.ConfigPath, archive, recipient, identity, "local", option, cluster)
+			checked(err)
+			if !rec.Manifest.StayStopped {
+				t.Fatal("move did not produce a final archive")
+			}
+		} else {
+			restoredName, e := Restore(ctx, archive, identity, rec.SHA256, "local", option, cluster)
+			checked(e)
+			if restoredName != name {
+				t.Fatal("wrong Kubernetes destination")
+			}
 		}
 		// Model a production source in maintenance without launching any
 		// API process or publishing a port on the drill network.

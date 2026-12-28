@@ -8,7 +8,6 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/adoption"
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
-	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
 	"github.com/spf13/cobra"
 )
@@ -73,24 +72,14 @@ func (o *options) moveToKubernetes() *cobra.Command {
 		if _, e := os.Lstat(filepath.Dir(abs)); !os.IsNotExist(e) {
 			return errors.New("select a nonexistent destination directory")
 		}
-		d, e := config.ReadDeployment(o.path, false)
-		if e != nil || d == nil || d.Profile != "community" || d.Version != version {
-			return errors.New("select the deployed source version")
+		if err = client.RequireNewNamespace(cmd.Context()); err != nil {
+			return err
 		}
-		if e = client.RequireNewNamespace(cmd.Context()); e != nil {
-			return e
-		}
-		if e = backup.CheckIdentity(o.path, recipient, identity); e != nil {
-			return e
-		}
-		receipt, err := backup.Create(cmd.Context(), o.path, archive, recipient, backup.Offsite{}, true, nil)
+		receipt, err := backup.MoveCommunity(cmd.Context(), o.path, archive, recipient, identity, version, compose.Options{Images: images, ConfigPath: abs}, client)
 		if err != nil {
 			return err
 		}
-		ns, err := backup.Restore(cmd.Context(), archive, identity, receipt.SHA256, version, compose.Options{Images: images, ConfigPath: abs}, client)
-		if err != nil {
-			return err
-		}
+		ns := client.Target().Namespace
 		return o.recoveryOutput(cmd, map[string]any{"source": "stopped", "target": "isolated-verified", "namespace": ns, "receipt": receipt})
 	}}
 	release.bind(cmd)

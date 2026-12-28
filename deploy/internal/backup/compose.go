@@ -694,6 +694,79 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 		}
 		opt.EdgePort = 0
 	}
+	return restorePrepared(ctx, s, work, version, opt, client, archive.Receipt, nil)
+}
+
+// MoveCommunity holds the source lock while preparing an isolated target.
+// Only capture the final archive once storage and the recovery helper are
+// ready. Never change the source snapshot when translating the target.
+func MoveCommunity(ctx context.Context, path, archive, recipient, identity, version string, opt compose.Options, client *kubernetes.Client) (Receipt, error) {
+	var receipt Receipt
+	if client == nil {
+		return receipt, errors.New("select a pinned Kubernetes target")
+	}
+	err := config.WithSnapshot(path, func(source *config.Snapshot) error {
+		d, err := config.ReadDeployment(path, false)
+		if err != nil || d == nil || d.Profile != "community" || d.Version != version || d.Revision != source.Revision || source.Modified() {
+			return errors.New("select the unchanged deployed Community revision")
+		}
+		if pending, e := config.ReadDeployment(path, true); e != nil || pending != nil {
+			return errors.New("finish interrupted operations before moving")
+		}
+		if err = validate(source); err != nil {
+			return err
+		}
+		if recipient == "" {
+			recipient = source.Config.BackupRecipient
+		}
+		if recipient == "" {
+			return errors.New("configure a backup recipient before moving")
+		}
+		if err = CheckIdentity(path, recipient, identity); err != nil {
+			return err
+		}
+		t := client.Target()
+		target := &config.Snapshot{Config: source.Config, Secrets: source.Secrets, Quarantine: source.Quarantine}
+		if err = target.Retarget("production", t.ClusterUID, t.Namespace); err != nil {
+			return err
+		}
+		work, err := os.MkdirTemp(filepath.Dir(filepath.Dir(opt.ConfigPath)), ".kaede-move-*")
+		if err != nil {
+			return err
+		}
+		defer os.RemoveAll(work)
+		attempted := false
+		_, err = restorePrepared(ctx, target, work, version, opt, client, Receipt{}, func(op context.Context) (Receipt, error) {
+			attempted = true
+			var e error
+			receipt, e = createLocked(op, source, path, archive, recipient, Offsite{}, true, nil, nil)
+			if e != nil {
+				return receipt, e
+			}
+			set, e := readSet(archive, identity, work)
+			if e != nil {
+				return receipt, e
+			}
+			if set.SHA256 != receipt.SHA256 || !set.Manifest.StayStopped || set.Manifest.Deployment != *d {
+				return receipt, errors.New("final archive does not match the locked source")
+			}
+			return receipt, nil
+		})
+		if err != nil {
+			if attempted {
+				return fmt.Errorf("final capture began and Community writers may be stopped. Keep the target isolated and check source and archive status before retrying: %w", err)
+			}
+			return fmt.Errorf("target preparation failed before stopping Community writers. Inspect the new directory and namespace before retrying: %w", err)
+		}
+		return err
+	})
+	return receipt, err
+}
+
+func restorePrepared(ctx context.Context, s *config.Snapshot, work, version string, opt compose.Options, client *kubernetes.Client, archive Receipt, capture func(context.Context) (Receipt, error)) (string, error) {
+	parent := filepath.Dir(opt.ConfigPath)
+	profile, ns := s.Config.Profile, s.Config.Settings["KAEDE_NAMESPACE"]
+	var err error
 	if err = os.Mkdir(parent, 0700); err != nil {
 		return "", err
 	}
@@ -720,7 +793,26 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 			if err = d.Record(opt.ConfigPath); err != nil {
 				return err
 			}
+			if capture != nil {
+				if err = client.CheckWorkerCapacity(ctx, restored.Config, items); err != nil {
+					return err
+				}
+			}
 			if err = client.NewRecoveryNamespace(ctx, items, func(op context.Context, start func() error) error {
+				if capture != nil {
+					if e := client.CheckImages(op, items, opt.Images); e != nil {
+						return e
+					}
+					final, e := capture(op)
+					if e != nil {
+						return e
+					}
+					archive = final
+					d.ArchiveSHA256 = final.SHA256
+					if e = d.Record(opt.ConfigPath); e != nil {
+						return e
+					}
+				}
 				target := cluster{client, op}
 				if e := load(work, target, archive.Manifest.StayStopped, start); e != nil {
 					return e
