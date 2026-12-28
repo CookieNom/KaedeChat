@@ -3,7 +3,7 @@
 	# Upstream error records can contain the entire request including
 	# credentials. Keep response status in the filtered access log below.
 	log default {
-		exclude http.log.error
+		exclude http.log.error http.handlers.reverse_proxy
 	}
 }
 

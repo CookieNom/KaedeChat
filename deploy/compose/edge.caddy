@@ -1,6 +1,6 @@
 {
     log default {
-        exclude http.log.error
+        exclude http.log.error http.handlers.reverse_proxy
     }
     admin off
     persist_config off

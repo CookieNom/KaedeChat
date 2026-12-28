@@ -51,7 +51,7 @@ func (r *renderer) bridge(name string, port, target int) {
  admin off
  auto_https off
  log default {
-  exclude http.log.error
+  exclude http.log.error http.handlers.reverse_proxy
  }
 }
 http://:%d {
@@ -63,7 +63,7 @@ http://:%d {
 }
 `, port, name, r.Namespace, target)
 	if r.Setup != nil {
-		file = strings.Replace(file, " log default {\n  exclude http.log.error\n }\n", "", 1)
+		file = strings.Replace(file, " log default {\n  exclude http.log.error http.handlers.reverse_proxy\n }\n", "", 1)
 	}
 	name += "-bridge"
 	cm := r.versioned("ConfigMap", name, settings{"Caddyfile": file})

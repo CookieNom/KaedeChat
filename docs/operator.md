@@ -2036,6 +2036,11 @@ and two workers with startup and readiness probes.
 Adoption preserves the existing Caddy and LiveKit images and logging
 behavior. Keep access restricted until you have reviewed the old edge
 configuration. A signed application handoff leaves those components in place.
+An interrupted response can put proxy credentials and signed URLs into
+older Caddy logs. Check every proxy and bridge for
+`exclude http.log.error http.handlers.reverse_proxy` in its default log
+block. Restrict historical log access and rotate exposed credentials.
+Rehearse moving to the current edge templates on an isolated copy.
 If the templates or live objects differ, reconcile them before proceeding.
 
 ```sh

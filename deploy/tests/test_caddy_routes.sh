@@ -2,7 +2,7 @@
 # Verify authentication precedes proxying even when the upstream is offline.
 set -eu
 cd "$(dirname "$0")/.."
-docker run --rm --network=none \
+docker run --rm --network=none --add-host api:127.0.0.1 \
   -v "$PWD/Caddyfile:/etc/caddy/Caddyfile:ro" \
   -e KAEDE_DOMAIN=ci.localhost \
   -e KAEDE_EDGE_SECRET=synthetic-edge-credential \
@@ -30,6 +30,23 @@ docker run --rm --network=none \
     check 403 push.ci.localhost /push/v1/notify
     check 502 ci.localhost /health/ready --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
     check 502 push.ci.localhost /push/v1/notify --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
+    # Close a response after its headers. The proxy warning can include
+    # the outbound URI and headers even though access logs are filtered.
+    cat >/tmp/truncate <<"EOF"
+#!/bin/sh
+while IFS= read -r line && [ "$line" != "$(printf "\r")" ]; do
+  echo "$line" >>/tmp/upstream
+done
+printf "HTTP/1.1 200 OK\r\nContent-Length: 65536\r\nConnection: close\r\n\r\npartial"
+EOF
+    chmod +x /tmp/truncate
+    nc -l -s 127.0.0.1 -p 8000 -e /tmp/truncate &
+    for attempt in $(seq 1 50); do
+      grep -q ":1F40 .* 0A " /proc/net/tcp && break
+      sleep 0.1
+    done
+    check 200 ci.localhost /api/test --header "X-Kaede-Edge-Secret: $KAEDE_EDGE_SECRET"
+    grep -q synthetic-proxy-credential /tmp/upstream
     grep -q "http.log.access" /tmp/log || { echo "Missing access log"; exit 1; }
     if grep -Eq "synthetic-|resp_headers" /tmp/log; then
       echo "Caddy logged a test credential"
