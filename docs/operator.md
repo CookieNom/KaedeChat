@@ -1007,6 +1007,10 @@ and CRD schema changes stop the operation. Interrupted installations
 require inspection and a fresh plan. The component commands never prune
 resources or migrate the existing CNI.
 
+Without `--platform`, Production uses bundled PostgreSQL. It has no
+continuous WAL archive. Recovery can lose all writes since the last backup.
+Choose the database layout before the first deployment.
+
 For a **new** managed database, pass `--platform platform.json` to both
 `kaedectl plan` and `kaedectl deploy` along with the pinned cluster and
 release flags. Never point this at a database that already contains writes.

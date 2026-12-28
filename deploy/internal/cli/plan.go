@@ -93,6 +93,8 @@ func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, erro
 	return m, release.Remap(f.mirrors, m)
 }
 
+const bundledDatabaseWarning = "Bundled PostgreSQL has no continuous WAL archive or point-in-time recovery. Writes since the last backup can be lost. For a new managed installation, review --platform before deploying."
+
 type overview struct {
 	Warning  string              `json:"warning,omitempty"`
 	Profile  string              `json:"profile"`
@@ -183,8 +185,11 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 			plan.Services = append(plan.Services, item["metadata"].(kubernetes.Object)["name"].(string))
 		}
 	}
-	if plan.Profile == "production" && f.platform == "" && !slices.Contains(plan.Services, "caddy-bridge") {
-		plan.Warning = "No host edge route configured. Connect a trusted ingress to the caddy Service or set bundled.edge_port on the pinned target."
+	if plan.Profile == "production" && f.platform == "" {
+		plan.Warning = bundledDatabaseWarning
+		if !slices.Contains(plan.Services, "caddy-bridge") {
+			plan.Warning += " No host edge route configured. Connect a trusted ingress to the caddy Service or set bundled.edge_port on the pinned target."
+		}
 	}
 	sort.Strings(plan.Services)
 	if client != nil {

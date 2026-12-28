@@ -123,7 +123,10 @@ func TestLocalPlanDoesNotStageOrDisclose(t *testing.T) {
 			if json.Unmarshal(out.Bytes(), &result) != nil || result.Verified || result.Live || len(result.Services) < 6 {
 				t.Fatal("incorrect offline plan")
 			}
-			if (profile == "production") != (result.Warning != "") {
+			if (profile == "production") != strings.Contains(result.Warning, "point-in-time recovery") {
+				t.Fatal("incorrect database recovery warning")
+			}
+			if (profile == "production") != strings.Contains(result.Warning, "host edge route") {
 				t.Fatal("incorrect missing edge warning")
 			}
 			if _, err := os.Stat(filepath.Join(dir, ".kaede", "state", "project")); !os.IsNotExist(err) {
