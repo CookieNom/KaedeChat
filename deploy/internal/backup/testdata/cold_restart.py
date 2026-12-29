@@ -10,6 +10,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from redis import Redis
+from redis.exceptions import ConnectionError, TimeoutError
 from websockets.sync.client import connect
 
 from app.auth.security import hash_password
@@ -183,7 +184,17 @@ def after():
     password, guild_id, channel, resume, first, refresh, old_token = json.load(
         sys.stdin
     )
-    assert broker.ping() and not broker.exists("rehearsal:marker")
+    # Compose can return before the new broker accepts connections.
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            assert broker.ping()
+            break
+        except (ConnectionError, TimeoutError):
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.25)
+    assert not broker.exists("rehearsal:marker")
     assert api.get("/health/live").status_code == 200
     assert api.get("/health/ready").status_code == 503
     until = time.monotonic() + 150
