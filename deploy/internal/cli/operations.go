@@ -436,7 +436,7 @@ func (state *summary) checkDatabaseArchive(ctx context.Context, client *kubernet
 	}
 	for _, obj := range inventory {
 		if obj["kind"] == "Cluster" {
-			report, e := client.DatabaseArchive(ctx)
+			report, e := client.DatabaseArchive(ctx, obj)
 			state.Archive = &report
 			if e != nil {
 				state.Issues = append(state.Issues, e.Error())

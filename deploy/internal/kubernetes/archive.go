@@ -41,12 +41,13 @@ type baseBackup struct {
 	}
 	Spec   backupSpec
 	Status struct {
-		Phase     string
-		StoppedAt *time.Time
+		Phase          string
+		StoppedAt      *time.Time
+		PluginMetadata struct{ ClusterUID string }
 	}
 }
 
-func (s *ArchiveStatus) backups(items []baseBackup, uid string, created, now time.Time) {
+func (s *ArchiveStatus) backups(items []baseBackup, uid, clusterUID string, created, now time.Time) {
 	s.Base = "pending"
 	s.Completed = nil
 	var newest time.Time
@@ -64,7 +65,8 @@ func (s *ArchiveStatus) backups(items []baseBackup, uid string, created, now tim
 			continue
 		}
 		completed := b.Status.StoppedAt
-		confirmed := completed != nil && !completed.Before(b.Metadata.CreationTimestamp) && !completed.After(now)
+		confirmed := clusterUID != "" && b.Status.PluginMetadata.ClusterUID == clusterUID &&
+			completed != nil && !completed.Before(b.Metadata.CreationTimestamp) && !completed.After(now)
 		if b.Metadata.CreationTimestamp.After(newest) {
 			newest = b.Metadata.CreationTimestamp
 			s.Base = "pending"
@@ -87,23 +89,52 @@ func (s *ArchiveStatus) backups(items []baseBackup, uid string, created, now tim
 	}
 }
 
-func (c *Client) DatabaseArchive(ctx context.Context) (ArchiveStatus, error) {
+// CNPG can report ContinuousArchiving=True even with no archive plugin.
+type archiveCluster struct {
+	Metadata struct {
+		UID               string
+		CreationTimestamp time.Time
+		DeletionTimestamp *time.Time
+	}
+	Spec struct {
+		Plugins []struct {
+			Name          string
+			Enabled       *bool
+			IsWALArchiver bool
+			Parameters    struct{ BarmanObjectName, ServerName string }
+		}
+	}
+	Status struct {
+		Conditions []struct{ Type, Status string }
+	}
+}
+
+func (db archiveCluster) store() string {
+	for _, p := range db.Spec.Plugins {
+		if p.Name == barmanPlugin && p.IsWALArchiver && (p.Enabled == nil || *p.Enabled) &&
+			(p.Parameters.ServerName == "" || p.Parameters.ServerName == "kaede-pg") {
+			return p.Parameters.BarmanObjectName
+		}
+	}
+	return ""
+}
+
+func (c *Client) DatabaseArchive(ctx context.Context, desired Object) (ArchiveStatus, error) {
 	report := ArchiveStatus{WAL: "unknown", Base: "unknown"}
+	var expected, db archiveCluster
+	raw, err := json.Marshal(desired)
+	if err != nil || json.Unmarshal(raw, &expected) != nil || expected.store() == "" {
+		return report, errors.New("cannot verify configured Barman archive destination")
+	}
 	if err := c.verify(ctx); err != nil {
 		return report, err
 	}
-	var db struct {
-		Metadata struct {
-			CreationTimestamp time.Time
-			DeletionTimestamp *time.Time
-		}
-		Status struct {
-			Conditions []struct{ Type, Status string }
-		}
-	}
 	found, err := c.get(ctx, "clusters.postgresql.cnpg.io", "kaede-pg", &db)
-	if err != nil || !found || db.Metadata.CreationTimestamp.IsZero() || db.Metadata.DeletionTimestamp != nil {
+	if err != nil || !found || db.Metadata.UID == "" || db.Metadata.CreationTimestamp.IsZero() || db.Metadata.DeletionTimestamp != nil {
 		return report, errors.New("cannot verify CloudNativePG cluster")
+	}
+	if db.store() != expected.store() {
+		return report, errors.New("CloudNativePG must archive WAL to the configured Barman ObjectStore")
 	}
 	for _, co := range db.Status.Conditions {
 		if co.Type == "ContinuousArchiving" {
@@ -127,12 +158,12 @@ func (c *Client) DatabaseArchive(ctx context.Context) (ArchiveStatus, error) {
 	if err != nil || !found || schedule.Metadata.UID == "" || schedule.Metadata.DeletionTimestamp != nil || !schedule.Spec.valid() || schedule.Status.Error != "" {
 		return report, errors.New("cannot verify active CloudNativePG nightly backup schedule")
 	}
-	raw, err := c.run(ctx, nil, "get", "backups.postgresql.cnpg.io", "-l", "cnpg.io/scheduled-backup="+nightly, "-o", "json")
+	raw, err = c.run(ctx, nil, "get", "backups.postgresql.cnpg.io", "-l", "cnpg.io/scheduled-backup="+nightly, "-o", "json")
 	var list struct{ Items []baseBackup }
 	if err != nil || json.Unmarshal(raw, &list) != nil {
 		return report, errors.New("cannot inspect scheduled CloudNativePG backups")
 	}
-	report.backups(list.Items, schedule.Metadata.UID, db.Metadata.CreationTimestamp, time.Now())
+	report.backups(list.Items, schedule.Metadata.UID, db.Metadata.UID, db.Metadata.CreationTimestamp, time.Now())
 	return report, nil
 }
 
@@ -140,11 +171,11 @@ func (s ArchiveStatus) Healthy() bool {
 	return s.WAL == "healthy" && s.Completed != nil && (s.Base == "completed" || s.Base == "pending")
 }
 
-func (c *Client) waitArchive(ctx context.Context) error {
+func (c *Client) waitArchive(ctx context.Context, desired Object) error {
 	op, cancel := context.WithTimeout(ctx, 15*time.Minute)
 	defer cancel()
 	for {
-		state, err := c.DatabaseArchive(op)
+		state, err := c.DatabaseArchive(op, desired)
 		if err != nil {
 			return err
 		}

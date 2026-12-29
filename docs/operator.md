@@ -1595,6 +1595,14 @@ the Cluster and ScheduledBackup and list Backup objects in the namespace.
 
 Check `kaedectl status --cluster TARGET.json` or `kaedectl doctor --cluster
 TARGET.json` for WAL health and the latest completed scheduled backup.
+Kaede checks that Barman is enabled as the WAL archiver for the installed
+ObjectStore and that the completed backup identifies the current cluster UID.
+CloudNativePG can report successful archiving even without an archive writer.
+If archiving was disabled or the destination changed, check for missing WAL
+segments. If continuity is uncertain, take a fresh base backup and rehearse
+[point-in-time recovery](#database-point-in-time-recovery) from it before
+relying on the new recovery window.
+
 A failed backup, an archive error or a base backup older than 26 hours
 needs attention. Check Barman access, object store capacity and available
 WAL space. After a failed first backup, verify the next scheduled backup

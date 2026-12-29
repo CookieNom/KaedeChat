@@ -334,7 +334,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 				}
 			}
 			if desired[Resource{"ScheduledBackup", nightly}] != nil {
-				if err = c.waitArchive(op); err != nil {
+				if err = c.waitArchive(op, desired[Resource{"Cluster", "kaede-pg"}]); err != nil {
 					return err
 				}
 			}
@@ -425,7 +425,7 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 			}
 			switch r.Kind {
 			case "ScheduledBackup":
-				if err := c.waitArchive(op); err != nil {
+				if err := c.waitArchive(op, desired[Resource{"Cluster", "kaede-pg"}]); err != nil {
 					return err
 				}
 			case "Job", "Deployment", "StatefulSet", "Cluster":

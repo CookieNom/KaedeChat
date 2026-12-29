@@ -105,7 +105,7 @@ func (o *options) backupIssues(ctx context.Context, cluster string, requireCopy 
 		if err != nil || client.Identity() != d.Project {
 			return append(issues, "Cannot verify managed database target. Supply the installed --cluster target.")
 		}
-		report, err := client.DatabaseArchive(op)
+		report, err := client.DatabaseArchive(op, obj)
 		if err != nil {
 			return append(issues, "Cannot inspect the managed database archive.")
 		}

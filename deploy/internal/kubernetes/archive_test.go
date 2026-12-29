@@ -1,6 +1,7 @@
 package kubernetes
 
 import (
+	"context"
 	"encoding/json"
 	"strings"
 	"testing"
@@ -9,7 +10,7 @@ import (
 
 func TestScheduledBackupEvidence(t *testing.T) {
 	now := time.Date(2026, 12, 28, 4, 0, 0, 0, time.UTC)
-	const valid = `{"metadata":{"creationTimestamp":"2026-12-28T02:00:00Z","ownerReferences":[{"controller":true,"kind":"ScheduledBackup","name":"kaede-pg-nightly","uid":"current"}]},"spec":{"cluster":{"name":"kaede-pg"},"method":"plugin","pluginConfiguration":{"name":"barman-cloud.cloudnative-pg.io"}},"status":{"phase":"completed","stoppedAt":"2026-12-28T02:10:00Z"}}`
+	const valid = `{"metadata":{"creationTimestamp":"2026-12-28T02:00:00Z","ownerReferences":[{"controller":true,"kind":"ScheduledBackup","name":"kaede-pg-nightly","uid":"current"}]},"spec":{"cluster":{"name":"kaede-pg"},"method":"plugin","pluginConfiguration":{"name":"barman-cloud.cloudnative-pg.io"}},"status":{"phase":"completed","pluginMetadata":{"clusterUID":"db-uid"},"stoppedAt":"2026-12-28T02:10:00Z"}}`
 	decode := func(raw string) baseBackup {
 		var b baseBackup
 		if err := json.Unmarshal([]byte(raw), &b); err != nil {
@@ -28,6 +29,8 @@ func TestScheduledBackupEvidence(t *testing.T) {
 	}{
 		{"active", []baseBackup{backup}, "healthy", 0, true},
 		{"previous schedule", []baseBackup{decode(strings.Replace(valid, "current", "previous", 1))}, "healthy", 0, false},
+		{"previous database", []baseBackup{decode(strings.Replace(valid, "db-uid", "old-uid", 1))}, "healthy", 0, false},
+		{"unidentified database", []baseBackup{decode(strings.Replace(valid, "db-uid", "", 1))}, "healthy", 0, false},
 		{"another cluster", []baseBackup{decode(strings.Replace(valid, `"kaede-pg"`, `"other"`, 1))}, "healthy", 0, false},
 		{"newer failure", []baseBackup{failed, backup}, "healthy", 0, false},
 		{"completion before creation", []baseBackup{backup, decode(strings.Replace(valid, "02:00:00", "03:00:00", 1))}, "healthy", 0, false},
@@ -38,9 +41,45 @@ func TestScheduledBackupEvidence(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			status := ArchiveStatus{WAL: tc.wal}
-			status.backups(tc.items, "current", now.Add(-3*time.Hour), now.Add(tc.age))
+			status.backups(tc.items, "current", "db-uid", now.Add(-3*time.Hour), now.Add(tc.age))
 			if status.Healthy() != tc.want {
 				t.Fatal(status)
+			}
+		})
+	}
+}
+
+func TestArchiveRequiresConfiguredWALWriter(t *testing.T) {
+	const plugin = `{"name":"barman-cloud.cloudnative-pg.io","isWALArchiver":true,"parameters":{"barmanObjectName":"archive"}}`
+	var desired Object
+	if err := json.Unmarshal([]byte(`{"spec":{"plugins":[`+plugin+`]}}`), &desired); err != nil {
+		t.Fatal(err)
+	}
+	for name, live := range map[string]string{
+		"absent":       "",
+		"disabled":     strings.Replace(plugin, `"name"`, `"enabled":false,"name"`, 1),
+		"backup only":  strings.Replace(plugin, "true", "false", 1),
+		"other store":  strings.Replace(plugin, "archive", "other", 1),
+		"other prefix": strings.Replace(plugin, `"barmanObjectName"`, `"serverName":"other","barmanObjectName"`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := Client{target: Target{ClusterUID: "lab"}}
+			c.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+				switch args[1] {
+				case "namespace":
+					return []byte("lab"), nil
+				case "clusters.postgresql.cnpg.io":
+					return []byte(`{"metadata":{"creationTimestamp":"2026-12-28T01:00:00Z","uid":"db-uid"},
+                    "spec":{"plugins":[` + live + `]},
+                    "status":{"conditions":[{"type":"ContinuousArchiving","status":"True"}]}}`), nil
+				default:
+					t.Fatal("accepted mismatched archive configuration")
+					return nil, nil
+				}
+			}
+			report, err := c.DatabaseArchive(context.Background(), desired)
+			if err == nil || !strings.Contains(err.Error(), "Barman ObjectStore") || report.WAL == "healthy" {
+				t.Fatal(report, err)
 			}
 		})
 	}
