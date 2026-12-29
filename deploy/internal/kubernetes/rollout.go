@@ -68,6 +68,7 @@ func routeReady(generation int64, parents []gatewayRef, statuses []routeParent) 
 func (c *Client) wait(ctx context.Context, r Resource) error {
 	wait, cancel := context.WithTimeout(ctx, 10*time.Minute)
 	defer cancel()
+	var quorumErr error
 	for {
 		var live struct {
 			Metadata struct{ Generation int64 }
@@ -103,9 +104,22 @@ func (c *Client) wait(ctx context.Context, r Resource) error {
 				return nil
 			}
 		} else if r.Kind == "Cluster" {
+			quorumErr = nil
 			for _, condition := range s.Conditions {
-				if condition.Type == "Ready" && condition.Status == "True" && live.Spec.Instances > 0 && s.ReadyInstances == live.Spec.Instances {
+				if condition.Type != "Ready" || condition.Status != "True" || s.ReadyInstances != live.Spec.Instances {
+					continue
+				}
+				switch live.Spec.Instances {
+				case 1:
 					return nil
+				case 3:
+					pin, err := c.primary(wait)
+					if err == nil && pin.ha() {
+						return nil
+					}
+					quorumErr = err
+				default:
+					return fmt.Errorf("unsupported CloudNativePG instance count %d", live.Spec.Instances)
 				}
 			}
 		} else if r.Kind == "Job" {
@@ -125,7 +139,7 @@ func (c *Client) wait(ctx context.Context, r Resource) error {
 		}
 		select {
 		case <-wait.Done():
-			return fmt.Errorf("readiness timeout for %s/%s", r.Kind, r.Name)
+			return errors.Join(fmt.Errorf("readiness timeout for %s/%s", r.Kind, r.Name), quorumErr)
 		case <-time.After(3 * time.Second):
 		}
 	}

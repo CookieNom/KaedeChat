@@ -1461,7 +1461,9 @@ shared controller installation and cluster administration separate.
   namespaces. Allow pod discovery for DNS and CloudNativePG and get on the
   selected Gateway. Managed installations also apply CloudNativePG Clusters,
   ScheduledBackups, HTTPRoutes and disruption budgets where configured,
-  and list Backups. Image policy management needs cluster-level access to
+  and list Backups. HA rollout and capture also require get on the
+  `failoverquorums.postgresql.cnpg.io` resource named `kaede-pg`.
+  Image policy management needs cluster-level access to
   get, create and update Kyverno ImageValidatingPolicies and permission to
   create pods in the target namespace for admission dry runs.
 

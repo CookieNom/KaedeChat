@@ -72,7 +72,16 @@ func (c *Client) primary(ctx context.Context) (databasePrimary, error) {
 			UID               string
 			DeletionTimestamp *string
 		}
-		Spec   struct{ Instances int }
+		Spec struct {
+			Instances  int
+			Postgresql struct {
+				Synchronous struct {
+					Method, DataDurability string
+					Number                 int
+					FailoverQuorum         bool
+				}
+			}
+		}
 		Status struct {
 			CurrentPrimary, TargetPrimary string
 			ReadyInstances                int
@@ -132,8 +141,48 @@ func (c *Client) primary(ctx context.Context) (databasePrimary, error) {
 		}
 		slices.SortFunc(replicas, func(a, b databasePod) int { return strings.Compare(a.Name, b.Name) })
 		copy(pin.Replicas[:], replicas)
+		sync := cluster.Spec.Postgresql.Synchronous
+		if sync.Method != "any" || sync.Number != 1 || sync.DataDurability != "required" || !sync.FailoverQuorum {
+			return zero, errors.New("HA requires synchronous replication with failover quorum")
+		}
+		if err := c.checkQuorum(ctx, pin); err != nil {
+			return zero, err
+		}
 	}
 	return pin, nil
+}
+
+// CNPG can report three Ready pods before the primary has published the
+// quorum configuration that covers all acknowledged synchronous commits.
+func (c *Client) checkQuorum(ctx context.Context, pin databasePrimary) error {
+	var live struct {
+		Metadata struct {
+			DeletionTimestamp *string
+			OwnerReferences   []struct {
+				Kind, Name, UID string
+				Controller      bool
+			}
+		}
+		Status struct {
+			Method, Primary string
+			StandbyNumber   int
+			StandbyNames    []string
+		}
+	}
+	ok, err := c.get(ctx, "failoverquorums.postgresql.cnpg.io", "kaede-pg", &live)
+	if err != nil || !ok || live.Metadata.DeletionTimestamp != nil {
+		return errors.New("cannot read CloudNativePG failover quorum for kaede-pg")
+	}
+	status := live.Status
+	slices.Sort(status.StandbyNames)
+	for _, owner := range live.Metadata.OwnerReferences {
+		if owner.Controller && owner.Kind == "Cluster" && owner.Name == "kaede-pg" && owner.UID == pin.ClusterUID &&
+			status.Method == "ANY" && status.Primary == pin.Name && status.StandbyNumber == 1 &&
+			slices.Equal(status.StandbyNames, []string{pin.Replicas[0].Name, pin.Replicas[1].Name}) {
+			return nil
+		}
+	}
+	return errors.New("CloudNativePG failover quorum does not cover the current primary and both standbys")
 }
 
 func (c *Client) checkPrimary(ctx context.Context) error {

@@ -1,0 +1,208 @@
+#!/usr/bin/env bash
+# Run via TestDisposableNodeFailover. Only stop agents created by this run.
+set -euo pipefail
+umask 077
+export PATH="$PWD/.kaede-tools/bin:$PATH" PYTHONPATH="$PWD/deploy/kubernetes" PYTHONDONTWRITEBYTECODE=1
+work=$(mktemp -d /tmp/kaede-node.XXXXXXXX)
+name="kaede-node-$(openssl rand -hex 6)"
+export KUBECONFIG="$work/config"
+created=false
+cleanup() {
+    local result=$?
+    if $created; then
+        if [[ -n ${frozen:-} ]]; then docker unpause "$frozen" || true; fi
+        if (( result != 0 )); then
+            kubectl -n chat get pods -o wide || true
+            kubectl -n chat get events --sort-by=.lastTimestamp | tail -8 || true
+        fi
+        k3d cluster delete "$name" || { echo "Cleanup failed for $name" >&2; exit 1; }
+    fi
+    rm -rf -- "$work"
+}
+trap cleanup EXIT
+cat > "$work/input.json"
+manifest="$PWD/.kaede-tools/cnpg-1.31.0.yaml"
+pg=$(jq -er '.items[1].spec.imageName' "$work/input.json")
+client=$(jq -er '.postgres' deploy/server-images.json)
+operator=ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
+for pinned in "$pg" "$client"; do
+    docker image inspect "${pinned%@*}" --format '{{json .RepoDigests}}' | jq -e --arg digest "${pinned#*@}" 'any(.[]; endswith("@" + $digest))' >/dev/null
+done
+image=$(python3 -c 'from dev import K3S_IMAGE; print(K3S_IMAGE)')
+address=$(python3 -c 'from dev import api_address; print(api_address())')
+docker image inspect "$image" "$operator" >/dev/null
+digest=$(docker image inspect "$operator" --format '{{json .RepoDigests}}' | jq -er '.[]|select(startswith("ghcr.io/cloudnative-pg/cloudnative-pg@"))|split("@")[1]')
+(
+    cd deploy
+    go run -mod=readonly ./cmd/stage-platform "$work" "$(go env GOMODCACHE)/sigs.k8s.io/gateway-api@v1.4.1" "$manifest" "$digest"
+)
+k3d cluster create "$name" ${KAEDE_TEST_SUBNET:+--subnet "$KAEDE_TEST_SUBNET"} --agents 3 --image "$image" --no-lb --api-port "$address" \
+    --kubeconfig-update-default=false --kubeconfig-switch-context=false \
+    --k3s-arg '--disable=traefik,servicelb,metrics-server@server:0' \
+    --k3s-arg '--kubelet-arg=feature-gates=KubeletInUserNamespace=true@all'
+created=true
+k3d kubeconfig get "$name" > "$KUBECONFIG"
+test "$(kubectl config current-context)" = "k3d-$name"
+server="k3d-$name-server-0"
+kubectl wait nodes --all --for=condition=Ready --timeout=120s
+for i in 0 1 2; do
+    kubectl label node "k3d-$name-agent-$i" kaede.chat/test=database
+done
+k3d image import --mode direct --cluster "$name" "$operator" "${pg%@*}" "${client%@*}"
+for node in "$server" "k3d-$name-agent-"{0,1,2}; do
+    docker exec "$node" crictl inspecti "$operator" >/dev/null
+    docker exec "$node" crictl inspecti "${pg%@*}" >/dev/null
+done
+kubectl create namespace cnpg-system
+sed -e 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' -e "s/@$digest//g" \
+    "$work/platform-cloudnative-pg-ha-1.31.0.yaml" | kubectl apply --server-side -f - >/dev/null
+kubectl -n cnpg-system rollout status deployment/cnpg-controller-manager --timeout=150s
+test "$(kubectl -n cnpg-system get pods -o json | jq '[.items[]|select(.status.phase=="Running")|.spec.nodeName]|unique|length')" = 2
+# Keep DNS independent of the simulated database failures.
+kubectl -n kube-system patch deployment coredns --type merge -p "{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":{\"kubernetes.io/hostname\":\"$server\"}}}}}"
+kubectl -n kube-system rollout status deployment/coredns --timeout=120s
+kubectl create namespace chat
+kubectl -n chat wait --for=create serviceaccount/default --timeout=60s
+# k3d's direct importer loads tags, without the upstream manifest-list digests.
+jq --arg image "${pg%@*}" '.items[1].spec.imageName=$image | .items[1].spec.imagePullPolicy="IfNotPresent"' "$work/input.json" | kubectl create -f -
+db() { kubectl -n chat get cluster.postgresql.cnpg.io kaede-pg -o "jsonpath={.status.$1}"; }
+wait_members() {
+    for _ in {1..100}; do
+        if [[ $(db readyInstances) == 3 && $(db currentPrimary) == "$(db targetPrimary)" ]]; then return; fi
+        sleep 3
+    done
+    return 1
+}
+wait_members
+old=$(db currentPrimary)
+node=$(kubectl -n chat get pod "$old" -o jsonpath='{.spec.nodeName}')
+[[ "$node" =~ ^k3d-${name}-agent-[012]$ ]]
+test "$(kubectl -n chat get pods -l cnpg.io/cluster=kaede-pg -o json | jq '[.items[].spec.nodeName]|unique|length')" = 3
+kubectl -n chat create -f - <<YAML
+apiVersion: v1
+kind: Pod
+metadata:
+  name: writer
+spec:
+  nodeName: $server
+  restartPolicy: Never
+  automountServiceAccountToken: false
+  containers:
+  - name: writer
+    image: ${client%@*}
+    imagePullPolicy: IfNotPresent
+    command: [sleep, "1800"]
+    env:
+    - {name: PGHOST, value: kaede-pg-rw}
+    - {name: PGUSER, value: kaede}
+    - {name: PGDATABASE, value: kaede}
+    - {name: PGCONNECT_TIMEOUT, value: "2"}
+    - name: PGPASSWORD
+      valueFrom:
+        secretKeyRef: {name: kaede-pg-owner, key: password}
+YAML
+kubectl -n chat wait pod/writer --for=condition=Ready --timeout=90s
+sql() { kubectl -n chat exec writer -- timeout 10 psql -XAtqw -v ON_ERROR_STOP=1 -c "$1"; }
+sql 'CREATE TABLE drill(id int PRIMARY KEY)'
+quorum_ready() {
+    local uid
+    uid=$(kubectl get namespace kube-system -o jsonpath='{.metadata.uid}')
+    ( cd deploy && KAEDE_TEST_QUORUM_CLUSTER="$name" KAEDE_TEST_QUORUM_UID="$uid" \
+        go test -timeout=3m -count=1 -run '^TestDisposableQuorumReadiness$' ./internal/kubernetes )
+}
+quorum_ready
+# Keep attempting commits while the node is down. A lost reply may hide a
+# successful commit, so check every acknowledgement without assuming gaps.
+kubectl -n chat exec writer -- sh -ec '
+    for n in $(seq 1 1800); do
+        if id=$(timeout 5 psql -XAtqw -v ON_ERROR_STOP=1 -c "INSERT INTO drill VALUES ($n) RETURNING id" 2>/dev/null); then
+            echo "$id"
+        fi
+        test ! -f /tmp/finish || exit 0
+        sleep 0.2
+    done
+    exit 1
+' > "$work/acks" &
+probe=$!
+for _ in {1..40}; do
+    if (( $(wc -l < "$work/acks") >= 10 )); then break; fi
+    sleep 1
+done
+test "$(wc -l < "$work/acks")" -ge 10
+echo "Stopping primary worker $node ($old)"
+started=$SECONDS
+docker stop --timeout 1 "$node"
+before=$(wc -l < "$work/acks")
+for _ in {1..150}; do
+    if (( $(wc -l < "$work/acks") > before )) && [[ $(db currentPrimary) != "$old" ]]; then break; fi
+    sleep 2
+done
+test "$(wc -l < "$work/acks")" -gt "$before"
+new=$(db currentPrimary)
+[[ -n "$new" && "$new" != "$old" ]]
+echo "Writer recovered on $new after $((SECONDS-started)) seconds"
+kubectl -n chat exec writer -- touch /tmp/finish
+wait "$probe"
+verify_writes() {
+    sql "SELECT id FROM drill ORDER BY id" > "$work/rows"
+    grep -Fxvf "$work/rows" "$work/acks" > "$work/missing" || test "$?" = 1
+    test ! -s "$work/missing"
+    echo "Verified $(wc -l < "$work/acks") acknowledged writes"
+}
+verify_writes
+docker start "$node"
+wait_members
+test "$(db currentPrimary)" = "$new"
+test "$(kubectl -n chat exec "$old" -c postgres -- psql -XAtw -U postgres -d kaede -c 'SELECT pg_is_in_recovery()')" = t
+quorum_ready
+echo "All three members ready and old primary rejoined as a standby"
+
+# Keep a controller online while the current primary and one standby are
+# absent. Require the controller's explicit refusal, not merely a timeout.
+primary_node=$(kubectl -n chat get pod "$new" -o jsonpath='{.spec.nodeName}')
+[[ "$primary_node" =~ ^k3d-${name}-agent-[012]$ ]]
+controllers=$(kubectl -n cnpg-system get pods -o json)
+keep=$(jq -er --arg node "$primary_node" '[.items[]|select(.spec.nodeName!=$node and .status.phase=="Running")][0] | .spec.nodeName' <<< "$controllers")
+for i in 0 1 2; do
+    peer="k3d-$name-agent-$i"
+    if [[ "$peer" != "$primary_node" && "$peer" != "$keep" ]]; then break; fi
+done
+remaining=$(kubectl -n chat get pods -l cnpg.io/cluster=kaede-pg -o json |
+    jq -er --arg a "$primary_node" --arg b "$peer" '.items[]|select(.spec.nodeName!=$a and .spec.nodeName!=$b)|.metadata.name')
+mapfile -t active < <(jq -r --arg a "$primary_node" --arg b "$peer" \
+    '.items[]|select(.spec.nodeName!=$a and .spec.nodeName!=$b)|.metadata.name' <<< "$controllers")
+test "${#active[@]}" -ge 1
+echo "Testing quorum with only $remaining available"
+since=$(date -u +%FT%TZ)
+# Keep the standby IP allocated. Stopping both containers can cause
+# Docker to assign the old primary's address to the returning standby.
+frozen=$peer
+docker pause "$frozen"
+docker stop --timeout 1 "$primary_node"
+refused=no
+for _ in {1..75}; do
+    test "$(db currentPrimary)" = "$new"
+    for controller in "${active[@]}"; do
+        if kubectl -n cnpg-system logs "$controller" --since-time="$since" | grep -F 'Strong consistency check failed. Preventing failover.' >/dev/null; then
+            refused=yes
+            break 2
+        fi
+    done
+    sleep 2
+done
+test "$refused" = yes
+test "$(kubectl -n chat exec "$remaining" -c postgres -- psql -XAtw -U postgres -d kaede -c 'SELECT pg_is_in_recovery()')" = t
+echo "Quorum blocked unsafe promotion"
+docker unpause "$frozen"
+frozen=''
+for _ in {1..100}; do
+    if [[ $(db currentPrimary) != "$new" ]] && [[ $(sql 'SELECT NOT pg_is_in_recovery()' 2>/dev/null) == t ]]; then break; fi
+    sleep 2
+done
+test "$(db currentPrimary)" != "$new"
+test "$(sql 'INSERT INTO drill VALUES (2000) RETURNING id')" = 2000
+verify_writes
+docker start "$primary_node"
+wait_members
+quorum_ready
+echo "Quorum and writes recovered"

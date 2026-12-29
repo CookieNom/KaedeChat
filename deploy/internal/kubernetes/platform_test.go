@@ -158,7 +158,7 @@ func TestManagedDatabaseOrdering(t *testing.T) {
 		if args[1] != "Cluster.postgresql.cnpg.io" {
 			t.Fatal("ambiguous resource kind")
 		}
-		return []byte(`{"spec":{"instances":3},"status":{"readyInstances":3,"conditions":[{"type":"Ready","status":"True"}]}}`), nil
+		return []byte(`{"spec":{"instances":1},"status":{"readyInstances":1,"conditions":[{"type":"Ready","status":"True"}]}}`), nil
 	}}
 	if err := c.wait(context.Background(), Resource{Kind: "Cluster", Name: "kaede-pg"}); err != nil {
 		t.Fatal(err)

@@ -310,3 +310,28 @@ application ports or validate an existing production deployment.
 `make test` runs backend and frontend tests, and `make audit` checks locked
 dependencies. Live-device media quality and platform signing still need the
 checks in the client release guides.
+
+### CloudNativePG worker failure
+
+On a Linux Docker host with Go, Bash, Python, jq and OpenSSL, run the
+following from the repository root. The test creates a separate k3d cluster
+with one server and three agents. It stops, pauses and restarts its own agents.
+If Docker's automatic pools are exhausted, export `KAEDE_TEST_SUBNET`
+with an unused private /24 first.
+
+```sh
+python3 deploy/kubernetes/install-tools.py --cnpg --skip-tilt
+docker pull rancher/k3s:v1.36.4-k3s1
+docker pull ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
+for image in $(jq -r '.postgres, .["cnpg-postgres"]' deploy/server-images.json); do
+    docker pull "${image%@*}"
+done
+cd deploy
+go mod download sigs.k8s.io/gateway-api@v1.4.1
+KAEDE_TEST_NODE_FAILOVER=1 go test -v -count=1 -timeout=25m -run '^TestDisposableNodeFailover$' ./internal/platform
+```
+
+The drill checks acknowledged SQL writes through the writer Service,
+standby rejoin and refusal to promote without quorum. It uses local test
+volumes and omits the WAL archive plugin. Physical host isolation, production
+storage, offsite backups and application reconnection require separate tests.

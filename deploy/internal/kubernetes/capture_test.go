@@ -142,6 +142,9 @@ func TestThreeMemberCapturePin(t *testing.T) {
 	member := func(name, uid, controller string) Object {
 		return Object{"metadata": Object{"name": name, "uid": uid, "ownerReferences": []Object{{"kind": "Cluster", "name": "kaede-pg", "controller": true, "uid": controller}}}, "status": Object{"phase": "Running"}}
 	}
+	quorumOwner := "db"
+	quorum := Object{"method": "ANY", "primary": primary, "standbyNumber": 1, "standbyNames": []string{"kaede-pg-3", "kaede-pg-2"}}
+	sync := Object{"method": "any", "number": 1, "dataDurability": "required", "failoverQuorum": true}
 	client := Client{}
 	client.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
 		if args[0] == "exec" {
@@ -149,8 +152,10 @@ func TestThreeMemberCapturePin(t *testing.T) {
 		}
 		a, b, c := member("kaede-pg-1", "a", "db"), member("kaede-pg-2", replicaUID, owner), member("kaede-pg-3", "c", "db")
 		switch args[1] {
-		case "clusters.postgresql.cnpg.io":
-			return json.Marshal(Object{"metadata": Object{"uid": "db"}, "spec": Object{"instances": 3}, "status": Object{"currentPrimary": primary, "targetPrimary": primary, "readyInstances": ready}})
+		case "failoverquorums.postgresql.cnpg.io":
+			return json.Marshal(Object{"metadata": member("kaede-pg", "", quorumOwner)["metadata"], "status": quorum})
+		case "Cluster.postgresql.cnpg.io", "clusters.postgresql.cnpg.io":
+			return json.Marshal(Object{"metadata": Object{"uid": "db"}, "spec": Object{"instances": 3, "postgresql": Object{"synchronous": sync}}, "status": Object{"conditions": []Object{{"type": "Ready", "status": "True"}}, "currentPrimary": primary, "targetPrimary": primary, "readyInstances": ready}})
 		case "pod":
 			if args[2] == "kaede-pg-2" {
 				return json.Marshal(b)
@@ -167,15 +172,45 @@ func TestThreeMemberCapturePin(t *testing.T) {
 	if err != nil || !pin.ha() {
 		t.Fatal("could not pin HA cluster", err)
 	}
+	resource := Resource{Kind: "Cluster", Name: "kaede-pg"}
+	if err = client.wait(ctx, resource); err != nil {
+		t.Fatal(err)
+	}
+	delete(quorum, "standbyNames")
+	cancelled, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := client.wait(cancelled, resource); err == nil || !strings.Contains(err.Error(), "failover quorum") {
+		t.Fatal("rolled out before quorum became ready")
+	}
+	quorum["standbyNames"] = []string{"kaede-pg-2", "kaede-pg-3"}
+	quorumOwner = "foreign"
+	if _, err = client.primary(ctx); err == nil {
+		t.Fatal("foreign quorum owner accepted")
+	}
+	quorumOwner = "db"
+	quorum["primary"] = "kaede-pg-2"
+	if _, err = client.primary(ctx); err == nil {
+		t.Fatal("stale quorum primary accepted")
+	}
+	quorum["primary"] = primary
+	sync["failoverQuorum"] = false
+	if _, err = client.primary(ctx); err == nil {
+		t.Fatal("disabled failover quorum accepted")
+	}
+	sync["failoverQuorum"] = true
 	client.capturePrimary = &pin
 	if err = client.CheckQuiesced(ctx); err != nil {
 		t.Fatal(err)
 	}
 	primary = "kaede-pg-2"
+	quorum["primary"] = primary
+	quorum["standbyNames"] = []string{"kaede-pg-1", "kaede-pg-3"}
 	if client.CheckQuiesced(ctx) == nil {
 		t.Fatal("switchover accepted")
 	}
 	primary = "kaede-pg-1"
+	quorum["primary"] = primary
+	quorum["standbyNames"] = []string{"kaede-pg-2", "kaede-pg-3"}
 	replicaUID = "replacement"
 	if client.CheckQuiesced(ctx) == nil {
 		t.Fatal("replacement accepted")
@@ -211,5 +246,30 @@ func TestExternalBrokerHelper(t *testing.T) {
 				t.Fatalf("unexpected %s with external=%t", term, external)
 			}
 		}
+	}
+}
+
+// Run only inside the opt-in worker loss drill. Exercise the same live
+// readiness checks that precede migrations and backup.
+func TestDisposableQuorumReadiness(t *testing.T) {
+	name := os.Getenv("KAEDE_TEST_QUORUM_CLUSTER")
+	if !strings.HasPrefix(name, "kaede-node-") {
+		t.Skip("requires disposable worker failure test")
+	}
+	ctx := context.Background()
+	c, err := Connect(ctx, Target{Kubeconfig: os.Getenv("KUBECONFIG"), Context: "k3d-" + name, Namespace: "chat", ClusterUID: os.Getenv("KAEDE_TEST_QUORUM_UID")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = c.wait(ctx, Resource{Kind: "Cluster", Name: "kaede-pg"}); err != nil {
+		t.Fatal(err)
+	}
+	pin, err := c.primary(ctx)
+	if err != nil || !pin.ha() {
+		t.Fatal("could not verify live HA members", err)
+	}
+	c.capturePrimary = &pin
+	if err = c.checkPrimary(ctx); err != nil {
+		t.Fatal(err)
 	}
 }
