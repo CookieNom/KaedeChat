@@ -7,6 +7,7 @@ work=$(mktemp -d /tmp/kaede-node.XXXXXXXX)
 name="kaede-node-$(openssl rand -hex 6)"
 export KUBECONFIG="$work/config"
 created=false
+imports=()
 cleanup() {
     local result=$?
     if $created; then
@@ -15,9 +16,13 @@ cleanup() {
             kubectl -n chat get pods -o wide || true
             kubectl -n chat get events --sort-by=.lastTimestamp | tail -8 || true
         fi
-        k3d cluster delete "$name" || { echo "Cleanup failed for $name" >&2; exit 1; }
+        k3d cluster delete "$name" || { echo "Cleanup failed for $name" >&2; result=1; }
     fi
+    for tag in "${imports[@]}"; do
+        docker image rm "$tag" >/dev/null || result=1
+    done
     rm -rf -- "$work"
+    exit "$result"
 }
 trap cleanup EXIT
 cat > "$work/input.json"
@@ -25,9 +30,20 @@ manifest="$PWD/.kaede-tools/cnpg-1.31.0.yaml"
 pg=$(jq -er '.items[1].spec.imageName' "$work/input.json")
 client=$(jq -er '.postgres' deploy/server-images.json)
 operator=ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
-for pinned in "$pg" "$client"; do
-    docker image inspect "${pinned%@*}" --format '{{json .RepoDigests}}' | jq -e --arg digest "${pinned#*@}" 'any(.[]; endswith("@" + $digest))' >/dev/null
-done
+# k3d imports tags. Resolve each catalog digest directly, even when the
+# upstream tag has moved, and keep the version tag CNPG parses at startup.
+stage_image() {
+    local pinned=$1 ref=${1%@*} tag id
+    [[ "$pinned" =~ @sha256:[0-9a-f]{64}$ ]]
+    tag="localhost/$name/${ref##*/}"
+    id=$(docker image inspect "$pinned" --format '{{.Id}}')
+    docker image tag "$id" "$tag"
+    imports+=("$tag")
+}
+stage_image "$pg"
+stage_image "$client"
+pg=${imports[0]}
+client=${imports[1]}
 image=$(python3 -c 'from dev import K3S_IMAGE; print(K3S_IMAGE)')
 address=$(python3 -c 'from dev import api_address; print(api_address())')
 docker image inspect "$image" "$operator" >/dev/null
@@ -48,10 +64,12 @@ kubectl wait nodes --all --for=condition=Ready --timeout=120s
 for i in 0 1 2; do
     kubectl label node "k3d-$name-agent-$i" kaede.chat/test=database
 done
-k3d image import --mode direct --cluster "$name" "$operator" "${pg%@*}" "${client%@*}"
+k3d image import --mode direct --cluster "$name" "$operator" "$pg" "$client"
 for node in "$server" "k3d-$name-agent-"{0,1,2}; do
     docker exec "$node" crictl inspecti "$operator" >/dev/null
-    docker exec "$node" crictl inspecti "${pg%@*}" >/dev/null
+    for tag in "$pg" "$client"; do
+        test "$(docker exec "$node" crictl inspecti "$tag" | jq -er '.status.id')" = "$(docker image inspect "$tag" --format '{{.Id}}')"
+    done
 done
 kubectl create namespace cnpg-system
 sed -e 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' -e "s/@$digest//g" \
@@ -64,7 +82,7 @@ kubectl -n kube-system rollout status deployment/coredns --timeout=120s
 kubectl create namespace chat
 kubectl -n chat wait --for=create serviceaccount/default --timeout=60s
 # k3d's direct importer loads tags, without the upstream manifest-list digests.
-jq --arg image "${pg%@*}" '.items[1].spec.imageName=$image | .items[1].spec.imagePullPolicy="IfNotPresent"' "$work/input.json" | kubectl create -f -
+jq --arg image "$pg" '.items[1].spec.imageName=$image | .items[1].spec.imagePullPolicy="Never"' "$work/input.json" | kubectl create -f -
 db() { kubectl -n chat get cluster.postgresql.cnpg.io kaede-pg -o "jsonpath={.status.$1}"; }
 wait_members() {
     for _ in {1..100}; do
@@ -89,8 +107,8 @@ spec:
   automountServiceAccountToken: false
   containers:
   - name: writer
-    image: ${client%@*}
-    imagePullPolicy: IfNotPresent
+    image: $client
+    imagePullPolicy: Never
     command: [sleep, "1800"]
     env:
     - {name: PGHOST, value: kaede-pg-rw}

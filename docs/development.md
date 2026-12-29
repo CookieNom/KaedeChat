@@ -324,7 +324,7 @@ python3 deploy/kubernetes/install-tools.py --cnpg --skip-tilt
 docker pull rancher/k3s:v1.36.4-k3s1
 docker pull ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0
 for image in $(jq -r '.postgres, .["cnpg-postgres"]' deploy/server-images.json); do
-    docker pull "${image%@*}"
+    docker pull "$image"
 done
 cd deploy
 go mod download sigs.k8s.io/gateway-api@v1.4.1
