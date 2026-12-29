@@ -140,6 +140,34 @@ func (p project) restart(services []string) error {
 	}
 }
 
+// Compose may still report a running container immediately after stop
+// succeeds. Confirm the entire group has stopped before advancing. Never
+// retry the mutation or suppress an active helper or an inspection error.
+func (p project) stopServices(group []string) error {
+	if len(group) == 0 {
+		return nil
+	}
+	if err := p.run("stop writers", nil, nil, append([]string{"stop", "--timeout", "180"}, group...)...); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(p.Context, 10*time.Second)
+	defer cancel()
+	for {
+		active, err := p.RecoveryServices(ctx)
+		if err != nil {
+			return err
+		}
+		if !slices.ContainsFunc(group, func(name string) bool { return slices.Contains(active, name) }) {
+			return nil
+		}
+		select {
+		case <-ctx.Done():
+			return fmt.Errorf("services still running after Compose stop: %w", ctx.Err())
+		case <-time.After(250 * time.Millisecond):
+		}
+	}
+}
+
 func (p project) withStoppedWriters(stay bool, receipt *Receipt, before func([]string) error, capture func(adapter) error) (result error) {
 	return p.withWriterHandoff(stay, receipt, before, capture, nil)
 }
@@ -212,7 +240,7 @@ func (p project) withWriterHandoff(stay bool, receipt *Receipt, before func([]st
 	for _, group := range [][]string{edge, writers} {
 		if len(group) > 0 {
 			attempted = append(attempted, group)
-			if err = p.run("stop writers", nil, nil, append([]string{"stop", "--timeout", "180"}, group...)...); err != nil {
+			if err = p.stopServices(group); err != nil {
 				return err
 			}
 		}

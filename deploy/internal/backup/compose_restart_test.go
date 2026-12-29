@@ -67,7 +67,7 @@ services:
 	if err := p.run("create", nil, nil, "up", "-d", "--pull", "never"); err != nil {
 		t.Fatal(err)
 	}
-	if err := p.run("disable", nil, nil, "stop", "inactive"); err != nil {
+	if err := p.stopServices([]string{"inactive"}); err != nil {
 		t.Fatal(err)
 	}
 	active, err := p.running()
@@ -118,7 +118,7 @@ services:
 	if live, err := p.running(); err != nil || slices.Contains(live, "inactive") || slices.Contains(live, "scheduler") {
 		t.Fatal("retry changed previously stopped services", live, err)
 	}
-	if err = p.run("fence", nil, nil, "stop", "tls"); err != nil {
+	if err = p.stopServices([]string{"tls"}); err != nil {
 		t.Fatal(err)
 	}
 	if err = p.withStoppedWriters(false, &receipt, nil, func(adapter) error { t.Fatal("missing edge accepted"); return nil }); err == nil {
@@ -186,7 +186,7 @@ services:
 
 	// A compose run helper reports the service name "api" too. It must
 	// neither satisfy the running-API check nor permit a manual restart.
-	if err := p.run("stop", nil, nil, "stop", "api"); err != nil {
+	if err := p.stopServices([]string{"api"}); err != nil {
 		t.Fatal(err)
 	}
 	helperName := p.Name + "-helper"
@@ -312,5 +312,40 @@ esac
 	}
 	if ResumeCommunity(ctx, path) == nil {
 		t.Fatal("replayed ordinary restart record")
+	}
+}
+
+func TestStopServicesWaitsForComposeStatus(t *testing.T) {
+	root := t.TempDir()
+	// Only the first status is stale. Repeating stop would reset the
+	// observation and could interfere with a concurrently started service.
+	const script = `#!/bin/sh
+case " $* " in
+  *" stop "*)
+    test ! -f "$HOME/requested" || exit 1
+    : > "$HOME/requested" ;;
+  *" ps "*)
+    test -f "$HOME/requested" || exit 1
+    if test ! -f "$HOME/observed"; then
+      : > "$HOME/observed"
+      echo '[{"Service":"worker","State":"running"},{"Service":"api","State":"exited"}]'
+    else
+      : > "$HOME/confirmed"
+      echo '[{"Service":"worker","State":"exited"},{"Service":"postgres","State":"running"}]'
+    fi ;;
+  *) exit 1 ;;
+esac
+`
+	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", root)
+	t.Setenv("HOME", root)
+	p := project{&compose.Project{Name: "fixture", File: filepath.Join(root, "compose.yaml")}, context.Background()}
+	if err := p.stopServices([]string{"api", "worker"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "confirmed")); err != nil {
+		t.Fatal("accepted stale running state", err)
 	}
 }
