@@ -3,19 +3,31 @@
 import asyncio
 import base64
 import secrets
+import sys
 import time
 from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 
 import httpx
 from sqlalchemy import Text, exists, func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings import get_settings
 from app.db.base import Base
-from app.db.models import Attachment, GuildSubscription, ReadState, RemoteMediaCache
+from app.db.models import (
+    Attachment,
+    Channel,
+    FederationReplicaUsage,
+    Guild,
+    GuildSubscription,
+    Message,
+    ReadState,
+    RemoteMediaCache,
+)
 from app.db.session import create_engine_and_sessionmaker
 from app.federation.cache_policy import Limits
-from app.federation.rolling_cache import policy_change
+from app.federation.guild_pages import UNAVAILABLE
+from app.federation.rolling_cache import policy_change, sweep
 from app.media.storage import S3Storage
 from scripts.verification import require
 from scripts.verify_federation import (
@@ -40,6 +52,20 @@ class Traffic(NamedTuple):
     idle_bytes: int
     warm_bytes: int
     reopened_bytes: int
+
+
+async def check_no_body(s: AsyncSession, marker: str) -> None:
+    # Include inboxes and side effects such as notification,
+    # search and retry records, including newly added tables.
+    for table, relation in Base.metadata.tables.items():
+        query = select(
+            exists(
+                select(1)
+                .select_from(relation)
+                .where(func.to_jsonb(relation.table_valued()).cast(Text).contains(marker))
+            )
+        )
+        require(not await s.scalar(query), f"retained body in {table}")
 
 
 async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
@@ -317,31 +343,7 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 "memory-only media",
             )
             async with sessions() as s:
-                for table in [
-                    "messages",
-                    "federation_events",
-                    "guild_events",
-                    "message_projections",
-                    "guild_history_staged_messages",
-                    "attachments",
-                    "remote_media_cache",
-                    "federation_outbox",
-                    "search_index_outbox",
-                    "push_wake_outbox",
-                    "push_relay_deliveries",
-                    "audit_log_entries",
-                ]:
-                    relation = Base.metadata.tables[table]
-                    query = select(
-                        exists(
-                            select(1)
-                            .select_from(relation)
-                            .where(
-                                func.to_jsonb(relation.table_valued()).cast(Text).contains(marker)
-                            )
-                        )
-                    )
-                    require(not await s.scalar(query), f"retained body in {table}")
+                await check_no_body(s, marker)
                 require(
                     not await s.get(Attachment, (int(first["id"]) + 1, "alpha.localhost")),
                     "retained media",
@@ -356,6 +358,122 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
     await db.dispose()
     await authority.dispose()
     return traffic
+
+
+async def rolling(phase: str) -> None:
+    """Run on beta before and after its API restart, then with alpha stopped."""
+    settings = get_settings()
+    require(
+        settings.environment == "test" and settings.domain == "beta.localhost",
+        "Use the isolated beta fixture",
+    )
+    engine, sessions = create_engine_and_sessionmaker(BETA_DATABASE_URL)
+    origin = "alpha.localhost"
+    async with sessions() as s, httpx.AsyncClient(base_url=BETA_URL, timeout=20) as beta:
+
+        async def find_channel(mode: str) -> Channel:
+            return (
+                await s.scalars(
+                    select(Channel)
+                    .join(
+                        Guild,
+                        (Guild.id == Channel.guild_id)
+                        & (Guild.origin_domain == Channel.guild_domain),
+                    )
+                    .where(
+                        Guild.origin_domain == origin,
+                        Guild.name == "Probe " + mode,
+                        Channel.last_message_id.is_not(None),
+                    )
+                )
+            ).one()
+
+        channel = await find_channel("full")
+        scope = f"{channel.guild_id}@{origin}"
+        usage_key = (channel.guild_id, origin)
+        if phase == "evict":
+            usage = await s.get(FederationReplicaUsage, usage_key)
+            if usage is None or usage.message_rows < 8:
+                raise AssertionError("missing full replica usage")
+            before = usage.message_bytes
+            limits = Limits(rolling=True, max_messages=usage.message_rows - 2)
+            preview = await policy_change(s, settings, scope, limits, None)
+            await policy_change(s, settings, scope, limits, str(preview["confirm"]))
+            # A scheduled sweep can race this one. Check the committed
+            # ledger rather than which worker performed the eviction.
+            await sweep(s, settings)
+            await s.refresh(usage)
+            require(
+                usage.message_rows == limits.max_messages and usage.message_bytes < before,
+                "wrong cache savings",
+            )
+            print("rolling released bytes", before - usage.message_bytes, flush=True)
+            await s.refresh(channel)
+
+        boundary = channel.replica_evicted_through_id
+        if boundary is None or channel.last_message_id is None:
+            raise AssertionError("missing persisted channel boundary or live head")
+        require(await s.get(Message, (boundary, origin)) is None, "evicted message retained")
+        if phase != "evict":
+            bob = await login(beta, "bob", settings.domain)
+            path = f"/api/v1/channels/{channel.id}@{origin}/messages"
+            head = await request(await beta.get(path, params={"limit": 1}, headers=bob))
+            require(
+                len(head) == 1
+                and head[0]["id"] == str(channel.last_message_id)
+                and not head[0].get("history_transient"),
+                "lost cached head",
+            )
+            start = time.perf_counter()
+            messages = await request(
+                await beta.get(path, params={"around": f"{boundary}@{origin}"}, headers=bob)
+            )
+            hits = [m for m in messages if m["id"] == str(boundary)]
+            if phase == "reopen":
+                require(
+                    len(hits) == 1
+                    and hits[0].get("history_transient")
+                    and hits[0]["content"].split()[0] == head[0]["content"].split()[0],
+                    "missing transient history after restart",
+                )
+                print("rolling reopen ms", round(1000 * (time.perf_counter() - start)), flush=True)
+            else:
+                require(
+                    not hits
+                    and messages
+                    and messages[-1].get("history_page_error_code") == UNAVAILABLE,
+                    "offline gap was hidden",
+                )
+                proxy = await find_channel("proxy")
+                proxy_path = f"/api/v1/channels/{proxy.id}@{origin}/messages"
+                denied = await beta.get(proxy_path, headers=bob)
+                require(
+                    denied.status_code == 503 and denied.json().get("code") == UNAVAILABLE,
+                    "offline proxy read must fail closed",
+                )
+                marker = secrets.token_hex(16)
+                failed = await beta.post(
+                    proxy_path,
+                    headers=bob,
+                    json={
+                        "content": marker,
+                        "client_nonce": "offline-" + secrets.token_hex(8),
+                    },
+                )
+                require(
+                    failed.status_code == 503
+                    and failed.json().get("code") == "FEDERATED_WRITE_UNAVAILABLE",
+                    "offline proxy write was not rejected",
+                )
+                await check_no_body(s, marker)
+            await s.refresh(channel)
+            require(
+                channel.replica_evicted_through_id == boundary
+                and await s.get(Message, (boundary, origin)) is None,
+                "page refilled the replica",
+            )
+    await engine.dispose()
+    print("PASS rolling", phase, flush=True)
 
 
 async def main() -> None:
@@ -379,4 +497,8 @@ async def main() -> None:
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    if len(sys.argv) == 1:
+        asyncio.run(main())
+    else:
+        require(sys.argv[1] in {"evict", "reopen", "offline"}, "unknown cache phase")
+        asyncio.run(rolling(sys.argv[1]))

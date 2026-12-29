@@ -632,6 +632,38 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             ),
         )
 
+        # The subscriber must prove recoverability with its own signing key.
+        # Restart its API after eviction, then stop the disposable authority.
+        subscriber = dict(cfg, namespace="kaede-beta")
+        name = "rolling-cache-check"
+        apply(subscriber, [data_access_policy("kaede-beta", "postgres", 5432, [name], name=name)])
+        values = sets["kaede-beta"]
+        for phase in ("evict", "reopen", "offline"):
+            if phase == "reopen":
+                kubectl(subscriber, "rollout", "restart", "deployment/api")
+                kubectl(subscriber, "rollout", "status", "deployment/api", "--timeout=240s")
+            if phase == "offline":
+                home = dict(cfg, namespace="kaede-alpha")
+                kubectl(home, "scale", "deployment/api", "--replicas=0")
+                kubectl(home, "wait", "--for=delete", "pod", "-l", "app=api", "--timeout=180s")
+            job(
+                subscriber,
+                test_job(
+                    last_job,
+                    name,
+                    ["python", "-m", "scripts.verify_guild_delivery", phase],
+                    backend,
+                    extra | {
+                        "KAEDE_DOMAIN": "beta.localhost",
+                        "KAEDE_SECRET_KEY": values["KAEDE_SECRET_KEY"],
+                        "KAEDE_DATABASE_URL": extra["BETA_DATABASE_URL"],
+                        "KAEDE_DRAGONFLY_URL": extra["BETA_DRAGONFLY_URL"],
+                        "KAEDE_FEDERATION_PEER_OVERRIDES": values["KAEDE_FEDERATION_PEER_OVERRIDES"],
+                        "KAEDE_MEDIA_SCAN_ENABLED": "false",
+                    },
+                ),
+            )
+
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
