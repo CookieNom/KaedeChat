@@ -8,7 +8,7 @@ from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.settings import Settings
-from app.db.models import Guild, Instance, PeerKey, User
+from app.db.models import Guild, GuildEvent, Instance, PeerKey, User
 from app.federation.replica_storage import (
     REPLICA_QUOTA_ERROR_CODE,
     FederationReplicaQuotaExceeded,
@@ -1443,7 +1443,7 @@ async def test_snapshot_does_not_swallow_queued_moderation(postgres_schema, migr
             await apply(seq, "delete", message=ref(103), deleted_at=now.isoformat())
         assert guild.sync_status == "stale"
         assert guild_history_requires_snapshot(
-            after_seq=guild.last_event_seq, latest_seq=seq, first_retained_seq=seq
+            after_seq=guild.last_event_seq, latest_seq=seq, events=[GuildEvent(seq=seq)]
         )
         guild.last_event_seq, guild.next_event_seq = seq, seq + 1
         guild.sync_status = "ready"
@@ -1679,7 +1679,7 @@ async def test_full_peer_queue_preserves_guild_writes_and_security_controls(
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sqlalchemy import select, text
 
-    from app.db.models import FederationEvent, FederationOutbox, GuildEvent, InstanceBlock
+    from app.db.models import FederationEvent, FederationOutbox, InstanceBlock
     from app.federation import delivery, events
 
     await _seed_remote_guild(postgres_schema, migrate_to)

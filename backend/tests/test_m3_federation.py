@@ -2697,26 +2697,23 @@ def test_hot_link_url_preserves_authority_and_forces_websocket_scheme() -> None:
 
 
 def test_missing_or_rolled_back_guild_history_requires_an_explicit_snapshot() -> None:
-    assert guild_history_requires_snapshot(
-        after_seq=3,
-        latest_seq=8,
-        first_retained_seq=6,
-    )
-    assert guild_history_requires_snapshot(
-        after_seq=9,
-        latest_seq=8,
-        first_retained_seq=None,
-    )
-    assert not guild_history_requires_snapshot(
-        after_seq=3,
-        latest_seq=8,
-        first_retained_seq=4,
-    )
-    assert not guild_history_requires_snapshot(
-        after_seq=8,
-        latest_seq=8,
-        first_retained_seq=None,
-    )
+    from app.db.models import GuildEvent
+
+    def requires(after: int, latest: int, *sequences: int) -> bool:
+        return guild_history_requires_snapshot(
+            after_seq=after,
+            latest_seq=latest,
+            events=[GuildEvent(seq=seq) for seq in sequences],
+            limit=3,
+        )
+
+    assert requires(3, 8, 6, 7, 8)
+    assert requires(3, 8, 4, 6, 7)
+    assert requires(3, 8, 4, 5)
+    assert requires(9, 8)
+    assert not requires(3, 8, 4, 5, 6)
+    assert not requires(6, 8, 7, 8)
+    assert not requires(8, 8)
 
 
 def test_event_envelope_signature_excludes_only_signatures() -> None:

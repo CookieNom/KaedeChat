@@ -254,6 +254,7 @@ MAX_SNAPSHOT_MEMBER_ROLES = 500_000
 MAX_SNAPSHOT_OVERWRITES = 100_000
 MAX_SNAPSHOT_THREAD_MEMBERS = 100_000
 MAX_ORPHANED_REPLICA_PURGE = 100
+GUILD_EVENTS_PER_PAGE = 1_000
 MAX_GUILD_SYNC_PAGES = 100
 MAX_GUILD_SYNC_EVENTS = 100_000
 MAX_GUILD_SYNC_BYTES = 64 * 1024 * 1024
@@ -733,15 +734,17 @@ def guild_event_channel_ref(event: dict[str, Any]) -> tuple[int, str] | None:
 
 
 def guild_history_requires_snapshot(
-    *, after_seq: int, latest_seq: int, first_retained_seq: int | None
+    *,
+    after_seq: int,
+    latest_seq: int,
+    events: Sequence[GuildEvent],
+    limit: int = GUILD_EVENTS_PER_PAGE,
 ) -> bool:
-    """Return whether retained events cannot continue the requester's cursor."""
+    """Check the unfiltered page, including gaps after retained proxy receipts or a restore."""
 
-    if after_seq > latest_seq:
+    if len(events) != min(limit, latest_seq - after_seq):
         return True
-    if first_retained_seq is not None:
-        return first_retained_seq != after_seq + 1
-    return after_seq < latest_seq
+    return any(event.seq != expected for expected, event in enumerate(events, after_seq + 1))
 
 
 async def remote_destinations_with_channel_access(
@@ -5767,7 +5770,7 @@ async def synchronize_guild(
             if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
                 raise ValueError("guild gap fill returned an invalid payload")
             events = payload["events"]
-            if len(events) > 1_000:
+            if len(events) > GUILD_EVENTS_PER_PAGE:
                 raise ValueError("guild gap fill page exceeds its protocol event limit")
             total_events += len(events)
             if total_events > MAX_GUILD_SYNC_EVENTS:

@@ -71,7 +71,10 @@ from app.federation.content_safety import (
     safety_timestamp,
 )
 from app.federation.events import attachment_refs_from_payloads
-from app.federation.guilds import _validated_message_rich_projection
+from app.federation.guilds import (
+    _validated_message_rich_projection,
+    guild_history_requires_snapshot,
+)
 from app.federation.identity_storage import admit_remote_user_identity
 from app.federation.message_content import validate_webhook_attribution
 from app.federation.network import (
@@ -956,9 +959,13 @@ async def history_export_delta(
                 GuildEvent.seq <= latest_seq,
             )
             .order_by(GuildEvent.seq)
-            .limit(500)
+            .limit(HISTORY_DELTA_EVENTS_PER_PAGE)
         )
     )
+    if guild_history_requires_snapshot(
+        after_seq=after_seq, latest_seq=latest_seq, events=rows, limit=HISTORY_DELTA_EVENTS_PER_PAGE
+    ):
+        raise HTTPException(status_code=410, detail={"code": "KAED_FED_FULL_RESYNC"})
     events: list[dict[str, Any]] = []
     for row in rows:
         event_type = str(row.envelope.get("type", ""))

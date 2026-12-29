@@ -619,6 +619,34 @@ def test_history_message_merges_canonical_reaction_alias_collisions() -> None:
 
 
 @pytest.mark.asyncio
+async def test_history_delta_checks_continuity_before_filtering(monkeypatch):
+    parent = guild()
+    parent.next_event_seq = 14
+    export = SimpleNamespace(id=40, baseline_seq=10)
+    monkeypatch.setattr(
+        history_module, "_active_export", AsyncMock(return_value=(export, parent, object()))
+    )
+
+    async def delta(*sequences: int):
+        # Structural events advance the export cursor without disclosing messages.
+        rows = [SimpleNamespace(seq=seq, envelope={"type": "guild.update"}) for seq in sequences]
+        session = AsyncMock()
+        session.scalars.side_effect = [[], rows]
+        return await history_module.history_export_delta(session, 40, "peer.example", 10)
+
+    assert await delta(11, 12, 13) == {
+        "events": [],
+        "cursor_seq": "13",
+        "latest_seq": "13",
+        "complete": True,
+    }
+    for missing in ((), (12, 13), (11, 13), (11, 12)):
+        with pytest.raises(HTTPException) as exc:
+            await delta(*missing)
+        assert exc.value.status_code == 410
+
+
+@pytest.mark.asyncio
 async def test_history_delta_rejects_invalid_reaction_before_noop() -> None:
     staged = SimpleNamespace(payload={"reactions": []})
     session = AsyncMock()

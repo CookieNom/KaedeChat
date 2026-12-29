@@ -429,6 +429,7 @@ from app.federation.expression_authorization import (
 from app.federation.forwarding import resolve_announcement_crosspost, validated_forward_source_proof
 from app.federation.guild_pages import Direction, Page, serve_page
 from app.federation.guilds import (
+    GUILD_EVENTS_PER_PAGE,
     HISTORY_ACCESS_MUTATION_EVENT_TYPES,
     REMOTE_GUILD_JOIN_WINDOW,
     REMOTE_GUILD_JOINING,
@@ -11663,14 +11664,14 @@ async def federation_guild_events(
                 GuildEvent.seq > after_seq,
             )
             .order_by(GuildEvent.seq)
-            .limit(1000)
+            .limit(GUILD_EVENTS_PER_PAGE)
         )
     )
     latest_seq = guild.next_event_seq - 1
     if guild_history_requires_snapshot(
         after_seq=after_seq,
         latest_seq=latest_seq,
-        first_retained_seq=events[0].seq if events else None,
+        events=events,
     ):
         raise HTTPException(
             status_code=410,
