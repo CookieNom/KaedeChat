@@ -797,7 +797,7 @@ jobs:
           kubectl create namespace kaedectl-pool-test
           python3 -c 'import sys,dev; dev.import_images(sys.argv[1], [sys.argv[2]])' "$name" "$KAEDECTL_TEST_IMAGE"
           cd deploy
-          go test -count=1 -v -run '^TestDisposable(Lease|Preview|ComponentUpdate|ImageCheck|FailedPreflight|PoolMove)$' ./internal/kubernetes
+          go test -count=1 -v -run '^TestDisposable(Lease|Preview|ComponentUpdate|ImageCheck|FailedPreflight|PoolMove|InterruptedScale)$' ./internal/kubernetes
       - run: make nginx-check
       - name: Validate media access gate configuration
         run: |

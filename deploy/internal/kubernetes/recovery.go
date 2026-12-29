@@ -79,8 +79,10 @@ func (c *Client) change(ctx context.Context, args ...string) error {
 
 type deployment struct {
 	Metadata struct {
-		Name   string
-		Labels map[string]string
+		Name                 string
+		UID, ResourceVersion string
+		Generation           int64
+		Labels               map[string]string
 	}
 	Spec struct {
 		Replicas int
@@ -198,6 +200,50 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 	return nil
 }
 
+// A lost kubectl response does not establish whether the scale was applied.
+// Reconcile only the same Deployment under the still-held recovery lease.
+func (c *Client) observedScale(ctx context.Context, original deployment) (deployment, error) {
+	var live deployment
+	name := original.Metadata.Name
+	if err := c.verify(ctx); err != nil {
+		return live, err
+	}
+	ok, err := c.get(ctx, "deployment", name, &live)
+	if err != nil || !ok || original.Metadata.UID == "" || live.Metadata.UID != original.Metadata.UID ||
+		original.Metadata.Generation < 1 || live.Metadata.ResourceVersion == "" {
+		return live, fmt.Errorf("cannot confirm deployment %s after interrupted scale, check stopped workloads before resuming", name)
+	}
+	return live, nil
+}
+
+func (c *Client) resumeWriter(ctx context.Context, d deployment, version string) error {
+	for attempt := 0; ; attempt++ {
+		args := []string{"scale", "deployment/" + d.Metadata.Name, "--current-replicas=0", "--replicas=" + strconv.Itoa(d.Spec.Replicas)}
+		if version != "" {
+			args = append(args, "--resource-version="+version)
+		}
+		err := c.change(ctx, args...)
+		if err == nil {
+			break
+		}
+		live, check := c.observedScale(ctx, d)
+		if check != nil {
+			return errors.Join(err, check)
+		}
+		if live.Spec.Replicas == d.Spec.Replicas && live.Metadata.Generation == d.Metadata.Generation+2 {
+			break
+		}
+		// A controller status update can invalidate the resource version.
+		// Retry only while the same stopped spec is still in place.
+		if version == "" || version == live.Metadata.ResourceVersion || attempt >= 2 ||
+			live.Spec.Replicas != 0 || live.Metadata.Generation != d.Metadata.Generation+1 {
+			return err
+		}
+		version = live.Metadata.ResourceVersion
+	}
+	return c.wait(ctx, Resource{"Deployment", d.Metadata.Name})
+}
+
 func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
 	// Maintenance and adopted image switches can recover from a failed capture.
 	// Never restart the prior release once the image switch may have begun.
@@ -277,8 +323,9 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 			return priority(Resource{"Deployment", writers[i].Metadata.Name}) > priority(Resource{"Deployment", writers[j].Metadata.Name})
 		})
 		var stopped []deployment
+		var uncertain *deployment
 		defer func() {
-			if len(stopped) == 0 || (result == nil && stay) || (result != nil && !recoverCapture) {
+			if (len(stopped) == 0 && uncertain == nil) || (result == nil && stay) || (result != nil && !recoverCapture) {
 				return
 			}
 			// The helper uses the API label. Never start services while its
@@ -291,20 +338,36 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 				result = errors.Join(result, errors.New("cannot confirm recovery helper removal, inspect stopped workloads"))
 				return
 			}
+			var version string
+			if uncertain != nil {
+				live, err := c.observedScale(held, *uncertain)
+				if err != nil {
+					result = errors.Join(result, err)
+					return
+				}
+				switch {
+				case live.Spec.Replicas == 0 && live.Metadata.Generation == uncertain.Metadata.Generation+1:
+					stopped = append(stopped, *uncertain)
+					version = live.Metadata.ResourceVersion
+				case live.Spec.Replicas == uncertain.Spec.Replicas && live.Metadata.Generation == uncertain.Metadata.Generation:
+					// The failed stop did not change the workload.
+				default:
+					result = errors.Join(result, fmt.Errorf("deployment %s changed during stop, inspect stopped workloads", uncertain.Metadata.Name))
+					return
+				}
+			}
 			for i := len(stopped) - 1; i >= 0; i-- {
 				d := stopped[i]
-				err := c.change(held, "scale", "deployment/"+d.Metadata.Name, "--current-replicas=0", "--replicas="+strconv.Itoa(d.Spec.Replicas))
-				if err == nil {
-					err = c.wait(held, Resource{"Deployment", d.Metadata.Name})
-				}
-				if err != nil {
+				if err := c.resumeWriter(held, d, version); err != nil {
 					result = errors.Join(result, fmt.Errorf("resume %s: %w", d.Metadata.Name, err))
 					return
 				}
+				version = ""
 			}
 		}()
 		for _, d := range writers {
 			if err := c.change(op, "scale", "deployment/"+d.Metadata.Name, "--current-replicas="+strconv.Itoa(d.Spec.Replicas), "--replicas=0"); err != nil {
+				uncertain = &d
 				return err
 			}
 			stopped = append(stopped, d)
