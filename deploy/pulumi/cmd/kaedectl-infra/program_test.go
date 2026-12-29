@@ -92,6 +92,11 @@ func TestProvisionAdapters(t *testing.T) {
 					}
 				}
 				switch a.TypeToken {
+				case "pulumi:providers:aws":
+					tags := a.Inputs["defaultTags"].ObjectValue()["tags"].ObjectValue()
+					if tags["kaede-stack"].StringValue() != r.Stack || tags["managed-by"].StringValue() != "kaedectl" {
+						t.Fatal("generated AWS resources must inherit ownership tags")
+					}
 				case "eks:index:Cluster":
 					if a.Inputs["version"].StringValue() != r.EKSVersion || a.Inputs["nodeAmiId"].StringValue() != r.Image {
 						t.Fatal("unpinned EKS nodes")

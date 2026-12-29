@@ -45,7 +45,13 @@ func provision(ctx *p.Context, r infra.Request) error {
 	switch r.Provider {
 	case "aws":
 		var provider awsProvider
-		if err := ctx.RegisterResource("pulumi:providers:aws", "region", p.Map{"region": p.String(r.Region), "assumeRoles": p.Array{p.Map{"roleArn": p.String(r.EKSRole)}}}, &provider, p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
+		// The EKS component does not propagate its tags to the node launch template.
+		config := p.Map{
+			"region":      p.String(r.Region),
+			"assumeRoles": p.Array{p.Map{"roleArn": p.String(r.EKSRole)}},
+			"defaultTags": p.Map{"tags": labels},
+		}
+		if err := ctx.RegisterResource("pulumi:providers:aws", "region", config, &provider, p.Version(infra.Plugins["aws"]), p.Protect(true)); err != nil {
 			return err
 		}
 		var cluster managedCluster
