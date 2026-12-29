@@ -194,7 +194,7 @@ jobs:
       - name: Install backend native dependencies
         run: |
           sudo bash "$GITHUB_WORKSPACE/.github/scripts/update-runner-apt.sh"
-          sudo apt-get install -y libvips42 ffmpeg util-linux
+          sudo apt-get install --no-install-recommends -y libvips42 ffmpeg util-linux
           for tool in ffmpeg ffprobe prlimit; do command -v "$tool"; done
       - run: uv lock --check
       - run: uv sync --locked
@@ -687,7 +687,7 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with: { python-version: "3.12.13" }
       - name: Install backend native dependencies
-        run: sudo bash "$GITHUB_WORKSPACE/.github/scripts/update-runner-apt.sh" && sudo apt-get install -y libvips42
+        run: sudo bash "$GITHUB_WORKSPACE/.github/scripts/update-runner-apt.sh" && sudo apt-get install --no-install-recommends -y libvips42
       - run: uv lock --check
       - run: uv sync --locked
       - run: uv run alembic upgrade head
