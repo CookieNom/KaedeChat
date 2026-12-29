@@ -11,7 +11,7 @@ from typing import Any, cast
 import httpx
 import structlog
 from redis.asyncio import Redis
-from sqlalchemy import and_, case, delete, exists, func, or_, select, text, tuple_, update
+from sqlalchemy import and_, case, delete, exists, func, or_, select, text, true, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -3386,13 +3386,20 @@ async def media_processing_sweep() -> int:
 
     settings = get_settings()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+    redis = broker_client(settings.dragonfly_url.get_secret_value())
+    cursor = f"media:processing-sweep:{settings.domain}"
+    limit = 100
     try:
+        # Walk toward older IDs so new uploads cannot extend a pass. The
+        # cursor is disposable: losing it only restarts the scan.
+        before = await redis.get(cursor)
         async with sessionmaker() as session:
             refs = (
                 await session.execute(
                     select(Attachment.id, Attachment.origin_domain)
                     .where(
                         Attachment.origin_domain == settings.domain,
+                        Attachment.id < int(before) if before is not None else true(),
                         Attachment.finalized_at.is_not(None),
                         Attachment.deleted_at.is_(None),
                         ~pending_attachment_review(),
@@ -3407,14 +3414,20 @@ async def media_processing_sweep() -> int:
                             ),
                         ),
                     )
-                    .order_by(Attachment.finalized_at, Attachment.id)
-                    .limit(100)
+                    .order_by(Attachment.id.desc())
+                    .limit(limit + 1)
                 )
             ).all()
-        for attachment_id, origin_domain in refs:
+        batch = refs[:limit]
+        for attachment_id, origin_domain in batch:
             await enqueue_best_effort(media_process, attachment_id, origin_domain)
-        return len(refs)
+        if len(refs) > limit:
+            await redis.set(cursor, str(batch[-1].id), ex=3600)
+        else:
+            await redis.delete(cursor)
+        return len(batch)
     finally:
+        await redis.aclose()
         await engine.dispose()
 
 

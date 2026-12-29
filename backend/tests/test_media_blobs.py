@@ -460,3 +460,40 @@ async def test_detached_render_rechecks_revocation_and_never_reads_staging(
             == "stale"
         )
         assert asset.object_key == key
+
+
+async def test_media_sweep_reaches_past_a_full_batch_of_failed_scans(registry, monkeypatch):
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app import tasks
+    from app.core import metrics
+    from app.core.settings import get_settings
+
+    settings = get_settings().model_copy(update={"domain": CONFIG.domain})
+    sessions = async_sessionmaker(registry.bind, expire_on_commit=False)
+    for i in range(1, 102):
+        asset = upload(i)
+        asset.scan_status = "failed" if i <= 100 else "pending"
+        asset.finalized_at = datetime.now(UTC)
+        registry.add(asset)
+    await registry.commit()
+
+    cursor = {}
+    redis = AsyncMock()
+    redis.get.side_effect = cursor.get
+    redis.set.side_effect = lambda key, value, **kw: cursor.update({key: value})
+    redis.delete.side_effect = lambda key: cursor.pop(key, None)
+    wake = AsyncMock()
+    monkeypatch.setattr(tasks, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        tasks, "create_engine_and_sessionmaker", lambda url: (AsyncMock(), sessions)
+    )
+    monkeypatch.setattr(tasks, "broker_client", lambda *args, **kw: redis)
+    monkeypatch.setattr(tasks, "enqueue_best_effort", wake)
+    monkeypatch.setattr(metrics, "observe_job", AsyncMock())
+    # No change in scan status between ticks. Each eligible upload should get
+    # one wake before the sweep starts over.
+    assert await tasks.media_processing_sweep() == 100
+    assert await tasks.media_processing_sweep() == 1
+    assert {call.args[1] for call in wake.await_args_list} == set(range(1, 102))
+    assert await tasks.media_processing_sweep() == 100
