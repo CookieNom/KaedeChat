@@ -204,6 +204,15 @@ async def verify_database(proof=None):
                     ),
                     {"floor": floor, "domain": instance.domain},
                 )
+                # Even a completed export can serve further deltas. Its
+                # baseline belongs to the previous authority history.
+                await session.execute(
+                    text(
+                        "UPDATE guild_history_exports SET status='revoked' "
+                        "WHERE guild_domain=:domain AND status IN ('active','completed')"
+                    ),
+                    {"domain": instance.domain},
+                )
                 await session.commit()
             if proof is not None:
                 system = await session.scalar(

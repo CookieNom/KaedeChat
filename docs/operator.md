@@ -2082,8 +2082,9 @@ This flag never replaces `--source-fenced` or receipt verification.
 
 Check the destination clock before restoring a non-final backup. Restore
 advances local guild event numbers to the current Unix time in microseconds
-to trigger a fresh snapshot when peers see the gap. It leaves remote guild
-cursors unchanged. If the clock is behind a previous recovery, peers may
+to trigger a fresh snapshot when peers see the gap. It revokes history export
+grants for local guilds, so peers must restart any interrupted history imports.
+Remote guild cursors stay unchanged. If the clock is behind a previous recovery, peers may
 already have higher numbers. Verify a new guild change and message deletion
 on a peer before reopening public access. A snapshot cannot recover writes
 lost since the backup.

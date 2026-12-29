@@ -175,6 +175,16 @@ asyncio.run(seed_records())
 	     VALUES (102,'rehearsal.example.org','Recovery',101,'rehearsal.example.org');
 	     INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at)
 	     VALUES (102,'rehearsal.example.org',101,'rehearsal.example.org',now());
+	     INSERT INTO instances (domain) VALUES ('peer.example.org');
+	     INSERT INTO users (id,origin_domain,username,is_local,federation_introduced_by_domain)
+	     VALUES (104,'peer.example.org','remote_probe',false,'peer.example.org');
+	     INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at)
+	     VALUES (102,'rehearsal.example.org',104,'peer.example.org',now());
+	     INSERT INTO guild_history_exports (id,guild_id,guild_domain,requester_origin,requester_user_id,
+	       requester_user_domain,requester_member_version,baseline_seq,permission_generation,
+	       history_policy_generation,status,expires_at)
+	     SELECT n,102,'rehearsal.example.org','peer.example.org',104,'peer.example.org',1,0,1,1,
+	       state,now()+interval '1 hour' FROM (VALUES (105,'active'),(106,'completed')) grants(n,state);
 	     INSERT INTO attachments (id, origin_domain, uploader_id, uploader_domain, filename,
 	                              content_type, size, object_key, scan_status, finalized_at, content_sha256)
 	     SELECT n, 'rehearsal.example.org', 101, 'rehearsal.example.org', 'probe',
@@ -353,6 +363,16 @@ asyncio.run(check())
 					"SELECT next_event_seq=last_event_seq+1 AND "+expected+" FROM guilds WHERE id=102"))
 				if result.String() != "t\n" {
 					t.Fatal("unexpected restored federation cursor", result.String())
+				}
+				result.Reset()
+				checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
+					"SELECT status FROM guild_history_exports WHERE id IN (105,106) ORDER BY id"))
+				grants := "revoked\nrevoked\n"
+				if rec.Manifest.StayStopped {
+					grants = "active\ncompleted\n"
+				}
+				if result.String() != grants {
+					t.Fatal("unexpected restored export grants", result.String())
 				}
 				running, e := target.Command(ctx, "ps", "--services", "--status", "running").Output()
 				checked(e)
