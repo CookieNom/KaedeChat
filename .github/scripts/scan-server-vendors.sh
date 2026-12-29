@@ -8,6 +8,12 @@ jq -e 'type == "object" and length > 0 and all(to_entries[];
   (.key | test("^[a-z][a-z0-9-]*$")) and
   (.value | test("^[a-z0-9][a-zA-Z0-9._:/-]*@sha256:[a-f0-9]{64}$")))' "$inventory" >/dev/null
 jq -r 'to_entries[] | [.key, .value] | @tsv' "$inventory" > vendors.tsv
+# The optional controller ships in signed platform manifests, outside the
+# application image catalog. Scan the same approved index on both runners.
+if [[ -n "${SERVER_CNPG_IMAGE_DIGEST:-}" ]]; then
+  [[ "$SERVER_CNPG_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+  printf 'cnpg-controller\tghcr.io/cloudnative-pg/cloudnative-pg:1.31.0@%s\n' "$SERVER_CNPG_IMAGE_DIGEST" >> vendors.tsv
+fi
 failed=0
 while IFS=$'\t' read -r role image; do
   report="vendor-$role-$arch.json"
@@ -29,6 +35,10 @@ while IFS=$'\t' read -r role image; do
   fi
   jq -r '.Results[]?.Vulnerabilities[]? |
     [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' "$report"
-  jq -e 'all(.Results[]; (.Vulnerabilities | length) == 0 and (.Secrets | length) == 0)' "$report" >/dev/null || failed=1
+  jq -e 'all(.Results[]; (.Vulnerabilities | length) == 0)' "$report" >/dev/null || failed=1
+  if ! jq -e 'all(.Results[]; (.Secrets | length) == 0)' "$report" >/dev/null; then
+    echo "Secret scan failed for $role on $arch (matches withheld)" >&2
+    failed=1
+  fi
 done < vendors.tsv
 exit "$failed"

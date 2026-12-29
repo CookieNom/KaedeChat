@@ -21,6 +21,7 @@ jobs:
     outputs:
       capacity: ${{ steps.reporter.outputs.capacity }}
       history: ${{ steps.reporter.outputs.history }}
+      cnpg: ${{ steps.reporter.outputs.cnpg }}
     runs-on: ubuntu-24.04
     if: github.repository == 'CookieNom/KaedeChat' && github.ref_protected
     steps:
@@ -43,7 +44,10 @@ jobs:
         name: Resolve unchanged capacity image from verified release
         env:
           GH_TOKEN: ${{ github.token }}
+          SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
         run: |
+          [[ -z "$SERVER_CNPG_IMAGE_DIGEST" || "$SERVER_CNPG_IMAGE_DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]]
+          echo "cnpg=$SERVER_CNPG_IMAGE_DIGEST" >> "$GITHUB_OUTPUT"
           bash .github/scripts/server-baselines.sh record
           bash .github/scripts/capacity-base.sh
   checks:
@@ -54,6 +58,7 @@ jobs:
     uses: ./.github/workflows/ci.yml
     with:
       scan_server_vendors: true
+      cnpg_image_digest: ${{ needs.guard.outputs.cnpg }}
   native:
     needs: guard
     strategy:
@@ -111,7 +116,7 @@ jobs:
         env:
           GOSUMDB: sum.golang.org
           GOPROXY: https://proxy.golang.org
-          SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
+          SERVER_CNPG_IMAGE_DIGEST: ${{ needs.guard.outputs.cnpg }}
         run: |
           go mod download -json sigs.k8s.io/gateway-api@v1.4.1 > "$RUNNER_TEMP/gateway.json"
           module=$(jq -er '.Dir' "$RUNNER_TEMP/gateway.json")
@@ -198,6 +203,7 @@ jobs:
         id: assemble
         env:
           HISTORY: ${{ needs.guard.outputs.history }}
+          SERVER_CNPG_IMAGE_DIGEST: ${{ needs.guard.outputs.cnpg }}
           GH_TOKEN: ${{ github.token }}
         run: |
           bash .github/scripts/server-baselines.sh verify
@@ -206,18 +212,10 @@ jobs:
             sudo bash .github/scripts/update-runner-apt.sh
             sudo apt-get install -y skopeo
           fi
-          if [[ -f assets/platform-cloudnative-pg-1.31.0.yaml ]]; then
-            PYTHONPATH=.github/scripts python3 - <<'PY'
-          import pathlib, re, server_mirrors
-          manifest = pathlib.Path("assets/platform-cloudnative-pg-1.31.0.yaml").read_text()
-          ref = "ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0"
-          digest, = set(re.findall(re.escape(ref) + r"@(sha256:[a-f0-9]{64})", manifest))
-          ha = pathlib.Path("assets/platform-cloudnative-pg-ha-1.31.0.yaml").read_text()
-          if set(re.findall(re.escape(ref) + r"@(sha256:[0-9a-f]{64})", ha)) != {digest}:
-              raise ValueError("CloudNativePG controller variants have different image pins")
-          server_mirrors.inspect_index(ref, digest)
+          PYTHONPATH=.github/scripts python3 - <<'PY'
+          import os, pathlib, server_mirrors
+          server_mirrors.verify_controller(pathlib.Path("assets"), os.environ["SERVER_CNPG_IMAGE_DIGEST"])
           PY
-          fi
           bash .github/scripts/server-images.sh index
           args=()
           while read -r tag; do

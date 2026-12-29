@@ -70,6 +70,30 @@ class ServerReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server_mirrors.policy(pins, rules)
 
+    @patch.object(server_mirrors, "inspect_index")
+    def test_controller_variants_require_the_scanned_index(self, inspect):
+        digest = "sha256:" + "a" * 64
+        repo = "ghcr.io/cloudnative-pg/cloudnative-pg"
+        image = f"  image: {repo}:1.31.0@{digest}\n"
+        with tempfile.TemporaryDirectory() as temp:
+            assets = Path(temp)
+            server_mirrors.verify_controller(assets, "")
+            single = assets / "platform-cloudnative-pg-1.31.0.yaml"
+            ha = assets / "platform-cloudnative-pg-ha-1.31.0.yaml"
+            single.write_text(image)
+            with self.assertRaises(ValueError):
+                server_mirrors.verify_controller(assets, digest)
+            for changed in (image[:-2] + "b", image + "  image: another:latest\n"):
+                ha.write_text(changed)
+                with self.assertRaises(ValueError):
+                    server_mirrors.verify_controller(assets, digest)
+            ha.write_text(image)
+            with self.assertRaises(ValueError):
+                server_mirrors.verify_controller(assets, "")
+            inspect.assert_not_called()
+            server_mirrors.verify_controller(assets, digest)
+            inspect.assert_called_once_with(f"{repo}@{digest}", digest)
+
     def test_missing_or_changed_platform_blocks_staging(self):
         entries = [
             {

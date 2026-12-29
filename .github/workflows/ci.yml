@@ -12,6 +12,9 @@ on:
         default: false
   workflow_call:
     inputs:
+      cnpg_image_digest:
+        type: string
+        default: ''
       scan_server_vendors:
         type: boolean
         default: false
@@ -55,6 +58,8 @@ jobs:
       - uses: ./.github/actions/server-image-scan
         with:
           vendors: 'true'
+        env:
+          SERVER_CNPG_IMAGE_DIGEST: ${{ inputs.rehearse_server_images && vars.SERVER_CNPG_IMAGE_DIGEST || inputs.cnpg_image_digest }}
 
   rehearse-server-images:
     if: github.event_name == 'workflow_dispatch' && inputs.rehearse_server_images

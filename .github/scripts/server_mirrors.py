@@ -56,6 +56,22 @@ def inspect_index(ref, digest):
     return platforms(subprocess.check_output(args), digest)
 
 
+def verify_controller(assets, digest):
+    repo = "ghcr.io/cloudnative-pg/cloudnative-pg"
+    expected = f"{repo}:1.31.0@{digest}"
+    for variant in ("", "-ha"):
+        path = assets / f"platform-cloudnative-pg{variant}-1.31.0.yaml"
+        if not digest and not path.exists():
+            continue
+        if not DIGEST.fullmatch(digest) or not path.is_file():
+            raise ValueError("missing CloudNativePG approval or manifest")
+        images = re.findall(r"^[ \t]*(?:- +)?image:[ \t]+(\S+)", path.read_text(), re.MULTILINE)
+        if images != [expected]:
+            raise ValueError("CloudNativePG controller differs from scanned image")
+    if digest:
+        inspect_index(f"{repo}@{digest}", digest)
+
+
 def stage():
     pins = json.loads((ROOT / "deploy/server-images.json").read_text())
     approvals = policy(
