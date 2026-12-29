@@ -2286,7 +2286,7 @@ native installation at the same signed version.
 If the original setup database needs migrations before its first signed
 release, check `setup_restore_paths` in the target release for the full
 deployed Git revision. The paths from `fbbde11f` and `74cbda8d` to database
-revision `9d7648ef2a06` cover seven and five migrations respectively. They
+revision `b4f6c83e7d21` cover eight and six migrations respectively. They
 require a fresh backup from the adopted installation with a matching
 `setup_migration_sha256` in its receipt. Keep the old workloads, volumes
 and checkout available for recovery.

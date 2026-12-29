@@ -149,6 +149,7 @@ from app.federation.guilds import (
 )
 from app.federation.history import (
     cleanup_history_transfers,
+    history_sync_candidates,
     purge_ineligible_federated_history,
     request_and_import_history,
     user_facing_history_error,
@@ -2427,44 +2428,7 @@ async def federation_history_sweep() -> int:
     redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
-            candidates = (
-                await session.execute(
-                    select(Guild.id, Guild.origin_domain, GuildMember.user_id)
-                    .join(
-                        GuildMember,
-                        (GuildMember.guild_id == Guild.id)
-                        & (GuildMember.guild_domain == Guild.origin_domain),
-                    )
-                    .where(
-                        Guild.origin_domain != settings.domain,
-                        Guild.unavailable.is_(False),
-                        GuildMember.user_domain == settings.domain,
-                        ~exists(
-                            select(GuildHistoryImport.export_id).where(
-                                GuildHistoryImport.guild_id == Guild.id,
-                                GuildHistoryImport.guild_domain == Guild.origin_domain,
-                                GuildHistoryImport.requester_user_id == GuildMember.user_id,
-                                or_(
-                                    GuildHistoryImport.status.in_(
-                                        ("pending", "downloading", "reconciling")
-                                    ),
-                                    and_(
-                                        GuildHistoryImport.status == "completed",
-                                        GuildHistoryImport.requester_member_version
-                                        == GuildMember.member_version,
-                                        GuildHistoryImport.permission_generation
-                                        == Guild.permission_generation,
-                                        GuildHistoryImport.history_policy_generation
-                                        == Guild.history_policy_generation,
-                                    ),
-                                ),
-                            )
-                        ),
-                    )
-                    .order_by(Guild.updated_at, Guild.id, GuildMember.user_id)
-                    .limit(100)
-                )
-            ).all()
+            candidates = (await session.execute(history_sync_candidates(settings.domain))).all()
         now_ms = int(datetime.now(UTC).timestamp() * 1_000)
         for guild_id, guild_domain, user_id in candidates:
             retry_member = f"{guild_id}@{guild_domain}:{user_id}"

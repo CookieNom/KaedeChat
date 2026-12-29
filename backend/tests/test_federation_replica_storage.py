@@ -487,6 +487,140 @@ async def _seed_remote_guild(postgres_schema, migrate_to):
         await postgres_schema.execute(text(statement))
 
 
+@pytest.mark.asyncio
+async def test_history_retry_replaces_expired_export_but_keeps_provenance(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from datetime import timedelta
+
+    import httpx
+    from sqlalchemy import text
+
+    from app.db.models import GuildHistoryImport
+    from app.federation import history
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at) "
+            "VALUES (42,'remote.example',7,'local.example',now())"
+        )
+    )
+    await postgres_schema.execute(
+        text(
+            "INSERT INTO guild_history_import_channels (export_id,export_domain,channel_id,"
+            "channel_domain,upper_bound_id,next_before_id,complete) "
+            "VALUES (1,'remote.example',10,'remote.example',100,100,true)"
+        )
+    )
+    local = quota_settings().model_copy(
+        update={"domain": "local.example", "federation_history_import_enabled": True}
+    )
+    remote = "remote.example"
+    monkeypatch.setattr(
+        history,
+        "ensure_peer",
+        AsyncMock(
+            return_value=SimpleNamespace(capabilities=[history.HISTORY_RECENT_FIRST_CAPABILITY])
+        ),
+    )
+    monkeypatch.setattr(history, "check_import_capacity", AsyncMock())
+    monkeypatch.setattr(history, "history_channel_allowed", AsyncMock(return_value=True))
+    calls = []
+
+    async def request(session, settings, method, origin, path, **kwargs):
+        calls.append(path.split("/history-exports")[-1])
+        if path.endswith("/history-exports"):
+            return httpx.Response(
+                200,
+                json={
+                    "available": True,
+                    "export_id": "2",
+                    "guild_id": "42",
+                    "guild_domain": remote,
+                    "requester_user": {"id": "7", "domain": local.domain},
+                    "baseline_seq": "41",
+                    "requester_member_version": "1",
+                    "permission_generation": "1",
+                    "history_policy_generation": "1",
+                    "expires_at": (datetime.now(UTC) + timedelta(minutes=5)).isoformat(),
+                    "channels": [{"id": "10", "origin_domain": remote, "upper_bound_id": "110"}],
+                },
+            )
+        if path.endswith("/channels/10"):
+            return httpx.Response(
+                200,
+                json={
+                    "export_id": "2",
+                    "channel_id": "10",
+                    "channel_domain": remote,
+                    "upper_bound_id": "110",
+                    "messages": [],
+                    "page_bytes": 0,
+                    "order": "recent_first",
+                    "complete": True,
+                    "next_before": None,
+                    "next_after": None,
+                },
+            )
+        if path.endswith("/delta"):
+            assert kwargs["query"] == {"after_seq": "41"}
+            if calls.count("/2/delta") == 1:
+                return httpx.Response(503)
+            return httpx.Response(
+                200, json={"events": [], "cursor_seq": "41", "latest_seq": "41", "complete": True}
+            )
+        return httpx.Response(204)
+
+    monkeypatch.setattr(history, "signed_request", request)
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+
+        async def sync():
+            guild = await session.get(Guild, (42, remote))
+            user = await session.get(User, (7, local.domain))
+            return await history.request_and_import_history(session, local, guild, user)
+
+        candidates = history.history_sync_candidates(local.domain)
+        transfer = await session.get(GuildHistoryImport, (1, remote))
+        transfer.status = "reconciling"
+        transfer.lease_owner = "interrupted"
+        transfer.lease_expires_at = datetime.now(UTC) + timedelta(minutes=5)
+        await session.commit()
+        assert not (await session.execute(candidates)).all()
+        assert await sync() == 0
+        assert calls == [""]
+        calls.clear()
+        transfer.lease_expires_at = datetime.now(UTC) - timedelta(minutes=5)
+        await session.commit()
+        assert (await session.execute(candidates)).all() == [(42, remote, 7)]
+        with pytest.raises(history.FederatedHistorySyncError) as err:
+            await sync()
+        assert err.value.retryable
+        transfer = await session.get(GuildHistoryImport, (1, remote))
+        assert transfer.status == "failed" and transfer.lease_owner is None
+        assert await sync() == 0
+        assert calls == [
+            "",
+            "/2/channels/10",
+            "/2/delta",
+            "",
+            "/2/delta",
+            "/2/delta",
+            "/2/complete",
+        ]
+        assert transfer.status == "completed" and transfer.remote_acknowledged_at
+        assert not (await session.execute(candidates)).all()
+        assert not await session.scalar(text("SELECT count(*) FROM guild_history_staged_messages"))
+        assert (
+            await session.scalar(
+                text("SELECT export_id FROM federated_history_messages WHERE message_id=100")
+            )
+            == 1
+        )
+
+
 def test_strictest_cache_limits_win() -> None:
     from app.federation.cache_policy import Limits, resolve
 

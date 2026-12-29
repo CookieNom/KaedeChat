@@ -3017,6 +3017,9 @@ class GuildHistoryImport(Base):
     __tablename__ = "guild_history_imports"
     export_id: Mapped[int] = mapped_column(BigInteger)
     export_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
+    # The primary key anchors already imported messages. A renewed grant
+    # can have a different wire ID without changing those references.
+    remote_export_id: Mapped[int | None] = mapped_column(BigInteger)
     guild_id: Mapped[int] = mapped_column(BigInteger)
     guild_domain: Mapped[str] = mapped_column(String(DOMAIN_LENGTH))
     requester_user_id: Mapped[int] = mapped_column(BigInteger)

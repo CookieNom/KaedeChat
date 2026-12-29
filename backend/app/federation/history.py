@@ -8,7 +8,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from fastapi import HTTPException
-from sqlalchemy import delete, exists, func, select, tuple_, update
+from sqlalchemy import Select, and_, delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -211,16 +211,19 @@ async def _lock_live_history_import(
         (guild.id, guild.origin_domain),
         populate_existing=True,
     )
+    lease_owner = history_import.lease_owner
     live_import = await session.get(
         GuildHistoryImport,
         (history_import.export_id, history_import.export_domain),
         populate_existing=True,
+        with_for_update=True,
     )
     if (
         terminal_receipt is not None
         or live_guild is None
         or live_guild.unavailable
         or live_import is None
+        or live_import.lease_owner != lease_owner
         or live_import.status in {"revoked", "failed"}
     ):
         raise RuntimeError("history import room is no longer available")
@@ -1823,6 +1826,7 @@ async def _stage_history_pages(
     recent_first: bool,
     deadline: float,
 ) -> int:
+    wire_id = history_import.remote_export_id or history_import.export_id
     for channel_id, upper_bound in channels:
         guild, history_import = await _lock_live_history_import(
             session,
@@ -1885,10 +1889,7 @@ async def _stage_history_pages(
                 settings,
                 "GET",
                 guild.origin_domain,
-                (
-                    f"/_kaede/v1/guilds/{guild.id}/history-exports/"
-                    f"{history_import.export_id}/channels/{channel_id}"
-                ),
+                (f"/_kaede/v1/guilds/{guild.id}/history-exports/{wire_id}/channels/{channel_id}"),
                 query=query,
                 request_timeout=30,
             )
@@ -1934,8 +1935,7 @@ async def _stage_history_pages(
                 raise ValueError("historical message page is invalid")
             page_bytes = payload.get("page_bytes")
             if (
-                database_snowflake(payload.get("export_id"), "history page export")
-                != history_import.export_id
+                database_snowflake(payload.get("export_id"), "history page export") != wire_id
                 or database_snowflake(payload.get("channel_id"), "history page channel")
                 != channel_id
                 or payload.get("channel_domain") != guild.origin_domain
@@ -2349,6 +2349,7 @@ async def _reconcile_history_delta(
     deadline: float,
     commit_pages: bool = True,
 ) -> int:
+    wire_id = history_import.remote_export_id or history_import.export_id
     cursor = after_seq
     if time.monotonic() >= deadline:
         raise FederatedHistoryLimitExceeded("duration")
@@ -2389,7 +2390,7 @@ async def _reconcile_history_delta(
             settings,
             "GET",
             guild.origin_domain,
-            f"/_kaede/v1/guilds/{guild.id}/history-exports/{history_import.export_id}/delta",
+            f"/_kaede/v1/guilds/{guild.id}/history-exports/{wire_id}/delta",
             query={"after_seq": str(cursor)},
             request_timeout=min(30.0, remaining_time),
             max_response_bytes=min(
@@ -3070,6 +3071,9 @@ async def _merge_history_import(
 ) -> int:
     imported = 0
     cursor = reconciled_seq
+    import_key = (history_import.export_id, history_import.export_domain)
+    guild_key = (guild.id, guild.origin_domain)
+    lease_owner = history_import.lease_owner
     while True:
         await check_import_capacity(settings)
         if time.monotonic() >= deadline:
@@ -3085,12 +3089,13 @@ async def _merge_history_import(
             )
         except HistoryDeltaAdvanced as exc:
             await session.rollback()
-            refreshed_import = await session.get(
-                GuildHistoryImport,
-                (history_import.export_id, history_import.export_domain),
-            )
-            refreshed_guild = await session.get(Guild, (guild.id, guild.origin_domain))
-            if refreshed_import is None or refreshed_guild is None:
+            refreshed_import = await session.get(GuildHistoryImport, import_key)
+            refreshed_guild = await session.get(Guild, guild_key)
+            if (
+                refreshed_import is None
+                or refreshed_import.lease_owner != lease_owner
+                or refreshed_guild is None
+            ):
                 raise RuntimeError("history import disappeared during reconciliation") from exc
             history_import = refreshed_import
             guild = refreshed_guild
@@ -3114,6 +3119,44 @@ async def _merge_history_import(
     history_import.completed_at = datetime.now(UTC)
     history_import.error = None
     return imported
+
+
+def history_sync_candidates(local_domain: str) -> Select[tuple[int, str, int]]:
+    return (
+        select(Guild.id, Guild.origin_domain, GuildMember.user_id)
+        .join(
+            GuildMember,
+            (GuildMember.guild_id == Guild.id) & (GuildMember.guild_domain == Guild.origin_domain),
+        )
+        .where(
+            Guild.origin_domain != local_domain,
+            Guild.unavailable.is_(False),
+            GuildMember.user_domain == local_domain,
+            ~exists(
+                select(GuildHistoryImport.export_id).where(
+                    GuildHistoryImport.guild_id == Guild.id,
+                    GuildHistoryImport.guild_domain == Guild.origin_domain,
+                    GuildHistoryImport.requester_user_id == GuildMember.user_id,
+                    GuildHistoryImport.requester_user_domain == GuildMember.user_domain,
+                    or_(
+                        # A crashed worker leaves its status behind. Only
+                        # an unexpired lease should suppress a retry.
+                        GuildHistoryImport.lease_expires_at > func.now(),
+                        and_(
+                            GuildHistoryImport.status == "completed",
+                            GuildHistoryImport.requester_member_version
+                            == GuildMember.member_version,
+                            GuildHistoryImport.permission_generation == Guild.permission_generation,
+                            GuildHistoryImport.history_policy_generation
+                            == Guild.history_policy_generation,
+                        ),
+                    ),
+                )
+            ),
+        )
+        .order_by(Guild.updated_at, Guild.id, GuildMember.user_id)
+        .limit(100)
+    )
 
 
 async def request_and_import_history(
@@ -3195,48 +3238,58 @@ async def request_and_import_history(
     )
     await admit_replica_storage(session, settings, guild)
     await session.commit()
-    history_import = await session.scalar(select(GuildHistoryImport).where(*grant_conditions))
+    now = datetime.now(UTC)
+    history_import = await session.scalar(
+        select(GuildHistoryImport)
+        .where(*grant_conditions)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if history_import is None:
         raise RuntimeError("history import state could not be claimed")
-    lease_owner = secrets.token_hex(16)
-    now = datetime.now(UTC)
-    claimed = await session.scalar(
-        update(GuildHistoryImport)
-        .where(
-            GuildHistoryImport.export_id == history_import.export_id,
-            GuildHistoryImport.export_domain == history_import.export_domain,
-            (
-                GuildHistoryImport.lease_expires_at.is_(None)
-                | (GuildHistoryImport.lease_expires_at < now)
-            ),
-        )
-        .values(
-            lease_owner=lease_owner,
-            lease_expires_at=now
-            + timedelta(seconds=settings.federation_history_max_duration_seconds + 60),
-        )
-        .returning(GuildHistoryImport.export_id)
-    )
-    await session.commit()
-    if claimed is None:
+    old_export = history_import.remote_export_id or history_import.export_id
+    if (history_import.lease_expires_at is not None and history_import.lease_expires_at > now) or (
+        history_import.status == "completed"
+        and (history_import.remote_acknowledged_at is not None or old_export != export_id)
+    ):
+        await session.commit()
         return 0
-    history_import = await session.get(
-        GuildHistoryImport,
-        (history_import.export_id, history_import.export_domain),
+    lease_owner = secrets.token_hex(16)
+    history_import.lease_owner = lease_owner
+    history_import.lease_expires_at = now + timedelta(
+        seconds=settings.federation_history_max_duration_seconds + 60
     )
-    if history_import is None:
-        raise RuntimeError("claimed history import disappeared")
+    import_key = (history_import.export_id, history_import.export_domain)
+    guild_key = (guild.id, guild.origin_domain)
+    owned = (
+        GuildHistoryImport.export_id == import_key[0],
+        GuildHistoryImport.export_domain == import_key[1],
+        GuildHistoryImport.lease_owner == lease_owner,
+    )
+    if old_export != export_id:
+        # Discard only unmerged work. Earlier committed batches keep their
+        # provenance and the new grant starts with its own bounds and budget.
+        for model in (GuildHistoryStagedMessage, GuildHistoryImportChannel):
+            await session.execute(
+                delete(model).where(
+                    model.export_id == import_key[0], model.export_domain == import_key[1]
+                )
+            )
+        history_import.remote_export_id = export_id
+        history_import.baseline_seq = baseline_seq
+        history_import.pages_downloaded = history_import.messages_downloaded = 0
+        history_import.bytes_downloaded = history_import.reactions_downloaded = 0
+    elif history_import.baseline_seq != baseline_seq:
+        await session.rollback()
+        raise ValueError("history baseline changed for the same export")
+    if history_import.status != "completed":
+        history_import.status = "downloading"
+        history_import.error = None
+    await session.commit()
     deadline = time.monotonic() + settings.federation_history_max_duration_seconds
     try:
-        if (
-            history_import.status == "completed"
-            and history_import.remote_acknowledged_at is not None
-        ):
-            return 0
+        imported = 0
         if history_import.status != "completed":
-            history_import.status = "downloading"
-            history_import.error = None
-            await session.commit()
             await _stage_history_pages(
                 session,
                 settings,
@@ -3246,9 +3299,6 @@ async def request_and_import_history(
                 recent_first=recent_first,
                 deadline=deadline,
             )
-        else:
-            imported = 0
-        if history_import.status != "completed":
             history_import.status = "reconciling"
             await session.commit()
             cursor = await _reconcile_history_delta(
@@ -3305,7 +3355,7 @@ async def request_and_import_history(
             settings,
             "POST",
             guild.origin_domain,
-            f"/_kaede/v1/guilds/{guild.id}/history-exports/{history_import.export_id}/complete",
+            f"/_kaede/v1/guilds/{guild.id}/history-exports/{export_id}/complete",
             payload={},
         )
         if completed.status_code != 204:
@@ -3323,30 +3373,21 @@ async def request_and_import_history(
             await mark_replica_quota_paused(
                 session,
                 settings,
-                guild.id,
-                guild.origin_domain,
+                *guild_key,
                 exc,
             )
-        failed = await session.get(
-            GuildHistoryImport,
-            (history_import.export_id, history_import.export_domain),
+        await session.execute(
+            update(GuildHistoryImport)
+            .where(*owned, GuildHistoryImport.status.not_in(("completed", "revoked")))
+            .values(status="failed", error=str(failure)[:500])
         )
-        if failed is not None and failed.status != "completed":
-            failed.status = "failed"
-            failed.error = str(failure)[:500]
-            await session.commit()
+        await session.commit()
         if failure is exc:
             raise
         raise failure from exc
     finally:
         await session.rollback()
         await session.execute(
-            update(GuildHistoryImport)
-            .where(
-                GuildHistoryImport.export_id == history_import.export_id,
-                GuildHistoryImport.export_domain == history_import.export_domain,
-                GuildHistoryImport.lease_owner == lease_owner,
-            )
-            .values(lease_owner=None, lease_expires_at=None)
+            update(GuildHistoryImport).where(*owned).values(lease_owner=None, lease_expires_at=None)
         )
         await session.commit()

@@ -1205,6 +1205,7 @@ async def test_history_delta_rejects_an_expired_deadline_before_request(
     monkeypatch.setattr(history_module, "signed_request", request)
     history_import = SimpleNamespace(
         export_id=7,
+        remote_export_id=None,
         export_domain="home.example",
         pages_downloaded=0,
         messages_downloaded=0,
@@ -1255,6 +1256,7 @@ async def test_history_delta_rejects_nonadvancing_cursor_and_budget_overflow(
     session.scalar.return_value = 0
     history_import = SimpleNamespace(
         export_id=7,
+        remote_export_id=None,
         export_domain="home.example",
         pages_downloaded=0,
         messages_downloaded=0,
@@ -1304,6 +1306,7 @@ async def test_history_delta_request_cap_is_persistent_across_resume(
     session.scalar.return_value = 0
     history_import = SimpleNamespace(
         export_id=7,
+        remote_export_id=None,
         export_domain="home.example",
         pages_downloaded=history_module.HISTORY_DELTA_MAX_REQUESTS,
         messages_downloaded=0,
@@ -1401,6 +1404,7 @@ async def test_history_page_cursor_survives_staged_cache_eviction(monkeypatch, r
     guild = SimpleNamespace(id=1, origin_domain="home.example", replica_evicted_through_id=95)
     history_import = SimpleNamespace(
         export_id=7,
+        remote_export_id=None,
         export_domain="home.example",
         pages_downloaded=0,
         messages_downloaded=0,

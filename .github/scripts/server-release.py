@@ -31,9 +31,9 @@ def write(path, data):
 def setup_paths(target):
     # The migration runner itself changed after setup.sh. These two reviewed
     # paths apply only to isolated restores and this exact set of target files.
-    if target != "431643189ce0561cec9c811324805e972e24644cf53983caf85bccde58246fc4":
+    if target != "782ce47482e2bd688cceaf4d03ff9cfad1100505c4a3925d3c06e5334cab1670":
         return {}
-    federation = ["70e9c521ab36", "7a6e4fca302e", "96b3421fce7d", "31cec66bb1b4", "9d7648ef2a06"]
+    federation = ["70e9c521ab36", "7a6e4fca302e", "96b3421fce7d", "31cec66bb1b4", "9d7648ef2a06", "b4f6c83e7d21"]
     return {
         "fbbde11f015e510c65fa3a3658d36e51d78f9d18": {
             "baseline_sha256": "841e30a82d9767c3210979b3c53f2b2d0a45afea9d7ecfbabda4d869c380f2ee",
