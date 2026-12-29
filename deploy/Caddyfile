@@ -7,6 +7,15 @@
 	}
 }
 
+# Host-managed proxies may pass through client-supplied internal headers.
+# Authenticate the edge before clearing them on every route.
+(clear_internal_headers) {
+	request_header -X-Kaede-Edge-Secret
+	request_header -X-Kaede-Proxy-Secret
+	request_header -X-Kaede-Media-Gate-Secret
+	request_header -X-Kaede-Media-Path
+}
+
 http://{$KAEDE_DOMAIN} {
 	encode zstd gzip
 	header {
@@ -42,7 +51,7 @@ http://{$KAEDE_DOMAIN} {
 		# the live request before proxying or access-log serialization.
 		@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
 		respond @untrusted_edge 403
-		request_header -X-Kaede-Edge-Secret
+		import clear_internal_headers
 
 		# Signed-out pages, media, and reports run in their own process. These paths
 		# overlap @api, so they must stay first.
@@ -108,6 +117,7 @@ http://media.{$KAEDE_DOMAIN} {
 		respond @private_evidence 404
 		@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
 		respond @untrusted_edge 403
+		import clear_internal_headers
 
 		header {
 			-Server
@@ -131,7 +141,8 @@ http://media.{$KAEDE_DOMAIN} {
 		# Garage still verifies its signature; writes and preflight remain unchanged.
 		request_header @media_read X-Kaede-Media-Path {http.request.uri.path}
 		forward_auth @media_read api:8000 {
-			uri /api/v1/safety/media-access
+			# The trailing ? clears the signed query on the auth subrequest only.
+			uri /api/v1/safety/media-access?
 			header_up X-Kaede-Proxy-Secret {$KAEDE_PROXY_SECRET}
 			header_up X-Kaede-Media-Gate-Secret {$KAEDE_PROXY_SECRET}
 			header_up -X-Kaede-Edge-Secret
@@ -141,6 +152,7 @@ http://media.{$KAEDE_DOMAIN} {
 			header_up -X-Forwarded-Uri
 		}
 		reverse_proxy garage:3900 {
+			header_up -Cookie
 			header_up -X-Kaede-Edge-Secret
 			header_up -X-Kaede-Media-Path
 		}
@@ -156,7 +168,7 @@ http://push.{$KAEDE_DOMAIN} {
 	route {
 		@untrusted_edge not header X-Kaede-Edge-Secret {$KAEDE_EDGE_SECRET}
 		respond @untrusted_edge 403
-		request_header -X-Kaede-Edge-Secret
+		import clear_internal_headers
 		@relay path /push/v1/* /_kaede/push/v1/* /.well-known/kaede/*
 		reverse_proxy @relay api:8000 {
 			header_up X-Kaede-Proxy-Secret {$KAEDE_PROXY_SECRET}
