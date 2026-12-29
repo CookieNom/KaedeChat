@@ -83,58 +83,14 @@ func (p project) restart(services []string) error {
 	if err := p.run("resume", nil, nil, append([]string{"start"}, services...)...); err != nil {
 		return err
 	}
-	type status struct{ Service, State, Health string }
 	for {
-		var out bytes.Buffer
-		if err := p.run("check restart", nil, &out, append([]string{"ps", "--all", "--format", "json"}, services...)...); err != nil {
+		wait, err := p.CheckRestart(ctx, services)
+		if !wait {
 			return err
-		}
-		var rows []status
-		raw := bytes.TrimSpace(out.Bytes())
-		if bytes.HasPrefix(raw, []byte("[")) {
-			if json.Unmarshal(raw, &rows) != nil {
-				return errors.New("invalid Compose status during restart")
-			}
-		} else {
-			dec := json.NewDecoder(bytes.NewReader(raw))
-			for {
-				var row status
-				err := dec.Decode(&row)
-				if err == io.EOF {
-					break
-				}
-				if err != nil {
-					return errors.New("invalid Compose status during restart")
-				}
-				rows = append(rows, row)
-			}
-		}
-		var pending []string
-		starting := false
-		for _, name := range services {
-			found, ready := false, true
-			for _, row := range rows {
-				if row.Service == name {
-					found = true
-					starting = starting || row.Health == "starting"
-					if row.State != "running" || row.Health != "" && row.Health != "healthy" {
-						ready = false
-					}
-				}
-			}
-			if !found || !ready {
-				pending = append(pending, name)
-			}
-		}
-		if len(pending) == 0 {
-			return nil
-		}
-		if !starting && !slices.Contains(pending, "api") {
-			return fmt.Errorf("check restarted services not yet ready: %s", strings.Join(pending, ", "))
 		}
 		select {
 		case <-ctx.Done():
-			return fmt.Errorf("timed out waiting for restarted services: %s", strings.Join(pending, ", "))
+			return fmt.Errorf("timed out waiting for restarted services: %w", err)
 		case <-time.After(time.Second):
 		}
 	}

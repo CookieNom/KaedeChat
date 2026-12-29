@@ -1832,9 +1832,12 @@ For an interrupted ordinary Community backup, first confirm no destination
 can write and no backup helper is still running. Run
 `kaedectl backup resume-community --destination-fenced --yes` on the source.
 The command requires the same installed release, restores the services
-recorded before shutdown and waits for application readiness before
-starting the edge. A failed scheduled attempt on a stopped source
-preserves the restart record. After recovery, run a new backup and verify it.
+recorded before shutdown and checks every configured replica of those
+workloads before starting the edge. If a replica is missing or unhealthy,
+repair it and repeat the command. A scheduled retry stops before shutdown
+if a previously active service is still down, even when the API is back.
+It preserves the original restart record. After recovery, run a new backup
+and verify it.
 
 For an interrupted ordinary Production backup, run `kaedectl status`
 on the operator host. If it reports an interrupted `backup` operation,

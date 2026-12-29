@@ -20,15 +20,8 @@ type serviceState struct {
 // Do not include raw Docker output in diagnostics. It contains commands,
 // host paths and labels that can carry private installation details.
 func (p *Project) CheckServices(ctx context.Context) error {
-	m, err := p.model()
-	if err != nil {
-		return err
-	}
-	data, err := p.serviceStatus(ctx)
-	if err != nil {
-		return err
-	}
-	return m.checkServices(data)
+	_, err := p.CheckRestart(ctx, nil)
+	return err
 }
 
 func (p *Project) serviceStatus(ctx context.Context) ([]byte, error) {
@@ -106,37 +99,63 @@ func (p *Project) RecoveryServices(ctx context.Context) ([]string, error) {
 	return slices.Compact(active), nil
 }
 
-func (m model) checkServices(data []byte) error {
+// CheckRestart checks every configured replica of the named services, or
+// the entire release for nil. A true result means readiness is still pending.
+func (p *Project) CheckRestart(ctx context.Context, names []string) (bool, error) {
+	m, err := p.model()
+	if err != nil {
+		return false, err
+	}
+	data, err := p.serviceStatus(ctx)
+	if err != nil {
+		return false, err
+	}
+	return m.checkServices(data, names)
+}
+
+func (m model) checkServices(data []byte, names []string) (bool, error) {
 	rows, err := parseServiceStates(data)
 	if err != nil {
-		return err
+		return false, err
+	}
+	if names == nil {
+		names = keys(m.Services)
 	}
 	running, ready := map[string]int{}, map[string]int{}
+	starting := map[string]bool{}
 	for _, row := range rows {
 		if row.State != "running" || row.oneOff() {
 			continue
 		}
 		running[row.Service]++
+		if row.Health == "starting" {
+			starting[row.Service] = true
+		}
 		if row.Health == "healthy" || row.Health == "" && m.Services[row.Service]["healthcheck"] == nil {
 			ready[row.Service]++
 		}
 	}
 	var issues []string
-	for _, name := range keys(m.Services) {
+	wait := false
+	for _, name := range names {
 		switch name {
 		case "migrate", "storage-init", "preflight":
 			continue
+		}
+		if m.Services[name] == nil {
+			return false, errors.New("unexpected service outside the installed Compose model")
 		}
 		count, ok := m.Services[name]["scale"].(int)
 		if !ok {
 			count = 1
 		}
 		if ready[name] != count || running[name] != count {
+			wait = wait || name == "api" || starting[name]
 			issues = append(issues, fmt.Sprintf("%s (%d ready, %d running, %d expected)", name, ready[name], running[name], count))
 		}
 	}
 	if len(issues) > 0 {
-		return fmt.Errorf("Community services need attention: %s", strings.Join(issues, ", "))
+		return wait, fmt.Errorf("Community services need attention: %s", strings.Join(issues, ", "))
 	}
-	return nil
+	return false, nil
 }

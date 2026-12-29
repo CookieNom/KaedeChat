@@ -28,6 +28,24 @@ func saveFence(path string, d config.Deployment, active []string) error {
 	if !slices.Contains(active, "api") {
 		return nil
 	}
+	// A retry can see the API and edge running after only a partial restart.
+	// Do not replace the recovery record with a smaller set of services.
+	raw, err := config.ReadPrivate(fencePath(path))
+	if err == nil {
+		var prior communityFence
+		if json.Unmarshal(raw, &prior) != nil {
+			return errors.New("invalid Community backup restart record")
+		}
+		if prior.Deployment == d {
+			for _, name := range prior.Active {
+				if !slices.Contains(active, name) {
+					return errors.New("previous Community backup restart incomplete, check service status and run backup resume-community with the destination fenced")
+				}
+			}
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
 	file, err := os.CreateTemp(filepath.Dir(statusPath(path)), ".fence-*")
 	if err != nil {
 		return err

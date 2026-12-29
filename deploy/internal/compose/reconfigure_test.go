@@ -512,11 +512,18 @@ esac
 func TestCommunityReplicaHealth(t *testing.T) {
 	m := model{Services: map[string]object{"worker": {"scale": 2}, "api": {"healthcheck": object{}}}}
 	data := []byte(`[{"Service":"worker","State":"running"},{"Service":"api","State":"running","Health":"healthy"},{"Service":"worker","State":"running"}]`)
-	if err := m.checkServices(data); err != nil {
+	if _, err := m.checkServices(data, nil); err != nil {
 		t.Fatal(err)
 	}
+	starting := []byte(strings.Replace(string(data), "healthy", "starting", 1))
+	if wait, err := m.checkServices(starting, []string{"api"}); err == nil || !wait {
+		t.Fatal("did not wait for API readiness")
+	}
+	if wait, err := m.checkServices(starting, []string{"worker"}); err != nil || wait {
+		t.Fatal("unrelated API startup delayed worker recovery")
+	}
 	for _, bad := range []string{"", "broken", strings.Replace(string(data), "healthy", "starting", 1), strings.Replace(string(data), "running", "restarting", 1)} {
-		if err := m.checkServices([]byte(bad)); err == nil {
+		if _, err := m.checkServices([]byte(bad), nil); err == nil {
 			t.Fatal("accepted incomplete services")
 		}
 	}

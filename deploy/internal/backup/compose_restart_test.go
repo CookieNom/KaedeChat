@@ -54,13 +54,17 @@ services:
   postgres: *stub
   dragonfly: *stub
   inactive: *stub
+  worker-pair:
+    <<: *stub
+    profiles: ["drill"]
+    scale: 2
 `
 	p.YAML = []byte(model)
 	if err := os.WriteFile(p.File, p.YAML, 0600); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
-		if err := p.Command(context.Background(), "down", "--volumes", "--timeout", "2").Run(); err != nil {
+		if err := p.Command(context.Background(), "--profile", "*", "down", "--volumes", "--timeout", "2").Run(); err != nil {
 			t.Errorf("clean up %s: %v", p.Name, err)
 		}
 	}()
@@ -184,6 +188,22 @@ services:
 		t.Fatal("did not respect recorded service selection")
 	}
 
+	// Lose one of two configured containers. Compose start can succeed
+	// with just the remaining replica, but the edge must stay closed.
+	p.Services = append(p.Services, "worker-pair")
+	if err := p.run("create worker", nil, nil, "up", "-d", "--pull", "never", "--scale", "worker-pair=1", "worker-pair"); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.stopServices([]string{"worker-pair", "caddy"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.resumeSource([]string{"api", "worker-pair", "caddy"}); err == nil || !strings.Contains(err.Error(), "worker-pair (1 ready, 1 running, 2 expected)") {
+		t.Fatal("accepted incomplete worker pool", err)
+	}
+	if live, err := p.running(); err != nil || slices.Contains(live, "caddy") {
+		t.Fatal("edge reopened with missing replica", live, err)
+	}
+
 	// A compose run helper reports the service name "api" too. It must
 	// neither satisfy the running-API check nor permit a manual restart.
 	if err := p.stopServices([]string{"api"}); err != nil {
@@ -217,6 +237,7 @@ func TestResumeCommunityRequiresMatchingBackup(t *testing.T) {
 	}
 	s, err := config.New("community", "resume.example.org")
 	check(err)
+	check(s.Config.Set("combined_worker.replicas", "2"))
 	check(s.Save(path))
 	images := map[string]string{}
 	for _, name := range strings.Fields("backend frontend postgres garage dragonfly caddy clamav") {
@@ -241,7 +262,14 @@ case "$*" in
        echo '[]'
      fi
    else
-     echo '[{"Service":"api","State":"running"},{"Service":"caddy","State":"running"}]'
+     echo '{"Service":"api","State":"running","Health":"healthy"}'
+     echo '{"Service":"caddy","State":"running","Health":"healthy"}'
+     if test -f "$HOME/partial"; then
+       echo '{"Service":"worker","State":"running","Health":"healthy"}'
+     fi
+     if test -f "$HOME/complete"; then
+       echo '{"Service":"worker","State":"running","Health":"healthy"}'
+     fi
    fi ;;
  *) exit 1 ;;
 esac
@@ -312,6 +340,34 @@ esac
 	}
 	if ResumeCommunity(ctx, path) == nil {
 		t.Fatal("replayed ordinary restart record")
+	}
+
+	// A scheduled retry sees a recovered API and edge but no worker.
+	// Preserve the original selection before any further shutdown.
+	check(saveFence(path, d, []string{"api", "worker", "caddy"}))
+	if err := attempt(); err == nil || !strings.Contains(err.Error(), "resume-community") {
+		t.Error("retry did not protect the earlier restart set", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "offline")); !os.IsNotExist(err) {
+		t.Error("retry stopped services during partial recovery")
+		check(os.Remove(filepath.Join(root, "offline")))
+	}
+
+	// A single healthy replica cannot satisfy a two-worker release.
+	check(os.WriteFile(filepath.Join(root, "starts"), nil, 0600))
+	check(os.WriteFile(filepath.Join(root, "partial"), nil, 0600))
+	if err := ResumeCommunity(ctx, path); err == nil || !strings.Contains(err.Error(), "worker") {
+		t.Fatal("partial worker recovery accepted", err)
+	}
+	starts, err := os.ReadFile(filepath.Join(root, "starts"))
+	check(err)
+	if !strings.Contains(string(starts), "start api worker") || strings.Contains(string(starts), "caddy") {
+		t.Fatal("lost the worker or reopened the edge prematurely")
+	}
+	check(os.WriteFile(filepath.Join(root, "complete"), nil, 0600))
+	check(ResumeCommunity(ctx, path))
+	if ResumeCommunity(ctx, path) == nil {
+		t.Fatal("replayed completed recovery")
 	}
 }
 
