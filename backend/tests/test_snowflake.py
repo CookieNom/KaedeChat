@@ -318,3 +318,34 @@ async def test_reassignment_quarantines_and_fences_former_owner() -> None:
         if isinstance(outcome[0], WorkerLease):
             await outcome[0].close()
         await first.close()
+
+
+@pytest.mark.asyncio
+async def test_renewal_cannot_revive_expired_lease(monkeypatch: pytest.MonkeyPatch) -> None:
+    clock = [100.0]
+    redis = DelayedRenewalRedis(clock, response_time=102.0)
+    lease = active_lease(redis, valid_until=101.0)
+    monkeypatch.setattr(time, "monotonic", lambda: clock[0])
+    generator = SnowflakeGenerator(lease)
+    with pytest.raises(RuntimeError, match="lease"):
+        await generator.mint()
+    assert not generator.available
+
+
+@pytest.mark.asyncio
+async def test_cancelled_renewal_fences_the_generator() -> None:
+    entered = asyncio.Event()
+
+    class Interrupted(FakeRedis):
+        async def eval(self, script: str, numkeys: int, *args: Any) -> object:
+            entered.set()
+            await asyncio.Future()
+            return 1
+
+    generator = SnowflakeGenerator(active_lease(Interrupted()))
+    request = asyncio.create_task(generator.mint())
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    request.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await request
+    assert not generator.available

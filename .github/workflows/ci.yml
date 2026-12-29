@@ -225,6 +225,13 @@ jobs:
               raise SystemExit("Dragonfly did not start")
           PY
           uv run pytest -q -m "not postgres" tests/test_{task_worker,capacity,transport,redis_protocols,m5_voice}.py
+      # The full lease quarantine takes several minutes. Exercise it on
+      # manually dispatched qualification and tagged release runs.
+      - name: Rehearse fenced Dragonfly promotion and cold restart
+        if: github.event_name == 'workflow_dispatch' || github.ref_type == 'tag'
+        env:
+          TEST_DRAGONFLY_FAILOVER: '1'
+        run: uv run pytest -q -s tests/test_dragonfly_failover.py
       - name: Test Python SDK with the locked backend test dependencies
         env:
           PYTHONPATH: ../sdk/python

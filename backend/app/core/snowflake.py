@@ -193,11 +193,18 @@ class WorkerLease:
                     self._lease_ttl_seconds,
                 )
                 ownership_confirmed = int(cast(int, renewed)) == 1
+            except asyncio.CancelledError:
+                # A cancelled request may already have reached the broker.
+                # Keep cancellation semantics but never reuse this lease.
+                self.lost = True
+                raise
             except Exception as exc:
                 self.lost = True
                 raise RuntimeError("snowflake worker lease ownership is uncertain") from exc
             valid_until = requested_at + self._lease_ttl_seconds
-            if not ownership_confirmed or time.monotonic() >= valid_until:
+            # Never bridge a gap in locally confirmed ownership. The prior
+            # deadline may have expired or close() may have fenced this lease.
+            if not ownership_confirmed or not self.valid or time.monotonic() >= valid_until:
                 self.lost = True
                 raise RuntimeError("snowflake worker lease was lost")
             self._valid_until = valid_until
