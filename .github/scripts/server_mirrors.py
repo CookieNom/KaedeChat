@@ -1,4 +1,4 @@
-"""Verify third-party image indexes and stage explicitly approved mirrors."""
+"""Verify application and third-party image indexes and stage approved mirrors."""
 
 import hashlib
 import json
@@ -54,6 +54,65 @@ def platforms(raw, digest):
 def inspect_index(ref, digest):
     args = ["skopeo", "inspect", "--raw", "docker://" + ref]
     return platforms(subprocess.check_output(args), digest)
+
+
+def build_manifest(repo, digest):
+    if not DIGEST.fullmatch(digest):
+        raise ValueError("invalid build digest")
+    raw = subprocess.check_output(
+        ["docker", "buildx", "imagetools", "inspect", "--raw", f"{repo}@{digest}"]
+    )
+    if "sha256:" + hashlib.sha256(raw).hexdigest() != digest:
+        raise ValueError("unexpected build manifest digest")
+    return json.loads(raw)
+
+
+def verify_application(repo, digest, amd64, arm64):
+    """Sign only the scanned platform manifests and their BuildKit attestations."""
+    merged = build_manifest(repo, digest)["manifests"]
+    reuse = repo.endswith("/capacity") and os.getenv("CAPACITY_IMAGE") == f"{repo}@{digest}"
+    expected = []
+    for arch, ref in (("amd64", amd64), ("arm64", arm64)):
+        if not ref.startswith(repo + "@"):
+            raise ValueError("unexpected scan repository")
+        if reuse:
+            if ref != f"{repo}@{digest}":
+                raise ValueError("capacity scan differs from approved index")
+            entries = merged
+        else:
+            entries = build_manifest(repo, ref.split("@", 1)[1])["manifests"]
+            if len(entries) != 2:
+                raise ValueError("expected one native build and its attestation")
+        images = [
+            entry for entry in entries
+            if entry["platform"]["os"] == "linux"
+            and entry["platform"]["architecture"] == arch
+        ]
+        if len(images) != 1:
+            raise ValueError(f"expected one linux/{arch} build in {ref}")
+        image = images[0]
+        proofs = [
+            entry for entry in entries
+            if entry.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
+            and entry["annotations"].get("vnd.docker.reference.digest") == image["digest"]
+        ]
+        if len(proofs) != 1:
+            raise ValueError(f"expected one BuildKit attestation for linux/{arch}")
+        proof = proofs[0]
+        if not DIGEST.fullmatch(image["digest"]) or proof["platform"]["os"] != "unknown":
+            raise ValueError("invalid build or attestation descriptor")
+        predicates = {
+            layer.get("annotations", {}).get("in-toto.io/predicate-type")
+            for layer in build_manifest(repo, proof["digest"])["layers"]
+            if layer["mediaType"] == "application/vnd.in-toto+json"
+        }
+        if "https://spdx.dev/Document" not in predicates or not predicates.intersection(
+            {"https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"}
+        ):
+            raise ValueError("missing BuildKit SBOM or provenance")
+        expected.extend([image, proof])
+    if sorted(merged, key=lambda m: m["digest"]) != sorted(expected, key=lambda m: m["digest"]):
+        raise ValueError("assembled index differs from scanned builds")
 
 
 def verify_controller(assets, digest):

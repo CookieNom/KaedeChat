@@ -1,11 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# Resolve an index once. All later pulls, scans and signatures use digests.
-platform_check() {
-  docker buildx imagetools inspect --raw "$1" | jq -e '
-    [.manifests[].platform | select(.os=="linux") | .architecture] |
-    (index("amd64") != null and index("arm64") != null)' >/dev/null
-}
 case "$1" in
   native|rehearse)
     case "$(uname -m)" in x86_64) arch=amd64 ;; aarch64) arch=arm64 ;; *) exit 2 ;; esac
@@ -30,7 +24,9 @@ case "$1" in
         name="ghcr.io/cookienom/kaedechat/$role"
         tag="$name:$GITHUB_REF_NAME-$arch-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
         "${build[@]}" --push --sbom=true --provenance=mode=max --metadata-file metadata.json -t "$tag" "$context"
-        pin="$name@$(jq -er '."containerimage.digest"' metadata.json)"
+        digest=$(jq -er '."containerimage.digest"' metadata.json)
+        [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+        pin="$name@$digest"
         echo "$pin" > "refs/$role-$arch"
         docker pull "$pin"
       else
@@ -71,24 +67,35 @@ assert callable(rembg.remove)
     : > image-pins
     for role in frontend backend capacity; do
       name="ghcr.io/cookienom/kaedechat/$role"
+      amd64=$(cat "refs/$role-amd64")
+      arm64=$(cat "refs/$role-arm64")
+      for ref in "$amd64" "$arm64"; do
+        [[ "${ref%@*}" == "$name" && "${ref##*@}" =~ ^sha256:[0-9a-f]{64}$ ]]
+      done
       if [[ "$role" == capacity && -n "${CAPACITY_IMAGE:-}" ]]; then
         pin=$CAPACITY_IMAGE
-        test "$(cat refs/capacity-amd64)" = "$pin"
-        test "$(cat refs/capacity-arm64)" = "$pin"
+        [[ "$pin" == "$amd64" && "$pin" == "$arm64" ]]
         digest=${pin##*@}
       else
-        docker buildx imagetools create --tag "$name:$GITHUB_REF_NAME" \
-          "$(cat "refs/$role-amd64")" "$(cat "refs/$role-arm64")"
-        digest=$(docker buildx imagetools inspect "$name:$GITHUB_REF_NAME" --format '{{.Manifest.Digest}}')
+        docker buildx imagetools create --metadata-file "$role-index.json" --tag "$name:$GITHUB_REF_NAME" \
+          "$amd64" "$arm64"
+        digest=$(jq -er '."containerimage.descriptor".digest' "$role-index.json")
         [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
         pin="$name@$digest"
       fi
-      platform_check "$pin"
+      PYTHONPATH=.github/scripts python3 - "$name" "$digest" "$amd64" "$arm64" <<'PYVERIFY'
+import sys
+from server_mirrors import verify_application
+verify_application(*sys.argv[1:])
+PYVERIFY
       echo "$role=$digest" >> "$GITHUB_OUTPUT"
-      cosign sign --yes "$pin"
-      cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
       printf '%s %s\n' "$role" "$pin" >> image-pins
     done
+    # Check every assembled role before requesting the first signature.
+    while read -r role pin <&3; do
+      cosign sign --yes "$pin"
+      cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
+    done 3< image-pins
     python3 .github/scripts/server_mirrors.py >> image-pins
     jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add' image-pins > images.json
     ;;

@@ -94,6 +94,60 @@ class ServerReleaseTests(unittest.TestCase):
             server_mirrors.verify_controller(assets, digest)
             inspect.assert_called_once_with(f"{repo}@{digest}", digest)
 
+    @patch("server_mirrors.subprocess.check_output")
+    def test_assembled_images_keep_the_scanned_builds_and_attestations(self, inspect):
+        repo = "registry.example/kaede/capacity"
+        registry = {}
+
+        def store(**manifest):
+            raw = json.dumps(manifest).encode()
+            digest = "sha256:" + hashlib.sha256(raw).hexdigest()
+            registry[f"{repo}@{digest}"] = raw
+            return digest
+
+        inspect.side_effect = lambda cmd: registry[cmd[-1]]
+        predicates = ["https://spdx.dev/Document", "https://slsa.dev/provenance/v1"]
+
+        def build(arch, evidence):
+            image = store(architecture=arch)
+            proof = store(subject=image, layers=[
+                {"mediaType": "application/vnd.in-toto+json",
+                 "annotations": {"in-toto.io/predicate-type": value}}
+                for value in evidence
+            ])
+            return [
+                {"digest": image, "platform": {"os": "linux", "architecture": arch}},
+                {"digest": proof, "platform": {"os": "unknown", "architecture": "unknown"},
+                 "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+                                 "vnd.docker.reference.digest": image}},
+            ]
+
+        def ref(entries):
+            return repo + "@" + store(manifests=entries)
+
+        amd = build("amd64", predicates)
+        arm = build("arm64", predicates)
+        merged = store(manifests=arm + amd)
+        verify = server_mirrors.verify_application
+        verify(repo, merged, ref(amd), ref(arm))
+        with self.assertRaisesRegex(ValueError, "linux/amd64"):
+            verify(repo, merged, ref(arm), ref(amd))
+        for replaced in (amd, amd + arm + amd, amd + [arm[0] | {"digest": amd[0]["digest"]}, arm[1]]):
+            with self.assertRaisesRegex(ValueError, "differs"):
+                verify(repo, store(manifests=replaced), ref(amd), ref(arm))
+        for predicate in predicates:
+            incomplete = build("arm64", [predicate])
+            with self.assertRaisesRegex(ValueError, "SBOM or provenance"):
+                verify(repo, store(manifests=amd + incomplete), ref(amd), ref(incomplete))
+        pin = f"{repo}@{merged}"
+        with patch.dict("os.environ", CAPACITY_IMAGE=pin):
+            verify(repo, merged, pin, pin)
+            with self.assertRaisesRegex(ValueError, "capacity scan"):
+                verify(repo, merged, pin, ref(arm))
+        registry[pin] = b"{}"
+        with self.assertRaisesRegex(ValueError, "digest"):
+            verify(repo, merged, ref(amd), ref(arm))
+
     def test_missing_or_changed_platform_blocks_staging(self):
         entries = [
             {

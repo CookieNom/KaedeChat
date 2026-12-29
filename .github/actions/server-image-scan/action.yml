@@ -35,8 +35,8 @@ runs:
           "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-$arch.tar.gz" -o trivy.tar.gz
         echo "$sha  trivy.tar.gz" | sha256sum -c -
         tar -xzf trivy.tar.gz trivy
+        case "$arch" in 64bit) platform=amd64 ;; ARM64) platform=arm64 ;; esac
         if [[ "$VENDORS" == true ]]; then
-          case "$arch" in 64bit) platform=amd64 ;; ARM64) platform=arm64 ;; esac
           exec bash "$GITHUB_WORKSPACE/.github/scripts/scan-server-vendors.sh" \
             "$GITHUB_WORKSPACE/deploy/server-images.json" "$platform"
         fi
@@ -47,10 +47,15 @@ runs:
           if [[ "$role" == frontend ]]; then image=$FRONTEND; fi
           if [[ "$role" == capacity ]]; then image=$CAPACITY; fi
           echo "Scanning $role"
-          ./trivy image --skip-version-check --timeout 12m --format json --output "$role.json" \
+          ./trivy image --platform "linux/$platform" --skip-version-check --timeout 12m --format json --output "$role.json" \
             --list-all-pkgs --severity HIGH,CRITICAL --exit-code 1 "$image" || failed=1
-          jq -e '.Results as $results | all(["os-pkgs", "lang-pkgs"][]; . as $class |
-            any($results[]; .Class == $class and (.Packages | length) > 0))' "$role.json" || failed=1
+          if ! jq -e --arg arch "$platform" '
+            .Metadata.ImageConfig.os == "linux" and .Metadata.ImageConfig.architecture == $arch
+            and (.Results as $results | all(["os-pkgs", "lang-pkgs"][]; . as $class |
+              any($results[]; .Class == $class and (.Packages | length) > 0)))' "$role.json" >/dev/null; then
+            echo "Missing inventory or incorrect platform for $role on $platform" >&2
+            failed=1
+          fi
           jq -r '.Results[]?.Vulnerabilities[]? | [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' "$role.json" || failed=1
         done
         exit "$failed"
