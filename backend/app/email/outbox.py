@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import json
 import secrets
 from datetime import UTC, datetime, timedelta
@@ -209,6 +210,25 @@ async def _claim_batch(
         return candidates, cast(CursorResult[Any], expired_result).rowcount or 0
 
 
+async def _renew_claim(sessionmaker: async_sessionmaker[AsyncSession], record: EmailOutbox) -> bool:
+    # Earlier sends can take longer than the batch claim. Check ownership
+    # and restart this row's timer atomically before contacting the provider.
+    now = datetime.now(UTC)
+    async with sessionmaker.begin() as session:
+        renewed = await session.scalar(
+            update(EmailOutbox)
+            .where(
+                EmailOutbox.id == record.id,
+                EmailOutbox.status == "processing",
+                EmailOutbox.claim_token == record.claim_token,
+                EmailOutbox.expires_at > now,
+            )
+            .values(claimed_at=now, updated_at=now)
+            .returning(EmailOutbox.id)
+        )
+    return renewed is not None
+
+
 async def _finish_delivery(
     sessionmaker: async_sessionmaker[AsyncSession],
     record: EmailOutbox,
@@ -338,8 +358,13 @@ async def drain_email_outbox(
             log.error("email_outbox_payload_unavailable", outbox_id=record.id)
             result["expired"] += 1
             continue
+        if not await _renew_claim(sessionmaker, record):
+            continue
         try:
-            await delivery_backend.send(message)
+            # The SMTP timeout applies per operation. Bound the whole send
+            # so a second drain cannot reclaim it during a slow exchange.
+            async with asyncio.timeout(CLAIM_TIMEOUT.total_seconds() / 2):
+                await delivery_backend.send(message)
         except Exception:
             outcome = await _finish_failure(
                 sessionmaker,

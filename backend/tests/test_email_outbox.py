@@ -1,22 +1,27 @@
 from __future__ import annotations
 
 import base64
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from sqlalchemy import update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 from starlette.requests import Request
 
 from app.api import auth as auth_api
 from app.auth.schemas import VerificationResendRequest
 from app.core.settings import Settings
-from app.db.models import User
+from app.db.models import EmailOutbox, User
 from app.email.backends import OutboundEmail
 from app.email.outbox import (
+    CLAIM_TIMEOUT,
     RETRY_DELAYS,
     EmailPayloadError,
     decrypt_email_payload,
+    drain_email_outbox,
     encrypt_email_payload,
+    enqueue_email_intent,
     retry_delay,
 )
 from app.tasks import purge_unverified_accounts_in_session
@@ -138,3 +143,42 @@ async def test_unverified_accounts_are_not_purged_when_email_is_disabled() -> No
 
     session.execute.assert_not_awaited()
     session.commit.assert_awaited_once()
+
+
+async def test_recovered_email_is_not_sent_again_by_delayed_batch(postgres_schema, migrate_to):
+    await migrate_to("7c2e9a1b4d60")
+    sessions = async_sessionmaker(postgres_schema, expire_on_commit=False)
+    config = settings()
+    now = datetime.now(UTC)
+    async with sessions.begin() as db:
+        for subject in ("first", "second"):
+            record = enqueue_email_intent(
+                db,
+                config,
+                None,
+                OutboundEmail(to="alice@example.org", subject=subject, text="test"),
+                expires_at=now + timedelta(hours=1),
+            )
+            record.next_attempt_at = now - timedelta(seconds=2 if subject == "first" else 1)
+        second_id = record.id
+
+    sent = []
+
+    class Capture:
+        async def send(self, message):
+            sent.append(message.subject)
+            if message.subject == "first":
+                # The worker pauses after claiming both rows. A sweep reclaims
+                # and delivers the second while the first send is still active.
+                async with sessions.begin() as db:
+                    await db.execute(
+                        update(EmailOutbox)
+                        .where(EmailOutbox.id == second_id)
+                        .values(claimed_at=now - CLAIM_TIMEOUT)
+                    )
+                await drain_email_outbox(sessions, config, backend=self)
+
+    result = await drain_email_outbox(sessions, config, backend=Capture())
+    assert sent == ["first", "second"]
+    assert result["claimed"] == 2 and result["delivered"] == 1
+    assert (await drain_email_outbox(sessions, config, backend=Capture()))["claimed"] == 0

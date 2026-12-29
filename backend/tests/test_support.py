@@ -63,6 +63,7 @@ async def test_support_queues_encrypted_email_and_worker_delivers(support_client
     assert PAYLOAD["email"] in message.text
     assert PAYLOAD["message"] in message.text
     monkeypatch.setattr(outbox, "_claim_batch", AsyncMock(return_value=([record], 0)))
+    monkeypatch.setattr(outbox, "_renew_claim", AsyncMock(return_value=True))
     finish = AsyncMock()
     monkeypatch.setattr(outbox, "_finish_delivery", finish)
     backend = AsyncMock()
