@@ -3,6 +3,7 @@ package backup
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"io"
 	"os"
@@ -65,7 +66,7 @@ func TestIsolatedRehearsal(t *testing.T) {
 		checked(p.run(job, nil, nil, "run", "--no-deps", "--rm", "-T", job))
 	}
 	const seed = `
-import asyncio
+import asyncio, secrets, sys
 from redis import Redis
 from app.core.settings import get_settings
 from app.media.storage import S3Storage
@@ -82,7 +83,8 @@ from app.db.session import create_engine_and_sessionmaker
 from app.safety.models import ChildSafetyCase, ChildSafetyReport, ChildSafetyEvidence
 from app.safety.storage import encrypt, encrypt_metadata, EvidenceStorage
 from datetime import timedelta
-from app.auth.security import encrypt_secret
+from app.auth.security import encrypt_secret, hash_password
+from scripts.verification import authentication_secret
 from app.db.models import User, RTCConfiguration, EmailOutbox, OneTimeToken
 from app.email.outbox import encrypt_email_payload, OutboundEmail
 from app.voice.rtc import seal as seal_rtc
@@ -92,6 +94,15 @@ from app.push.relay import encrypt_provider_token, encrypt_wake_secret
 async def seed_records():
     engine, factory = create_engine_and_sessionmaker(s.database_url.get_secret_value())
     async with factory.begin() as session:
+        password = sys.stdin.buffer.read().hex()
+        for uid, name in ((101, "recovery_probe"), (107, "outsider")):
+            salt = secrets.token_bytes(16)
+            secret = authentication_secret(password, s.domain, salt)
+            session.add(User(id=uid,origin_domain=s.domain,username=name,is_local=True,
+                account_type="human",password_hash=hash_password(secret),
+                password_kdf_version=2,password_auth_salt=salt,
+                e2ee_vault_salt=secrets.token_bytes(16),email=name+"@example.org",
+                email_verified_at=datetime.now(timezone.utc)))
         expires = datetime.now(timezone.utc) + timedelta(days=1)
         session.add(User(id=103,origin_domain=s.domain,username="otp_probe",is_local=True,
             account_type="human",password_hash="fixture",
@@ -136,7 +147,10 @@ async def seed_records():
     await engine.dispose()
 asyncio.run(seed_records())
 `
-	checked(p.run("synthetic objects", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
+	password := make([]byte, 32)
+	_, err = rand.Read(password)
+	checked(err)
+	checked(p.run("synthetic objects", bytes.NewReader(password), nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
 	// Exercise the external broker format on an isolated local network.
 	// Only the source transport differs from the HA TLS endpoint.
 	func() {
@@ -169,9 +183,7 @@ asyncio.run(seed_records())
 		t.Helper()
 		checked(p.database(nil, nil, "psql", "-U", "kaede", "-d", "kaede", "-v", "ON_ERROR_STOP=1", "-c", statement))
 	}
-	sql(`INSERT INTO users (id, origin_domain, username, is_local, account_type)
-	     VALUES (101, 'rehearsal.example.org', 'recovery_probe', true, 'bot');
-	     INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain)
+	sql(`INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain)
 	     VALUES (102,'rehearsal.example.org','Recovery',101,'rehearsal.example.org');
 	     INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at)
 	     VALUES (102,'rehearsal.example.org',101,'rehearsal.example.org',now());
@@ -199,7 +211,13 @@ asyncio.run(seed_records())
 	if err := p.transfer("objects", nil, nil); err == nil {
 		t.Fatal("accepted shared attachment with conflicting digest")
 	}
-	sql(`UPDATE attachments SET content_sha256=encode(sha256('synthetic'::bytea),'hex') WHERE id=202`)
+	sql(`UPDATE attachments SET content_sha256=encode(sha256('synthetic'::bytea),'hex') WHERE id=202;
+	     INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,created_floor_id)
+	     VALUES (207,'rehearsal.example.org',102,'rehearsal.example.org',0,'general',1);
+	     INSERT INTO messages (id,origin_domain,channel_id,channel_domain,author_id,author_domain,content)
+	     VALUES (208,'rehearsal.example.org',207,'rehearsal.example.org',101,'rehearsal.example.org','before backup');
+	     UPDATE attachments SET message_id=208,message_domain=origin_domain,
+	         upload_channel_id=207,upload_channel_domain=origin_domain WHERE id=201`)
 	// The last PUT could have started just before the deleted ticket expired.
 	// Observe the real drain decision without waiting fifteen minutes in CI.
 	sql(`UPDATE attachments SET upload_expires_at=now()-interval '1 minute' WHERE id=203`)
@@ -298,16 +316,22 @@ asyncio.sleep = observe
 	restored.ConfigPath = filepath.Join(root, "drill", "kaede.yaml")
 	restored.SubnetPool = "10.222.8.0/21"
 	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, rotation)
-	if name != "" {
-		files, _ := filepath.Glob(filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml"))
-		if len(files) == 1 {
-			target := &compose.Project{Name: name, File: files[0]}
-			defer cleanup(target)
-			if err == nil {
-				recovered, e := config.Open(restored.ConfigPath)
-				checked(e)
-				checkRotation(source, recovered)
-				const verifySecrets = `
+	if name == "" {
+		checked(err)
+		t.Fatal("restore returned no recovery project")
+	}
+	file := filepath.Join(root, "drill", ".kaede", "state", "recovery.yaml")
+	if _, statErr := os.Stat(file); statErr != nil {
+		checked(err)
+		t.Fatal(statErr)
+	}
+	target := &compose.Project{Name: name, File: file}
+	defer cleanup(target)
+	checked(err)
+	recovered, e := config.Open(restored.ConfigPath)
+	checked(e)
+	checkRotation(source, recovered)
+	const verifySecrets = `
 import asyncio, base64
 from app.core.settings import get_settings
 from app.db.session import create_engine_and_sessionmaker
@@ -353,36 +377,36 @@ async def check():
     await engine.dispose()
 asyncio.run(check())
 `
-				checked((project{target, ctx}).run("verify rotated secrets", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifySecrets))
-				var result bytes.Buffer
-				expected := "last_event_seq>1000000000000000"
-				if rec.Manifest.StayStopped {
-					expected = "last_event_seq=0"
-				}
-				checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
-					"SELECT next_event_seq=last_event_seq+1 AND "+expected+" FROM guilds WHERE id=102"))
-				if result.String() != "t\n" {
-					t.Fatal("unexpected restored federation cursor", result.String())
-				}
-				result.Reset()
-				checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
-					"SELECT status FROM guild_history_exports WHERE id IN (105,106) ORDER BY id"))
-				grants := "revoked\nrevoked\n"
-				if rec.Manifest.StayStopped {
-					grants = "active\ncompleted\n"
-				}
-				if result.String() != grants {
-					t.Fatal("unexpected restored export grants", result.String())
-				}
-				running, e := target.Command(ctx, "ps", "--services", "--status", "running").Output()
-				checked(e)
-				if bytes.Contains(running, []byte("api")) || bytes.Contains(running, []byte("worker")) {
-					t.Fatal("drill started application traffic")
-				}
-			}
-		}
+	checked((project{target, ctx}).run("verify rotated secrets", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifySecrets))
+	var result bytes.Buffer
+	expected := "last_event_seq>1000000000000000"
+	if rec.Manifest.StayStopped {
+		expected = "last_event_seq=0"
 	}
-	checked(err)
+	checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
+		"SELECT next_event_seq=last_event_seq+1 AND "+expected+" FROM guilds WHERE id=102"))
+	if result.String() != "t\n" {
+		t.Fatal("unexpected restored federation cursor", result.String())
+	}
+	result.Reset()
+	checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
+		"SELECT status FROM guild_history_exports WHERE id IN (105,106) ORDER BY id"))
+	grants := "revoked\nrevoked\n"
+	if rec.Manifest.StayStopped {
+		grants = "active\ncompleted\n"
+	}
+	if result.String() != grants {
+		t.Fatal("unexpected restored export grants", result.String())
+	}
+	script, e := os.ReadFile("testdata/restored_chat.py")
+	checked(e)
+	checked((project{target, ctx}).run("verify restored chat", bytes.NewReader(password), nil,
+		"run", "--no-deps", "--rm", "-T", "api", "python", "-c", string(script)))
+	running, e := target.Command(ctx, "ps", "--services", "--status", "running").Output()
+	checked(e)
+	if bytes.Contains(running, []byte("api")) || bytes.Contains(running, []byte("worker")) {
+		t.Fatal("drill started application traffic")
+	}
 	if _, err = Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, RestorePolicy{}); err == nil {
 		t.Fatal("nonempty restore accepted")
 	}
