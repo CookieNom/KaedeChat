@@ -45,6 +45,7 @@ func TestBackupCheckDelivery(t *testing.T) {
 		healthy bool
 	}{
 		{"recent", func(*backup.Status) {}, true},
+		{"complete with outage", func(s *backup.Status) { s.RestartWarnings = []string{"sensitive-value"} }, false},
 		{"stale", func(s *backup.Status) { s.Started = now.Add(-27 * time.Hour) }, false},
 		{"invalid timestamp", func(s *backup.Status) { future := now.Add(time.Hour); s.Completed = &future }, false},
 		{"invalid checksum", func(s *backup.Status) { s.SHA256 = "invalid" }, false},

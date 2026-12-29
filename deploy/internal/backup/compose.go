@@ -197,6 +197,12 @@ func (p project) withWriterHandoff(stay bool, receipt *Receipt, before func([]st
 					}
 				}
 			}
+			// Restart only previously active groups, but compare the result
+			// against the whole release. An earlier outage can otherwise
+			// disappear from the next receipt and backup check.
+			if err := p.CheckServices(ctx); err != nil {
+				receipt.RestartWarnings = append(receipt.RestartWarnings, err.Error())
+			}
 		}()
 	}
 	for _, group := range [][]string{edge, writers} {

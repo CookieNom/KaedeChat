@@ -72,7 +72,13 @@ func (o *options) backup() *cobra.Command {
 		if err != nil {
 			return fmt.Errorf("%w. Check writer and edge status before resuming", err)
 		}
-		return o.recoveryOutput(cmd, rec)
+		if err := o.recoveryOutput(cmd, rec); err != nil {
+			return err
+		}
+		if len(rec.RestartWarnings) > 0 {
+			return errDiagnosticIssues
+		}
+		return nil
 	}}
 	create.Flags().StringVar(&cluster, "cluster", "", "pinned Production target JSON")
 	create.Flags().StringVar(&recipient, "recipient", "", "age public recipient override")

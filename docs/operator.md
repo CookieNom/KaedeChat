@@ -1803,8 +1803,12 @@ cleanup to finish. Community also requires the configured edge services to
 be running. After capture it waits up to five minutes for the API and
 services whose health checks are still starting, then tries
 to reopen the previously active edge even if a service failed to recover.
-Check `restart_warnings` in the receipt and diagnostics. A completed archive
-and verified copy can coexist with a service outage. Use `--stay-stopped` for moves to keep writers fenced,
+After restart, Community checks every configured service and replica,
+including those already down when capture began. It leaves previously
+stopped services alone. If the archive and any requested copy succeeded
+but service checks reported problems, `backup create` prints the receipt
+with `restart_warnings` and exits with status 1. Investigate with
+`kaedectl doctor` before retrying. Use `--stay-stopped` for moves to keep writers fenced,
 including after failure. A lost deployment lease, failed helper cleanup or
 abrupt process exit can leave services stopped. Check the edge, workloads,
 active Jobs and backup status before retrying. Never restart a fenced source

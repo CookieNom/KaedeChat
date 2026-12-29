@@ -54,7 +54,8 @@ services:
   dragonfly: *stub
   inactive: *stub
 `
-	if err := os.WriteFile(p.File, []byte(model), 0600); err != nil {
+	p.YAML = []byte(model)
+	if err := os.WriteFile(p.File, p.YAML, 0600); err != nil {
 		t.Fatal(err)
 	}
 	defer func() {
@@ -103,6 +104,18 @@ services:
 	slices.Sort(active)
 	if err != nil || !slices.Equal(active, live) {
 		t.Fatal(live, err)
+	}
+	// The scheduler failed to come back. The next backup must still report
+	// its outage, even though it was absent from the second stop list.
+	var retry Receipt
+	if err := p.withStoppedWriters(false, &retry, nil, func(adapter) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(strings.Join(retry.RestartWarnings, " "), "scheduler (0 ready") {
+		t.Fatal("retry lost the scheduler outage", retry.RestartWarnings)
+	}
+	if live, err := p.running(); err != nil || slices.Contains(live, "inactive") || slices.Contains(live, "scheduler") {
+		t.Fatal("retry changed previously stopped services", live, err)
 	}
 	if err = p.run("fence", nil, nil, "stop", "tls"); err != nil {
 		t.Fatal(err)
