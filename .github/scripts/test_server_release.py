@@ -72,23 +72,34 @@ class ServerReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             server_mirrors.policy(pins, rules)
 
-    @unittest.skipUnless(os.name == "posix", "vendor scans run on Linux")
-    def test_vendor_scan_distinguishes_empty_inventory_from_secret_matches(self):
-        script = Path(__file__).resolve().with_name("scan-server-vendors.sh")
+    @unittest.skipUnless(os.name == "posix", "image scans run on Linux")
+    def test_image_scan_checks_runtime_inventory_and_redacts_secrets(self):
+        script = Path(__file__).resolve().with_name("scan-server-images.sh")
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
             (root / "pins.json").write_text(json.dumps({"test": "example@sha256:" + "a" * 64}))
             scanner = root / "trivy"
-            scanner.write_text("#!/bin/sh\ncp fixture.json vendor-test-amd64.json\n")
+            scanner.write_text("""#!/bin/sh
+while [ "$#" -gt 0 ]; do
+    case "$1" in
+        --severity) exit 1 ;;
+        --output) report=$2 ;;
+    esac
+    shift
+done
+cp fixture.json "$report"
+""")
             scanner.chmod(0o700)
 
-            def run(results):
+            def run(results, vendors=True):
                 report = {"Metadata": {"ImageConfig": {"os": "linux", "architecture": "amd64"}},
                           "Results": results}
                 (root / "fixture.json").write_text(json.dumps(report))
                 return subprocess.run(
                     ["bash", str(script), "pins.json", "amd64"], cwd=root,
-                    env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": ""},
+                    env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": "",
+                         "VENDORS": str(vendors).lower(), "BACKEND": "api",
+                         "FRONTEND": "web", "CAPACITY": "reporter"},
                     text=True, capture_output=True,
                 )
 
@@ -97,12 +108,28 @@ class ServerReleaseTests(unittest.TestCase):
             self.assertIn("Missing inventory", missing.stderr)
             self.assertNotIn("Secret scan failed", missing.stderr)
             self.assertNotIn("jq: error", missing.stderr)
-            inventory = {"Packages": [{"Name": "example"}]}
+            inventory = {"Class": "os-pkgs", "Packages": [{"Name": "example"}]}
             self.assertEqual(run([inventory]).returncode, 0)
-            secret = run([inventory, {"Secrets": [{"Match": "synthetic-private-data"}]}])
+            secret = run([inventory, {"Secrets": [{"Match": "synthetic-private-data",
+                        "Severity": "MEDIUM", "RuleID": "test-key"}]}])
             self.assertNotEqual(secret.returncode, 0)
             self.assertIn("Secret scan failed", secret.stderr)
+            self.assertIn("Rule test-key: 1", secret.stderr)
             self.assertNotIn("synthetic-private-data", secret.stdout + secret.stderr)
+            packages = [{"Name": "pip"}, {"Name": "redis"}, {"Name": "github.com/caddyserver/caddy/v2"}]
+            runtime = {"Class": "lang-pkgs", "Packages": packages}
+            partial = run([inventory, runtime], vendors=False)
+            self.assertNotEqual(partial.returncode, 0)
+            self.assertIn("required package: uvicorn", partial.stderr)
+            packages.append({"Name": "uvicorn"})
+            finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
+            runtime["Vulnerabilities"] = [finding]
+            self.assertEqual(run([inventory, runtime], vendors=False).returncode, 0)
+            for severity in ("HIGH", "CRITICAL"):
+                finding["Severity"] = severity
+                blocked = run([inventory, runtime], vendors=False)
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertIn("test-finding", blocked.stdout)
 
     @patch.object(server_mirrors, "inspect_index")
     def test_controller_variants_require_the_scanned_index(self, inspect):
