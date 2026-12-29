@@ -50,6 +50,7 @@ from app.voice.state import (
 
 log = structlog.get_logger()
 COORDINATOR_LEASE_SECONDS = 20
+COORDINATOR_POLL_SECONDS = 5
 RENEW_LEASE_LUA = """
 if redis.call('GET', KEYS[1]) ~= ARGV[1] then return 0 end
 redis.call('EXPIRE', KEYS[1], ARGV[2])
@@ -65,7 +66,7 @@ async def migrate_legacy_voice_room_registry(
     redis: Redis,
     sessionmaker: async_sessionmaker[AsyncSession],
     settings: Settings,
-) -> int:
+) -> int | None:
     """Rebuild the authority-scoped registry from the local media control plane.
 
     The legacy ``voice:rooms`` members contain no authority provenance, so they
@@ -77,7 +78,7 @@ async def migrate_legacy_voice_room_registry(
         async with asyncio.timeout(10):
             listed = await LiveKitControl(settings).list_rooms()
     except (TimeoutError, LiveKitError):
-        return 0
+        return None
     valid: set[str] = set()
     async with sessionmaker() as session:
         for listed_room in listed:
@@ -507,6 +508,106 @@ async def _reconcile_room(
                 )
 
 
+async def _coordinate_rooms(
+    redis: Redis,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    registry_loaded = False
+    last_reconciliation = last_heartbeat = -float("inf")
+    while True:
+        now = time.monotonic()
+        # If LiveKit is still restarting, keep serving known rooms and
+        # retry discovery on the next reconciliation, even on a single API.
+        if not registry_loaded and now - last_reconciliation >= 60:
+            count = await migrate_legacy_voice_room_registry(redis, sessionmaker, settings)
+            registry_loaded = count is not None
+        rooms_raw = await cast(
+            Any,
+            redis.smembers(voice_room_registry_key(settings.domain)),
+        )
+        rooms = sorted(
+            item.decode() if isinstance(item, bytes) else str(item) for item in rooms_raw
+        )
+        async with sessionmaker() as session:
+            for room in rooms:
+                with suppress(ValueError):
+                    kind, _, _ = parse_room_name(room)
+                    if kind == "g":
+                        await enforce_room_permissions(session, redis, settings, room)
+        if now - last_reconciliation >= 60:
+            async with sessionmaker() as session:
+                for room in rooms:
+                    with suppress(ValueError):
+                        kind, _, _ = parse_room_name(room)
+                        if kind == "g" or kind == "d":
+                            await _reconcile_room(redis, session, settings, room)
+            last_reconciliation = now
+        if now - last_heartbeat >= 30:
+            generated_at = int(time.time())
+            for room in rooms:
+                with suppress(ValueError):
+                    kind, _, _ = parse_room_name(room)
+                    occupants = await room_occupants(redis, settings.domain, room)
+                    await redis.set(
+                        room_state_key("heartbeat", settings.domain, room),
+                        str(generated_at),
+                        ex=300,
+                    )
+                    if kind == "g":
+                        await _publish_local_room_snapshot(
+                            redis,
+                            settings,
+                            room,
+                            occupants,
+                            generated_at,
+                        )
+                    await replicate_room(
+                        redis,
+                        sessionmaker,
+                        settings,
+                        room,
+                    )
+            last_heartbeat = now
+        await asyncio.sleep(COORDINATOR_POLL_SECONDS)
+
+
+async def _run_voice_term(
+    redis: Redis,
+    sessionmaker: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    # A delayed response must not grant a fresh lease locally. Use the
+    # request start as the earliest point at which the broker could grant it.
+    owner = secrets.token_urlsafe(24)
+    key = "voice:coordinator"
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + COORDINATOR_LEASE_SECONDS
+    async with asyncio.timeout_at(deadline):
+        if not await redis.set(key, owner, ex=COORDINATOR_LEASE_SECONDS, nx=True):
+            return
+    try:
+        # LiveKit and peer calls can outlast a lease. Renew independently
+        # and stop the current term's room work on uncertain ownership.
+        async with asyncio.TaskGroup() as group:
+            work = group.create_task(_coordinate_rooms(redis, sessionmaker, settings))
+            while True:
+                async with asyncio.timeout_at(deadline):
+                    await asyncio.sleep(COORDINATOR_POLL_SECONDS)
+                    requested = loop.time()
+                    renewed = await cast(Any, redis.eval)(
+                        RENEW_LEASE_LUA, 1, key, owner, str(COORDINATOR_LEASE_SECONDS)
+                    )
+                if int(renewed) != 1:
+                    work.cancel()
+                    return
+                deadline = requested + COORDINATOR_LEASE_SECONDS
+    finally:
+        with suppress(Exception):
+            async with asyncio.timeout(COORDINATOR_POLL_SECONDS):
+                await cast(Any, redis.eval)(RELEASE_LEASE_LUA, 1, key, owner)
+
+
 async def voice_coordinator(
     redis: Redis,
     sessionmaker: async_sessionmaker[AsyncSession],
@@ -514,90 +615,9 @@ async def voice_coordinator(
 ) -> None:
     """Elect one API process for reconciliation and federation heartbeats."""
 
-    owner = secrets.token_urlsafe(24)
-    lease_key = "voice:coordinator"
-    last_reconciliation = 0.0
-    last_heartbeat = 0.0
-    try:
-        while True:
-            leader = bool(
-                await redis.set(
-                    lease_key,
-                    owner,
-                    ex=COORDINATOR_LEASE_SECONDS,
-                    nx=True,
-                )
-            )
-            if not leader:
-                await asyncio.sleep(5)
-                continue
-            try:
-                await migrate_legacy_voice_room_registry(redis, sessionmaker, settings)
-                while True:
-                    renewed = await cast(Any, redis.eval)(
-                        RENEW_LEASE_LUA,
-                        1,
-                        lease_key,
-                        owner,
-                        str(COORDINATOR_LEASE_SECONDS),
-                    )
-                    if int(renewed) != 1:
-                        break
-                    now = time.monotonic()
-                    rooms_raw = await cast(
-                        Any,
-                        redis.smembers(voice_room_registry_key(settings.domain)),
-                    )
-                    rooms = sorted(
-                        item.decode() if isinstance(item, bytes) else str(item)
-                        for item in rooms_raw
-                    )
-                    async with sessionmaker() as session:
-                        for room in rooms:
-                            with suppress(ValueError):
-                                kind, _, _ = parse_room_name(room)
-                                if kind == "g":
-                                    await enforce_room_permissions(session, redis, settings, room)
-                    if now - last_reconciliation >= 60:
-                        async with sessionmaker() as session:
-                            for room in rooms:
-                                with suppress(ValueError):
-                                    kind, _, _ = parse_room_name(room)
-                                    if kind == "g" or kind == "d":
-                                        await _reconcile_room(redis, session, settings, room)
-                        last_reconciliation = now
-                    if now - last_heartbeat >= 30:
-                        generated_at = int(time.time())
-                        for room in rooms:
-                            with suppress(ValueError):
-                                kind, _, _ = parse_room_name(room)
-                                occupants = await room_occupants(redis, settings.domain, room)
-                                await redis.set(
-                                    room_state_key("heartbeat", settings.domain, room),
-                                    str(generated_at),
-                                    ex=300,
-                                )
-                                if kind == "g":
-                                    await _publish_local_room_snapshot(
-                                        redis,
-                                        settings,
-                                        room,
-                                        occupants,
-                                        generated_at,
-                                    )
-                                await replicate_room(
-                                    redis,
-                                    sessionmaker,
-                                    settings,
-                                    room,
-                                )
-                        last_heartbeat = now
-                    await asyncio.sleep(5)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                log.exception("voice_coordinator_cycle_failed")
-                await asyncio.sleep(2)
-    finally:
-        with suppress(Exception):
-            await cast(Any, redis.eval)(RELEASE_LEASE_LUA, 1, lease_key, owner)
+    while True:
+        try:
+            await _run_voice_term(redis, sessionmaker, settings)
+        except Exception:
+            log.exception("voice_coordinator_cycle_failed")
+        await asyncio.sleep(COORDINATOR_POLL_SECONDS)

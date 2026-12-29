@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import json
@@ -5,7 +6,7 @@ from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import httpx
 import jwt
@@ -847,6 +848,66 @@ async def test_participant_leave_is_published_only_when_its_connection_was_remov
         room="g.12.34",
         started_at=None,
     )
+
+
+async def test_voice_coordinator_recovers_and_stops_stale_room_work(monkeypatch):
+    from redis.exceptions import ConnectionError
+
+    from app.voice import background
+
+    redis = AsyncMock()
+    redis.set.side_effect = [ConnectionError("broker restarting"), True, True]
+    started = asyncio.Queue()
+    cancelled = asyncio.Event()
+    renewals = []
+
+    async def rebuild(*args):
+        started.put_nowait(True)
+        try:
+            await asyncio.Future()
+        finally:
+            cancelled.set()
+
+    async def evaluate(script, count, key, owner, *args):
+        if script == background.RENEW_LEASE_LUA:
+            renewals.append(owner)
+            return int(len(renewals) == 1)
+        return 0
+
+    redis.eval.side_effect = evaluate
+    monkeypatch.setattr(background, "migrate_legacy_voice_room_registry", rebuild)
+    monkeypatch.setattr(background, "COORDINATOR_POLL_SECONDS", 0.01)
+    task = asyncio.create_task(background.voice_coordinator(redis, None, settings()))
+    try:
+        async with asyncio.timeout(1):
+            await started.get()
+            await cancelled.wait()
+            await started.get()
+    finally:
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    assert renewals[:2] == [redis.set.await_args_list[1].args[1]] * 2
+    assert redis.set.await_args_list[2].args[1] != renewals[0]
+
+
+async def test_voice_discovery_retries_after_livekit_recovers(monkeypatch):
+    from app.voice import background
+
+    redis = AsyncMock()
+    control = SimpleNamespace(list_rooms=AsyncMock(side_effect=[LiveKitError("offline"), []]))
+    monkeypatch.setattr(background, "LiveKitControl", lambda _: control)
+    monkeypatch.setattr(background, "COORDINATOR_POLL_SECONDS", 0)
+    monkeypatch.setattr(
+        background,
+        "time",
+        SimpleNamespace(monotonic=iter([0, 5, 60, 120]).__next__, time=lambda: 0),
+    )
+    redis.smembers.side_effect = [set(), set(), set(), asyncio.CancelledError()]
+    with pytest.raises(asyncio.CancelledError):
+        await background._coordinate_rooms(redis, MagicMock(), settings())
+    assert control.list_rooms.await_count == 2
+    redis.delete.assert_awaited_once_with("voice:rooms")
 
 
 async def test_voice_coordinator_publishes_scoped_local_snapshots(monkeypatch: Any) -> None:
