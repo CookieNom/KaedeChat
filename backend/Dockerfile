@@ -21,7 +21,10 @@ CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000", "--reload
 FROM tooling AS production-dependencies
 COPY pyproject.toml uv.lock ./
 COPY app app
-RUN uv sync --locked --no-dev --no-editable
+# rembg uses scikit-image processing, not its sample photos and download
+# examples. Exclude those examples (including a signed URL) before COPY.
+RUN uv sync --locked --no-dev --no-editable \
+    && rm -rf /opt/venv/lib/python*/site-packages/skimage/data
 
 FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
 RUN apt-get update \
