@@ -162,15 +162,21 @@ async def verify_database(proof=None):
             require(instance.domain == settings.domain)
             await verify_stored_identity(session, settings, instance)
             if mode == "drain":
-                # Even a finalized ticket can still authorize a staging PUT.
+                from app.media.jobs import STAGING_UPLOAD_COMPLETION_GRACE_SECONDS
+
+                # A PUT started before expiry can finish afterwards, even
+                # for a ticket that has already been finalized or deleted.
                 remaining = await session.scalar(
                     text(
-                        "SELECT extract(epoch FROM max(upload_expires_at)-now()) FROM attachments"
+                        "SELECT extract(epoch FROM max(upload_expires_at)-clock_timestamp()) FROM attachments"
                     )
                 )
-                if remaining and remaining > 0:
+                if remaining is not None:
                     require(remaining <= 3600)
-                    await asyncio.sleep(float(remaining) + 1)
+                    wait = float(remaining) + STAGING_UPLOAD_COMPLETION_GRACE_SECONDS
+                    if wait >= 0:
+                        await session.rollback()
+                        await asyncio.sleep(wait + 1)
             if mode in {"verify", "verify-recovery"}:
                 with httpx.Client(trust_env=False, timeout=120) as client:
                     await check_attachments(session, listed(client, buckets[0]))

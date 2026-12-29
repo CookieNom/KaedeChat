@@ -190,6 +190,20 @@ asyncio.run(seed_records())
 		t.Fatal("accepted shared attachment with conflicting digest")
 	}
 	sql(`UPDATE attachments SET content_sha256=encode(sha256('synthetic'::bytea),'hex') WHERE id=202`)
+	// The last PUT could have started just before the deleted ticket expired.
+	// Observe the real drain decision without waiting fifteen minutes in CI.
+	sql(`UPDATE attachments SET upload_expires_at=now()-interval '1 minute' WHERE id=203`)
+	probe := `import asyncio
+sleep = asyncio.sleep
+waits = []
+async def observe(delay, *args, **kwargs):
+    if delay < 60:
+        return await sleep(delay, *args, **kwargs)
+    waits.append(delay)
+asyncio.sleep = observe
+` + transferScript("drain") + "\nassert len(waits) == 1 and 840 < waits[0] <= 902\n"
+	checked(p.run("in-flight upload", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", probe, "drain"))
+	sql(`UPDATE attachments SET upload_expires_at=now()-interval '17 minutes' WHERE id=203`)
 	checked((config.Deployment{Profile: "community", Project: p.Name, Version: "local", Revision: source.Revision, Digest: p.Digest}).Record(opt.ConfigPath))
 	archive := filepath.Join(root, "set.age")
 	rec, err := Create(ctx, opt.ConfigPath, archive, "", Offsite{}, true, nil)

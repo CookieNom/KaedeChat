@@ -1767,8 +1767,11 @@ recipient immediately, pass `--recipient` explicitly. A pending rollout
 still blocks capture. Finish edits before a stopped handoff or migration.
 
 Confirm the maintenance window first. Capture stops the edge and application
-writers, waits out outstanding upload tickets, checks the stored identity,
-and captures PostgreSQL, Dragonfly and the three private S3 buckets. Keep any
+writers, checks the stored identity and waits until 16 minutes after the
+latest upload ticket expires so in-flight uploads can finish. A fresh ticket
+can add about 31 minutes of downtime by default, or 76 minutes at the maximum
+ticket lifetime. Older tickets outside that window add no delay. Capture then
+copies PostgreSQL, Dragonfly and the three private S3 buckets. Keep any
 external upload path or independent writers fenced throughout. Production
 requires a dedicated namespace and a pinned target. For bundled Dragonfly the temporary recovery Job needs read access to
 the broker PVC and its snapshot files.
