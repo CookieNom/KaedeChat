@@ -1353,11 +1353,13 @@ access.
 
 Run `make federation-check` to compare all three modes on a disposable
 alpha/beta pair. After the baseline federation checks, the delivery job
-creates synthetic members, guilds and media. It reports the received envelope
-bytes for one idle send and three sends after opening the channel. The totals
-exclude join notices, history reads, transport overhead and media. The job
-also checks mentions, concurrent proxy reads, media responses and retained
-data. Use `python -m scripts.verify_guild_delivery` separately only inside
+creates synthetic members, guilds and media. It compares received envelope
+bytes for four idle sends, three active sends and one send after reopening.
+The test expires the selective lease between bursts, times catch-up and
+checks that every message reappears exactly once. It waits for the worker
+to update the recipient’s mention count at each stage. Byte counts exclude
+join notices, history reads, transport overhead and media. The job also
+checks concurrent proxy reads, media responses and retained data. Use `python -m scripts.verify_guild_delivery` separately only inside
 an isolated alpha verification container with both test databases, HTTP
 endpoints and the alpha media bucket configured.
 

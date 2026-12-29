@@ -5,14 +5,14 @@ import base64
 import secrets
 import time
 from datetime import UTC, datetime
-from typing import Any, Literal
+from typing import Any, Literal, NamedTuple
 
 import httpx
 from sqlalchemy import Text, exists, func, select, text
 
 from app.core.settings import get_settings
 from app.db.base import Base
-from app.db.models import Attachment, RemoteMediaCache
+from app.db.models import Attachment, GuildSubscription, ReadState, RemoteMediaCache
 from app.db.session import create_engine_and_sessionmaker
 from app.federation.cache_policy import Limits
 from app.federation.rolling_cache import policy_change
@@ -36,7 +36,13 @@ async def request(response: httpx.Response) -> Any:
     return response.json()
 
 
-async def probe(mode: Literal["selective", "proxy", "full"]) -> int:
+class Traffic(NamedTuple):
+    idle_bytes: int
+    warm_bytes: int
+    reopened_bytes: int
+
+
+async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
     settings = get_settings()
     require(
         settings.environment != "production" and settings.domain == "alpha.localhost",
@@ -159,9 +165,41 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> int:
                 require(sum(row[2] for row in res) == len(sent_ids), "wrong envelope count")
                 return list(rows), sum(int(row[1]) for row in res)
 
+        async def check_mentions() -> None:
+            # Wait for the subscriber's worker, not just the inbox commit.
+            async def count() -> int:
+                async with sessions() as s:
+                    state = await s.get(
+                        ReadState,
+                        (
+                            9_000_000_000_002,
+                            "beta.localhost",
+                            int(channel["id"]),
+                            "alpha.localhost",
+                        ),
+                    )
+                    return state.mention_count if state else 0
+
+            started = time.perf_counter()
+            actual = await wait_for(
+                count,
+                lambda n: n >= len(sent_ids),
+                f"{mode} mentions did not settle",
+                poll_seconds=0.5,
+            )
+            require(actual == len(sent_ids), "duplicate mention notification")
+            print(
+                "worker mentions",
+                actual,
+                "wait ms",
+                round(1000 * (time.perf_counter() - started)),
+                flush=True,
+            )
+
         first = await send(0)
-        rows, _ = await measure(first["id"])
+        rows, initial = await measure(first["id"])
         require(rows and rows[-1][1] == (mode != "full"), "wrong idle path")
+        await check_mentions()
         start = time.perf_counter()
         listing = await request(await beta.get(path + "/messages", headers=bob))
         print("reopen ms", round(1000 * (time.perf_counter() - start)), flush=True)
@@ -175,6 +213,45 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> int:
         rows, received = await measure(last["id"])
         require(len(rows) >= 4 and rows[-1][1] == (mode == "proxy"), "wrong warm path")
         require(sum(row[3] for row in rows) == 4, "missing or duplicate mentions")
+        await check_mentions()
+
+        # End the shared lease without a five-minute sleep. Use the same
+        # workload on both control modes so the byte counts are comparable.
+        if mode == "selective":
+            async with homes() as s:
+                lease = await s.get(
+                    GuildSubscription,
+                    (int(guild["id"]), "alpha.localhost", "beta.localhost"),
+                    with_for_update=True,
+                )
+                require(
+                    lease is not None and str(channel["id"]) in lease.warm, "missing warm lease"
+                )
+                if lease is not None:
+                    lease.warm = {str(channel["id"]): 1}
+                    await s.commit()
+
+        for i in range(4, 7):
+            last = await send(i)
+        rows, idle = await measure(last["id"])
+        require(all(row[1] == (mode != "full") for row in rows[-3:]), "wrong idle burst delivery")
+        await check_mentions()
+        start = time.perf_counter()
+        reopened = await request(await beta.get(path + "/messages", headers=bob))
+        elapsed = round(1000 * (time.perf_counter() - start))
+        ids = [m["id"] for m in reopened if m["id"] in sent_ids]
+        require(
+            len(ids) == len(sent_ids) and set(ids) == set(sent_ids), "missing or duplicate catch-up"
+        )
+        require(
+            all(marker in m["content"] for m in reopened if m["id"] in sent_ids), "missing body"
+        )
+        print("catch-up ms", elapsed, "messages", len(ids), flush=True)
+        last = await send(7)
+        rows, final = await measure(last["id"])
+        require(rows[-1][1] == (mode == "proxy"), "wrong delivery after reopening")
+        await check_mentions()
+        traffic = Traffic(initial + idle - received, received - initial, final - idle)
         if mode == "proxy":
             response = await request(
                 await beta.post(
@@ -248,6 +325,11 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> int:
                     "guild_history_staged_messages",
                     "attachments",
                     "remote_media_cache",
+                    "federation_outbox",
+                    "search_index_outbox",
+                    "push_wake_outbox",
+                    "push_relay_deliveries",
+                    "audit_log_entries",
                 ]:
                     relation = Base.metadata.tables[table]
                     query = select(
@@ -273,7 +355,7 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> int:
         print("PASS", mode, flush=True)
     await db.dispose()
     await authority.dispose()
-    return received
+    return traffic
 
 
 async def main() -> None:
@@ -281,11 +363,19 @@ async def main() -> None:
     selective = await probe("selective")
     proxy = await probe("proxy")
     print(
-        "Received message envelope bytes for four sends",
+        "Received envelope bytes for four idle, three warm and one reopened send",
         dict(full=full, selective=selective, proxy=proxy),
         flush=True,
     )
-    require(0 < selective < full and 0 < proxy < full, "expected smaller idle delivery envelopes")
+    require(
+        0 < selective.idle_bytes < full.idle_bytes and 0 < proxy.idle_bytes < full.idle_bytes,
+        "expected smaller idle delivery envelopes",
+    )
+    require(
+        0 < proxy.warm_bytes < selective.warm_bytes
+        and 0 < proxy.reopened_bytes < selective.reopened_bytes,
+        "proxy should still omit message bodies after catch-up",
+    )
 
 
 if __name__ == "__main__":
