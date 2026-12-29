@@ -2163,6 +2163,24 @@ If the templates or live objects differ, reconcile them before proceeding.
 kaedectl --config /srv/new-management/kaede.yaml migrate from-setup --source /srv/old
 ```
 
+To include a read-only review of a hand-managed nginx site, add
+`--nginx /path/to/kaede.conf` and, for a proxied chat hostname, `--cloudflare`.
+You can also check the site before connecting to the cluster.
+
+```sh
+kaedectl migrate check-nginx /path/to/kaede.conf --cloudflare
+```
+
+Use the complete site fragment. The check compares inline directives with
+the bundled template and exits with code 1 for differences. It does not
+expand includes, inspect other files or reload nginx. Review inherited
+settings separately. Merge the suggested changes into the indicated blocks,
+keeping the existing upstream name and edge secret. On shared servers,
+scope Cloudflare trust to the proxied server block. Check the current
+[Cloudflare ranges](https://www.cloudflare.com/ips/) before applying changes.
+Back up the file and run `nginx -t` before reloading. If validation or
+reload fails, restore the original file and validate it again.
+
 Rehearse restoration in isolation first. Record the existing update policy,
 schedule, jitter and backup hook. Pause both unattended installs and
 notifications, disable any cron entry and wait for active operations to

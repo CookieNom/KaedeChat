@@ -41,16 +41,17 @@ type Record struct {
 	Environment []byte
 }
 type Preview struct {
-	Domain      string   `json:"domain"`
-	Namespace   string   `json:"namespace"`
-	Revision    string   `json:"revision"`
-	Inventory   string   `json:"inventory"`
-	Services    []string `json:"unchanged_workloads"`
-	Settings    []string `json:"settings"`
-	Credentials []string `json:"credential_references"`
-	Quarantined int      `json:"quarantined"`
-	BoundClaims int      `json:"bound_claims"`
-	Adopted     bool     `json:"adopted"`
+	Nginx       *NginxReview `json:"nginx,omitempty"`
+	Domain      string       `json:"domain"`
+	Namespace   string       `json:"namespace"`
+	Revision    string       `json:"revision"`
+	Inventory   string       `json:"inventory"`
+	Services    []string     `json:"unchanged_workloads"`
+	Settings    []string     `json:"settings"`
+	Credentials []string     `json:"credential_references"`
+	Quarantined int          `json:"quarantined"`
+	BoundClaims int          `json:"bound_claims"`
+	Adopted     bool         `json:"adopted"`
 }
 
 func baselinePath(path string) string {

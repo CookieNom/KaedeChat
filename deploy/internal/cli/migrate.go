@@ -14,7 +14,23 @@ import (
 
 func (o *options) migrate() *cobra.Command {
 	root := &cobra.Command{Use: "migrate", Short: "Inspect an existing instance and transfer management or data"}
-	var source, expected string
+	var source, expected, nginx string
+	var cloudflare bool
+	check := &cobra.Command{Use: "check-nginx FILE", Short: "Compare a Kaede nginx site fragment with the bundled public routes and trusted proxy settings", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+		review, err := adoption.ReviewNginx(args[0], cloudflare)
+		if err != nil {
+			return err
+		}
+		if err = o.recoveryOutput(cmd, review); err != nil {
+			return err
+		}
+		if len(review.Issues) > 0 {
+			return errDiagnosticIssues
+		}
+		return nil
+	}}
+	check.Flags().BoolVar(&cloudflare, "cloudflare", false, "expect Cloudflare proxying on the chat host")
+	root.AddCommand(check)
 	var rehearsal, stopped bool
 	fromSetup := &cobra.Command{Use: "from-setup", Short: "Check and adopt a matching setup.sh namespace without restarting it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if source == "" {
@@ -27,12 +43,24 @@ func (o *options) migrate() *cobra.Command {
 		if o.yes && !o.dry && (!rehearsal || !stopped) {
 			return errors.New("confirm --rehearsal-verified and --old-updater-stopped before adoption")
 		}
+		var review *adoption.NginxReview
+		if nginx != "" {
+			review, err = adoption.ReviewNginx(nginx, cloudflare)
+			if err != nil {
+				return err
+			}
+		} else if cloudflare {
+			return errors.New("supply --nginx FILE to review Cloudflare proxy settings")
+		}
 		report, err := adoption.FromSetup(cmd.Context(), absolute, o.path, expected, o.yes && !o.dry)
 		if err != nil {
 			return err
 		}
+		report.Nginx = review
 		return o.recoveryOutput(cmd, report)
 	}}
+	fromSetup.Flags().StringVar(&nginx, "nginx", "", "review this host nginx site fragment without changing it")
+	fromSetup.Flags().BoolVar(&cloudflare, "cloudflare", false, "expect Cloudflare proxying on the chat host")
 	fromSetup.Flags().StringVar(&source, "source", "", "deployed checkout containing .env and .kaede-kubernetes.json")
 	fromSetup.Flags().BoolVar(&o.dry, "dry-run", false, "inspect without adoption (default without --yes)")
 	fromSetup.Flags().StringVar(&expected, "reviewed", "", "reviewed inventory fingerprint")
