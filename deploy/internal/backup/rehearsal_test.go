@@ -4,12 +4,15 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/backupstream"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
@@ -134,6 +137,34 @@ async def seed_records():
 asyncio.run(seed_records())
 `
 	checked(p.run("synthetic objects", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
+	// Exercise the external broker format on an isolated local network.
+	// Only the source transport differs from the HA TLS endpoint.
+	func() {
+		var stream bytes.Buffer
+		script := strings.Replace(helper, `url.startswith("rediss://")`, "True", 1)
+		checked(backupstream.Receive(&stream, func(w io.Writer) error {
+			return p.run("logical capture", nil, w, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", script, "save-broker")
+		}))
+		checked(checkBroker(bytes.NewReader(stream.Bytes())))
+		targetOpt := opt
+		targetOpt.ConfigPath = filepath.Join(root, "broker", "kaede.yaml")
+		targetOpt.SubnetPool = "10.222.8.0/21"
+		checked(os.Mkdir(filepath.Dir(targetOpt.ConfigPath), 0700))
+		target, err := config.New("community", "rehearsal.example.org")
+		checked(err)
+		checked(target.Save(targetOpt.ConfigPath))
+		bundled, err := compose.Stage(target, targetOpt)
+		checked(err)
+		defer cleanup(bundled)
+		dest := project{bundled, ctx}
+		checked(dest.run("prepare broker", nil, nil, "create", "dragonfly"))
+		checked(dest.transfer("empty-broker", nil, nil))
+		checked(dest.run("start broker", nil, nil, "start", "dragonfly"))
+		checked(dest.transfer("restore-broker", bytes.NewReader(stream.Bytes()), nil))
+		if dest.transfer("restore-broker", bytes.NewReader(stream.Bytes()), nil) == nil {
+			t.Fatal("restored over populated broker")
+		}
+	}()
 	sql := func(statement string) {
 		t.Helper()
 		checked(p.database(nil, nil, "psql", "-U", "kaede", "-d", "kaede", "-v", "ON_ERROR_STOP=1", "-c", statement))

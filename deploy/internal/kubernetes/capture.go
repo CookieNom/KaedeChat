@@ -2,15 +2,26 @@ package kubernetes
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
 )
 
-type databasePrimary struct{ Name, PodUID, ClusterUID string }
+type databasePod struct{ Name, UID string }
+type databasePrimary struct {
+	Name, PodUID, ClusterUID string
+	Replicas                 [2]databasePod
+}
+
+func (p *databasePrimary) ha() bool { return p != nil && p.Replicas[0].UID != "" }
+func (p *databasePrimary) owns(name, uid string) bool {
+	return p != nil && uid != "" && ((p.Name == name && p.PodUID == uid) || slices.Contains(p.Replicas[:], databasePod{name, uid}))
+}
 
 var primaryName = regexp.MustCompile(`^kaede-pg-[1-9][0-9]*$`)
 
@@ -33,8 +44,19 @@ func (c Client) CaptureTarget(ctx context.Context, s *config.Snapshot, handoff b
 	if err != nil {
 		return nil, nil, err
 	}
-	if ok, err := c.get(ctx, "pvc", "dragonfly-data", &Object{}); err != nil || !ok {
-		return nil, nil, errors.New("managed capture requires the bundled Dragonfly volume")
+	if ok, err := c.get(ctx, "pvc", "dragonfly-data", &Object{}); err != nil || ok == primary.ha() {
+		return nil, nil, errors.New("Dragonfly volume differs from the managed database topology")
+	}
+	env, err := s.Environment()
+	if err != nil {
+		return nil, nil, err
+	}
+	if primary.ha() {
+		if !strings.HasPrefix(env["KAEDE_DRAGONFLY_URL"], "rediss://") || env["KAEDE_MEDIA_STORAGE_BACKEND"] != "s3" {
+			return nil, nil, errors.New("three-instance capture requires dedicated TLS Dragonfly and external S3")
+		}
+	} else if env["KAEDE_DRAGONFLY_URL"] != "redis://:"+env["DRAGONFLY_PASSWORD"]+"@dragonfly:6379/0" {
+		return nil, nil, errors.New("single-instance capture requires bundled Dragonfly")
 	}
 	secrets, err := platform.ManagedCredentials(s)
 	if err != nil {
@@ -59,12 +81,12 @@ func (c *Client) primary(ctx context.Context) (databasePrimary, error) {
 	var zero databasePrimary
 	ok, err := c.get(ctx, "clusters.postgresql.cnpg.io", "kaede-pg", &cluster)
 	name := cluster.Status.CurrentPrimary
-	if err != nil || !ok || cluster.Metadata.UID == "" || cluster.Metadata.DeletionTimestamp != nil || cluster.Spec.Instances != 1 || cluster.Status.ReadyInstances != 1 || !primaryName.MatchString(name) || cluster.Status.TargetPrimary != "" && cluster.Status.TargetPrimary != name {
-		return zero, errors.New("capture requires bundled PostgreSQL or one ready CloudNativePG primary with no pending switchover")
+	if err != nil || !ok || cluster.Metadata.UID == "" || cluster.Metadata.DeletionTimestamp != nil || (cluster.Spec.Instances != 1 && cluster.Spec.Instances != 3) || cluster.Status.ReadyInstances != cluster.Spec.Instances || !primaryName.MatchString(name) || cluster.Status.TargetPrimary != "" && cluster.Status.TargetPrimary != name {
+		return zero, errors.New("capture requires bundled PostgreSQL or one ready CloudNativePG primary with zero or two ready replicas with no pending switchover")
 	}
-	var pod struct {
+	type member struct {
 		Metadata struct {
-			UID               string
+			Name, UID         string
 			DeletionTimestamp *string
 			OwnerReferences   []struct {
 				Kind, Name, UID string
@@ -73,14 +95,45 @@ func (c *Client) primary(ctx context.Context) (databasePrimary, error) {
 		}
 		Status struct{ Phase string }
 	}
-	if ok, err = c.get(ctx, "pod", name, &pod); err == nil && ok && pod.Metadata.UID != "" && pod.Metadata.DeletionTimestamp == nil && pod.Status.Phase == "Running" {
+	var pod member
+	owned := func(pod member) bool {
+		if pod.Metadata.UID == "" || pod.Metadata.DeletionTimestamp != nil || pod.Status.Phase != "Running" {
+			return false
+		}
 		for _, owner := range pod.Metadata.OwnerReferences {
 			if owner.Controller && owner.Kind == "Cluster" && owner.Name == "kaede-pg" && owner.UID == cluster.Metadata.UID {
-				return databasePrimary{name, pod.Metadata.UID, cluster.Metadata.UID}, nil
+				return true
 			}
 		}
+		return false
 	}
-	return zero, errors.New("cannot identify the CloudNativePG primary pod")
+	if ok, err = c.get(ctx, "pod", name, &pod); err != nil || !ok || !owned(pod) {
+		return zero, errors.New("cannot identify the CloudNativePG primary pod")
+	}
+	pin := databasePrimary{Name: name, PodUID: pod.Metadata.UID, ClusterUID: cluster.Metadata.UID}
+	if cluster.Spec.Instances == 3 {
+		raw, err := c.run(ctx, nil, "get", "pods", "-l", "cnpg.io/cluster=kaede-pg", "-o", "json")
+		var list struct{ Items []member }
+		if err != nil || json.Unmarshal(raw, &list) != nil || len(list.Items) != 3 {
+			return zero, errors.New("cannot pin all three CloudNativePG members")
+		}
+		var replicas []databasePod
+		for _, m := range list.Items {
+			if !owned(m) || !primaryName.MatchString(m.Metadata.Name) {
+				return zero, errors.New("unexpected CloudNativePG member")
+			}
+			if m.Metadata.Name == name && m.Metadata.UID == pin.PodUID {
+				continue
+			}
+			replicas = append(replicas, databasePod{m.Metadata.Name, m.Metadata.UID})
+		}
+		if len(replicas) != 2 || replicas[0].Name == replicas[1].Name || replicas[0].UID == replicas[1].UID {
+			return zero, errors.New("inconsistent CloudNativePG membership")
+		}
+		slices.SortFunc(replicas, func(a, b databasePod) int { return strings.Compare(a.Name, b.Name) })
+		copy(pin.Replicas[:], replicas)
+	}
+	return pin, nil
 }
 
 func (c *Client) checkPrimary(ctx context.Context) error {

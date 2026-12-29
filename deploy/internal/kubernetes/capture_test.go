@@ -99,7 +99,7 @@ func TestDisposableManagedCapture(t *testing.T) {
 func TestManagedCaptureRefusesUnsafeSource(t *testing.T) {
 	ctx := context.Background()
 	c := Client{target: Target{ClusterUID: "uid"}}
-	instances := 3
+	instances := 2
 	next := "kaede-pg-1"
 	owner := "other"
 	c.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
@@ -134,4 +134,82 @@ func TestManagedCaptureRefusesUnsafeSource(t *testing.T) {
 	reject(false, "primary pod")
 	owner = "db"
 	reject(false, "Dragonfly")
+}
+
+func TestThreeMemberCapturePin(t *testing.T) {
+	ctx := context.Background()
+	primary, replicaUID, owner, ready := "kaede-pg-1", "b", "db", 3
+	member := func(name, uid, controller string) Object {
+		return Object{"metadata": Object{"name": name, "uid": uid, "ownerReferences": []Object{{"kind": "Cluster", "name": "kaede-pg", "controller": true, "uid": controller}}}, "status": Object{"phase": "Running"}}
+	}
+	client := Client{}
+	client.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		if args[0] == "exec" {
+			return []byte("t"), nil
+		}
+		a, b, c := member("kaede-pg-1", "a", "db"), member("kaede-pg-2", replicaUID, owner), member("kaede-pg-3", "c", "db")
+		switch args[1] {
+		case "clusters.postgresql.cnpg.io":
+			return json.Marshal(Object{"metadata": Object{"uid": "db"}, "spec": Object{"instances": 3}, "status": Object{"currentPrimary": primary, "targetPrimary": primary, "readyInstances": ready}})
+		case "pod":
+			if args[2] == "kaede-pg-2" {
+				return json.Marshal(b)
+			}
+			return json.Marshal(a)
+		case "pods":
+			return json.Marshal(Object{"items": []Object{c, a, b}})
+		default:
+			t.Fatal(args)
+			return nil, nil
+		}
+	}
+	pin, err := client.primary(ctx)
+	if err != nil || !pin.ha() {
+		t.Fatal("could not pin HA cluster", err)
+	}
+	client.capturePrimary = &pin
+	if err = client.CheckQuiesced(ctx); err != nil {
+		t.Fatal(err)
+	}
+	primary = "kaede-pg-2"
+	if client.CheckQuiesced(ctx) == nil {
+		t.Fatal("switchover accepted")
+	}
+	primary = "kaede-pg-1"
+	replicaUID = "replacement"
+	if client.CheckQuiesced(ctx) == nil {
+		t.Fatal("replacement accepted")
+	}
+	replicaUID = "b"
+	owner = "other"
+	if client.CheckQuiesced(ctx) == nil {
+		t.Fatal("foreign replica accepted")
+	}
+	owner = "db"
+	ready = 2
+	if client.CheckQuiesced(ctx) == nil {
+		t.Fatal("unready replica accepted")
+	}
+}
+
+func TestExternalBrokerHelper(t *testing.T) {
+	var api deployment
+	if err := json.Unmarshal([]byte(`{"spec":{"template":{"spec":{"containers":[{"name":"api","image":"fixture"}],"volumes":[{"name":"credentials","secret":{"secretName":"fixture"}}]}}}}`), &api); err != nil {
+		t.Fatal(err)
+	}
+	for _, external := range []bool{true, false} {
+		job, _, err := recoveryTemplate("test", api, true, external)
+		if err != nil {
+			t.Fatal(err)
+		}
+		data, err := json.Marshal(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, term := range []string{"dragonfly-data", "/broker", "DAC_OVERRIDE", "podAffinity"} {
+			if strings.Contains(string(data), term) == external {
+				t.Fatalf("unexpected %s with external=%t", term, external)
+			}
+		}
+	}
 }

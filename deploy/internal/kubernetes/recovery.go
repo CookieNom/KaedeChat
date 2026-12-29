@@ -105,7 +105,7 @@ type deployment struct {
 	}
 }
 
-func recoveryTemplate(ns string, d deployment, readOnly bool) (Object, string, error) {
+func recoveryTemplate(ns string, d deployment, readOnly, externalBroker bool) (Object, string, error) {
 	spec := d.Spec.Template.Spec
 	if len(spec.Containers) != 1 || spec.Containers[0].Name != "api" {
 		return nil, "", errors.New("unexpected API container")
@@ -124,24 +124,34 @@ func recoveryTemplate(ns string, d deployment, readOnly bool) (Object, string, e
 	if secret == "" {
 		return nil, "", errors.New("API credential volume unavailable")
 	}
+	volumes := []Object{
+		{"name": "credentials", "secret": Object{"secretName": secret, "defaultMode": 0400}},
+		{"name": "tmp", "emptyDir": Object{}},
+	}
+	mounts := []Object{
+		{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true},
+		{"name": "tmp", "mountPath": "/tmp"},
+	}
+	caps := Object{"drop": []string{"ALL"}}
+	if !externalBroker {
+		volumes = append(volumes, Object{"name": "broker", "persistentVolumeClaim": Object{"claimName": "dragonfly-data", "readOnly": readOnly}})
+		mounts = append(mounts, Object{"name": "broker", "mountPath": "/broker", "readOnly": readOnly})
+		caps["add"] = []string{"DAC_OVERRIDE"}
+	}
 	pod := Object{
 		"restartPolicy": "Never", "terminationGracePeriodSeconds": 2, "enableServiceLinks": false, "automountServiceAccountToken": false,
-		"volumes": []Object{
-			{"name": "credentials", "secret": Object{"secretName": secret, "defaultMode": 0400}},
-			{"name": "broker", "persistentVolumeClaim": Object{"claimName": "dragonfly-data", "readOnly": readOnly}},
-			{"name": "tmp", "emptyDir": Object{}},
-		},
+		"volumes": volumes,
 		"containers": []Object{{
 			"name": "recovery", "image": container.Image, "imagePullPolicy": "IfNotPresent", "command": []string{"python", "-c", "import time; time.sleep(86400)"},
 			"env": container.Env, "envFrom": container.EnvFrom,
-			"securityContext": Object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsUser": 0, "capabilities": Object{"drop": []string{"ALL"}, "add": []string{"DAC_OVERRIDE"}}},
-			"volumeMounts":    []Object{{"name": "credentials", "mountPath": "/run/secrets", "readOnly": true}, {"name": "broker", "mountPath": "/broker", "readOnly": readOnly}, {"name": "tmp", "mountPath": "/tmp"}},
+			"securityContext": Object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "runAsUser": 0, "capabilities": caps},
+			"volumeMounts":    mounts,
 		}},
 	}
 	if len(spec.ImagePullSecrets) > 0 {
 		pod["imagePullSecrets"] = spec.ImagePullSecrets
 	}
-	if readOnly {
+	if readOnly && !externalBroker {
 		pod["affinity"] = Object{"podAffinity": Object{"requiredDuringSchedulingIgnoredDuringExecution": []Object{{"labelSelector": Object{"matchLabels": Object{"app": "dragonfly"}}, "topologyKey": "kubernetes.io/hostname"}}}}
 	}
 	return Object{"apiVersion": "batch/v1", "kind": "Job", "metadata": Object{"name": recoveryJob, "namespace": ns}, "spec": Object{"backoffLimit": 0, "activeDeadlineSeconds": 86400, "template": Object{"metadata": Object{"labels": Object{"app": "api", "kaede-recovery": "true"}}, "spec": pod}}}, secret, nil
@@ -192,12 +202,15 @@ func (c *Client) CheckQuiesced(ctx context.Context) error {
 		if pod.Status.Phase == "Succeeded" || pod.Status.Phase == "Failed" || pod.Metadata.Labels["kaede-recovery"] == "true" {
 			continue
 		}
-		if primary := c.capturePrimary; primary != nil && pod.Metadata.Name == primary.Name && pod.Metadata.UID == primary.PodUID {
+		if c.capturePrimary.owns(pod.Metadata.Name, pod.Metadata.UID) {
 			continue
 		}
 		if !slices.Contains([]string{"postgres", "dragonfly", "garage", "meilisearch", "clamav", "prometheus", "grafana", "loki"}, pod.Metadata.Labels["app"]) {
 			return errors.New("writers have not stopped")
 		}
+	}
+	if c.capturePrimary != nil {
+		return c.checkPrimary(ctx)
 	}
 	return nil
 }
@@ -300,7 +313,7 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 		if recoverCapture && api.Spec.Replicas == 0 {
 			return errors.New("API already stopped, recover the installation before retrying or explicitly use --stay-stopped")
 		}
-		job, secret, err := recoveryTemplate(c.target.Namespace, api, true)
+		job, secret, err := recoveryTemplate(c.target.Namespace, api, true, c.capturePrimary.ha())
 		if err != nil || api.Spec.Template.Spec.Containers[0].Image != release["backend"] {
 			return errors.New("unexpected live API deployment")
 		}
@@ -480,7 +493,7 @@ func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load 
 	if err != nil || json.Unmarshal(raw, &api) != nil {
 		return errors.New("missing recovery template")
 	}
-	job, _, err := recoveryTemplate(ns.Name, api, false)
+	job, _, err := recoveryTemplate(ns.Name, api, false, false)
 	if err != nil {
 		return err
 	}

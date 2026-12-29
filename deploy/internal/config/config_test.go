@@ -486,3 +486,30 @@ func TestBackupRestartRequiresSameInstallation(t *testing.T) {
 		t.Fatal("consumed settings checkpoint")
 	}
 }
+
+func TestRetargetExternalBroker(t *testing.T) {
+	for _, profile := range []string{"community", "production"} {
+		s, err := New("production", "chat.example.org")
+		if err != nil {
+			t.Fatal(err)
+		}
+		old := credential(s, "DRAGONFLY_PASSWORD")
+		if err = s.SetSecret("KAEDE_DRAGONFLY_URL", "rediss://:"+old+"@broker.example.org:6379/0"); err != nil {
+			t.Fatal(err)
+		}
+		ns := ""
+		if profile == "production" {
+			ns = "restore"
+		}
+		if err = s.Retarget(profile, "", ns); err != nil {
+			t.Fatal(err)
+		}
+		pw := credential(s, "DRAGONFLY_PASSWORD")
+		if pw == "" || pw == old || credential(s, "KAEDE_DRAGONFLY_URL") != "redis://:"+pw+"@dragonfly:6379/0" {
+			t.Fatal("restore retained external broker credentials")
+		}
+		if err = s.Retarget(profile, "", ns); err != nil || credential(s, "DRAGONFLY_PASSWORD") != pw {
+			t.Fatal("retarget rotated bundled credentials", err)
+		}
+	}
+}

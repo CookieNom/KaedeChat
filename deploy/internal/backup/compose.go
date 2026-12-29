@@ -1,6 +1,7 @@
 package backup
 
 import (
+	"archive/tar"
 	"bytes"
 	"context"
 	"crypto/sha256"
@@ -60,7 +61,7 @@ func (p project) transfer(step string, input io.Reader, output io.Writer) error 
 	switch step {
 	case "save-broker":
 		args = append(args, "--volume", p.Name+"_dragonfly-data:/broker:ro", "--user", "0:0", "--cap-add", "DAC_OVERRIDE")
-	case "load-broker":
+	case "load-broker", "empty-broker":
 		args = append(args, "--volume", p.Name+"_dragonfly-data:/broker", "--user", "0:0", "--cap-add", "DAC_OVERRIDE")
 	}
 	return p.run(step, input, output, append(args, "api", "python", "-c", transferScript(step), step)...)
@@ -717,13 +718,31 @@ func load(dir string, p adapter, stopped bool, changes restoreChanges, startBrok
 	}
 	defer broker.Close()
 	var queues bytes.Buffer
-	if err = p.transfer("load-broker", broker, &queues); err != nil {
+	header, err := tar.NewReader(broker).Next()
+	if err != nil {
+		return err
+	}
+	if _, err = broker.Seek(0, io.SeekStart); err != nil {
+		return err
+	}
+	logical := header.Name == "logical-v1.json"
+	if logical {
+		err = p.transfer("empty-broker", nil, nil)
+	} else {
+		err = p.transfer("load-broker", broker, &queues)
+	}
+	if err != nil {
 		return err
 	}
 	if err = startBroker(); err != nil {
 		return err
 	}
-	if err = p.transfer("check-broker", &queues, nil); err != nil {
+	if logical {
+		err = p.transfer("restore-broker", broker, nil)
+	} else {
+		err = p.transfer("check-broker", &queues, nil)
+	}
+	if err != nil {
 		return err
 	}
 	objects, err := open("objects.bin")

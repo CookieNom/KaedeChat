@@ -406,6 +406,19 @@ func (s *Snapshot) Retarget(profile, uid, namespace string) error {
 		return err
 	}
 	copy.Config = c
+	// Recovery targets always start a bundled broker on an empty volume.
+	// Never let a recovery helper or worker reconnect to the source queue.
+	if credential(copy, "KAEDE_DRAGONFLY_URL") != "redis://:"+credential(copy, "DRAGONFLY_PASSWORD")+"@dragonfly:6379/0" {
+		local, err := New("community", copy.Config.Domain)
+		if err != nil {
+			return err
+		}
+		for _, name := range []string{"DRAGONFLY_PASSWORD", "KAEDE_DRAGONFLY_URL"} {
+			if err = copy.SetSecret(name, credential(local, name)); err != nil {
+				return err
+			}
+		}
+	}
 	if copy.Config.Settings["KAEDE_MEDIA_STORAGE_BACKEND"] == "s3" {
 		local, err := New("community", copy.Config.Domain)
 		if err != nil {

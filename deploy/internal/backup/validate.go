@@ -97,6 +97,7 @@ func checkBroker(input io.Reader) error {
 	counted := &io.LimitedReader{R: input, N: 1 << 62}
 	tr := tar.NewReader(counted)
 	seen := map[string]bool{}
+	logical, ended, keys := false, false, 0
 	for {
 		before := counted.N
 		h, err := tr.Next()
@@ -109,9 +110,45 @@ func checkBroker(input io.Reader) error {
 		if err != nil || h.Typeflag != tar.TypeReg || h.Size <= 0 || seen[h.Name] || len(seen) > 65536 {
 			return invalid
 		}
+		if logical {
+			if ended {
+				return invalid
+			}
+			if h.Name == "end" {
+				if h.Size > 23 {
+					return invalid
+				}
+				data, err := io.ReadAll(tr)
+				if err != nil || string(data) != fmt.Sprint(keys) {
+					return invalid
+				}
+				ended = true
+				continue
+			}
+			var prefix [12]byte
+			if h.Name != fmt.Sprintf("key-%d", keys) {
+				return invalid
+			}
+			if _, err = io.ReadFull(tr, prefix[:]); err != nil {
+				return invalid
+			}
+			size := int64(binary.BigEndian.Uint32(prefix[:4]))
+			payload := h.Size - 12 - size
+			if size > 1<<20 || payload <= 10 || payload > 512<<20 {
+				return invalid
+			}
+			keys++
+			continue
+		}
+		if h.Name == "logical-v1.json" {
+			if len(seen) != 0 {
+				return invalid
+			}
+			logical = true
+		}
 		seen[h.Name] = true
 		switch h.Name {
-		case "queues.json":
+		case "queues.json", "logical-v1.json":
 			if h.Size >= 16<<20 {
 				return invalid
 			}
@@ -141,7 +178,7 @@ func checkBroker(input io.Reader) error {
 			return invalid
 		}
 	}
-	if !seen["queues.json"] || (!seen["dump-summary.dfs"] && !seen["dump.rdb"]) {
+	if logical && !ended || !logical && (!seen["queues.json"] || (!seen["dump-summary.dfs"] && !seen["dump.rdb"])) {
 		return invalid
 	}
 	// Python's streaming tar writer pads the final record to 10 KiB.

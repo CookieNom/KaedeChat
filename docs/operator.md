@@ -1768,8 +1768,8 @@ Confirm the maintenance window first. Capture stops the edge and application
 writers, waits out outstanding upload tickets, checks the stored identity,
 and captures PostgreSQL, Dragonfly and the three private S3 buckets. Keep any
 external upload path or independent writers fenced throughout. Production
-requires a dedicated namespace and a pinned target. The temporary recovery
-Job needs access to the broker PVC and permission to read its snapshot files.
+requires a dedicated namespace and a pinned target. For bundled Dragonfly the temporary recovery Job needs read access to
+the broker PVC and its snapshot files.
 
 Capture checks each data stream against a byte count and SHA-256 sent by its
 producer. Capture and `backup verify` both check PostgreSQL 16 custom dump
@@ -1778,13 +1778,25 @@ the object sizes, digests and bucket end markers. These checks cannot prove
 that a broker can load its snapshots or that the application can read every
 referenced object. Run an isolated restore before relying on a recovery set.
 
-For a single CloudNativePG instance with bundled Dragonfly, capture
-checks the primary pod and database owner before stopping writers. It takes
-a logical dump and rechecks the primary after streaming. A primary change
-invalidates the attempt. Keep the saved revision unchanged, including its
-original database URL. Rehearse recovery into an isolated bundled target.
-The encrypted recovery set does not capture an HA broker. Keep independent
-WAL backups for [database point-in-time recovery](#database-point-in-time-recovery). For a planned move,
+CloudNativePG capture supports a single instance with bundled Dragonfly
+or three ready instances with external S3 and a dedicated TLS Dragonfly
+database. Capture checks the database owner and pins the primary and any
+replicas by pod UID. A detected switchover or member replacement invalidates
+the attempt. Keep the saved revision unchanged, including its original
+database URL.
+
+For HA, fence every other broker client before capture. The helper reads
+**every key** in the selected database twice. Allow time for both passes
+and memory for per-key digests and the largest value. Use Dragonfly 1.39.0
+in standalone mode on the writable endpoint. The account needs INFO,
+CLIENT ID, SCAN, TYPE, XLEN, XINFO GROUPS, PEXPIRETIME, DUMP, TIME and
+DBSIZE. Keys over 1 MiB or serialized values over 512 MiB abort capture.
+Restore uses a fresh bundled broker password, preserves absolute expiry
+times and checks pending queue entries. Rehearse an isolated restore and
+verify outstanding jobs before cutover. This procedure does not recreate
+the external HA topology.
+
+Keep independent WAL backups for [database point-in-time recovery](#database-point-in-time-recovery). For a planned move,
 `--stay-stopped` leaves the application and capacity reporter stopped. The
 database operator and database remain active. Fence all other clients too.
 

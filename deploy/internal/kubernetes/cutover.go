@@ -96,7 +96,7 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 	if err != nil || json.Unmarshal(raw, &api) != nil {
 		return errors.New("invalid verification template")
 	}
-	helper, _, err := recoveryTemplate(c.target.Namespace, api, true)
+	helper, _, err := recoveryTemplate(c.target.Namespace, api, true, false)
 	if err != nil {
 		return err
 	}

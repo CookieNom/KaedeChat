@@ -102,3 +102,42 @@ func TestPostgresDump(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestLogicalBrokerFraming(t *testing.T) {
+	record := make([]byte, 24)
+	binary.BigEndian.PutUint32(record, 1)
+	for _, tc := range []struct {
+		name, key, end string
+		valid          bool
+	}{
+		{"complete", "key-0", "1", true},
+		{"missing footer", "key-0", "", false},
+		{"wrong count", "key-0", "2", false},
+		{"skipped key", "key-1", "1", false},
+		{"native mix", "dump.rdb", "1", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			w := tar.NewWriter(&buf)
+			add := func(name string, data []byte) {
+				if err := w.WriteHeader(&tar.Header{Name: name, Size: int64(len(data))}); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := w.Write(data); err != nil {
+					t.Fatal(err)
+				}
+			}
+			add("logical-v1.json", []byte("{}"))
+			add(tc.key, record)
+			if tc.end != "" {
+				add("end", []byte(tc.end))
+			}
+			if err := w.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if err := checkBroker(&buf); (err == nil) != tc.valid {
+				t.Fatalf("unexpected validation result %v", err)
+			}
+		})
+	}
+}

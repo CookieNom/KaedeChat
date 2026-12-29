@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import re
+import struct
 import sys
 import tarfile
 import tempfile
@@ -237,10 +238,103 @@ def queues(redis):
     }
 
 
+def broker_identity(client):
+    server = client.info("server")
+    replication = client.info("replication")
+    require(
+        server.get("dragonfly_version") == "df-v1.39.0"
+        and client.info("cluster").get("cluster_enabled") == 0
+        and replication.get("role") == "master"
+        and replication.get("master_replid")
+    )
+    return replication["master_replid"], client.client_id()
+
+
+def export_broker(client, metadata, destination):
+    # Dedicated, fenced database. SCAN may repeat keys. Keep only digests
+    # and absolute expirations between passes, never the full payload.
+    identity = broker_identity(client)
+    seen = {}
+
+    def add(name, data):
+        header = tarfile.TarInfo(name)
+        header.size = len(data)
+        archive.addfile(header, io.BytesIO(data))
+
+    with tarfile.open(fileobj=destination, mode="w|") as archive:
+        add("logical-v1.json", json.dumps(metadata).encode())
+        for verify in (False, True):
+            for key in client.scan_iter(count=256):
+                token = hashlib.sha256(key).digest()
+                expiry = client.pexpiretime(key)
+                if expiry == -2:
+                    continue
+                payload = client.dump(key)
+                if payload is None:
+                    require(expiry > 0 and client.pexpiretime(key) == -2)
+                    continue
+                expiry = 0 if expiry == -1 else expiry
+                fingerprint = (expiry, hashlib.sha256(payload).digest())
+                if verify or token in seen:
+                    require(seen.get(token) == fingerprint)
+                    continue
+                require(len(key) <= 1 << 20 and 10 < len(payload) <= 512 << 20)
+                add(
+                    f"key-{len(seen)}",
+                    struct.pack(">IQ", len(key), expiry) + key + payload,
+                )
+                seen[token] = fingerprint
+            require(broker_identity(client) == identity)
+            if verify:
+                # Catch removals even when SCAN skips the deleted key.
+                seconds, micros = client.time()
+                now = seconds * 1000 + micros // 1000
+                require(
+                    sum(not expiry or expiry > now for expiry, _ in seen.values())
+                    == client.dbsize()
+                )
+        add("end", str(len(seen)).encode())
+
+
+def import_broker(client, stream):
+    require(client.dbsize() == 0)
+    with tarfile.open(fileobj=stream, mode="r|") as archive:
+        entries = iter(archive)
+        header = next(entries)
+        require(
+            header.isfile()
+            and header.name == "logical-v1.json"
+            and header.size < 16 << 20
+        )
+        expected = json.load(archive.extractfile(header))
+        for index, item in enumerate(entries):
+            require(item.isfile())
+            data = archive.extractfile(item)
+            if item.name == "end":
+                require(item.size < 24 and data.read() == str(index).encode())
+                require(next(entries, None) is None)
+                break
+            require(item.name == f"key-{index}")
+            size, expiry = struct.unpack(">IQ", data.read(12))
+            require(size <= 1 << 20 and 10 < item.size - 12 - size <= 512 << 20)
+            key, payload = data.read(size), data.read()
+            if expiry:
+                seconds, micros = client.time()
+                if expiry <= seconds * 1000 + micros // 1000:
+                    continue
+            require(client.restore(key, expiry, payload, absttl=bool(expiry)))
+            if key.startswith(b"taskiq") and client.type(key) == b"stream":
+                require(client.dump(key) == payload)
+        else:
+            raise ValueError("missing broker trailer")
+    require(client.save())
+    return expected
+
+
 def broker():
     root = Path("/broker")
     pattern = re.compile(r"dump-(?:summary|[0-9]+)\.dfs|dump\.rdb")
-    if mode == "load-broker":
+    if mode in {"load-broker", "empty-broker"}:
         # Fresh ext4 volumes can have an empty filesystem recovery directory.
         for path in root.iterdir():
             require(
@@ -249,6 +343,8 @@ def broker():
                 and path.is_dir()
                 and not any(path.iterdir())
             )
+        if mode == "empty-broker":
+            return
         seen = set()
         with tarfile.open(fileobj=source, mode="r|") as archive:
             for item in archive:
@@ -270,16 +366,33 @@ def broker():
     redis = Redis.from_url(
         settings.dragonfly_url.get_secret_value(), decode_responses=True
     )
-    if mode == "check-broker":
-        expected = json.load(source)
+    url = settings.dragonfly_url.get_secret_value()
+    if mode == "save-broker" and url.startswith("rediss://"):
+        metadata = queues(redis)
+        with Redis.from_url(url, single_connection_client=True) as client:
+            export_broker(client, metadata, output)
+        require(queues(redis) == metadata)
+        return
+    if mode in {"check-broker", "restore-broker"}:
+        require(re.fullmatch(r"redis://:[A-Za-z0-9_-]+@dragonfly:6379/0", url))
+        expected = None if mode == "restore-broker" else json.load(source)
         for _ in range(60):
             try:
-                if redis.ping() and json.loads(json.dumps(queues(redis))) == expected:
-                    return
+                if redis.ping():
+                    if mode == "restore-broker":
+                        break
+                    if json.loads(json.dumps(queues(redis))) == expected:
+                        return
             except Exception:
                 pass
             time.sleep(1)
-        raise ValueError("queue recovery mismatch")
+        else:
+            raise ValueError("broker startup or queue recovery timeout")
+        if mode == "restore-broker":
+            with Redis.from_url(url) as client:
+                expected = import_broker(client, source)
+        require(json.loads(json.dumps(queues(redis))) == expected)
+        return
     require(redis.save())
     files = sorted(p for p in root.iterdir() if pattern.fullmatch(p.name))
     require(any(f.name in {"dump-summary.dfs", "dump.rdb"} for f in files))
@@ -547,7 +660,13 @@ elif mode == "proof":
     recovery_proof()
 elif mode in {"drain", "verify", "verify-recovery"}:
     asyncio.run(verify_database())
-elif mode in {"save-broker", "load-broker", "check-broker"}:
+elif mode in {
+    "save-broker",
+    "empty-broker",
+    "restore-broker",
+    "load-broker",
+    "check-broker",
+}:
     broker()
 elif mode in {"objects", "load-objects", "rekey-objects"}:
     with httpx.Client(trust_env=False, timeout=120) as client:
