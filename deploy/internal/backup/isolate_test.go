@@ -100,7 +100,7 @@ func TestIsolatedComposePreservesStagedRelease(t *testing.T) {
 }
 
 func TestCommunityCutover(t *testing.T) {
-	for _, mode := range []string{"changed-before", "changed-after", "slow-scanner", "port-conflict", "failed-writer", "success"} {
+	for _, mode := range []string{"active-helper", "changed-before", "changed-after", "slow-scanner", "port-conflict", "failed-writer", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			check := func(e error) {
@@ -135,7 +135,13 @@ last=""
 for arg; do last="$arg"; done
 printf '%s\n' "$last" >> "$HOME/log"
 case "$last" in
---services) printf 'postgres\ndragonfly\ngarage\n' ;;
+json)
+  for service in postgres dragonfly garage; do
+    printf '{"Service":"%s","State":"running"}\n' "$service"
+  done
+  if test "$MODE" = active-helper; then
+    echo '{"Service":"garage","State":"running","Labels":"com.docker.compose.oneoff=True"}'
+  fi ;;
 proof)
   if test "$MODE" = changed-before || { test "$MODE" = changed-after && test -f "$HOME/restarted"; }; then printf '%064d' 1; else printf '%s' "$PROOF"; fi ;;
 clamav)
@@ -193,7 +199,7 @@ esac
 				t.Fatal("unsafe promotion", err, string(log))
 			}
 			expected := "cutover"
-			if mode == "changed-before" {
+			if mode == "changed-before" || mode == "active-helper" {
 				expected = "isolated-verified"
 			}
 			if pending.Phase != expected {

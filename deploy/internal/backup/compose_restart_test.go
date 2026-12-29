@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -183,9 +184,29 @@ services:
 		t.Fatal("did not respect recorded service selection")
 	}
 
+	// A compose run helper reports the service name "api" too. It must
+	// neither satisfy the running-API check nor permit a manual restart.
+	if err := p.run("stop", nil, nil, "stop", "api"); err != nil {
+		t.Fatal(err)
+	}
+	helperName := p.Name + "-helper"
+	if err := p.run("helper", nil, nil, "run", "--rm", "-d", "--name", helperName, "--no-deps", "--entrypoint", "sleep", "api", "300"); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := exec.Command("docker", "--context", "default", "stop", "--timeout", "2", helperName).Run(); err != nil {
+			t.Errorf("remove disposable helper: %v", err)
+		}
+	}()
+	if err := p.resumeSource([]string{"api", "caddy"}); err == nil || !strings.Contains(err.Error(), "helper") {
+		t.Fatal("resumed with a running helper", err)
+	}
+	if err := p.withStoppedWriters(false, &Receipt{}, nil, func(adapter) error { t.Fatal("captured with a running helper"); return nil }); err == nil || !strings.Contains(err.Error(), "helper") {
+		t.Fatal("helper counted as a running API", err)
+	}
 }
 
-func TestResumeCommunityRequiresMatchingMove(t *testing.T) {
+func TestResumeCommunityRequiresMatchingBackup(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "kaede.yaml")
 	check := func(err error) {
@@ -208,13 +229,37 @@ func TestResumeCommunityRequiresMatchingMove(t *testing.T) {
 	check(os.WriteFile(filepath.Join(root, "docker"), []byte(`#!/bin/sh
 case "$*" in
  *" start "*) echo "$*" >> "$HOME/starts" ;;
- *" ps "*) echo '[{"Service":"api","State":"running"},{"Service":"caddy","State":"running"}]' ;;
+ *" stop "*)
+   test -s "$HOME/.kaede/state/community-fence.json" || exit 1
+   : > "$HOME/offline"
+   exit 1 ;;
+ *" ps "*)
+   if test -f "$HOME/offline"; then
+     if test -f "$HOME/helper"; then
+       echo '[{"Service":"api","State":"running","Labels":"com.docker.compose.oneoff=True"}]'
+     else
+       echo '[]'
+     fi
+   else
+     echo '[{"Service":"api","State":"running"},{"Service":"caddy","State":"running"}]'
+   fi ;;
  *) exit 1 ;;
 esac
 `), 0700))
 	t.Setenv("PATH", root)
 	t.Setenv("HOME", root)
 	ctx := context.Background()
+	check(config.WithDeployedSnapshot(path, func(_ *config.Snapshot) error {
+		previous := time.Now().Add(-time.Hour)
+		check((Status{Started: time.Now(), PreviousStart: &previous, State: "running"}).record(path))
+		if Health(path).State != "running" {
+			t.Fatal("live capture reported as interrupted")
+		}
+		return nil // simulate process exit before publishing a final status
+	}))
+	if Health(path).State != "interrupted" {
+		t.Fatal("orphaned running record missed despite free installation lock")
+	}
 	previous := d
 	previous.Version = "0.9.0"
 	check(saveFence(path, previous, []string{"api"}))
@@ -232,5 +277,40 @@ esac
 	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
 	if len(lines) != 2 || !strings.HasSuffix(lines[0], " start api") || !strings.HasSuffix(lines[1], " start caddy") {
 		t.Fatal("unexpected restart sequence")
+	}
+
+	// Interrupt an ordinary backup during shutdown. A helper outlives the
+	// command, then a scheduled retry replaces the failed status record.
+	check(os.Chmod(root, 0700))
+	recipient, err := Keygen(filepath.Join(root, "identity"))
+	check(err)
+	helper := filepath.Join(root, "helper")
+	check(os.WriteFile(helper, nil, 0600))
+	attempt := func() error {
+		_, err := Create(ctx, path, filepath.Join(root, "set.age"), recipient, Offsite{}, false, nil)
+		return err
+	}
+	if err := attempt(); err == nil || !strings.Contains(err.Error(), "helper") {
+		t.Fatal("missed incomplete restart", err)
+	}
+	if ResumeCommunity(ctx, path) == nil {
+		t.Fatal("resumed while helper still active")
+	}
+	check(os.Remove(helper))
+	if err := attempt(); err == nil || !strings.Contains(err.Error(), "API already stopped") {
+		t.Fatal("scheduled retry failed to detect stopped source", err)
+	}
+	if len(Health(path).ActiveBeforeStop) != 0 {
+		t.Fatal("retry should have replaced backup status")
+	}
+	check(os.Remove(filepath.Join(root, "offline")))
+	check(ResumeCommunity(ctx, path))
+	restarted, err := os.ReadFile(filepath.Join(root, "starts"))
+	check(err)
+	if string(restarted) != string(data)+string(data) {
+		t.Fatal("lost original restart set")
+	}
+	if ResumeCommunity(ctx, path) == nil {
+		t.Fatal("replayed ordinary restart record")
 	}
 }

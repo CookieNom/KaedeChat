@@ -13,8 +13,8 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
-// Keep this separate from backup status. A failed scheduled backup on a
-// stopped source must not erase the list of services that were active.
+// Keep the restart record separate from backup status. A scheduled retry
+// after a crash or move must not erase the list of previously active services.
 type communityFence struct {
 	Deployment config.Deployment
 	Active     []string
@@ -46,7 +46,7 @@ func saveFence(path string, d config.Deployment, active []string) error {
 func (p project) resumeSource(active []string) error {
 	var writers, edge []string
 	if !slices.Contains(active, "api") {
-		return errors.New("no active API recorded before the move")
+		return errors.New("no active API recorded before capture")
 	}
 	for _, name := range active {
 		if !slices.Contains(p.Services, name) {
@@ -59,10 +59,13 @@ func (p project) resumeSource(active []string) error {
 			writers = append(writers, name)
 		default:
 			if !strings.HasPrefix(name, "worker-") {
-				return errors.New("unexpected service in move record")
+				return errors.New("unexpected service in backup record")
 			}
 			writers = append(writers, name)
 		}
+	}
+	if _, err := p.running(); err != nil {
+		return err
 	}
 	if err := p.restart(writers); err != nil {
 		return err
@@ -82,7 +85,7 @@ func ResumeCommunity(ctx context.Context, path string) error {
 		raw, err := config.ReadPrivate(fencePath(path))
 		var fence communityFence
 		if err != nil || json.Unmarshal(raw, &fence) != nil || fence.Deployment != *d {
-			return errors.New("no matching Community move record for this release")
+			return errors.New("no matching Community backup record for this release")
 		}
 		installed, err := compose.Installed(path, *d)
 		if err != nil {

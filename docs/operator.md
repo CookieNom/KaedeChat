@@ -1814,6 +1814,14 @@ abrupt process exit can leave services stopped. Check the edge, workloads,
 active Jobs and backup status before retrying. Never restart a fenced source
 while a destination can accept writes.
 
+For an interrupted ordinary Community backup, first confirm no destination
+can write and no backup helper is still running. Run
+`kaedectl backup resume-community --destination-fenced --yes` on the source.
+The command requires the same installed release, restores the services
+recorded before shutdown and waits for application readiness before
+starting the edge. A failed scheduled attempt on a stopped source
+preserves the restart record. After recovery, run a new backup and verify it.
+
 ```sh
 kaedectl backup create --maintenance --yes --offsite-dir /mnt/independent
 kaedectl backup list
@@ -2096,9 +2104,10 @@ kaedectl --config /srv/kaede/kaede.yaml backup check --require-copy \
 For managed PostgreSQL, add `--cluster /srv/kaede/target.json` to check
 WAL and scheduled base backups. Omit `--require-copy` only if a separate
 check verifies independent retention. A missing, failed or stale backup,
-a restart warning, a run over two hours or a retry without a recent
+a restart warning, an interrupted run, a run over two hours or a retry without a recent
 successful predecessor makes the check exit nonzero. The freshness limit
-is 26 hours from the start of capture.
+is 26 hours from the start of capture. An unchanged running record with
+a free installation lock signals an interruption even before the two-hour limit.
 
 The check runs independently of the API and bundled monitoring. Without
 `--alertmanager` it only reports locally. With it, use a trusted HTTPS

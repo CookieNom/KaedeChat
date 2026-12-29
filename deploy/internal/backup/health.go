@@ -1,12 +1,15 @@
 package backup
 
 import (
+	"bytes"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
 	"path/filepath"
 	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
 type Status struct {
@@ -54,6 +57,14 @@ func Health(path string) Status {
 	}
 	if time.Since(state.Started) > 26*time.Hour || time.Since(state.Started) < 0 {
 		state.State = "stale"
+	}
+	// A backup holds the installation lock from before it records "running"
+	// until after its final status. Recheck the bytes in case it finished
+	// between our initial read and the lock probe.
+	if state.State == "running" && config.OperationIdle(path) {
+		if latest, err := os.ReadFile(statusPath(path)); err == nil && bytes.Equal(data, latest) {
+			state.State = "interrupted"
+		}
 	}
 	digest, err := hex.DecodeString(state.SHA256)
 	if state.State == "complete" && (state.Completed == nil || state.Completed.Before(state.Started) || state.Completed.After(time.Now()) || err != nil || len(digest) != 32) {

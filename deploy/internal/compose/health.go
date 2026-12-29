@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"time"
 )
@@ -23,23 +24,31 @@ func (p *Project) CheckServices(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	op, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	data, err := p.Command(op, "ps", "--all", "--format", "json").Output()
+	data, err := p.serviceStatus(ctx)
 	if err != nil {
-		return errors.New("could not inspect Community services with docker compose ps")
+		return err
 	}
 	return m.checkServices(data)
 }
 
-func (m model) checkServices(data []byte) error {
+func (p *Project) serviceStatus(ctx context.Context) ([]byte, error) {
+	op, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	data, err := p.Command(op, "ps", "--all", "--format", "json").Output()
+	if err != nil {
+		return nil, errors.New("could not inspect Community services with docker compose ps")
+	}
+	return data, nil
+}
+
+func parseServiceStates(data []byte) ([]serviceState, error) {
 	// Compose v2 releases use either a JSON array or a stream of objects.
 	data = bytes.TrimSpace(data)
 	var rows []serviceState
 	invalid := errors.New("unexpected docker compose ps response")
 	if bytes.HasPrefix(data, []byte("[")) {
 		if json.Unmarshal(data, &rows) != nil {
-			return invalid
+			return nil, invalid
 		}
 	} else {
 		decoder := json.NewDecoder(bytes.NewReader(data))
@@ -50,14 +59,61 @@ func (m model) checkServices(data []byte) error {
 				break
 			}
 			if err != nil || row.Service == "" {
-				return invalid
+				return nil, invalid
 			}
 			rows = append(rows, row)
 		}
 	}
+	return rows, nil
+}
+
+func (s serviceState) oneOff() bool {
+	return strings.Contains(","+strings.ToLower(s.Labels)+",", ",com.docker.compose.oneoff=true,")
+}
+
+// RecoveryServices refuses to mistake a compose run helper for its parent
+// service. A helper can outlive the backup process and its installation lock.
+func (p *Project) RecoveryServices(ctx context.Context) ([]string, error) {
+	data, err := p.serviceStatus(ctx)
+	if err != nil {
+		return nil, err
+	}
+	rows, err := parseServiceStates(data)
+	if err != nil {
+		return nil, err
+	}
+	var active []string
+	for _, row := range rows {
+		if row.Service == "" {
+			return nil, errors.New("missing Compose service identity")
+		}
+		if row.State == "exited" || row.State == "dead" {
+			continue
+		}
+		if row.oneOff() {
+			return nil, errors.New("a Compose helper is still active, wait for it to exit before recovery")
+		}
+		switch row.State {
+		case "created":
+			continue
+		case "running":
+			active = append(active, row.Service)
+		default:
+			return nil, errors.New("cannot confirm stable Compose service state, inspect the project before recovery")
+		}
+	}
+	slices.Sort(active)
+	return slices.Compact(active), nil
+}
+
+func (m model) checkServices(data []byte) error {
+	rows, err := parseServiceStates(data)
+	if err != nil {
+		return err
+	}
 	running, ready := map[string]int{}, map[string]int{}
 	for _, row := range rows {
-		if row.State != "running" || strings.Contains(","+strings.ToLower(row.Labels)+",", ",com.docker.compose.oneoff=true,") {
+		if row.State != "running" || row.oneOff() {
 			continue
 		}
 		running[row.Service]++

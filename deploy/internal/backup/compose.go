@@ -69,11 +69,7 @@ func bytesSource(data []byte) producer {
 	return func(w io.Writer) error { _, err := w.Write(data); return err }
 }
 func (p project) running() ([]string, error) {
-	var out bytes.Buffer
-	if err := p.run("inspect", nil, &out, "ps", "--status", "running", "--services"); err != nil {
-		return nil, err
-	}
-	return strings.Fields(out.String()), nil
+	return p.RecoveryServices(p.Context)
 }
 
 // Older Compose versions support up --wait but not start --wait. Start
@@ -189,6 +185,13 @@ func (p project) withWriterHandoff(stay bool, receipt *Receipt, before func([]st
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(p.Context), 11*time.Minute)
 			defer cancel()
 			p.Context = ctx
+			if _, err := p.running(); err != nil {
+				receipt.RestartWarnings = append(receipt.RestartWarnings, "Restart deferred: "+err.Error())
+				if result != nil {
+					result = errors.Join(result, err)
+				}
+				return
+			}
 			for i := len(attempted) - 1; i >= 0; i-- {
 				if err := p.restart(attempted[i]); err != nil {
 					receipt.RestartWarnings = append(receipt.RestartWarnings, fmt.Sprintf("Restart group %s: %v", strings.Join(attempted[i], ", "), err))
@@ -552,15 +555,28 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			}
 			apply = func() error { return handoff(ctx, receipt, nil) }
 		}
-		return p.withWriterHandoff(stayStopped, &receipt, func(names []string) error {
-			if stayStopped {
+		// The next scheduled attempt replaces backup.json. Preserve the active
+		// set independently until an ordinary backup has restored service.
+		recorded := false
+		err = p.withWriterHandoff(stayStopped, &receipt, func(names []string) error {
+			state.ActiveBeforeStop = names
+			if err := state.record(path); err != nil {
+				return err
+			}
+			if transition == nil {
 				if err := saveFence(path, *d, names); err != nil {
 					return err
 				}
+				recorded = true
 			}
-			state.ActiveBeforeStop = names
-			return state.record(path)
+			return nil
 		}, capture, apply)
+		if recorded && !stayStopped && len(receipt.RestartWarnings) == 0 {
+			if cleanup := os.Remove(fencePath(path)); cleanup != nil {
+				receipt.RestartWarnings = append(receipt.RestartWarnings, "Could not clear Community backup restart record. Check service status.")
+			}
+		}
+		return err
 	}()
 	return receipt, err
 }

@@ -153,7 +153,7 @@ func (o *options) backup() *cobra.Command {
 		command.Flags().IntVar(&keep, "keep-local", 0, "keep this many rotating local backups after verifying signed offsite copies (0 disables rotation)")
 	}
 	var fenced bool
-	resume := &cobra.Command{Use: "resume-community", Short: "Restart previously active Community services after abandoning a move", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
+	resume := &cobra.Command{Use: "resume-community", Short: "Restart previously active Community services after an interrupted backup or abandoned move", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		if !fenced || !o.yes {
 			return errors.New("confirm that no destination can write with --destination-fenced --yes. Any previous move archive will cease to be final")
 		}

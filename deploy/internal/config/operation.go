@@ -21,6 +21,17 @@ func WithDeployedSnapshot(path string, work func(*Snapshot) error) error {
 	return withInstallation(path, true, work)
 }
 
+// OperationIdle is a point-in-time diagnostic only. Never use it to authorize
+// a change. A failed probe cannot distinguish a busy lock from an I/O error.
+func OperationIdle(path string) bool {
+	unlock, err := lockInstallation(path)
+	if err != nil {
+		return false
+	}
+	unlock()
+	return true
+}
+
 func withInstallation(path string, deployed bool, work func(*Snapshot) error) error {
 	root := filepath.Join(filepath.Dir(path), ".kaede")
 	for _, dir := range []string{root, filepath.Join(root, "state"), filepath.Join(root, "revisions")} {

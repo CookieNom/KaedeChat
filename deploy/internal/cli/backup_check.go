@@ -71,6 +71,8 @@ func (o *options) backupIssues(ctx context.Context, cluster string, requireCopy 
 		}
 	case "stale":
 		issues = append(issues, "Backup record is stale or has an invalid timestamp.")
+	case "interrupted":
+		issues = append(issues, "Backup interrupted. Check stopped services and recovery helpers before retrying.")
 	case "never":
 		issues = append(issues, "No backup record found.")
 	default:
