@@ -150,6 +150,41 @@ class NginxPublicPagesTests(unittest.TestCase):
             self.assertEqual(len(re.findall(rf"limit_conn {connection} ", self.config)), 1)
             self.assertEqual(len(re.findall(rf"limit_req {request} ", self.config)), 1)
 
+    def test_managed_edge_matches_public_limits_and_inherits_trusted_headers(
+        self,
+    ) -> None:
+        edge = (ROOT / "deploy/compose/nginx.conf").read_text(encoding="utf-8")
+        for zone in re.findall(
+            r"limit_\w+_zone [^;]+zone=kaede_public_[^;]+;", self.config
+        ):
+            self.assertIn(
+                zone.replace("$binary_remote_addr", "$http_x_forwarded_for"), edge
+            )
+        for route, policy in (
+            ("/media/public/", self.media),
+            ("~ " + self.page_pattern, self.pages),
+        ):
+            block = edge.split("location " + route + " {", 1)[1].split(
+                "\n        }", 1
+            )[0]
+            if policy is self.media:
+                self.assertIn("limit_except GET { deny all; }", block)
+            managed = directives(re.sub(r"limit_except[^{]*\{[^{}]*\}", "", block))
+            for directive in policy:
+                if directive[0] in {
+                    "limit_conn",
+                    "limit_req",
+                    "client_max_body_size",
+                    "proxy_buffering",
+                    "proxy_max_temp_file_size",
+                    "proxy_cache",
+                    "send_timeout",
+                }:
+                    self.assertIn(directive, managed)
+            # A per-location header would discard the authenticated parent headers.
+            self.assertNotIn("proxy_set_header", [item[0] for item in managed])
+            self.assertIn(["proxy_pass", "$internal"], managed)
+
     def test_page_limits_do_not_cover_signed_in_routes(self) -> None:
         for path in ("/discover", "/communities/a", "/api/v1/public/reports"):
             self.assertIsNotNone(re.search(self.page_pattern, path))
