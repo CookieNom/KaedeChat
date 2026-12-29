@@ -48,6 +48,10 @@ OUTBOUND_FEDERATION_LIMITER = anyio.CapacityLimiter(4)
 OUTBOUND_FEDERATION_REQUEST_LIMITER = anyio.CapacityLimiter(4)
 
 
+class FederationRequestBusy(FederationNetworkError):
+    """The local interactive request budget is full. No peer was contacted."""
+
+
 class UnsupportedFederationCapability(FederationNetworkError):
     """The authenticated destination does not advertise a required operation."""
 
@@ -135,7 +139,7 @@ async def signed_request(
     try:
         OUTBOUND_FEDERATION_REQUEST_LIMITER.acquire_nowait()
     except WouldBlock as exc:
-        raise FederationNetworkError("outbound federation is busy; retry shortly") from exc
+        raise FederationRequestBusy("outbound federation is busy; retry shortly") from exc
     try:
         with anyio.fail_after(request_timeout):
             base, client, target, body, headers = await _prepare_signed_request(

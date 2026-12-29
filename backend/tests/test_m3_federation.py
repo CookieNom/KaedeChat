@@ -50,6 +50,7 @@ from app.db.models import Channel, FederationEvent, FederationOutbox, Instance, 
 from app.federation.client import (
     OUTBOUND_FEDERATION_LIMITER,
     OUTBOUND_FEDERATION_REQUEST_LIMITER,
+    FederationRequestBusy,
     _prepare_signed_request,
     signed_request,
     silence_blocks_path,
@@ -648,7 +649,7 @@ async def test_outbound_federation_capacity_fails_before_touching_database() -> 
         OUTBOUND_FEDERATION_REQUEST_LIMITER.acquire_on_behalf_of_nowait(borrower)
     session = SimpleNamespace(get=AsyncMock(), scalar=AsyncMock())
     try:
-        with pytest.raises(FederationNetworkError, match="busy"):
+        with pytest.raises(FederationRequestBusy, match="busy"):
             await signed_request(
                 cast(Any, session),
                 settings(),

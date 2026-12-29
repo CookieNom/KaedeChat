@@ -1726,6 +1726,19 @@ async def test_interactive_history_authority_opt_in_and_revocation(
                 session, reader, guild, channel, actor, local, anchor, None, None, 3
             )
             assert partial[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+            for failure, delay, reason in (
+                (guild_pages.FederationRequestBusy(), 1000, "local_busy"),
+                (guild_pages.FederationNetworkError(), 2000, None),
+            ):
+                request.side_effect = failure
+                with pytest.raises(HTTPException) as unavailable:
+                    await guild_pages.read_gap(
+                        session, reader, guild, channel, actor, [], anchor, None, None, 3
+                    )
+                assert unavailable.value.status_code == 503
+                assert unavailable.value.detail["retry_after_ms"] == delay
+                assert unavailable.value.detail.get("reason") == reason
+            request.side_effect = None
             for body in (b'{"code":"CHANNEL_NOT_FOUND"}', b"not json"):
                 request.return_value = httpx.Response(404, content=body)
                 with pytest.raises(HTTPException) as denied:

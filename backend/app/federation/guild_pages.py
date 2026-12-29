@@ -24,7 +24,7 @@ from app.core.permissions import Permission
 from app.core.settings import Settings
 from app.core.types import MAX_SNOWFLAKE, EntityRef
 from app.db.models import Channel, E2EEControlRecord, Guild, Message, User
-from app.federation.client import signed_request
+from app.federation.client import FederationRequestBusy, signed_request
 from app.federation.dm_history import history_media_path
 from app.federation.history import _validate_history_message
 from app.federation.network import (
@@ -487,7 +487,8 @@ async def read_gap(
     )
     sequence = guild.last_event_seq
     response = None
-    with contextlib.suppress(FederationNetworkError):
+    busy = False
+    try:
         response = await signed_request(
             session,
             settings,
@@ -500,6 +501,10 @@ async def read_gap(
             required_capability=CAPABILITY,
             guild_context=True,
         )
+    except FederationRequestBusy:
+        busy = True
+    except FederationNetworkError:
+        pass
     # No room lock is held across the network. Refresh permissions and fail closed
     # if local events (including edits and deletes) raced the request.
     from app.federation.terminal_rooms import lock_terminal_room
@@ -525,6 +530,10 @@ async def read_gap(
     await page.authorize(session, settings, actor)
     if live.last_event_seq != sequence:
         raise HTTPException(503, detail={"code": UNAVAILABLE, "retry_after_ms": 500})
+    if busy and not local:
+        raise HTTPException(
+            503, detail={"code": UNAVAILABLE, "reason": "local_busy", "retry_after_ms": 1000}
+        )
     if response is None or response.status_code != 200:
         if (
             renew

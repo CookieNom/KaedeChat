@@ -105,16 +105,23 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 f"{path}/remote-history-reads", params={"enabled": "true"}, headers=alice
             )
         )
+        readers = [bob]
+        if mode == "proxy":
+            for i in range(7):
+                name = "reader" + secrets.token_hex(4)
+                await seed_user(BETA_DATABASE_URL, "beta.localhost", 9_000_000_010_000 + i, name)
+                readers.append(await login(beta, name, "beta.localhost"))
         invite = await request(
             await alpha.post(
                 f"/api/v1/guilds/{scope}/invites",
                 headers=alice,
-                json={"channel_id": channel["id"], "max_uses": 1},
+                json={"channel_id": channel["id"], "max_uses": len(readers)},
             )
         )
-        await request(
-            await beta.post(f"/api/v1/invites/{invite['code']}@alpha.localhost", headers=bob)
-        )
+        for reader in readers:
+            await request(
+                await beta.post(f"/api/v1/invites/{invite['code']}@alpha.localhost", headers=reader)
+            )
         print("joined", flush=True)
         marker = secrets.token_hex(16)
 
@@ -318,22 +325,41 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 )
                 await s.commit()
 
-            async def read() -> tuple[int, list[dict[str, Any]]]:
+            async def read(headers: dict[str, str]) -> tuple[int, int, int, str]:
                 start = time.perf_counter()
-                response = await beta.get(path + "/messages", headers=bob)
-                retried = response.status_code == 503
-                if retried:
-                    await asyncio.sleep(2)
-                    response = await beta.get(path + "/messages", headers=bob)
+                response = await beta.get(path + "/messages", headers=headers)
+                first_ms = round((time.perf_counter() - start) * 1000)
+                status = response.status_code
+                if status == 503:
+                    error = response.json()
+                    require(
+                        error.get("code") == UNAVAILABLE
+                        and error.get("reason") == "local_busy"
+                        and error.get("retry_after_ms") == 1000,
+                        "unexpected proxy outage during concurrent reads",
+                    )
+                    await asyncio.sleep(error["retry_after_ms"] / 1000)
+                    response = await beta.get(path + "/messages", headers=headers)
                 messages = await request(response)
                 require(all(m.get("history_transient") for m in messages), "not transient")
-                return round((time.perf_counter() - start) * 1000), messages
+                require({m["id"] for m in messages} >= set(sent_ids), "missing proxy history")
+                media = next(m for m in messages if m["id"] == first["id"])["attachments"][0]
+                return (
+                    first_ms,
+                    status,
+                    round((time.perf_counter() - start) * 1000),
+                    media["history_media_url"],
+                )
 
-            concurrent = await asyncio.gather(*(read() for _ in range(8)))
-            print("proxy concurrent ms", [m[0] for m in concurrent], flush=True)
-            media = next(m for m in concurrent[0][1] if m["id"] == first["id"])["attachments"][0][
-                "history_media_url"
-            ]
+            concurrent = await asyncio.gather(*(read(reader) for reader in readers))
+            print(
+                "proxy readers (first ms, status, total ms)",
+                [m[:3] for m in concurrent],
+                "local busy retries",
+                sum(m[1] == 503 for m in concurrent),
+                flush=True,
+            )
+            media = concurrent[0][3]
             response = await beta.get(media, headers=bob)
             print("proxy media", response.status_code, len(response.content), flush=True)
             require(
