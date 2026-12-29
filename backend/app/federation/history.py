@@ -60,6 +60,7 @@ from app.db.models import (
     PollVote,
     Reaction,
     ReadState,
+    RemoteMediaCache,
     TerminalRoomDeletion,
     User,
 )
@@ -1066,6 +1067,7 @@ async def purge_ineligible_federated_history(
     purged_message = aliased(Message)
     purged_refs_query = (
         select(purged_message.id, purged_message.origin_domain)
+        .correlate(None)
         .join(
             FederatedHistoryMessage,
             (FederatedHistoryMessage.message_id == purged_message.id)
@@ -1092,44 +1094,22 @@ async def purge_ineligible_federated_history(
             ),
         )
     )
-    affected_channel_refs = list(
-        (
-            await session.execute(
-                select(
-                    purged_message.channel_id,
-                    purged_message.channel_domain,
-                )
-                .join(
-                    FederatedHistoryMessage,
-                    (FederatedHistoryMessage.message_id == purged_message.id)
-                    & (FederatedHistoryMessage.message_domain == purged_message.origin_domain),
-                )
-                .join(
-                    Channel,
-                    (Channel.id == purged_message.channel_id)
-                    & (Channel.origin_domain == purged_message.channel_domain),
-                )
-                .where(
-                    Channel.guild_id == guild.id,
-                    Channel.guild_domain == guild.origin_domain,
-                    tuple_(
-                        purged_message.channel_id,
-                        purged_message.channel_domain,
-                    ).not_in(retained_channels),
-                    ~exists(
-                        select(Attachment.id).where(
-                            Attachment.message_id == purged_message.id,
-                            Attachment.message_domain == purged_message.origin_domain,
-                            Attachment.origin_domain == settings.domain,
-                        )
-                    ),
-                )
-                .distinct()
-            )
-        ).tuples()
-    )
     removed = 0
-    if affected_channel_refs:
+    if await session.scalar(select(purged_refs_query.exists())):
+        # Mark every cached variant before the message cascade removes
+        # its attachment metadata. The media worker retries object deletion.
+        attachment_refs = select(Attachment.id, Attachment.origin_domain).where(
+            tuple_(Attachment.message_id, Attachment.message_domain).in_(purged_refs_query)
+        )
+        await session.execute(
+            update(RemoteMediaCache)
+            .where(
+                tuple_(RemoteMediaCache.attachment_id, RemoteMediaCache.origin_domain).in_(
+                    attachment_refs
+                )
+            )
+            .values(expires_at=func.least(RemoteMediaCache.expires_at, func.now()))
+        )
         await session.execute(
             update(Message)
             .where(
@@ -1139,55 +1119,47 @@ async def purge_ineligible_federated_history(
             )
             .values(referenced_message_id=None, referenced_message_domain=None)
         )
+        # Guild read cursors must point to an existing message in this
+        # channel. Keep the nearest surviving predecessor, never a newer row.
+        surviving = (
+            select(Message.id, Message.origin_domain)
+            .where(tuple_(Message.id, Message.origin_domain).not_in(purged_refs_query))
+            .order_by(Message.id.desc(), Message.origin_domain.desc())
+            .limit(1)
+        )
+        read_cursor = tuple_(ReadState.last_message_id, ReadState.last_message_domain)
+        predecessor = surviving.where(
+            Message.channel_id == ReadState.channel_id,
+            Message.channel_domain == ReadState.channel_domain,
+            tuple_(Message.id, Message.origin_domain) < read_cursor,
+        ).correlate(ReadState)
         await session.execute(
             update(ReadState)
-            .where(
-                tuple_(ReadState.last_message_id, ReadState.last_message_domain).in_(
-                    purged_refs_query
-                )
-            )
-            .values(last_message_id=None, last_message_domain=None)
+            .where(read_cursor.in_(purged_refs_query))
+            .values({read_cursor: predecessor.scalar_subquery()})
+            .execution_options(synchronize_session=False)
         )
-        for channel_id, channel_domain in affected_channel_refs:
-            affected_channel = await session.get(Channel, (channel_id, channel_domain))
-            if (
-                affected_channel is None
-                or affected_channel.last_message_id is None
-                or affected_channel.last_message_domain is None
-            ):
-                continue
-            cursor_is_imported = await session.get(
-                FederatedHistoryMessage,
-                (
-                    affected_channel.last_message_id,
-                    affected_channel.last_message_domain,
-                ),
+        # Imported rows held for safety review or local attachments survive.
+        # Move only heads that actually point to a row being purged.
+        channel_cursor = tuple_(Channel.last_message_id, Channel.last_message_domain)
+        latest = surviving.where(
+            Message.channel_id == Channel.id,
+            Message.channel_domain == Channel.origin_domain,
+            Message.deleted_at.is_(None),
+        ).correlate(Channel)
+        await session.scalars(
+            update(Channel)
+            .where(
+                Channel.guild_id == guild.id,
+                Channel.guild_domain == guild.origin_domain,
+                channel_cursor.in_(purged_refs_query),
             )
-            if cursor_is_imported is None:
-                continue
-            replacement = (
-                await session.execute(
-                    select(Message.id, Message.origin_domain)
-                    .where(
-                        Message.channel_id == channel_id,
-                        Message.channel_domain == channel_domain,
-                        Message.deleted_at.is_(None),
-                        ~exists(
-                            select(FederatedHistoryMessage.message_id).where(
-                                FederatedHistoryMessage.message_id == Message.id,
-                                FederatedHistoryMessage.message_domain == Message.origin_domain,
-                            )
-                        ),
-                    )
-                    .order_by(Message.id.desc(), Message.origin_domain.desc())
-                    .limit(1)
-                )
-            ).one_or_none()
-            affected_channel.last_message_id = replacement[0] if replacement is not None else None
-            affected_channel.last_message_domain = (
-                replacement[1] if replacement is not None else None
+            .values(
+                {channel_cursor: latest.scalar_subquery(), Channel.updated_at: Channel.updated_at}
             )
-        await session.flush()
+            .returning(Channel)
+            .execution_options(synchronize_session=False, populate_existing=True)
+        )
         deleted = await session.execute(
             delete(Message).where(tuple_(Message.id, Message.origin_domain).in_(purged_refs_query))
         )

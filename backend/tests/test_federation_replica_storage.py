@@ -2003,3 +2003,66 @@ async def test_history_sweeps_pass_persistent_candidates_and_wrap(
             cursor.delete.assert_awaited_once_with("position")
             cursor.get.return_value = None
             assert await page() == [42]
+
+
+@pytest.mark.asyncio
+async def test_history_revocation_repairs_only_purged_cursors_and_expires_media(
+    postgres_schema, migrate_to
+):
+    from sqlalchemy import text
+
+    from app.db.models import Channel
+    from app.federation.history import purge_ineligible_federated_history
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    # 107 has a local attachment, 109 is held for safety review. Both
+    # survive even though other imports from the same channel must go.
+    for statement in (
+        "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain,joined_at) "
+        "VALUES (42,'remote.example',99,'remote.example',now())",
+        "INSERT INTO federated_history_messages "
+        "(message_id,message_domain,export_id,export_domain) "
+        "SELECT id,origin_domain,1,origin_domain FROM messages WHERE id>=107",
+        "UPDATE messages SET safety_state='pending_review' WHERE id=109",
+        "INSERT INTO users (id,origin_domain,username,is_local,account_type) "
+        "VALUES (8,'local.example','second',true,'bot')",
+        "UPDATE channels SET updated_at='2026-01-01' WHERE id=10",
+        "INSERT INTO read_states(user_id,user_domain,channel_id,channel_domain,"
+        "last_message_id,last_message_domain,read_version) VALUES "
+        "(7,'local.example',10,'remote.example',108,'remote.example',3),"
+        "(8,'local.example',10,'remote.example',100,'remote.example',4)",
+        "INSERT INTO remote_media_cache(origin_domain,attachment_id,variant,object_key,size,"
+        "expires_at) VALUES ('remote.example',2,'original','original',1,now()+interval '1 day'),"
+        "('remote.example',2,'preview','preview',1,now()+interval '1 day'),"
+        "('remote.example',3,'original','other',1,now()+interval '1 day')",
+    ):
+        await postgres_schema.execute(text(statement))
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        guild = await session.get(Guild, (42, "remote.example"))
+        channel = await session.get(Channel, (10, "remote.example"))
+        assert channel.last_message_id == 110
+        authority_version = channel.updated_at
+        local = quota_settings().model_copy(update={"domain": "local.example"})
+        assert await purge_ineligible_federated_history(session, local, guild) == 3
+        await session.execute(text("SET CONSTRAINTS ALL IMMEDIATE"))
+        assert (
+            await session.execute(
+                text(
+                    "SELECT last_message_id,last_message_domain,read_version "
+                    "FROM read_states ORDER BY user_id"
+                )
+            )
+        ).all() == [(107, "remote.example", 3), (None, None, 4)]
+        assert channel.last_message_id == 109 and channel.updated_at == authority_version
+        assert await session.scalar(text("SELECT last_message_id FROM channels WHERE id=10")) == 109
+        assert await session.scalar(text("SELECT message_id FROM attachments WHERE id=1")) == 107
+        assert (
+            await session.scalars(
+                text(
+                    "SELECT object_key FROM remote_media_cache WHERE expires_at<=now() "
+                    "ORDER BY object_key"
+                )
+            )
+        ).all() == ["original", "preview"]
+        assert await purge_ineligible_federated_history(session, local, guild) == 0
+        assert await session.scalar(text("SELECT last_message_id FROM channels WHERE id=10")) == 109
