@@ -276,6 +276,15 @@ connection['generation'] = generation
 redis.call('SET', KEYS[1], tostring(generation), 'EX', tonumber(ARGV[6]))
 redis.call('SET', KEYS[2], cjson.encode(connection), 'EX', tonumber(ARGV[6]))
 redis.call('HSET', KEYS[3], ARGV[2], cjson.encode(incoming))
+-- Desktop closes the old transport on a Stage grant change. Its leave may
+-- remove occupancy before the replacement token is requested.
+if incoming['client_kind'] == 'desktop' and incoming['participant_metadata']['stage'] == true then
+  redis.call('SET', KEYS[5], cjson.encode({
+    connection_id = ARGV[3], generation = generation,
+    suppressed = incoming['suppressed'],
+    request_to_speak_timestamp = incoming['request_to_speak_timestamp']
+  }), 'EX', 30)
+end
 redis.call('SET', KEYS[4], ARGV[7], 'EX', 300)
 return generation
 """
@@ -305,7 +314,16 @@ if raw then
     if (current['bot_lineage'] or '') ~= ARGV[10] then
       return {0, tostring(current['generation']), current['room'], 'another worker'}
     end
-    redis.call('EXPIRE', KEYS[1], tonumber(ARGV[6]))
+    -- A Stage restart reuses the desktop connection ID. Fence its old leave
+    -- once, while keeping a retry of the new token request idempotent.
+    if ARGV[14] ~= '' and current['client_kind'] == 'desktop'
+        and tostring(current['generation']) == ARGV[14]
+        and redis.call('GET', KEYS[2]) == ARGV[14] then
+      current['generation'] = redis.call('INCR', KEYS[2])
+      redis.call('SET', KEYS[1], cjson.encode(current), 'EX', tonumber(ARGV[6]))
+    else
+      redis.call('EXPIRE', KEYS[1], tonumber(ARGV[6]))
+    end
     return {1, tostring(current['generation']), '', ''}
   end
   -- A replacement must still own this exact room when the claim commits.
@@ -577,6 +595,7 @@ class Occupant:
     server_mute: bool = False
     server_deaf: bool = False
     suppressed: bool = False
+    stage_invitation_id: str | None = None
     request_to_speak_timestamp: str | None = None
     can_speak: bool = False
     can_stream: bool = False
@@ -616,6 +635,11 @@ def occupant_from_metadata(
         server_mute=bool(metadata["server_mute"]),
         server_deaf=bool(metadata["server_deaf"]),
         suppressed=bool(metadata.get("suppressed", False)),
+        stage_invitation_id=(
+            str(metadata["stage_invitation_id"])
+            if metadata.get("stage_invitation_id") is not None
+            else None
+        ),
         request_to_speak_timestamp=(
             str(metadata["request_to_speak_timestamp"])
             if metadata.get("request_to_speak_timestamp") is not None
@@ -651,6 +675,7 @@ def public_occupant_state(occupant: Occupant) -> dict[str, object]:
         "server_mute": occupant.server_mute,
         "server_deaf": occupant.server_deaf,
         "suppressed": occupant.suppressed,
+        "stage_invitation_id": occupant.stage_invitation_id,
         "request_to_speak_timestamp": occupant.request_to_speak_timestamp,
         "can_speak": occupant.can_speak,
         "can_stream": occupant.can_stream,
@@ -721,6 +746,10 @@ def room_state_key(kind: str, authority_domain: str, room: str) -> str:
 
 def generation_key(authority_domain: str, room: str, identity: str) -> str:
     return f"{room_state_key('generation', authority_domain, room)}:{identity}"
+
+
+def stage_restart_key(authority_domain: str, room: str, identity: str) -> str:
+    return f"{room_state_key('stage-restart', authority_domain, room)}:{identity}"
 
 
 def legacy_voice_connection_key(authority_domain: str, identity: str) -> str:
@@ -877,6 +906,7 @@ async def claim_voice_connection(
     takeover: bool,
     previous_connection_id: str | None = None,
     recovery_generation: int | None = None,
+    stage_restart_generation: int | None = None,
     bot_lineage: Mapping[str, object] | None = None,
 ) -> tuple[bool, int, str, str]:
     authority = _authority(authority_domain)
@@ -918,6 +948,7 @@ async def claim_voice_connection(
             index_member,
             previous_connection_id or "",
             str(recovery_generation) if recovery_generation is not None else "",
+            str(stage_restart_generation) if stage_restart_generation is not None else "",
         ),
     )
     if not isinstance(result, (list, tuple)) or len(result) != 4:
@@ -1516,11 +1547,12 @@ async def rotate_occupant_grant(
         Awaitable[object],
         redis.eval(
             ROTATE_OCCUPANT_GRANT_LUA,
-            4,
+            5,
             generation_key(authority_domain, occupant.room, occupant.identity),
             connection_key,
             room_state_key("occupancy", authority_domain, occupant.room),
             room_state_key("heartbeat", authority_domain, occupant.room),
+            stage_restart_key(authority_domain, occupant.room, occupant.identity),
             str(expected_generation),
             occupant.identity,
             occupant.connection_id,

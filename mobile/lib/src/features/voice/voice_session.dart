@@ -2384,6 +2384,34 @@ final class VoiceSession extends ChangeNotifier {
     await refreshOccupancy();
   }
 
+  String? get stageInvitationId {
+    final identity = _room?.localParticipant?.identity;
+    if (!connected || _channel?.type != ChannelType.stage || identity == null) {
+      return null;
+    }
+    final state = occupant(identity);
+    final id = state?['stage_invitation_id'];
+    return state?['suppressed'] == true && id is String ? id : null;
+  }
+
+  Future<void> respondToStageInvitation(
+    EntityRef guild,
+    String invitation, {
+    required bool accept,
+  }) async {
+    final target = _channel;
+    if (target == null || invitation != stageInvitationId) return;
+    await _repository.updateMyStageVoiceState(
+      guild,
+      <String, Object?>{
+        'channel_id': target.ref.wire,
+        'stage_invitation_id': invitation,
+        'invitation_response': accept ? 'accept' : 'decline',
+      },
+    );
+    await refreshOccupancy();
+  }
+
   Future<void> requestToSpeak(EntityRef guild,
       {required bool requested}) async {
     await _repository.updateMyStageVoiceState(

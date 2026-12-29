@@ -296,6 +296,8 @@ class CurrentUserVoiceStateUpdate(StrictVoiceModel):
 
     channel_id: EntityRef | None = None
     suppress: bool | None = None
+    stage_invitation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
+    invitation_response: Literal["accept", "decline"] | None = None
     request_to_speak_timestamp: str | None = None
 
     @field_validator("request_to_speak_timestamp")
@@ -306,6 +308,11 @@ class CurrentUserVoiceStateUpdate(StrictVoiceModel):
     @model_validator(mode="after")
     def has_stage_change(self) -> CurrentUserVoiceStateUpdate:
         changed = self.model_fields_set - {"channel_id"}
+        reply = {"stage_invitation_id", "invitation_response"}
+        if changed & reply and (
+            changed != reply or not self.stage_invitation_id or not self.invitation_response
+        ):
+            raise ValueError("respond to one Stage invitation without other voice changes")
         if not changed:
             raise ValueError("at least one voice-state field is required")
         if "suppress" in changed and self.suppress is None:
@@ -432,6 +439,7 @@ class VoiceOccupantState(StrictVoiceModel):
     server_mute: bool = False
     server_deaf: bool = False
     suppressed: bool = False
+    stage_invitation_id: str | None = Field(default=None, pattern=r"^[a-f0-9]{32}$")
     request_to_speak_timestamp: str | None = None
     can_speak: bool = False
     can_stream: bool = False

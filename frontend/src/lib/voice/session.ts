@@ -511,6 +511,9 @@ export class VoiceSession extends EventTarget {
   connecting = false;
   encrypted: boolean | null = null;
   microphone = false;
+  // Only an explicit browser mute survives room teardown. Permission and PTT
+  // changes can also close the microphone without changing this choice.
+  browserSelfMuted = false;
   deafened = false;
   camera = false;
   cameraAvailable = false;
@@ -947,7 +950,11 @@ export class VoiceSession extends EventTarget {
 
       const micStartedAt = performance.now();
       const openMic =
-        grant.can_speak && grant.can_use_vad && !audio?.deafened && (audio?.microphone ?? true);
+        grant.can_speak &&
+        grant.can_use_vad &&
+        !this.browserSelfMuted &&
+        !audio?.deafened &&
+        (audio?.microphone ?? true);
       if (openMic) {
         if (generation !== this.#connectGeneration) return;
         await candidate.localParticipant.setMicrophoneEnabled(true);
@@ -1008,7 +1015,7 @@ export class VoiceSession extends EventTarget {
       this.moveSessionId = grant.move_session_id ?? null;
       this.microphone = openMic;
       this.deafened = audio?.deafened ?? false;
-      if (audio && !openMic) {
+      if ((audio || this.browserSelfMuted) && !openMic) {
         this.#setBrowserDeafened(this.deafened);
         void this.#publishVoiceState({ self_mute: true, self_deaf: this.deafened }).catch(
           () => undefined
@@ -1312,6 +1319,9 @@ export class VoiceSession extends EventTarget {
         }
         return;
       }
+      // A disconnect can race the SDK call. Remember mute immediately, but
+      // clear it only after a successful unmute on the current connection.
+      if (nextMuted) this.browserSelfMuted = true;
       try {
         await room.localParticipant.setMicrophoneEnabled(!nextMuted);
       } catch (caught) {
@@ -1327,6 +1337,7 @@ export class VoiceSession extends EventTarget {
         await closeStaleCapture();
         return;
       }
+      if (!nextMuted) this.browserSelfMuted = false;
       this.microphone = !nextMuted;
       if (!nextMuted && wasDeafened) this.#setBrowserDeafened(false);
       this.deafened = nextDeafened;

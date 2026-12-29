@@ -335,6 +335,10 @@ const chatMarkdown = new Marked({
   ]
 });
 
+export function previewTokens(content: string) {
+  return chatMarkdown.Lexer.lexInline(visibleMessageText(content, '•••'), chatMarkdown.defaults);
+}
+
 function sanitizedMessageTemplate(content: string): HTMLTemplateElement {
   const parsed = chatMarkdown.parse(chatSpoilers(content), { async: false });
   const sanitized = DOMPurify.sanitize(parsed, {

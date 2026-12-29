@@ -41,6 +41,7 @@ from app.auth.tokens import AccessGrant
 from app.chat.guild_revision import federation_channel_state, guild_mutation_signer
 from app.chat.payloads import channel_payload, thread_source_starter_payload
 from app.chat.schemas import ChannelCreate, DefaultReactionEmoji, ForumTag, MessageCreate
+from app.core.federation import canonical_json
 from app.core.permissions import Permission
 from app.core.settings import Settings
 from app.core.types import EntityRef
@@ -815,6 +816,9 @@ def test_thread_cursor_round_trip_fences_sort_and_archive_modes() -> None:
 def test_thread_and_forum_channel_payloads_match_wire_shape() -> None:
     rendered_thread = channel_payload(channel(flags=THREAD_FLAG_PINNED))
     assert rendered_thread["flags"] == THREAD_FLAG_PINNED
+    assert rendered_thread["applied_tags"] == rendered_thread["applied_tag_ids"] == []
+    # A source message update embeds the thread in the signed guild event.
+    canonical_json({"message": {"thread": rendered_thread}, "thread_attached": True})
     assert rendered_thread["thread_metadata"] == {
         "archived": False,
         "auto_archive_duration": 1440,

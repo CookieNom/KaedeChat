@@ -70,6 +70,7 @@ describe('adaptive video wire and sustained stats evidence', () => {
 import { vi } from 'vitest';
 import {
   LocalVideoTrack,
+  RemoteTrackPublication,
   Track,
   type LocalTrackPublication,
   type Room,
@@ -414,6 +415,77 @@ it("accepts the publisher's compatible fallback instead of returning a strugglin
   expect(av1.setSubscribed).toHaveBeenLastCalledWith(false);
   await controller.stop();
 });
+
+it.each(['missing', 'attached', 'camera', 'hidden'] as const)(
+  'recovers a stalled native screen subscription (%s)',
+  async (scenario) => {
+    vi.useFakeTimers();
+    vi.stubGlobal('RTCRtpReceiver', {
+      getCapabilities: () => ({ codecs: [{ mimeType: 'video/VP8' }, { mimeType: 'video/AV1' }] })
+    });
+    const source = scenario === 'camera' ? Track.Source.Camera : Track.Source.ScreenShare;
+    const publication = (codec: string) =>
+      new RemoteTrackPublication(
+        Track.Kind.Video,
+        {
+          name: `kaede.video.v1:${source}:${codec}`,
+          sid: `TR_${codec}`,
+          source: Track.sourceToProto(source),
+          mimeType: `video/${codec}`,
+          width: 1280,
+          height: 720,
+          encryption: 1,
+          muted: false
+        } as ConstructorParameters<typeof RemoteTrackPublication>[1],
+        false
+      );
+    const vp8 = publication('vp8');
+    const av1 = publication('av1');
+    const tracks = new Map([vp8, av1].map((p) => [p.trackSid, p]));
+    const peer = { identity: 'native', trackPublications: tracks, videoTrackPublications: tracks };
+    const publishData = vi.fn((_bytes: Uint8Array) => Promise.resolve());
+    const controller = new AdaptiveVideoController({
+      on: vi.fn(),
+      off: vi.fn(),
+      isE2EEEnabled: true,
+      remoteParticipants: new Map([[peer.identity, peer]]),
+      localParticipant: { identity: 'viewer', publishData }
+    } as unknown as Room);
+    try {
+      controller.start();
+      expect(av1.isDesired).toBe(true);
+      expect(vp8.isDesired).toBe(false);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(av1.isDesired).toBe(true);
+      if (scenario === 'attached')
+        Object.assign(av1, { track: { getRTCStatsReport: async () => new Map() } });
+      if (scenario === 'hidden') {
+        const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(24000);
+        visibility.mockRestore();
+        document.dispatchEvent(new Event('visibilitychange'));
+        await vi.advanceTimersByTimeAsync(2000);
+      } else {
+        await vi.advanceTimersByTimeAsync(2000);
+        if (scenario === 'missing') {
+          expect(vp8.isDesired).toBe(true);
+          Object.assign(vp8, { track: { getRTCStatsReport: async () => new Map() } });
+        }
+        await vi.advanceTimersByTimeAsync(24000);
+      }
+      expect(vp8.isDesired).toBe(scenario === 'missing');
+      expect(av1.isDesired).toBe(scenario !== 'missing');
+      if (scenario === 'missing') expect(controller.isVisible(vp8)).toBe(true);
+      const hint = JSON.parse(new TextDecoder().decode(publishData.mock.calls.at(-1)![0]));
+      expect(hint.demand).toEqual(scenario === 'missing' ? { 'native/screen_share': 'vp8' } : {});
+    } finally {
+      await controller.stop();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  }
+);
 
 it('unsubscribes hidden video, retains audio, and resumes after visibility changes', async () => {
   const audio = { kind: Track.Kind.Audio, trackSid: 'audio', setSubscribed: vi.fn() };

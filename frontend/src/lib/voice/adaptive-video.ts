@@ -261,6 +261,7 @@ export class AdaptiveVideoController {
   /** Receiver demands derived from local decode capability; recovery never clears them. */
   private capabilityDemand = new Set<string>();
   private message: VideoMessage = { v: 1, codecs: ['vp8'], demand: {}, health: {} };
+  private pendingScreens = new Map<string, number>();
   private selected = new Set<string>();
   private timer?: ReturnType<typeof setInterval>;
   private pending: Promise<unknown> = Promise.resolve();
@@ -308,6 +309,7 @@ export class AdaptiveVideoController {
     this.audienceChanged();
   };
   private reconnected = () => {
+    this.pendingScreens.clear();
     this.peers.clear();
     this.seen.clear();
     this.audienceChanged();
@@ -991,6 +993,7 @@ export class AdaptiveVideoController {
   }
 
   private selectSubscriptions(): void {
+    const pendingScreens = new Map<string, number>();
     this.selected.clear();
     const activeSources = new Set<string>();
     const h264Allowed = this.h264Allowed();
@@ -1047,7 +1050,7 @@ export class AdaptiveVideoController {
           this.requestFallback(key);
           this.capabilityDemand.add(key);
         }
-        if (premium && !this.receiverEvidence.has(key)) premium.setVideoFPS(30);
+        if (premium?.track && !this.receiverEvidence.has(key)) premium.setVideoFPS(30);
         // Backoff applies to the failing codec; another proven premium can still play.
         const compatible = managed.filter(
           (p) =>
@@ -1070,12 +1073,25 @@ export class AdaptiveVideoController {
           compatible[0];
         if (selected) {
           this.selected.add(selected.trackSid);
+          if (
+            source === Track.Source.ScreenShare &&
+            !selected.track &&
+            !selected.isMuted &&
+            isPremiumCodec(managedCodec(selected)) &&
+            (codecs.includes('vp8') || codecs.includes('h264'))
+          ) {
+            pendingScreens.set(
+              selected.trackSid,
+              this.pendingScreens.get(selected.trackSid) ?? Date.now()
+            );
+          }
           if ((this.receiverEvidence.get(key)?.good ?? 0) >= VIDEO_POLICY.recoverSamples)
             selected.setVideoFPS(60);
         }
         for (const p of publications) p.setSubscribed(p === selected);
       }
     }
+    this.pendingScreens = pendingScreens;
     for (const key of [...this.receiverEvidence.keys(), ...Object.keys(this.message.demand)]) {
       if (!activeSources.has(key)) {
         this.receiverEvidence.delete(key);
@@ -1316,10 +1332,24 @@ export class AdaptiveVideoController {
       }
       for (const participant of this.room.remoteParticipants.values())
         for (const publication of participant.videoTrackPublications.values()) {
-          if (!publication.track || !this.selected.has(publication.trackSid)) continue;
+          if (!this.selected.has(publication.trackSid)) continue;
           const key = `${participant.identity}/${publication.source}`;
-          const sampled = await this.sample(publication.track, publication.trackSid, true);
           const codec = managedCodec(publication);
+          if (!publication.track) {
+            // A subscription that never attaches has no RTP stats to drive fallback.
+            const since = this.pendingScreens.get(publication.trackSid);
+            if (
+              since !== undefined &&
+              !publication.isMuted &&
+              isPremiumCodec(codec) &&
+              now - since >= VIDEO_POLICY.sampleMs * VIDEO_POLICY.degradeSamples
+            ) {
+              this.requestFallback(key);
+              this.backoff.fail(`${key}/${codec}`, now);
+            }
+            continue;
+          }
+          const sampled = await this.sample(publication.track, publication.trackSid, true);
           const lostHevcHardware = codec === 'h265' && sampled.software;
           if (lostHevcHardware) {
             this.message.extendedCodecs = this.message.extendedCodecs?.filter(
@@ -1596,6 +1626,7 @@ export class AdaptiveVideoController {
     this.room.off(RoomEvent.Reconnected, this.reconnected);
     for (const source of [...this.sources.keys(), ...this.initialSources.keys()])
       await this.stopSource(source);
+    this.pendingScreens.clear();
     this.peers.clear();
     this.seen.clear();
     this.previous.clear();

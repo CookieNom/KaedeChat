@@ -3456,7 +3456,7 @@ async def _guild_bot_installation_payloads(
             ),
             "e2ee_mode": installation.e2ee_mode,
             "grant_revision": str(installation.grant_revision),
-            "installed_at": installation.installed_at.isoformat(),
+            "installed_at": installation.created_at.isoformat(),
         }
         for installation, application, bot in rows
     ]

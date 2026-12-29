@@ -301,7 +301,7 @@ async def test_authoritative_grant_computes_priority_speaking_fail_closed(
 
     grant = await authoritative_guild_token(
         session,
-        AsyncMock(),
+        AsyncMock(get=AsyncMock(return_value=None)),
         settings(),
         channel=channel,
         guild=guild,

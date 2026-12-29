@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PreviewMarkdown from './PreviewMarkdown.svelte';
   import { t } from '$lib/ui/locale';
 
   import type { Message } from '$lib/chat/types';
@@ -41,11 +42,13 @@
     <p class="starter">
       <strong>{userDisplayName(message.author)}</strong>
       <span
-        >{message.e2ee
-          ? message.e2ee_verified === true
-            ? (message.decrypted_content ?? $t('ui_message_2f77668a'))
-            : $t('ui_encrypted_message_4cc7138f')
-          : (message.content ?? $t('ui_message_2f77668a'))}</span
+        ><PreviewMarkdown
+          content={message.e2ee
+            ? message.e2ee_verified === true
+              ? (message.decrypted_content ?? $t('ui_message_2f77668a'))
+              : $t('ui_encrypted_message_4cc7138f')
+            : (message.content ?? $t('ui_message_2f77668a'))}
+        /></span
       >
     </p>
     <form

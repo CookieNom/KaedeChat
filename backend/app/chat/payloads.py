@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from copy import deepcopy
+from copy import copy, deepcopy
 from datetime import UTC, datetime
 
 from sqlalchemy import func, select
@@ -246,9 +246,9 @@ def channel_payload(channel: Channel) -> dict[str, object]:
         "default_thread_rate_limit_per_user": channel.default_thread_rate_limit_per_user,
         "available_tags": channel.available_tags,
         "applied_tag_ids": channel.applied_tag_ids,
-        # Discord calls the request field ``applied_tags``. Return both during
-        # the compatibility window; both contain IDs, never duplicate state.
-        "applied_tags": channel.applied_tag_ids,
+        # Keep the Discord alias independent. Signed message updates embed
+        # this thread payload and federation JSON rejects shared containers.
+        "applied_tags": copy(channel.applied_tag_ids),
         "default_reaction_emoji": channel.default_reaction_emoji,
         "default_sort_order": channel.default_sort_order,
         "default_forum_layout": channel.default_forum_layout,

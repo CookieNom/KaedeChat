@@ -60,15 +60,22 @@ export function directMessagePath(channel: FederatedIdentity): string {
   return resolve(`home/${encodeURIComponent(entityRef(channel))}`);
 }
 
-export function inCallSettingsPath(conversation: URL, hash: string): string {
+export function inCallSettingsPath(
+  conversation: URL,
+  hash: string,
+  scope: 'user' | 'guild' = 'user'
+): string {
   const url = new URL(conversation);
-  url.searchParams.set('settings', 'user');
+  url.searchParams.set('settings', scope);
   return url.pathname + url.search + hash;
 }
 
-export function inCallSettingsReturnPath(url: Pick<URL, 'pathname' | 'search'>): string | null {
+export function inCallSettingsReturnPath(
+  url: Pick<URL, 'pathname' | 'search'>,
+  scope: 'user' | 'guild' = 'user'
+): string | null {
   const query = new URLSearchParams(url.search);
-  if (query.get('settings') !== 'user' || url.pathname === resolve('settings')) return null;
+  if (query.get('settings') !== scope || url.pathname === resolve('settings')) return null;
   query.delete('settings');
   return url.pathname + (query.size ? `?${query}` : '');
 }

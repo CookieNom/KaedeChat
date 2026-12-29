@@ -3810,9 +3810,24 @@ Map<String, Object?> _validateRoomProposal(
   return value;
 }
 
+String _roomTargetEpoch(
+  MobilePendingRoomOperation operation,
+  Map<String, Object?> proposal,
+) {
+  if (operation.kind == 'activate') return '1';
+  final epoch =
+      _canonicalMobileUnsignedI63(proposal['target_epoch'], positive: true);
+  if (epoch == null) {
+    throw const FormatException(
+        'The encrypted-room authority returned an invalid rekey proposal.');
+  }
+  return epoch;
+}
+
 KaedeChannel _validateCommittedRoomOperation(
   Map<String, Object?> value,
   MobilePendingRoomOperation operation,
+  String expectedEpoch,
 ) {
   final controls = value['controls'];
   if (value['operation_id'] != operation.operationId ||
@@ -3872,7 +3887,7 @@ KaedeChannel _validateCommittedRoomOperation(
       channel.encryptionSuite != mlsSuite ||
       '${channel.encryptionPolicyGeneration}' != operation.policyGeneration ||
       channel.encryptionGroupId != operation.groupId ||
-      channel.encryptionEpoch != 1) {
+      '${channel.encryptionEpoch}' != expectedEpoch) {
     throw const FormatException(
       'The encrypted-room authority committed a different room policy.',
     );
@@ -5228,7 +5243,9 @@ final class MobileE2EEClient {
     String leaseToken,
   ) async {
     if (operation.phase == 'activating') {
-      return _activatePendingRoomOperation(operation, leaseToken);
+      final status = await _roomOperationStatus(operation);
+      return _activatePendingRoomOperation(operation, leaseToken,
+          _roomTargetEpoch(operation, _requiredMap(status, 'prepared')));
     }
     final channel = EntityRef.parse(operation.channelRef);
     final response = operation.kind == 'activate'
@@ -5252,6 +5269,7 @@ final class MobileE2EEClient {
     String leaseToken,
   ) async {
     _validateRoomProposal(proposal, operation);
+    final epoch = _roomTargetEpoch(operation, proposal);
     final policy = _requiredMap(proposal, 'policy');
     final groupId = _decode(policy['group_id']! as String, 32);
     final packages = <Uint8List>[];
@@ -5467,7 +5485,7 @@ final class MobileE2EEClient {
       // The merged private MLS state must be the durable account-vault state
       // to which the visible server policy is bound.
       await _persist(leaseToken);
-      return _activatePendingRoomOperation(activating, leaseToken);
+      return _activatePendingRoomOperation(activating, leaseToken, epoch);
     } finally {
       for (final bytes in packages) {
         bytes.fillRange(0, bytes.length, 0);
@@ -5487,6 +5505,7 @@ final class MobileE2EEClient {
   Future<KaedeChannel> _activatePendingRoomOperation(
     MobilePendingRoomOperation operation,
     String leaseToken,
+    String epoch,
   ) async {
     final vaultDigest = _vaultDigest;
     if (operation.phase != 'activating' ||
@@ -5503,6 +5522,7 @@ final class MobileE2EEClient {
       operationId: operation.operationId,
       deviceId: deviceId,
       generation: operation.policyGeneration!,
+      epoch: epoch,
       groupId: operation.groupId!,
       commit: operation.commit!,
       welcome: operation.welcome!,
@@ -5511,7 +5531,7 @@ final class MobileE2EEClient {
       vaultLeaseToken: leaseToken,
       rekey: operation.kind == 'rekey',
     );
-    final channel = _validateCommittedRoomOperation(response, operation);
+    final channel = _validateCommittedRoomOperation(response, operation, epoch);
     _pendingRoomOperations.remove(operation.operationId);
     await _persist(leaseToken);
     return channel;
@@ -5566,8 +5586,10 @@ final class MobileE2EEClient {
             );
             _reconciledRoomChannels[operation.channelRef] = channel;
           } else {
-            final channel =
-                await _activatePendingRoomOperation(operation, leaseToken);
+            final channel = await _activatePendingRoomOperation(
+                operation,
+                leaseToken,
+                _roomTargetEpoch(operation, _requiredMap(status, 'prepared')));
             _reconciledRoomChannels[operation.channelRef] = channel;
           }
           continue;
@@ -5578,7 +5600,8 @@ final class MobileE2EEClient {
               'The authority committed an encrypted room without its portable MLS state.',
             );
           }
-          final channel = _validateCommittedRoomOperation(committed, operation);
+          final channel = _validateCommittedRoomOperation(committed, operation,
+              _roomTargetEpoch(operation, _requiredMap(status, 'prepared')));
           _pendingRoomOperations.remove(operation.operationId);
           await _persist(leaseToken);
           _reconciledRoomChannels[operation.channelRef] = channel;

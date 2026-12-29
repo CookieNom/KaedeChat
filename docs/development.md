@@ -162,8 +162,16 @@ make hooks
 ```
 
 This sets the clone's `core.hooksPath`, so merge any custom hooks you already
-have first. The hook checks a temporary copy of the staged files and leaves
-unstaged edits alone. Depending on what changed, it runs:
+have first. If Codex is on PATH and reports an enabled `cifix` skill, the
+hook first runs `codex exec --ephemeral`. This can run local builds and tests,
+edit files, and stage verified repairs for the same commit. Codex gets write
+access to the checkout and Git directory for staging. Failed or incomplete
+verification blocks the commit. Use `SKIP_CIFIX=1 git commit` to skip only
+this step. Missing Codex, unavailable skill discovery, or a disabled or absent
+skill also skips this step.
+
+The hook then checks a temporary copy of the staged files, including any
+repairs. Depending on what changed, it runs:
 
 - Dart formatting, Rust formatting, workflow syntax, and release metadata checks.
 - Backend Ruff lint and formatting, plus `uv run --locked python -m

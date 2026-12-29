@@ -6,6 +6,8 @@ import {
   LoadFence,
   mergeMessageSnapshot,
   mergeMessageUpdate,
+  messageDeliveryFailure,
+  messageSendFailure,
   messageReferenceTarget,
   resolvedReferencedMessage,
   reconcileMessage
@@ -129,6 +131,22 @@ describe('chat completion races', () => {
     expect(failPendingMessage([optimistic], 'a')[0]).toMatchObject({
       pending: false,
       failed: true
+    });
+  });
+
+  it('shows the AutoMod author message without offering a retry', () => {
+    const code = 'MESSAGE_BLOCKED_BY_AUTO_MOD';
+    const failure = messageSendFailure(code, { message: 'QA block test' });
+    expect(messageDeliveryFailure({ code, reason: 'QA block test' })).toEqual(failure);
+    expect(failPendingMessage([message('pending-a', 'a', true)], 'a', failure)[0]).toMatchObject({
+      pending: false,
+      failed: true,
+      failure_reason: 'QA block test',
+      retryable: false
+    });
+    expect(messageDeliveryFailure({ code: 'MESSAGE_BLOCKED_BY_AUTO_MOD' })).toEqual({
+      reason: 'This message was blocked by AutoMod.',
+      retryable: false
     });
   });
 

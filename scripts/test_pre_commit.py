@@ -19,6 +19,12 @@ class PreCommitTests(unittest.TestCase):
         env = patch.dict(os.environ, {"PATH": f"{self.root / 'bin'}:{os.environ['PATH']}"})
         env.start()
         self.addCleanup(env.stop)
+        # CIFIX may run this suite inside a commit with its own index.
+        for name in self.git("rev-parse", "--local-env-vars").decode().splitlines():
+            os.environ.pop(name, None)
+        os.environ.pop("SKIP_CIFIX", None)
+        # Never launch a developer's real Codex during fixture commits.
+        self.write("bin/codex", "#!/bin/sh\nexit 1\n", executable=True)
         self.write("bin/uv", "#!/bin/sh\nexit 0\n", executable=True)
         self.git("init", "-q")
         # Disposable repos need no background writers racing TemporaryDirectory cleanup.
@@ -55,20 +61,98 @@ class PreCommitTests(unittest.TestCase):
             text=True,
         )
 
+    def install_codex(self, action, enabled=True):
+        self.write(
+            "bin/codex",
+            """#!/usr/bin/env python3
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+
+if sys.argv[1] == "app-server":
+    Path("probed").touch()
+    init = json.loads(input())
+    assert init["method"] == "initialize"
+    print(json.dumps({"id": init["id"], "result": {}}), flush=True)
+    assert json.loads(input())["method"] == "initialized"
+    query = json.loads(input())
+    assert query["method"] == "skills/list"
+    assert query["params"]["cwds"] == [os.getcwd()]
+    print(json.dumps({"method": "notification"}))
+    skills = [{"name": "other", "enabled": True}, {"name": "cifix", "enabled": %r}]
+    data = [{"cwd": os.getcwd(), "skills": skills}]
+    print(json.dumps({"id": query["id"], "result": {"data": data}}), flush=True)
+    sys.exit()
+assert sys.argv[1:3] == ["exec", "--ephemeral"]
+assert "$cifix" in sys.argv[-1] and "pre-commit" in sys.argv[-1]
+assert os.environ["SKIP_CIFIX"] == "1"
+report = Path(sys.argv[sys.argv.index("--output-last-message") + 1])
+%s
+tree = subprocess.check_output(["git", "write-tree"], text=True)
+report.write_text("CIFIX_PASS " + tree)
+"""
+            % (enabled, action),
+            executable=True,
+        )
+
+    def test_cifix_repairs_are_checked_and_included_in_original_commit(self):
+        self.install_codex("""
+subprocess.run(["git", "hook", "run", "pre-commit"], check=True)
+Path("backend/fixed.py").write_text("fixed")
+subprocess.run(["git", "add", "backend/fixed.py"], check=True)
+""")
+        self.write("README.md", "staged")
+        self.git("add", "README.md")
+        self.write("README.md", "local")
+        self.write(
+            "backend/.venv/bin/ruff",
+            '#!/bin/sh\necho "checking $(cat fixed.py)"\n',
+            executable=True,
+        )
+        result = self.commit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("checking fixed", result.stderr)
+        self.assertEqual(self.git("show", "HEAD:backend/fixed.py"), b"fixed")
+        self.assertEqual(self.git("show", "HEAD:README.md"), b"staged")
+        self.assertEqual((self.root / "README.md").read_text(), "local")
+
+    def test_cifix_requires_success_for_current_index(self):
+        for action in (
+            "sys.exit(1)",
+            'report.write_text("CIFIX_FAIL"); sys.exit()',
+            'report.write_text("CIFIX_PASS stale"); sys.exit()',
+        ):
+            with self.subTest(action=action):
+                self.install_codex(action)
+                result = self.commit()
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn("CIFIX did not", result.stderr)
+
+    def test_disabled_cifix_skips_exec(self):
+        self.install_codex("sys.exit(1)", enabled=False)
+        result = self.commit()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue((self.root / "probed").exists())
+
     def test_docs_need_no_component_tools(self):
         self.write("README.md", "Documentation only.\n")
         self.git("add", "README.md")
         result = self.commit()
         self.assertEqual(result.returncode, 0, result.stderr)
 
-    def test_missing_tool_blocks_commit(self):
+    def test_skip_cifix_still_blocks_on_missing_tool(self):
+        self.install_codex("sys.exit(1)")
+        os.environ["SKIP_CIFIX"] = "1"
         self.write("backend/example.py", "x = 1\n")
         self.git("add", "backend")
         result = self.commit()
         self.assertNotEqual(result.returncode, 0)
+        self.assertFalse((self.root / "probed").exists())
         self.assertIn("uv sync --locked", result.stderr)
 
-    def test_dart_format_failure_blocks_commit(self):
+    def test_dart_format_checks_staged_files_and_retries_missing_packages(self):
         self.write(".github/scripts/check-release-inputs.py", "pass\n")
         self.write("mobile/.fvmrc", '{"flutter": "3.41.4"}')
         self.write("mobile/pubspec.yaml", "staged manifest")
@@ -80,8 +164,16 @@ class PreCommitTests(unittest.TestCase):
             """#!/usr/bin/env python3
 from pathlib import Path
 import sys
-assert sys.argv[1:] == ["pub", "get", "--offline", "--enforce-lockfile"]
-assert Path("pubspec.yaml").read_text() == "staged manifest"
+manifest = Path("pubspec.yaml").read_text()
+assert manifest in ("staged manifest", "missing package", "unavailable")
+if sys.argv[1:] == ["pub", "get", "--offline", "--enforce-lockfile"]:
+    if manifest != "staged manifest":
+        sys.exit(69)
+else:
+    assert sys.argv[1:] == ["pub", "get", "--enforce-lockfile"]
+    assert manifest != "staged manifest"
+    if manifest == "unavailable":
+        sys.exit(69)
 Path(".dart_tool").mkdir()
 Path(".dart_tool/package_config.json").write_text("resolved staged dependencies")
 """,
@@ -106,6 +198,14 @@ sys.exit(1 if Path("lib/main.dart").read_text() == "BAD" else 0)
         self.git("add", "mobile/lib/main.dart")
         result = self.commit()
         self.assertEqual(result.returncode, 0, result.stderr)
+
+        for manifest, succeeds in (("missing package", True), ("unavailable", False)):
+            with self.subTest(manifest=manifest):
+                self.write("mobile/pubspec.yaml", manifest)
+                self.git("add", "mobile/pubspec.yaml")
+                result = self.commit()
+                self.assertEqual(result.returncode == 0, succeeds, result.stderr)
+                self.assertIn("pub get --enforce-lockfile", result.stderr)
 
     def test_checks_index_and_preserves_partial_staging(self):
         # A fake Ruff makes failures deterministic and verifies both invocations.

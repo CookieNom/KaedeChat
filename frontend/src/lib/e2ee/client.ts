@@ -191,6 +191,7 @@ export interface ClaimedKeyPackage {
 export interface RoomProposal {
   operation_id: string;
   status: 'prepared';
+  target_epoch?: string;
   policy: {
     mode: 'plaintext' | 'e2ee';
     state: 'proposed' | 'rekeying';
@@ -1094,6 +1095,20 @@ function roomOperationPath(
   return `/e2ee/channels/${encodeURIComponent(channelRef)}${suffix}`;
 }
 
+function roomTargetEpoch(operation: PendingRoomOperation, proposal?: RoomProposal | null): string {
+  if (operation.kind === 'activate') return '1';
+  const epoch = canonicalUnsignedI63(proposal?.target_epoch, true);
+  if (
+    !epoch ||
+    proposal?.operation_id !== operation.operationId ||
+    (operation.groupId && proposal.policy.group_id !== operation.groupId) ||
+    (operation.policyGeneration && proposal.policy.generation !== operation.policyGeneration)
+  ) {
+    throw new Error('The encrypted-room authority returned an invalid rekey proposal.');
+  }
+  return epoch;
+}
+
 function validateRoomProposal(value: RoomProposal, operation: PendingRoomOperation): RoomProposal {
   const expectedMode = operation.kind === 'activate' ? 'plaintext' : 'e2ee';
   const expectedState = operation.kind === 'activate' ? 'proposed' : 'rekeying';
@@ -1124,7 +1139,8 @@ function validateRoomProposal(value: RoomProposal, operation: PendingRoomOperati
 
 function validateCommittedRoomOperation(
   value: CommittedRoomOperation,
-  operation: PendingRoomOperation
+  operation: PendingRoomOperation,
+  expectedEpoch: string
 ): CommittedRoomOperation {
   if (
     value.operation_id !== operation.operationId ||
@@ -1136,7 +1152,7 @@ function validateCommittedRoomOperation(
     value.encryption_suite !== MLS_SUITE ||
     value.encryption_policy_generation !== operation.policyGeneration ||
     value.encryption_group_id !== operation.groupId ||
-    value.encryption_epoch !== '1' ||
+    value.encryption_epoch !== expectedEpoch ||
     !Array.isArray(value.controls) ||
     value.controls.length !== 2 ||
     value.controls[0]?.operation !== 'welcome' ||
@@ -4511,7 +4527,12 @@ export class KaedeE2EEClient {
     leaseToken: string
   ): Promise<Channel> {
     if (operation.phase === 'activating') {
-      return this.#activatePendingRoomOperationUnlocked(operation, leaseToken);
+      const status = await this.#roomOperationStatusUnlocked(operation);
+      return this.#activatePendingRoomOperationUnlocked(
+        operation,
+        leaseToken,
+        roomTargetEpoch(operation, status.prepared)
+      );
     }
     const proposal = validateRoomProposal(
       await api<RoomProposal>(roomOperationPath(operation.channelRef, operation.kind, 'propose'), {
@@ -4532,6 +4553,7 @@ export class KaedeE2EEClient {
     leaseToken: string
   ): Promise<Channel> {
     validateRoomProposal(proposal, operation);
+    const epoch = roomTargetEpoch(operation, proposal);
     const groupId = fromBase64url(proposal.policy.group_id, 32);
     const packages: Uint8Array[] = [];
     let pending: ReturnType<KaedeMlsClient['addMembers']> | null = null;
@@ -4567,7 +4589,7 @@ export class KaedeE2EEClient {
       // the policy visible. The activation request is cryptographically bound
       // to this exact account-vault revision and digest.
       await this.#persistVault(leaseToken);
-      return await this.#activatePendingRoomOperationUnlocked(activating, leaseToken);
+      return await this.#activatePendingRoomOperationUnlocked(activating, leaseToken, epoch);
     } finally {
       pending?.free();
       packages.forEach(clearBytes);
@@ -4691,7 +4713,8 @@ export class KaedeE2EEClient {
 
   async #activatePendingRoomOperationUnlocked(
     operation: PendingRoomOperation,
-    leaseToken: string
+    leaseToken: string,
+    epoch: string
   ): Promise<Channel> {
     if (
       operation.phase !== 'activating' ||
@@ -4713,7 +4736,7 @@ export class KaedeE2EEClient {
             sender_device_id: this.deviceId,
             policy_generation: operation.policyGeneration,
             group_id: operation.groupId,
-            epoch: '1',
+            epoch,
             commit: operation.commit,
             welcome: operation.welcome,
             prepared_vault_revision: this.#vaultRevision,
@@ -4722,7 +4745,8 @@ export class KaedeE2EEClient {
           })
         }
       ),
-      operation
+      operation,
+      epoch
     );
     this.#pendingRoomOperations.delete(operation.operationId);
     await this.#persistVault(leaseToken);
@@ -4782,7 +4806,11 @@ export class KaedeE2EEClient {
           );
           this.#reconciledRoomChannels.set(operation.channelRef, channel);
         } else {
-          const channel = await this.#activatePendingRoomOperationUnlocked(operation, leaseToken);
+          const channel = await this.#activatePendingRoomOperationUnlocked(
+            operation,
+            leaseToken,
+            roomTargetEpoch(operation, status.prepared)
+          );
           this.#reconciledRoomChannels.set(operation.channelRef, channel);
         }
         continue;
@@ -4793,7 +4821,11 @@ export class KaedeE2EEClient {
             'The authority committed an encrypted room without its portable MLS state.'
           );
         }
-        const channel = validateCommittedRoomOperation(status.committed, operation);
+        const channel = validateCommittedRoomOperation(
+          status.committed,
+          operation,
+          roomTargetEpoch(operation, status.prepared)
+        );
         this.#pendingRoomOperations.delete(operation.operationId);
         await this.#persistVault(leaseToken);
         this.#reconciledRoomChannels.set(operation.channelRef, channel);

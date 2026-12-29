@@ -13,6 +13,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import Response
 
 from app.core.error_messages import friendly_error_message
+from app.core.text import sanitize_single_line_text
 
 ERROR_CODE_RE = re.compile(r"^[A-Z][A-Z0-9_]{0,63}$")
 MAX_ERROR_MESSAGE_LENGTH = 500
@@ -122,6 +123,14 @@ def error_response(
     return JSONResponse(body, status_code=status_code, headers=headers)
 
 
+def automod_block_message(value: object) -> str:
+    text = value if isinstance(value, str) and len(value) <= 150 else None
+    return (
+        sanitize_single_line_text(text, max_characters=150)
+        or "This message was blocked by AutoMod."
+    )
+
+
 def http_exception_response(request: Request, exc: StarletteHTTPException) -> JSONResponse:
     code = f"HTTP_{exc.status_code}"
     extensions: dict[str, object] = {}
@@ -187,6 +196,12 @@ def http_exception_response(request: Request, exc: StarletteHTTPException) -> JS
         if isinstance(reason, str) and reason.strip():
             extensions["reason"] = " ".join(reason.split())[:MAX_ERROR_MESSAGE_LENGTH]
     message = friendly_error_message(code, exc.status_code)
+    if (
+        code == "MESSAGE_BLOCKED_BY_AUTO_MOD"
+        and exc.status_code == 403
+        and isinstance(exc.detail, dict)
+    ):
+        message = automod_block_message(exc.detail.get("message"))
     size_limit = extensions.get("max_bytes")
     if isinstance(size_limit, int):
         message = f"{message.rstrip('.')}. Maximum size: {_display_bytes(size_limit)}."

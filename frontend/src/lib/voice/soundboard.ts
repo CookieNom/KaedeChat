@@ -1,3 +1,5 @@
+import { RoomEvent } from 'livekit-client';
+import type { VoiceSession } from './session';
 import { isNativeDesktop, nativeInvoke } from '$lib/platform/native';
 
 export const SOUNDBOARD_MAX_BYTES = 512 * 1024;
@@ -225,4 +227,72 @@ export async function loadSoundboardMedia(request: SoundboardMediaRequest): Prom
     throw mediaError('Kaede blocked a guild sound that failed its integrity check.');
   }
   return new Blob([bytes], { type: request.contentType });
+}
+
+// Soundboard clips arrive over the gateway, outside LiveKit's remote track mixer.
+export async function playSoundboardMedia(
+  request: SoundboardMediaRequest,
+  voice: Pick<
+    VoiceSession,
+    | 'room'
+    | 'connected'
+    | 'deafened'
+    | 'listeningVolume'
+    | 'addEventListener'
+    | 'removeEventListener'
+  >,
+  sender: string,
+  volume: number,
+  signal: AbortSignal
+): Promise<void> {
+  const room = voice.room;
+  const audible = () =>
+    !signal.aborted && voice.connected && voice.room === room && !voice.deafened;
+  if (!audible()) return;
+  const blob = await loadSoundboardMedia(request);
+  if (!audible()) return;
+
+  const audio = new Audio();
+  const url = URL.createObjectURL(blob);
+  let disposed = false;
+  function dispose() {
+    if (disposed) return;
+    disposed = true;
+    signal.removeEventListener('abort', dispose);
+    voice.removeEventListener('change', updateVolume);
+    room.off(RoomEvent.ActiveDeviceChanged, deviceChanged);
+    audio.pause();
+    audio.removeAttribute('src');
+    audio.load();
+    URL.revokeObjectURL(url);
+  }
+  function updateVolume() {
+    if (!audible()) return dispose();
+    audio.volume = Math.min(1, Math.max(0, volume * voice.listeningVolume(sender)));
+  }
+  function deviceChanged(kind: MediaDeviceKind) {
+    if (kind === 'audiooutput') dispose();
+  }
+
+  try {
+    signal.addEventListener('abort', dispose);
+    voice.addEventListener('change', updateVolume);
+    room.on(RoomEvent.ActiveDeviceChanged, deviceChanged);
+    audio.addEventListener('ended', dispose, { once: true });
+    audio.addEventListener('error', dispose, { once: true });
+    updateVolume();
+    audio.src = url;
+    const sink = room.getActiveDevice('audiooutput');
+    if (sink && sink !== 'default') {
+      if (!audio.setSinkId)
+        throw mediaError('This browser cannot play sounds on the selected speaker.');
+      await audio.setSinkId(sink);
+    }
+    if (disposed || !audible()) return dispose();
+    await audio.play();
+  } catch (error) {
+    const cancelled = disposed;
+    dispose();
+    if (!cancelled) throw error;
+  }
 }

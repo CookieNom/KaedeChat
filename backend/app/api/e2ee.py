@@ -2111,6 +2111,13 @@ async def apply_remote_active_policy(
     await session.commit()
 
 
+def _room_operation_epoch(kind: str, channel: Channel) -> int:
+    # A fresh MLS group starts at one, but the room epoch spans successive groups.
+    if kind == "activate":
+        return 1
+    return max(1, int(getattr(channel, "encryption_epoch", 0) or 0) + 1)
+
+
 def validate_remote_room_commit_response(
     rendered: dict[str, object],
     operation_status: dict[str, object],
@@ -2166,9 +2173,7 @@ def validate_remote_room_commit_response(
             decode_base64url(cast(str, rendered_group_id), size=32)
         except ValueError:
             valid_group = False
-    expected_epoch = (
-        1 if kind == "activate" else max(1, int(getattr(channel, "encryption_epoch", 0) or 0) + 1)
-    )
+    expected_epoch = _room_operation_epoch(kind, channel)
     if (
         kind not in {"activate", "rekey"}
         or operation_status.get("operation_id") != operation_id
@@ -3102,6 +3107,7 @@ async def _propose_room_operation(
                 status_code=409,
                 detail={"code": "E2EE_CROSSPOST_UNSUPPORTED"},
             )
+    target_epoch = _room_operation_epoch(kind, channel)
     request_digest = _operation_request_digest(kind, channel, auth.user, payload)
     operation = await session.scalar(
         select(E2EERoomOperation)
@@ -3243,6 +3249,7 @@ async def _propose_room_operation(
         "operation_id": operation.id,
         "status": "prepared",
         "policy": _operation_policy(operation),
+        "target_epoch": str(target_epoch),
         "key_packages": packages,
     }
     operation.key_packages = packages
@@ -3514,9 +3521,7 @@ async def _commit_room_operation(
             operation.status = "failed"
             await session.commit()
         raise HTTPException(status_code=409, detail={"code": "E2EE_OPERATION_EXPIRED"})
-    expected_epoch = (
-        1 if kind == "activate" else max(1, int(getattr(channel, "encryption_epoch", 0) or 0) + 1)
-    )
+    expected_epoch = _room_operation_epoch(kind, channel)
     if (
         operation.policy_generation != int(payload.policy_generation)
         or operation.group_id != payload.group_id
@@ -3978,11 +3983,24 @@ async def room_encryption_operation_status_for_actor(
     if _legacy_pending_operation(operation):
         operation.status = "failed"
         await session.commit()
+    prepared = operation.prepared_response
+    # Resume rekeys prepared before target_epoch was included in proposals.
+    if operation.kind == "rekey" and prepared and "target_epoch" not in prepared:
+        if operation.status == "prepared":
+            prepared = {
+                **prepared,
+                "target_epoch": str(_room_operation_epoch("rekey", access.channel)),
+            }
+        elif operation.status == "committed" and operation.committed_response:
+            prepared = {
+                **prepared,
+                "target_epoch": operation.committed_response["encryption_epoch"],
+            }
     return {
         "operation_id": operation.id,
         "kind": operation.kind,
         "status": operation.status,
-        "prepared": operation.prepared_response,
+        "prepared": prepared,
         "committed": operation.committed_response,
         "expires_at": operation.expires_at.isoformat(),
         "committed_at": operation.committed_at.isoformat()

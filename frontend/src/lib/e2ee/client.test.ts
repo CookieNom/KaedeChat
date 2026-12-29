@@ -79,7 +79,7 @@ const channel = {
   encryption_group_id: base64url(new Uint8Array(32).fill(7))
 } satisfies Channel;
 
-async function senderClient(recoverActivation: boolean) {
+async function senderClient(recoverActivation: boolean | 'rekey') {
   const accountRef = '7@chat.example';
   const credential = utf8(
     JSON.stringify({ version: 1, account: accountRef, nonce: base64url(new Uint8Array(32)) })
@@ -140,13 +140,15 @@ async function senderClient(recoverActivation: boolean) {
     vaultParentChain: ZERO_VAULT_CHAIN
   };
   const operationId = `keo_${'a'.repeat(43)}`;
+  const kind = recoverActivation === 'rekey' ? 'rekey' : 'activate';
+  const targetEpoch = kind === 'rekey' ? '7' : '1';
   if (recoverActivation) {
     state.pendingRoomOperations = {
       [operationId]: {
         version: 1,
         operationId,
         channelRef: '20@chat.example',
-        kind: 'activate',
+        kind,
         phase: 'activating',
         policyGeneration: '1',
         groupId: channel.encryption_group_id,
@@ -205,12 +207,23 @@ async function senderClient(recoverActivation: boolean) {
     if (path === '/e2ee/vault/lease/renew') return { expires_in: 20 };
     if (path === '/e2ee/vault/lease/release') return;
     if (path.endsWith(`/operations/${operationId}`)) {
-      return { operation_id: operationId, kind: 'activate', status: 'prepared' };
+      return {
+        operation_id: operationId,
+        kind,
+        status: 'prepared',
+        prepared: {
+          operation_id: operationId,
+          target_epoch: targetEpoch,
+          policy: { generation: '1', group_id: channel.encryption_group_id }
+        }
+      };
     }
     if (path.endsWith('/activate')) {
+      expect(JSON.parse(options?.body as string).epoch).toBe(targetEpoch);
       if (++activationAttempts <= 2) throw new Error('Activation failed');
       return {
         ...channel,
+        encryption_epoch: targetEpoch,
         operation_id: operationId,
         operation_status: 'committed',
         controls: controls.map((control) => ({
@@ -258,6 +271,16 @@ async function senderClient(recoverActivation: boolean) {
     }
   };
 }
+
+it('resumes a rekey at the proposed room epoch after failed activation attempts', async () => {
+  const { client, other, getVault } = await senderClient('rekey');
+  try {
+    expect(getVault().revision).toBe('2');
+  } finally {
+    await client.close();
+    other.free();
+  }
+});
 
 const directMessage = { ...channel, type: 1, guild_id: null, guild_domain: null } satisfies Channel;
 

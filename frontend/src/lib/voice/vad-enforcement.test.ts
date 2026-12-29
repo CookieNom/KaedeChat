@@ -1,11 +1,12 @@
 // @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { flushSync, tick } from 'svelte';
+import { SvelteURL } from 'svelte/reactivity';
 import { createClassComponent } from 'svelte/legacy';
 import { Permission } from '$lib/generated/permissions';
 import { chatEntities } from '$lib/stores/entities.svelte';
 import type { Channel, Guild, UserSummary } from '$lib/chat/types';
-import type { VoiceOccupant } from './occupancy';
+import { applyVoiceStateUpdate, type VoiceOccupant } from './occupancy';
 
 const mocks = vi.hoisted(() => {
   class VoiceDouble extends EventTarget {
@@ -84,6 +85,23 @@ vi.mock('$lib/platform/native', async (original) => ({
 vi.mock('$lib/gateway/runtime.svelte', () => ({
   authenticatedGateway: { client: { setSelfVoiceState: vi.fn() } }
 }));
+const navigation = vi.hoisted(() => ({
+  beforeNavigate: vi.fn(),
+  goto: vi.fn(),
+  page: {
+    route: { id: '/(app)/g/[guildId]/[channelId]' },
+    params: { guildId: '1@guild.example', channelId: '2@guild.example' },
+    url: new URL('https://guild.example/g/1%40guild.example/2%40guild.example')
+  }
+}));
+vi.mock('$app/navigation', async (original) => ({
+  ...(await original<typeof import('$app/navigation')>()),
+  beforeNavigate: navigation.beforeNavigate,
+  goto: navigation.goto
+}));
+vi.mock('$app/state', () => ({ page: navigation.page }));
+
+import InCallSettings from '../../routes/(app)/settings/InCallSettings.svelte';
 import VoiceDock from './VoiceDock.svelte';
 
 const user = (id: string): UserSummary => ({
@@ -275,6 +293,60 @@ describe('browser voice-activity permission UI', () => {
     expect(current().reconcileBrowserPermissions).not.toHaveBeenCalled();
   });
 
+  it.each(['accept', 'decline'])(
+    'lets a muted listener %s a Stage invitation',
+    async (response) => {
+      chatEntities.channels.upsert({ ...channel, type: 13 });
+      const listener: VoiceOccupant = {
+        identity: '7@guild.example',
+        user_id: '7',
+        user_domain: 'guild.example',
+        channel_id: '2',
+        self_mute: true,
+        self_deaf: false,
+        server_mute: false,
+        server_deaf: false,
+        suppressed: true,
+        can_speak: false,
+        stage_invitation_id: 'a'.repeat(32)
+      };
+      await render(Permission.CONNECT, [listener]);
+      const actions = () =>
+        Array.from(document.querySelectorAll<HTMLButtonElement>('.stage-self-actions button'));
+      expect(actions().map((button) => button.textContent?.trim())).toEqual(['Accept', 'Decline']);
+      mocks.request.mockClear().mockResolvedValue(undefined);
+      actions()[response === 'accept' ? 0 : 1].click();
+      await tick();
+      expect(mocks.request).toHaveBeenCalledOnce();
+      const [path, options] = mocks.request.mock.calls[0];
+      expect(path).toBe('/guilds/1%40guild.example/voice-states/@me');
+      expect(JSON.parse(options.body)).toEqual({
+        channel_id: '2@guild.example',
+        stage_invitation_id: listener.stage_invitation_id,
+        invitation_response: response
+      });
+      expect(actions().every((button) => button.disabled)).toBe(true);
+      expect(current().microphone).toBe(false);
+      component!.$set({
+        occupants: [
+          {
+            ...listener,
+            stage_invitation_id: null,
+            suppressed: response === 'decline',
+            can_speak: response === 'accept'
+          }
+        ]
+      });
+      await tick();
+      expect(actions().map((button) => button.textContent?.trim())).toEqual([
+        response === 'accept' ? 'Move to audience' : 'Request to speak'
+      ]);
+      component!.$set({ occupants: [] });
+      await tick();
+      expect(actions()).toHaveLength(0);
+    }
+  );
+
   it('gates Stage moderation by the target member hierarchy', async () => {
     chatEntities.channels.upsert({ ...channel, type: 13 });
     const role = (id: string, position: number) => ({
@@ -462,4 +534,115 @@ it('shows remote speaking indicators for guild voice occupants on native desktop
   const remoteCard = cards.find((card) => card.textContent?.includes('user-8'));
   expect(localCard?.classList.contains('speaking')).toBe(false);
   expect(remoteCard?.classList.contains('speaking')).toBe(true);
+});
+
+it.each([true, false])(
+  'tracks remote mute changes from the roster and media with native desktop set to %s',
+  async (native) => {
+    mocks.nativeDesktop = native;
+    const remote: VoiceOccupant = {
+      identity: 'peer',
+      user_id: '8',
+      user_domain: 'guild.example',
+      channel_id: channel.id,
+      self_mute: true,
+      self_deaf: false,
+      server_mute: false,
+      server_deaf: false
+    };
+    const local = { ...remote, identity: '7@guild.example', user_id: '7' };
+    const key = '2@guild.example';
+    let roster: Record<string, VoiceOccupant[]> = { [key]: [local, remote] };
+    await render(basicPermissions, roster[key]);
+    const peer = {
+      ...current().participantList[0]!,
+      key: remote.identity,
+      identity: remote.identity,
+      local: false
+    };
+    current().participantList.push(peer);
+    current().dispatchEvent(new Event('change'));
+    await tick();
+    const mic = document.querySelector('.participant-card:not(.local) .participant-mic')!;
+    function expectMuted(muted: boolean) {
+      expect(mic.classList.contains('muted')).toBe(muted);
+      expect(mic.getAttribute('title')).toBe(muted ? 'Muted' : 'Microphone on');
+    }
+    // Native capture can be gated while the publication stays live.
+    expectMuted(true);
+    for (const self_mute of [false, true, false]) {
+      roster = applyVoiceStateUpdate(roster, [channel], {
+        user_id: remote.user_id,
+        user_domain: remote.user_domain,
+        self_mute,
+        self_deaf: false
+      });
+      component!.$set({ occupants: roster[key] });
+      await tick();
+      expectMuted(self_mute);
+    }
+    // Browser publication changes can arrive before the gateway update.
+    for (const microphone of [false, true]) {
+      peer.microphone = microphone;
+      current().dispatchEvent(new Event('change'));
+      await tick();
+      expectMuted(!microphone);
+    }
+  }
+);
+
+it('keeps native guild voice through Server Settings and Back until explicit leave', async () => {
+  mocks.nativeDesktop = true;
+  await render();
+  const session = current();
+  const { page, beforeNavigate, goto } = navigation;
+  const from = { ...page };
+  const to = {
+    route: { id: '/(app)/g/[guildId]/settings' },
+    params: { guildId: page.params.guildId },
+    url: new URL('./settings', page.url)
+  };
+  const navigate = beforeNavigate.mock.calls.at(-1)![0];
+  const cancel = vi.fn();
+  navigate({ from, to: { ...to, params: { guildId: 'other@guild.example' } }, cancel });
+  expect(cancel).not.toHaveBeenCalled();
+  navigate({ from, to, cancel });
+  // A normal route change unmounts the channel and its dock.
+  if (!cancel.mock.calls.length) {
+    component!.$destroy();
+    component = undefined;
+  }
+  expect(session.disconnect).not.toHaveBeenCalled();
+  expect(goto).toHaveBeenCalledWith(from.url.pathname + '?settings=guild');
+
+  page.url = new SvelteURL(from.url);
+  mocks.request.mockImplementation(() => new Promise(() => {}));
+  const settings = createClassComponent({
+    component: InCallSettings,
+    target: document.body,
+    props: { onOpen: vi.fn() }
+  });
+  try {
+    page.url.href = new URL(goto.mock.calls[0][0], from.url).href;
+    await tick();
+    await vi.dynamicImportSettled();
+    await tick();
+    const back = document.querySelector<HTMLAnchorElement>('dialog[open] .settings-back');
+    expect(back?.textContent).toContain('Back to guild');
+    expect(back?.getAttribute('href')).toBe(from.url.pathname);
+    expect(session.connected).toBe(true);
+
+    page.url.href = new URL(back!.getAttribute('href')!, page.url).href;
+    await tick();
+    expect(document.querySelector('dialog[open]')).toBeNull();
+  } finally {
+    settings.$destroy();
+    page.url = from.url;
+  }
+  expect(current()).toBe(session);
+  expect(session.disconnect).not.toHaveBeenCalled();
+  document.querySelector<HTMLButtonElement>('button[aria-label="Leave voice"]')!.click();
+  await tick();
+  expect(session.disconnect).toHaveBeenCalledOnce();
+  expect(session.connected).toBe(false);
 });

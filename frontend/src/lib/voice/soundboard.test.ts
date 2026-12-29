@@ -1,7 +1,10 @@
+import { EventEmitter } from 'node:events';
+import { RoomEvent, type Room } from 'livekit-client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   loadSoundboardMedia,
+  playSoundboardMedia,
   SOUNDBOARD_MAX_BYTES,
   soundboardChannelSupported,
   soundboardPlaybackUnavailableReason,
@@ -176,5 +179,102 @@ describe('soundboard playback eligibility', () => {
     expect(soundboardSourceAllowed('1@guild.example', '1@guild.example', false)).toBe(true);
     expect(soundboardSourceAllowed('1@guild.example', '1@remote.example', false)).toBe(false);
     expect(soundboardSourceAllowed('1@guild.example', '1@remote.example', true)).toBe(true);
+  });
+});
+
+describe('soundboard receiver', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  function receiver(output?: string, routingError?: Error) {
+    const plays: string[] = [];
+    class Clip extends EventTarget {
+      sinkId = 'system';
+      volume = 1;
+      setSinkId = vi.fn(async (id: string) => {
+        if (routingError) throw routingError;
+        await Promise.resolve();
+        this.sinkId = id;
+      });
+      play = vi.fn(async () => {
+        plays.push(this.sinkId);
+      });
+      pause = vi.fn();
+      removeAttribute = vi.fn();
+      load = vi.fn();
+    }
+    const clips: Clip[] = [];
+    vi.stubGlobal(
+      'Audio',
+      class extends Clip {
+        constructor() {
+          super();
+          clips.push(this);
+        }
+      }
+    );
+    const fetcher = vi.fn(async () => new Response('abc'));
+    vi.stubGlobal('fetch', fetcher);
+    const room = Object.assign(new EventEmitter(), {
+      getActiveDevice: (kind: MediaDeviceKind) => (kind === 'audiooutput' ? output : 'microphone')
+    });
+    const voice = Object.assign(new EventTarget(), {
+      room: room as unknown as Room,
+      connected: true,
+      microphone: false,
+      deafened: false,
+      listeningVolume: vi.fn((identity: string): number => (identity === '7@test' ? 0.5 : 1))
+    });
+    const controller = new AbortController();
+    const play = () => playSoundboardMedia(request(), voice, '7@test', 0.15, controller.signal);
+    return { voice, room, clips, plays, controller, play, fetcher };
+  }
+
+  it('routes both plays to the voice speaker even with the receiver microphone muted', async () => {
+    const { voice, room, clips, plays, controller, play } = receiver('CABLE');
+    await play();
+    await play();
+    expect(plays).toEqual(['CABLE', 'CABLE']);
+    expect(clips[0].volume).toBe(0.075);
+    voice.listeningVolume.mockReturnValue(0);
+    voice.dispatchEvent(new Event('change'));
+    expect(clips[0].volume).toBe(0);
+    clips[0].dispatchEvent(new Event('ended'));
+    room.emit(RoomEvent.ActiveDeviceChanged, 'audioinput');
+    expect(clips[1].pause).not.toHaveBeenCalled();
+    room.emit(RoomEvent.ActiveDeviceChanged, 'audiooutput');
+    expect(clips[1].pause).toHaveBeenCalledOnce();
+    controller.abort();
+    expect(room.listenerCount(RoomEvent.ActiveDeviceChanged)).toBe(0);
+  });
+
+  it('uses the default speaker until deafened and ignores subsequent clips', async () => {
+    const { voice, clips, plays, play, fetcher } = receiver();
+    await play();
+    expect(plays).toEqual(['system']);
+    expect(clips[0].setSinkId).not.toHaveBeenCalled();
+    voice.deafened = true;
+    voice.dispatchEvent(new Event('change'));
+    expect(clips[0].pause).toHaveBeenCalledOnce();
+    await play();
+    expect(fetcher).toHaveBeenCalledOnce();
+  });
+
+  it('drops a clip when its channel closes during download', async () => {
+    const { controller, play, clips } = receiver('CABLE');
+    const pending = play();
+    controller.abort();
+    await pending;
+    expect(clips).toHaveLength(0);
+  });
+
+  it('does not fall back to the system speaker when routing fails', async () => {
+    const { play, plays } = receiver('CABLE', new Error('Device unavailable'));
+    const revoke = vi.spyOn(URL, 'revokeObjectURL');
+    await expect(play()).rejects.toThrow('Device unavailable');
+    expect(plays).toEqual([]);
+    expect(revoke).toHaveBeenCalledOnce();
   });
 });

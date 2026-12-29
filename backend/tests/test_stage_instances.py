@@ -1,3 +1,4 @@
+import json
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
@@ -27,6 +28,7 @@ from app.federation.guild_management import (
     BOT_GUILD_MANAGEMENT_CONTRACTS,
     GuildManagementRequest,
 )
+from app.voice.background import _reconcile_room
 from app.voice.permissions import (
     STAGE_INSTANCE_MODERATOR_PERMISSIONS,
     STAGE_VOICE_STATE_MODERATOR_PERMISSIONS,
@@ -44,7 +46,14 @@ from app.voice.service import (
     voice_activity_allowed,
     voice_speaking_allowed,
 )
-from app.voice.state import Occupant, federation_occupant_state, public_occupant_state
+from app.voice.state import (
+    Occupant,
+    federation_occupant_state,
+    occupant_in_room,
+    public_occupant_state,
+    release_voice_connection,
+    remove_occupant_connection,
+)
 
 
 def settings() -> Settings:
@@ -490,15 +499,10 @@ async def test_stage_voice_read_distinguishes_self_from_other_for_humans_and_bot
     channel_grant.assert_awaited_once()
 
 
-@pytest.mark.parametrize("moderator", [False, True])
-@pytest.mark.asyncio
-async def test_stage_join_defaults_a_non_moderator_to_audience(
-    monkeypatch: pytest.MonkeyPatch,
-    moderator: bool,
-) -> None:
+def stage_join_context(monkeypatch: pytest.MonkeyPatch, moderator: bool, domain: str):
     actor = SimpleNamespace(
         id=78,
-        origin_domain="alpha.localhost",
+        origin_domain=domain,
         profile_resolved=True,
         display_name=None,
         username="audience",
@@ -506,7 +510,7 @@ async def test_stage_join_defaults_a_non_moderator_to_audience(
     )
     channel = SimpleNamespace(
         id=34,
-        origin_domain="alpha.localhost",
+        origin_domain=domain,
         type=13,
         encryption_mode="plaintext",
         encryption_state="disabled",
@@ -517,11 +521,11 @@ async def test_stage_join_defaults_a_non_moderator_to_audience(
         rtc_region=None,
         video_quality_mode=1,
     )
-    guild = SimpleNamespace(id=12, origin_domain="alpha.localhost")
+    guild = SimpleNamespace(id=12, origin_domain=domain)
     session = AsyncMock()
     session.get.return_value = SimpleNamespace(voice_flags=0)
     control = SimpleNamespace(
-        ensure_room=AsyncMock(return_value=settings()), remove_participant=AsyncMock()
+        ensure_room=AsyncMock(return_value=settings()), update_participant=AsyncMock()
     )
     captured: dict[str, object] = {}
 
@@ -539,21 +543,36 @@ async def test_stage_join_defaults_a_non_moderator_to_audience(
         ),
     )
     monkeypatch.setattr("app.voice.service.require_e2ee_voice_device", AsyncMock())
+    monkeypatch.setattr("app.voice.service.mint_join_token", mint)
+    config = settings().model_copy(update={"domain": domain})
+
+    async def join(redis, client_kind="web"):
+        return await authoritative_guild_token(
+            session,
+            redis,
+            config,
+            channel=channel,
+            guild=guild,
+            actor=actor,
+            connection_id="c" * 43,
+            client_kind=client_kind,
+        )
+
+    return join, captured, config
+
+
+@pytest.mark.parametrize("moderator", [False, True])
+@pytest.mark.asyncio
+async def test_stage_join_defaults_a_non_moderator_to_audience(
+    monkeypatch: pytest.MonkeyPatch,
+    moderator: bool,
+) -> None:
+    join, captured, _ = stage_join_context(monkeypatch, moderator, "alpha.localhost")
     monkeypatch.setattr(
         "app.voice.service.claim_voice_connection",
         AsyncMock(return_value=(True, 4, "", "")),
     )
-    monkeypatch.setattr("app.voice.service.mint_join_token", mint)
-
-    grant = await authoritative_guild_token(
-        session,
-        AsyncMock(),
-        settings(),
-        channel=channel,
-        guild=guild,
-        actor=actor,
-        connection_id="c" * 43,
-    )
+    grant = await join(AsyncMock())
 
     assert grant.can_speak is moderator
     assert grant.can_stream is moderator
@@ -562,6 +581,69 @@ async def test_stage_join_defaults_a_non_moderator_to_audience(
     metadata = cast(dict[str, object], captured["metadata"])
     assert metadata["suppressed"] is (not moderator)
     assert metadata["can_use_vad"] is True  # Stage publication is gated by suppression.
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("leave_first", [False, True])
+async def test_desktop_stage_restart_survives_old_leave(monkeypatch, redis_scope, leave_first):
+    redis, domain = redis_scope
+    join, captured, config = stage_join_context(monkeypatch, True, domain)
+    grant = await join(redis, "desktop")
+    identity = f"78@{domain}"
+    assert grant.can_speak
+
+    control = AsyncMock()
+    monkeypatch.setattr("app.voice.background.LiveKitControl", lambda _settings: control)
+
+    async def reconcile():
+        control.list_participants.return_value = [
+            SimpleNamespace(
+                identity=identity, sid="current", metadata=json.dumps(captured["metadata"])
+            )
+        ]
+        await _reconcile_room(redis, AsyncMock(), config, grant.room)
+        control.remove_stale_participant.assert_not_awaited()
+        current = await occupant_in_room(redis, domain, grant.room, identity)
+        assert current is not None
+        return current
+
+    current = await reconcile()
+    for request in (None, "2026-12-28T12:00:00+00:00"):
+        updated = await update_authoritative_occupant_grant(
+            redis,
+            config,
+            current,
+            can_speak=False,
+            can_stream=False,
+            suppressed=True,
+            update_request_timestamp=True,
+            request_to_speak_timestamp=request,
+        )
+        old_generation = updated.participant_metadata["generation"]
+        if not leave_first:
+            grant = await join(redis, "desktop")
+
+        # LiveKit's departing participant already carries the rotated metadata.
+        await remove_occupant_connection(
+            redis, domain, grant.room, identity, grant.connection_id, generation=old_generation
+        )
+        await release_voice_connection(
+            redis,
+            domain,
+            identity,
+            grant.connection_id,
+            room=grant.room,
+            generation=old_generation,
+            client_kind="desktop",
+        )
+        if leave_first:
+            grant = await join(redis, "desktop")
+
+        current = await reconcile()
+        assert not grant.can_speak and not grant.can_stream
+        assert current.suppressed
+        assert current.request_to_speak_timestamp == request
+        assert (await join(redis, "desktop")).generation == grant.generation
 
 
 @pytest.mark.asyncio

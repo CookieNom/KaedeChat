@@ -47,6 +47,7 @@
   let error = $state('');
   let notice = $state('');
   let busyRef = $state('');
+  let botsError = $state('');
   let botsLoading = $state(false);
   let loadedGuildRef = $state('');
   let loadController = new AbortController();
@@ -119,6 +120,7 @@
     loadController = controller;
     const generation = ++loadGeneration;
     error = '';
+    botsError = '';
     botsLoading = false;
     try {
       const loadedGuild = await api<Guild>(`/guilds/${encodeURIComponent(targetGuildRef)}`, {
@@ -142,7 +144,7 @@
           );
         } catch (caught) {
           if (loadIsCurrent(targetGuildRef, controller, generation)) {
-            error = userErrorMessage(
+            botsError = userErrorMessage(
               caught,
               $t('ui_could_not_load_bot_integrations_for_this_guil_c99c5da4')
             );
@@ -363,6 +365,8 @@
       </section>
     {:else if botsLoading}
       <section class="empty" role="status">{$t('ui_loading_bots_and_apps_6ae74c6f')}</section>
+    {:else if botsError}
+      <div class="notice error" role="alert">{botsError}</div>
     {:else if installations.length === 0}
       <section class="empty">
         <strong>{$t('ui_no_bots_or_apps_installed_3a39141a')}</strong>
@@ -686,6 +690,7 @@
     margin-bottom: 1rem;
   }
   .error {
+    overflow-wrap: anywhere;
     color: var(--danger, #ef6767);
   }
 </style>

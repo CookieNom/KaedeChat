@@ -23,6 +23,7 @@ from app.api.e2ee import (
     require_prepared_account_vault,
     validate_remote_room_commit_response,
 )
+from app.chat.e2ee_membership import pause_guild_e2ee_for_membership_change
 from app.db.models import (
     Channel,
     E2EEAccountVault,
@@ -504,9 +505,10 @@ async def test_stale_vault_holder_is_fenced_if_lease_changes_while_waiting_for_l
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("legacy", [False, True])
+@pytest.mark.parametrize("kind,legacy", [("activate", False), ("activate", True), ("rekey", False)])
 async def test_claiming_operation_retry_releases_room_lock_before_user_package_locks(
     monkeypatch: pytest.MonkeyPatch,
+    kind: str,
     legacy: bool,
 ) -> None:
     user = cast(
@@ -521,8 +523,9 @@ async def test_claiming_operation_retry_releases_room_lock_before_user_package_l
             id=10,
             origin_domain="alpha.localhost",
             type=0,
-            encryption_mode="plaintext",
-            encryption_state="plaintext",
+            encryption_mode="plaintext" if kind == "activate" else "e2ee",
+            encryption_state="plaintext" if kind == "activate" else "rekeying",
+            encryption_epoch=6 if kind == "rekey" else 0,
             encryption_policy_generation=0,
         ),
     )
@@ -531,9 +534,7 @@ async def test_claiming_operation_retry_releases_room_lock_before_user_package_l
         operation_id=OPERATION_ID,
         sender_device_id=DEVICE_ID,
     )
-    request_digest = e2ee_api._operation_request_digest(
-        "activate", channel, cast(object, user), payload
-    )
+    request_digest = e2ee_api._operation_request_digest(kind, channel, cast(object, user), payload)
     operation = SimpleNamespace(
         id=OPERATION_ID,
         authority_domain="alpha.localhost",
@@ -542,7 +543,7 @@ async def test_claiming_operation_retry_releases_room_lock_before_user_package_l
         actor_id=7,
         actor_domain="alpha.localhost",
         sender_device_id=DEVICE_ID,
-        kind="activate",
+        kind=kind,
         status="claiming",
         request_digest=request_digest,
         base_policy_generation=0,
@@ -556,7 +557,9 @@ async def test_claiming_operation_retry_releases_room_lock_before_user_package_l
     if legacy:
         operation.participant_refs[0].pop("generation")
     session = SimpleNamespace(
-        scalar=AsyncMock(side_effect=[None, None, operation, operation]),
+        scalar=AsyncMock(
+            side_effect=([None, None] if kind == "activate" else []) + [operation, operation]
+        ),
         get=AsyncMock(return_value=user),
         commit=AsyncMock(),
     )
@@ -576,7 +579,7 @@ async def test_claiming_operation_retry_releases_room_lock_before_user_package_l
     monkeypatch.setattr(e2ee_api, "claim_room_key_packages", claim_after_commit)
 
     prepare = e2ee_api._propose_room_operation(
-        "activate",
+        kind,
         access,
         payload,
         SimpleNamespace(user=user),
@@ -593,25 +596,28 @@ async def test_claiming_operation_retry_releases_room_lock_before_user_package_l
         session.commit.assert_awaited_once()
         return
     response = await prepare
+    assert response["target_epoch"] == ("7" if kind == "rekey" else "1")
     assert response["status"] == "prepared"
     assert session.commit.await_count == 2
 
 
 @pytest.mark.parametrize(
-    "kind, consent_error",
+    "kind, consent_error, recovering",
     [
-        ("activate", None),
-        ("rekey", None),
-        ("activate", "required"),
-        ("activate", "stale"),
-        ("rekey", "device_change"),
-        ("rekey", "departed_committer"),
+        ("activate", None, False),
+        ("rekey", None, False),
+        pytest.param("rekey", None, True, id="rekey-after-leave-rejoin-and-refresh"),
+        ("activate", "required", False),
+        ("activate", "stale", False),
+        ("rekey", "device_change", False),
+        ("rekey", "departed_committer", False),
     ],
 )
 async def test_room_commit_saves_controls_before_last_message_reference(
     monkeypatch: pytest.MonkeyPatch,
     kind: str,
     consent_error: str | None,
+    recovering: bool,
 ) -> None:
     domain = "alpha.localhost"
     user = SimpleNamespace(id=7, origin_domain=domain, e2ee_device_generation=1)
@@ -623,9 +629,21 @@ async def test_room_commit_saves_controls_before_last_message_reference(
         encryption_mode="plaintext" if kind == "activate" else "e2ee",
         encryption_state="plaintext" if kind == "activate" else "rekeying",
         encryption_policy_generation=0,
-        encryption_epoch=0,
+        encryption_epoch=6 if kind == "rekey" else 0,
     )
-    access = SimpleNamespace(channel=channel, guild=SimpleNamespace(origin_domain=domain))
+    access = SimpleNamespace(channel=channel, guild=SimpleNamespace(id=1, origin_domain=domain))
+    participants = [user]
+    if recovering:
+        channel.encryption_state = "active"
+        channel.encryption_epoch = channel.encryption_policy_generation = 1
+        member = SimpleNamespace(id=8, origin_domain=domain, e2ee_device_generation=1)
+        # Only active channels are selected for pausing. Rejoining leaves the room paused.
+        membership = SimpleNamespace(scalars=AsyncMock(side_effect=[[channel], []]))
+        await pause_guild_e2ee_for_membership_change(membership, access.guild)
+        participants.append(member)
+        await pause_guild_e2ee_for_membership_change(membership, access.guild)
+        assert channel.encryption_state == "rekeying"
+        assert channel.encryption_epoch == 1
     operation = SimpleNamespace(
         id=OPERATION_ID,
         authority_domain=domain,
@@ -637,18 +655,18 @@ async def test_room_commit_saves_controls_before_last_message_reference(
         kind=kind,
         status="prepared",
         expires_at=datetime.now(UTC) + timedelta(hours=1),
-        policy_generation=1,
-        base_policy_generation=0,
+        policy_generation=channel.encryption_policy_generation + 1,
+        base_policy_generation=channel.encryption_policy_generation,
         group_id=GROUP_ID,
         consent_request_id=None,
-        participant_refs=[{"id": "7", "domain": domain, "generation": "1"}],
+        participant_refs=e2ee_api._operation_roster(participants),
         key_packages=[],
     )
     payload = RoomActivationRequest(
         operation_id=OPERATION_ID,
         sender_device_id=DEVICE_ID,
-        policy_generation="1",
-        epoch="1",
+        policy_generation=str(operation.policy_generation),
+        epoch="7" if kind == "rekey" and not recovering else "1",
         group_id=GROUP_ID,
         commit=encode_base64url(b"commit"),
         welcome=encode_base64url(b"welcome"),
@@ -678,12 +696,12 @@ async def test_room_commit_saves_controls_before_last_message_reference(
     )
     for name, result in (
         ("load_channel_access", access),
-        ("_fence_operation_devices", e2ee_api._operation_roster([user])),
+        ("_fence_operation_devices", e2ee_api._operation_roster(participants)),
         ("lock_local_channel_mutation", access),
         ("require_room_policy_authority", None),
         ("require_active_sender_device", None),
         ("require_prepared_account_vault", None),
-        ("room_participants", [user]),
+        ("room_participants", participants),
         ("evict_channel_media_sessions", None),
         ("apply_e2ee_control_metadata", None),
         ("publish_policy_update", None),
@@ -745,20 +763,46 @@ async def test_room_commit_saves_controls_before_last_message_reference(
         assert not saved_messages
         return
 
-    response = await e2ee_api._commit_room_operation(
-        kind,
-        e2ee_api.EntityRef(f"10@{domain}"),
-        payload,
-        SimpleNamespace(user=user),
-        session,
-        AsyncMock(),
-        SimpleNamespace(mint=AsyncMock(side_effect=[20, 21])),
-        SimpleNamespace(domain=domain),
-        actor_home_attested=False,
-    )
+    ref = e2ee_api.EntityRef(f"10@{domain}")
+    auth = SimpleNamespace(user=user)
+    settings = SimpleNamespace(domain=domain)
+    snowflake = SimpleNamespace(mint=AsyncMock(side_effect=[20, 21]))
+
+    async def commit(request: RoomActivationRequest):
+        return await e2ee_api._commit_room_operation(
+            kind,
+            ref,
+            request,
+            auth,
+            session,
+            AsyncMock(),
+            snowflake,
+            settings,
+            actor_home_attested=False,
+        )
+
+    if recovering:
+        # An older client persisted the prepared group before sending epoch one twice.
+        operation.prepared_response = {"operation_id": OPERATION_ID, "status": "prepared"}
+        operation.committed_response = operation.committed_at = None
+        session.get = AsyncMock(return_value=operation)
+        for _ in range(2):
+            with pytest.raises(HTTPException) as rejected:
+                await commit(payload)
+            assert rejected.value.detail["code"] == "E2EE_POLICY_CONTEXT_MISMATCH"
+            assert operation.status == "prepared" and not saved_messages
+            status = await e2ee_api.room_encryption_operation_status_for_actor(
+                ref, OPERATION_ID, auth, session, AsyncMock(), settings
+            )
+            assert status["prepared"]["target_epoch"] == "2"
+        payload = payload.model_copy(update={"epoch": status["prepared"]["target_epoch"]})
+
+    response = await commit(payload)
 
     assert response["operation_status"] == "committed"
     assert [item["operation"] for item in response["controls"]] == ["welcome", "commit"]
+    assert channel.encryption_state == "active"
+    assert channel.encryption_epoch == int(payload.epoch)
     assert channel.last_message_id == 21
     assert channel.last_message_domain == domain
     assert set(saved_messages) == {20, 21}

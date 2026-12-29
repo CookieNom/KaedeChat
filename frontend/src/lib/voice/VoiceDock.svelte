@@ -12,7 +12,6 @@
   import Icon from '$lib/components/Icon.svelte';
   import { Permission } from '$lib/generated/permissions';
   import { onDestroy, onMount, type Snippet } from 'svelte';
-  import { SvelteMap, SvelteSet } from 'svelte/reactivity';
   import { nativeInvoke, isNativeDesktop } from '$lib/platform/native';
   import { initializeE2EE } from '$lib/e2ee/client';
   import { base64url, randomBytes } from '$lib/e2ee/encoding';
@@ -27,7 +26,7 @@
   import SharedScreens from './SharedScreens.svelte';
   import type { MediaQualityPreferences } from './quality';
   import {
-    loadSoundboardMedia,
+    playSoundboardMedia,
     soundboardChannelSupported,
     soundboardPlaybackUnavailableReason,
     soundboardSourceAllowed
@@ -186,11 +185,10 @@
   let stageLoading = $state(false);
   let stageLoaded = $state(false);
   let stageVoiceBusy = $state('');
-  let stageVoiceOverrides = $state<Record<string, Partial<VoiceOccupant>>>({});
+  // PATCH returns 204. Wait for the gateway to replace this roster entry.
+  let pendingStageUpdate = $state.raw<VoiceOccupant | null>(null);
   let audioHost = $state<HTMLElement | null>(null);
   let detachAudio: (() => void) | null = null;
-  const activeSoundboardAudio = new SvelteSet<HTMLAudioElement>();
-  const soundboardObjectUrls = new SvelteMap<HTMLAudioElement, string>();
   let mounted = false;
   let lastBrowserPermissionProjection: {
     reference: string;
@@ -458,24 +456,32 @@
     const timer = window.setInterval(() => (elapsedClock = Date.now()), 1_000);
     return () => window.clearInterval(timer);
   });
-  const stageOccupants = $derived(
-    occupants.map((occupant) => ({
-      ...occupant,
-      ...(stageVoiceOverrides[`${occupant.user_id}@${occupant.user_domain}`] ?? {})
-    }))
-  );
+  // Native capture can be muted without muting the LiveKit publication.
+  function remoteMicrophone(occupant?: VoiceOccupant, published?: boolean) {
+    return (
+      published !== false &&
+      occupant?.can_speak !== false &&
+      !occupant?.self_mute &&
+      !occupant?.self_deaf &&
+      !occupant?.server_mute &&
+      !occupant?.server_deaf
+    );
+  }
+
   const participantCards = $derived.by(() => {
     if (!isNativeDesktop() || !view.connected || occupants.length === 0) {
-      const roster = new Map(
-        occupants.map((occupant) => [occupant.identity, occupantKey(occupant)])
-      );
-      return view.participants.map((participant) => ({
-        ...participant,
-        user: participant.local
-          ? entities.currentUser
-          : entities.users.get(roster.get(participant.identity) ?? participant.identity),
-        priority: view.prioritySpeakers.has(participant.identity)
-      }));
+      const roster = new Map(occupants.map((occupant) => [occupant.identity, occupant]));
+      return view.participants.map((participant) => {
+        const occupant = roster.get(participant.identity);
+        return {
+          ...participant,
+          microphone: remoteMicrophone(occupant, participant.microphone),
+          user: participant.local
+            ? entities.currentUser
+            : entities.users.get(occupant ? occupantKey(occupant) : participant.identity),
+          priority: view.prioritySpeakers.has(participant.identity)
+        };
+      });
     }
     const localParticipant = view.participants.find((participant) => participant.local);
     const liveParticipants = new Map(
@@ -495,12 +501,7 @@
         name: userDisplayName(user),
         local,
         speaking: priority || (liveParticipant?.speaking ?? false),
-        microphone:
-          occupant.can_speak !== false &&
-          !occupant.self_mute &&
-          !occupant.self_deaf &&
-          !occupant.server_mute &&
-          !occupant.server_deaf,
+        microphone: remoteMicrophone(occupant, liveParticipant?.microphone),
         camera: liveParticipant?.camera ?? false,
         screen: liveParticipant?.screen ?? false,
         priority
@@ -511,7 +512,7 @@
     participantCards.filter((participant) => participant.priority)
   );
   const currentStageVoiceState = $derived(
-    stageOccupants.find(
+    occupants.find(
       (occupant) =>
         entities.currentUser?.id === occupant.user_id &&
         entities.currentUser?.origin_domain === occupant.user_domain
@@ -565,16 +566,14 @@
       )
     )
   );
-  const stageSpeakers = $derived(
-    stageOccupants.filter((occupant) => occupant.suppressed === false)
-  );
+  const stageSpeakers = $derived(occupants.filter((occupant) => occupant.suppressed === false));
   const stageRequesting = $derived(
-    stageOccupants.filter(
+    occupants.filter(
       (occupant) => occupant.suppressed && Boolean(occupant.request_to_speak_timestamp)
     )
   );
   const stageAudience = $derived(
-    stageOccupants.filter((occupant) => occupant.suppressed && !occupant.request_to_speak_timestamp)
+    occupants.filter((occupant) => occupant.suppressed && !occupant.request_to_speak_timestamp)
   );
 
   const changed = () => {
@@ -642,6 +641,8 @@
     occupant: VoiceOccupant | null,
     patch: {
       suppress?: boolean;
+      stage_invitation_id?: string;
+      invitation_response?: 'accept' | 'decline';
       request_to_speak_timestamp?: string | null;
     }
   ) {
@@ -654,18 +655,16 @@
         ? entityRef(entities.currentUser)
         : ''
       : `${occupant.user_id}@${occupant.user_domain}`;
-    if (!userRef) return;
+    const source = occupants.find((item) => occupantKey(item) === userRef);
+    if (!userRef || !source || pendingStageUpdate === source) return;
     stageVoiceBusy = userRef;
     error = '';
     try {
-      const result = await api<Partial<VoiceOccupant>>(
+      await api<void>(
         `/guilds/${encodeURIComponent(`${channel.guild_id}@${channel.guild_domain}`)}/voice-states/${self ? '@me' : encodeURIComponent(userRef)}`,
-        { method: 'PATCH', body: JSON.stringify(patch) }
+        { method: 'PATCH', body: JSON.stringify({ ...patch, channel_id: entityRef(channel) }) }
       );
-      stageVoiceOverrides = {
-        ...stageVoiceOverrides,
-        [userRef]: { ...(stageVoiceOverrides[userRef] ?? {}), ...patch, ...result }
-      };
+      pendingStageUpdate = source;
     } catch (caught) {
       error = userErrorMessage(caught, $t('ui_could_not_update_this_stage_participant_935208d2'));
     } finally {
@@ -744,67 +743,54 @@
     })();
   };
 
-  const soundboardPlayed = (event: Event) => {
-    const detail = (
-      event as CustomEvent<{
-        channel_id?: string;
-        channel_domain?: string;
-        download_url?: string;
-        media_authority?: string;
-        media_origin?: string;
-        effective_volume?: number;
-        sound?: { name?: string; media_hash?: string; content_type?: string };
-      }>
-    ).detail;
-    if (
-      !voice.connected ||
-      !channelRef ||
-      `${detail.channel_id}@${detail.channel_domain}` !== channelRef
-    )
-      return;
-    const expectedChannelRef = channelRef;
-    void (async () => {
-      try {
-        const blob = await loadSoundboardMedia({
+  const receivingSoundboardChannel = $derived(
+    view.connected && !view.deafened && !currentStageVoiceState?.server_deaf ? channelRef : null
+  );
+  $effect(() => {
+    const channel = receivingSoundboardChannel;
+    if (!channel) return;
+    const controller = new AbortController();
+    const soundboardPlayed = (event: Event) => {
+      const detail = (
+        event as CustomEvent<{
+          channel_id?: string;
+          channel_domain?: string;
+          user_id?: string;
+          user_domain?: string;
+          download_url?: string;
+          media_authority?: string;
+          media_origin?: string;
+          effective_volume?: number;
+          sound?: { name?: string; media_hash?: string; content_type?: string };
+        }>
+      ).detail;
+      if (`${detail.channel_id}@${detail.channel_domain}` !== channel) return;
+      void playSoundboardMedia(
+        {
           downloadUrl: detail.download_url ?? '',
           authorityDomain: detail.media_authority ?? '',
           mediaOrigin: detail.media_origin ?? '',
           expectedSha256: detail.sound?.media_hash ?? '',
           contentType: detail.sound?.content_type ?? ''
-        });
-        if (!mounted || !voice.connected || channelRef !== expectedChannelRef) return;
-        const objectUrl = URL.createObjectURL(blob);
-        const audio = new Audio(objectUrl);
-        audio.preload = 'auto';
-        audio.volume = Math.min(1, Math.max(0, Number(detail.effective_volume ?? 1)));
-        activeSoundboardAudio.add(audio);
-        soundboardObjectUrls.set(audio, objectUrl);
-        let disposed = false;
-        const dispose = () => {
-          if (disposed) return;
-          disposed = true;
-          activeSoundboardAudio.delete(audio);
-          soundboardObjectUrls.delete(audio);
-          audio.removeAttribute('src');
-          audio.load();
-          URL.revokeObjectURL(objectUrl);
-        };
-        audio.addEventListener('ended', dispose, { once: true });
-        audio.addEventListener('error', dispose, { once: true });
-        await audio.play().catch((caught) => {
-          dispose();
-          throw caught;
-        });
-      } catch (caught) {
-        if (mounted && voice.connected && channelRef === expectedChannelRef) {
+        },
+        voice,
+        `${detail.user_id}@${detail.user_domain}`,
+        detail.effective_volume ?? 1,
+        controller.signal
+      ).catch((caught) => {
+        if (!controller.signal.aborted) {
           error = userErrorMessage(
             caught,
             `Could not play ${detail.sound?.name ? `“${detail.sound.name}”` : $t('ui_the_guild_sound_aa76f54b')}. Check this app's audio permissions.`
           );
         }
-      }
-    })();
-  };
+      });
+    };
+    window.addEventListener('kaede:voice-soundboard', soundboardPlayed, {
+      signal: controller.signal
+    });
+    return () => controller.abort();
+  });
 
   const stageChanged = (event: Event) => {
     const detail = (
@@ -824,17 +810,20 @@
   };
 
   beforeNavigate((navigation) => {
-    if (
-      !navigation.from ||
-      navigation.to?.route.id !== '/(app)/settings' ||
-      (!preparingRTC && !voice.connecting && !voice.connected)
-    )
-      return;
+    const { from, to } = navigation;
+    if (!from || !to || (!preparingRTC && !voice.connecting && !voice.connected)) return;
+    const guildSettings =
+      channelRef &&
+      from.route.id === '/(app)/g/[guildId]/[channelId]' &&
+      to.route.id === '/(app)/g/[guildId]/settings' &&
+      from.params?.guildId &&
+      to.params?.guildId === from.params.guildId;
+    if (!guildSettings && to.route.id !== '/(app)/settings') return;
 
     // Keep the call's audio, permission checks and gateway handlers on the same route.
     navigation.cancel();
     releasePushToTalk();
-    void goto(inCallSettingsPath(navigation.from.url, navigation.to.url.hash));
+    void goto(inCallSettingsPath(from.url, to.url.hash, guildSettings ? 'guild' : 'user'));
   });
 
   const releasePushToTalkWhenHidden = () => {
@@ -848,7 +837,6 @@
     voice.addEventListener('transportrestored', restored);
     voice.addEventListener('transportended', ended);
     window.addEventListener('kaede:voice-token', moved);
-    window.addEventListener('kaede:voice-soundboard', soundboardPlayed);
     window.addEventListener('kaede:stage-instance', stageChanged);
     window.addEventListener('blur', releasePushToTalk);
     document.addEventListener('visibilitychange', releasePushToTalkWhenHidden);
@@ -888,19 +876,9 @@
     voice.removeEventListener('transportrestored', restored);
     voice.removeEventListener('transportended', ended);
     window.removeEventListener('kaede:voice-token', moved);
-    window.removeEventListener('kaede:voice-soundboard', soundboardPlayed);
     window.removeEventListener('kaede:stage-instance', stageChanged);
     window.removeEventListener('blur', releasePushToTalk);
     document.removeEventListener('visibilitychange', releasePushToTalkWhenHidden);
-    for (const audio of activeSoundboardAudio) {
-      audio.pause();
-      audio.removeAttribute('src');
-      audio.load();
-      const objectUrl = soundboardObjectUrls.get(audio);
-      if (objectUrl) URL.revokeObjectURL(objectUrl);
-    }
-    activeSoundboardAudio.clear();
-    soundboardObjectUrls.clear();
     detachAudio?.();
     void voice.disconnect();
   });
@@ -1370,13 +1348,21 @@
             {#if !self && canModerateStageOccupant(occupant)}
               <button
                 class="secondary"
-                disabled={Boolean(stageVoiceBusy)}
+                disabled={Boolean(
+                  stageVoiceBusy || pendingStageUpdate === occupant || occupant.stage_invitation_id
+                )}
                 onclick={() =>
                   void updateStageVoiceState(occupant, { suppress: !occupant.suppressed })}
               >
-                {occupant.suppressed
-                  ? $t('ui_invite_to_speak_b8bcd639')
-                  : $t('ui_move_to_audience_05b73155')}
+                {#if !occupant.suppressed}
+                  {$t('ui_move_to_audience_05b73155')}
+                {:else if occupant.stage_invitation_id}
+                  {$t('stage_invited')}
+                {:else if occupant.request_to_speak_timestamp}
+                  {$t('stage_approve_request')}
+                {:else}
+                  {$t('ui_invite_to_speak_b8bcd639')}
+                {/if}
               </button>
             {/if}
           </article>
@@ -1624,7 +1610,7 @@
           {@render stageGroup('Speakers', stageSpeakers)}
           {@render stageGroup('Requested to speak', stageRequesting)}
           {@render stageGroup('Audience', stageAudience)}
-          {#if !stageOccupants.length}
+          {#if !occupants.length}
             <div class="join-prompt">
               <strong>{$t('ui_no_one_else_is_here_yet_60949b4f')}</strong>
               <p>{$t('ui_stage_participants_will_appear_here_as_they_j_794f4437')}</p>
@@ -1746,11 +1732,32 @@
     {/if}
     {#if isStageChannel && currentStageVoiceState}
       <div class="stage-self-actions" role="status">
-        {#if currentStageVoiceState.suppressed}
+        {#if currentStageVoiceState.suppressed && currentStageVoiceState.stage_invitation_id}
+          {@const invitation = currentStageVoiceState.stage_invitation_id}
+          <strong>{$t('stage_speaker_invitation')}</strong>
+          <button
+            class="primary"
+            disabled={Boolean(stageVoiceBusy || pendingStageUpdate === currentStageVoiceState)}
+            onclick={() =>
+              void updateStageVoiceState(null, {
+                stage_invitation_id: invitation,
+                invitation_response: 'accept'
+              })}>{$t('ui_accept_89713b9c')}</button
+          >
+          <button
+            class="secondary"
+            disabled={Boolean(stageVoiceBusy || pendingStageUpdate === currentStageVoiceState)}
+            onclick={() =>
+              void updateStageVoiceState(null, {
+                stage_invitation_id: invitation,
+                invitation_response: 'decline'
+              })}>{$t('ui_decline_a2d285b3')}</button
+          >
+        {:else if currentStageVoiceState.suppressed}
           <button
             class="secondary"
             disabled={(!currentStageVoiceState.request_to_speak_timestamp && !canRequestToSpeak) ||
-              Boolean(stageVoiceBusy)}
+              Boolean(stageVoiceBusy || pendingStageUpdate === currentStageVoiceState)}
             title={!currentStageVoiceState.request_to_speak_timestamp && !canRequestToSpeak
               ? $t('ui_you_do_not_have_permission_to_request_to_spea_d4b85f0e')
               : undefined}
@@ -1763,7 +1770,7 @@
         {:else}
           <button
             class="secondary"
-            disabled={Boolean(stageVoiceBusy)}
+            disabled={Boolean(stageVoiceBusy || pendingStageUpdate === currentStageVoiceState)}
             onclick={() => void updateStageVoiceState(null, { suppress: true })}
             >{$t('ui_move_to_audience_05b73155')}</button
           >
@@ -2432,8 +2439,20 @@
     font-size: 0.65rem;
   }
 
+  .stage-self-actions strong {
+    flex-basis: 100%;
+    text-align: center;
+  }
+
+  .stage-self-actions button {
+    min-height: 44px;
+  }
+
   .stage-self-actions {
     display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.6rem;
     justify-content: center;
     border-top: 1px solid var(--line-soft);
     padding: 0.6rem 1rem;

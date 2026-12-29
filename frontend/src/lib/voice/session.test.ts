@@ -482,6 +482,39 @@ it('warns only for sustained loud overlap with the same peer and leaves muting t
 });
 
 describe('self voice-state publication', () => {
+  it('keeps a browser self-mute on manual rejoin until an explicit unmute succeeds', async () => {
+    const rejoined = new FakeVoiceRoom();
+    const afterUnmute = new FakeVoiceRoom();
+    const rooms = [new FakeVoiceRoom(), new FakeVoiceRoom(), rejoined, afterUnmute];
+    const publish = vi.fn(async () => undefined);
+    const voice = new VoiceSession(() => rooms.shift() as unknown as Room, publish);
+    const join = () =>
+      voice.connect(grant({ expires_at: '2099-07-19T12:15:00Z' }), plaintextChannel);
+    try {
+      await join();
+      expect(voice.microphone).toBe(true);
+      await voice.toggleMicrophone();
+      expect(voice.microphone).toBe(false);
+      await voice.disconnect();
+      publish.mockClear();
+
+      await join();
+      expect(rejoined.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+      expect(voice.microphone).toBe(false);
+      expect(publish).toHaveBeenCalledWith({ self_mute: true, self_deaf: false });
+
+      await voice.toggleMicrophone();
+      expect(publish).toHaveBeenLastCalledWith({ self_mute: false, self_deaf: false });
+      expect(rejoined.localParticipant.setMicrophoneEnabled.mock.calls).toEqual([[true]]);
+      expect(voice.microphone).toBe(true);
+      await voice.disconnect();
+      await join();
+      expect(afterUnmute.localParticipant.setMicrophoneEnabled.mock.calls).toEqual([[true]]);
+    } finally {
+      await voice.disconnect();
+    }
+  });
+
   it('enforces no-VAD grants with hold-to-talk instead of opening the microphone', async () => {
     const candidate = new FakeVoiceRoom();
     const rooms = [new FakeVoiceRoom(), candidate];
@@ -671,9 +704,10 @@ describe('self voice-state publication', () => {
 
   it('does not open capture when an authoritative unmute cannot be sent', async () => {
     const candidate = new FakeVoiceRoom();
-    const rooms = [new FakeVoiceRoom(), candidate];
+    const recovered = new FakeVoiceRoom();
+    const rooms = [new FakeVoiceRoom(), candidate, recovered];
     const publish = vi
-      .fn<() => Promise<void>>()
+      .fn(async () => undefined)
       .mockResolvedValueOnce(undefined)
       .mockRejectedValueOnce(new Error('gateway offline'));
     const voice = new VoiceSession(() => rooms.shift() as unknown as Room, publish);
@@ -685,6 +719,20 @@ describe('self voice-state publication', () => {
 
     expect(candidate.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
     expect(voice.microphone).toBe(false);
+
+    // An older recovery snapshot cannot undo the more recent mute.
+    await voice.disconnect();
+    await voice.connect(
+      grant({ expires_at: '2099-07-19T12:15:00Z' }),
+      plaintextChannel,
+      undefined,
+      {
+        microphone: true,
+        deafened: false
+      }
+    );
+    expect(recovered.localParticipant.setMicrophoneEnabled).not.toHaveBeenCalled();
+    await voice.disconnect();
   });
 
   it('publishes deafen with the implied mute and keeps mute after undeafening', async () => {

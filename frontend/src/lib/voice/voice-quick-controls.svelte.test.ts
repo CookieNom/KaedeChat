@@ -4,8 +4,50 @@ import { flushSync, mount, unmount } from 'svelte';
 import VoiceQuickControls from './VoiceQuickControls.svelte';
 import { activeVoice } from './active.svelte';
 import type { VoiceSession } from './session';
-const { invoke } = vi.hoisted(() => ({ invoke: vi.fn() }));
-vi.mock('$lib/platform/native', () => ({ isNativeDesktop: () => true, nativeInvoke: invoke }));
+const { invoke, desktop } = vi.hoisted(() => ({ invoke: vi.fn(), desktop: vi.fn(() => true) }));
+vi.mock('$lib/platform/native', () => ({ isNativeDesktop: desktop, nativeInvoke: invoke }));
+
+it('keeps the muted web indicator while disconnected and restores controls on rejoin', async () => {
+  desktop.mockReturnValue(false);
+  const session = {
+    connected: true,
+    canSpeak: true,
+    microphone: false,
+    browserSelfMuted: true,
+    toggleMicrophone: vi.fn(),
+    toggleDeafen: vi.fn()
+  };
+  activeVoice.session = session as unknown as VoiceSession;
+  const target = document.createElement('div');
+  const component = mount(VoiceQuickControls, { target });
+  try {
+    flushSync();
+    const [mic, deafen] = target.querySelectorAll<HTMLButtonElement>('.split > button:first-child');
+    expect(mic.title).toBe('Unmute microphone');
+    flushSync(() => {
+      activeVoice.session!.connected = false;
+      activeVoice.revision += 1;
+    });
+    expect(mic.getAttribute('aria-pressed')).toBe('true');
+    expect(mic.disabled).toBe(true);
+    expect(deafen.disabled).toBe(true);
+    mic.click();
+    deafen.click();
+    expect(session.toggleMicrophone).not.toHaveBeenCalled();
+    expect(session.toggleDeafen).not.toHaveBeenCalled();
+    flushSync(() => {
+      activeVoice.session!.connected = true;
+      activeVoice.revision += 1;
+    });
+    expect(mic.disabled).toBe(false);
+    expect(deafen.disabled).toBe(false);
+    expect(mic.title).toBe('Unmute microphone');
+  } finally {
+    await unmount(component);
+    activeVoice.session = null;
+    desktop.mockReturnValue(true);
+  }
+});
 
 it('refreshes call controls through connection, permission and push-to-talk changes', async () => {
   // VoiceSession is a class: its fields are not deeply reactive Svelte state.
