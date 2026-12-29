@@ -14,12 +14,12 @@ import (
 )
 
 func TestBackupRestartsAfterCaptureError(t *testing.T) {
-	for _, scenario := range []string{"capture", "cancel", "handoff-capture", "handoff-cancel", "handoff-started", "maintenance-error", "maintenance-success", "maintenance-started", "stay", "helper-stuck", "partial-stop", "stop-response-lost", "status-update", "resume-response-lost", "scale-conflict", "replacement", "stopped"} {
+	for _, scenario := range []string{"capture", "cancel", "handoff-capture", "handoff-cancel", "handoff-started", "maintenance-error", "maintenance-success", "maintenance-started", "stay", "helper-stuck", "orphan-pod", "prior-pod", "replaced-after-capture", "partial-stop", "stop-response-lost", "status-update", "resume-response-lost", "scale-conflict", "replacement", "stopped"} {
 		t.Run(scenario, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			defer cancel()
 			var lock lease
-			var helper bool
+			var helper, removed, resumed bool
 			var scales []string
 			version := "17"
 			c := Client{target: Target{ClusterUID: "uid", Namespace: "test"}}
@@ -44,7 +44,7 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 				case "get configmap":
 					return []byte(`{"data":{"revision":"rev","inventory":"hash","schema":"1","infrastructure":"1","migration_manifest":"1","backend":"test","frontend":"test"}}`), nil
 				case "get deployments":
-					const deployments = `{"items":[{"metadata":{"name":"api","uid":"original","generation":4,"labels":{"app.kubernetes.io/part-of":"kaede"}},"spec":{"replicas":2,"template":{"spec":{"containers":[{"name":"api","image":"test"}],"volumes":[{"name":"credentials","secret":{"secretName":"inputs"}}]}}}},{"metadata":{"name":"caddy","labels":{"app.kubernetes.io/part-of":"kaede"}},"spec":{"replicas":1}}]}`
+					const deployments = `{"items":[{"metadata":{"name":"api","uid":"original","generation":4,"resourceVersion":"13","labels":{"app.kubernetes.io/part-of":"kaede"}},"spec":{"replicas":2,"template":{"spec":{"containers":[{"name":"api","image":"test"}],"volumes":[{"name":"credentials","secret":{"secretName":"inputs"}}]}}}},{"metadata":{"name":"caddy","uid":"edge","generation":1,"resourceVersion":"12","labels":{"app.kubernetes.io/part-of":"kaede"}},"spec":{"replicas":1}}]}`
 					if scenario == "stopped" {
 						return []byte(strings.Replace(deployments, `"replicas":2`, `"replicas":0`, 1)), nil
 					}
@@ -52,8 +52,17 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 				case "get secret":
 					return []byte(`{"data":{"key":"eA=="}}`), nil
 				case "get pods":
+					if len(a) > 2 && a[2] == "-l" {
+						if scenario == "prior-pod" || scenario == "orphan-pod" && removed {
+							return []byte(`{"items":[{"metadata":{"labels":{"kaede-recovery":"true"}}}]}`), nil
+						}
+						return []byte(`{"items":[]}`), nil
+					}
 					return []byte(`{"items":[{"metadata":{"labels":{"app":"grafana"}},"status":{"phase":"Running"}}]}`), nil
 				case "scale deployment/api", "scale deployment/caddy":
+					if len(a) != 5 || !strings.HasPrefix(a[4], "--resource-version=") || a[4] == "--resource-version=" {
+						t.Fatal("scale without resource version", a)
+					}
 					if helper {
 						t.Fatal("resumed before helper deletion")
 					}
@@ -74,13 +83,17 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 							return nil, errors.New("version conflict")
 						}
 						if a[3] == "--replicas=2" && scenario == "resume-response-lost" {
+							resumed = true
 							return nil, errors.New("response lost")
 						}
 					}
 					return nil, nil
 				case "get deployment":
+					if a[2] == "caddy" {
+						return []byte(`{"metadata":{"uid":"edge","generation":2,"resourceVersion":"18"},"spec":{"replicas":0}}`), nil
+					}
 					uid, replicas := "original", 0
-					if scenario == "replacement" {
+					if scenario == "replacement" || scenario == "replaced-after-capture" && removed {
 						uid = "new"
 					}
 					generation := 5
@@ -88,7 +101,9 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 					case "partial-stop":
 						replicas, generation = 2, 4
 					case "resume-response-lost":
-						replicas, generation = 2, 6
+						if resumed {
+							replicas, generation = 2, 6
+						}
 					case "scale-conflict":
 						generation = 7
 					}
@@ -111,6 +126,7 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 					if scenario == "helper-stuck" {
 						return nil, errors.New("cleanup failed")
 					}
+					removed = true
 					helper = false
 					return nil, nil
 				}
@@ -158,7 +174,12 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 				want = "caddy=0 api=0"
 			case "partial-stop":
 				want = "caddy=0 caddy=1"
-			case "stopped":
+			case "orphan-pod", "replaced-after-capture":
+				if !errors.Is(err, failure) || !removed {
+					t.Fatal("lost original capture failure", err)
+				}
+				want = "caddy=0 api=0"
+			case "stopped", "prior-pod":
 				want = ""
 			default:
 				if !errors.Is(err, failure) {
@@ -253,6 +274,7 @@ func TestDisposableInterruptedScale(t *testing.T) {
 
 	// Leave a real helper Job behind as if the operator process had died
 	// during capture. Use a sleeping container in place of the data volumes.
+	interruptDelete := true
 	c.run = func(op context.Context, input []byte, args ...string) ([]byte, error) {
 		if args[0] == "create" && args[1] == "--field-manager=kaede" {
 			var job Object
@@ -267,7 +289,7 @@ func TestDisposableInterruptedScale(t *testing.T) {
 			}
 			input = fixture
 		}
-		if args[0] == "delete" && args[1] == "job" {
+		if interruptDelete && args[0] == "delete" && args[1] == "job" {
 			return nil, lost
 		}
 		return run(op, input, args...)
@@ -296,6 +318,31 @@ func TestDisposableInterruptedScale(t *testing.T) {
 	}
 	if err = fresh.ResumeBackup(ctx, path); err == nil {
 		t.Fatal("replayed restart record")
+	}
+
+	// A spec edit after a successful stop must not be started automatically
+	// or by replaying the pending journal against the changed deployment.
+	interruptDelete = false
+	edited := false
+	err = capture(func(op context.Context) error {
+		if err := c.change(op, "patch", "deployment", "api", "--type=merge", "-p",
+			`{"spec":{"template":{"metadata":{"annotations":{"drill":"changed"}}}}}`); err != nil {
+			return err
+		}
+		edited = true
+		return nil
+	})
+	if !edited || err == nil || !strings.Contains(err.Error(), "resume api") {
+		t.Fatal("changed API was not fenced", err)
+	}
+	if pending, err := config.ReadDeployment(path, true); err != nil || pending == nil || pending.Phase != "backup" {
+		t.Fatal("restart record discarded after spec edit", err)
+	}
+	if err := fresh.ResumeBackup(ctx, path); err == nil || !strings.Contains(err.Error(), "changed since backup") {
+		t.Fatal("manual recovery accepted changed API", err)
+	}
+	if ok, err := fresh.get(ctx, "deployment", "api", &live); err != nil || !ok || live.Spec.Replicas != 0 {
+		t.Fatal("changed API was restarted", err)
 	}
 }
 

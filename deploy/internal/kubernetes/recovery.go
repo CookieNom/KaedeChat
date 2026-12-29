@@ -232,11 +232,20 @@ func (c *Client) observedScale(ctx context.Context, original deployment) (deploy
 }
 
 func (c *Client) resumeWriter(ctx context.Context, d deployment, version string) error {
-	for attempt := 0; ; attempt++ {
-		args := []string{"scale", "deployment/" + d.Metadata.Name, "--current-replicas=0", "--replicas=" + strconv.Itoa(d.Spec.Replicas)}
-		if version != "" {
-			args = append(args, "--resource-version="+version)
+	// Even a successful stop can be followed by a replacement or an edit
+	// while the archive is streaming. Never scale by name alone.
+	if version == "" {
+		live, err := c.observedScale(ctx, d)
+		if err != nil {
+			return err
 		}
+		if live.Spec.Replicas != 0 || live.Metadata.Generation != d.Metadata.Generation+1 {
+			return errors.New("stopped deployment changed during backup")
+		}
+		version = live.Metadata.ResourceVersion
+	}
+	for attempt := 0; ; attempt++ {
+		args := []string{"scale", "deployment/" + d.Metadata.Name, "--current-replicas=0", "--replicas=" + strconv.Itoa(d.Spec.Replicas), "--resource-version=" + version}
 		err := c.change(ctx, args...)
 		if err == nil {
 			break
@@ -250,7 +259,7 @@ func (c *Client) resumeWriter(ctx context.Context, d deployment, version string)
 		}
 		// A controller status update can invalidate the resource version.
 		// Retry only while the same stopped spec is still in place.
-		if version == "" || version == live.Metadata.ResourceVersion || attempt >= 2 ||
+		if version == live.Metadata.ResourceVersion || attempt >= 2 ||
 			live.Spec.Replicas != 0 || live.Metadata.Generation != d.Metadata.Generation+1 {
 			return err
 		}
@@ -280,6 +289,11 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 		if err != nil || release["revision"] != revision || release["inventory"] != digest || revision == "" {
 			return errors.New("cluster release differs from deployed snapshot")
 		}
+		// Check every capture path before stopping traffic, including moves
+		// and maintenance captures which do not create a backup journal.
+		if err := c.checkBackupHelper(op, ""); err != nil {
+			return err
+		}
 		if prepare != nil {
 			if err = prepare(op); err != nil {
 				return err
@@ -304,6 +318,9 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 				api = d
 			}
 			if d.Spec.Replicas > 0 {
+				if d.Metadata.ResourceVersion == "" || d.Metadata.UID == "" || d.Metadata.Generation < 1 || d.Metadata.DeletionTimestamp != "" {
+					return errors.New("cannot pin active deployment for backup")
+				}
 				writers = append(writers, d)
 			}
 		}
@@ -355,8 +372,8 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 				result = errors.Join(result, errors.New("deployment lease lost before restart"))
 				return
 			}
-			if exists, err := c.get(held, "job", recoveryJob, &Object{}); err != nil || exists {
-				result = errors.Join(result, errors.New("cannot confirm recovery helper removal, inspect stopped workloads"))
+			if err := c.checkBackupHelper(held, ""); err != nil {
+				result = errors.Join(result, err)
 				return
 			}
 			var version string
@@ -390,7 +407,7 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 			}
 		}()
 		for _, d := range writers {
-			if err := c.change(op, "scale", "deployment/"+d.Metadata.Name, "--current-replicas="+strconv.Itoa(d.Spec.Replicas), "--replicas=0"); err != nil {
+			if err := c.change(op, "scale", "deployment/"+d.Metadata.Name, "--current-replicas="+strconv.Itoa(d.Spec.Replicas), "--replicas=0", "--resource-version="+d.Metadata.ResourceVersion); err != nil {
 				uncertain = &d
 				return err
 			}
@@ -407,6 +424,11 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 		}
 		if err = c.withHelper(op, job, work); err != nil {
 			return err
+		}
+		if stay || handoff != nil {
+			if err := c.checkBackupHelper(op, ""); err != nil {
+				return err
+			}
 		}
 		if handoff != nil {
 			if err := op.Err(); err != nil {

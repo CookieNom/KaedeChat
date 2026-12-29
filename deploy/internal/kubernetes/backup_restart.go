@@ -52,11 +52,6 @@ func (c *Client) checkpointBackup(ctx context.Context, path, revision, digest st
 	if owner == "" || digest == "" {
 		return errors.New("missing backup identity")
 	}
-	// An unrelated recovery Job must never cause a new backup to stop
-	// traffic and then leave the site fenced.
-	if err := c.checkBackupHelper(ctx, ""); err != nil {
-		return err
-	}
 	record := backupRestart{NamespaceUID: uid, Revision: revision, Inventory: digest, Owner: owner}
 	for _, d := range items {
 		if d.Metadata.UID == "" || d.Metadata.Generation < 1 || d.Metadata.DeletionTimestamp != "" {
