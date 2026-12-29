@@ -197,6 +197,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
 
   StageInstance? _stageInstance;
   var _stageLoading = false;
+  var _respondingToInvitation = false;
   var _stageLoaded = false;
   String? _voiceStatus;
   int? _voiceStartedAt;
@@ -414,6 +415,7 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
         session.channel?.ref == channel.ref && session.callRef == callRef;
     final connected = thisRoom && session.connected;
     final joined = thisRoom && session.joined;
+    final invitation = connected ? session.stageInvitationId : null;
     final connecting = _rtcPreparing || (thisRoom && session.connecting);
     final canSetVoiceStatus =
         canSetVoiceChannelStatusNow(channel, joined: joined);
@@ -487,6 +489,9 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
                           children: [
                             if (channel.type == ChannelType.stage && !joined)
                               _stageControls(context, session, guild),
+                            if (invitation != null && guild != null)
+                              _speakerInvitation(
+                                  session, guild.ref, invitation),
                             if (!canConnect)
                               const _VoiceNotice(
                                 icon: Icons.lock_outline_rounded,
@@ -1655,7 +1660,9 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
     }
     return VoiceSettingsGroupCard(
       children: [
-        if (session.joined && guild != null)
+        if (session.joined &&
+            guild != null &&
+            session.stageInvitationId == null)
           if (suppressed)
             _DrawerActionRow(
               icon: requested
@@ -2282,6 +2289,58 @@ final class _VoiceRoomState extends ConsumerState<VoiceRoom> {
           ),
         ),
       );
+
+  Widget _speakerInvitation(
+    VoiceSession session,
+    EntityRef guild,
+    String invitation,
+  ) {
+    Future<void> respond(bool accept) async {
+      if (_respondingToInvitation) return;
+      setState(() => _respondingToInvitation = true);
+      try {
+        await _runVoiceAction(
+          context,
+          () => session.respondToStageInvitation(guild, invitation,
+              accept: accept),
+        );
+      } finally {
+        if (mounted) setState(() => _respondingToInvitation = false);
+      }
+    }
+
+    final strings = L10n.of(context);
+    return Card(
+      child: Padding(
+        padding: const EdgeInsets.all(12),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Semantics(
+                liveRegion: true,
+                child: Text(strings.stage_speaker_invitation)),
+            const SizedBox(height: 8),
+            Wrap(
+              alignment: WrapAlignment.center,
+              spacing: 8,
+              children: [
+                FilledButton(
+                  onPressed:
+                      _respondingToInvitation ? null : () => respond(true),
+                  child: Text(strings.ui_accept_50b26149),
+                ),
+                OutlinedButton(
+                  onPressed:
+                      _respondingToInvitation ? null : () => respond(false),
+                  child: Text(strings.ui_decline_58eaef39),
+                ),
+              ],
+            ),
+          ],
+        ),
+      ),
+    );
+  }
 
   Future<void> _runVoiceAction(
     BuildContext context,
@@ -3732,9 +3791,16 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                       leading: Icon(occupancy?['suppressed'] != false
                           ? Icons.record_voice_over_outlined
                           : Icons.hearing_outlined),
-                      title: Text(occupancy?['suppressed'] != false
-                          ? L10n.of(context).ui_invite_to_speak_1cee4bdb
-                          : L10n.of(context).ui_move_to_audience_de051085),
+                      enabled: occupancy?['stage_invitation_id'] == null,
+                      title: Text(switch (occupancy) {
+                        {'suppressed': false} =>
+                          L10n.of(context).ui_move_to_audience_de051085,
+                        {'stage_invitation_id': String _} =>
+                          L10n.of(context).stage_invited,
+                        {'request_to_speak_timestamp': String _} =>
+                          L10n.of(context).stage_approve_request,
+                        _ => L10n.of(context).ui_invite_to_speak_1cee4bdb,
+                      }),
                       onTap: () => unawaited(_moderate(
                         sheetContext,
                         () => widget.session.setStageParticipantSuppressed(

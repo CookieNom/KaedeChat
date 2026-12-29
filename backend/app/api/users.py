@@ -44,6 +44,7 @@ from app.core.task_wake import enqueue_best_effort
 from app.core.types import EntityRef, EntityReference, validate_entity_reference
 from app.db.models import (
     Channel,
+    DMConversation,
     DMParticipant,
     Guild,
     GuildMember,
@@ -55,6 +56,7 @@ from app.db.models import (
     MessageBookmark,
     MessageProjection,
     ReadState,
+    Relationship,
     User,
     UserSettings,
 )
@@ -98,6 +100,47 @@ async def get_me(auth: AuthenticatedUser = Depends(require_user)) -> dict[str, o
         "mfa_enabled": user.totp_secret_encrypted is not None,
         "age_assurance_state": getattr(user, "age_assurance_state", "unknown"),
     }
+
+
+async def local_status_peer_ids(session: AsyncSession, user: User) -> list[int]:
+    """Local direct-message peers who can receive this user's status."""
+    domain = user.origin_domain
+    conversations = (
+        select(DMConversation.id, DMConversation.origin_domain)
+        .join(
+            DMParticipant,
+            (DMParticipant.conversation_id == DMConversation.id)
+            & (DMParticipant.conversation_domain == DMConversation.origin_domain),
+        )
+        .where(
+            DMConversation.type == "direct",
+            DMParticipant.user_id == user.id,
+            DMParticipant.user_domain == domain,
+        )
+    )
+    peer = DMParticipant.user_id
+    blocked = exists().where(
+        Relationship.type == "blocked",
+        Relationship.user_domain == domain,
+        Relationship.target_domain == domain,
+        or_(
+            (Relationship.user_id == user.id) & (Relationship.target_id == peer),
+            (Relationship.user_id == peer) & (Relationship.target_id == user.id),
+        ),
+    )
+    peers = (
+        select(peer)
+        .distinct()
+        .where(
+            DMParticipant.user_domain == domain,
+            peer != user.id,
+            tuple_(DMParticipant.conversation_id, DMParticipant.conversation_domain).in_(
+                conversations
+            ),
+            ~blocked,
+        )
+    )
+    return list(await session.scalars(peers))
 
 
 @router.patch("/@me")
@@ -153,17 +196,21 @@ async def patch_me(
                     )
                 ).tuples()
             )
+        status_changed = any(
+            field in values and getattr(user, field) != values[field]
+            for field in ("custom_status", "custom_status_expires_at")
+        )
+        peer_ids = await local_status_peer_ids(session, user) if status_changed else []
         for field, value in values.items():
             setattr(user, field, value)
         user.profile_version += 1
         destinations = await queue_profile_updates(session, settings, user)
         await session.commit()
-        await publish_dispatch(
-            redis,
-            user_topic(user.origin_domain, user.id),
-            "USER_UPDATE",
-            user_payload(user),
-        )
+        profile = user_payload(user)
+        for viewer_id in (user.id, *peer_ids):
+            await publish_dispatch(
+                redis, user_topic(user.origin_domain, viewer_id), "USER_UPDATE", profile
+            )
         for destination in destinations:
             await enqueue_best_effort(federation_deliver, destination)
         # Evaluate each authoritative guild in its own short guild-locked

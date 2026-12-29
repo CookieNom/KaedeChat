@@ -2874,6 +2874,9 @@
   "@ui_suppressed_087253d7": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
+  "stage_speaker_invitation": "発言者に招待されました",
+  "stage_invited": "招待済み",
+  "stage_approve_request": "リクエストを承認",
   "ui_invite_to_speak_1cee4bdb": "発言者に招待",
   "@ui_invite_to_speak_1cee4bdb": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"

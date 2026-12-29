@@ -23,6 +23,7 @@ import { isNativeDesktop, nativeError, nativeInvoke } from '$lib/platform/native
 import { SvelteDate, SvelteMap, SvelteSet, SvelteURL } from 'svelte/reactivity';
 
 import { ringtoneFromSetting } from '$lib/voice/call-sounds';
+import { messageNotificationBody } from './message-body';
 
 export type GuildNotificationLevel = 'all' | 'mentions' | 'none';
 
@@ -716,7 +717,7 @@ export class BrowserNotifications {
     const title = isDirectMessage
       ? authorName
       : `${authorName} in #${channel.name ?? 'channel'}${guild ? ` · ${guild.name}` : ''}`;
-    const body = message.content?.trim().slice(0, 180) || 'Sent an attachment';
+    const body = messageNotificationBody(message);
     const icon = author?.avatar_hash
       ? new SvelteURL(assetUrl(author.avatar_hash, 'thumbnail_128', author), window.location.origin)
           .href

@@ -12,6 +12,7 @@
 </script>
 
 <script lang="ts">
+  import PreviewMarkdown from './PreviewMarkdown.svelte';
   import { visibleMessageText } from '$lib/chat/chatSyntax';
   import { classifyMessageMention, hasReplyReference } from '$lib/chat/mentions';
   import { chatEntities } from '$lib/stores/entities.svelte';
@@ -377,10 +378,7 @@
     if (reference.e2ee && reference.e2ee_verified !== true) {
       return 'Encrypted message unavailable';
     }
-    return visibleMessageText(
-      (reference.e2ee ? reference.decrypted_content : reference.content) || 'Attachment',
-      '•••'
-    );
+    return (reference.e2ee ? reference.decrypted_content : reference.content) || 'Attachment';
   }
   const stageSystemText = $derived(
     stageSystemMessageText(message.message_type, authorName(), renderedContent)
@@ -1326,7 +1324,7 @@
                 ? userDisplayName(resolvedReference.author)
                 : $t('ui_unknown_author_d5edd2d1')}</strong
             >
-            <span>{replyReferencePreview(resolvedReference)}</span>
+            <span><PreviewMarkdown content={replyReferencePreview(resolvedReference)} /></span>
           {:else}
             <span>{$t('ui_referenced_message_fe2c9054')}</span>
           {/if}

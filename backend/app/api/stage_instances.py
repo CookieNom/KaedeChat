@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal
 
@@ -914,6 +915,7 @@ async def update_local_stage_voice_state(
         guild.origin_domain,
     ) or not await installation_allows_channel(session, acting_installation, channel):
         raise HTTPException(status_code=403, detail={"code": "BOT_CHANNEL_RESTRICTED"})
+    invitation_id = None
     if current_user:
         if (target.id, target.origin_domain) != (actor.id, actor.origin_domain):
             raise HTTPException(status_code=403, detail={"code": "VOICE_ACTOR_MISMATCH"})
@@ -953,6 +955,14 @@ async def update_local_stage_voice_state(
         )
         update_request = "request_to_speak_timestamp" in current_payload.model_fields_set
         request_timestamp = current_payload.request_to_speak_timestamp
+        if current_payload.invitation_response:
+            if (
+                not occupant.suppressed
+                or current_payload.stage_invitation_id != occupant.stage_invitation_id
+            ):
+                raise HTTPException(status_code=409, detail={"code": "STAGE_INVITATION_STALE"})
+            suppressed = current_payload.invitation_response == "decline"
+            update_request = True
         if "suppress" in current_payload.model_fields_set:
             update_request = True
             request_timestamp = None
@@ -977,11 +987,16 @@ async def update_local_stage_voice_state(
         )
         suppressed = user_payload.suppress
         update_request = True
-        request_timestamp = (
-            datetime.now(UTC).isoformat()
-            if not suppressed and target.account_type != "bot"
-            else None
-        )
+        request_timestamp = None
+        # A listener's outstanding request already expresses consent to promotion.
+        if (
+            not suppressed
+            and occupant.suppressed
+            and target.account_type != "bot"
+            and occupant.request_to_speak_timestamp is None
+        ):
+            suppressed = True
+            invitation_id = occupant.stage_invitation_id or secrets.token_hex(16)
     target_permissions = await get_permissions(
         session,
         redis,
@@ -1008,6 +1023,7 @@ async def update_local_stage_voice_state(
         suppressed=suppressed,
         request_to_speak_timestamp=request_timestamp,
         update_request_timestamp=update_request,
+        stage_invitation_id=invitation_id,
     )
     rendered = stage_voice_state_payload(updated, guild.origin_domain)
     if occupant.suppressed and not updated.suppressed:

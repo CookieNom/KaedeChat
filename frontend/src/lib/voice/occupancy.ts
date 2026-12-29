@@ -13,6 +13,7 @@ export interface VoiceOccupant {
   can_speak?: boolean;
   can_stream?: boolean;
   suppressed?: boolean;
+  stage_invitation_id?: string | null;
   request_to_speak_timestamp?: string | null;
 }
 

@@ -55,6 +55,22 @@ def test_http_errors_use_top_level_safe_envelope() -> None:
 
 
 @pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Please\nrephrase.\u202e", "Please rephrase."),
+        ("x" * 151, "This message was blocked by AutoMod."),
+        (None, "This message was blocked by AutoMod."),
+    ],
+)
+def test_automod_author_message_is_bounded_plain_text(value: str | None, expected: str) -> None:
+    response = http_exception_response(
+        request(),
+        HTTPException(403, detail={"code": "MESSAGE_BLOCKED_BY_AUTO_MOD", "message": value}),
+    )
+    assert response_body(response)["message"] == expected
+
+
+@pytest.mark.parametrize(
     ("code", "extra", "expected"),
     [
         ("VOICE_ACTIVE_ELSEWHERE", {"active_client": "mobile"}, {"active_client": "mobile"}),

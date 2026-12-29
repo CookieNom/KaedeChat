@@ -1042,11 +1042,83 @@ async def test_guild_profile_relay_preserves_exact_user_home_signature(
 
 
 @pytest.mark.asyncio
+async def test_status_save_reaches_only_self_and_eligible_local_direct_peers(monkeypatch):
+    from sqlalchemy import create_engine
+
+    from app.api import users
+
+    user = User(id=7, origin_domain="home.test", profile_version=1, custom_status="Old")
+    publish = AsyncMock()
+    monkeypatch.setattr(users, "queue_profile_updates", AsyncMock(return_value=set()))
+    monkeypatch.setattr(users, "publish_dispatch", publish)
+    monkeypatch.setattr(users, "get_me", AsyncMock(return_value={}))
+
+    with create_engine("sqlite://").connect() as db:
+        db.exec_driver_sql("CREATE TABLE dm_conversations (id, origin_domain, type)")
+        db.exec_driver_sql(
+            "CREATE TABLE dm_participants "
+            "(conversation_id, conversation_domain, user_id, user_domain)"
+        )
+        db.exec_driver_sql(
+            "CREATE TABLE relationships (user_id, user_domain, target_id, target_domain, type)"
+        )
+        db.exec_driver_sql(
+            "INSERT INTO relationships VALUES (7,'home.test',10,'home.test','blocked'),"
+            "(11,'home.test',7,'home.test','blocked')"
+        )
+        for peer in (8, 9, 10, 11, 12):
+            db.exec_driver_sql(
+                "INSERT INTO dm_conversations VALUES (?, 'home.test', ?)",
+                (peer, "group" if peer == 9 else "direct"),
+            )
+            db.exec_driver_sql(
+                "INSERT INTO dm_participants VALUES (?, 'home.test', 7, 'home.test'),"
+                "(?, 'home.test', ?, ?)",
+                (peer, peer, peer, "remote.test" if peer == 12 else "home.test"),
+            )
+        db.exec_driver_sql("INSERT INTO dm_participants VALUES (8,'remote.test',13,'home.test')")
+        session = SimpleNamespace(
+            scalar=AsyncMock(return_value=user),
+            scalars=AsyncMock(side_effect=db.scalars),
+            commit=AsyncMock(),
+        )
+
+        async def save(patch):
+            publish.reset_mock()
+            await users.patch_me(
+                patch,
+                SimpleNamespace(user=user),
+                session,
+                Mock(),
+                Mock(),
+                SimpleNamespace(domain="home.test"),
+            )
+            return [call.args[1:] for call in publish.await_args_list]
+
+        for status in ("Reading", None):
+            events = await save(ProfilePatch(custom_status=status))
+            assert sorted(topic for topic, _, _ in events) == [
+                "user:home.test:7",
+                "user:home.test:8",
+            ]
+            for _, event, payload in events:
+                assert event == "USER_UPDATE"
+                assert (payload["id"], payload["origin_domain"]) == ("7", "home.test")
+                assert payload["custom_status"] == status
+            assert await save(ProfilePatch(custom_status=status)) == []
+
+        events = await save(ProfilePatch(bio="Updated"))
+        assert [topic for topic, _, _ in events] == ["user:home.test:7"]
+
+
+@pytest.mark.asyncio
 async def test_status_deadline_can_be_kept_removed_or_replaced(monkeypatch):
     from app.api import users
 
     user = User(id=7, origin_domain="home.test", profile_version=1, custom_status=None)
-    session = SimpleNamespace(scalar=AsyncMock(return_value=user), commit=AsyncMock())
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=user), scalars=AsyncMock(return_value=[]), commit=AsyncMock()
+    )
     monkeypatch.setattr(users, "queue_profile_updates", AsyncMock(return_value=[]))
     monkeypatch.setattr(users, "publish_dispatch", AsyncMock())
     monkeypatch.setattr(users, "get_me", AsyncMock(return_value={}))

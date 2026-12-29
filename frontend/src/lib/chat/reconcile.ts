@@ -97,9 +97,26 @@ export interface MessageDeliveryUpdate {
   timeout_indefinite?: boolean;
 }
 
+export function messageSendFailure(code: string, detail: Record<string, unknown>) {
+  if (code !== 'MESSAGE_BLOCKED_BY_AUTO_MOD' && code !== 'MEMBER_TIMED_OUT') return undefined;
+  const reason = code === 'MESSAGE_BLOCKED_BY_AUTO_MOD' ? detail.message : detail.reason;
+  return messageDeliveryFailure({
+    code,
+    reason: typeof reason === 'string' ? reason.trim() : undefined,
+    timeout_until: typeof detail.timeout_until === 'string' ? detail.timeout_until : undefined,
+    timeout_indefinite: detail.timeout_indefinite === true
+  });
+}
+
 export function messageDeliveryFailure(
   update: Pick<MessageDeliveryUpdate, 'code' | 'reason' | 'timeout_until' | 'timeout_indefinite'>
 ): { reason?: string; retryable: boolean } {
+  if (update.code === 'MESSAGE_BLOCKED_BY_AUTO_MOD') {
+    return {
+      reason: update.reason?.trim() || 'This message was blocked by AutoMod.',
+      retryable: false
+    };
+  }
   if (update.code === 'MEMBER_TIMED_OUT') {
     const until = update.timeout_until ? new Date(update.timeout_until) : null;
     const duration = update.timeout_indefinite

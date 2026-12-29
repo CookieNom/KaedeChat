@@ -313,6 +313,7 @@ from app.chat.thread_membership import (
 from app.chat.voice_messages import require_voice_message_guild_capacity
 from app.core.channel_types import is_message_capable_channel_type
 from app.core.dm import dm_authority_domain, dm_pair_key
+from app.core.errors import automod_block_message
 from app.core.federation import (
     DURABLE_LATEST_STATE_EVENTS,
     FEDERATION_CAPABILITIES,
@@ -6606,11 +6607,11 @@ async def process_event(
             rejection_code = str(envelope.content["code"])
             if not 1 <= len(rejection_code) <= 64:
                 raise ValueError("write rejection code is invalid")
-            timeout_reason = envelope.content.get("reason")
+            rejection_reason = envelope.content.get("reason")
             timeout_until = envelope.content.get("timeout_until")
             timeout_indefinite = envelope.content.get("timeout_indefinite", False)
             if rejection_code == "MEMBER_TIMED_OUT":
-                timeout_reason = validated_rejection_timeout_reason(timeout_reason)
+                rejection_reason = validated_rejection_timeout_reason(rejection_reason)
                 if timeout_until is not None:
                     parsed_timeout = datetime.fromisoformat(str(timeout_until))
                     if parsed_timeout.tzinfo is None:
@@ -6618,7 +6619,11 @@ async def process_event(
                 if not isinstance(timeout_indefinite, bool):
                     raise ValueError("write rejection timeout mode is invalid")
             else:
-                timeout_reason = None
+                rejection_reason = (
+                    automod_block_message(rejection_reason)
+                    if rejection_code == "MESSAGE_BLOCKED_BY_AUTO_MOD"
+                    else None
+                )
                 timeout_until = None
                 timeout_indefinite = False
             rejection_payload = {
@@ -6626,7 +6631,7 @@ async def process_event(
                 "channel_domain": envelope.origin,
                 "client_nonce": client_nonce,
                 "code": rejection_code,
-                "reason": timeout_reason,
+                "reason": rejection_reason,
                 "timeout_until": timeout_until,
                 "timeout_indefinite": timeout_indefinite,
             }
@@ -7507,6 +7512,9 @@ async def process_event(
                     "channel_id": str(envelope.content.get("channel_id", "")),
                     "client_nonce": str(envelope.content.get("client_nonce", "")),
                     "code": "MESSAGE_BLOCKED_BY_AUTO_MOD",
+                    "reason": automod_block_message(
+                        exc.detail.get("message") if isinstance(exc.detail, dict) else None
+                    ),
                 },
                 context={"guild_id": str(guild.id), "guild_domain": guild.origin_domain},
             )

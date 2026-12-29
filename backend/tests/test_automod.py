@@ -1,18 +1,20 @@
 from __future__ import annotations
 
+import json
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from fastapi import HTTPException
+from fastapi import HTTPException, Request
 from pydantic import ValidationError
 
 from app.api import automod as automod_api
 from app.automod.engine import evaluate_trigger
 from app.automod.schemas import AutoModRuleCreate, AutoModRuleUpdate
 from app.automod.service import (
+    AutoModMessageBlocked,
     AutoModPostCommit,
     _active_rules_statement,
     _create_alert_message,
@@ -26,6 +28,7 @@ from app.automod.service import (
 )
 from app.chat.mentions import syntactic_mention_count
 from app.chat.rich_content import PollCreate, message_automod_text
+from app.core.errors import http_exception_response
 from app.core.permissions import Permission
 from app.core.types import EntityRef
 from app.db.models import AutoModAction, AutoModMemberBlock, AutoModRule, Guild, GuildMember, User
@@ -1024,3 +1027,55 @@ async def test_automod_alert_advances_channel_last_message(
     assert message is not None
     assert (channel.last_message_id, channel.last_message_domain) == (99, "home.example")
     queued.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_keyword_block_returns_only_author_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    guild, user, _, rule, _ = _profile_runtime_models("Member")
+    rule.event_type = "message_send"
+    rule.trigger_type = "keyword"
+    rule.trigger_metadata = {"keyword_filter": ["qabloonquokka"]}
+    action = AutoModAction(
+        action_type="block_message", position=0, action_metadata={"custom_message": "QA block test"}
+    )
+    session = SimpleNamespace(
+        scalars=AsyncMock(side_effect=[[rule], [rule], [action]]),
+        scalar=AsyncMock(return_value=None),
+        get=AsyncMock(return_value=None),
+        add=Mock(),
+    )
+    monkeypatch.setattr("app.automod.service.queue_guild_mutation", AsyncMock())
+
+    async def send(content: str) -> None:
+        await evaluate_message(
+            session,
+            SimpleNamespace(),
+            SimpleNamespace(domain=guild.origin_domain),
+            SimpleNamespace(mint=AsyncMock(return_value=42)),
+            guild,
+            SimpleNamespace(
+                id=30,
+                origin_domain=guild.origin_domain,
+                encryption_mode="plaintext",
+                e2ee_required=False,
+            ),
+            user,
+            content,
+            mention_count=0,
+            actor_permissions=0,
+            commit_on_block=False,
+        )
+
+    await send("control")
+    session.add.assert_not_called()
+    with pytest.raises(AutoModMessageBlocked) as blocked:
+        await send("qabloonquokka")
+    request = Request({"type": "http"})
+    request.state.trace_id = "test"
+    response = http_exception_response(request, blocked.value)
+    assert response.status_code == 403
+    assert json.loads(response.body) == {
+        "code": "MESSAGE_BLOCKED_BY_AUTO_MOD",
+        "message": "QA block test",
+        "trace_id": "test",
+    }

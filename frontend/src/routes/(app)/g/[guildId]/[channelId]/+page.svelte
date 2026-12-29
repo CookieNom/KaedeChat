@@ -180,6 +180,7 @@
     failPendingMessage,
     mergeMessageSnapshot,
     messageDeliveryFailure,
+    messageSendFailure,
     messageReferenceTarget,
     reconcileMessage,
     mergeMessageUpdate,
@@ -2479,21 +2480,6 @@
 
   function moderationActionsFor(user: UserSummary) {
     return guildModerationActions(guild, currentUser, user, members);
-  }
-
-  function formatTimeoutFailure(failure: ApiError): string {
-    const reason = typeof failure.detail.reason === 'string' ? failure.detail.reason.trim() : '';
-    const indefinite = failure.detail.timeout_indefinite === true;
-    const until =
-      typeof failure.detail.timeout_until === 'string'
-        ? new Date(failure.detail.timeout_until)
-        : null;
-    const duration = indefinite
-      ? 'indefinitely'
-      : until && !Number.isNaN(until.valueOf())
-        ? `until ${until.toLocaleString()}`
-        : 'in this guild';
-    return `You are timed out ${duration}.${reason ? ` Reason: ${reason}` : ''}`;
   }
 
   function requestModeration(user: UserSummary, action: 'kick' | 'timeout' | 'ban') {
@@ -5756,7 +5742,6 @@
     } catch (caught) {
       if (generation !== loadGeneration || routeChannel !== channelId) return;
       const stillPending = messages.some((item) => item.client_nonce === nonce && item.pending);
-      const timeoutFailure = caught instanceof ApiError && caught.code === 'MEMBER_TIMED_OUT';
       const slowmodeFailure = caught instanceof ApiError && caught.code === 'SLOWMODE_RATE_LIMITED';
       if (slowmodeFailure || caught instanceof PublicPostCancelled) {
         if (slowmodeFailure) {
@@ -5785,13 +5770,9 @@
         error = '';
         return;
       }
-      const timeoutReason = timeoutFailure ? formatTimeoutFailure(caught) : undefined;
-      setMessages(
-        failPendingMessage(messages, nonce, {
-          reason: timeoutReason,
-          retryable: !timeoutFailure
-        })
-      );
+      const failure =
+        caught instanceof ApiError ? messageSendFailure(caught.code, caught.detail) : undefined;
+      setMessages(failPendingMessage(messages, nonce, failure));
       if (stillPending) {
         if (caught instanceof ApiError && caught.code === 'ATTACHMENT_ALREADY_USED') {
           pendingSends.set(nonce, discardAttachments(draft));
@@ -5799,7 +5780,7 @@
           error = $t('ui_those_files_were_already_used_by_another_mess_12a34083');
         } else {
           error =
-            timeoutReason ??
+            failure?.reason ??
             userErrorMessage(caught, $t('ui_could_not_send_the_message_try_again_86b6cd6a'));
         }
       }

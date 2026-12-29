@@ -23,6 +23,7 @@
 - Review existing coverage first. Extend an existing test when the new case fits its purpose and remains easy to understand; avoid duplicating scenarios or assertions across tests.
 - Keep tests focused, fast, and deterministic. Use the smallest setup and lowest-cost test level that reliably verifies the behavior, and avoid unnecessary fixtures, mocks, or dependencies.
 - Run checks appropriate to the change. Broaden or repeat testing only when changes, failures, or unresolved concerns justify it.
+- When the user explicitly invokes the cifix skill, local compilation, builds and tests are permitted despite the default CI-only verification policy. All other repository instructions remain in effect.
 
 ## Documentation
 

@@ -6,7 +6,10 @@
   import { untrack } from 'svelte';
 
   let { onOpen }: { onOpen: () => void } = $props();
-  const returnHref = $derived(inCallSettingsReturnPath(page.url));
+  const guildSettings = $derived(
+    Boolean(page.params.guildId) && page.url.searchParams.get('settings') === 'guild'
+  );
+  const returnHref = $derived(inCallSettingsReturnPath(page.url, guildSettings ? 'guild' : 'user'));
 
   function show(dialog: HTMLDialogElement) {
     untrack(onOpen);
@@ -18,15 +21,19 @@
 {#if returnHref}
   <dialog
     {@attach show}
-    aria-label={$t('ui_user_settings_2b363e87')}
+    aria-label={guildSettings ? $t('ui_server_settings_f2c21feb') : $t('ui_user_settings_2b363e87')}
     oncancel={(event) => {
       // Let the settings page guard unsaved edits on Escape, too.
       event.preventDefault();
       if (returnHref) void goto(returnHref);
     }}
   >
-    {#await import('./+page.svelte')}
-      <p role="status">{$t('ui_loading_personal_settings_6a01e198')}</p>
+    {#await guildSettings ? import('../g/[guildId]/settings/+page.svelte') : import('./+page.svelte')}
+      <p role="status">
+        {guildSettings
+          ? $t('ui_loading_guild_settings_c0d32e73')
+          : $t('ui_loading_personal_settings_6a01e198')}
+      </p>
     {:then { default: Settings }}
       <Settings />
     {:catch}

@@ -45,7 +45,12 @@
   const canSpeak = $derived((activeVoice.revision, session?.canSpeak ?? false));
   const pushToTalkRequired = $derived((activeVoice.revision, session?.pushToTalkRequired ?? false));
   const muted = $derived(
-    (activeVoice.revision, connected ? !session?.microphone : (nativeState?.muted ?? false))
+    (activeVoice.revision,
+    connected
+      ? !session?.microphone
+      : isNativeDesktop()
+        ? (nativeState?.muted ?? false)
+        : (session?.browserSelfMuted ?? false))
   );
   const deafened = $derived(
     (activeVoice.revision,

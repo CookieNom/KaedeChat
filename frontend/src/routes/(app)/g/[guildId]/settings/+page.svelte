@@ -119,6 +119,7 @@
     guildChannelPath,
     guildApplicationDirectoryPath,
     guildIntegrationsPath,
+    inCallSettingsReturnPath,
     type ChannelSettingsPanel
   } from '$lib/navigation/routes';
   import { formatDateTime } from '$lib/ui/locale';
@@ -264,7 +265,12 @@
     return length === 0 || (length >= 2 && length <= 100);
   }
 
-  const channelOnly = $derived(Boolean(page.params.channelId));
+  const inCallReturnHref = $derived(
+    page.route?.id === '/(app)/g/[guildId]/[channelId]'
+      ? inCallSettingsReturnPath(page.url, 'guild')
+      : null
+  );
+  const channelOnly = $derived(!inCallReturnHref && Boolean(page.params.channelId));
   const guildId = $derived(page.params.guildId ?? '');
   const channelId = $derived(channelOnly ? (page.params.channelId ?? '') : '');
   let localDomain = $state('');
@@ -1101,6 +1107,7 @@
   }
 
   function donePath(): string {
+    if (inCallReturnHref) return inCallReturnHref;
     if (channelOnly && selectedChannel) return channelPath(selectedChannel);
     return guild ? guildLandingPath(guild, currentUserRef) : resolve('home');
   }

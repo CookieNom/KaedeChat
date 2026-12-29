@@ -17,6 +17,7 @@ const network = vi.hoisted(() => ({
   setParams: (_params: { guildId: string; channelId: string }) => {},
   setUrl: (_url: URL) => {},
   page: {
+    route: { id: '/(app)/g/[guildId]/[channelId]' },
     params: { guildId: '1@chat.example', channelId: '2@chat.example' },
     url: new URL('https://chat.example/g/1/2')
   }

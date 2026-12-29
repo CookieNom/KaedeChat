@@ -45,6 +45,7 @@ from app.voice.state import (
     remove_occupant_connection,
     room_occupants,
     rotate_occupant_grant,
+    stage_restart_key,
     sync_federated_voice_session_generation,
     voice_connection_matches,
 )
@@ -482,6 +483,14 @@ async def authoritative_guild_token(
             detail={"code": "VOICE_HOME_UNREACHABLE", "retry_after_ms": 2000},
             headers={"Retry-After": "2"},
         ) from exc
+    channel_type = getattr(channel, "type", 2)
+    restart = None
+    if channel_type == STAGE_CHANNEL_TYPE and client_kind == "desktop" and not takeover:
+        raw = await redis.get(stage_restart_key(settings.domain, room, identity))
+        if raw is not None:
+            pending = json.loads(raw)
+            if pending["connection_id"] == connection_id:
+                restart = pending
     claimed, generation, previous_room, previous_client = await claim_voice_connection(
         redis,
         settings.domain,
@@ -491,6 +500,7 @@ async def authoritative_guild_token(
         client_kind=client_kind,
         previous_connection_id=previous_connection_id,
         recovery_generation=recovery_generation,
+        stage_restart_generation=restart["generation"] if restart else None,
         takeover=takeover,
         bot_lineage=bot_lineage,
     )
@@ -519,10 +529,13 @@ async def authoritative_guild_token(
     server_mute = bool(member.voice_flags & VOICE_SERVER_MUTE)
     server_deaf = bool(member.voice_flags & VOICE_SERVER_DEAF)
     can_listen = allow_listen and not server_deaf
-    channel_type = getattr(channel, "type", 2)
     suppressed = channel_type == STAGE_CHANNEL_TYPE and not is_stage_moderator(
         Permission(permissions)
     )
+    request_timestamp = None
+    if restart and generation == restart["generation"] + 1:
+        suppressed = restart["suppressed"]
+        request_timestamp = restart["request_to_speak_timestamp"]
     can_speak = (
         allow_speak
         and voice_speaking_allowed(channel_type, Permission(permissions))
@@ -554,7 +567,7 @@ async def authoritative_guild_token(
         "self_mute": self_mute,
         "self_deaf": self_deaf,
         "suppressed": suppressed,
-        "request_to_speak_timestamp": None,
+        "request_to_speak_timestamp": request_timestamp,
         "can_speak": can_speak,
         "can_stream": can_stream,
         "can_priority_speak": can_priority_speak,
@@ -565,6 +578,8 @@ async def authoritative_guild_token(
         "allow_listen": allow_listen,
         "can_use_vad": can_use_vad,
     }
+    if channel_type == STAGE_CHANNEL_TYPE and client_kind == "desktop":
+        metadata["stage"] = True
     if bot_lineage is not None:
         metadata.update(bot_lineage)
     if move_session_id is not None:
@@ -819,6 +834,7 @@ async def update_authoritative_occupant_grant(
     suppressed: bool | None = None,
     request_to_speak_timestamp: str | None = None,
     update_request_timestamp: bool = False,
+    stage_invitation_id: str | None = None,
 ) -> Occupant:
     """Update a connected participant while atomically revoking its old JWT.
 
@@ -852,6 +868,10 @@ async def update_authoritative_occupant_grant(
         resolved_server_mute = occupant.server_mute if server_mute is None else server_mute
         resolved_server_deaf = occupant.server_deaf if server_deaf is None else server_deaf
         resolved_suppressed = occupant.suppressed if suppressed is None else suppressed
+        # Only Stage actions replace a pending invitation. Unrelated mute changes preserve it.
+        invitation = (
+            stage_invitation_id if update_request_timestamp else occupant.stage_invitation_id
+        )
         resolved_request = (
             request_to_speak_timestamp
             if update_request_timestamp
@@ -865,6 +885,7 @@ async def update_authoritative_occupant_grant(
                 "server_deaf": resolved_server_deaf,
                 "suppressed": resolved_suppressed,
                 "request_to_speak_timestamp": resolved_request,
+                "stage_invitation_id": invitation,
                 "can_speak": can_speak,
                 "can_stream": can_stream,
                 "can_priority_speak": can_priority_speak,
@@ -877,6 +898,7 @@ async def update_authoritative_occupant_grant(
             server_deaf=resolved_server_deaf,
             suppressed=resolved_suppressed,
             request_to_speak_timestamp=resolved_request,
+            stage_invitation_id=invitation,
             can_speak=can_speak,
             can_stream=can_stream,
             can_priority_speak=can_priority_speak,

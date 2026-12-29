@@ -131,6 +131,7 @@ async def enforce_room_permissions(
                 suppressed=suppressed,
                 request_to_speak_timestamp=request_to_speak_timestamp,
                 update_request_timestamp=True,
+                stage_invitation_id=occupant.stage_invitation_id if suppressed else None,
             )
         except (HTTPException, LiveKitError):
             log.warning(

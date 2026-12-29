@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mount, unmount, flushSync, tick } from 'svelte';
 import Integrations from '../../routes/(app)/g/[guildId]/integrations/+page.svelte';
+import { ApiError } from '$lib/api/errors';
 import { Permission } from '$lib/generated/permissions';
 import { chatEntities } from '$lib/stores/entities.svelte';
 import type { Channel, Guild } from './types';
@@ -138,6 +139,20 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 describe('server integrations', () => {
+  it('does not claim there are no bots when the list request fails', async () => {
+    const message = 'Could not load bots. Error reference: 0123456789abcdef0123456789abcdef.';
+    const respond = network.api.getMockImplementation()!;
+    network.api.mockImplementation(async (path, options) => {
+      if (path === `${root}/integrations/bots`) throw new ApiError('INTERNAL_ERROR', message, 500);
+      return respond(path, options);
+    });
+    component = mount(Integrations, { target: document.body });
+    await vi.waitFor(() => {
+      expect(document.querySelector('[role="alert"]')?.textContent).toContain(message);
+    });
+    expect(document.body.textContent).not.toContain('No bots or apps installed');
+  });
+
   it('keeps bots, webhooks, and channel following reachable from one server route', async () => {
     await render();
     const links = Array.from(

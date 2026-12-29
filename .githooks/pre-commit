@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
-"""Run CI lint and dependency audits against the index without changing local files."""
+"""Run optional CIFIX repairs, then lint and audit the resulting index."""
 
 import json
+import os
 from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
+from threading import Timer
 import tomllib
 
 
@@ -22,12 +24,109 @@ def require(name, hint):
     return executable
 
 
+def cifix_enabled(codex, root):
+    # The stdio server can discard pending replies on EOF. Keep stdin open
+    # through both requests and ignore interleaved notifications.
+    with subprocess.Popen(
+        [codex, "app-server"],
+        cwd=root,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.DEVNULL,
+        text=True,
+    ) as server:
+
+        def request(method, params, request_id=None):
+            message = {"method": method, "params": params}
+            if request_id is not None:
+                message["id"] = request_id
+            print(json.dumps(message), file=server.stdin, flush=True)
+            if request_id is not None:
+                for line in server.stdout:
+                    reply = json.loads(line)
+                    if reply.get("id") == request_id and "method" not in reply:
+                        return reply["result"]
+                raise RuntimeError("Codex closed the connection")
+
+        timeout = Timer(10, server.kill)
+        timeout.start()
+        try:
+            request("initialize", {"clientInfo": {"name": "kaede", "version": "1"}}, 1)
+            request("initialized", {})
+            result = request("skills/list", {"cwds": [str(root)]}, 2)
+            return any(
+                skill.get("name") == "cifix" and skill.get("enabled") is True
+                for entry in result["data"]
+                if entry["cwd"] == str(root)
+                for skill in entry["skills"]
+            )
+        finally:
+            server.stdin.close()
+            server.wait()
+            timeout.cancel()
+
+
+def run_cifix(root):
+    if os.environ.get("SKIP_CIFIX") == "1":
+        return
+    codex = shutil.which("codex")
+    if not codex:
+        return
+    try:
+        if not cifix_enabled(codex, root):
+            return
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError):
+        print(
+            "pre-commit: Codex skill discovery failed, skipping CIFIX", file=sys.stderr
+        )
+        return
+
+    # Codex can exit zero even when the agent reports a failed check.
+    # Require an explicit pass tied to the index that the agent verified.
+    prompt = """Run $cifix from Kaede's Git pre-commit hook. Follow its Precommit checks
+instructions, including staged-only changes. Stage only your verified repairs in
+the inherited Git index. Preserve unrelated edits and partial staging. Never
+commit, amend, push or bypass hooks. Report failures and blockers. Only after
+all applicable checks, safe staging and cleanup succeed, end your report with
+CIFIX_PASS followed by a space and the full output of git write-tree for the
+verified index. Otherwise end with CIFIX_FAIL."""
+    print("pre-commit: running CIFIX", flush=True)
+    git_dir = subprocess.check_output(
+        ["git", "rev-parse", "--absolute-git-dir"], cwd=root, text=True
+    ).strip()
+    with tempfile.TemporaryDirectory(prefix="kaede-cifix-") as directory:
+        report = Path(directory) / "report"
+        result = subprocess.run(
+            [
+                codex,
+                "exec",
+                "--ephemeral",
+                "--sandbox",
+                "workspace-write",
+                "--add-dir",
+                git_dir,
+                "--output-last-message",
+                report,
+                prompt,
+            ],
+            cwd=root,
+            stdin=subprocess.DEVNULL,
+            env={**os.environ, "SKIP_CIFIX": "1"},
+        )
+        if result.returncode or not report.is_file():
+            raise RuntimeError("CIFIX did not complete successfully")
+        tree = subprocess.check_output(["git", "write-tree"], cwd=root, text=True).strip()
+        if report.read_text().strip().splitlines()[-1:] != [f"CIFIX_PASS {tree}"]:
+            raise RuntimeError("CIFIX did not verify the current staged contents")
+
+
 def main():
     root = Path(
         subprocess.check_output(
             ["git", "rev-parse", "--show-toplevel"], text=True
         ).strip()
     )
+    run_cifix(root)
     changed = (
         subprocess.check_output(
             ["git", "diff", "--cached", "--name-only", "--no-renames", "-z"], cwd=root
@@ -82,15 +181,16 @@ def main():
             )
             # The formatter reads the package language version from pub get's
             # metadata, which is not part of the exported index. Match CI using
-            # the staged manifest/lockfile and already-installed dependencies.
-            run(
-                str(Path(dart).with_name("flutter")),
-                "pub",
-                "get",
-                "--offline",
-                "--enforce-lockfile",
-                cwd=snapshot / "mobile",
-            )
+            # the staged manifest and lockfile, preferring cached packages.
+            mobile_dir = snapshot / "mobile"
+            pub_get = (str(Path(dart).with_name("flutter")), "pub", "get")
+            try:
+                run(*pub_get, "--offline", "--enforce-lockfile", cwd=mobile_dir)
+            except subprocess.CalledProcessError as error:
+                if error.returncode != 69:  # EX_UNAVAILABLE
+                    raise
+                print("pre-commit: retrying locked dependency resolution online", flush=True)
+                run(*pub_get, "--enforce-lockfile", cwd=mobile_dir)
             run(
                 dart,
                 "format",

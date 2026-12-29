@@ -5073,6 +5073,9 @@
   "@ui_suppressed_087253d7": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"
   },
+  "stage_speaker_invitation": "You’re invited to speak",
+  "stage_invited": "Invited",
+  "stage_approve_request": "Approve request",
   "ui_invite_to_speak_1cee4bdb": "Invite to speak",
   "@ui_invite_to_speak_1cee4bdb": {
     "description": "Interface text in lib/src/features/voice/voice_room.dart"

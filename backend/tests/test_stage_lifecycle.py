@@ -376,11 +376,12 @@ async def test_newly_unsuppressed_speaker_authors_type_29_message(
         guild_id="10",
         channel_id="30",
         joined_at=1,
+        request_to_speak_timestamp="2026-01-01T00:00:00+00:00",
         suppressed=True,
         can_speak=False,
         can_stream=False,
     )
-    promoted = replace(current, suppressed=False, can_speak=True)
+    promoted = replace(current, suppressed=False, can_speak=True, request_to_speak_timestamp=None)
     channel = stage_channel()
     current_guild = guild()
     moderator = actor()
