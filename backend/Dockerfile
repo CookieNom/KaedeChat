@@ -1,6 +1,8 @@
 # syntax=docker/dockerfile:1.7
 FROM ghcr.io/astral-sh/uv:0.11.8 AS uv
-FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS tooling
+FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS python-base
+
+FROM python-base AS tooling
 COPY --from=uv /uv /uvx /bin/
 RUN apt-get update \
     && apt-get install --no-install-recommends -y ffmpeg libvips42 util-linux \
@@ -26,9 +28,37 @@ COPY app app
 RUN uv sync --locked --no-dev --no-editable \
     && rm -rf /opt/venv/lib/python*/site-packages/skimage/data
 
-FROM python:3.12.16-slim@sha256:df5f432ededef71dda688441d1e57f631b2427541ac6cce5cf65da41745d3f76 AS runtime
-RUN apt-get update \
-    && apt-get install --no-install-recommends -y ffmpeg libvips42 util-linux \
+# Kaede uses libvips for JPEG, PNG, GIF and WebP. Pillow handles other
+# accepted formats. Keep unrelated document and scientific loaders out of
+# the runtime and register the shared library in the Debian inventory.
+FROM python-base AS vips
+RUN apt-get update && apt-get install --no-install-recommends -y \
+    build-essential meson pkg-config libglib2.0-dev libexpat1-dev libexif-dev \
+    libjpeg-dev libpng-dev libwebp-dev liblcms2-dev libhwy-dev
+ADD --checksum=sha256:a2eb91459bd12bbe25c5a76e186efb410f56291bec4b8939a40f80228c153464 \
+    https://github.com/libvips/libvips/releases/download/v8.19.0/vips-8.19.0.tar.xz /tmp/vips.tar.xz
+WORKDIR /src
+RUN tar -xf /tmp/vips.tar.xz --strip-components=1 \
+    && meson setup build --prefix=/usr --buildtype=release --wrap-mode=nodownload \
+        -Dauto_features=disabled -Dmodules=disabled -Dcplusplus=false -Dtests=false \
+        -Dtools=false -Dexamples=false -Dpo=false -Dman=false -Dhighway=enabled \
+        -Djpeg=enabled -Dpng=enabled -Dwebp=enabled -Dexif=enabled -Dlcms=enabled \
+        -Dzlib=enabled -Dppm=false -Dqoi=false -Danalyze=false -Dradiance=false \
+    && meson compile -C build -j 4 \
+    && meson install -C build --destdir=/pkg --tags runtime --strip \
+    && install -Dm644 LICENSE /pkg/usr/share/doc/libvips42/copyright \
+    && mkdir /pkg/DEBIAN debian && touch debian/control \
+    && deps=$(dpkg-shlibdeps -O /pkg/usr/lib/*/libvips.so.*.*.*) \
+    && printf '%s\n' 'Package: libvips42' 'Source: vips' 'Version: 8.19.0-1kaede1' \
+        "Architecture: $(dpkg --print-architecture)" 'Maintainer: KaedeChat' \
+        "Depends: ${deps#shlibs:Depends=}" \
+        'Description: libvips with KaedeChat image codecs' > /pkg/DEBIAN/control \
+    && dpkg-deb --build /pkg /tmp/vips.deb
+
+FROM python-base AS runtime
+RUN --mount=from=vips,source=/tmp/vips.deb,target=/tmp/vips.deb \
+    apt-get update \
+    && apt-get install --no-install-recommends -y ffmpeg /tmp/vips.deb util-linux \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=production-dependencies /opt/venv /opt/venv
