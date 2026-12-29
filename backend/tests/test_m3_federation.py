@@ -4899,3 +4899,65 @@ def test_guild_snapshot_does_not_export_private_moderation_state() -> None:
     assert projected_profile.custom_status == "Testing federation"
     assert type(projected_member["user"]["profile_version"]) is int
     assert type(projected_member["user"]["e2ee_device_generation"]) is int
+
+
+async def test_locked_outbox_head_cannot_be_overtaken(postgres_schema, monkeypatch):
+    import asyncio
+    from uuid import uuid4
+
+    from sqlalchemy import select
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+    from sqlalchemy.schema import CreateSchema, DropSchema
+
+    from app.db.models import InstanceBlock
+
+    # Two independent PostgreSQL transactions must see the same ordered queue.
+    schema = f"outbox_{uuid4().hex}"
+    engine = postgres_schema.engine.execution_options(schema_translate_map={None: schema})
+    async with engine.begin() as conn:
+        await conn.execute(CreateSchema(schema))
+        for model in (Instance, InstanceBlock, FederationEvent, FederationOutbox):
+            await conn.run_sync(model.__table__.create)
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    origin, peer = "alpha.localhost", "beta.localhost"
+    events = [{"type": "dm.message.create", "event_id": key} for key in ("first", "next")]
+    send = AsyncMock(
+        return_value={
+            "results": [{"event_id": event["event_id"], "status": "accepted"} for event in events]
+        }
+    )
+    monkeypatch.setattr(federation_delivery, "send_link_batch", send)
+    try:
+        async with sessions.begin() as db:
+            db.add_all([Instance(domain=origin), Instance(domain=peer)])
+            await db.flush()
+            for index, event in enumerate(events, 1):
+                db.add(
+                    FederationEvent(
+                        origin_domain=origin,
+                        event_id=event["event_id"],
+                        event_type=event["type"],
+                        envelope=event,
+                    )
+                )
+                await db.flush()
+                db.add(
+                    FederationOutbox(
+                        id=index,
+                        destination=peer,
+                        event_origin_domain=origin,
+                        event_id=event["event_id"],
+                    )
+                )
+        async with sessions.begin() as other:
+            await other.scalar(
+                select(FederationOutbox).where(FederationOutbox.id == 1).with_for_update()
+            )
+            async with asyncio.timeout(3):
+                assert await drain_destination(sessions, settings(), peer) == 0
+            send.assert_not_awaited()
+        assert await drain_destination(sessions, settings(), peer) == 2
+        assert send.await_args.args[-1] == events
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(DropSchema(schema, cascade=True))

@@ -9,6 +9,7 @@ import httpx
 from pydantic import ValidationError
 from redis.asyncio import Redis
 from sqlalchemy import delete, exists, func, or_, select, tuple_
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.sql.selectable import Exists
 
@@ -418,22 +419,31 @@ async def drain_destination(
             # separate DB connections behind a slow destination; the active
             # drainer or periodic sweep will process the ordered stream.
             return 0
-        rows = list(
-            await session.scalars(
-                select(FederationOutbox)
-                .where(
-                    FederationOutbox.destination == destination,
-                    FederationOutbox.status.in_(("pending", "retry", "circuit")),
-                    or_(
-                        FederationOutbox.last_error.is_(None),
-                        ~FederationOutbox.last_error.startswith(POLICY_HELD_OUTBOX_PREFIX),
-                    ),
+        # Expiry and repair jobs also lock rows. Skipping a locked head
+        # would send its successors first if that transaction rolls back.
+        try:
+            rows = list(
+                await session.scalars(
+                    select(FederationOutbox)
+                    .where(
+                        FederationOutbox.destination == destination,
+                        FederationOutbox.status.in_(("pending", "retry", "circuit")),
+                        or_(
+                            FederationOutbox.last_error.is_(None),
+                            ~FederationOutbox.last_error.startswith(POLICY_HELD_OUTBOX_PREFIX),
+                        ),
+                    )
+                    .order_by(FederationOutbox.id)
+                    .limit(MAX_BATCH_EVENTS + 1)
+                    .with_for_update(nowait=True)
                 )
-                .order_by(FederationOutbox.id)
-                .limit(MAX_BATCH_EVENTS + 1)
-                .with_for_update(skip_locked=True)
             )
-        )
+        except DBAPIError as exc:
+            if getattr(exc.orig, "sqlstate", None) != "55P03":  # lock_not_available
+                raise
+            # Closing this session rolls back the failed transaction. Let
+            # the next wake or scheduled sweep retry the ordered prefix.
+            return 0
         # Only the periodic sweep may shorten an outage delay. A burst of
         # new messages must not trigger a burst of connection attempts.
         peer_active = False
