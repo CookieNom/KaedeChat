@@ -163,7 +163,22 @@ func (o *options) backup() *cobra.Command {
 		return o.recoveryOutput(cmd, map[string]string{"source": "resumed", "warning": "Create a new final archive before moving again. Discard earlier cutover plans."})
 	}}
 	resume.Flags().BoolVar(&fenced, "destination-fenced", false, "confirm that every destination is isolated and cannot accept writes")
-	root.AddCommand(key, interruptible(create), verify, list, schedule, interruptible(resume), o.planPITR(), o.backupCheck())
+	restart := &cobra.Command{Use: "resume-kubernetes", Short: "Restore replicas after an interrupted ordinary Production backup", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, _ []string) error {
+		if !o.yes || !fenced || cluster == "" {
+			return errors.New("select --cluster and confirm no destination can write with --destination-fenced --yes")
+		}
+		client, err := kubernetes.OpenTarget(cmd.Context(), cluster)
+		if err != nil {
+			return err
+		}
+		if err := client.ResumeBackup(cmd.Context(), o.path); err != nil {
+			return err
+		}
+		return o.recoveryOutput(cmd, map[string]string{"source": "resumed", "warning": "Create and verify a new backup."})
+	}}
+	restart.Flags().StringVar(&cluster, "cluster", "", "pinned Production target JSON")
+	restart.Flags().BoolVar(&fenced, "destination-fenced", false, "confirm every destination is isolated and cannot accept writes")
+	root.AddCommand(interruptible(restart), key, interruptible(create), verify, list, schedule, interruptible(resume), o.planPITR(), o.backupCheck())
 	return root
 }
 

@@ -57,7 +57,7 @@ func TestDisposableManagedCapture(t *testing.T) {
 				}
 			}
 			dump.Reset()
-			err = target.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "fixture"}, stay, prepare, capture, handoff)
+			err = target.WithStoppedWriters(ctx, "", "rev", "hash", map[string]string{"key": "fixture"}, stay, prepare, capture, handoff)
 			if err != nil {
 				t.Fatal(err)
 			}

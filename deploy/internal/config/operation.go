@@ -195,3 +195,66 @@ func Restored(cause, record error) error {
 	}
 	return errors.Join(cause, ErrRestored)
 }
+
+// An ordinary Kubernetes backup borrows the deployment journal until its
+// original replicas are ready. Never journal pod templates or credentials.
+type backupOperation struct {
+	Deployment
+	Restart json.RawMessage `json:"restart"`
+}
+
+// BeginBackupRestart runs under the installation lock, before the first scale.
+func BeginBackupRestart(path, project string, restart json.RawMessage) error {
+	d, err := ReadDeployment(path, false)
+	if err != nil || d == nil || d.Profile != "production" || d.Project != project {
+		return errors.New("backup target differs from installed release")
+	}
+	if pending, err := ReadDeployment(path, true); err != nil || pending != nil {
+		return ErrRecovery
+	}
+	d.Phase = "backup"
+	data, err := json.Marshal(backupOperation{*d, restart})
+	if err != nil {
+		return err
+	}
+	return atomic(stateFile(path, true), data)
+}
+
+// FinishBackupRestart is called only under the installation lock, after
+// confirming the workloads have recovered under the deployment lease.
+func FinishBackupRestart(path string) error {
+	d, err := ReadDeployment(path, false)
+	op, e := ReadDeployment(path, true)
+	if err != nil || e != nil || d == nil || op == nil || d.Profile != "production" {
+		return ErrRecovery
+	}
+	d.Phase = "backup"
+	if *op != *d {
+		return ErrRecovery
+	}
+	return os.Remove(stateFile(path, true))
+}
+
+// WithBackupRestart never reads a draft configuration and never resumes a
+// move, installation, maintenance transition or a different installed release.
+func WithBackupRestart(path, project string, restore func(json.RawMessage) error) error {
+	unlock, err := lockInstallation(path)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	d, err := ReadDeployment(path, false)
+	raw, e := private(stateFile(path, true))
+	var op backupOperation
+	if err != nil || d == nil || d.Profile != "production" || d.Project != project || e != nil || json.Unmarshal(raw, &op) != nil || len(op.Restart) == 0 {
+		return errors.New("no matching interrupted Kubernetes backup for this target")
+	}
+	d.Phase = "backup"
+	if *d != op.Deployment {
+		return ErrRecovery
+	}
+	if err := restore(op.Restart); err != nil {
+		return err
+	}
+	return FinishBackupRestart(path)
+}

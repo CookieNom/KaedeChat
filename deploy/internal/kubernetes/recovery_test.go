@@ -5,9 +5,12 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
 func TestBackupRestartsAfterCaptureError(t *testing.T) {
@@ -89,7 +92,7 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 					case "scale-conflict":
 						generation = 7
 					}
-					return json.Marshal(Object{"metadata": Object{"uid": uid, "generation": generation, "resourceVersion": version}, "spec": Object{"replicas": replicas}})
+					return json.Marshal(Object{"metadata": Object{"uid": uid, "generation": generation, "resourceVersion": version}, "spec": Object{"replicas": replicas, "template": Object{"spec": Object{"containers": []Object{{"name": "api", "image": "test"}}, "volumes": []Object{{"name": "credentials", "secret": Object{"secretName": "inputs"}}}}}}})
 				case "get Deployment":
 					n := 1
 					if a[2] == "api" {
@@ -129,7 +132,7 @@ func TestBackupRestartsAfterCaptureError(t *testing.T) {
 					return failure
 				}
 			}
-			err := c.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "x"}, scenario == "stay" || maintenance, prepare, func(context.Context) error {
+			err := c.WithStoppedWriters(ctx, "", "rev", "hash", map[string]string{"key": "x"}, scenario == "stay" || maintenance, prepare, func(context.Context) error {
 				if scenario == "handoff-started" || scenario == "maintenance-started" || scenario == "maintenance-success" {
 					return nil
 				}
@@ -179,7 +182,7 @@ func TestDisposableInterruptedScale(t *testing.T) {
 	if file == "" || image == "" {
 		t.Skip("requires a disposable cluster and local fixture image")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 90*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), 150*time.Second)
 	defer cancel()
 	const ns = "kaedectl-scale-test"
 	c, err := Connect(ctx, Target{Kubeconfig: file, Context: os.Getenv("KAEDECTL_TEST_CONTEXT"), ClusterUID: os.Getenv("KAEDECTL_TEST_UID"), Namespace: ns})
@@ -211,6 +214,23 @@ func TestDisposableInterruptedScale(t *testing.T) {
 	if err := c.wait(ctx, Resource{"Deployment", "api"}); err != nil {
 		t.Fatal(err)
 	}
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	s, err := config.New("production", "scale.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d := config.Deployment{Profile: "production", Project: c.Identity(), Version: "local", Revision: s.Revision, Digest: "hash"}
+	if err = d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	capture := func(work func(context.Context) error) error {
+		return config.WithDeployedSnapshot(path, func(*config.Snapshot) error {
+			return c.WithStoppedWriters(ctx, path, "rev", "hash", map[string]string{"key": "fixture"}, false, nil, work, nil)
+		})
+	}
 	run := c.run
 	lost := errors.New("discarded response")
 	var dropped int
@@ -222,12 +242,108 @@ func TestDisposableInterruptedScale(t *testing.T) {
 		}
 		return out, err
 	}
-	err = c.WithStoppedWriters(ctx, "rev", "hash", map[string]string{"key": "fixture"}, false, nil, func(context.Context) error { t.Fatal("captured after lost stop response"); return nil }, nil)
+	err = capture(func(context.Context) error { t.Fatal("captured after lost stop response"); return nil })
 	if !errors.Is(err, lost) || dropped != 2 || strings.Contains(err.Error(), "resume api") {
 		t.Fatal(dropped, err)
 	}
 	var live deployment
 	if ok, err := c.get(ctx, "deployment", "api", &live); err != nil || !ok || live.Spec.Replicas != 1 {
 		t.Fatal("API not restored", err)
+	}
+
+	// Leave a real helper Job behind as if the operator process had died
+	// during capture. Use a sleeping container in place of the data volumes.
+	c.run = func(op context.Context, input []byte, args ...string) ([]byte, error) {
+		if args[0] == "create" && args[1] == "--field-manager=kaede" {
+			var job Object
+			if err := json.Unmarshal(input, &job); err != nil {
+				return nil, err
+			}
+			pod["restartPolicy"] = "Never"
+			job["spec"].(Object)["template"].(Object)["spec"] = pod
+			fixture, e := json.Marshal(job)
+			if e != nil {
+				return nil, e
+			}
+			input = fixture
+		}
+		if args[0] == "delete" && args[1] == "job" {
+			return nil, lost
+		}
+		return run(op, input, args...)
+	}
+	if err = capture(func(context.Context) error { return nil }); !errors.Is(err, lost) {
+		t.Fatal("did not leave interrupted helper", err)
+	}
+	if pending, err := config.ReadDeployment(path, true); err != nil || pending == nil || pending.Phase != "backup" {
+		t.Fatal("missing restart checkpoint", err)
+	}
+	if err = capture(func(context.Context) error { return nil }); !errors.Is(err, config.ErrRecovery) {
+		t.Fatal("new backup overwrote interrupted capture", err)
+	}
+	fresh, err := Connect(ctx, c.Target())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = fresh.ResumeBackup(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := fresh.get(ctx, "deployment", "api", &live); err != nil || !ok || live.Spec.Replicas != 1 {
+		t.Fatal("fresh client did not restore original replicas", err)
+	}
+	if ok, err := fresh.get(ctx, "job", recoveryJob, &Object{}); err != nil || ok {
+		t.Fatal("helper leaked", err)
+	}
+	if err = fresh.ResumeBackup(ctx, path); err == nil {
+		t.Fatal("replayed restart record")
+	}
+}
+
+func TestBackupRestartIdentity(t *testing.T) {
+	workload := func(uid string, generation, count int, image string) deployment {
+		t.Helper()
+		var d deployment
+		raw, err := json.Marshal(Object{
+			"metadata": Object{"uid": uid, "generation": generation, "labels": Object{"app.kubernetes.io/part-of": "kaede"}},
+			"spec":     Object{"replicas": count, "template": Object{"spec": Object{"containers": []Object{{"image": image}}}}},
+		})
+		if err != nil || json.Unmarshal(raw, &d) != nil {
+			t.Fatal("invalid test deployment")
+		}
+		return d
+	}
+	first := workload("api-id", 4, 2, "original")
+	r := replicaRecord{Name: "api", UID: "api-id", Generation: 4, Replicas: 2, SpecDigest: first.specDigest}
+	for _, d := range []deployment{first, workload("api-id", 5, 0, "original"), workload("api-id", 6, 2, "original")} {
+		if !r.matches(d) {
+			t.Fatal("unmodified workload rejected")
+		}
+	}
+	for _, d := range []deployment{
+		workload("replaced", 5, 0, "original"), workload("api-id", 6, 2, "changed"),
+		workload("api-id", 6, 1, "original"), workload("api-id", 7, 0, "original"),
+	} {
+		if r.matches(d) {
+			t.Fatal("accepted deployment drift")
+		}
+	}
+	for _, scenario := range []string{"foreign job", "orphaned pod"} {
+		t.Run(scenario, func(t *testing.T) {
+			c := Client{run: func(ctx context.Context, b []byte, args ...string) ([]byte, error) {
+				if args[0] != "get" {
+					t.Fatalf("unexpected mutation %v", args)
+				}
+				if args[1] == "job" {
+					if scenario == "foreign job" {
+						return []byte(`{"metadata":{"labels":{"kaede-backup-id":"other"}}}`), nil
+					}
+					return nil, nil
+				}
+				return []byte(`{"items":[{}]}`), nil
+			}}
+			if c.checkBackupHelper(context.Background(), "expected") == nil {
+				t.Fatal("accepted unrelated recovery work")
+			}
+		})
 	}
 }

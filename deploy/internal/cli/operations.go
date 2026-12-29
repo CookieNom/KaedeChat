@@ -197,6 +197,8 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	state.Pending = d == nil || d.Revision != s.Revision || s.Modified()
 	if state.Operation != nil {
 		switch state.Operation.Phase {
+		case "backup":
+			state.Issues = append(state.Issues, "Backup interrupted. Verify the old process has stopped and every destination is isolated before running backup resume-kubernetes --cluster TARGET --destination-fenced --yes.")
 		case "settings", "application", "online-migration":
 			command := "upgrade or rollback"
 			if d != nil && state.Operation.Version == d.Version {

@@ -532,7 +532,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			if handoff != nil {
 				afterCapture = func(op context.Context) error { return handoff(op, receipt, client) }
 			}
-			return client.WithStoppedWriters(ctx, revision, digest, secrets, stayStopped, prepare, func(op context.Context) error {
+			return client.WithStoppedWriters(ctx, path, revision, digest, secrets, stayStopped, prepare, func(op context.Context) error {
 				return capture(cluster{client, op})
 			}, afterCapture)
 		}

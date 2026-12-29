@@ -1822,6 +1822,25 @@ recorded before shutdown and waits for application readiness before
 starting the edge. A failed scheduled attempt on a stopped source
 preserves the restart record. After recovery, run a new backup and verify it.
 
+For an interrupted ordinary Production backup, run `kaedectl status`
+on the operator host. If it reports an interrupted `backup` operation,
+confirm the original process has exited, every destination is isolated
+and no other operator is changing the cluster.
+Allow the previous deployment lease to expire, then run on the original
+operator host with the same installation directory and target file.
+
+```sh
+kaedectl backup resume-kubernetes --cluster target.json --destination-fenced --yes
+```
+
+This removes only the recovery Job identified by the backup record and
+restores the saved replica counts in dependency order. Originally stopped
+deployments stay stopped. If readiness fails, resolve the cause and rerun
+the same command. If the release, namespace or workloads changed, keep the
+edge closed and reconcile those changes before resuming. Run a fresh backup
+and verify it after recovery. This command excludes `--stay-stopped`
+captures, moves and maintenance upgrades.
+
 ```sh
 kaedectl backup create --maintenance --yes --offsite-dir /mnt/independent
 kaedectl backup list

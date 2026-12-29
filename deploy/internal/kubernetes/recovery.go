@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/backupstream"
+	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
 const recoveryJob = "kaede-recovery"
@@ -78,11 +79,12 @@ func (c *Client) change(ctx context.Context, args ...string) error {
 }
 
 type deployment struct {
-	Metadata struct {
-		Name                 string
-		UID, ResourceVersion string
-		Generation           int64
-		Labels               map[string]string
+	specDigest [32]byte
+	Metadata   struct {
+		Name                                    string
+		UID, ResourceVersion, DeletionTimestamp string
+		Generation                              int64
+		Labels                                  map[string]string
 	}
 	Spec struct {
 		Replicas int
@@ -210,7 +212,7 @@ func (c *Client) observedScale(ctx context.Context, original deployment) (deploy
 	}
 	ok, err := c.get(ctx, "deployment", name, &live)
 	if err != nil || !ok || original.Metadata.UID == "" || live.Metadata.UID != original.Metadata.UID ||
-		original.Metadata.Generation < 1 || live.Metadata.ResourceVersion == "" {
+		original.Metadata.Generation < 1 || live.Metadata.ResourceVersion == "" || live.specDigest != original.specDigest || live.Metadata.DeletionTimestamp != "" {
 		return live, fmt.Errorf("cannot confirm deployment %s after interrupted scale, check stopped workloads before resuming", name)
 	}
 	return live, nil
@@ -244,7 +246,7 @@ func (c *Client) resumeWriter(ctx context.Context, d deployment, version string)
 	return c.wait(ctx, Resource{"Deployment", d.Metadata.Name})
 }
 
-func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
+func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision, digest string, secrets map[string]string, stay bool, prepare, work, handoff func(context.Context) error) error {
 	// Maintenance and adopted image switches can recover from a failed capture.
 	// Never restart the prior release once the image switch may have begun.
 	ordinary := !stay && handoff == nil && prepare == nil
@@ -322,6 +324,12 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 		sort.Slice(writers, func(i, j int) bool {
 			return priority(Resource{"Deployment", writers[i].Metadata.Name}) > priority(Resource{"Deployment", writers[j].Metadata.Name})
 		})
+		journal := ordinary && installation != ""
+		if journal {
+			if err := c.checkpointBackup(held, installation, revision, digest, list.Items, job); err != nil {
+				return err
+			}
+		}
 		var stopped []deployment
 		var uncertain *deployment
 		defer func() {
@@ -363,6 +371,9 @@ func (c *Client) WithStoppedWriters(ctx context.Context, revision, digest string
 					return
 				}
 				version = ""
+			}
+			if journal {
+				result = errors.Join(result, config.FinishBackupRestart(installation))
 			}
 		}()
 		for _, d := range writers {

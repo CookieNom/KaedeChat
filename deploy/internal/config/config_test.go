@@ -3,6 +3,8 @@ package config
 import (
 	"bytes"
 	"encoding/base64"
+	"encoding/json"
+	"errors"
 	"filippo.io/age"
 	"github.com/CookieNom/KaedeChat/deploy/internal/catalog"
 	"os"
@@ -429,5 +431,58 @@ combined_worker:
 		if _, err := Parse([]byte(strings.Replace(valid, before, after, 1))); err == nil {
 			t.Errorf("accepted %s in place of %s", after, before)
 		}
+	}
+}
+
+func TestBackupRestartRequiresSameInstallation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	s, err := New("production", "restart.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	d := Deployment{Profile: "production", Version: "1.0.0", Revision: s.Revision, Project: "uid/ns"}
+	if err := d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	data := json.RawMessage(`{"owner":"original"}`)
+	if err := WithDeployedSnapshot(path, func(*Snapshot) error {
+		if err := BeginBackupRestart(path, d.Project, data); err != nil {
+			return err
+		}
+		if BeginBackupRestart(path, d.Project, json.RawMessage(`{}`)) != ErrRecovery {
+			t.Fatal("replaced pending operation")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	unexpected := func(json.RawMessage) error { t.Fatal("resumed unrelated operation"); return nil }
+	if WithBackupRestart(path, "uid/other", unexpected) == nil {
+		t.Fatal("wrong namespace")
+	}
+	failed := errors.New("readiness failed")
+	if err := WithBackupRestart(path, d.Project, func(json.RawMessage) error { return failed }); !errors.Is(err, failed) {
+		t.Fatal(err)
+	}
+	if err := WithBackupRestart(path, d.Project, func(raw json.RawMessage) error {
+		if !bytes.Equal(raw, data) {
+			t.Fatal("lost restart state")
+		}
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if WithBackupRestart(path, d.Project, unexpected) == nil {
+		t.Fatal("replayed backup")
+	}
+	d.Phase = "settings"
+	if err := d.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	if WithBackupRestart(path, d.Project, unexpected) == nil || FinishBackupRestart(path) == nil {
+		t.Fatal("consumed settings checkpoint")
 	}
 }
