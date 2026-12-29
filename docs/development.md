@@ -331,7 +331,9 @@ go mod download sigs.k8s.io/gateway-api@v1.4.1
 KAEDE_TEST_NODE_FAILOVER=1 go test -v -count=1 -timeout=25m -run '^TestDisposableNodeFailover$' ./internal/platform
 ```
 
-The drill checks acknowledged SQL writes through the writer Service,
-standby rejoin and refusal to promote without quorum. It uses local test
-volumes and omits the WAL archive plugin. Physical host isolation, production
-storage, offsite backups and application reconnection require separate tests.
+The drill builds the backend runtime and runs five concurrent writers through
+one Kaede database pool. It times promotion and pooled write recovery, checks
+every acknowledged commit with a separate SQL client, and verifies standby
+rejoin and refusal to promote without quorum. It uses local test volumes and
+omits the WAL archive plugin. Physical host isolation, production storage,
+offsite backups and end-to-end API and gateway recovery require separate tests.

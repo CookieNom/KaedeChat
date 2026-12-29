@@ -44,6 +44,9 @@ stage_image "$pg"
 stage_image "$client"
 pg=${imports[0]}
 client=${imports[1]}
+backend="localhost/$name/backend:drill"
+docker build -q --target runtime -t "$backend" backend
+imports+=("$backend")
 image=$(python3 -c 'from dev import K3S_IMAGE; print(K3S_IMAGE)')
 address=$(python3 -c 'from dev import api_address; print(api_address())')
 docker image inspect "$image" "$operator" >/dev/null
@@ -71,6 +74,8 @@ for node in "$server" "k3d-$name-agent-"{0,1,2}; do
         test "$(docker exec "$node" crictl inspecti "$tag" | jq -er '.status.id')" = "$(docker image inspect "$tag" --format '{{.Id}}')"
     done
 done
+# The pooled writer runs only on the server, outside the failure set.
+docker save "$backend" | docker exec -i "$server" ctr --namespace k8s.io images import -
 kubectl create namespace cnpg-system
 sed -e 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' -e "s/@$digest//g" \
     "$work/platform-cloudnative-pg-ha-1.31.0.yaml" | kubectl apply --server-side -f - >/dev/null
@@ -110,7 +115,7 @@ spec:
     image: $client
     imagePullPolicy: Never
     command: [sleep, "1800"]
-    env:
+    env: &database
     - {name: PGHOST, value: kaede-pg-rw}
     - {name: PGUSER, value: kaede}
     - {name: PGDATABASE, value: kaede}
@@ -118,9 +123,14 @@ spec:
     - name: PGPASSWORD
       valueFrom:
         secretKeyRef: {name: kaede-pg-owner, key: password}
+  - name: backend
+    image: $backend
+    imagePullPolicy: Never
+    command: [sleep, "1800"]
+    env: *database
 YAML
 kubectl -n chat wait pod/writer --for=condition=Ready --timeout=90s
-sql() { kubectl -n chat exec writer -- timeout 10 psql -XAtqw -v ON_ERROR_STOP=1 -c "$1"; }
+sql() { kubectl -n chat exec writer -c writer -- timeout 10 psql -XAtqw -v ON_ERROR_STOP=1 -c "$1"; }
 sql 'CREATE TABLE drill(id int PRIMARY KEY)'
 quorum_ready() {
     local uid
@@ -129,43 +139,43 @@ quorum_ready() {
         go test -timeout=3m -count=1 -run '^TestDisposableQuorumReadiness$' ./internal/kubernetes )
 }
 quorum_ready
-# Keep attempting commits while the node is down. A lost reply may hide a
-# successful commit, so check every acknowledgement without assuming gaps.
-kubectl -n chat exec writer -- sh -ec '
-    for n in $(seq 1 1800); do
-        if id=$(timeout 5 psql -XAtqw -v ON_ERROR_STOP=1 -c "INSERT INTO drill VALUES ($n) RETURNING id" 2>/dev/null); then
-            echo "$id"
-        fi
-        test ! -f /tmp/finish || exit 0
-        sleep 0.2
-    done
-    exit 1
-' > "$work/acks" &
+# Keep the same backend pool across both failures. Require fresh acknowledgements
+# from the elected PostgreSQL Pod, even if old replies arrive after a stop.
+kubectl -n chat exec -i writer -c backend -- python - < deploy/tests/cnpg_writer.py > "$work/acks" &
 probe=$!
-for _ in {1..40}; do
-    if (( $(wc -l < "$work/acks") >= 10 )); then break; fi
-    sleep 1
-done
-test "$(wc -l < "$work/acks")" -ge 10
+wait_writes() {
+    local primary=$1 address
+    address=$(kubectl -n chat get pod "$primary" -o jsonpath='{.status.podIP}')
+    test -n "$address"
+    for _ in {1..60}; do
+        kill -0 "$probe"
+        if awk -v ip="$address" -v start="$before" 'NR > start && $2 == ip {n++} END {exit n < 10}' "$work/acks"; then return; fi
+        sleep 1
+    done
+    echo "Backend pool did not resume on $primary" >&2
+    return 1
+}
+before=0
+wait_writes "$old"
 echo "Stopping primary worker $node ($old)"
 started=$SECONDS
 docker stop --timeout 1 "$node"
 before=$(wc -l < "$work/acks")
 for _ in {1..150}; do
-    if (( $(wc -l < "$work/acks") > before )) && [[ $(db currentPrimary) != "$old" ]]; then break; fi
+    new=$(db currentPrimary)
+    if [[ -n "$new" && "$new" != "$old" ]]; then break; fi
     sleep 2
 done
-test "$(wc -l < "$work/acks")" -gt "$before"
-new=$(db currentPrimary)
 [[ -n "$new" && "$new" != "$old" ]]
-echo "Writer recovered on $new after $((SECONDS-started)) seconds"
-kubectl -n chat exec writer -- touch /tmp/finish
-wait "$probe"
+echo "Primary changed to $new after $((SECONDS-started)) seconds"
+wait_writes "$new"
+echo "Backend pool writing on $new after $((SECONDS-started)) seconds"
 verify_writes() {
+    cut -d' ' -f1 "$work/acks" > "$work/confirmed"
     sql "SELECT id FROM drill ORDER BY id" > "$work/rows"
-    grep -Fxvf "$work/rows" "$work/acks" > "$work/missing" || test "$?" = 1
+    grep -Fxvf "$work/rows" "$work/confirmed" > "$work/missing" || test "$?" = 1
     test ! -s "$work/missing"
-    echo "Verified $(wc -l < "$work/acks") acknowledged writes"
+    echo "Verified $(wc -l < "$work/confirmed") acknowledged writes"
 }
 verify_writes
 docker start "$node"
@@ -211,6 +221,8 @@ done
 test "$refused" = yes
 test "$(kubectl -n chat exec "$remaining" -c postgres -- psql -XAtw -U postgres -d kaede -c 'SELECT pg_is_in_recovery()')" = t
 echo "Quorum blocked unsafe promotion"
+before=$(wc -l < "$work/acks")
+started=$SECONDS
 docker unpause "$frozen"
 frozen=''
 for _ in {1..100}; do
@@ -218,7 +230,11 @@ for _ in {1..100}; do
     sleep 2
 done
 test "$(db currentPrimary)" != "$new"
-test "$(sql 'INSERT INTO drill VALUES (2000) RETURNING id')" = 2000
+wait_writes "$(db currentPrimary)"
+echo "Backend pool writing again $((SECONDS-started)) seconds after quorum restoration"
+kubectl -n chat exec writer -c backend -- touch /tmp/finish
+wait "$probe"
+test "$(sql 'INSERT INTO drill VALUES (-1) RETURNING id')" = -1
 verify_writes
 docker start "$primary_node"
 wait_members
