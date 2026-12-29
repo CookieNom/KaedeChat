@@ -1372,22 +1372,25 @@ async def push_relay_outbox_sweep() -> int:
     accepted = 0
     try:
         async with sessionmaker() as session:
-            now = datetime.now(UTC)
-            rows = list(
-                await session.scalars(
+            cutoff = datetime.now(UTC)
+            for _ in range(250):
+                row = await session.scalar(
                     select(PushWakeOutbox)
-                    .where(PushWakeOutbox.next_attempt_at <= now)
+                    .where(PushWakeOutbox.next_attempt_at <= cutoff)
                     .order_by(PushWakeOutbox.next_attempt_at, PushWakeOutbox.created_at)
-                    .limit(250)
+                    .limit(1)
                     .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
                 )
-            )
-            claimed: list[dict[str, Any]] = []
-            for row in rows:
+                if row is None:
+                    break
+                now = datetime.now(UTC)
                 sync = await load_push_sync(redis, row.event_token) if row.event_token else None
                 device = (
                     await session.scalar(
-                        select(PushDevice).where(
+                        select(PushDevice)
+                        .execution_options(populate_existing=True)
+                        .where(
                             PushDevice.id == row.device_id,
                             PushDevice.session_id == sync[1].session_id,
                             PushDevice.enabled.is_(True),
@@ -1401,7 +1404,7 @@ async def push_relay_outbox_sweep() -> int:
                 if sync is not None and device is not None and row.expires_at > now:
                     event = sync[1]
                     preferences_row = await session.get(
-                        UserSettings, (event.user_id, event.user_domain)
+                        UserSettings, (event.user_id, event.user_domain), populate_existing=True
                     )
                     suppressed = notifications_suppressed_by_presence(
                         preferences_row.notification_settings if preferences_row else {}
@@ -1418,6 +1421,7 @@ async def push_relay_outbox_sweep() -> int:
                     if row.event_token is not None:
                         await discard_push_sync(redis, row.event_token)
                     await session.delete(row)
+                    await session.commit()
                     continue
                 use_voip = row.kind == "call" and device.relay_voip_subscription_id is not None
                 subscription_id = (
@@ -1440,61 +1444,59 @@ async def push_relay_outbox_sweep() -> int:
                     if row.event_token is not None:
                         await discard_push_sync(redis, row.event_token)
                     await session.delete(row)
+                    await session.commit()
                     continue
                 expires = int(row.expires_at.timestamp())
-                claimed.append(
-                    {
-                        "row": row,
-                        "voip": use_voip,
-                        "payload": {
-                            "version": 2,
-                            "request_id": row.request_id,
-                            "subscription_id": subscription_id,
-                            "route_id": route_id,
-                            "event_token": row.event_token,
-                            "delivery_id": row.delivery_id,
-                            "expires_at": expires,
-                            "priority": "urgent" if row.kind == "call" else "normal",
-                            "wake_mac": wake_mac(
-                                decrypt_wake_secret(encrypted_wake_secret, settings),
-                                route_id=route_id,
-                                event_token=row.event_token,
-                                delivery_id=row.delivery_id,
-                                expires_at=expires,
-                            ),
-                        },
-                    }
-                )
+                payload = {
+                    "version": 2,
+                    "request_id": row.request_id,
+                    "subscription_id": subscription_id,
+                    "route_id": route_id,
+                    "event_token": row.event_token,
+                    "delivery_id": row.delivery_id,
+                    "expires_at": expires,
+                    "priority": "urgent" if row.kind == "call" else "normal",
+                    "wake_mac": wake_mac(
+                        decrypt_wake_secret(encrypted_wake_secret, settings),
+                        route_id=route_id,
+                        event_token=row.event_token,
+                        delivery_id=row.delivery_id,
+                        expires_at=expires,
+                    ),
+                }
                 row.attempts += 1
-                # Lease the delivery long enough to prevent a concurrent sweep
-                # from issuing the same provider request while this one is in flight.
-                row.next_attempt_at = now + timedelta(seconds=60)
-            await session.commit()
-
-            for item in claimed:
-                row = cast(PushWakeOutbox, item["row"])
+                attempt = row.attempts
+                request_id = row.request_id
+                row.next_attempt_at = datetime.now(UTC) + timedelta(seconds=60)
+                await session.commit()
                 try:
-                    response = await send_relay_wake(session, settings, item["payload"])
-                except FederationNetworkError as exc:
-                    current = await session.get(PushWakeOutbox, row.request_id)
-                    if current is not None:
-                        current.last_error = str(exc)[:200]
-                        await session.commit()
+                    async with asyncio.timeout(50):
+                        response = await send_relay_wake(session, settings, payload)
+                except (FederationNetworkError, TimeoutError) as exc:
+                    await session.rollback()
+                    response = None
+                    error = str(exc)[:200] or "relay timeout"
+                current = await session.get(
+                    PushWakeOutbox, request_id, populate_existing=True, with_for_update=True
+                )
+                if current is None or current.attempts != attempt:
+                    await session.commit()
                     continue
-                current = await session.get(PushWakeOutbox, row.request_id)
-                if current is None:
-                    continue
-                if response.status_code in {200, 202}:
+                if response is None:
+                    current.last_error = error
+                elif response.status_code in {200, 202}:
                     await session.delete(current)
                     accepted += 1
                 elif response.status_code == 410:
-                    device = await session.get(PushDevice, current.device_id)
+                    device = await session.get(
+                        PushDevice, current.device_id, populate_existing=True, with_for_update=True
+                    )
                     if device is not None:
-                        if item["voip"]:
+                        if use_voip and device.relay_voip_subscription_id == subscription_id:
                             device.relay_voip_subscription_id = None
                             device.relay_voip_route_id = None
                             device.relay_voip_wake_secret_encrypted = None
-                        else:
+                        elif not use_voip and device.relay_subscription_id == subscription_id:
                             device.enabled = False
                     if current.event_token is not None:
                         await discard_push_sync(redis, current.event_token)
@@ -1531,38 +1533,30 @@ async def push_relay_provider_sweep() -> int:
     delivered = 0
     try:
         async with sessionmaker() as session:
-            now = datetime.now(UTC)
-            rows = list(
-                await session.scalars(
+            cutoff = datetime.now(UTC)
+            # Claim just before sending. A slow provider can consume the entire
+            # lease of later rows if we reserve a batch up front.
+            for _ in range(500):
+                delivery = await session.scalar(
                     select(PushRelayDelivery)
                     .where(
                         PushRelayDelivery.state == "pending",
-                        PushRelayDelivery.next_attempt_at <= now,
+                        PushRelayDelivery.next_attempt_at <= cutoff,
                     )
                     .order_by(PushRelayDelivery.next_attempt_at)
-                    .limit(500)
+                    .limit(1)
                     .with_for_update(skip_locked=True)
+                    .execution_options(populate_existing=True)
                 )
-            )
-            claimed: list[tuple[str, str]] = []
-            for row in rows:
-                if row.expires_at <= now:
-                    row.state = "expired"
+                if delivery is None:
+                    break
+                if delivery.expires_at <= datetime.now(UTC):
+                    delivery.state = "expired"
+                    await session.commit()
                     continue
-                row.attempts += 1
-                # This is an in-flight lease, not the retry schedule. A provider
-                # call can consume most of the HTTP timeout, so a short
-                # exponential value here would allow another worker to send the
-                # same wake concurrently. Failures below replace the lease with
-                # their actual backoff.
-                row.next_attempt_at = now + timedelta(seconds=60)
-                claimed.append((row.home_origin, row.request_id))
-            await session.commit()
-            for identity in claimed:
-                delivery = await session.get(PushRelayDelivery, identity)
-                if delivery is None or delivery.state != "pending":
-                    continue
-                subscription = await session.get(PushRelaySubscription, delivery.subscription_id)
+                subscription = await session.get(
+                    PushRelaySubscription, delivery.subscription_id, populate_existing=True
+                )
                 if (
                     subscription is None
                     or not subscription.enabled
@@ -1571,47 +1565,65 @@ async def push_relay_provider_sweep() -> int:
                     delivery.state = "invalid"
                     await session.commit()
                     continue
+                delivery.attempts += 1
+                attempt = delivery.attempts
+                identity = (delivery.home_origin, delivery.request_id)
+                delivery.next_attempt_at = datetime.now(UTC) + timedelta(seconds=60)
+                await session.commit()
+                error = "provider rejected wake"
                 try:
-                    provider_token = decrypt_provider_token(
-                        subscription.provider_token_encrypted, settings
-                    )
-                    if subscription.provider == "apns_voip":
-                        result = await relay_apns_client(settings).send_voip(
-                            provider_token,
-                            route_id=delivery.route_id,
-                            event_token=delivery.event_token,
-                            delivery_id=delivery.delivery_id,
-                            expires_at=int(delivery.expires_at.timestamp()),
-                            wake_mac=delivery.wake_mac,
+                    async with asyncio.timeout(50):
+                        provider_token = decrypt_provider_token(
+                            subscription.provider_token_encrypted, settings
                         )
-                    else:
-                        result = await relay_fcm_client(settings).send_relay(
-                            provider_token,
-                            route_id=delivery.route_id,
-                            event_token=delivery.event_token,
-                            delivery_id=delivery.delivery_id,
-                            expires_at=int(delivery.expires_at.timestamp()),
-                            wake_mac=delivery.wake_mac,
-                            platform=subscription.platform,
-                            priority=delivery.priority,
-                        )
-                except (httpx.HTTPError, RuntimeError, ValueError) as exc:
-                    delivery.last_error = str(exc)[:200]
-                    delivery.next_attempt_at = datetime.now(UTC) + timedelta(
-                        seconds=min(120, 2 ** min(delivery.attempts, 6))
-                    )
+                        if subscription.provider == "apns_voip":
+                            result = await relay_apns_client(settings).send_voip(
+                                provider_token,
+                                route_id=delivery.route_id,
+                                event_token=delivery.event_token,
+                                delivery_id=delivery.delivery_id,
+                                expires_at=int(delivery.expires_at.timestamp()),
+                                wake_mac=delivery.wake_mac,
+                            )
+                        else:
+                            result = await relay_fcm_client(settings).send_relay(
+                                provider_token,
+                                route_id=delivery.route_id,
+                                event_token=delivery.event_token,
+                                delivery_id=delivery.delivery_id,
+                                expires_at=int(delivery.expires_at.timestamp()),
+                                wake_mac=delivery.wake_mac,
+                                platform=subscription.platform,
+                                priority=delivery.priority,
+                            )
+                except (httpx.HTTPError, RuntimeError, ValueError, TimeoutError) as exc:
+                    result = None
+                    error = str(exc)[:200] or "provider timeout"
+                # A late result must never overwrite a newer attempt.
+                current = await session.get(
+                    PushRelayDelivery, identity, populate_existing=True, with_for_update=True
+                )
+                if current is None or current.state != "pending" or current.attempts != attempt:
                     await session.commit()
                     continue
-                if result.delivered:
-                    delivery.state = "delivered"
+                if result is not None and result.delivered:
+                    current.state = "delivered"
                     delivered += 1
-                elif result.token_invalid:
-                    delivery.state = "invalid"
-                    subscription.enabled = False
+                elif result is not None and result.token_invalid:
+                    current.state = "invalid"
+                    await session.execute(
+                        update(PushRelaySubscription)
+                        .where(
+                            PushRelaySubscription.id == subscription.id,
+                            PushRelaySubscription.provider_token_hash
+                            == subscription.provider_token_hash,
+                        )
+                        .values(enabled=False)
+                    )
                 else:
-                    delivery.last_error = "provider rejected wake"
-                    delivery.next_attempt_at = datetime.now(UTC) + timedelta(
-                        seconds=min(120, 2 ** min(delivery.attempts, 6))
+                    current.last_error = error
+                    current.next_attempt_at = datetime.now(UTC) + timedelta(
+                        seconds=min(120, 2 ** min(attempt, 6))
                     )
                 await session.commit()
             await session.execute(

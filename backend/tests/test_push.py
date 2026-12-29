@@ -854,3 +854,161 @@ async def test_primary_reenrollment_preserves_voip_only_for_the_same_login(
         assert rebound.relay_voip_subscription_id is None
         assert rebound.relay_voip_route_id is None
         assert rebound.relay_voip_wake_secret_encrypted is None
+
+
+@pytest.mark.asyncio
+async def test_provider_sweep_skips_recovered_wakes_and_late_results(postgres_schema, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import select, update
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app import tasks
+    from app.core import metrics
+    from app.core.settings import get_settings
+    from app.db.models import PushRelayDelivery, PushRelaySubscription
+    from app.push.relay import encrypt_provider_token
+    from app.push.service import FcmResult
+
+    for table in (PushRelaySubscription.__table__, PushRelayDelivery.__table__):
+        await postgres_schema.run_sync(table.create)
+    sessions = async_sessionmaker(postgres_schema, expire_on_commit=False)
+    settings = get_settings().model_copy(update={"push_relay_service_enabled": True})
+    now = datetime.now(UTC)
+    async with sessions.begin() as db:
+        db.add(
+            PushRelaySubscription(
+                id="sub",
+                grant_id="grant",
+                home_origin="home.example",
+                app_id="app",
+                platform="android",
+                route_id="route",
+                provider_token_hash=bytes(32),
+                management_secret_hash=bytes(32),
+                provider_token_encrypted=encrypt_provider_token("test", settings),
+                expires_at=now + timedelta(hours=1),
+            )
+        )
+        await db.flush()
+        for i in range(3):
+            db.add(
+                PushRelayDelivery(
+                    home_origin="home.example",
+                    request_id=str(i),
+                    subscription_id="sub",
+                    route_id="route",
+                    delivery_id=str(i),
+                    event_token="event",
+                    wake_mac="mac",
+                    expires_at=now + timedelta(minutes=5),
+                    next_attempt_at=now - timedelta(seconds=3 - i),
+                )
+            )
+
+    sent = []
+
+    async def send(token, **kwargs):
+        sent.append(kwargs["delivery_id"])
+        if kwargs["delivery_id"] == "0":
+            # A delayed reply arrives after another sweep completed both
+            # this wake and the next one. Its obsolete failure must be ignored.
+            async with sessions.begin() as recovery:
+                await recovery.execute(
+                    update(PushRelayDelivery)
+                    .where(PushRelayDelivery.request_id.in_(["0", "1"]))
+                    .values(state="delivered", attempts=PushRelayDelivery.attempts + 1)
+                )
+            return FcmResult(delivered=False, token_invalid=True)
+        return FcmResult(delivered=True)
+
+    monkeypatch.setattr(tasks, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        tasks, "create_engine_and_sessionmaker", lambda url: (AsyncMock(), sessions)
+    )
+    monkeypatch.setattr(tasks, "relay_fcm_client", lambda cfg: SimpleNamespace(send_relay=send))
+    monkeypatch.setattr(metrics, "observe_job", AsyncMock())
+    assert await tasks.push_relay_provider_sweep() == 1
+    assert sent == ["0", "2"]
+    async with sessions() as db:
+        assert await db.scalar(select(PushRelaySubscription.enabled))
+        assert list(await db.scalars(select(PushRelayDelivery.state))) == ["delivered"] * 3
+
+
+@pytest.mark.asyncio
+async def test_late_gone_reply_does_not_disable_reenrolled_device(postgres_schema, monkeypatch):
+    from datetime import timedelta
+
+    from sqlalchemy import select, text, update
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app import tasks
+    from app.core import metrics
+    from app.core.settings import get_settings
+    from app.db.models import PushDevice, PushWakeOutbox
+    from app.push.relay import encrypt_wake_secret
+
+    await postgres_schema.execute(
+        text("CREATE TABLE push_devices (LIKE public.push_devices INCLUDING ALL)")
+    )
+    await postgres_schema.execute(
+        text("CREATE TABLE user_settings (LIKE public.user_settings INCLUDING ALL)")
+    )
+    await postgres_schema.run_sync(PushWakeOutbox.__table__.create)
+    sessions = async_sessionmaker(postgres_schema, expire_on_commit=False)
+    settings = get_settings().model_copy(
+        update={"push_relay_enabled": True, "push_relay_origin": "relay.example"}
+    )
+    event = SimpleNamespace(
+        user_id=1, user_domain=settings.domain, session_id="login", kind="mention"
+    )
+    async with sessions.begin() as db:
+        db.add(
+            PushDevice(
+                id="device",
+                user_id=1,
+                user_domain=settings.domain,
+                session_id="login",
+                platform="android",
+                relay_origin=settings.push_relay_origin,
+                relay_subscription_id="old",
+                relay_route_id="route",
+                relay_wake_secret_encrypted=encrypt_wake_secret("A" * 43, settings),
+            )
+        )
+        await db.flush()
+        db.add(
+            PushWakeOutbox(
+                request_id="request",
+                device_id="device",
+                message_id=1,
+                message_domain=settings.domain,
+                kind="mention",
+                event_token="event",
+                delivery_id="delivery",
+                expires_at=datetime.now(UTC) + timedelta(minutes=5),
+            )
+        )
+
+    async def send(session, cfg, payload):
+        assert payload["subscription_id"] == "old"
+        async with sessions.begin() as enrollment:
+            await enrollment.execute(update(PushDevice).values(relay_subscription_id="new"))
+        return httpx.Response(410)
+
+    monkeypatch.setattr(tasks, "get_settings", lambda: settings)
+    monkeypatch.setattr(
+        tasks, "create_engine_and_sessionmaker", lambda url: (AsyncMock(), sessions)
+    )
+    monkeypatch.setattr(tasks, "active_push_session", lambda: True)
+    monkeypatch.setattr(tasks, "broker_client", lambda *args, **kw: AsyncMock())
+    monkeypatch.setattr(tasks, "load_push_sync", AsyncMock(return_value=(None, event)))
+    monkeypatch.setattr(tasks, "send_relay_wake", send)
+    discard = AsyncMock()
+    monkeypatch.setattr(tasks, "discard_push_sync", discard)
+    monkeypatch.setattr(metrics, "observe_job", AsyncMock())
+    assert await tasks.push_relay_outbox_sweep() == 0
+    discard.assert_awaited_once()
+    async with sessions() as db:
+        assert await db.scalar(select(PushDevice.enabled))
+        assert await db.get(PushWakeOutbox, "request") is None
