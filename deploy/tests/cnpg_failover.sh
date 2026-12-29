@@ -44,6 +44,8 @@ stage_image "$pg"
 stage_image "$client"
 pg=${imports[0]}
 client=${imports[1]}
+stage_image "$(jq -er .dragonfly deploy/server-images.json)"
+broker=${imports[2]}
 backend="localhost/$name/backend:drill"
 docker build -q --target runtime -t "$backend" backend
 imports+=("$backend")
@@ -75,7 +77,7 @@ for node in "$server" "k3d-$name-agent-"{0,1,2}; do
     done
 done
 # The pooled writer runs only on the server, outside the failure set.
-docker save "$backend" | docker exec -i "$server" ctr --namespace k8s.io images import -
+docker save "$backend" "$broker" | docker exec -i "$server" ctr --namespace k8s.io images import -
 kubectl create namespace cnpg-system
 sed -e 's/imagePullPolicy: Always/imagePullPolicy: IfNotPresent/g' -e "s/@$digest//g" \
     "$work/platform-cloudnative-pg-ha-1.31.0.yaml" | kubectl apply --server-side -f - >/dev/null
@@ -101,6 +103,15 @@ old=$(db currentPrimary)
 node=$(kubectl -n chat get pod "$old" -o jsonpath='{.spec.nodeName}')
 [[ "$node" =~ ^k3d-${name}-agent-[012]$ ]]
 test "$(kubectl -n chat get pods -l cnpg.io/cluster=kaede-pg -o json | jq '[.items[].spec.nodeName]|unique|length')" = 3
+# Only the disposable client Pod sees the application credentials.
+{
+    printf 'KAEDE_DOMAIN=cold.example.org\nKAEDE_ENVIRONMENT=production\nKAEDE_APP_URL=https://cold.example.org\nKAEDE_EMAIL_BACKEND=disabled\nKAEDE_DRAGONFLY_URL=redis://127.0.0.1:6379/0\n'
+    printf 'KAEDE_SECRET_KEY=%s\n' "$(openssl rand -base64 32 | tr '+/' '-_')"
+    for key in PROXY_SECRET MEDIA_S3_ACCESS_KEY MEDIA_S3_SECRET_KEY; do
+        printf 'KAEDE_%s=%s\n' "$key" "$(openssl rand -hex 32)"
+    done
+} > "$work/app.env"
+kubectl -n chat create secret generic drill-app --from-env-file="$work/app.env"
 kubectl -n chat create -f - <<YAML
 apiVersion: v1
 kind: Pod
@@ -109,27 +120,61 @@ metadata:
 spec:
   nodeName: $server
   restartPolicy: Never
+  enableServiceLinks: false
   automountServiceAccountToken: false
+  initContainers:
+  - name: broker
+    image: $broker
+    imagePullPolicy: Never
+    restartPolicy: Always
+    args: ["--bind=127.0.0.1", "--force_epoll", "--proactor_threads=2", "--maxmemory=512mb", "--dbfilename="]
+  - name: migrate
+    image: $backend
+    imagePullPolicy: Never
+    command: [sh, -ec, "python -m alembic upgrade head && kaede bootstrap"]
+    envFrom: &settings
+    - secretRef: {name: drill-app}
+    env: &application
+    - &password
+      name: PGPASSWORD
+      valueFrom:
+        secretKeyRef: {name: kaede-pg-owner, key: password}
+    - {name: KAEDE_DATABASE_URL, value: "postgresql+asyncpg://kaede:\$(PGPASSWORD)@kaede-pg-rw/kaede"}
   containers:
   - name: writer
     image: $client
     imagePullPolicy: Never
     command: [sleep, "1800"]
-    env: &database
+    env:
     - {name: PGHOST, value: kaede-pg-rw}
     - {name: PGUSER, value: kaede}
     - {name: PGDATABASE, value: kaede}
     - {name: PGCONNECT_TIMEOUT, value: "2"}
-    - name: PGPASSWORD
-      valueFrom:
-        secretKeyRef: {name: kaede-pg-owner, key: password}
+    - *password
   - name: backend
     image: $backend
     imagePullPolicy: Never
     command: [sleep, "1800"]
-    env: *database
+    envFrom: *settings
+    env: *application
+  - name: api
+    image: $backend
+    imagePullPolicy: Never
+    command: [uvicorn, app.main:app, --port, "8000", --no-access-log]
+    envFrom: *settings
+    env: *application
+  - name: gateway
+    image: $backend
+    imagePullPolicy: Never
+    command: [uvicorn, app.gateway:app, --port, "8001", --no-access-log]
+    envFrom: *settings
+    env: *application
 YAML
-kubectl -n chat wait pod/writer --for=condition=Ready --timeout=90s
+kubectl -n chat wait pod/writer --for=condition=Ready --timeout=180s
+chat_check() {
+    kubectl -n chat exec -i writer -c backend -- python - cnpg "$1" < deploy/internal/backup/testdata/cold_restart.py
+}
+chat_check before
 sql() { kubectl -n chat exec writer -c writer -- timeout 10 psql -XAtqw -v ON_ERROR_STOP=1 -c "$1"; }
 sql 'CREATE TABLE drill(id int PRIMARY KEY)'
 quorum_ready() {
@@ -170,6 +215,7 @@ done
 echo "Primary changed to $new after $((SECONDS-started)) seconds"
 wait_writes "$new"
 echo "Backend pool writing on $new after $((SECONDS-started)) seconds"
+chat_check promoted
 verify_writes() {
     cut -d' ' -f1 "$work/acks" > "$work/confirmed"
     sql "SELECT id FROM drill ORDER BY id" > "$work/rows"
@@ -232,6 +278,7 @@ done
 test "$(db currentPrimary)" != "$new"
 wait_writes "$(db currentPrimary)"
 echo "Backend pool writing again $((SECONDS-started)) seconds after quorum restoration"
+chat_check restored
 kubectl -n chat exec writer -c backend -- touch /tmp/finish
 wait "$probe"
 test "$(sql 'INSERT INTO drill VALUES (-1) RETURNING id')" = -1

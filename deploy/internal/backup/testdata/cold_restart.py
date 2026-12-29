@@ -1,4 +1,4 @@
-"""Exercise the running Community API and gateway across loss of the broker."""
+"""Exercise the running API and gateway across broker or database failures."""
 
 import asyncio
 import json
@@ -6,6 +6,7 @@ import secrets
 import sys
 import time
 from datetime import UTC, datetime
+from pathlib import Path
 from urllib.parse import urlsplit
 
 import httpx
@@ -22,7 +23,11 @@ from app.db.session import create_engine_and_sessionmaker
 settings = get_settings()
 assert settings.domain == "cold.example.org"
 url = settings.dragonfly_url.get_secret_value()
-assert urlsplit(url).hostname == "dragonfly"
+cnpg = sys.argv[1] == "cnpg"
+if cnpg:
+    assert urlsplit(settings.database_url.get_secret_value()).hostname == "kaede-pg-rw"
+assert urlsplit(url).hostname == ("127.0.0.1" if cnpg else "dragonfly")
+gateway = "127.0.0.1" if cnpg else "gateway"
 broker = Redis.from_url(url, socket_timeout=3)
 api = httpx.Client(
     base_url="http://127.0.0.1:8000",
@@ -106,7 +111,7 @@ def login(name, password):
 
 def socket(token):
     ws = connect(
-        "ws://gateway:8001/gateway?v=1&encoding=json",
+        f"ws://{gateway}:8001/gateway?v=1&encoding=json",
         origin=settings.app_url.rstrip("/"),
         additional_headers={"Cookie": "kc_access=" + token},
         open_timeout=10,
@@ -143,7 +148,7 @@ def deliver(alice, bob, guild_id, channel, content):
                 }, message["id"]
 
 
-def before():
+def create_chat():
     password = secrets.token_urlsafe(32)
     asyncio.run(seed(password))
     alice = login("alice", password)["access_token"]
@@ -155,7 +160,13 @@ def before():
         f"guilds/{guild['id']}/invites", alice, {"channel_id": channel, "max_uses": 1}
     )
     request("invites/" + invite["code"], bob, {})
-    resume, first = deliver(alice, bob, guild["id"], channel, "before")
+    return password, alice, session, guild["id"], channel
+
+
+def before():
+    password, alice, session, guild_id, channel = create_chat()
+    bob = session["access_token"]
+    resume, first = deliver(alice, bob, guild_id, channel, "before")
     assert broker.set("rehearsal:marker", "present")
     with socket(bob) as ws:
         ws.send(json.dumps({"op": GatewayOp.RESUME, "d": resume}))
@@ -169,7 +180,7 @@ def before():
         json.dumps(
             [
                 password,
-                guild["id"],
+                guild_id,
                 channel,
                 resume,
                 first,
@@ -217,7 +228,41 @@ def after():
     asyncio.run(verify_worker())
 
 
-if sys.argv[1] == "before":
+def check_cnpg(phase):
+    until = time.monotonic() + 90
+    for port in (8000, 8001):
+        while True:
+            try:
+                if api.get(f"http://127.0.0.1:{port}/health/ready").status_code == 200:
+                    break
+            except httpx.TransportError:
+                pass
+            assert time.monotonic() < until, f"service on port {port} did not recover"
+            time.sleep(1)
+    # Retain the original access tokens only inside this throwaway container.
+    state = Path("/tmp/cnpg-chat.json")
+    if phase == "before":
+        _, alice, session, guild_id, channel = create_chat()
+        bob = session["access_token"]
+        previous = {}
+    else:
+        alice, bob, guild_id, channel, previous = json.loads(state.read_text())
+    _, current = deliver(alice, bob, guild_id, channel, phase)
+    assert current not in previous
+    previous[current] = phase
+    history = request(f"channels/{channel}/messages", bob)
+    for message_id, content in previous.items():
+        assert [m["id"] for m in history if m["content"] == content] == [message_id]
+    state.touch(mode=0o600, exist_ok=True)
+    state.write_text(json.dumps([alice, bob, guild_id, channel, previous]))
+    print(
+        f"Verified gateway delivery ({phase}) and history of {len(previous)} test posts"
+    )
+
+
+if cnpg:
+    check_cnpg(sys.argv[2])
+elif sys.argv[1] == "before":
     before()
 else:
     after()
