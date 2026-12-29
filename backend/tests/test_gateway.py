@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.datastructures import Headers
 
 import app.gateway as gateway
 from app.auth.tokens import AccessGrant, AccessTokenStore
@@ -446,7 +447,7 @@ async def test_discard_gateway_session_releases_reserved_slot() -> None:
 class HandshakeWebSocket:
     def __init__(self, app: SimpleNamespace, payload: object | None = None) -> None:
         self.app = app
-        self.headers: dict[str, str] = {}
+        self.headers = Headers()
         self.cookies: dict[str, str] = {}
         self.client = SimpleNamespace(host="192.0.2.10")
         self.payload = payload
