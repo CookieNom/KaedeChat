@@ -116,11 +116,13 @@ cp fixture.json "$report"
             self.assertIn("Secret scan failed", secret.stderr)
             self.assertIn("Rule test-key: 1", secret.stderr)
             self.assertNotIn("synthetic-private-data", secret.stdout + secret.stderr)
-            packages = [{"Name": "pip"}, {"Name": "redis"}, {"Name": "github.com/caddyserver/caddy/v2"}]
+            packages = [{"Name": "pip"}, {"Name": "redis"}, {"Name": "nginx"}]
             runtime = {"Class": "lang-pkgs", "Packages": packages}
             partial = run([inventory, runtime], vendors=False)
             self.assertNotEqual(partial.returncode, 0)
             self.assertIn("required package: uvicorn", partial.stderr)
+            self.assertIn("required package: nginx", partial.stderr)
+            inventory["Packages"].append({"Name": "nginx"})
             packages.append({"Name": "uvicorn"})
             finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]

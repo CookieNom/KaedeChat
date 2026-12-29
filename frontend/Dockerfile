@@ -22,13 +22,13 @@ RUN pnpm build
 FROM scratch AS static
 COPY --from=build /workspace/build /
 
-FROM caddy:2.11.9-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0 AS runtime
+FROM nginx:1.31.11-alpine@sha256:25a0ee122bb000ec1286aa01f6dd34c8e01fb1a2c730e723398c513093cdc2c8 AS runtime
 RUN apk upgrade --no-cache
 COPY --from=build /workspace/build /srv/frontend
-COPY Caddyfile /etc/caddy/Caddyfile
-RUN chmod 0644 /etc/caddy/Caddyfile
-ENV XDG_CONFIG_HOME=/tmp/config XDG_DATA_HOME=/tmp/data
+COPY --chmod=0644 nginx.conf /etc/nginx/nginx.conf
 USER 10001:10001
+ENTRYPOINT []
+CMD ["nginx", "-g", "daemon off;"]
 HEALTHCHECK --interval=10s --timeout=5s --start-period=10s --retries=3 \
     CMD ["wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
 EXPOSE 8080

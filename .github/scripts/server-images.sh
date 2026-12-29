@@ -45,13 +45,18 @@ assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
 assert callable(rembg.remove)
 ' "$version"
       else
-        docker run --rm --network none "$pin" caddy validate --config /etc/caddy/Caddyfile
+        docker run --rm --network none --read-only --tmpfs /tmp "$pin" nginx -t
         (
-          web=$(docker run -d --network none "$pin")
+          web=$(docker run -d --network none --read-only --tmpfs /tmp "$pin")
           trap 'docker rm -f "$web" >/dev/null' EXIT
           for attempt in {1..45}; do
             case "$(docker inspect -f '{{.State.Status}}/{{.State.Health.Status}}' "$web")" in
-              running/healthy) exit 0 ;;
+              running/healthy)
+                docker exec "$web" sh -ec '
+                  wget -qO /tmp/route http://127.0.0.1:8080/channels/1/2
+                  cmp /tmp/route /srv/frontend/index.html
+                '
+                exit 0 ;;
               running/starting) sleep 1 ;;
               *) break ;;
             esac

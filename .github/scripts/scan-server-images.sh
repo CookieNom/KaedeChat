@@ -34,21 +34,22 @@ while IFS=$'\t' read -r role image; do
   # Static vendor binaries may have no OS packages. Application images
   # must also expose their actual runtime, not just a bundled tool like pip.
   runtime=""
+  runtime_class=lang-pkgs
   if [[ "$VENDORS" == false ]]; then
     case "$role" in
       backend) runtime=uvicorn ;;
-      frontend) runtime=github.com/caddyserver/caddy/v2 ;;
+      frontend) runtime=nginx; runtime_class=os-pkgs ;;
       capacity) runtime=redis ;;
     esac
   fi
-  if ! jq -se --arg arch "$arch" --arg runtime "$runtime" '
+  if ! jq -se --arg arch "$arch" --arg runtime "$runtime" --arg runtime_class "$runtime_class" '
     length == 1 and (.[0] |
       .Metadata.ImageConfig.os == "linux" and .Metadata.ImageConfig.architecture == $arch
       and (.Results | type) == "array"
       and any(.Results[]; (.Packages | type) == "array" and (.Packages | length) > 0)
       and ($runtime == "" or (
         any(.Results[]; .Class == "os-pkgs" and (.Packages | length) > 0)
-        and any(.Results[]; .Class == "lang-pkgs" and any(.Packages[]?; .Name == $runtime))
+        and any(.Results[]; .Class == $runtime_class and any(.Packages[]?; .Name == $runtime))
       )))' "$report" >/dev/null; then
     echo "Missing inventory or incorrect platform for $role on $arch (required package: ${runtime:-any})" >&2
     failed=1
