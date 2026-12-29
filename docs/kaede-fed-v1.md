@@ -1333,6 +1333,13 @@ The subscriber supports immediate plaintext sends without local attachment
 uploads, durable retries or local message editing. An outage can leave a send
 unconfirmed. The authority owns the send receipt. The subscriber rejects
 unexpected full creation and update events before storing the inbox envelope.
+For proxy redactions, send only the standard envelope and actor fields.
+Context permits the guild and channel references, sequence, guild version,
+snapshot and permission generations, and the boolean flags
+`snapshot_required`, `permission_source_changed` and `access_unchanged`.
+The subscriber verifies the original signature before rejecting extra
+metadata or malformed signature entries. This keeps payloads out of the
+stored redaction without rewriting a signed event.
 
 The subscriber retains routing and membership, read preferences, signed
 control events, notification metadata and message identifiers. These remain

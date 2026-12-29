@@ -1124,6 +1124,109 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(
 
 
 @pytest.mark.asyncio
+async def test_proxy_inbox_rejects_payload_outside_redacted_content(postgres_schema, migrate_to):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sqlalchemy import select, text
+
+    from app.api.federation import process_event
+    from app.core.federation import sign_envelope
+    from app.db.models import FederationEvent, ReplicaCachePolicy
+    from app.federation.schemas import EventEnvelope
+    from app.federation.security import FederationPrincipal
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    origin = "remote.example"
+    key = Ed25519PrivateKey.generate()
+    principal = FederationPrincipal(origin=origin, key_id="ed25519:test")
+    configured = quota_settings().model_copy(update={"domain": "local.example"})
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        session.add(
+            PeerKey(
+                domain=origin,
+                key_id=principal.key_id,
+                public_key=key.public_key().public_bytes_raw(),
+            )
+        )
+        session.add(ReplicaCachePolicy(scope="42@remote.example", limits={"delivery": "proxy"}))
+        await session.execute(text("UPDATE channels SET federation_delivery='proxy' WHERE id=10"))
+        await session.execute(
+            text(
+                "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain,joined_at) "
+                "VALUES(42,'remote.example',7,'local.example',now())"
+            )
+        )
+        await session.flush()
+        event = {
+            "origin": origin,
+            "type": "guild.event.redacted",
+            "ts": int(datetime.now(UTC).timestamp() * 1000),
+            "actor": {"id": "99", "domain": origin},
+            "context": {"guild_id": "42", "guild_domain": origin, "seq": "1"},
+            "content": {"original_type": "guild.message.create"},
+        }
+
+        async def receive(index, change, extra_signatures=None):
+            raw = event | change | {"event_id": f"kcfe_proxy_inbox_test_{index}"}
+            raw["signatures"] = {origin: {principal.key_id: sign_envelope(raw, key)}}
+            if extra_signatures:
+                raw["signatures"].update(extra_signatures)
+            return await process_event(
+                session,
+                AsyncMock(),
+                configured,
+                principal,
+                EventEnvelope.model_validate(raw),
+                AsyncMock(),
+            )
+
+        payload = {"message": {"content": "private", "attachments": [{"id": "111"}]}}
+        for index, change in enumerate(
+            (
+                {"type": "guild.message.create", "content": payload},
+                {"content": event["content"] | payload},
+                {"context": event["context"] | payload},
+                {"context": event["context"] | {"snapshot_required": payload}},
+                {"context": event["context"] | {"guild_version": payload}},
+                {"actor": event["actor"] | payload},
+                payload,
+            )
+        ):
+            result = await receive(index, change)
+            assert result.status == "rejected", (index, result)
+            assert await session.scalar(select(FederationEvent)) is None
+
+        result = await receive(9, {}, {"other.example": {"ed25519:other": "private text"}})
+        assert result.code == "KAED_FED_PROXY_BODY_REJECTED"
+        assert await session.scalar(select(FederationEvent)) is None
+
+        result = await receive(
+            10,
+            {
+                "context": event["context"]
+                | {
+                    "channel_id": "10",
+                    "channel_domain": origin,
+                    "guild_version": datetime.now(UTC).isoformat(),
+                    "snapshot_generation": "1",
+                }
+            },
+        )
+        assert result.status == "accepted", result
+        saved = (await session.scalars(select(FederationEvent))).one()
+        assert saved.envelope["content"] == event["content"]
+
+        # Full replication continues to preserve signed optional fields.
+        await session.execute(text("DELETE FROM replica_cache_policies"))
+        await session.execute(text("UPDATE channels SET federation_delivery=NULL WHERE id=10"))
+        result = await receive(11, {"context": event["context"] | {"seq": "2"}, "extension": True})
+        assert result.status == "accepted", result
+        stored = await session.scalar(
+            select(FederationEvent).where(FederationEvent.event_id == result.event_id)
+        )
+        assert stored.envelope["extension"] is True
+
+
+@pytest.mark.asyncio
 async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypatch):
     from app.chat import guild_revision
     from app.db.models import Channel, GuildMember, GuildSubscription

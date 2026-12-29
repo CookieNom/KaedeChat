@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import UTC, datetime
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
 from sqlalchemy import exists, select
@@ -25,6 +26,9 @@ from app.federation.cache_policy import Limits
 from app.federation.network import normalize_domain, peer_advertises
 from app.federation.replication import advance_channel_cursor, database_snowflake
 
+if TYPE_CHECKING:
+    from app.federation.schemas import EventEnvelope
+
 CAPABILITY = "guild-subscriptions/1"
 CREATES = {"guild.message.create", "guild.message.committed"}
 BODY_EVENTS = CREATES | {"guild.message.update", "guild.automod.execution", "guild.poll.finalize"}
@@ -43,6 +47,51 @@ CHECKPOINT_FIELDS = frozenset(
         "flags",
     }
 )
+
+
+def minimal_proxy_metadata(envelope: EventEnvelope) -> bool:
+    """Proxy inboxes retain the full signed event, including extension fields."""
+    if envelope.model_extra or envelope.actor.model_extra:
+        return False
+    # Only one valid origin signature is needed for authentication. Other
+    # entries also survive in the inbox and must have the wire format.
+    for signatures in envelope.signatures.values():
+        for signature in signatures.values():
+            try:
+                if len(base64.b64decode(signature, validate=True)) != 64:
+                    return False
+            except ValueError:
+                return False
+    context = envelope.context
+    if context.get("guild_domain") != envelope.origin:
+        return False
+    for field, value in context.items():
+        if field in {
+            "guild_id",
+            "seq",
+            "snapshot_generation",
+            "permission_generation",
+            "channel_id",
+        }:
+            try:
+                database_snowflake(value, field)
+            except ValueError:
+                return False
+        elif field in {"guild_domain", "channel_domain"}:
+            if value != envelope.origin:
+                return False
+        elif field in {"snapshot_required", "permission_source_changed", "access_unchanged"}:
+            if not isinstance(value, bool):
+                return False
+        elif field == "guild_version":
+            try:
+                if datetime.fromisoformat(value).tzinfo is None:
+                    return False
+            except (TypeError, ValueError):
+                return False
+        else:
+            return False
+    return "guild_id" in context and "seq" in context
 
 
 def minimal_redaction(content: dict[str, Any]) -> bool:

@@ -3788,13 +3788,22 @@ async def process_event(
         return InboxResult(
             event_id=envelope.event_id, status="rejected", code="KAED_FED_BAD_EVENT_SIGNATURE"
         )
-    from app.federation.subscriptions import BODY_EVENTS, minimal_redaction, requested_mode
+    from app.federation.subscriptions import (
+        BODY_EVENTS,
+        minimal_proxy_metadata,
+        minimal_redaction,
+        requested_mode,
+    )
 
     if envelope.type == "guild.event.redacted" and not minimal_redaction(envelope.content):
         return InboxResult(
             event_id=envelope.event_id, status="rejected", code="KAED_FED_INVALID_EVENT"
         )
-    if envelope.type in BODY_EVENTS:
+    # Verify the original signature first. Stripping extra fields would invalidate
+    # the stored envelope. Keep extension support for ordinary replication.
+    if envelope.type in BODY_EVENTS or (
+        envelope.type == "guild.event.redacted" and not minimal_proxy_metadata(envelope)
+    ):
         try:
             body_guild_id = database_snowflake(envelope.context.get("guild_id"), "guild")
         except (ValueError, TypeError):
