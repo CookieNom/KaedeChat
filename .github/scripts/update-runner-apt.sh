@@ -17,8 +17,9 @@ if (( $# )); then
     [[ $status == 124 ]] || exit "$status"
     echo "Ubuntu download timed out. Retrying from the main archive." >&2
     for file in /etc/apt/sources.list /etc/apt/sources.list.d/ubuntu.{list,sources}; do
-      if [[ -f "$file" ]]; then
-        sed -i -E 's|https?://azure\.archive\.ubuntu\.com/ubuntu\b|https://archive.ubuntu.com/ubuntu|g' "$file"
+      if [[ -f "$file" ]] && grep -Fq "azure.archive.ubuntu.com/" "$file"; then
+        sources=$(sed -E 's|https?://azure\.archive\.ubuntu\.com/|https://archive.ubuntu.com/|g' "$file")
+        printf '%s\n' "$sources" > "$file"
       fi
     done
     apt-get update
