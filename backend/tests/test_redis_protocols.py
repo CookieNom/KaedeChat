@@ -455,3 +455,35 @@ async def test_voice_replacement_is_atomic_and_fences_late_disconnects(redis_sco
     await release_voice_connection(*common, "e" * 43, room=room, client_kind="mobile")
     assert not (await claim("d", "e", recovery=generation + 2))[0]
     assert (await claim("d"))[0]
+
+
+@pytest.mark.asyncio
+async def test_history_sweep_reserves_once_and_preserves_worker_backoff(redis_scope, monkeypatch):
+    from app import tasks
+
+    redis, domain = redis_scope
+    key = f"history:{domain}"
+    member = f"42@{domain}:7"
+    monkeypatch.setattr(tasks, "HISTORY_RETRY_KEY", key)
+    calls = []
+
+    async def enqueue(*args):
+        calls.append(args)
+        # Simulate a worker setting a long delay before the enqueue reply.
+        await redis.zadd(key, {member: 9_000_000})
+        return True
+
+    monkeypatch.setattr(tasks, "enqueue_best_effort", enqueue)
+    await redis.zadd(key, {member: 100})
+    await asyncio.gather(
+        *(tasks._enqueue_due_history_sync(redis, 42, domain, 7, 100) for _ in range(2))
+    )
+    assert calls == [(tasks.federation_history_sync, 42, domain, 7)]
+    assert await redis.zscore(key, member) == 9_000_000
+
+    async def fail(*args):
+        return False
+
+    monkeypatch.setattr(tasks, "enqueue_best_effort", fail)
+    await tasks._enqueue_due_history_sync(redis, 42, domain, 7, 9_000_000)
+    assert await redis.zscore(key, member) is None

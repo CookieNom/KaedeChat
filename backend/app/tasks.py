@@ -94,11 +94,9 @@ from app.db.models import (
     Channel,
     DMConversation,
     DMParticipant,
-    FederatedHistoryMessage,
     FederationEvent,
     Guild,
     GuildEvent,
-    GuildHistoryImport,
     GuildInstanceBan,
     GuildMember,
     GuildNotificationSetting,
@@ -149,6 +147,8 @@ from app.federation.guilds import (
 )
 from app.federation.history import (
     cleanup_history_transfers,
+    history_revocation_candidates,
+    history_sweep_page,
     history_sync_candidates,
     purge_ineligible_federated_history,
     request_and_import_history,
@@ -2418,6 +2418,39 @@ async def federation_history_sync_guild(
         await engine.dispose()
 
 
+_CLAIM_HISTORY_SYNC = """
+local retry = redis.call('ZSCORE', KEYS[1], ARGV[1])
+if retry and tonumber(retry) > tonumber(ARGV[2]) then return 0 end
+redis.call('ZADD', KEYS[1], ARGV[3], ARGV[1])
+return 1
+"""
+_RELEASE_HISTORY_SYNC = """
+if tonumber(redis.call('ZSCORE', KEYS[1], ARGV[1])) == tonumber(ARGV[2]) then
+    redis.call('ZREM', KEYS[1], ARGV[1])
+end
+"""
+
+
+async def _enqueue_due_history_sync(
+    redis: Redis, guild_id: int, guild_domain: str, user_id: int, now_ms: int
+) -> None:
+    # Reserve before enqueue. A fast worker may already have replaced the
+    # claim with the peer's Retry-After by the time enqueue returns.
+    member = f"{guild_id}@{guild_domain}:{user_id}"
+    until = now_ms + HISTORY_ENQUEUED_RETRY_MS
+    claimed = await cast(
+        Awaitable[int],
+        redis.eval(_CLAIM_HISTORY_SYNC, 1, HISTORY_RETRY_KEY, member, str(now_ms), str(until)),
+    )
+    if claimed and not await enqueue_best_effort(
+        federation_history_sync, guild_id, guild_domain, user_id
+    ):
+        await cast(
+            Awaitable[object],
+            redis.eval(_RELEASE_HISTORY_SYNC, 1, HISTORY_RETRY_KEY, member, str(until)),
+        )
+
+
 @broker.task(task_name="federation.history_sweep", schedule=[{"cron": "* * * * *"}])
 @observed_job("federation.history_sweep")
 async def federation_history_sweep() -> int:
@@ -2428,28 +2461,15 @@ async def federation_history_sweep() -> int:
     redis = broker_client(settings.dragonfly_url.get_secret_value(), decode_responses=True)
     try:
         async with sessionmaker() as session:
-            candidates = (await session.execute(history_sync_candidates(settings.domain))).all()
+            candidates = await history_sweep_page(
+                session,
+                redis,
+                f"federation:history:sync-cursor:{settings.domain}",
+                history_sync_candidates(settings.domain),
+            )
         now_ms = int(datetime.now(UTC).timestamp() * 1_000)
         for guild_id, guild_domain, user_id in candidates:
-            retry_member = f"{guild_id}@{guild_domain}:{user_id}"
-            retry_at = await redis.zscore(HISTORY_RETRY_KEY, retry_member)
-            if retry_at is not None and retry_at > now_ms:
-                continue
-            enqueued = await enqueue_best_effort(
-                federation_history_sync,
-                guild_id,
-                guild_domain,
-                user_id,
-            )
-            if enqueued:
-                # Hold a short claim while the worker starts. The worker
-                # replaces this with the authority's Retry-After on failure or
-                # removes it on success, preventing duplicate minute-sweep
-                # jobs when an import takes longer than one sweep interval.
-                await redis.zadd(
-                    HISTORY_RETRY_KEY,
-                    {retry_member: now_ms + HISTORY_ENQUEUED_RETRY_MS},
-                )
+            await _enqueue_due_history_sync(redis, guild_id, guild_domain, user_id, now_ms)
         return len(candidates)
     finally:
         await redis.aclose()
@@ -2467,27 +2487,12 @@ async def federation_history_revocation_sweep() -> int:
     removed = 0
     try:
         async with sessionmaker() as session:
-            refs = (
-                await session.execute(
-                    select(Guild.id, Guild.origin_domain)
-                    .join(
-                        GuildHistoryImport,
-                        (GuildHistoryImport.guild_id == Guild.id)
-                        & (GuildHistoryImport.guild_domain == Guild.origin_domain),
-                    )
-                    .join(
-                        FederatedHistoryMessage,
-                        (FederatedHistoryMessage.export_id == GuildHistoryImport.export_id)
-                        & (
-                            FederatedHistoryMessage.export_domain
-                            == GuildHistoryImport.export_domain
-                        ),
-                    )
-                    .where(Guild.origin_domain != settings.domain)
-                    .distinct()
-                    .limit(100)
-                )
-            ).all()
+            refs = await history_sweep_page(
+                session,
+                redis,
+                f"federation:history:revocation-cursor:{settings.domain}",
+                history_revocation_candidates(settings.domain),
+            )
             for guild_id, guild_domain in refs:
                 guild = await session.scalar(
                     select(Guild)

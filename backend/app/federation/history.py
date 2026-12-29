@@ -3,11 +3,13 @@ from __future__ import annotations
 import json
 import secrets
 import time
+from collections.abc import Sequence
 from copy import deepcopy
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from fastapi import HTTPException
+from redis.asyncio import Redis
 from sqlalchemy import Select, and_, delete, exists, func, or_, select, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -3154,9 +3156,60 @@ def history_sync_candidates(local_domain: str) -> Select[tuple[int, str, int]]:
                 )
             ),
         )
-        .order_by(Guild.updated_at, Guild.id, GuildMember.user_id)
-        .limit(100)
     )
+
+
+def history_revocation_candidates(local_domain: str) -> Select[tuple[int, str]]:
+    return select(Guild.id, Guild.origin_domain).where(
+        Guild.origin_domain != local_domain,
+        exists(
+            select(GuildHistoryImport.export_id)
+            .join(
+                FederatedHistoryMessage,
+                (FederatedHistoryMessage.export_id == GuildHistoryImport.export_id)
+                & (FederatedHistoryMessage.export_domain == GuildHistoryImport.export_domain),
+            )
+            .where(
+                GuildHistoryImport.guild_id == Guild.id,
+                GuildHistoryImport.guild_domain == Guild.origin_domain,
+            )
+        ),
+    )
+
+
+HISTORY_SWEEP_BATCH = 100
+
+
+async def history_sweep_page[Ref: tuple[Any, ...]](
+    session: AsyncSession, redis: Redis, cursor_key: str, candidates: Select[Ref]
+) -> Sequence[Ref]:
+    """Cycle over stable guild or member keys even when earlier rows stay eligible."""
+    keys = list(candidates.selected_columns)
+    raw = await redis.get(cursor_key)
+    if raw is not None:
+        try:
+            after = json.loads(raw)
+        except (ValueError, TypeError):
+            after = None
+        if (
+            isinstance(after, list)
+            and len(after) == len(keys)
+            and isinstance(after[1], str)
+            and all(type(n) is int and 0 <= n < 2**63 for n in after[::2])
+        ):
+            candidates = candidates.where(tuple_(*keys) > tuple(after))
+    rows: Sequence[Ref] = (
+        (await session.execute(candidates.order_by(*keys).limit(HISTORY_SWEEP_BATCH + 1)))
+        .tuples()
+        .all()
+    )
+    # Advance before processing so a failed job or skipped lock cannot pin
+    # every sweep. Losing the cursor just starts another pass.
+    if len(rows) > HISTORY_SWEEP_BATCH:
+        await redis.set(cursor_key, json.dumps(tuple(rows[HISTORY_SWEEP_BATCH - 1])), ex=86400)
+    elif raw is not None:
+        await redis.delete(cursor_key)
+    return rows[:HISTORY_SWEEP_BATCH]
 
 
 async def request_and_import_history(

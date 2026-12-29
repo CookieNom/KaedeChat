@@ -1954,3 +1954,52 @@ async def test_remote_commit_waits_for_replica_capacity_without_resending(
         assert guild.sync_status == "quota_paused" and guild.last_event_seq == 0
         assert not await session.scalar(text("SELECT count(*) FROM messages WHERE id=111"))
         enqueue.assert_awaited_once_with(channels.media_process, 1, "local.example")
+
+
+@pytest.mark.asyncio
+async def test_history_sweeps_pass_persistent_candidates_and_wrap(
+    postgres_schema, migrate_to, monkeypatch
+):
+    from sqlalchemy import text
+
+    from app.federation import history
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    for statement in (
+        "INSERT INTO guilds (id,origin_domain,name,owner_id,owner_domain) "
+        "VALUES (43,'remote.example','More',99,'remote.example')",
+        "INSERT INTO guild_members (guild_id,guild_domain,user_id,user_domain,joined_at) "
+        "SELECT id,origin_domain,7,'local.example',now() FROM guilds",
+        "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,created_floor_id) "
+        "VALUES (11,'remote.example',43,'remote.example',0,'general',1)",
+        "INSERT INTO messages (id,origin_domain,channel_id,channel_domain,author_id,"
+        "author_domain,content) "
+        "VALUES (111,'remote.example',11,'remote.example',99,'remote.example','cached')",
+        "INSERT INTO guild_history_imports (export_id,export_domain,guild_id,guild_domain,"
+        "requester_user_id,requester_user_domain,requester_member_version,baseline_seq,"
+        "permission_generation,history_policy_generation) VALUES "
+        "(2,'remote.example',43,'remote.example',7,'local.example',1,0,1,1)",
+        "INSERT INTO federated_history_messages (message_id,message_domain,export_id,"
+        "export_domain) "
+        "VALUES (111,'remote.example',2,'remote.example')",
+    ):
+        await postgres_schema.execute(text(statement))
+
+    monkeypatch.setattr(history, "HISTORY_SWEEP_BATCH", 1)
+    async with AsyncSession(bind=postgres_schema) as session:
+        for query in (history.history_sync_candidates, history.history_revocation_candidates):
+            cursor = AsyncMock()
+            cursor.get.return_value = None
+
+            async def page(cursor=cursor, query=query):
+                rows = await history.history_sweep_page(
+                    session, cursor, "position", query("local.example")
+                )
+                return [row[0] for row in rows]
+
+            assert await page() == [42]
+            cursor.get.return_value = cursor.set.await_args.args[1].encode()
+            assert await page() == [43]
+            cursor.delete.assert_awaited_once_with("position")
+            cursor.get.return_value = None
+            assert await page() == [42]
