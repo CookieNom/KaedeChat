@@ -252,8 +252,13 @@ func TestEdgeLimitsRollout(t *testing.T) {
 }
 func checkNginx(t *testing.T, conf string) {
 	t.Helper()
-	if !strings.Contains(conf, "limit_conn gateway 20") || strings.Contains(conf, "$internal") || !strings.Contains(conf, "X-Kaede-Proxy-Secret \"\"") {
+	if !strings.Contains(conf, "limit_conn gateway 20") || strings.Contains(conf, "$internal") {
 		t.Fatal("missing edge controls")
+	}
+	for _, header := range []string{"X-Kaede-Proxy-Secret", "X-Kaede-Media-Gate-Secret", "X-Kaede-Media-Path", "Forwarded", "X-Real-IP"} {
+		if !strings.Contains(conf, "proxy_set_header "+header+` "";`) {
+			t.Fatalf("edge must remove %s", header)
+		}
 	}
 	if os.Getenv("KAEDECTL_TEST_NGINX") != "1" {
 		return

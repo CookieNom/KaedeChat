@@ -216,8 +216,6 @@ func (s Spec) edge(env, images map[string]string) ([]object, error) {
 	conf := strings.NewReplacer("DOMAIN", host, "MEDIA_BYTES", strconv.Itoa(bytes+(1<<20)),
 		"resolver 127.0.0.11 valid=5s ipv6=off;", "",
 		"map $host $internal { default http://caddy:80; }", `proxy_set_header X-Kaede-Edge-Secret "`+env["KAEDE_EDGE_SECRET"]+`";
-    proxy_set_header X-Kaede-Proxy-Secret "";
-    proxy_set_header Forwarded "";
     proxy_set_header X-Forwarded-For $http_x_forwarded_for;`,
 		"listen 8080;", `listen 8080;
         if ($http_x_forwarded_for !~ "^[0-9A-Fa-f:.]+$") { return 400; }`,
