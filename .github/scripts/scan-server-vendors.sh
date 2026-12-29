@@ -29,14 +29,15 @@ while IFS=$'\t' read -r role image; do
   # actual package inventory and the exact requested platform.
   if ! jq -e --arg arch "$arch" '
     .Metadata.ImageConfig.os == "linux" and .Metadata.ImageConfig.architecture == $arch
-    and any(.Results[]; (.Packages | length) > 0)' "$report" >/dev/null; then
+    and (.Results | type) == "array"
+    and any(.Results[]; (.Packages | type) == "array" and (.Packages | length) > 0)' "$report" >/dev/null; then
     echo "Missing inventory or incorrect platform for $role on $arch" >&2
     failed=1
   fi
   jq -r '.Results[]?.Vulnerabilities[]? |
     [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' "$report"
-  jq -e 'all(.Results[]; (.Vulnerabilities | length) == 0)' "$report" >/dev/null || failed=1
-  if ! jq -e 'all(.Results[]; (.Secrets | length) == 0)' "$report" >/dev/null; then
+  jq -e 'all(.Results[]?; (.Vulnerabilities | length) == 0)' "$report" >/dev/null || failed=1
+  if ! jq -e 'all(.Results[]?; (.Secrets | length) == 0)' "$report" >/dev/null; then
     echo "Secret scan failed for $role on $arch (matches withheld)" >&2
     failed=1
   fi

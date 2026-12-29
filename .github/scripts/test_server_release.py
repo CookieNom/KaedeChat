@@ -1,6 +1,8 @@
 import hashlib
 import importlib.util
 import json
+import os
+import subprocess
 import tempfile
 import tomllib
 import unittest
@@ -69,6 +71,38 @@ class ServerReleaseTests(unittest.TestCase):
         grant["source"] += "0"
         with self.assertRaises(ValueError):
             server_mirrors.policy(pins, rules)
+
+    @unittest.skipUnless(os.name == "posix", "vendor scans run on Linux")
+    def test_vendor_scan_distinguishes_empty_inventory_from_secret_matches(self):
+        script = Path(__file__).resolve().with_name("scan-server-vendors.sh")
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / "pins.json").write_text(json.dumps({"test": "example@sha256:" + "a" * 64}))
+            scanner = root / "trivy"
+            scanner.write_text("#!/bin/sh\ncp fixture.json vendor-test-amd64.json\n")
+            scanner.chmod(0o700)
+
+            def run(results):
+                report = {"Metadata": {"ImageConfig": {"os": "linux", "architecture": "amd64"}},
+                          "Results": results}
+                (root / "fixture.json").write_text(json.dumps(report))
+                return subprocess.run(
+                    ["bash", str(script), "pins.json", "amd64"], cwd=root,
+                    env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": ""},
+                    text=True, capture_output=True,
+                )
+
+            missing = run(None)
+            self.assertNotEqual(missing.returncode, 0)
+            self.assertIn("Missing inventory", missing.stderr)
+            self.assertNotIn("Secret scan failed", missing.stderr)
+            self.assertNotIn("jq: error", missing.stderr)
+            inventory = {"Packages": [{"Name": "example"}]}
+            self.assertEqual(run([inventory]).returncode, 0)
+            secret = run([inventory, {"Secrets": [{"Match": "synthetic-private-data"}]}])
+            self.assertNotEqual(secret.returncode, 0)
+            self.assertIn("Secret scan failed", secret.stderr)
+            self.assertNotIn("synthetic-private-data", secret.stdout + secret.stderr)
 
     @patch.object(server_mirrors, "inspect_index")
     def test_controller_variants_require_the_scanned_index(self, inspect):
