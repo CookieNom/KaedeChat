@@ -743,12 +743,12 @@ jobs:
           done
           jq '. + {backend:"kaede-recovery:local",frontend:"kaede-unused:local"}' \
             deploy/server-images.json > "$RUNNER_TEMP/recovery-images.json"
-      - name: Capture and restore encrypted Community data including a legacy export
+      - name: Exercise Community archive restore, legacy export and cold broker recovery
         working-directory: deploy
         env:
           KAEDE_REHEARSAL_LOCAL_IMAGES: ${{ runner.temp }}/recovery-images.json
           KAEDE_REHEARSAL_LEGACY: '1'
-        run: go test -count=1 -run '^TestIsolatedRehearsal$' -v ./internal/backup
+        run: go test -count=1 -timeout 15m -run '^Test(IsolatedRehearsal|ColdBrokerRecovery)$' -v ./internal/backup
 
   kubernetes:
     if: ${{ !inputs.reuse_main }}
