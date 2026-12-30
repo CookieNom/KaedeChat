@@ -121,6 +121,14 @@ jobs:
           if grep -q 'github.com/pulumi/' "$RUNNER_TEMP/installer-deps"; then exit 1; fi
           CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl" ./cmd/kaedectl
           python3 ../.github/scripts/smoke-installer.py "$RUNNER_TEMP/kaedectl"
+      - name: Check reachable Go vulnerabilities in the installer and infrastructure helper
+        working-directory: deploy
+        env:
+          GOTOOLCHAIN: go1.26.12
+        run: |
+          for module in . pulumi; do
+            (cd "$module" && go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...)
+          done
 
   dependency-audit:
     runs-on: ubuntu-24.04

@@ -2,8 +2,9 @@
 
 ## Local cluster
 
-Development needs Docker with Buildx, Git, Make, Python 3.11+, Go 1.22+ with toolchain downloads and a Linux
-systemd user session. Run `make tools` once per worktree. You can use the
+Development needs Docker with Buildx, Git, Make, Python 3.11+, Go 1.26.12
+(or Go 1.22+ with automatic toolchain downloads) and a Linux systemd user
+session. Run `make tools` once per worktree. You can use the
 same checkout for different branches.
 
 ```sh
