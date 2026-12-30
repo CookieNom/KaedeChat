@@ -36,7 +36,8 @@ case "$1" in
       if [[ "$role" == capacity ]]; then
         docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help
       elif [[ "$role" == backend ]]; then
-        docker run --rm --network none -i "$pin" python - "$version" < .github/scripts/smoke-backend.py
+        docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
+          -i "$pin" python - "$version" < .github/scripts/smoke-backend.py
       else
         docker run --rm --network none --read-only --tmpfs /tmp "$pin" nginx -t
         (

@@ -1,6 +1,7 @@
 """Check the media libraries and executables shipped in the backend runtime."""
 
 import asyncio
+import base64
 import io
 import json
 import os
@@ -10,7 +11,6 @@ import tempfile
 from pathlib import Path
 
 import onnxruntime
-import rembg
 from PIL import Image
 
 from app.media.processing import detect_audio_container, image_derivatives, video_poster
@@ -24,8 +24,29 @@ for codec in ("JPEG", "PNG", "GIF", "WEBP"):
     with Image.open(io.BytesIO(previews[0].content)) as preview:
         preview.load()
         assert preview.format == "WEBP" and preview.size == (32, 16)
-assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
-assert callable(rembg.remove)
+
+
+def check_sticker(directory):
+    assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
+    # ONNX Identity, opset 13, float32 [1, 3, 1024, 1024]. The rembg session
+    # reads channel zero as the mask, so only the red half should survive.
+    # This exercises offline inference without distributing model weights.
+    os.environ["U2NET_HOME"] = str(directory)
+    model = base64.b64decode(
+        "CAg6VgoQCgF4EgF5IghJZGVudGl0eRIEbWFza1odCgF4EhgKFggBEhIKAggBCgII"
+        "AwoDCIAICgMIgAhiHQoBeRIYChYIARISCgIIAQoCCAMKAwiACAoDCIAIQgIQDQ=="
+    )
+    (directory / "bria-rmbg.onnx").write_bytes(model)
+    image = Image.new("RGB", (64, 64), "blue")
+    image.paste("red", (0, 0, 32, 64))
+    source = io.BytesIO()
+    image.save(source, format="PNG")
+    previews, *_ = image_derivatives(
+        source.getvalue(), sizes=(64,), transform={"sticker": True, "remove_background": True}
+    )
+    with Image.open(io.BytesIO(previews[0].content)) as sticker:
+        alpha = sticker.getchannel("A")
+        assert alpha.getpixel((16, 32)) > 250 and alpha.getpixel((48, 32)) < 5
 
 
 async def check_video(directory):
@@ -57,4 +78,5 @@ async def check_video(directory):
 
 
 with tempfile.TemporaryDirectory() as work:
+    check_sticker(Path(work))
     asyncio.run(check_video(Path(work)))
