@@ -407,7 +407,26 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 sum(m[1] == 503 for m in concurrent),
                 flush=True,
             )
-            media = concurrent[0][3]
+            # Replay the same signed link after one reader leaves. Another
+            # member must still be able to fetch it from the shared replica.
+            departing = readers[-1]
+            media = concurrent[-1][3]
+            require((await beta.get(media, headers=departing)).content == body, "initial media")
+            left = await beta.delete(f"/api/v1/guilds/{scope}/members/@me", headers=departing)
+            require(left.status_code == 204, "proxy reader could not leave")
+            await wait_for(
+                lambda: beta.get(f"/api/v1/guilds/{scope}", headers=departing),
+                lambda item: item.status_code == 404,
+                "departed reader still sees the guild",
+            )
+            for url in (path + "/messages", media):
+                denied = await beta.get(url, headers=departing)
+                require(
+                    denied.status_code == 404
+                    and body not in denied.content
+                    and marker not in denied.text,
+                    "departed reader retained proxy access",
+                )
             response = await beta.get(media, headers=bob)
             print("proxy media", response.status_code, len(response.content), flush=True)
             require(
