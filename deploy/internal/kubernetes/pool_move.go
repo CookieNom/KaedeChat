@@ -352,6 +352,11 @@ func (c *Client) MovePools(ctx context.Context, previous, desired []Object, old,
 			}
 		}
 		check := func() error { return c.poolReady(op, next, m.next) }
+		if !resume && len(m.publishers) > 0 {
+			if err = config.CheckRouteActivity(op, c.Probe); err != nil {
+				return errors.Join(config.ErrPreflight, err)
+			}
+		}
 		if !committed {
 			for _, ch := range changes {
 				if ch.Action == "create" && slices.Contains(m.inputs, ch.Resource) {

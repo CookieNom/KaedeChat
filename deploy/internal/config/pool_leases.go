@@ -30,13 +30,32 @@ func VerifyPoolLeases(pools map[string]Pool, raw []byte) error {
 
 type WorkerProbe func(context.Context, string) (json.RawMessage, error)
 
+type routeActivity struct {
+	RecentLegacy *bool `json:"recent_legacy_activity"`
+	RecentRoles  *bool `json:"recent_role_activity"`
+}
+
+// Check both directions before changing any workers. An older release may
+// be able to drain the shared queue but cannot confirm a safe rollback.
+func CheckRouteActivity(ctx context.Context, probe WorkerProbe) error {
+	raw, err := probe(ctx, "worker-status")
+	if err != nil {
+		return fmt.Errorf("check worker status before changing queues: %w", err)
+	}
+	var activity routeActivity
+	if json.Unmarshal(raw, &activity) != nil || activity.RecentLegacy == nil || activity.RecentRoles == nil {
+		return errors.New("upgrade the installed backend to report both shared and role queue activity before changing queues")
+	}
+	return nil
+}
+
 // QueueDrained checks the retiring streams. Work on the destination
 // streams is allowed to continue throughout the handover.
 func QueueDrained(raw []byte, rollback bool) bool {
 	var report struct {
+		routeActivity
 		Ready           bool
 		LegacyDrained   bool   `json:"legacy_drained"`
-		Recent          *bool  `json:"recent_legacy_activity"`
 		Scheduler       string `json:"scheduler_route"`
 		LegacyConsumers int    `json:"legacy_consumers"`
 		Streams         map[string]struct{ Entries, Pending *int }
@@ -45,10 +64,10 @@ func QueueDrained(raw []byte, rollback bool) bool {
 		return false
 	}
 	if rollback {
-		if report.Scheduler != "legacy" || report.LegacyConsumers < 1 {
+		if report.Scheduler != "legacy" || report.LegacyConsumers < 1 || report.RecentRoles == nil || *report.RecentRoles {
 			return false
 		}
-	} else if report.Scheduler != "roles" || report.Recent == nil || *report.Recent || !report.LegacyDrained {
+	} else if report.Scheduler != "roles" || report.RecentLegacy == nil || *report.RecentLegacy || !report.LegacyDrained {
 		return false
 	}
 	if _, ok := report.Streams["taskiq"]; !ok {

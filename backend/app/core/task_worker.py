@@ -43,7 +43,7 @@ return 0
 # A lease alone cannot fence a delayed sender after the lease changes hands.
 # Check leadership, enqueue and record the firing in one broker operation.
 _SCHEDULE_ONCE = """
-if ARGV[3] == 'legacy' then redis.call('SET', KEYS[5], '1', 'EX', 100) end
+redis.call('SET', KEYS[5], '1', 'EX', 100)
 local current = redis.call('GET', KEYS[2])
 if current and current ~= ARGV[1] then return 0 end
 redis.call('SET', KEYS[2], ARGV[1], 'EX', 15)
@@ -181,6 +181,8 @@ class WorkerBroker(RedisStreamBroker):
                 return
             raise ValueError(f"cannot send {message.task_name} to disabled role {role}")
         stream = f"{self.prefix}:role:{role}" if self.routing.publish_roles else self.prefix
+        route = "roles" if self.routing.publish_roles else "legacy"
+        activity = f"{self.prefix}:recent-{route}"
         async with Redis(connection_pool=self.connection_pool) as client:
             if scheduled:
                 await cast(
@@ -192,21 +194,19 @@ class WorkerBroker(RedisStreamBroker):
                         f"{self.prefix}:scheduler",
                         f"{self.prefix}:scheduled:{message.task_name}",
                         f"{self.prefix}:last-scheduler-route",
-                        f"{self.prefix}:recent-legacy",
+                        activity,
                         self.consumer_name,
                         cast(Any, message.message),
-                        "roles" if self.routing.publish_roles else "legacy",
+                        route,
                     ),
                 )
-            elif not self.routing.publish_roles:
-                # An old API or retry publisher can be active even if the
-                # shared queue empties between two checks.
+            else:
+                # In either direction a retiring publisher can still be
+                # active even when its queue empties between two checks.
                 async with client.pipeline(transaction=True) as pipe:
-                    pipe.set(f"{self.prefix}:recent-legacy", "1", ex=100)
+                    pipe.set(activity, "1", ex=100)
                     pipe.xadd(stream, {b"data": message.message})
                     await pipe.execute()
-            else:
-                await client.xadd(stream, {b"data": message.message})
 
     async def _require_consumer(self) -> None:
         # A lost Snowflake lease never becomes valid again. Let the worker

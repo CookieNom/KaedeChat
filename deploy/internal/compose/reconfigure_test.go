@@ -588,17 +588,28 @@ case "$*" in
  for name in ` + strings.Join(append(slices.Clone(old.Services), next.newPools(old)...), " ") + `;do
  printf '{"Service":"%s","State":"running","Health":"healthy"}\n' "$name"
  done ;;
- *" worker-status") echo '{"ready":true,"legacy_consumers":1,"scheduler_route":"legacy","streams":{"taskiq":{"entries":1,"pending":1},"taskiq:role:chat":{"entries":0,"pending":0}},"destination_pools":{"chat":1,"animation,background-removal,bots,email,federation,image,maintenance,media,push,safety,search,video,voice":1}}' ;;
+ *" worker-status") echo '{"ready":true,"legacy_consumers":1,"scheduler_route":"legacy","recent_role_activity":false,"recent_legacy_activity":true,"streams":{"taskiq":{"entries":1,"pending":1},"taskiq:role:chat":{"entries":0,"pending":0}},"destination_pools":{"chat":1,"animation,background-removal,bots,email,federation,image,maintenance,media,push,safety,search,video,voice":1}}' ;;
  *" up "*|*" stop "*|*" rm "*) echo "$*" >> "$HOME/calls"
  case "$*" in *"` + next.File + ` up "*" scheduler") exit 1;; esac ;;
  *) echo '{}' ;;
 esac
 `
+	t.Setenv("PATH", root)
+	t.Setenv("HOME", root)
+	// An old API cannot confirm a quiet period during rollback.
+	older := strings.Replace(script, `"recent_role_activity":false,`, "", 1)
+	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(older), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := next.Reconfigure(context.Background(), *old, deployment(next)); !errors.Is(err, config.ErrPreflight) {
+		t.Fatal("started handover without rollback support", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "calls")); !os.IsNotExist(err) {
+		t.Fatal("changed services before verifying rollback support")
+	}
 	if err := os.WriteFile(filepath.Join(root, "docker"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("PATH", root)
-	t.Setenv("HOME", root)
 	err := next.Reconfigure(context.Background(), *old, deployment(next))
 	if !errors.Is(err, config.ErrRestored) || !strings.Contains(err.Error(), "startup") {
 		t.Fatal(err)

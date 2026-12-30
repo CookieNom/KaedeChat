@@ -536,10 +536,18 @@ workers:
 ```
 
 Allow space for the old worker, its rolling replacement and the new pools.
-Use the same save, plan and deploy steps above. The installer verifies new
-consumers before switching the combined worker, API, gateway and scheduler.
-It checks the scheduler route and allows up to 15 minutes for the old queue
-to drain before attempting recovery. If recovery is interrupted, keep all
+Before starting, check that `kaede worker-status` reports both
+`recent_legacy_activity` and `recent_role_activity`. Upgrade older backends
+before changing queues. Use the same save, plan and deploy steps above.
+The installer verifies new consumers before switching the combined worker,
+API, gateway and scheduler. It checks the scheduler route and allows up to
+15 minutes for the old queue to drain before attempting recovery.
+
+During rollback, the installer keeps role consumers
+until their queues have no entries or pending claims and no role publication
+or scheduler attempt has occurred for 100 seconds. Work on the restored
+shared queue can continue.
+If recovery is interrupted, keep all
 remaining consumers running and retry the exact revision with `--resume`.
 After success, keep using named pools. To consolidate, assign every role to
 a single new named pool.

@@ -312,6 +312,8 @@ async def test_interrupted_pool_cutover_retries_and_rollback(redis_scope, monkey
             await other.startup()
             report = await status("chat", remaining)
             assert report["ready"] and report["recent_legacy_activity"]
+            assert report["recent_role_activity"]  # The bridge published a retry.
+            await redis.delete(prefix + ":recent-roles")
             assert not report["legacy_drained"]
             # Hand over the scheduler while the previous firing's retry is
             # still pending. Use another cron task to avoid minute-boundary races.
@@ -319,6 +321,7 @@ async def test_interrupted_pool_cutover_retries_and_rollback(redis_scope, monkey
             scheduled = original.model_copy(update={"task_name": "email.outbox_sweep"})
             await chat.kick(chat.formatter.dumps(scheduled))
             assert (await status())["scheduler_route"] == "roles"
+            assert (await status())["recent_role_activity"]
             assert not (await status())["legacy_drained"]
             await redis.delete(prefix + ":recent-legacy")
             assert (await status("chat", remaining))["legacy_drained"]
@@ -357,6 +360,21 @@ async def test_interrupted_pool_cutover_retries_and_rollback(redis_scope, monkey
             await retry.ack()
             await resumed.aclose()
             assert await redis.xlen(prefix + ":role:chat") == 0
+            # Rollback has switched producers back to the shared queue.
+            # A late role write must remain visible after its immediate ack.
+            await redis.delete(prefix + ":recent-roles", prefix + ":scheduler")
+            await old.startup()
+            await old.kick(old.formatter.dumps(scheduled))
+            report = await worker_status(redis, old.routing, prefix)
+            assert report["scheduler_route"] == "legacy" and not report["recent_role_activity"]
+            await merged.kick(merged.formatter.dumps(api_task))
+            retiring = merged.listen()
+            late = await anext(retiring)
+            await late.ack()
+            await retiring.aclose()
+            assert await redis.xlen(prefix + ":role:chat") == 0
+            assert (await worker_status(redis, old.routing, prefix))["recent_role_activity"]
+            assert 0 < await redis.ttl(prefix + ":recent-roles") <= 100
     finally:
         for broker in (old, bridge, chat, other, merged):
             await broker.shutdown()

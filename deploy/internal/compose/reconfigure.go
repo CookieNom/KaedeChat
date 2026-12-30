@@ -198,6 +198,11 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 		if err = target.checkPoolNames(ctx, old); err != nil {
 			return err
 		}
+		if slices.Contains(old.Services, "worker") {
+			if err = config.CheckRouteActivity(ctx, old.Probe); err != nil {
+				return errors.Join(config.ErrPreflight, err)
+			}
+		}
 	}
 	if err = target.Check(ctx); err != nil {
 		return err

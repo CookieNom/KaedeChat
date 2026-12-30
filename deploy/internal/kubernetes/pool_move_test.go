@@ -132,7 +132,7 @@ func TestDisposablePoolMove(t *testing.T) {
 			return []byte(`{"schema":"` + schema + `","migration_manifest":"test"}`), nil
 		}
 		if !ready {
-			return []byte(`{"ready":true,"destination_pools":{"chat,media":1},"legacy_drained":true,"scheduler_route":"roles","recent_legacy_activity":false,"streams":{"taskiq":{"entries":0,"pending":0}}}`), nil
+			return []byte(`{"ready":true,"destination_pools":{"chat,media":1},"legacy_drained":true,"scheduler_route":"roles","recent_legacy_activity":false,"recent_role_activity":true,"streams":{"taskiq":{"entries":0,"pending":0}}}`), nil
 		}
 		return []byte(`{"ready":true,"destination_pools":{"chat":1,"media":1}}`), nil
 	}

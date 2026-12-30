@@ -81,6 +81,7 @@ async def worker_status(
         "missing_pools": dict(missing_pools),
         "missing_destinations": missing_destinations,
         "recent_legacy_activity": recent_legacy,
+        "recent_role_activity": bool(await client.exists(f"{prefix}:recent-roles")),
         "legacy_publishers": legacy_publishers,
         "role_consumers": dict(counts),
         "missing_roles": missing,
