@@ -107,10 +107,24 @@ func (c *Client) renewLease(ctx context.Context, owner string, deadline time.Tim
 	}
 }
 
+type startedDeployment struct{ Name, UID string }
+
+func (c *Client) scaleOriginal(ctx context.Context, target startedDeployment, replicas string) error {
+	var live deployment
+	if ok, err := c.get(ctx, "deployment", target.Name, &live); err != nil || !ok || target.UID == "" || live.Metadata.UID != target.UID || live.Metadata.ResourceVersion == "" {
+		return errors.New("cannot confirm original deployment")
+	}
+	args := []string{"scale", "deployment/" + target.Name, "--replicas=" + replicas, "--resource-version=" + live.Metadata.ResourceVersion}
+	if replicas != "0" {
+		args = append(args, "--current-replicas=0")
+	}
+	return c.change(ctx, args...)
+}
+
 // Failure cleanup can outlive a cancelled rollout, but it must never
 // scale another holder's writers. Require a fresh resourceVersion-checked
 // renewal and finish the whole pass well within its lifetime.
-func (c *Client) fenceStarted(ctx context.Context, started []Resource) error {
+func (c *Client) fenceStarted(ctx context.Context, started []startedDeployment) error {
 	if len(started) == 0 {
 		return nil
 	}
@@ -128,7 +142,7 @@ func (c *Client) fenceStarted(ctx context.Context, started []Resource) error {
 		name := started[i].Name
 		err := failed
 		if err == nil {
-			err = c.change(cleanup, "scale", "deployment/"+name, "--replicas=0")
+			err = c.scaleOriginal(cleanup, started[i], "0")
 		}
 		if err != nil {
 			result = errors.Join(result, fmt.Errorf("could not fence deployment/%s: %w", name, err))

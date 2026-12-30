@@ -59,7 +59,13 @@ func TestLeaseOwnership(t *testing.T) {
 		if err := op.Err(); err != nil {
 			return nil, err
 		}
+		if args[0] == "get" && args[1] == "deployment" {
+			return json.Marshal(Object{"metadata": Object{"uid": "uid-" + args[2], "resourceVersion": "42"}})
+		}
 		if args[0] == "scale" {
+			if !slices.Contains(args, "--resource-version=42") {
+				t.Fatal("unconditional cleanup", args)
+			}
 			stopped = append(stopped, args[1])
 			return nil, nil
 		}
@@ -69,7 +75,7 @@ func TestLeaseOwnership(t *testing.T) {
 		}
 		return normal(op, data, args...)
 	}
-	started := []Resource{{"Deployment", "api"}, {"Deployment", "worker"}}
+	started := []startedDeployment{{"api", "uid-api"}, {"worker", "uid-worker"}}
 	cancelled := func(holder string) context.Context {
 		op, cancel := context.WithCancel(context.WithValue(ctx, leaseOwnerKey{}, holder))
 		cancel()
@@ -80,6 +86,10 @@ func TestLeaseOwnership(t *testing.T) {
 	}
 	if err := c.fenceStarted(cancelled("second"), started); err != nil || failOnce || !slices.Equal(stopped, []string{"deployment/worker", "deployment/api"}) {
 		t.Fatal("failed to renew and fence under cancellation", err, stopped)
+	}
+	stopped = nil
+	if err := c.fenceStarted(cancelled("second"), []startedDeployment{{"api", "old-uid"}}); err == nil || len(stopped) != 0 {
+		t.Fatal("fenced replacement deployment", err, stopped)
 	}
 	c.target.ClusterUID = "wrong"
 	if err := c.changeLease(ctx, "second", false, false); err == nil {

@@ -441,38 +441,58 @@ func (c *Client) WithStoppedWriters(ctx context.Context, installation, revision,
 	})
 }
 
+func pinUID(obj Object, uid string) Object {
+	pinned := maps.Clone(obj)
+	pinned["metadata"] = maps.Clone(obj["metadata"].(Object))
+	pinned["metadata"].(Object)["uid"] = uid
+	return pinned
+}
+
 // createRestored preserves create-only semantics even if another resource
 // appears after the preview. For mutable workloads, kubectl migrates the
 // saved create configuration to server-side apply on the first apply.
 // Without that migration, the Update manager conflicts on future upgrades
 // even if both operations use the same manager name. Never annotate Secrets.
-func (c *Client) createRestored(ctx context.Context, obj Object) (bool, error) {
+// Return the created UID even on subsequent failures so cleanup can target it.
+func (c *Client) createRestored(ctx context.Context, obj Object) (string, error) {
 	kind, _ := obj["kind"].(string)
 	meta, _ := obj["metadata"].(Object)
 	name, _ := meta["name"].(string)
 	if kind != "Deployment" && kind != "StatefulSet" && !(kind == "ConfigMap" && name == "kaede-release") {
 		err := c.write(ctx, "create", obj)
-		return err == nil, err
+		return "", err
 	}
 	if err := c.verify(ctx); err != nil {
-		return false, err
+		return "", err
 	}
-	raw, err := json.Marshal(obj)
+	initial := obj
+	if kind == "Deployment" {
+		// If the create response is lost we cannot identify or fence the
+		// new workload. Start writers only on the UID-pinned apply below.
+		spec, ok := obj["spec"].(Object)
+		if !ok {
+			return "", errors.New("missing recovery deployment spec")
+		}
+		staged := maps.Clone(spec)
+		staged["replicas"] = 0
+		initial = maps.Clone(obj)
+		initial["spec"] = staged
+	}
+	raw, err := json.Marshal(initial)
 	if err != nil {
-		return false, err
+		return "", err
 	}
-	uid, err := c.run(ctx, raw, "create", "--field-manager=kaede", "--save-config", "-f", "-", "-o", "jsonpath={.metadata.uid}")
+	result, err := c.run(ctx, raw, "create", "--field-manager=kaede", "--save-config", "-f", "-", "-o", "jsonpath={.metadata.uid}")
 	if err != nil {
-		return false, fmt.Errorf("create restored %s/%s: %w", kind, name, err)
+		return "", fmt.Errorf("create restored %s/%s: %w", kind, name, err)
 	}
-	if len(uid) == 0 {
-		return true, errors.New("cannot identify created recovery object")
+	uid := string(result)
+	if uid == "" {
+		return "", errors.New("cannot identify created recovery object")
 	}
-	pinned := maps.Clone(obj)
-	pinned["metadata"] = maps.Clone(meta)
-	pinned["metadata"].(Object)["uid"] = string(uid)
+	pinned := pinUID(initial, uid)
 	if err := c.write(ctx, "apply", pinned); err != nil {
-		return true, err
+		return uid, err
 	}
 	// Older clients can return success while retaining the conflicting owner.
 	fields, err := c.run(ctx, nil, "get", kind, name, "--show-managed-fields", "-o", "json")
@@ -482,8 +502,8 @@ func (c *Client) createRestored(ctx context.Context, obj Object) (bool, error) {
 			ManagedFields []struct{ Manager, Operation, Subresource string }
 		}
 	}
-	if err != nil || json.Unmarshal(fields, &live) != nil || live.Metadata.UID != string(uid) {
-		return true, errors.New("cannot verify recovered field ownership")
+	if err != nil || json.Unmarshal(fields, &live) != nil || live.Metadata.UID != uid {
+		return uid, errors.New("cannot verify recovered field ownership")
 	}
 	applied := false
 	for _, entry := range live.Metadata.ManagedFields {
@@ -491,14 +511,20 @@ func (c *Client) createRestored(ctx context.Context, obj Object) (bool, error) {
 			continue
 		}
 		if entry.Operation != "Apply" {
-			return true, fmt.Errorf("kubectl did not migrate %s/%s ownership", kind, name)
+			return uid, fmt.Errorf("kubectl did not migrate %s/%s ownership", kind, name)
 		}
 		applied = true
 	}
 	if !applied {
-		return true, fmt.Errorf("missing field ownership on %s/%s", kind, name)
+		return uid, fmt.Errorf("missing field ownership on %s/%s", kind, name)
 	}
-	return true, nil
+	// The first apply must match the saved configuration to transfer
+	// ownership. Only the verified manager may change the replica count.
+	if kind == "Deployment" {
+		pinned["spec"] = obj["spec"]
+		return uid, c.write(ctx, "apply", pinned)
+	}
+	return uid, nil
 }
 
 func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load func(context.Context, func() error) error) error {
@@ -526,6 +552,9 @@ func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load 
 	return c.WithLease(ctx, func(op context.Context) error {
 		policy := recoveryPolicy(ns.Name)
 		if err := c.write(op, "create", policy); err != nil {
+			return err
+		}
+		if err := c.checkRecoveryIsolation(op); err != nil {
 			return err
 		}
 		for r, obj := range objects {
@@ -559,7 +588,13 @@ func (c *Client) NewRecoveryNamespace(ctx context.Context, items []Object, load 
 			return err
 		}
 		return c.withHelper(op, job, func(helper context.Context) error {
-			return load(helper, func() error { return start("StatefulSet", "dragonfly") })
+			if err := c.checkRecoveryIsolation(helper); err != nil {
+				return err
+			}
+			if err := load(helper, func() error { return start("StatefulSet", "dragonfly") }); err != nil {
+				return err
+			}
+			return c.checkRecoveryIsolation(helper)
 		})
 	})
 }

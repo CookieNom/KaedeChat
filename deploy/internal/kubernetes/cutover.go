@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sort"
 
@@ -63,6 +64,17 @@ func (c *Client) checkRecovery(ctx context.Context, uid string, existing []Objec
 	if err := c.CheckQuiesced(ctx); err != nil {
 		return err
 	}
+	if err := c.checkRecoveryIsolation(ctx); err != nil {
+		return err
+	}
+	changes, err := c.Preview(ctx, existing, existing)
+	if err != nil || len(changes) > 0 {
+		return errors.New("restored resources have drifted")
+	}
+	return nil
+}
+
+func (c *Client) checkRecoveryIsolation(ctx context.Context) error {
 	raw, err := c.run(ctx, nil, "get", "networkpolicies,deployments,ingresses", "-o", "json")
 	var resources struct{ Items []Object }
 	if err != nil || json.Unmarshal(raw, &resources) != nil || len(resources.Items) != 1 {
@@ -71,12 +83,13 @@ func (c *Client) checkRecovery(ctx context.Context, uid string, existing []Objec
 	policy := recoveryPolicy(c.target.Namespace)
 	b, _ := json.Marshal(policy)
 	var expected Object
-	if json.Unmarshal(b, &expected) != nil || !projected(expected, resources.Items[0]) {
+	live := resources.Items[0]
+	meta, _ := live["metadata"].(Object)
+	// A selector added to an empty podSelector can leave most pods unprotected.
+	// Compare the entire spec while allowing server-generated metadata.
+	if json.Unmarshal(b, &expected) != nil || !projected(expected, live) ||
+		!reflect.DeepEqual(expected["spec"], live["spec"]) || meta["deletionTimestamp"] != nil {
 		return errors.New("recovery policy changed")
-	}
-	changes, err := c.Preview(ctx, existing, existing)
-	if err != nil || len(changes) > 0 {
-		return errors.New("restored resources have drifted")
 	}
 	return nil
 }
@@ -132,7 +145,7 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 		if err = d.Record(path); err != nil {
 			return err
 		}
-		var started []Resource
+		var started []startedDeployment
 		finish := func() error {
 			for _, r := range order {
 				if priority(r) > 1 {
@@ -172,9 +185,9 @@ func (c *Client) Cutover(ctx context.Context, path string, d config.Deployment, 
 					}
 					checked = true
 				}
-				created, err := c.createRestored(op, desired[r])
-				if created && r.Kind == "Deployment" {
-					started = append(started, r)
+				uid, err := c.createRestored(op, desired[r])
+				if uid != "" && r.Kind == "Deployment" {
+					started = append(started, startedDeployment{r.Name, uid})
 				}
 				if err != nil {
 					return err

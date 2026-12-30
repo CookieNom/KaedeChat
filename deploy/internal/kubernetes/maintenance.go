@@ -175,7 +175,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 	if err = after.Record(path); err != nil {
 		return err
 	}
-	var started []Resource
+	var started []startedDeployment
 	defer func() {
 		if result == nil {
 			return
@@ -242,7 +242,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 			return err
 		}
 		var live deployment
-		if ok, e := c.get(ctx, r.Kind, r.Name, &live); e != nil || !ok || live.Spec.Replicas != 0 {
+		if ok, e := c.get(ctx, r.Kind, r.Name, &live); e != nil || !ok || live.Metadata.UID == "" || live.Spec.Replicas != 0 {
 			return errors.New("writer resumed during maintenance")
 		}
 		spec := next[r]["spec"].(Object)
@@ -252,7 +252,7 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 			return errors.New("invalid deployment replica count")
 		}
 		spec["replicas"] = 0
-		err = c.write(ctx, "apply", next[r])
+		err = c.write(ctx, "apply", pinUID(next[r], live.Metadata.UID))
 		spec["replicas"] = replicas
 		if err != nil {
 			return err
@@ -260,8 +260,9 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 		if count == 0 {
 			continue
 		}
-		started = append(started, r)
-		if err = c.change(ctx, "scale", "deployment/"+r.Name, "--current-replicas=0", "--replicas="+strconv.Itoa(count)); err != nil {
+		target := startedDeployment{r.Name, live.Metadata.UID}
+		started = append(started, target)
+		if err = c.scaleOriginal(ctx, target, strconv.Itoa(count)); err != nil {
 			return err
 		}
 		if err = c.wait(ctx, r); err != nil {

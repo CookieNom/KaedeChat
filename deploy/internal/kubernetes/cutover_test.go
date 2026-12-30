@@ -6,14 +6,92 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 )
+
+func TestDisposableRecoveryIsolation(t *testing.T) {
+	file := os.Getenv("KAEDECTL_TEST_KUBECONFIG")
+	if file == "" {
+		t.Skip("requires a disposable cluster")
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	const ns = "kaedectl-isolation-test"
+	c, err := Connect(ctx, Target{Kubeconfig: file, Context: os.Getenv("KAEDECTL_TEST_CONTEXT"), ClusterUID: os.Getenv("KAEDECTL_TEST_UID"), Namespace: ns})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.change(ctx, "create", "namespace", ns); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if err := c.change(context.Background(), "delete", "namespace", ns, "--wait=false"); err != nil {
+			t.Error(err)
+		}
+	}()
+	if err := c.write(ctx, "create", recoveryPolicy(ns)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.checkRecoveryIsolation(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.change(ctx, "patch", "networkpolicy", "recovery-only", "--type=merge", "-p", `{"spec":{"podSelector":{"matchLabels":{"app":"postgres"}}}}`); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.checkRecoveryIsolation(ctx); err == nil {
+		t.Error("accepted isolation covering only PostgreSQL")
+	}
+
+	// Paused fixtures exercise real ownership changes without starting pods.
+	labels := Object{"app": "probe"}
+	spec := Object{"paused": true, "replicas": 2, "selector": Object{"matchLabels": labels},
+		"template": Object{"metadata": Object{"labels": labels}, "spec": Object{"containers": []Object{{"name": "probe", "image": "example:v1"}}}}}
+	for _, name := range []string{"lost", "confirmed"} {
+		obj := Object{"apiVersion": "apps/v1", "kind": "Deployment", "metadata": Object{"namespace": ns, "name": name}, "spec": spec}
+		run := c.run
+		lost := errors.New("discarded create response")
+		c.run = func(op context.Context, input []byte, args ...string) ([]byte, error) {
+			out, err := run(op, input, args...)
+			if name == "lost" && args[0] == "create" && err == nil {
+				return nil, lost
+			}
+			return out, err
+		}
+		uid, err := c.createRestored(ctx, obj)
+		c.run = run
+		want := 2
+		if name == "lost" {
+			if !errors.Is(err, lost) {
+				t.Fatal(err)
+			}
+			want = 0
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		var live deployment
+		if ok, err := c.get(ctx, "deployment", name, &live); err != nil || !ok || live.Spec.Replicas != want {
+			t.Errorf("%s: got %d replicas, want %d: %v", name, live.Spec.Replicas, want, err)
+		}
+		if name == "confirmed" {
+			if err := c.WithLease(ctx, func(op context.Context) error {
+				return c.fenceStarted(op, []startedDeployment{{name, uid}})
+			}); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := c.get(ctx, "deployment", name, &live); err != nil || !ok || live.Spec.Replicas != 0 {
+				t.Fatal("cutover cleanup left replicas enabled", err)
+			}
+		}
+	}
+}
 
 // Simulate the API, including server dry runs, without a kubeconfig or daemon.
 func TestVerifiedCutover(t *testing.T) {
@@ -101,8 +179,14 @@ func TestVerifiedCutover(t *testing.T) {
 						if failure == "ownership" && r.Name == "api" {
 							op = "Update"
 						}
+						meta["resourceVersion"] = "42"
 						meta["managedFields"] = []Object{{"operation": op, "manager": "kaede"}}
 						resources[r]["metadata"] = meta
+						if r.Kind == "Deployment" {
+							resources[r]["spec"] = obj["spec"]
+							n := obj["spec"].(Object)["replicas"]
+							resources[r]["status"] = Object{"readyReplicas": n, "availableReplicas": n, "updatedReplicas": n, "replicas": n}
+						}
 					}
 					return raw, nil
 				case "create", "replace":
