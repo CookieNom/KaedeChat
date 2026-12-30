@@ -802,6 +802,7 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
     migrate_to,
     monkeypatch,
 ):
+    from fastapi import HTTPException
     from sqlalchemy import text
 
     from app.federation import rolling_cache
@@ -867,8 +868,20 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
             assert rolling_cache.CAPABILITY in peer.capabilities
             return proof
 
+        async def assert_unverified():
+            result = await rolling_cache.preview_batch(
+                session, configured, guild, limits, current=True
+            )
+            assert result["status"] == "recovery_unverified"
+            assert result["verified"] == result["recoverable_bytes"] == 0
+            assert "cleanup_command" not in result
+
+        monkeypatch.setattr(rolling_cache, "prove", prove)
+        monkeypatch.setattr(Page, "authorize", AsyncMock(side_effect=HTTPException(403)))
+        await assert_unverified()
         monkeypatch.setattr(rolling_cache, "prove", withdraw_paging)
         monkeypatch.setattr(Page, "authorize", AsyncMock())
+        await assert_unverified()
         assert await rolling_cache.sweep_guild(session, configured, guild) == 0
         assert await replica_storage_usage(session, guild) == before
         await session.refresh(peer)

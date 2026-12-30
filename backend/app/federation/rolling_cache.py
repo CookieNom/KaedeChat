@@ -313,6 +313,27 @@ def cleanup_token(guild: Guild, limits: Limits, selected: list[Candidate]) -> st
     return hashlib.sha256(json.dumps(state, sort_keys=True).encode()).hexdigest()
 
 
+async def recovery_authorized(
+    session: AsyncSession, settings: Settings, page: Page, *, lock: bool
+) -> bool:
+    # Discovery can withdraw paging during the request. Read past the ORM
+    # identity map and hold the capability stable only for actual deletion.
+    query = select(Instance.capabilities).where(Instance.domain == page.origin)
+    if lock:
+        query = query.with_for_update(read=True, skip_locked=True)
+    capabilities = await session.scalar(query)
+    if not capabilities or CAPABILITY not in capabilities:
+        return False
+    actor = await session.get(User, (page.actor_id, page.actor_domain), populate_existing=True)
+    if not actor or actor.disabled_at or actor.deleted_at or actor.suspended_until:
+        return False
+    try:
+        await page.authorize(session, settings, actor)
+    except HTTPException:
+        return False
+    return True
+
+
 async def sweep_guild(
     session: AsyncSession, settings: Settings, guild: Guild, *, confirm: str | None = None
 ) -> int:
@@ -335,22 +356,7 @@ async def sweep_guild(
     await policy_lock(session)
     if limits != await effective_limits(session, live):
         return 0
-    # Discovery can withdraw paging during the request. Read past the ORM
-    # identity map and hold the capability stable through deletion. If another
-    # worker is updating the peer, leave the cache for a later sweep.
-    capabilities = await session.scalar(
-        select(Instance.capabilities)
-        .where(Instance.domain == page.origin)
-        .with_for_update(read=True, skip_locked=True)
-    )
-    if not capabilities or CAPABILITY not in capabilities:
-        return 0
-    actor = await session.get(User, (page.actor_id, page.actor_domain), populate_existing=True)
-    if not actor or actor.disabled_at or actor.deleted_at or actor.suspended_until:
-        return 0
-    try:
-        await page.authorize(session, settings, actor)
-    except HTTPException:
+    if not await recovery_authorized(session, settings, page, lock=True):
         return 0
     eligible = set(
         await candidates(session, settings, live, limits, lock=True, only_channel=channel)
@@ -404,7 +410,9 @@ async def preview_batch(
 ) -> dict[str, object]:
     usage = await session.get(FederationReplicaUsage, (guild.id, guild.origin_domain))
     batch, proof, _ = await recoverable_batch(session, settings, guild, limits)
-    confirmed = proof[1] if proof else []
+    confirmed: list[Candidate] = []
+    if proof and await recovery_authorized(session, settings, proof[0], lock=False):
+        confirmed = proof[1]
     scope = scopes(guild)[2]
     if not limits.rolling:
         status = "rolling_disabled"
