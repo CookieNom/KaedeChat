@@ -1939,6 +1939,49 @@ async def test_interactive_private_thread_rechecks_membership(postgres_schema, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["events", "snapshot"])
+async def test_guild_catchup_fences_room_before_locking_guild(
+    postgres_schema, migrate_to, monkeypatch, route
+):
+    from sqlalchemy import event
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.api import federation
+    from app.federation.security import FederationPrincipal
+
+    from .test_settings import settings
+
+    await seed_interactive_history(postgres_schema, migrate_to)
+    monkeypatch.setattr(federation, "enforce_federation_route_rate_limit", AsyncMock())
+    locks = []
+
+    def observe(conn, cursor, statement, parameters, context, executemany):
+        if (
+            "pg_advisory_xact_lock(" in statement
+            and "kaede-terminal-room:guild:home.example:42" in parameters
+        ):
+            locks.append("room")
+        if "FROM guilds" in statement and "FOR SHARE" in statement:
+            locks.append("guild")
+
+    event.listen(postgres_schema.sync_connection, "before_cursor_execute", observe)
+    async with AsyncSession(
+        bind=postgres_schema, expire_on_commit=False, join_transaction_mode="create_savepoint"
+    ) as session:
+        args = (
+            FederationPrincipal("reader.example", "test"),
+            session,
+            AsyncMock(),
+            settings(domain="home.example"),
+        )
+        if route == "events":
+            await federation.federation_guild_events(42, 0, *args)
+        else:
+            await federation.federation_guild_snapshot(42, None, None, None, None, None, *args)
+    assert locks[:2] == ["room", "guild"]
+
+
+@pytest.mark.asyncio
 async def test_interactive_history_snapshot_tracks_a_skipped_tail(
     postgres_schema, migrate_to, monkeypatch
 ):

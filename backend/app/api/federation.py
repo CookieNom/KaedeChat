@@ -889,9 +889,15 @@ async def home_guild(
     *,
     for_update: bool = False,
     for_share: bool = False,
+    for_disclosure: bool = False,
 ) -> Guild:
-    if for_update and for_share:
+    if for_update and (for_share or for_disclosure):
         raise ValueError("guild lock mode is ambiguous")
+    if for_disclosure:
+        # Recipient recording takes this fence. Acquire it before FOR SHARE
+        # to match writes and interactive history reads that lock the guild.
+        await lock_terminal_room(session, "guild", guild_id, settings.domain)
+        for_share = True
     statement = select(Guild).where(
         Guild.id == guild_id,
         Guild.origin_domain == settings.domain,
@@ -10673,6 +10679,27 @@ async def require_origin_guild_member(session: AsyncSession, guild: Guild, origi
         raise HTTPException(status_code=403, detail={"code": "NOT_A_GUILD_MEMBER"})
 
 
+async def visible_snapshot_guild(
+    session: AsyncSession, settings: Settings, guild_id: int, origin: str
+) -> Guild:
+    # Reject concurrent work from the same origin before waiting on the room.
+    admitted = await session.scalar(
+        select(
+            func.pg_try_advisory_xact_lock(
+                func.hashtextextended(
+                    f"kaede-guild-visibility:{origin}:{settings.domain}:{guild_id}",
+                    0,
+                )
+            )
+        )
+    )
+    if admitted is not True:
+        raise HTTPException(status_code=429, detail={"code": "KAED_FED_SNAPSHOT_BUSY"})
+    guild = await home_guild(session, settings, guild_id, for_disclosure=True)
+    await require_origin_guild_member(session, guild, origin)
+    return guild
+
+
 async def visible_guild_channels_for_origin(
     session: AsyncSession,
     guild: Guild,
@@ -10947,7 +10974,7 @@ async def federation_history_export_create(
     )
     if payload.user.domain != principal.origin:
         raise HTTPException(status_code=403, detail={"code": "KAED_FED_HISTORY_FORBIDDEN"})
-    guild = await home_guild(session, settings, guild_id, for_share=True)
+    guild = await home_guild(session, settings, guild_id, for_disclosure=True)
     from app.db.models import GuildSubscription
 
     if await session.get(GuildSubscription, (guild.id, guild.origin_domain, principal.origin)):
@@ -11199,20 +11226,7 @@ async def federation_guild_snapshot(
         capacity=300 if cursor_present else 10,
         refill_per_minute=300 if cursor_present else 10,
     )
-    guild = await home_guild(session, settings, guild_id, for_share=True)
-    await require_origin_guild_member(session, guild, principal.origin)
-    admitted = await session.scalar(
-        select(
-            func.pg_try_advisory_xact_lock(
-                func.hashtextextended(
-                    f"kaede-guild-visibility:{principal.origin}:{guild.origin_domain}:{guild.id}",
-                    0,
-                )
-            )
-        )
-    )
-    if admitted is not True:
-        raise HTTPException(status_code=429, detail={"code": "KAED_FED_SNAPSHOT_BUSY"})
+    guild = await visible_snapshot_guild(session, settings, guild_id, principal.origin)
     member_cursor: tuple[str, int] | None = None
     current_snapshot_seq = guild.next_event_seq - 1
     current_snapshot_generation = guild.snapshot_generation
@@ -11467,7 +11481,7 @@ async def federation_tracker_snapshot(
         capacity=300,
         refill_per_minute=300,
     )
-    guild = await home_guild(session, settings, guild_id, for_share=True)
+    guild = await home_guild(session, settings, guild_id, for_disclosure=True)
     # An authenticated but unrelated peer must not use channel visibility as
     # an existence oracle. Require a current member hosted by that origin
     # before evaluating the origin-union channel permission graph.
@@ -11641,20 +11655,7 @@ async def federation_guild_events(
         capacity=300,
         refill_per_minute=300,
     )
-    guild = await home_guild(session, settings, guild_id, for_share=True)
-    await require_origin_guild_member(session, guild, principal.origin)
-    admitted = await session.scalar(
-        select(
-            func.pg_try_advisory_xact_lock(
-                func.hashtextextended(
-                    f"kaede-guild-visibility:{principal.origin}:{guild.origin_domain}:{guild.id}",
-                    0,
-                )
-            )
-        )
-    )
-    if admitted is not True:
-        raise HTTPException(status_code=429, detail={"code": "KAED_FED_SNAPSHOT_BUSY"})
+    guild = await visible_snapshot_guild(session, settings, guild_id, principal.origin)
     events = list(
         await session.scalars(
             select(GuildEvent)
