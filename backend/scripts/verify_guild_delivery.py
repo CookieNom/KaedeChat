@@ -22,6 +22,7 @@ from app.db.models import (
     Guild,
     GuildSubscription,
     Message,
+    MessageProjection,
     ReadState,
     RemoteMediaCache,
 )
@@ -53,6 +54,9 @@ class Traffic(NamedTuple):
     idle_bytes: int
     warm_bytes: int
     reopened_bytes: int
+    catch_up_ms: int
+    projection_count: int
+    max_projection_delay_ms: int
 
 
 async def check_no_body(s: AsyncSession, marker: str) -> None:
@@ -200,19 +204,13 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 require(sum(row[2] for row in res) == len(sent_ids), "wrong envelope count")
                 return list(rows), sum(int(row[1]) for row in res)
 
+        read_key = (9_000_000_000_002, "beta.localhost", int(channel["id"]), "alpha.localhost")
+
         async def check_mentions() -> None:
             # Wait for the subscriber's worker, not just the inbox commit.
             async def count() -> int:
                 async with sessions() as s:
-                    state = await s.get(
-                        ReadState,
-                        (
-                            9_000_000_000_002,
-                            "beta.localhost",
-                            int(channel["id"]),
-                            "alpha.localhost",
-                        ),
-                    )
+                    state = await s.get(ReadState, read_key)
                     return state.mention_count if state else 0
 
             started = time.perf_counter()
@@ -266,8 +264,20 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                     lease.warm = {str(channel["id"]): 1}
                     await s.commit()
 
-        for i in range(4, 7):
-            last = await send(i)
+        anchor = await send(4)
+        last = await send(5)
+        await measure(last["id"])
+        # Jumping to an older mention must not end the idle phase.
+        jump = await request(
+            await beta.get(
+                path + "/messages", params={"around": entity_ref(anchor), "limit": 1}, headers=bob
+            )
+        )
+        require(
+            len(jump) == 1 and jump[0]["content"] == anchor["content"],
+            "old mention jump missed the requested message",
+        )
+        last = await send(6)
         rows, idle = await measure(last["id"])
         require(all(row[1] == (mode != "full") for row in rows[-3:]), "wrong idle burst delivery")
         await check_mentions()
@@ -286,7 +296,43 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
         rows, final = await measure(last["id"])
         require(rows[-1][1] == (mode == "proxy"), "wrong delivery after reopening")
         await check_mentions()
-        traffic = Traffic(initial + idle - received, received - initial, final - idle)
+        # Acknowledging a checkpoint clears only the mentions up to that cursor.
+        for index in (5, 7):
+            cursor = sent_ids[index]
+            ack = await beta.post(
+                path + "/ack", headers=bob, json={"message_id": f"{cursor}@alpha.localhost"}
+            )
+            require(ack.status_code == 204, f"{mode} acknowledgement failed: {ack.status_code}")
+            async with sessions() as s:
+                state = await s.get(ReadState, read_key)
+                require(
+                    state is not None
+                    and state.last_message_id == int(cursor)
+                    and state.last_message_domain == "alpha.localhost"
+                    and state.mention_count == len(sent_ids) - index - 1,
+                    f"{mode} read cursor or remaining mentions incorrect",
+                )
+        async with sessions() as s:
+            timings = await s.execute(
+                select(MessageProjection.created_at, MessageProjection.processed_at).where(
+                    MessageProjection.message_domain == "alpha.localhost",
+                    MessageProjection.message_id.in_([int(mid) for mid in sent_ids]),
+                )
+            )
+            delays = [
+                round((processed - created).total_seconds() * 1000)
+                for created, processed in timings
+                if processed is not None
+            ]
+        require(len(delays) == len(sent_ids), "missing worker projection")
+        traffic = Traffic(
+            initial + idle - received,
+            received - initial,
+            final - idle,
+            elapsed,
+            len(delays),
+            max(delays),
+        )
         if mode == "proxy":
             response = await request(
                 await beta.post(
@@ -610,7 +656,7 @@ async def main() -> None:
     selective = await probe("selective")
     proxy = await probe("proxy")
     print(
-        "Received envelope bytes for four idle, three warm and one reopened send",
+        "Delivery for four idle, three warm and one reopened send",
         dict(full=full, selective=selective, proxy=proxy),
         flush=True,
     )

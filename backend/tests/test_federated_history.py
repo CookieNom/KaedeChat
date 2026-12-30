@@ -1646,6 +1646,37 @@ async def seed_interactive_history(postgres_schema, migrate_to):
 
 
 @pytest.mark.asyncio
+async def test_selective_history_requires_live_page_before_warming(postgres_schema, migrate_to):
+    from dataclasses import replace
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.db.models import GuildSubscription
+    from app.federation.guild_pages import Page, serve_page
+
+    from .test_settings import settings
+
+    mid = await seed_interactive_history(postgres_schema, migrate_to)
+    configured = settings(domain="home.example")
+    anchor = Page(42, 10, "home.example", 99, "reader.example", "around", mid, 1, "n" * 32)
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        channel = await session.get(Channel, (10, "home.example"))
+        channel.remote_history_reads = True
+        lease = GuildSubscription(
+            guild_id=42, guild_domain="home.example", subscriber="reader.example", mode="selective"
+        )
+        session.add(lease)
+        await session.flush()
+        older = await serve_page(session, configured, anchor)
+        assert older["messages"][0]["id"] == str(mid)
+        assert lease.warm == {}
+        latest = replace(anchor, direction="latest", cursor=None)
+        live = await serve_page(session, configured, latest)
+        assert live["messages"][0]["id"] == str(mid + 2)
+        assert lease.warm["10"] > time.time()
+
+
+@pytest.mark.asyncio
 async def test_interactive_history_authority_opt_in_and_revocation(
     postgres_schema, migrate_to, monkeypatch
 ):

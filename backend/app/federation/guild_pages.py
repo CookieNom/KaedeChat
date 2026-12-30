@@ -202,7 +202,9 @@ async def serve_page(session: AsyncSession, settings: Settings, page: Page) -> d
         messages.append(body)
     from app.federation.subscriptions import warm_after_read
 
-    if page.direction in {"latest", "around"}:
+    # Jumping to an old mention can leave newer checkpoints unread.
+    # Only the live page catches up to the head before resuming delivery.
+    if page.direction == "latest":
         await warm_after_read(
             session, page.guild_id, page.origin, page.actor_domain, page.channel_id
         )
