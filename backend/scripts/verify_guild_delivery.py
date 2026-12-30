@@ -28,7 +28,7 @@ from app.db.models import (
 from app.db.session import create_engine_and_sessionmaker
 from app.federation.cache_policy import Limits
 from app.federation.guild_pages import UNAVAILABLE
-from app.federation.rolling_cache import policy_change, sweep
+from app.federation.rolling_cache import inspect_or_clean, policy_change, sweep
 from app.media.storage import S3Storage
 from scripts.verification import require
 from scripts.verify_federation import (
@@ -78,7 +78,7 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
     cfg = settings.model_copy(update={"domain": "beta.localhost"})
     db, sessions = create_engine_and_sessionmaker(BETA_DATABASE_URL)
     authority, homes = create_engine_and_sessionmaker(ALPHA_DATABASE_URL)
-    username = "tester" + secrets.token_hex(4)
+    username = "rollingowner" if mode == "full" else "tester" + secrets.token_hex(4)
     uid = 9_000_000_010_000 + secrets.randbelow(100000)
     await seed_user(ALPHA_DATABASE_URL, "alpha.localhost", uid, username)
     await seed_user(BETA_DATABASE_URL, "beta.localhost", 9_000_000_000_002, "bob")
@@ -388,8 +388,60 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
     return traffic
 
 
+async def check_retired_history(
+    session: AsyncSession,
+    channel: Channel,
+    beta: httpx.AsyncClient,
+    bob: dict[str, str],
+    path: str,
+    anchor: str,
+    older: str,
+) -> None:
+    """Delete one evicted original, then revoke history access to the other."""
+
+    async def sequence() -> int:
+        return (
+            await session.execute(
+                select(Guild.last_event_seq).where(
+                    Guild.id == channel.guild_id, Guild.origin_domain == channel.guild_domain
+                )
+            )
+        ).scalar_one()
+
+    async with httpx.AsyncClient(base_url=ALPHA_URL, timeout=20) as alpha:
+        owner = await login(alpha, "rollingowner", "alpha.localhost")
+        before = await sequence()
+        deleted = await alpha.delete(f"{path}/{anchor}", headers=owner)
+        require(deleted.status_code == 204, "authority did not delete the evicted message")
+        # The subscriber refuses a page if the deletion arrives during its read.
+        await wait_for(sequence, lambda n: n > before, "subscriber missed the deletion")
+
+        async def read() -> httpx.Response:
+            return await beta.get(path, params={"around": anchor}, headers=bob)
+
+        rows = await request(await read())
+        require(
+            any(m["id"] == older and m.get("history_transient") for m in rows),
+            "surviving history unavailable after deletion",
+        )
+        require(all(entity_ref(m) != anchor for m in rows), "deleted body returned")
+        grant = await alpha.put(
+            path.removesuffix("/messages") + "/remote-history-reads",
+            params={"enabled": "false"},
+            headers=owner,
+        )
+        require(grant.status_code == 200 and not grant.json()["enabled"], "revocation failed")
+        rows = await request(await read())
+        require(
+            rows
+            and rows[-1].get("history_page_error_code") == UNAVAILABLE
+            and all(not m.get("history_transient") and m["id"] != older for m in rows),
+            "revoked history returned",
+        )
+
+
 async def rolling(phase: str) -> None:
-    """Run on beta before and after its API restart, then with alpha stopped."""
+    """Exercise beta restart, authority outage and recovery on the same cache."""
     settings = get_settings()
     require(
         settings.environment == "test" and settings.domain == "beta.localhost",
@@ -464,7 +516,7 @@ async def rolling(phase: str) -> None:
                 await beta.get(path, params={"around": f"{boundary}@{origin}"}, headers=bob)
             )
             hits = [m for m in messages if m["id"] == str(boundary)]
-            if phase == "reopen":
+            if phase in {"reopen", "recover"}:
                 require(
                     len(hits) == 1
                     and hits[0].get("history_transient")
@@ -472,6 +524,16 @@ async def rolling(phase: str) -> None:
                     "missing transient history after restart",
                 )
                 print("rolling reopen ms", round(1000 * (time.perf_counter() - start)), flush=True)
+                if phase == "recover":
+                    older = [
+                        m["id"]
+                        for m in messages
+                        if int(m["id"]) < boundary and m.get("history_transient")
+                    ]
+                    require(len(older) == 1, "missing second evicted original")
+                    await check_retired_history(
+                        s, channel, beta, bob, path, f"{boundary}@{origin}", older[0]
+                    )
             else:
                 require(
                     not hits
@@ -501,6 +563,29 @@ async def rolling(phase: str) -> None:
                     "offline proxy write was not rejected",
                 )
                 await check_no_body(s, marker)
+                usage = await s.get(FederationReplicaUsage, usage_key)
+                if usage is None:
+                    raise AssertionError("missing offline usage")
+                before_usage = (usage.message_rows, usage.message_bytes)
+                tighter = Limits(rolling=True, max_messages=usage.message_rows - 1)
+                pending = await policy_change(s, settings, scope, tighter, None)
+                await policy_change(s, settings, scope, tighter, str(pending["confirm"]))
+                preview = await inspect_or_clean(s, settings, scope, clean=False, confirm=None)
+                require(
+                    preview["candidates"] == 1
+                    and preview["status"] == "recovery_unverified"
+                    and "cleanup_command" not in preview,
+                    "offline cleanup must have a candidate but no approval",
+                )
+                require(await sweep(s, settings) == 0, "offline sweep evicted history")
+                await s.refresh(usage)
+                require(
+                    (usage.message_rows, usage.message_bytes) == before_usage,
+                    "offline sweep changed cache usage",
+                )
+                # Avoid a scheduled sweep trimming the control after alpha restarts.
+                removal = await policy_change(s, settings, scope, None, None)
+                await policy_change(s, settings, scope, None, str(removal["confirm"]))
             print(
                 "rolling",
                 phase,
@@ -544,5 +629,5 @@ if __name__ == "__main__":
     if len(sys.argv) == 1:
         asyncio.run(main())
     else:
-        require(sys.argv[1] in {"evict", "reopen", "offline"}, "unknown cache phase")
+        require(sys.argv[1] in {"evict", "reopen", "offline", "recover"}, "unknown cache phase")
         asyncio.run(rolling(sys.argv[1]))

@@ -664,14 +664,17 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         name = "rolling-cache-check"
         apply(subscriber, [data_access_policy("kaede-beta", "postgres", 5432, [name], name=name)])
         values = sets["kaede-beta"]
-        for phase in ("evict", "reopen", "offline"):
+        home = dict(cfg, namespace="kaede-alpha")
+        for phase in ("evict", "reopen", "offline", "recover"):
             if phase == "reopen":
                 kubectl(subscriber, "rollout", "restart", "deployment/api")
                 kubectl(subscriber, "rollout", "status", "deployment/api", "--timeout=240s")
             if phase == "offline":
-                home = dict(cfg, namespace="kaede-alpha")
                 kubectl(home, "scale", "deployment/api", "--replicas=0")
                 kubectl(home, "wait", "--for=delete", "pod", "-l", "app=api", "--timeout=180s")
+            if phase == "recover":
+                kubectl(home, "scale", "deployment/api", "--replicas=1")
+                kubectl(home, "rollout", "status", "deployment/api", "--timeout=240s")
             job(
                 subscriber,
                 test_job(
