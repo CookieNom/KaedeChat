@@ -3025,12 +3025,14 @@ The settings are `KAEDE_SEARCH_ENABLED`, `KAEDE_SEARCH_URL`,
 `KAEDE_SEARCH_FEDERATION_TIMEOUT_SECONDS`. A larger batch catches up faster
 but adds load.
 
-The index is disposable. To repair or replace it while chat stays online,
-run:
+The search worker checks the index every minute. If the index disappears,
+the worker recreates it and backfills from PostgreSQL. An outage pauses
+indexing without losing the backfill position. To refresh an existing index
+or replace one with incomplete results, queue a rebuild while chat stays online.
 
 ```sh
 make search-rebuild            # refresh every authoritative SQL message
-make search-rebuild RESET=1    # first discard and recreate the private index
+make search-rebuild RESET=1    # have the worker discard and recreate the index first
 ```
 
 A Meilisearch outage only affects search. Monitor `search.index_sweep`,

@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+from datetime import UTC, datetime
 
 from sqlalchemy import func, select
 
 from app.core.settings import get_settings
 from app.db.models import Message, SearchIndexState
 from app.db.session import create_engine_and_sessionmaker
-from app.search.meili import MeiliClient, SearchUnavailable
 
 
 async def rebuild(*, reset_index: bool) -> int:
@@ -23,8 +23,6 @@ async def rebuild(*, reset_index: bool) -> int:
         raise RuntimeError(
             "message search is disabled; enable KAEDE_SEARCH_ENABLED and rerun preflight first"
         )
-    if reset_index:
-        await MeiliClient(settings).reset_index()
     engine, sessionmaker = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
     try:
         async with sessionmaker() as session:
@@ -33,11 +31,14 @@ async def rebuild(*, reset_index: bool) -> int:
             if state is None:
                 state = SearchIndexState(id=1)
                 session.add(state)
+            # A routine refresh must never cancel an encryption purge. The
+            # worker owns the reset and retries it if search is unavailable.
+            state.reset_required = reset_index or not state.enabled or state.reset_required
             state.enabled = True
-            state.reset_required = False
             state.backfill_after_id = None
             state.backfill_after_domain = None
             state.backfill_completed = False
+            state.updated_at = datetime.now(UTC)
             await session.commit()
             return count
     finally:
@@ -51,16 +52,11 @@ def main() -> None:
     parser.add_argument(
         "--reset-index",
         action="store_true",
-        help="delete and recreate the Meilisearch index before rebuilding",
+        help="queue deletion and recreation of the Meilisearch index before rebuilding",
     )
     arguments = parser.parse_args()
     try:
         count = asyncio.run(rebuild(reset_index=arguments.reset_index))
-    except SearchUnavailable as error:
-        raise SystemExit(
-            "Could not contact the private search service. Check the meilisearch service "
-            "and KAEDE_SEARCH_URL, then retry."
-        ) from error
     except RuntimeError as error:
         raise SystemExit(str(error)) from error
     print(f"Scheduled a rebuild of {count} messages. Indexing continues safely in the background.")

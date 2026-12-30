@@ -619,6 +619,39 @@ def test_federated_search_response_is_minimal_and_bounded() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("enabled", "pending", "requested", "expected"),
+    [
+        (True, True, False, True),  # E2EE purge already queued
+        (False, False, False, True),  # re-enable after policy changes
+        (True, False, True, True),
+        (True, False, False, False),
+    ],
+)
+async def test_manual_search_rebuild_preserves_required_purges(
+    monkeypatch: pytest.MonkeyPatch, enabled: bool, pending: bool, requested: bool, expected: bool
+) -> None:
+    from scripts import rebuild_search
+
+    configured = settings(search_enabled=True, search_master_key="s" * 32)
+    monkeypatch.setattr(rebuild_search, "get_settings", lambda: configured)
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.scalar.return_value = 12
+    state = rebuild_search.SearchIndexState(
+        id=1, enabled=enabled, reset_required=pending, backfill_completed=True
+    )
+    session.get.return_value = state
+    monkeypatch.setattr(
+        rebuild_search, "create_engine_and_sessionmaker", lambda _: (AsyncMock(), lambda: session)
+    )
+    assert await rebuild_search.rebuild(reset_index=requested) == 12
+    assert state.enabled and not state.backfill_completed
+    assert state.reset_required is expected
+    session.commit.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_running_sweep_recovers_lost_index_but_preserves_cursor_during_outage(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
