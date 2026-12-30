@@ -301,7 +301,6 @@ void main() {
     expect(controller.state.messages.single.content, saved.content);
 
     historyStatus = 403;
-    controller.state = controller.state.copyWith(messageStore: {});
     await controller.loadMessages();
     expect(controller.state.messages, isEmpty);
     expect(controller.state.offline, isFalse);
@@ -566,6 +565,8 @@ void main() {
         () async {
       final (controller, _, _) = await fixture(probeFailure: status);
       selectGuildHistory(controller);
+      await controller.loadMessages();
+      expect(controller.state.messages, isNotEmpty);
       await controller.loadMessages(around: messageRef(100));
       expect(controller.state.channelsWithHistoryErrors, contains(channelRef));
       if (status == 503) {
@@ -575,6 +576,13 @@ void main() {
             controller.state.channelsWithNewerMessages, contains(channelRef));
       } else {
         expect(controller.state.messages, isEmpty);
+        expect(controller.state.channelsWithOlderMessages, isEmpty);
+        expect(controller.state.loadingChannels, isEmpty);
+        expect(
+            await controller.database.snapshots(
+                controller.api.tokens!.accountKey,
+                'messages:${channelRef.wire}'),
+            isEmpty);
       }
     });
   }

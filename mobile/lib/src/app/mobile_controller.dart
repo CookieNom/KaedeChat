@@ -4118,10 +4118,6 @@ final class MobileController extends StateNotifier<MobileState> {
               error: error,
               status: error is KaedeException ? error.status : null);
         }
-        if (accessDenied) {
-          await _queueCacheWrite(() => database.clearSnapshots(
-              accountKey, 'messages:${channelRef.wire}'));
-        }
         if (!accessDenied &&
             (state.messageStore[channelRef]?.isEmpty ?? true)) {
           try {
@@ -4139,6 +4135,8 @@ final class MobileController extends StateNotifier<MobileState> {
         )) {
           return;
         }
+        final purge =
+            accessDenied ? _purgeRetainedChannelHistory(channelRef) : null;
         state = state.copyWith(
           offline: offline,
           channelsWithHistoryErrors: Set.unmodifiable(
@@ -4153,6 +4151,7 @@ final class MobileController extends StateNotifier<MobileState> {
                       fallback:
                           'Tap Retry. If this continues, turn on Debug logging in Settings under Troubleshooting and try again.'),
         );
+        if (purge != null) await purge;
       }
     } finally {
       if (_messageRequestIsCurrent(
@@ -5383,12 +5382,14 @@ final class MobileController extends StateNotifier<MobileState> {
     if (!_sessionIsCurrent(accountKey, generation)) return false;
     final target = _channel(channel);
     if (target == null || !canReadRetainedChannelHistory(target)) return false;
+    final requestGeneration = _messageRequestGenerations[channel];
     final cached = await database.snapshots(
       accountKey,
       'messages:${channel.wire}',
     );
     final current = _channel(channel);
     if (cached.isEmpty ||
+        requestGeneration != _messageRequestGenerations[channel] ||
         !_sessionIsCurrent(accountKey, generation) ||
         current == null ||
         !canReadRetainedChannelHistory(current)) {
@@ -6004,7 +6005,7 @@ final class MobileController extends StateNotifier<MobileState> {
               data['thread_domain'],
         );
         if (thread != null) {
-          _purgeRetainedChannelHistory(thread);
+          unawaited(_purgeRetainedChannelHistory(thread));
           _removeThread(thread);
         }
         break;
@@ -6096,7 +6097,7 @@ final class MobileController extends StateNotifier<MobileState> {
       case 'CHANNEL_DELETE':
         final deleted =
             _entityRef(event.data['id'], event.data['origin_domain']);
-        if (deleted != null) _purgeRetainedChannelHistory(deleted);
+        if (deleted != null) unawaited(_purgeRetainedChannelHistory(deleted));
         _scheduleNavigationRefresh();
         break;
       case 'DM_CONSENT_UPDATE' || 'GUILD_UPDATE' || 'CHANNEL_CREATE':
@@ -8816,13 +8817,13 @@ final class MobileController extends StateNotifier<MobileState> {
     final couldRead = canReadRetainedChannelHistory(previous);
     final canRead = canReadRetainedChannelHistory(current);
     if (couldRead && !canRead) {
-      _purgeRetainedChannelHistory(current.ref);
+      unawaited(_purgeRetainedChannelHistory(current.ref));
     } else if (!couldRead && canRead && state.selectedChannel == current.ref) {
       unawaited(loadMessages());
     }
   }
 
-  void _purgeRetainedChannelHistory(EntityRef channel) {
+  Future<void> _purgeRetainedChannelHistory(EntityRef channel) async {
     final attachments = <EntityRef>{
       for (final message
           in state.messageStore[channel] ?? const <KaedeMessage>[])
@@ -8851,16 +8852,17 @@ final class MobileController extends StateNotifier<MobileState> {
     if (tokens == null) return;
     final accountKey = tokens.accountKey;
     final generation = _sessionLoadGeneration;
-    unawaited(_queueCacheWrite(() async {
+    final cleared = _queueCacheWrite(() async {
       if (!_cacheSessionIsCurrent(accountKey, generation)) return;
       await database.clearSnapshots(
         accountKey,
         'messages:${channel.wire}',
       );
-    }));
+    });
     if (attachments.isNotEmpty) {
       unawaited(_purgeDownloadedAttachments(attachments));
     }
+    await cleared;
   }
 
   void _setChannelLoading(EntityRef channel, bool loading) {
