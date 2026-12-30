@@ -1,27 +1,45 @@
 """Exercise a standalone kaedectl with no checkout, toolchain or home state."""
 
+import argparse
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
 
 
-def exercise(binary, root):
+def exercise(binary, root, offline):
     tool = Path(shutil.copy(binary, root))
     home = root / "empty home"
     home.mkdir()
     env = dict.fromkeys(("PATH", "HOME", "USERPROFILE", "TMPDIR", "TEMP", "TMP"), str(home))
     if os.name == "nt":
         env["SystemRoot"] = os.environ["SystemRoot"]
+    executable = [tool]
+    if offline:
+        # Use the pinned Alpine runtime without starting Caddy. Only the
+        # temporary installation is mounted, never the checkout or Docker socket.
+        pins = Path(__file__).resolve().parents[2] / "deploy/server-images.json"
+        image = json.loads(pins.read_text())["caddy"]
+        if subprocess.run(["docker", "image", "inspect", image], stdout=subprocess.DEVNULL,
+                          stderr=subprocess.DEVNULL).returncode:
+            subprocess.run(["docker", "pull", image], check=True)
+        tool.chmod(0o500)  # Downloaded release artifacts lose executable mode.
+        executable = [
+            "docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+            "--cap-drop=ALL", "--security-opt=no-new-privileges",
+            "--user", f"{os.getuid()}:{os.getgid()}", "--workdir", str(root),
+            "--mount", f"type=bind,src={root},dst={root}",
+            *(f"--env={key}={value}" for key, value in env.items()),
+            "--entrypoint", str(tool), image,
+        ]
 
     def run(*args):
         start = time.perf_counter()
         result = subprocess.run(
-            [tool, *args], cwd=root, env=env, stdin=subprocess.DEVNULL,
+            [*executable, *args], cwd=root, env=None if offline else env, stdin=subprocess.DEVNULL,
             capture_output=True, timeout=30,
         )
         elapsed = (time.perf_counter() - start) * 1000
@@ -31,7 +49,9 @@ def exercise(binary, root):
 
     first = run("--help")[1]
     repeat = run("--help")[1]
-    print(f"{tool.name}: {tool.stat().st_size} bytes, help {first:.1f} ms, repeat {repeat:.1f} ms")
+    mode = "offline including Docker startup" if offline else "native"
+    print(f"{tool.name} ({mode}): download {binary.stat().st_size} bytes, "
+          f"installed {tool.stat().st_size} bytes, help {first:.1f} ms, repeat {repeat:.1f} ms")
 
     site = root / "first location"
     site.mkdir()
@@ -54,5 +74,9 @@ def exercise(binary, root):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("binary", type=Path)
+    parser.add_argument("--offline", action="store_true", help="Run in Linux Docker without network access")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as directory:
-        exercise(Path(sys.argv[1]).resolve(strict=True), Path(directory))
+        exercise(args.binary.resolve(strict=True), Path(directory), args.offline)

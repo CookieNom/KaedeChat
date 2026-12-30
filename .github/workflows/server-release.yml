@@ -93,6 +93,7 @@ jobs:
           "$tool" provider list
           if [ "$TARGET" = linux-amd64 ]; then cp schema.json ../assets/kaede.schema.json; fi
           if [[ "$TARGET" = linux-* ]]; then
+            python3 ../.github/scripts/smoke-installer.py "$tool" --offline
             cd pulumi
             go mod verify
             go test -mod=readonly ./...
@@ -211,6 +212,8 @@ jobs:
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             cosign verify-blob --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" --bundle "$file.sigstore.json" "$file"
           done
+      - name: Exercise the verified Linux installer without network access
+        run: python3 .github/scripts/smoke-installer.py assets/kaedectl-linux-amd64 --offline
       - name: Verify anonymous access to both architectures and application signatures
         run: |
           export DOCKER_CONFIG

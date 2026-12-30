@@ -114,13 +114,16 @@ jobs:
       - run: go mod verify
       - run: go test -mod=readonly -count=1 ./...
       - run: go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl-infra" ./cmd/kaedectl-infra
-      - name: Ensure core installer stays independent of Pulumi
+      - name: Verify standalone installation without provider SDKs or network access
         working-directory: deploy
         run: |
+          export CGO_ENABLED=0
           go list -deps ./cmd/kaedectl > "$RUNNER_TEMP/installer-deps"
-          if grep -q 'github.com/pulumi/' "$RUNNER_TEMP/installer-deps"; then exit 1; fi
-          CGO_ENABLED=0 go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl" ./cmd/kaedectl
+          providers='github.com/(pulumi|aws|hetznercloud|gophercloud|bpg|Telmate|Azure|digitalocean|ovh|cloudflare/cloudflare-go)'
+          if grep -E "^($providers|cloud.google.com/go|google.golang.org/api)/" "$RUNNER_TEMP/installer-deps"; then exit 1; fi
+          go build -mod=readonly -trimpath -o "$RUNNER_TEMP/kaedectl" ./cmd/kaedectl
           python3 ../.github/scripts/smoke-installer.py "$RUNNER_TEMP/kaedectl"
+          python3 ../.github/scripts/smoke-installer.py "$RUNNER_TEMP/kaedectl" --offline
       - name: Check reachable Go vulnerabilities in the installer and infrastructure helper
         working-directory: deploy
         env:
