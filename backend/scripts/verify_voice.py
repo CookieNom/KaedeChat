@@ -200,8 +200,10 @@ async def main() -> None:
             await cleanup_orphaned_dm_rooms(redis, settings) == 1,
             "orphaned DM room was not deleted",
         )
+        rooms, complete = await control.list_rooms()
+        require(complete, "could not verify all LiveKit rooms")
         require(
-            orphan_room not in {str(item.name) for item in await control.list_rooms()},
+            orphan_room not in {str(item.name) for item in rooms},
             "deleted orphaned DM room remained visible",
         )
         await control.delete_room(room)
