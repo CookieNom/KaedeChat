@@ -24,6 +24,80 @@ type diagnosticTarget interface {
 	Probe(context.Context, string) (json.RawMessage, error)
 }
 
+// replica-usage also serves read-only previews, so a successful probe can
+// still describe blocked work. Keep all terminal messages local to the CLI.
+func storageIssues(usage, workers json.RawMessage) []string {
+	type reading struct{ State string }
+	var report struct {
+		Replicas struct {
+			Affected []struct{ Paused bool } `json:"affected_guilds"`
+		}
+		Media struct {
+			Over bool `json:"over_limit"`
+		} `json:"remote_media"`
+		Capacity struct {
+			Enabled   bool
+			Resources map[string]reading
+			Provider  string `json:"provider_capacity"`
+		}
+	}
+	if json.Unmarshal(usage, &report) != nil || report.Replicas.Affected == nil {
+		return []string{"Incomplete replica usage report. Check the installed backend version."}
+	}
+	var issues []string
+	affected := report.Replicas.Affected
+	if len(affected) > 0 {
+		paused := 0
+		for _, guild := range affected {
+			if guild.Paused {
+				paused++
+			}
+		}
+		issues = append(issues, fmt.Sprintf("Remote guilds affected by storage limits (%d affected, %d paused). Review blocked_by and last_rejection in replica-usage before changing limits.", len(affected), paused))
+	}
+	if report.Media.Over {
+		issues = append(issues, "Remote media exceeds its byte budget. Check cache reservations and pending deletions before raising the limit.")
+	}
+	if !report.Capacity.Enabled {
+		return issues
+	}
+	check := func(label string, row reading) {
+		switch row.State {
+		case "normal":
+		case "critical", "low":
+			issues = append(issues, label+" storage is under pressure. Free space or expand the volume and allow two minutes for recovery.")
+		default:
+			issues = append(issues, label+" capacity reading is missing or stale. Check the reporter and its broker connection.")
+		}
+	}
+	for _, resource := range []struct{ key, label string }{
+		{"postgres", "PostgreSQL"}, {"wal", "WAL"}, {"garage", "Garage data"}, {"garage_meta", "Garage metadata"}, {"search", "Search"},
+	} {
+		row, ok := report.Capacity.Resources[resource.key]
+		if ok || resource.key == "postgres" || resource.key == "wal" {
+			check(resource.label, row)
+		}
+	}
+	switch report.Capacity.Provider {
+	case "quota_exceeded":
+		issues = append(issues, "Object storage rejected writes. Check the provider quota. Remote cache writes retry after five minutes.")
+	case "unavailable":
+		issues = append(issues, "Remote cache writes are paused. Check the broker connection for provider quota reporting.")
+	}
+	var worker struct {
+		Scratch []reading `json:"worker_scratch"`
+	}
+	if json.Unmarshal(workers, &worker) == nil {
+		for _, row := range worker.Scratch {
+			if row.State != "normal" {
+				check("Worker scratch", row)
+				break
+			}
+		}
+	}
+	return issues
+}
+
 func (o *options) diagnostics(ctx context.Context, d *config.Deployment, cluster string) (diagnosticTarget, error) {
 	if d == nil {
 		return nil, errors.New("no installed release recorded")

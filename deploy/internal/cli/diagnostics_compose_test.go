@@ -20,6 +20,8 @@ func TestDiagnosticsUseDeployedSettings(t *testing.T) {
 	const docker = `#!/bin/sh
 echo PRIVATE >&2
 case "$*" in
+  *"exec -T api kaede replica-usage")
+    echo '{"replicas":{"affected_guilds":[{"paused":true}]},"remote_media":{"over_limit":false},"capacity":{"enabled":true,"resources":{"postgres":{"state":"normal"},"wal":{"state":"stale"}},"provider_capacity":"unknown"}}' ;;
   *"exec -T api kaede search-status")
     echo '{"ready":false,"status":"missing"}'; exit 1 ;;
   *"exec -T api python -c "*) exit 0 ;;
@@ -84,5 +86,9 @@ esac
 		json.Unmarshal(output.Bytes(), &report) != nil || report.Ready == nil || !*report.Ready ||
 		!bytes.Contains(report.Checks["search-status"], []byte("missing")) || bytes.Contains(output.Bytes(), []byte("PRIVATE")) {
 		t.Fatal("doctor should show search failure separately from API readiness while edits are pending")
+	}
+	issues := strings.Join(report.Issues, " ")
+	if !strings.Contains(issues, "1 paused") || !strings.Contains(issues, "WAL") || strings.Contains(issues, "provider quota") {
+		t.Fatal("doctor missed storage pressure or treated unmeasured provider space as full", issues)
 	}
 }

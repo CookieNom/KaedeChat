@@ -1,5 +1,7 @@
 """Operator-only usage and quota preview. This module never performs eviction."""
 
+import re
+
 from sqlalchemy import exists, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -14,10 +16,28 @@ from app.db.models import (
     RemoteMediaOrphan,
 )
 from app.federation.replica_storage import (
+    REPLICA_QUOTA_ERROR_CODE,
     ReplicaStorageUsage,
     replica_message_candidates,
     replica_storage_quota_violation,
 )
+
+
+def last_rejection(detail: str | None) -> dict[str, str | int] | None:
+    # The rejected transaction is gone from the ledger. Only decode the
+    # bounded fields written by FederationReplicaQuotaExceeded, never relay
+    # arbitrary sync errors or present the previous limit as the current one.
+    if detail == "remote replica physical replica_writes high-water mark reached (1 > 0)":
+        return {"scope": "physical", "resource": "replica_writes"}
+    match = re.fullmatch(
+        r"remote replica (guild|origin|instance) (rows|bytes) high-water mark reached "
+        r"\(([0-9]+) > ([0-9]+)\)",
+        detail or "",
+    )
+    if not match:
+        return None
+    scope, resource, used, limit = match.groups()
+    return {"scope": scope, "resource": resource, "used": int(used), "limit": int(limit)}
 
 
 async def storage_report(
@@ -30,6 +50,7 @@ async def storage_report(
             ledger.guild_id,
             Guild.sync_status,
             Guild.sync_error_code,
+            Guild.sync_error,
             ledger.total_rows,
             ledger.total_bytes,
             func.sum(ledger.total_rows).over(partition_by=ledger.guild_domain),
@@ -44,7 +65,7 @@ async def storage_report(
     messages = staged = 0
     total_rows = total_bytes = 0
     for row in await session.execute(statement):
-        domain, guild_id, status, code, *counts = row
+        domain, guild_id, status, code, detail, *counts = row
         usage = ReplicaStorageUsage(*(int(n) for n in counts))
         total_rows, total_bytes = usage.instance_rows, usage.instance_bytes
         violation = replica_storage_quota_violation(settings, usage)
@@ -57,6 +78,9 @@ async def storage_report(
                     "bytes": usage.guild_bytes,
                     "paused": status == "quota_paused",
                     "error_code": code if status == "quota_paused" else None,
+                    "last_rejection": last_rejection(detail)
+                    if status == "quota_paused" and code == REPLICA_QUOTA_ERROR_CODE
+                    else None,
                     "blocked_by": None
                     if violation is None
                     else {

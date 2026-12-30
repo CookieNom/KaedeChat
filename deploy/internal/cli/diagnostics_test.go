@@ -12,6 +12,30 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
+func TestStorageIssues(t *testing.T) {
+	const healthy = `{"replicas":{"affected_guilds":[]},"remote_media":{"over_limit":false},"capacity":{"enabled":true,"provider_capacity":"unknown","resources":{"postgres":{"state":"normal"},"wal":{"state":"normal"}}}}`
+	const scratch = `{"worker_scratch":[{"state":"normal"},{"state":"low"}]}`
+	if issues := storageIssues([]byte(healthy), nil); len(issues) != 0 {
+		t.Fatal("unmeasured provider space is expected", issues)
+	}
+	disabled := strings.ReplaceAll(strings.Replace(healthy, "true", "false", 1), "normal", "unknown")
+	if issues := storageIssues([]byte(disabled), []byte(scratch)); len(issues) != 0 {
+		t.Fatal("disabled reporters triggered a warning", issues)
+	}
+	over := strings.Replace(disabled, "false", "true", 1)
+	if issues := storageIssues([]byte(over), nil); len(issues) != 1 || !strings.Contains(issues[0], "reservations") {
+		t.Fatal("missing remote cache warning with reporters disabled", issues)
+	}
+	full := strings.Replace(healthy, "unknown", "quota_exceeded", 1)
+	full = strings.Replace(full, "normal", "critical", 1)
+	issues := strings.Join(storageIssues([]byte(full), []byte(scratch)), " ")
+	for _, want := range []string{"PostgreSQL", "provider quota", "Worker scratch"} {
+		if !strings.Contains(issues, want) {
+			t.Fatal("missing recovery advice", want, issues)
+		}
+	}
+}
+
 func TestLogRoleSelection(t *testing.T) {
 	cfg := &config.Config{}
 	if got, err := serviceForRole(cfg, "federation"); err != nil || got != "worker" {

@@ -1995,6 +1995,7 @@ async def test_remote_commit_waits_for_replica_capacity_without_resending(
     from sqlalchemy import text
 
     from app.api import channels
+    from app.federation.storage_report import storage_report
 
     await _seed_remote_guild(postgres_schema, migrate_to)
     enqueue = AsyncMock()
@@ -2024,6 +2025,18 @@ async def test_remote_commit_waits_for_replica_capacity_without_resending(
         assert guild.sync_status == "quota_paused" and guild.last_event_seq == 0
         assert not await session.scalar(text("SELECT count(*) FROM messages WHERE id=111"))
         enqueue.assert_awaited_once_with(channels.media_process, 1, "local.example")
+        # A new budget can fit the current ledger before the retry runs.
+        report = await storage_report(session, quota_settings())
+        [paused] = report["replicas"]["affected_guilds"]
+        assert paused["paused"] and paused["blocked_by"] is None
+        rejected = paused["last_rejection"]
+        assert rejected["scope"] == "guild" and rejected["resource"] == "rows"
+        assert rejected["used"] > rejected["limit"] == 1
+        guild.sync_error = "private diagnostic details"
+        await session.flush()
+        report = await storage_report(session, quota_settings())
+        assert report["replicas"]["affected_guilds"][0]["last_rejection"] is None
+        assert "private diagnostic details" not in str(report)
 
 
 @pytest.mark.asyncio

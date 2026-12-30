@@ -338,6 +338,9 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 					state.Issues = append(state.Issues, key+" failed. Inspect the service status before proceeding.")
 				}
 			}
+			if usage := state.Checks["replica-usage"]; usage != nil {
+				state.Issues = append(state.Issues, storageIssues(usage, state.Checks["worker-status"])...)
+			}
 		}
 	}
 	var result error
