@@ -63,7 +63,9 @@ func TestColdBrokerRecovery(t *testing.T) {
 	check(err)
 	var state bytes.Buffer
 	run(nil, &state, "exec", "-T", "api", "python", "-c", string(script), "before")
+	started := time.Now()
 	run(nil, nil, "kill", "-s", "SIGKILL", "dragonfly")
 	run(nil, nil, "up", "-d", "--no-deps", "--force-recreate", "dragonfly")
 	run(&state, nil, "exec", "-T", "api", "python", "-c", string(script), "after")
+	t.Logf("Community: history, session refresh, gateway delivery and worker job verified %s after broker loss", time.Since(started))
 }

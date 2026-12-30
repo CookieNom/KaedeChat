@@ -321,6 +321,9 @@ asyncio.sleep = observe
 	restored := opt
 	restored.ConfigPath = filepath.Join(root, "drill", "kaede.yaml")
 	restored.SubnetPool = "10.222.8.0/21"
+	info, err := os.Stat(archive)
+	checked(err)
+	started := time.Now()
 	name, err := Restore(ctx, archive, identity, rec.SHA256, "local", restored, nil, rotation)
 	if name == "" {
 		checked(err)
@@ -347,6 +350,7 @@ asyncio.sleep = observe
 	if checkpoint == nil || proof != checkpoint.RecoverySHA256 {
 		t.Fatal("unchanged restore failed cutover verification")
 	}
+	t.Logf("Community: %d-byte archive restored and isolated recovery proof verified in %s before cutover", info.Size(), time.Since(started))
 	const replaceJob = `
 from redis import Redis
 from app.core.settings import get_settings

@@ -358,6 +358,9 @@ one Kaede database pool. It times promotion and pooled write recovery, checks
 every acknowledged commit with a separate SQL client, and verifies standby
 rejoin and refusal to promote without quorum. Two test users also send and
 receive messages through the API and gateway before and after each failure.
+The chat recovery time runs from fault injection through verified delivery
+and history. It includes the wait for quorum in the two-node outage. Use it
+as an upper bound for this workload on the test host.
 The drill uses local test volumes and omits the WAL archive plugin. Physical
 host isolation, production storage, offsite backups and public ingress require
 separate tests.

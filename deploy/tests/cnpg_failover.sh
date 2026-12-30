@@ -202,8 +202,15 @@ wait_writes() {
 }
 before=0
 wait_writes "$old"
+begin_outage() {
+    local bytes
+    bytes=$(sql "SELECT pg_database_size(current_database())")
+    pre_failure=$(wc -l < "$work/acks")
+    echo "CNPG drill: 3 k3d database workers, 5 writers, $bytes database bytes, $pre_failure confirmed writes before failure"
+    outage=$SECONDS
+}
 echo "Stopping primary worker $node ($old)"
-started=$SECONDS
+begin_outage
 docker stop --timeout 1 "$node"
 before=$(wc -l < "$work/acks")
 for _ in {1..150}; do
@@ -212,16 +219,24 @@ for _ in {1..150}; do
     sleep 2
 done
 [[ -n "$new" && "$new" != "$old" ]]
-echo "Primary changed to $new after $((SECONDS-started)) seconds"
+echo "Primary changed to $new after $((SECONDS-outage)) seconds"
 wait_writes "$new"
-echo "Backend pool writing on $new after $((SECONDS-started)) seconds"
-chat_check promoted
+echo "Backend pool writing on $new after $((SECONDS-outage)) seconds"
+check_chat_recovery() {
+    chat_check "$1"
+    echo "$1: gateway delivery and message history verified $((SECONDS-outage)) seconds after fault injection"
+}
+check_chat_recovery promoted
 verify_writes() {
-    cut -d' ' -f1 "$work/acks" > "$work/confirmed"
+    # Snapshot only complete lines while the writer is still appending.
+    local count
+    count=$(wc -l < "$work/acks")
+    test "$count" -gt "$pre_failure"
+    head -n "$count" "$work/acks" | cut -d' ' -f1 > "$work/confirmed"
     sql "SELECT id FROM drill ORDER BY id" > "$work/rows"
     grep -Fxvf "$work/rows" "$work/confirmed" > "$work/missing" || test "$?" = 1
+    echo "Missing $(wc -l < "$work/missing") of $count acknowledged writes ($pre_failure acknowledged before fault injection)"
     test ! -s "$work/missing"
-    echo "Verified $(wc -l < "$work/confirmed") acknowledged writes"
 }
 verify_writes
 docker start "$node"
@@ -251,6 +266,7 @@ since=$(date -u +%FT%TZ)
 # Keep the standby IP allocated. Stopping both containers can cause
 # Docker to assign the old primary's address to the returning standby.
 frozen=$peer
+begin_outage
 docker pause "$frozen"
 docker stop --timeout 1 "$primary_node"
 refused=no
@@ -278,7 +294,7 @@ done
 test "$(db currentPrimary)" != "$new"
 wait_writes "$(db currentPrimary)"
 echo "Backend pool writing again $((SECONDS-started)) seconds after quorum restoration"
-chat_check restored
+check_chat_recovery restored
 kubectl -n chat exec writer -c backend -- touch /tmp/finish
 wait "$probe"
 test "$(sql 'INSERT INTO drill VALUES (-1) RETURNING id')" = -1
