@@ -11,6 +11,7 @@ import 'package:kaede_mobile/src/api/kaede_repository.dart';
 import 'package:kaede_mobile/src/app/mobile_controller.dart';
 import 'package:kaede_mobile/src/auth/session_vault.dart';
 import 'package:kaede_mobile/src/core/debug_log.dart';
+import 'package:kaede_mobile/src/core/errors.dart';
 import 'package:kaede_mobile/src/core/refs.dart';
 import 'package:kaede_mobile/src/domain/models.dart';
 import 'package:kaede_mobile/src/features/chat/channel_view.dart';
@@ -34,6 +35,7 @@ final channelRef = messageRef(500);
 Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
     {bool deleteAnchor = false,
     bool transient = false,
+    bool Function()? loseSendResponse,
     List<Json> Function(List<Json>)? historyPage,
     int? probeFailure,
     int Function()? historyStatus}) async {
@@ -60,9 +62,15 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
       log.add(request);
       Object? data = <Object?>[];
       if (request.path.endsWith('/messages') && request.method == 'POST') {
+        if (loseSendResponse?.call() == true) {
+          handler.reject(DioException(
+              requestOptions: request, type: DioExceptionType.connectionError));
+          return;
+        }
         final payload = request.data as Map;
         data = KaedeMessage(
           ref: messageRef(201),
+          historyTransient: transient,
           channelRef: channelRef,
           authorRef: messageRef(901),
           content: payload['content'] as String,
@@ -213,7 +221,7 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
   return (controller, log, (bool value) => failAck = value);
 }
 
-void selectGuildHistory(MobileController controller) {
+void selectGuildHistory(MobileController controller, {bool proxyOnly = false}) {
   final guild = messageRef(600);
   final permissions =
       BigInt.from(Permission.viewChannel | Permission.readMessageHistory);
@@ -232,6 +240,7 @@ void selectGuildHistory(MobileController controller) {
           KaedeChannel(
             ref: channelRef,
             guildRef: guild,
+            proxyOnly: proxyOnly,
             type: ChannelType.text,
             position: 0,
             permissions: permissions,
@@ -243,6 +252,44 @@ void selectGuildHistory(MobileController controller) {
 }
 
 void main() {
+  test('proxy drafts and retries stay in memory until delivery is confirmed',
+      () async {
+    var lose = true;
+    final (controller, log, _) =
+        await fixture(transient: true, loseSendResponse: () => lose);
+    selectGuildHistory(controller, proxyOnly: true);
+    final channel = controller.state.activeChannel!;
+    expect(
+        KaedeChannel.fromJson(channel.copyWith().toJson()).proxyOnly, isTrue);
+    final account = controller.api.tokens!.accountKey;
+    controller.setDraft(channelRef, 'first');
+    await controller.pendingCacheWrites;
+    expect(controller.state.drafts[channelRef], 'first');
+    expect(await controller.database.snapshots(account, 'drafts'), isEmpty);
+    await expectLater(
+        controller.send(channelRef, 'first', replyTo: messageRef(2)),
+        throwsA(isA<UserInputException>()));
+    await expectLater(
+        controller.send(channelRef, 'first'), throwsA(isA<KaedeException>()));
+    expect(await controller.database.outboxForAccount(account), isEmpty);
+    await expectLater(
+        controller.send(channelRef, 'first'), throwsA(isA<KaedeException>()));
+    controller.setDraft(channelRef, 'changed');
+    lose = false;
+    final sent = await controller.send(channelRef, 'changed');
+    final nonces = log
+        .where((r) => r.method == 'POST' && r.path.endsWith('/messages'))
+        .map((r) => (r.data as Map)['client_nonce'])
+        .toList();
+    expect(nonces, hasLength(3));
+    expect(nonces.first, isNotNull);
+    expect(nonces[1], nonces.first);
+    expect(nonces.last, isNot(nonces.first));
+    expect(sent?.nonce, nonces.last);
+    expect(controller.state.messages, isEmpty);
+    expect(await controller.database.outboxForAccount(account), isEmpty);
+  });
+
   test('transient authority history stays visible but out of offline snapshots',
       () async {
     final (controller, _, _) = await fixture(transient: true);

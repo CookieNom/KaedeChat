@@ -373,6 +373,7 @@ final class KaedeChannel {
     this.historyRetention,
     this.federatedHistoryPolicy = 'inherit',
     this.historyRemoteAvailable = false,
+    this.proxyOnly = false,
     this.oldestAvailableMessageRef,
     this.historyDegradedCode,
     this.encryptionMode = 'plaintext',
@@ -460,6 +461,7 @@ final class KaedeChannel {
       federatedHistoryPolicy:
           _string(json['federated_history_policy']) ?? 'inherit',
       historyRemoteAvailable: _boolean(json['history_remote_available']),
+      proxyOnly: json['federation_delivery'] == 'proxy',
       oldestAvailableMessageRef:
           _entityRefOrNull(json['oldest_available_message_ref']),
       historyDegradedCode: _string(json['history_degraded_code']),
@@ -547,6 +549,7 @@ final class KaedeChannel {
   final String? historyRetention;
   final String federatedHistoryPolicy;
   final bool historyRemoteAvailable;
+  final bool proxyOnly;
   final EntityRef? oldestAvailableMessageRef;
   final String? historyDegradedCode;
   final String encryptionMode;
@@ -653,6 +656,7 @@ final class KaedeChannel {
         'history_retention': historyRetention,
         'federated_history_policy': federatedHistoryPolicy,
         'history_remote_available': historyRemoteAvailable,
+        if (proxyOnly) 'federation_delivery': 'proxy',
         'oldest_available_message_ref': oldestAvailableMessageRef == null
             ? null
             : <String, Object?>{
@@ -746,6 +750,7 @@ final class KaedeChannel {
         historyRetention: historyRetention,
         federatedHistoryPolicy: federatedHistoryPolicy,
         historyRemoteAvailable: historyRemoteAvailable,
+        proxyOnly: proxyOnly,
         oldestAvailableMessageRef: oldestAvailableMessageRef,
         historyDegradedCode: historyDegradedCode,
         encryptionMode: encryptionMode ?? this.encryptionMode,
@@ -817,6 +822,7 @@ final class KaedeChannel {
         historyRetention: historyRetention,
         federatedHistoryPolicy: federatedHistoryPolicy,
         historyRemoteAvailable: historyRemoteAvailable,
+        proxyOnly: proxyOnly,
         oldestAvailableMessageRef: oldestAvailableMessageRef,
         historyDegradedCode: historyDegradedCode,
         encryptionMode: encryptionMode,

@@ -1096,6 +1096,7 @@ final class MobileController extends StateNotifier<MobileState> {
   var _appActive = true;
   var _conversationPaneVisible = false;
   DateTime? _backgroundedAt;
+  final _proxyRetries = <EntityRef, ({String text, String nonce})>{};
   final Map<EntityRef, int> _messageRequestGenerations = <EntityRef, int>{};
   final Set<EntityRef> _removedGuilds = <EntityRef>{};
   final Map<EntityRef, EntityRef> _removedGuildChannels =
@@ -2254,6 +2255,7 @@ final class MobileController extends StateNotifier<MobileState> {
   Future<void> _loadSession(SessionTokens tokens) async {
     _pushSessionClosing = false;
     final generation = ++_sessionLoadGeneration;
+    _proxyRetries.clear();
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
@@ -4192,7 +4194,6 @@ final class MobileController extends StateNotifier<MobileState> {
     if (tokens == null) throw StateError('No active session');
     final generation = _sessionLoadGeneration;
     final accountKey = tokens.accountKey;
-    final nonce = const Uuid().v4();
     final channelState = _channel(channel);
     if (channelState == null) {
       throw StateError('This conversation is unavailable.');
@@ -4202,6 +4203,43 @@ final class MobileController extends StateNotifier<MobileState> {
         'End-to-end encryption must finish before replies can be sent.',
       );
     }
+    if (channelState.proxyOnly) {
+      if (channelState.encryptionMode != 'plaintext' ||
+          attachments.isNotEmpty ||
+          encryptedAttachments.isNotEmpty ||
+          stickerIds.isNotEmpty ||
+          stickerItems.isNotEmpty ||
+          replyTo != null ||
+          replyAuthor != null ||
+          tts ||
+          voiceMessage) {
+        throw const UserInputException(
+            'Only plain text messages can be sent here.');
+      }
+      // A lost response may follow a committed send. Retry the same draft
+      // with its original nonce, without writing a durable outbox entry.
+      final text = content.trim();
+      final previous = _proxyRetries[channel];
+      final nonce = previous != null && previous.text == text
+          ? previous.nonce
+          : const Uuid().v4();
+      _proxyRetries[channel] = (text: text, nonce: nonce);
+      final result = await repository.sendMessage(channel,
+          content: text,
+          nonce: nonce,
+          mentionUsers: mentionUsers,
+          publicAcknowledged: _publicAcknowledged(channel));
+      if (!_sessionIsCurrent(accountKey, generation)) return null;
+      if (result['history_transient'] != true || result['id'] == null) {
+        throw const UserInputException(
+            'Could not confirm delivery. Try again.');
+      }
+      if (_proxyRetries[channel]?.nonce == nonce) _proxyRetries.remove(channel);
+      // The POST can overtake earlier checkpoints. Read the ordered page.
+      _scheduleCheckpointRefresh(channel);
+      return (nonce: nonce, deliveryStatus: 'sent');
+    }
+    final nonce = const Uuid().v4();
     Map<String, Object?>? e2ee;
     String? wireContent = content.trim().isEmpty ? null : content.trim();
     var resolvedMentionUsers = List<EntityRef>.of(mentionUsers);
@@ -4522,6 +4560,12 @@ final class MobileController extends StateNotifier<MobileState> {
       drafts[channel] = normalized;
     }
     state = state.copyWith(drafts: Map.unmodifiable(drafts));
+    if (_channel(channel)?.proxyOnly == true) {
+      if (_proxyRetries[channel]?.text != content.trim()) {
+        _proxyRetries.remove(channel);
+      }
+      return;
+    }
     final accountKey = tokens.accountKey;
     final generation = _sessionLoadGeneration;
     unawaited(_queueCacheWrite(() async {
@@ -4831,6 +4875,7 @@ final class MobileController extends StateNotifier<MobileState> {
     _pushSessionClosing = true;
     _authenticationGeneration += 1;
     _sessionLoadGeneration += 1;
+    _proxyRetries.clear();
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
@@ -5046,6 +5091,7 @@ final class MobileController extends StateNotifier<MobileState> {
   ) async {
     _pushSessionClosing = false;
     final generation = ++_sessionLoadGeneration;
+    _proxyRetries.clear();
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
@@ -8831,6 +8877,7 @@ final class MobileController extends StateNotifier<MobileState> {
     };
     _messageRequestGenerations[channel] =
         (_messageRequestGenerations[channel] ?? 0) + 1;
+    _proxyRetries.remove(channel);
     _dirtyMessageRows.remove(channel);
     _pendingAcknowledgements.remove(channel);
     final store = Map<EntityRef, List<KaedeMessage>>.of(state.messageStore)
@@ -9140,6 +9187,7 @@ final class MobileController extends StateNotifier<MobileState> {
     final accountRef = state.user?.ref.wire ?? api.tokens?.userRef?.wire;
     _authenticationGeneration += 1;
     _sessionLoadGeneration += 1;
+    _proxyRetries.clear();
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
