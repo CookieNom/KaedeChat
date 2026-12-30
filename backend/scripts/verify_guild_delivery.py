@@ -349,18 +349,29 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
             max(delays),
         )
         if mode == "proxy":
-            response = await request(
-                await beta.post(
-                    path + "/messages",
-                    headers=bob,
-                    json={
-                        "content": marker + " outbound",
-                        "client_nonce": "mode-" + secrets.token_hex(8),
-                    },
-                )
+            outbound = {
+                "content": marker + " outbound",
+                "client_nonce": "mode-" + secrets.token_hex(8),
+            }
+            sent = await request(await beta.post(path + "/messages", headers=bob, json=outbound))
+            require(sent.get("history_transient") is True, "not transient")
+            await measure(sent["id"])
+            # Retry after the body-free checkpoint arrives, as if the first reply was lost.
+            retry = await request(await beta.post(path + "/messages", headers=bob, json=outbound))
+            require(
+                retry["id"] == sent["id"]
+                and retry["content"] == outbound["content"]
+                and retry.get("history_transient") is True,
+                "proxy retry did not return the original transient message",
             )
-            require(response.get("history_transient") is True, "not transient")
-            await measure(response["id"])
+            conflict = await beta.post(
+                path + "/messages", headers=bob, json=outbound | {"content": marker + " changed"}
+            )
+            require(
+                conflict.status_code == 409
+                and conflict.json().get("code") == "KAED_GUILD_NONCE_STATE_CONFLICT",
+                "proxy accepted changed content for a committed nonce",
+            )
             body = base64.b64decode(
                 "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC"
                 "AAAAC0lEQVR42mP8/x8AAwMCAO+a/7sAAAAASUVORK5CYII="
@@ -405,7 +416,11 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
                     response = await beta.get(path + "/messages", headers=headers)
                 messages = await request(response)
                 require(all(m.get("history_transient") for m in messages), "not transient")
-                require({m["id"] for m in messages} >= set(sent_ids), "missing proxy history")
+                require(
+                    sorted(m["id"] for m in messages if marker in (m.get("content") or ""))
+                    == sorted([*sent_ids, sent["id"]]),
+                    "missing or duplicate proxy message",
+                )
                 media = next(m for m in messages if m["id"] == first["id"])["attachments"][0]
                 return (
                     first_ms,
