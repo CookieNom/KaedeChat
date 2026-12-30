@@ -34,12 +34,8 @@ jobs:
           git merge-base --is-ancestor HEAD origin/main
       - name: Install pinned Cosign
         run: |
-          mkdir "$RUNNER_TEMP/signing"
-          cd "$RUNNER_TEMP/signing"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o cosign
-          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign" | sha256sum -c -
-          chmod 700 cosign
-          echo "$PWD" >> "$GITHUB_PATH"
+          bash .github/scripts/install-server-cosign.sh "$RUNNER_TEMP/signing"
+          echo "$RUNNER_TEMP/signing" >> "$GITHUB_PATH"
       - id: reporter
         name: Resolve unchanged capacity image from verified release
         env:
@@ -176,12 +172,8 @@ jobs:
           merge-multiple: true
       - name: Install pinned Cosign
         run: |
-          mkdir "$RUNNER_TEMP/signing"
-          cd "$RUNNER_TEMP/signing"
-          curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 https://github.com/sigstore/cosign/releases/download/v3.1.7/cosign-linux-amd64 -o cosign
-          echo "51c91de4d1a42872db0067b48518175e8cb08f6c1d53c21bdc8cb1c552f53afe  cosign" | sha256sum -c -
-          chmod 700 cosign
-          echo "$PWD" >> "$GITHUB_PATH"
+          bash .github/scripts/install-server-cosign.sh "$RUNNER_TEMP/signing"
+          echo "$RUNNER_TEMP/signing" >> "$GITHUB_PATH"
       - run: docker buildx create --driver docker-container --use --bootstrap
       - name: Assemble and verify the signed release before publishing
         id: assemble

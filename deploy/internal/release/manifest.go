@@ -244,9 +244,13 @@ func VerifyFile(ctx context.Context, blob, bundle, version, root string) error {
 	if !stable.MatchString(version) {
 		return errors.New("invalid release version")
 	}
+	identity := "https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@refs/tags/server-v" + version
+	return verifyGitHubBlob(ctx, blob, bundle, identity, root)
+}
+
+func verifyGitHubBlob(ctx context.Context, blob, bundle, identity, root string) error {
 	ctx, cancel := context.WithTimeout(ctx, time.Minute)
 	defer cancel()
-	identity := "https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@refs/tags/server-v" + version
 	args := []string{"verify-blob", "--bundle", bundle, "--certificate-identity", identity, "--certificate-oidc-issuer", "https://token.actions.githubusercontent.com"}
 	if root != "" {
 		args = append(args, "--trusted-root", root)

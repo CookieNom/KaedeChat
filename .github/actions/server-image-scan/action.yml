@@ -26,15 +26,16 @@ runs:
       run: |
         set -euo pipefail
         case "$(uname -m)" in
-          x86_64) arch=64bit; sha=c9504e6ff8184b91e8e7266c84ad8538f76347f1e5488e07cb083855883cd9a6 ;;
-          aarch64) arch=ARM64; sha=fd74c0251b136a68532f1cdbe38c3a52c2da1b4f11b0b81f643babfbc36ca595 ;;
+          x86_64) arch=64bit ;;
+          aarch64) arch=ARM64 ;;
           *) exit 2 ;;
         esac
         cd "$(mktemp -d "$RUNNER_TEMP/scan.XXXXXXXX")"
+        archive="trivy_0.77.0_Linux-$arch.tar.gz"
         curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 \
-          "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/trivy_0.77.0_Linux-$arch.tar.gz" -o trivy.tar.gz
-        echo "$sha  trivy.tar.gz" | sha256sum -c -
-        tar -xzf trivy.tar.gz trivy
+          "https://github.com/aquasecurity/trivy/releases/download/v0.77.0/$archive" -o "$archive"
+        grep -F "  $archive" "$GITHUB_ACTION_PATH/trivy.sha256" | sha256sum --check --strict -
+        tar -xzf "$archive" trivy
         case "$arch" in 64bit) platform=amd64 ;; ARM64) platform=arm64 ;; esac
         exec bash "$GITHUB_WORKSPACE/.github/scripts/scan-server-images.sh" \
           "$GITHUB_WORKSPACE/deploy/server-images.json" "$platform"

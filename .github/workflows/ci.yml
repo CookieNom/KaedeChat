@@ -827,6 +827,8 @@ jobs:
         env:
           SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
         run: bash .github/scripts/server-platform.sh "$(mktemp -d "$RUNNER_TEMP/platform.XXXXXXXX")"
+      - name: Verify the scanner release signature and reject tampering without network access
+        run: bash deploy/tests/offline-signatures.sh
       - name: Verify offline import and Compose creation on a clean Docker engine
         run: bash deploy/tests/offline-images.sh
       - name: Exercise backup failure recovery on isolated Compose services
