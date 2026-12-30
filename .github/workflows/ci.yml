@@ -765,6 +765,12 @@ jobs:
       - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.3.0
         with: { python-version: "3.12.13" }
       - run: make kubernetes-check
+      - name: Verify Prometheus storage alerts
+        run: |
+          docker run --rm --network none --entrypoint /bin/promtool \
+            -v "$PWD/deploy/observability:/rules/observability:ro" \
+            -v "$PWD/deploy/tests/alerts.test.yml:/rules/tests/alerts.test.yml:ro" \
+            -w /rules/tests "$(jq -er .prometheus deploy/server-images.json)" test rules alerts.test.yml
       - name: Verify isolated Tilt resource graphs without deploying
         run: |
           make tools kaedectl-dev

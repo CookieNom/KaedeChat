@@ -1,0 +1,57 @@
+rule_files:
+  - ../observability/alerts.yml
+evaluation_interval: 1m
+tests:
+  - name: Reservations count towards the media budget and exact capacity is healthy
+    interval: 1m
+    input_series:
+      - series: kaede_federation_remote_media_cached_bytes
+        values: '80+0x7'
+      - series: kaede_federation_remote_media_reserved_bytes
+        values: '20 24 24 24 24 24 24 20'
+      - series: kaede_federation_remote_media_cache_capacity_bytes
+        values: '100+0x7'
+    alert_rule_test:
+      - alertname: KaedeFederationRemoteMediaOverBudget
+        eval_time: 5m
+        exp_alerts: []
+      - alertname: KaedeFederationRemoteMediaOverBudget
+        eval_time: 6m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Remote media exceeds the cache budget. Check cached and reserved bytes with kaedectl doctor." }
+      - alertname: KaedeFederationRemoteMediaOverBudget
+        eval_time: 7m
+        exp_alerts: []
+  - name: Pressure persists across severity changes and clears on recovery
+    interval: 1m
+    input_series:
+      - series: 'kaede_capacity_state{instance="api",resource="wal",state="low"}'
+        values: '1 stale _ _'
+      - series: 'kaede_capacity_state{instance="api",resource="wal",state="critical"}'
+        values: '_ 1 stale _'
+      - series: 'kaede_capacity_state{instance="api",resource="wal",state="stale"}'
+        values: '_ _ 1 stale'
+      - series: 'kaede_capacity_provider{instance="api",state="unknown"}'
+        values: '1+0x3'
+      - series: 'kaede_worker_scratch_consumers{state="low"}'
+        values: '1 0 0 0'
+      - series: 'kaede_worker_scratch_consumers{state="critical"}'
+        values: '0 1 1 0'
+    alert_rule_test:
+      - alertname: KaedeStoragePressure
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: { severity: warning, instance: api, resource: wal }
+            exp_annotations: { summary: "Storage pressure or missing capacity readings may pause work" }
+      - alertname: KaedeWorkerScratchPressure
+        eval_time: 2m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "Workers have low or unknown temporary storage capacity" }
+      - alertname: KaedeStoragePressure
+        eval_time: 3m
+        exp_alerts: []
+      - alertname: KaedeWorkerScratchPressure
+        eval_time: 3m
+        exp_alerts: []

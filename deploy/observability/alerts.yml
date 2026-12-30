@@ -64,6 +64,13 @@ groups:
         for: 5m
         labels: { severity: warning }
         annotations: { summary: "Kaede remote-media LRU cache is deferring admissions at its hard ceiling" }
+      - alert: KaedeFederationRemoteMediaOverBudget
+        expr: >-
+          kaede_federation_remote_media_cached_bytes + kaede_federation_remote_media_reserved_bytes
+          > kaede_federation_remote_media_cache_capacity_bytes
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "Remote media exceeds the cache budget. Check cached and reserved bytes with kaedectl doctor." }
       - alert: KaedePushHomeOutboxDelayed
         expr: kaede_push_home_outbox_oldest_age_seconds > 30
         for: 5m
@@ -84,14 +91,14 @@ groups:
         annotations: { summary: "Remote guild replicas exceed 80% of the aggregate budget" }
       - alert: KaedeStoragePressure
         expr: >-
-          kaede_capacity_state{state=~"low|critical|stale|unknown"} > 0
+          max without (state) (kaede_capacity_state{state=~"low|critical|stale|unknown"}) > 0
           or
-          kaede_capacity_provider{state=~"quota_exceeded|unavailable"} > 0
+          max without (state) (kaede_capacity_provider{state=~"quota_exceeded|unavailable"}) > 0
         for: 1m
         labels: { severity: warning }
         annotations: { summary: "Storage pressure or missing capacity readings may pause work" }
       - alert: KaedeWorkerScratchPressure
-        expr: kaede_worker_scratch_consumers{state=~"low|critical|unknown"} > 0
+        expr: max without (state) (kaede_worker_scratch_consumers{state=~"low|critical|unknown"}) > 0
         for: 2m
         labels: { severity: warning }
         annotations: { summary: "Workers have low or unknown temporary storage capacity" }
