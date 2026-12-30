@@ -33,6 +33,7 @@ func TestScheduledBackupEvidence(t *testing.T) {
 		{"unidentified database", []baseBackup{decode(strings.Replace(valid, "db-uid", "", 1))}, "healthy", 0, false},
 		{"another cluster", []baseBackup{decode(strings.Replace(valid, `"kaede-pg"`, `"other"`, 1))}, "healthy", 0, false},
 		{"newer failure", []baseBackup{failed, backup}, "healthy", 0, false},
+		{"newer backup with wrong plugin", []baseBackup{backup, decode(strings.Replace(strings.Replace(valid, "02:00:00", "02:05:00", 1), barmanPlugin, "other", 1))}, "healthy", 0, false},
 		{"completion before creation", []baseBackup{backup, decode(strings.Replace(valid, "02:00:00", "03:00:00", 1))}, "healthy", 0, false},
 		{"broken archiving", []baseBackup{backup}, "failed", 0, false},
 		{"missing WAL status", []baseBackup{backup}, "unknown", 0, false},
@@ -44,6 +45,50 @@ func TestScheduledBackupEvidence(t *testing.T) {
 			status.backups(tc.items, "current", "db-uid", now.Add(-3*time.Hour), now.Add(tc.age))
 			if status.Healthy() != tc.want {
 				t.Fatal(status)
+			}
+		})
+	}
+}
+
+func TestArchiveRequiresNightlySchedule(t *testing.T) {
+	const cluster = `{"metadata":{"uid":"db","creationTimestamp":"2026-01-01T00:00:00Z"},
+		"spec":{"plugins":[{"name":"barman-cloud.cloudnative-pg.io","isWALArchiver":true,"parameters":{"barmanObjectName":"archive"}}]},
+		"status":{"conditions":[{"type":"ContinuousArchiving","status":"True"}]}}`
+	const schedule = `{"metadata":{"uid":"schedule"},"spec":{"schedule":"0 0 2 * * *","backupOwnerReference":"self",
+		"cluster":{"name":"kaede-pg"},"method":"plugin","pluginConfiguration":{"name":"barman-cloud.cloudnative-pg.io"}}}`
+	var desired Object
+	if err := json.Unmarshal([]byte(cluster), &desired); err != nil {
+		t.Fatal(err)
+	}
+	for name, live := range map[string]string{
+		"nightly":   schedule,
+		"monthly":   strings.Replace(schedule, "0 0 2 * * *", "0 0 2 1 * *", 1),
+		"unowned":   strings.Replace(schedule, "self", "none", 1),
+		"suspended": strings.Replace(schedule, `"spec":{`, `"spec":{"suspend":true,`, 1),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := Client{target: Target{ClusterUID: "lab"}}
+			c.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+				switch args[1] {
+				case "namespace":
+					return []byte("lab"), nil
+				case "clusters.postgresql.cnpg.io":
+					return []byte(cluster), nil
+				case "scheduledbackups.postgresql.cnpg.io":
+					return []byte(live), nil
+				case "backups.postgresql.cnpg.io":
+					return []byte(`{"items":[]}`), nil
+				}
+				t.Fatalf("unexpected lookup %v", args)
+				return nil, nil
+			}
+			report, err := c.DatabaseArchive(context.Background(), desired)
+			if name == "nightly" {
+				if err != nil || report.Base != "pending" {
+					t.Fatal(report, err)
+				}
+			} else if err == nil || !strings.Contains(err.Error(), "schedule") {
+				t.Fatal(report, err)
 			}
 		})
 	}

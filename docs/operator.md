@@ -1625,6 +1625,9 @@ Check `kaedectl status --cluster TARGET.json` or `kaedectl doctor --cluster
 TARGET.json` for WAL health and the latest completed scheduled backup.
 Kaede checks that Barman is enabled as the WAL archiver for the installed
 ObjectStore and that the completed backup identifies the current cluster UID.
+Keep `kaede-pg-nightly` on the generated `0 0 2 * * *` schedule with
+`backupOwnerReference: self`. A changed schedule, missing ownership or
+a newer backup using a different plugin blocks archive verification.
 CloudNativePG can report successful archiving even without an archive writer.
 If archiving was disabled or the destination changed, check for missing WAL
 segments. If continuity is uncertain, take a fresh base backup and rehearse

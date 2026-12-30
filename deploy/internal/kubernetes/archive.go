@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"time"
+
+	"github.com/CookieNom/KaedeChat/deploy/internal/platform"
 )
 
 // Only publish normalized states. Operator messages may contain URLs or
@@ -52,7 +54,7 @@ func (s *ArchiveStatus) backups(items []baseBackup, uid, clusterUID string, crea
 	s.Completed = nil
 	var newest time.Time
 	for _, b := range items {
-		if !b.Spec.valid() || b.Metadata.DeletionTimestamp != nil || b.Metadata.CreationTimestamp.Before(created) {
+		if b.Metadata.DeletionTimestamp != nil || b.Metadata.CreationTimestamp.Before(created) {
 			continue
 		}
 		owned := false
@@ -62,6 +64,15 @@ func (s *ArchiveStatus) backups(items []baseBackup, uid, clusterUID string, crea
 			}
 		}
 		if !owned {
+			continue
+		}
+		// A newer job from this schedule must not disappear behind an older
+		// success if its cluster or backup plugin has changed.
+		if !b.Spec.valid() {
+			if b.Metadata.CreationTimestamp.After(newest) {
+				newest = b.Metadata.CreationTimestamp
+				s.Base = "unconfirmed"
+			}
 			continue
 		}
 		completed := b.Status.StoppedAt
@@ -151,12 +162,18 @@ func (c *Client) DatabaseArchive(ctx context.Context, desired Object) (ArchiveSt
 			UID               string
 			DeletionTimestamp *time.Time
 		}
-		Spec   backupSpec
+		Spec struct {
+			backupSpec
+			Schedule, BackupOwnerReference string
+		}
 		Status struct{ Error string }
 	}
 	found, err = c.get(ctx, "scheduledbackups.postgresql.cnpg.io", nightly, &schedule)
 	if err != nil || !found || schedule.Metadata.UID == "" || schedule.Metadata.DeletionTimestamp != nil || !schedule.Spec.valid() || schedule.Status.Error != "" {
 		return report, errors.New("cannot verify active CloudNativePG nightly backup schedule")
+	}
+	if schedule.Spec.Schedule != platform.NightlyBackupSchedule || schedule.Spec.BackupOwnerReference != "self" {
+		return report, errors.New("CloudNativePG backup schedule changed. Restore the nightly 02:00 schedule and backupOwnerReference=self")
 	}
 	raw, err = c.run(ctx, nil, "get", "backups.postgresql.cnpg.io", "-l", "cnpg.io/scheduled-backup="+nightly, "-o", "json")
 	var list struct{ Items []baseBackup }

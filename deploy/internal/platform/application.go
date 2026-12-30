@@ -16,6 +16,9 @@ import (
 
 type object = map[string]any
 
+// NightlyBackupSchedule uses CloudNativePG's six-field cron syntax.
+const NightlyBackupSchedule = "0 0 2 * * *"
+
 func item(api, kind, ns, name string, spec object) object {
 	v := object{"apiVersion": api, "kind": kind, "metadata": object{"name": name, "namespace": ns, "labels": object{"app.kubernetes.io/part-of": "kaede"}}}
 	if spec != nil {
@@ -51,7 +54,7 @@ func (s Spec) database(env, images map[string]string) ([]object, error) {
 		db["affinity"] = object{"enablePodAntiAffinity": true, "podAntiAffinityType": "required", "topologyKey": s.Data.FailureLabel}
 		db["postgresql"] = object{"synchronous": object{"method": "any", "number": 1, "dataDurability": "required", "failoverQuorum": true}}
 	}
-	backup := object{"immediate": true, "schedule": "0 0 2 * * *", "backupOwnerReference": "self", "cluster": object{"name": "kaede-pg"}, "method": "plugin", "pluginConfiguration": object{"name": "barman-cloud.cloudnative-pg.io"}}
+	backup := object{"immediate": true, "schedule": NightlyBackupSchedule, "backupOwnerReference": "self", "cluster": object{"name": "kaede-pg"}, "method": "plugin", "pluginConfiguration": object{"name": "barman-cloud.cloudnative-pg.io"}}
 	return []object{owner, item("postgresql.cnpg.io/v1", "Cluster", r.Namespace, "kaede-pg", db), item("postgresql.cnpg.io/v1", "ScheduledBackup", r.Namespace, "kaede-pg-nightly", backup)}, nil
 }
 
