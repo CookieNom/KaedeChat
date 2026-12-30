@@ -331,6 +331,36 @@ asyncio.sleep = observe
 	recovered, e := config.Open(restored.ConfigPath)
 	checked(e)
 	checkRotation(source, recovered)
+	// Check the same fingerprint used at cutover. Keep the stream ID, group,
+	// owner and pending count fixed while changing only the queued job.
+	drill := project{target, ctx}
+	checkpoint, err := config.ReadDeployment(restored.ConfigPath, true)
+	checked(err)
+	proof, err := recoveryProof(drill)
+	checked(err)
+	if checkpoint == nil || proof != checkpoint.RecoverySHA256 {
+		t.Fatal("unchanged restore failed cutover verification")
+	}
+	const replaceJob = `
+from redis import Redis
+from app.core.settings import get_settings
+r = Redis.from_url(get_settings().dragonfly_url.get_secret_value())
+key = "taskiq:role:test"
+[(identifier, fields)] = r.xrange(key)
+assert fields == {b"data": b"pending"}
+assert r.xpending(key, "taskiq")["pending"] == 1
+assert r.delete(key) == 1
+r.xadd(key, {"data": "changed"}, id=identifier)
+r.xgroup_create(key, "taskiq", id="0")
+r.xreadgroup("taskiq", "test", {key: ">"}, count=1)
+assert r.xpending(key, "taskiq")["pending"] == 1
+`
+	checked(drill.run("replace pending job", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", replaceJob))
+	changed, err := recoveryProof(drill)
+	checked(err)
+	if changed == proof {
+		t.Fatal("cutover accepted a replacement job with the same pending count")
+	}
 	const verifySecrets = `
 import asyncio, base64
 from app.core.settings import get_settings

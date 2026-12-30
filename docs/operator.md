@@ -2130,8 +2130,11 @@ Use the same target and release options as restore. Pass the destination
 `--docker-gateway` settings. The source fence is your confirmation. The tool
 cannot stop independent writers on another installation. Cutover decrypts
 the archive again, checks the destination inventory and compares PostgreSQL
-rows, queue counts and stored objects with the verified restore. Allow time
-for a full read. It starts workers and opens the application edge without
+rows, queued jobs, delivery cursors, pending claims and stored objects with
+the verified restore. Use the same installer build for restore and cutover.
+An older restore that recorded only queue counts needs a fresh isolated
+restore before this check can pass. Allow time for a full read.
+Cutover starts workers and opens the application edge without
 rerunning bootstrap or migrations. Check readiness, messaging and media
 before directing traffic to the new installation.
 

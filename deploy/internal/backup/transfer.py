@@ -253,6 +253,48 @@ def queues(redis):
     }
 
 
+def queue_proof(redis, proof):
+    # Counts alone miss replaced jobs and moved delivery cursors. Read bounded
+    # pages in stream order and exclude volatile idle times and worker leases.
+    def record(*fields):
+        proof.update(struct.pack(">I", len(fields)))
+        for field in fields:
+            proof.update(struct.pack(">Q", len(field)))
+            proof.update(field)
+
+    for key in sorted(set(redis.scan_iter(match="taskiq*"))):
+        if redis.type(key) != b"stream":
+            continue
+        info = redis.xinfo_stream(key)
+        record(b"stream", key, info["last-generated-id"])
+        cursor = b"-"
+        count = 0
+        while rows := redis.xrange(key, min=cursor, count=64):
+            for identifier, fields in rows:
+                record(b"entry", identifier)
+                for name, value in sorted(fields.items()):
+                    record(b"field", name, value)
+            count += len(rows)
+            cursor = b"(" + rows[-1][0]
+        require(count == info["length"])
+        for group in sorted(redis.xinfo_groups(key), key=lambda g: g["name"]):
+            name = group["name"]
+            record(b"group", name, group["last-delivered-id"])
+            cursor = b"-"
+            pending = 0
+            while claims := redis.xpending_range(key, name, cursor, b"+", 256):
+                for claim in claims:
+                    record(
+                        b"pending",
+                        claim["message_id"],
+                        claim["consumer"],
+                        str(claim["times_delivered"]).encode(),
+                    )
+                pending += len(claims)
+                cursor = b"(" + claims[-1]["message_id"]
+            require(pending == group["pending"])
+
+
 def broker_identity(client):
     server = client.info("server")
     replication = client.info("replication")
@@ -631,10 +673,8 @@ def load_objects(client):
 def recovery_proof():
     proof = hashlib.sha256()
     asyncio.run(verify_database(proof))
-    redis = Redis.from_url(
-        settings.dragonfly_url.get_secret_value(), decode_responses=True
-    )
-    proof.update(json.dumps(queues(redis), sort_keys=True).encode())
+    with Redis.from_url(settings.dragonfly_url.get_secret_value()) as redis:
+        queue_proof(redis, proof)
     with httpx.Client(trust_env=False, timeout=120) as client:
         for bucket in buckets:
             proof.update(json.dumps(bucket).encode())
