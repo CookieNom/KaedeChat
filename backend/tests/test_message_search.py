@@ -619,6 +619,50 @@ def test_federated_search_response_is_minimal_and_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_running_sweep_recovers_lost_index_but_preserves_cursor_during_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.search import meili
+
+    configured = settings(search_enabled=True, search_master_key="s" * 32)
+    session = AsyncMock()
+    state = meili.SearchIndexState(
+        id=1,
+        enabled=True,
+        reset_required=False,
+        backfill_completed=True,
+        backfill_after_id=12,
+        backfill_after_domain="alpha.localhost",
+    )
+    session.get.return_value = state
+    schema = frozenset(FILTERABLE_ATTRIBUTES)
+    client = AsyncMock(spec=MeiliClient)
+    client.uid = "messages"
+    client.configured_filterable_attributes.side_effect = [
+        schema,
+        meili.SearchUnavailable(),
+        None,
+        schema,
+    ]
+    monkeypatch.setattr(meili, "MeiliClient", lambda _: client)
+
+    assert await meili.reconcile_search_index_state(session, configured)
+    assert not await meili.reconcile_search_index_state(session, configured)
+    assert state.backfill_completed and not state.reset_required
+    assert state.backfill_after_id == 12
+    assert await meili.reconcile_search_index_state(session, configured)
+    assert not state.backfill_completed and state.reset_required
+    assert state.backfill_after_id is None and state.backfill_after_domain is None
+    client.create_index.side_effect = [meili.SearchUnavailable(), None]
+    with pytest.raises(meili.SearchUnavailable):
+        await meili.purge_index_for_encryption_transition(session, configured)
+    assert state.reset_required
+    assert await meili.purge_index_for_encryption_transition(session, configured)
+    assert await meili.reconcile_search_index_state(session, configured)
+    assert not state.reset_required
+
+
+@pytest.mark.asyncio
 async def test_reset_missing_search_index_is_a_success(monkeypatch: pytest.MonkeyPatch) -> None:
     deleted = False
 
@@ -817,7 +861,9 @@ async def test_search_claim_is_held_until_external_writes_finish(monkeypatch):
     session.scalars.return_value = [row]
     session.get.return_value = object()
     monkeypatch.setattr(meili, "build_document", AsyncMock(return_value={"id": "30"}))
-    client = SimpleNamespace(ensure_index=AsyncMock(), upsert=AsyncMock(), remove=AsyncMock())
+    client = SimpleNamespace(
+        uid="messages", request=AsyncMock(), upsert=AsyncMock(), remove=AsyncMock()
+    )
 
     async def write(_documents):
         session.commit.assert_not_awaited()

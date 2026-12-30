@@ -63,7 +63,6 @@ TYPO_TOLERANCE = {
     "enabled": True,
     "minWordSizeForTypos": {"oneTypo": 4, "twoTypos": 8},
 }
-_configured_indices: set[tuple[str, str]] = set()
 
 
 class SearchUnavailable(RuntimeError):
@@ -210,17 +209,11 @@ class MeiliClient:
             await asyncio.sleep(0.05)
         raise SearchUnavailable("message search indexing task timed out")
 
-    async def ensure_index(self) -> None:
-        cache_key = (self.settings.search_url.rstrip("/"), self.uid)
-        try:
-            await self.request("GET", f"/indexes/{self.uid}")
-        except SearchUnavailable:
-            task = await self.request(
-                "POST", "/indexes", payload={"uid": self.uid, "primaryKey": "document_id"}
-            )
-            await self.wait_task(int(task["taskUid"]))
-        if cache_key in _configured_indices:
-            return
+    async def create_index(self) -> None:
+        task = await self.request(
+            "POST", "/indexes", payload={"uid": self.uid, "primaryKey": "document_id"}
+        )
+        await self.wait_task(int(task["taskUid"]))
         task = await self.request(
             "PATCH",
             f"/indexes/{self.uid}/settings",
@@ -234,7 +227,6 @@ class MeiliClient:
             },
         )
         await self.wait_task(int(task["taskUid"]))
-        _configured_indices.add(cache_key)
 
     async def upsert(self, documents: list[dict[str, object]]) -> None:
         if not documents:
@@ -285,7 +277,6 @@ class MeiliClient:
             ) as client:
                 current = await client.get(f"/indexes/{self.uid}")
                 if current.status_code == 404:
-                    _configured_indices.discard((self.settings.search_url.rstrip("/"), self.uid))
                     return
                 current.raise_for_status()
                 response = await client.delete(f"/indexes/{self.uid}")
@@ -297,7 +288,6 @@ class MeiliClient:
                     await self.wait_task(value["taskUid"])
         except (httpx.HTTPError, ValueError) as exc:
             raise SearchUnavailable("message search service is unavailable") from exc
-        _configured_indices.discard((self.settings.search_url.rstrip("/"), self.uid))
 
 
 async def build_document(session: AsyncSession, message: Message) -> dict[str, object] | None:
@@ -548,23 +538,19 @@ async def reconcile_search_index_state(session: AsyncSession, settings: Settings
         state.backfill_completed = False
         state.updated_at = datetime.now(UTC)
     if settings.search_enabled and not state.reset_required:
-        client = MeiliClient(settings)
-        cache_key = (settings.search_url.rstrip("/"), client.uid)
-        if cache_key not in _configured_indices:
-            schema_available = True
-            try:
-                current_attributes = await client.configured_filterable_attributes()
-            except SearchUnavailable:
-                schema_available = False
-                current_attributes = None
-            if schema_available and current_attributes != frozenset(FILTERABLE_ATTRIBUTES):
-                state.reset_required = True
-                state.backfill_after_id = None
-                state.backfill_after_domain = None
-                state.backfill_completed = False
-                state.updated_at = datetime.now(UTC)
-            elif schema_available:
-                _configured_indices.add(cache_key)
+        # The service can be replaced without restarting this worker. Check
+        # even when there are no pending writes to reveal a missing index.
+        try:
+            current_attributes = await MeiliClient(settings).configured_filterable_attributes()
+        except SearchUnavailable:
+            await session.commit()
+            return False
+        if current_attributes != frozenset(FILTERABLE_ATTRIBUTES):
+            state.reset_required = True
+            state.backfill_after_id = None
+            state.backfill_after_domain = None
+            state.backfill_completed = False
+            state.updated_at = datetime.now(UTC)
     if not settings.search_enabled:
         await session.execute(delete(SearchIndexOutbox))
     await session.commit()
@@ -572,12 +558,16 @@ async def reconcile_search_index_state(session: AsyncSession, settings: Settings
 
 
 async def purge_index_for_encryption_transition(session: AsyncSession, settings: Settings) -> bool:
-    """Erase the derived index before rebuilding after plaintext becomes E2EE."""
+    """Recreate the derived index before a policy or recovery backfill."""
 
     state = await session.get(SearchIndexState, 1, with_for_update=True)
     if state is None or not state.reset_required:
         return False
-    await MeiliClient(settings).reset_index()
+    client = MeiliClient(settings)
+    await client.reset_index()
+    # Install the schema even for an empty database. Do not clear the
+    # durable reset flag until both Meilisearch tasks have succeeded.
+    await client.create_index()
     state.reset_required = False
     state.backfill_after_id = None
     state.backfill_after_domain = None
@@ -621,11 +611,12 @@ async def process_search_outbox(session: AsyncSession, settings: Settings) -> in
             upserts.append(document)
     client = MeiliClient(settings)
     try:
-        await client.ensure_index()
+        # Never recreate a missing index from just the pending writes.
+        # The next sweep must schedule a full backfill first.
+        await client.request("GET", f"/indexes/{client.uid}")
         await client.upsert(upserts)
         await client.remove(removals)
     except SearchUnavailable:
-        _configured_indices.discard((settings.search_url.rstrip("/"), client.uid))
         for (message_id, message_domain), claimed_updated_at in claims.items():
             await session.execute(
                 update(SearchIndexOutbox)
