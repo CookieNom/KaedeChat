@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import json
 import os
 import secrets
 import sys
@@ -399,7 +400,11 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                     media["history_media_url"],
                 )
 
+            started = time.time()
             concurrent = await asyncio.gather(*(read(reader) for reader in readers))
+            print(
+                json.dumps({"proxy_read_window": [started, time.time(), len(readers)]}), flush=True
+            )
             print(
                 "proxy readers (first ms, status, total ms)",
                 [m[:3] for m in concurrent],

@@ -12,6 +12,7 @@ import secrets
 import subprocess
 import tempfile
 import time
+from datetime import datetime
 from pathlib import Path
 
 from dev import K3S_IMAGE, api_address, import_images, instances
@@ -407,6 +408,32 @@ def run_check(action: str) -> None:
                 run(["k3d", "cluster", "delete", name])
 
 
+def measure_proxy_reads(authority: dict, name: str) -> None:
+    # Both peers and the probe share the disposable cluster's host clock.
+    probe = kubectl(authority, "logs", f"job/{name}", "--tail=-1", capture=True)
+    windows = [json.loads(line)["proxy_read_window"] for line in probe.splitlines()
+               if line.startswith('{"proxy_read_window":')]
+    if len(windows) != 1:
+        raise RuntimeError("Missing or ambiguous proxy read interval")
+    start, end, readers = windows[0]
+    logs = kubectl(authority, "logs", "-l", "app=api", "--tail=-1", capture=True)
+    route = "/_kaede/v1/guilds/{guild_id}/channels/{channel_id}/messages"
+    durations = []
+    for line in logs.splitlines():
+        if route not in line or "request_completed" not in line:
+            continue
+        record = json.loads(line)
+        finished = datetime.fromisoformat(record["timestamp"].replace("Z", "+00:00")).timestamp()
+        if start <= finished <= end and record["route"] == route:
+            if record["status_code"] != 200:
+                raise RuntimeError("Authority failed a concurrent proxy read")
+            durations.append(record["duration_ms"])
+    if len(durations) != readers:
+        raise RuntimeError(f"Expected one authority page per reader, got {len(durations)} for {readers}")
+    print(f"Proxy authority served {readers} pages in {end - start:.3f}s, "
+          f"mean {sum(durations) / readers:.1f}ms, max {max(durations):.1f}ms", flush=True)
+
+
 def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
     sets = instances(True)
     tls_data = {}
@@ -637,6 +664,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             ),
         )
 
+        measure_proxy_reads(dict(cfg, namespace=runner), name)
         # The subscriber must prove recoverability with its own signing key.
         # Restart its API after eviction, then stop the disposable authority.
         subscriber = dict(cfg, namespace="kaede-beta")
