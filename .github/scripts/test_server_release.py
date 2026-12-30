@@ -169,8 +169,9 @@ cp fixture.json "$report"
             server_mirrors.verify_controller(assets, digest)
             inspect.assert_called_once_with(f"{repo}@{digest}", digest)
 
+    @patch("server_mirrors.subprocess.run")
     @patch("server_mirrors.subprocess.check_output")
-    def test_assembled_images_keep_the_scanned_builds_and_attestations(self, inspect):
+    def test_assembled_images_keep_the_scanned_builds_and_attestations(self, inspect, copy):
         repo = "registry.example/kaede/capacity"
         registry = {}
 
@@ -181,12 +182,24 @@ cp fixture.json "$report"
             return digest
 
         inspect.side_effect = lambda cmd: registry[cmd[-1]]
+
+        def copy_proof(cmd, **kwargs):
+            proof = cmd[-2].removeprefix("docker://")
+            blobs = Path(cmd[-1].removeprefix("oci:")) / "blobs" / "sha256"
+            blobs.mkdir(parents=True)
+            (blobs / proof.split(":")[-1]).write_bytes(registry[proof])
+            for layer in json.loads(registry[proof])["layers"]:
+                (blobs / layer["digest"][7:]).write_bytes(registry[repo + "@" + layer["digest"]])
+
+        copy.side_effect = copy_proof
         predicates = ["https://spdx.dev/Document", "https://slsa.dev/provenance/v1"]
 
-        def build(arch, evidence):
+        def build(arch, evidence, subject=None):
             image = store(architecture=arch)
             proof = store(subject=image, layers=[
                 {"mediaType": "application/vnd.in-toto+json",
+                 "digest": store(predicateType=value, predicate={"test": True},
+                                 subject=[{"digest": {"sha256": subject or image[7:]}}]),
                  "annotations": {"in-toto.io/predicate-type": value}}
                 for value in evidence
             ])
@@ -205,6 +218,9 @@ cp fixture.json "$report"
         merged = store(manifests=arm + amd)
         verify = server_mirrors.verify_application
         verify(repo, merged, ref(amd), ref(arm))
+        unrelated = build("arm64", predicates, subject=amd[0]["digest"][7:])
+        with self.assertRaisesRegex(ValueError, "does not describe"):
+            verify(repo, store(manifests=amd + unrelated), ref(amd), ref(unrelated))
         with self.assertRaisesRegex(ValueError, "linux/amd64"):
             verify(repo, merged, ref(arm), ref(amd))
         for replaced in (amd, amd + arm + amd, amd + [arm[0] | {"digest": amd[0]["digest"]}, arm[1]]):
