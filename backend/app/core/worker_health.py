@@ -54,13 +54,17 @@ async def worker_status(
     queues = {}
     stranded = []
     for name in [prefix, *(f"{prefix}:role:{role}" for role in sorted(ROLES - {"video"}))]:
+        consumers = legacy_consumers if name == prefix else counts[name.rsplit(":", 1)[1]]
         if not await client.exists(name):
+            # Startup creates even empty streams before advertising readiness.
+            # A lease can outlive its stream after a partial broker restore.
+            if consumers:
+                stranded.append(name)
             continue
         groups = await client.xinfo_groups(name)
         length = await client.xlen(name)
         pending = sum(row["pending"] for row in groups)
         exclusive = len(groups) == 1 and groups[0]["name"] == "taskiq"
-        consumers = legacy_consumers if name == prefix else counts[name.rsplit(":", 1)[1]]
         queues[name] = {"entries": length, "pending": pending, "ready_consumers": consumers}
         if not exclusive or ((length or pending) and not consumers):
             stranded.append(name)

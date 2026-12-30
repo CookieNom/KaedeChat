@@ -229,6 +229,24 @@ async def test_split_reclaim_and_merge_streams(redis_scope):
             await destination.startup()
             assert (await worker_status(redis, combined.routing, prefix))["legacy_drained"]
             assert await redis.xlen(prefix) == await redis.xlen(prefix + ":role:email") == 0
+            # A partial broker restore can leave live worker leases without
+            # their stream. The combined worker must not retire on that basis.
+            stream = prefix + ":role:chat"
+            assert await redis.delete(stream) == 1
+            report = await worker_status(redis, combined.routing, prefix)
+            assert not report["ready"] and not report["legacy_drained"]
+            assert report["unsafe_streams"] == [stream]
+            assert not await redis.exists(stream)
+            await redis.xadd(stream, {"data": "after-restore"})
+            assert not (await worker_status(redis, combined.routing, prefix))["ready"]
+            await destination.shutdown()
+            await destination.startup()
+            assert (await worker_status(redis, combined.routing, prefix))["legacy_drained"]
+            restarted = destination.listen()
+            recovered = await anext(restarted)
+            assert recovered.data == b"after-restore"
+            await recovered.ack()
+            await restarted.aclose()
     finally:
         for broker in (combined, split, replacement, destination):
             await broker.shutdown()

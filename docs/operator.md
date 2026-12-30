@@ -482,6 +482,9 @@ Run `kaede worker-status` inside the API container. It reports live consumer
 counts, missing roles, queue lengths, pending claims and the most recent
 scheduler route. Readiness leases expire after 30 seconds. A missing scheduler
 route means no scheduled delivery was observed in the last 100 seconds.
+If `unsafe_streams` lists a missing queue with live consumers, pause the
+handover and check the broker restore for lost work. Restart the affected
+workers to recreate the consumer group, then check readiness again.
 
 On Community and Production installations already using named role streams,
 split or merge pools in a separate settings edit. Production requires native
