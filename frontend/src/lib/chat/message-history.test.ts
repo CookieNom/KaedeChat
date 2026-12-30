@@ -133,6 +133,32 @@ describe('remote guild history boundary', () => {
   });
 });
 
+it('retries a busy local history reader once after the advertised delay', async () => {
+  vi.useFakeTimers();
+  try {
+    const busy = new ApiError('FEDERATED_GUILD_HISTORY_UNAVAILABLE', 'Busy', 503, {
+      reason: 'local_busy',
+      retry_after_ms: 1000
+    });
+    const request = vi
+      .fn()
+      .mockRejectedValue(busy)
+      .mockRejectedValueOnce(busy)
+      .mockResolvedValueOnce([message('10')]);
+    const page = initialGuildHistory('5@chat.example', null, request);
+    await vi.advanceTimersByTimeAsync(999);
+    expect(request).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    await expect(page).resolves.toEqual({ messages: [message('10')], hasLater: false });
+    const stillBusy = initialGuildHistory('5@chat.example', null, request);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(request).toHaveBeenCalledTimes(4);
+    await expect(stillBusy).resolves.toMatchObject({ unavailable: true });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 it('opens an empty guild replica during an outage but propagates a lost grant', async () => {
   const request = vi
     .fn()

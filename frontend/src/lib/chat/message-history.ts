@@ -149,12 +149,26 @@ export async function initialGuildHistory(
   around: string | null,
   request: <T>(path: string) => Promise<T> = api
 ): Promise<{ messages: Message[]; hasLater: boolean; unavailable?: boolean }> {
-  try {
-    return await loadMessageHistory(channelRef, around, request);
-  } catch (error) {
-    if (!(error instanceof ApiError) || error.code !== 'FEDERATED_GUILD_HISTORY_UNAVAILABLE')
-      throw error;
-    // Opening the channel and sending a message must still work during an outage.
-    return { messages: [], hasLater: false, unavailable: true };
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await loadMessageHistory(channelRef, around, request);
+    } catch (error) {
+      if (!(error instanceof ApiError) || error.code !== 'FEDERATED_GUILD_HISTORY_UNAVAILABLE')
+        throw error;
+      const delay = error.retryAfterMs;
+      if (
+        attempt === 0 &&
+        error.status === 503 &&
+        error.detail.reason === 'local_busy' &&
+        delay !== null &&
+        delay > 0 &&
+        delay <= 1000
+      ) {
+        await new Promise((resolve) => setTimeout(resolve, delay));
+        continue;
+      }
+      // Opening the channel and sending a message must still work during an outage.
+      return { messages: [], hasLater: false, unavailable: true };
+    }
   }
 }
