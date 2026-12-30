@@ -67,6 +67,69 @@ def build_manifest(repo, digest):
     return json.loads(raw)
 
 
+def native_descriptors(entries, arch, read):
+    """Check the platform and attestation pair before smoke testing or signing."""
+    images = [
+        entry for entry in entries
+        if entry["platform"]["os"] == "linux"
+        and entry["platform"]["architecture"] == arch
+    ]
+    if len(images) != 1:
+        raise ValueError(f"expected one linux/{arch} build")
+    image = images[0]
+    proofs = [
+        entry for entry in entries
+        if entry.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
+        and entry["annotations"].get("vnd.docker.reference.digest") == image["digest"]
+    ]
+    if len(proofs) != 1:
+        raise ValueError(f"expected one BuildKit attestation for linux/{arch}")
+    proof = proofs[0]
+    if not DIGEST.fullmatch(image["digest"]) or proof["platform"]["os"] != "unknown":
+        raise ValueError("invalid build or attestation descriptor")
+    layers = read(proof["digest"])["layers"]
+    predicates = {
+        layer.get("annotations", {}).get("in-toto.io/predicate-type")
+        for layer in layers
+        if layer["mediaType"] == "application/vnd.in-toto+json"
+    }
+    if "https://spdx.dev/Document" not in predicates or not predicates.intersection(
+        {"https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"}
+    ):
+        raise ValueError("missing BuildKit SBOM or provenance")
+    return image, proof, layers
+
+
+def verify_layout(layout, arch):
+    """Bind local BuildKit statements to the image that Docker will run."""
+    def read(digest):
+        if not DIGEST.fullmatch(digest):
+            raise ValueError("invalid OCI digest")
+        raw = (layout / "blobs" / "sha256" / digest[7:]).read_bytes()
+        if hashlib.sha256(raw).hexdigest() != digest[7:]:
+            raise ValueError("OCI blob digest mismatch")
+        return json.loads(raw)
+
+    index, = json.loads((layout / "index.json").read_bytes())["manifests"]
+    entries = read(index["digest"])["manifests"]
+    if len(entries) != 2:
+        raise ValueError("expected one native build and its attestation")
+    image, _, layers = native_descriptors(entries, arch, read)
+    for layer in layers:
+        if layer["mediaType"] != "application/vnd.in-toto+json":
+            continue
+        statement = read(layer["digest"])
+        if (statement["predicateType"] != layer["annotations"]["in-toto.io/predicate-type"]
+                or not statement["predicate"]
+                or not any(s["digest"].get("sha256") == image["digest"][7:] for s in statement["subject"])):
+            raise ValueError("attestation does not describe the native image")
+    config = read(image["digest"])["config"]["digest"]
+    metadata = read(config)
+    if metadata["os"] != "linux" or metadata["architecture"] != arch:
+        raise ValueError("incorrect image configuration platform")
+    return config
+
+
 def verify_application(repo, digest, amd64, arm64):
     """Sign only the scanned platform manifests and their BuildKit attestations."""
     merged = build_manifest(repo, digest)["manifests"]
@@ -83,33 +146,7 @@ def verify_application(repo, digest, amd64, arm64):
             entries = build_manifest(repo, ref.split("@", 1)[1])["manifests"]
             if len(entries) != 2:
                 raise ValueError("expected one native build and its attestation")
-        images = [
-            entry for entry in entries
-            if entry["platform"]["os"] == "linux"
-            and entry["platform"]["architecture"] == arch
-        ]
-        if len(images) != 1:
-            raise ValueError(f"expected one linux/{arch} build in {ref}")
-        image = images[0]
-        proofs = [
-            entry for entry in entries
-            if entry.get("annotations", {}).get("vnd.docker.reference.type") == "attestation-manifest"
-            and entry["annotations"].get("vnd.docker.reference.digest") == image["digest"]
-        ]
-        if len(proofs) != 1:
-            raise ValueError(f"expected one BuildKit attestation for linux/{arch}")
-        proof = proofs[0]
-        if not DIGEST.fullmatch(image["digest"]) or proof["platform"]["os"] != "unknown":
-            raise ValueError("invalid build or attestation descriptor")
-        predicates = {
-            layer.get("annotations", {}).get("in-toto.io/predicate-type")
-            for layer in build_manifest(repo, proof["digest"])["layers"]
-            if layer["mediaType"] == "application/vnd.in-toto+json"
-        }
-        if "https://spdx.dev/Document" not in predicates or not predicates.intersection(
-            {"https://slsa.dev/provenance/v0.2", "https://slsa.dev/provenance/v1"}
-        ):
-            raise ValueError("missing BuildKit SBOM or provenance")
+        image, proof, _ = native_descriptors(entries, arch, lambda key: build_manifest(repo, key))
         expected.extend([image, proof])
     if sorted(merged, key=lambda m: m["digest"]) != sorted(expected, key=lambda m: m["digest"]):
         raise ValueError("assembled index differs from scanned builds")

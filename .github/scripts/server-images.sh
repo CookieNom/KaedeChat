@@ -31,7 +31,22 @@ case "$1" in
         docker pull "$pin"
       else
         pin="kaede-rehearsal-$role:$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-        "${build[@]}" --load -t "$pin" "$context"
+        (
+          layout=$(mktemp -d "$RUNNER_TEMP/oci.XXXXXXXX")
+          trap 'rm -rf -- "$layout"' EXIT
+          "${build[@]}" --sbom=true --provenance=mode=max -t "$pin" \
+            --output "type=oci,tar=false,dest=$layout" "$context"
+          config=$(PYTHONPATH=.github/scripts python3 - "$layout" "$arch" <<'PYVERIFY'
+import sys
+from pathlib import Path
+from server_mirrors import verify_layout
+print(verify_layout(Path(sys.argv[1]), sys.argv[2]))
+PYVERIFY
+          )
+          skopeo copy "oci:$layout" "docker-daemon:$pin"
+          test "$(docker image inspect --format '{{.Id}}' "$pin")" = "$config"
+          echo "Verified SBOM, provenance and loaded image for $role on linux/$arch"
+        )
       fi
       if [[ "$role" == capacity ]]; then
         docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help

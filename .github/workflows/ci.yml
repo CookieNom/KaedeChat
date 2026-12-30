@@ -76,6 +76,12 @@ jobs:
         with:
           persist-credentials: false
       - run: docker buildx create --driver docker-container --use --bootstrap
+      - name: Prepare local OCI image import
+        run: |
+          if ! command -v skopeo >/dev/null; then
+            sudo bash .github/scripts/update-runner-apt.sh
+            sudo apt-get install -y skopeo
+          fi
       - id: images
         run: bash .github/scripts/server-images.sh rehearse
       - uses: ./.github/actions/server-image-scan

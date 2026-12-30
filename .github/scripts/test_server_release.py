@@ -223,6 +223,47 @@ cp fixture.json "$report"
         with self.assertRaisesRegex(ValueError, "digest"):
             verify(repo, merged, ref(amd), ref(arm))
 
+    def test_rehearsal_requires_statements_for_the_loaded_image(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            blobs = root / "blobs" / "sha256"
+            blobs.mkdir(parents=True)
+
+            def store(**data):
+                raw = json.dumps(data).encode()
+                key = hashlib.sha256(raw).hexdigest()
+                (blobs / key).write_bytes(raw)
+                return {"digest": "sha256:" + key}
+
+            platform = {"os": "linux", "architecture": "amd64"}
+            config = store(**platform)
+            image = store(config=config) | {"platform": platform}
+
+            def publish(subject):
+                layers = []
+                for kind in ("https://spdx.dev/Document", "https://slsa.dev/provenance/v1"):
+                    blob = store(predicateType=kind, predicate={"test": True},
+                                 subject=[{"digest": {"sha256": subject}}])
+                    layers.append(blob | {"mediaType": "application/vnd.in-toto+json",
+                                          "annotations": {"in-toto.io/predicate-type": kind}})
+                proof = store(layers=layers) | {
+                    "platform": {"os": "unknown", "architecture": "unknown"},
+                    "annotations": {"vnd.docker.reference.type": "attestation-manifest",
+                                    "vnd.docker.reference.digest": image["digest"]},
+                }
+                index = store(manifests=[image, proof])
+                (root / "index.json").write_text(json.dumps({"manifests": [index]}))
+                return blobs / layers[0]["digest"][7:]
+
+            publish("a" * 64)
+            with self.assertRaisesRegex(ValueError, "does not describe"):
+                server_mirrors.verify_layout(root, "amd64")
+            sbom = publish(image["digest"][7:])
+            self.assertEqual(server_mirrors.verify_layout(root, "amd64"), config["digest"])
+            sbom.write_bytes(b"{}")
+            with self.assertRaisesRegex(ValueError, "digest mismatch"):
+                server_mirrors.verify_layout(root, "amd64")
+
     def test_missing_or_changed_platform_blocks_staging(self):
         entries = [
             {
