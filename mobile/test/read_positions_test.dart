@@ -38,6 +38,7 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
     bool Function()? loseSendResponse,
     List<Json> Function(List<Json>)? historyPage,
     int? probeFailure,
+    bool Function()? historyBusy,
     int Function()? historyStatus}) async {
   FlutterSecureStorage.setMockInitialValues({});
   SharedPreferences.setMockInitialValues({});
@@ -79,8 +80,10 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
       } else if (request.path.endsWith('/messages')) {
         final probe = request.queryParameters['after'] != null &&
             request.queryParameters['limit'] == 1;
-        final status =
-            (probe ? probeFailure : null) ?? historyStatus?.call() ?? 200;
+        final busy = historyBusy?.call() ?? false;
+        final status = busy
+            ? 503
+            : (probe ? probeFailure : null) ?? historyStatus?.call() ?? 200;
         if (status != 200) {
           handler.reject(DioException(
             requestOptions: request,
@@ -92,9 +95,15 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
                 : Response(
                     requestOptions: request,
                     statusCode: status,
-                    data: probe && probeFailure != null
-                        ? {'code': 'FEDERATED_GUILD_HISTORY_UNAVAILABLE'}
-                        : null),
+                    data: busy
+                        ? {
+                            'code': 'FEDERATED_GUILD_HISTORY_UNAVAILABLE',
+                            'reason': 'local_busy',
+                            'retry_after_ms': 1,
+                          }
+                        : probe && probeFailure != null
+                            ? {'code': 'FEDERATED_GUILD_HISTORY_UNAVAILABLE'}
+                            : null),
           ));
           return;
         }
@@ -605,6 +614,40 @@ void main() {
         cursor.wire);
     expect(controller.state.messages.last.ref, isNot(cursor));
     expect(controller.state.channelsWithHistoryErrors, isEmpty);
+  });
+
+  for (final busyReads in [1, 2]) {
+    test('proxy history retries once after $busyReads busy responses',
+        () async {
+      var attempts = 0;
+      final (controller, log, _) = await fixture(
+          transient: true, historyBusy: () => attempts++ < busyReads);
+      selectGuildHistory(controller, proxyOnly: true);
+      await controller.loadMessages();
+      final reads = log.where((r) => r.path.endsWith('/messages')).toList();
+      expect(reads, hasLength(2));
+      expect(reads.last.queryParameters, reads.first.queryParameters);
+      expect(controller.state.messages.isNotEmpty, busyReads == 1);
+      expect(controller.state.channelsWithHistoryErrors.contains(channelRef),
+          busyReads == 2);
+      expect(controller.state.loadingChannels, isEmpty);
+    });
+  }
+
+  test('leaving a busy channel cancels its pending history retry', () async {
+    final requested = Completer<void>();
+    final (controller, log, _) = await fixture(historyBusy: () {
+      if (!requested.isCompleted) requested.complete();
+      return true;
+    });
+    selectGuildHistory(controller, proxyOnly: true);
+    final pending = controller.loadMessages();
+    await requested.future;
+    controller.state = controller.state.copyWith(clearChannel: true);
+    await pending;
+    expect(log.where((r) => r.path.endsWith('/messages')), hasLength(1));
+    expect(controller.state.channelsWithHistoryErrors, isEmpty);
+    expect(controller.state.loadingChannels, isEmpty);
   });
 
   for (final status in [503, 403]) {

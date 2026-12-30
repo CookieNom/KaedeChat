@@ -3957,13 +3957,36 @@ final class MobileController extends StateNotifier<MobileState> {
     state = state.copyWith(clearError: true);
     String? encryptionStep;
     try {
-      final page = await repository.messages(
-        channelRef,
-        before: older && existing.isNotEmpty ? existing.first.ref : null,
-        after: newer && existing.isNotEmpty ? existing.last.ref : null,
-        around: around,
-      );
       const guildUnavailable = 'FEDERATED_GUILD_HISTORY_UNAVAILABLE';
+      Future<List<KaedeMessage>> fetchPage() => repository.messages(
+            channelRef,
+            before: older && existing.isNotEmpty ? existing.first.ref : null,
+            after: newer && existing.isNotEmpty ? existing.last.ref : null,
+            around: around,
+          );
+
+      late final List<KaedeMessage> page;
+      try {
+        page = await fetchPage();
+      } on KaedeException catch (error) {
+        final delay = error.retryAfter;
+        if (error.status != 503 ||
+            error.code != guildUnavailable ||
+            error.details['reason'] != 'local_busy' ||
+            delay == null ||
+            delay <= Duration.zero ||
+            delay > const Duration(seconds: 1)) {
+          rethrow;
+        }
+        await Future<void>.delayed(delay);
+        if (!mounted ||
+            !_messageRequestIsCurrent(
+                channelRef, generation, accountKey, sessionGeneration) ||
+            state.selectedChannel != channelRef) {
+          return;
+        }
+        page = await fetchPage();
+      }
       var hasMoreAfterAnchor = false;
       var probeUnavailable = false;
       if (around != null && page.isNotEmpty) {
@@ -4156,12 +4179,13 @@ final class MobileController extends StateNotifier<MobileState> {
         if (purge != null) await purge;
       }
     } finally {
-      if (_messageRequestIsCurrent(
-        channelRef,
-        generation,
-        accountKey,
-        sessionGeneration,
-      )) {
+      if (mounted &&
+          _messageRequestIsCurrent(
+            channelRef,
+            generation,
+            accountKey,
+            sessionGeneration,
+          )) {
         _setChannelLoading(channelRef, false);
         if (_checkpointChannel == channelRef) {
           _scheduleCheckpointRefresh(channelRef);
