@@ -311,6 +311,25 @@ application ports or validate an existing production deployment.
 dependencies. Live-device media quality and platform signing still need the
 checks in the client release guides.
 
+### CloudNativePG point-in-time recovery
+
+On a Linux Docker host with Go, Bash, Python, jq, curl and OpenSSL, run
+these commands from the repository root. If Docker has exhausted its address
+pools, first set `KAEDE_TEST_SUBNET` to an unused private subnet.
+
+```sh
+python3 deploy/kubernetes/install-tools.py --cnpg --skip-tilt
+make kaedectl-dev
+cd deploy
+KAEDE_TEST_BARMAN_RECOVERY=1 go test -count=1 -timeout=25m -run '^TestDisposableBarmanRecovery$' -v ./internal/platform
+```
+
+The test creates a disposable single-node k3d cluster with a private Garage
+bucket. It restores a scheduled Barman backup into a separate namespace with
+read-only bucket access, checks transactions on both sides of the requested
+time and runs `pg_amcheck`. All data stays on one host, so this drill does
+not test losing the host or accessing an external backup service.
+
 ### CloudNativePG worker failure
 
 On a Linux Docker host with Go, Bash, Python, jq and OpenSSL, run the

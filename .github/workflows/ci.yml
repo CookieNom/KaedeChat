@@ -765,6 +765,23 @@ jobs:
           KAEDE_REHEARSAL_LEGACY: '1'
         run: go test -count=1 -timeout 15m -run '^Test(IsolatedRehearsal|ColdBrokerRecovery)$' -v ./internal/backup
 
+  managed-recovery:
+    if: ${{ !inputs.reuse_main }}
+    needs: release-inputs
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7.0.0
+        with:
+          persist-credentials: false
+      - run: python3 deploy/kubernetes/install-tools.py --cnpg --skip-tilt
+      - run: make kaedectl-dev
+      - name: Restore a scheduled CloudNativePG backup to a specific transaction boundary
+        working-directory: deploy
+        env:
+          KAEDE_TEST_BARMAN_RECOVERY: '1'
+        run: go test -count=1 -timeout=25m -run '^TestDisposableBarmanRecovery$' -v ./internal/platform
+
   kubernetes:
     if: ${{ !inputs.reuse_main }}
     needs: release-inputs
