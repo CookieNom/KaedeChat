@@ -258,7 +258,19 @@ class LiveKitControl:
         except Exception as exc:
             raise LiveKitError("LiveKit room deletion failed") from exc
 
-    async def list_rooms(self) -> list[Any]:
+    async def room_exists(self, room: str) -> bool:
+        """Only the room's assigned provider can confirm its absence."""
+        try:
+            async with self._client(room) as client:
+                response = await client.room.list_rooms(api.ListRoomsRequest(names=[room]))
+                if any(item.name != room for item in response.rooms):
+                    raise ValueError("unexpected room in filtered response")
+                return bool(response.rooms)
+        except Exception as exc:
+            raise LiveKitError("RTC room lookup failed") from exc
+
+    async def list_rooms(self) -> tuple[list[Any], bool]:
+        """Return verified rooms and whether all providers answered."""
         try:
             async with rtc_session(self.settings) as session:
                 rows = list(
@@ -269,8 +281,12 @@ class LiveKitControl:
                         )
                     )
                 )
-            targets = [self.settings] if self.settings.voice_api_key else []
-            seen = {(s.voice_livekit_url, s.voice_api_key, s.voice_api_secret) for s in targets}
+            targets = {}
+            owners = {}
+            local = self.settings
+            local_key = (local.voice_livekit_url, local.voice_api_key, local.voice_api_secret)
+            if local.voice_api_key:
+                targets[local_key] = local
             for row in rows:
                 resolved = placement_settings(self.settings, row)
                 key = (
@@ -278,29 +294,22 @@ class LiveKitControl:
                     resolved.voice_api_key,
                     resolved.voice_api_secret,
                 )
-                if key not in seen:
-                    targets.append(resolved)
-                    seen.add(key)
+                targets.setdefault(key, resolved)
+                owners[row.room] = key
             rooms = {}
-            successful = 0
-            tracked = {row.room for row in rows}
-            for target in targets:
+            complete = True
+            for key, target in targets.items():
                 try:
                     async with self.direct_client(target) as client:
                         response = await client.room.list_rooms(api.ListRoomsRequest())
-                        successful += 1
-                        rooms.update(
-                            {
-                                room.name: room
-                                for room in response.rooms
-                                if target._rtc_provider == "builtin" or room.name in tracked
-                            }
-                        )
+                        for room in response.rooms:
+                            # Only the local provider can own untracked legacy rooms.
+                            if owners.get(room.name, local_key) == key:
+                                rooms[room.name] = room
                 except Exception:
+                    complete = False
                     log.warning("rtc_provider_room_listing_failed")
-            if targets and not successful:
-                raise LiveKitError("All configured RTC room listings failed")
-            return list(rooms.values())
+            return list(rooms.values()), complete
         except Exception as exc:
             raise LiveKitError("RTC room listing failed") from exc
 

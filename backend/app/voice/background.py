@@ -76,7 +76,7 @@ async def migrate_legacy_voice_room_registry(
 
     try:
         async with asyncio.timeout(10):
-            listed = await LiveKitControl(settings).list_rooms()
+            listed, complete = await LiveKitControl(settings).list_rooms()
     except (TimeoutError, LiveKitError):
         return None
     valid: set[str] = set()
@@ -112,6 +112,8 @@ async def migrate_legacy_voice_room_registry(
             Awaitable[object],
             redis.sadd(voice_room_registry_key(settings.domain), *sorted(valid)),
         )
+    if not complete:
+        return None
     await redis.delete("voice:rooms")
     return len(valid)
 

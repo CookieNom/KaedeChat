@@ -366,14 +366,19 @@ async def test_ambiguous_bare_pointer_is_never_consumed_or_deleted_on_collision(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("complete", [True, False])
 async def test_legacy_room_registry_is_rebuilt_only_from_verified_local_livekit_rooms(
     monkeypatch: pytest.MonkeyPatch,
+    complete: bool,
 ) -> None:
     redis = VoiceRedis()
     redis.sets["voice:rooms"] = {"g.10.101", "g.999.999"}
     control = SimpleNamespace(
         list_rooms=AsyncMock(
-            return_value=[SimpleNamespace(name="g.10.101"), SimpleNamespace(name="g.20.201")]
+            return_value=(
+                [SimpleNamespace(name="g.10.101"), SimpleNamespace(name="g.20.201")],
+                complete,
+            )
         )
     )
     monkeypatch.setattr("app.voice.background.LiveKitControl", lambda _settings: control)
@@ -405,6 +410,6 @@ async def test_legacy_room_registry_is_rebuilt_only_from_verified_local_livekit_
         cast(Any, SimpleNamespace(domain="chat.example")),
     )
 
-    assert count == 1
+    assert count == (1 if complete else None)
     assert redis.sets["voice:v2:rooms:chat.example"] == {"g.10.101"}
-    assert "voice:rooms" not in redis.sets
+    assert ("voice:rooms" not in redis.sets) is complete

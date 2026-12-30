@@ -568,7 +568,7 @@ async def test_orphaned_dm_room_cleanup_preserves_active_call(
         SimpleNamespace(name="d.34.57"),
         SimpleNamespace(name="d.34.58"),
     ]
-    monkeypatch.setattr(LiveKitControl, "list_rooms", AsyncMock(return_value=rooms))
+    monkeypatch.setattr(LiveKitControl, "list_rooms", AsyncMock(return_value=(rooms, False)))
     delete_room = AsyncMock()
     monkeypatch.setattr(LiveKitControl, "delete_room", delete_room)
 

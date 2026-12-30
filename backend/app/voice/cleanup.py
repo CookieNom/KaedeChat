@@ -51,7 +51,7 @@ async def cleanup_orphaned_dm_rooms(
     try:
         control = LiveKitControl(settings)
         async with asyncio.timeout(10):
-            rooms = await control.list_rooms()
+            rooms, _ = await control.list_rooms()
     except (TimeoutError, LiveKitError):
         log.warning("voice_call_room_listing_failed")
         return 0

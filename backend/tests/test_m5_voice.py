@@ -895,7 +895,7 @@ async def test_voice_discovery_retries_after_livekit_recovers(monkeypatch):
     from app.voice import background
 
     redis = AsyncMock()
-    control = SimpleNamespace(list_rooms=AsyncMock(side_effect=[LiveKitError("offline"), []]))
+    control = SimpleNamespace(list_rooms=AsyncMock(side_effect=[([], False), ([], True)]))
     monkeypatch.setattr(background, "LiveKitControl", lambda _: control)
     monkeypatch.setattr(background, "COORDINATOR_POLL_SECONDS", 0)
     monkeypatch.setattr(
@@ -1097,12 +1097,12 @@ async def test_media_rotation_fences_grants_before_deleting_the_old_room(
         channel_id="34",
         joined_at=1,
     )
-    list_rooms = AsyncMock(return_value=[SimpleNamespace(name="g.12.34")])
+    room_exists = AsyncMock(return_value=True)
     order: list[str] = []
     delete_room = AsyncMock(side_effect=lambda *_args: order.append("delete"))
     bump = AsyncMock(side_effect=lambda *_args: order.append("fence"))
     remove = AsyncMock()
-    monkeypatch.setattr("app.voice.e2ee.LiveKitControl.list_rooms", list_rooms)
+    monkeypatch.setattr("app.voice.e2ee.LiveKitControl.room_exists", room_exists)
     monkeypatch.setattr("app.voice.e2ee.LiveKitControl.delete_room", delete_room)
     monkeypatch.setattr("app.voice.e2ee.room_occupants", AsyncMock(return_value=[occupant]))
     monkeypatch.setattr("app.voice.e2ee.bump_generation", bump)
@@ -1113,6 +1113,7 @@ async def test_media_rotation_fences_grants_before_deleting_the_old_room(
     await evict_channel_media_sessions(redis, settings(), channel)  # type: ignore[arg-type]
 
     bump.assert_awaited_once_with(redis, "alpha.localhost", "g.12.34", occupant.identity)
+    room_exists.assert_awaited_once_with("g.12.34")
     delete_room.assert_awaited_once_with("g.12.34")
     assert order == ["fence", "delete"]
     remove.assert_awaited_once_with(redis, "alpha.localhost", "g.12.34", occupant.identity)
@@ -1123,7 +1124,7 @@ async def test_media_rotation_fails_closed_when_livekit_is_unavailable(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(
-        "app.voice.e2ee.LiveKitControl.list_rooms",
+        "app.voice.e2ee.LiveKitControl.room_exists",
         AsyncMock(side_effect=LiveKitError("unavailable")),
     )
     channel = SimpleNamespace(id=34, type=2, guild_id=12)

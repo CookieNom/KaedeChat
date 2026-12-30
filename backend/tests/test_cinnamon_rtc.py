@@ -476,7 +476,47 @@ async def test_room_listing_continues_after_retired_provider_failure(monkeypatch
     monkeypatch.setattr(livekit, "rtc_session", storage)
     monkeypatch.setattr(livekit, "placement_settings", lambda *args: resolved)
     monkeypatch.setattr(LiveKitControl, "direct_client", staticmethod(direct))
-    assert [r.name for r in await LiveKitControl(settings()).list_rooms()] == ["g.1.2"]
+    rooms, complete = await LiveKitControl(settings()).list_rooms()
+    assert [r.name for r in rooms] == ["g.1.2"]
+    assert not complete
+
+
+async def test_partial_discovery_cannot_confirm_another_providers_room(monkeypatch):
+    from app.voice import livekit
+
+    local = settings()
+    remote = provider_settings(local, config(), config().automatic_url)
+    session = AsyncMock()
+    session.scalars.return_value = [SimpleNamespace(room="g.1.2")]
+
+    @asynccontextmanager
+    async def storage(_settings):
+        yield session
+
+    @asynccontextmanager
+    async def direct(target):
+        if target is remote:
+            raise RuntimeError("assigned provider unavailable")
+        yield SimpleNamespace(
+            room=SimpleNamespace(
+                list_rooms=AsyncMock(
+                    return_value=SimpleNamespace(
+                        rooms=[SimpleNamespace(name="g.1.2"), SimpleNamespace(name="g.3.4")]
+                    )
+                )
+            )
+        )
+
+    monkeypatch.setattr(livekit, "rtc_session", storage)
+    monkeypatch.setattr(livekit, "placement_settings", lambda *args: remote)
+    monkeypatch.setattr(livekit, "room_settings", AsyncMock(return_value=remote))
+    monkeypatch.setattr(LiveKitControl, "direct_client", staticmethod(direct))
+    control = LiveKitControl(local)
+    rooms, complete = await control.list_rooms()
+    assert not complete
+    assert [room.name for room in rooms] == ["g.3.4"]
+    with pytest.raises(livekit.LiveKitError):
+        await control.room_exists("g.1.2")
 
 
 @pytest.mark.parametrize("live", [True, False])

@@ -420,9 +420,8 @@ async def evict_channel_media_sessions(
 
     try:
         control = LiveKitControl(settings)
-        existing = {str(room.name) for room in await control.list_rooms()}
         for room in rooms:
-            if room not in existing:
+            if not await control.room_exists(room):
                 continue
             occupants = await room_occupants(redis, settings.domain, room)
             # Fence the short-lived JWT before deleting the room. A delayed or
