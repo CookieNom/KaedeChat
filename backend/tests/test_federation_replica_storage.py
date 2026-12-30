@@ -918,10 +918,31 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
         preview = await inspect_or_clean()
         assert preview["verified"] == 1
         token = preview["cleanup_command"].split()[-1]
-        await session.execute(text("UPDATE messages SET content='edit' WHERE id=108"))
+
+        async def edit_during_read(*args):
+            proof = await prove(*args)
+            await session.execute(text("UPDATE messages SET content='edit' WHERE id=108"))
+            return proof
+
+        with monkeypatch.context() as patch:
+            patch.setattr(rolling_cache, "prove", edit_during_read)
+            await assert_unverified()
         with pytest.raises(ValueError, match="cleanup candidates changed"):
             await inspect_or_clean(token)
         assert await session.scalar(text("SELECT content FROM messages WHERE id=108")) == "edit"
+
+        async def disconnect_during_read(*args):
+            proof = await prove(*args)
+            await session.execute(text("UPDATE guilds SET unavailable=true WHERE id=42"))
+            return proof
+
+        with monkeypatch.context() as patch:
+            patch.setattr(rolling_cache, "prove", disconnect_during_read)
+            preview = await inspect_or_clean()
+            assert preview["status"] == "replica_unavailable"
+            assert preview["verified"] == 0 and "cleanup_command" not in preview
+        guild.unavailable = False
+        await session.flush()
         updated_token = (await inspect_or_clean())["cleanup_command"].split()[-1]
         assert (await inspect_or_clean(updated_token))["removed"] == 1
         assert await session.scalar(text("SELECT count(*) FROM messages")) == 9

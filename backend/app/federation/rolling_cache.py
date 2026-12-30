@@ -408,11 +408,28 @@ async def sweep(session: AsyncSession, settings: Settings) -> int:
 async def preview_batch(
     session: AsyncSession, settings: Settings, guild: Guild, limits: Limits, *, current: bool
 ) -> dict[str, object]:
-    usage = await session.get(FederationReplicaUsage, (guild.id, guild.origin_domain))
-    batch, proof, _ = await recoverable_batch(session, settings, guild, limits)
+    key = (guild.id, guild.origin_domain)
+    sequence = guild.last_event_seq
+    batch, proof, channel = await recoverable_batch(session, settings, guild, limits)
     confirmed: list[Candidate] = []
-    if proof and await recovery_authorized(session, settings, proof[0], lock=False):
-        confirmed = proof[1]
+    if proof:
+        # Mirror the sweep's post-request checks without locking a preview or
+        # replacing proposed policy limits with the currently saved ones.
+        live = await session.get(Guild, key, populate_existing=True)
+        if live is None:
+            raise ValueError("remote guild replica not found")
+        guild = live
+        if current:
+            limits = await effective_limits(session, guild)
+        batch = await candidates(session, settings, guild, limits, only_channel=channel)
+        if (
+            batch
+            and guild.last_event_seq == sequence
+            and await recovery_authorized(session, settings, proof[0], lock=False)
+        ):
+            eligible = set(batch)
+            confirmed = [item for item in proof[1] if item in eligible]
+    usage = await session.get(FederationReplicaUsage, key, populate_existing=True)
     scope = scopes(guild)[2]
     if not limits.rolling:
         status = "rolling_disabled"

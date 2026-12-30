@@ -424,6 +424,11 @@ async def rolling(phase: str) -> None:
             before = usage.message_bytes
             limits = Limits(rolling=True, max_messages=usage.message_rows - 2)
             preview = await policy_change(s, settings, scope, limits, None)
+            batches = preview["next_batches"]
+            if not isinstance(batches, list) or len(batches) != 1:
+                raise AssertionError("expected one guild in the rolling preview")
+            prediction = batches[0]
+            require(prediction["verified"] == 2, "preview did not verify both messages")
             await policy_change(s, settings, scope, limits, str(preview["confirm"]))
             # A scheduled sweep can race this one. Check the committed
             # ledger rather than which worker performed the eviction.
@@ -433,7 +438,9 @@ async def rolling(phase: str) -> None:
                 usage.message_rows == limits.max_messages and usage.message_bytes < before,
                 "wrong cache savings",
             )
-            print("rolling released bytes", before - usage.message_bytes, flush=True)
+            released = before - usage.message_bytes
+            require(prediction["recoverable_bytes"] == released, "incorrect preview savings")
+            print("rolling released bytes", released, flush=True)
             await s.refresh(channel)
 
         boundary = channel.replica_evicted_through_id
@@ -492,6 +499,15 @@ async def rolling(phase: str) -> None:
                     "offline proxy write was not rejected",
                 )
                 await check_no_body(s, marker)
+            print(
+                "rolling",
+                phase,
+                "cached messages",
+                len(head) + sum(not m.get("history_transient") for m in messages),
+                "of",
+                len(head) + len(messages),
+                flush=True,
+            )
             await s.refresh(channel)
             require(
                 channel.replica_evicted_through_id == boundary
