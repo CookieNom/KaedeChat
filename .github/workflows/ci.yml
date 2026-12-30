@@ -785,6 +785,11 @@ jobs:
           KAEDECTL_TEST_OFFSITE_ROOT: /dev/shm
         run: go test -count=1 ./...
         working-directory: deploy
+      - name: Rehearse release platform packaging without publishing
+        if: ${{ !inputs.scan_server_vendors }}
+        env:
+          SERVER_CNPG_IMAGE_DIGEST: ${{ vars.SERVER_CNPG_IMAGE_DIGEST }}
+        run: bash .github/scripts/server-platform.sh "$(mktemp -d "$RUNNER_TEMP/platform.XXXXXXXX")"
       - name: Exercise backup failure recovery on isolated Compose services
         working-directory: deploy
         run: |
