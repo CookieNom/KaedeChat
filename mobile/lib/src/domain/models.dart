@@ -2058,7 +2058,7 @@ final class KaedeMessage {
     this.createdAtAvailable = true,
     this.deletedAt,
     this.historyTransient = false,
-    this.historyPageComplete = false,
+    this.historyPageComplete,
     this.historyPageErrorCode,
     this.historyPageRetryAfterMs,
   });
@@ -2301,7 +2301,10 @@ final class KaedeMessage {
           ? null
           : DateTime.parse(json['deleted_at']! as String).toUtc(),
       historyTransient: _boolean(json['history_transient']),
-      historyPageComplete: _boolean(json['history_page_complete']),
+      historyPageComplete: switch (json['history_page_complete']) {
+        final bool complete => complete,
+        _ => null,
+      },
       historyPageErrorCode: _string(json['history_page_error_code']),
       historyPageRetryAfterMs:
           (json['history_page_retry_after_ms'] as num?)?.toInt(),
@@ -2419,7 +2422,9 @@ final class KaedeMessage {
   final bool createdAtAvailable;
   final DateTime? deletedAt;
   final bool historyTransient;
-  final bool historyPageComplete;
+
+  /// False explicitly signals another page. Unmarked pages use the size hint.
+  final bool? historyPageComplete;
   final String? historyPageErrorCode;
   final int? historyPageRetryAfterMs;
 
@@ -2699,7 +2704,8 @@ final class KaedeMessage {
         'safety_locked': safetyLocked,
         'deleted_at': deletedAt?.toUtc().toIso8601String(),
         if (historyTransient) 'history_transient': true,
-        'history_page_complete': historyPageComplete,
+        if (historyPageComplete != null)
+          'history_page_complete': historyPageComplete,
         'history_page_error_code': historyPageErrorCode,
         'history_page_retry_after_ms': historyPageRetryAfterMs,
       };

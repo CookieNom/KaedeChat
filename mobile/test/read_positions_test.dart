@@ -18,6 +18,7 @@ import 'package:kaede_mobile/src/features/chat/read_inbox_screen.dart';
 import 'package:kaede_mobile/src/features/home/mobile_shell.dart';
 import 'package:kaede_mobile/src/gateway/gateway_client.dart';
 import 'package:kaede_mobile/src/platform/push_service.dart';
+import 'package:kaede_mobile/src/protocol/generated.dart' show Permission;
 import 'package:kaede_mobile/src/theme/kaede_theme.dart';
 import 'package:mocktail/mocktail.dart';
 import 'package:record/record.dart';
@@ -33,6 +34,8 @@ final channelRef = messageRef(500);
 Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
     {bool deleteAnchor = false,
     bool transient = false,
+    List<Json> Function(List<Json>)? historyPage,
+    int? probeFailure,
     int Function()? historyStatus}) async {
   FlutterSecureStorage.setMockInitialValues({});
   SharedPreferences.setMockInitialValues({});
@@ -66,7 +69,10 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
           createdAt: DateTime.utc(2026).add(const Duration(seconds: 200)),
         ).toJson();
       } else if (request.path.endsWith('/messages')) {
-        final status = historyStatus?.call() ?? 200;
+        final probe = request.queryParameters['after'] != null &&
+            request.queryParameters['limit'] == 1;
+        final status =
+            (probe ? probeFailure : null) ?? historyStatus?.call() ?? 200;
         if (status != 200) {
           handler.reject(DioException(
             requestOptions: request,
@@ -75,7 +81,12 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
                 : DioExceptionType.badResponse,
             response: status == 0
                 ? null
-                : Response(requestOptions: request, statusCode: status),
+                : Response(
+                    requestOptions: request,
+                    statusCode: status,
+                    data: probe && probeFailure != null
+                        ? {'code': 'FEDERATED_GUILD_HISTORY_UNAVAILABLE'}
+                        : null),
           ));
           return;
         }
@@ -114,7 +125,8 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
               .map((m) => m.copyWith(content: 'Edited'))
               .toList();
         }
-        data = selected.map((m) => m.toJson()).toList();
+        final page = selected.map((m) => m.toJson()).toList();
+        data = historyPage?.call(page) ?? page;
       } else if (request.path.endsWith('/ack')) {
         if (failAck) {
           handler.reject(DioException(
@@ -199,6 +211,35 @@ Future<(MobileController, List<RequestOptions>, void Function(bool))> fixture(
     await database.close();
   });
   return (controller, log, (bool value) => failAck = value);
+}
+
+void selectGuildHistory(MobileController controller) {
+  final guild = messageRef(600);
+  final permissions =
+      BigInt.from(Permission.viewChannel | Permission.readMessageHistory);
+  controller.state = controller.state.copyWith(
+    selectedGuild: guild,
+    selectedChannel: channelRef,
+    dms: const [],
+    guilds: [
+      KaedeGuild(
+        ref: guild,
+        name: 'History',
+        ownerRef: messageRef(900),
+        unavailable: false,
+        permissions: permissions,
+        channels: [
+          KaedeChannel(
+            ref: channelRef,
+            guildRef: guild,
+            type: ChannelType.text,
+            position: 0,
+            permissions: permissions,
+          )
+        ],
+      )
+    ],
+  );
 }
 
 void main() {
@@ -459,6 +500,83 @@ void main() {
     await controller.refreshCheckpointEdit(channelRef, messageRef(100));
     expect(controller.state.messages.map((m) => m.ref), previous);
     expect(controller.state.error, contains('Could not refresh'));
+  });
+
+  test('short pages distinguish explicit continuation from an absent marker',
+      () async {
+    bool? complete;
+    final (controller, _, _) = await fixture(
+        historyPage: (page) => [
+              {
+                ...page.first,
+                if (complete != null) 'history_page_complete': complete
+              }
+            ]);
+    selectGuildHistory(controller);
+    await controller.loadMessages();
+    expect(controller.state.channelsWithOlderMessages, isEmpty);
+    expect(controller.state.messages.single.historyPageComplete, isNull);
+    complete = false;
+    await controller.loadMessages();
+    expect(controller.state.channelsWithOlderMessages, contains(channelRef));
+    expect(controller.state.messages.single.historyPageComplete, isFalse);
+    complete = true;
+    await controller.loadMessages();
+    expect(controller.state.channelsWithOlderMessages, isEmpty);
+  });
+
+  test(
+      'a partial guild page keeps the retry cursor and blocks read acknowledgements',
+      () async {
+    var gap = false;
+    final (controller, log, _) = await fixture(
+        historyPage: (page) => gap
+            ? [
+                {
+                  ...page.first,
+                  'history_page_error_code':
+                      'FEDERATED_GUILD_HISTORY_UNAVAILABLE'
+                }
+              ]
+            : page);
+    selectGuildHistory(controller);
+    await controller.loadMessages(around: messageRef(100));
+    controller.setConversationPaneVisible(true);
+    final cursor = controller.state.messages.last.ref;
+    gap = true;
+    await controller.loadMessages(newer: true);
+    expect(controller.state.messages.last.ref, cursor);
+    expect(controller.state.channelsWithHistoryErrors, contains(channelRef));
+    expect(controller.state.channelsWithNewerMessages, contains(channelRef));
+    await controller.acknowledgeVisibleMessage(channelRef, cursor);
+    expect(log.where((r) => r.path.endsWith('/ack')), isEmpty);
+    gap = false;
+    await controller.loadMessages(newer: true);
+    expect(
+        log
+            .lastWhere((r) => r.path.endsWith('/messages'))
+            .queryParameters['after'],
+        cursor.wire);
+    expect(controller.state.messages.last.ref, isNot(cursor));
+    expect(controller.state.channelsWithHistoryErrors, isEmpty);
+  });
+
+  test('a failed newer probe keeps the authorized window only for an outage',
+      () async {
+    for (final status in [503, 403]) {
+      final (controller, _, _) = await fixture(probeFailure: status);
+      selectGuildHistory(controller);
+      await controller.loadMessages(around: messageRef(100));
+      expect(controller.state.channelsWithHistoryErrors, contains(channelRef));
+      if (status == 503) {
+        expect(controller.state.messages.map((m) => m.ref),
+            contains(messageRef(100)));
+        expect(
+            controller.state.channelsWithNewerMessages, contains(channelRef));
+      } else {
+        expect(controller.state.messages, isEmpty);
+      }
+    }
   });
 
   test('a saved position at the latest message has no newer page', () async {

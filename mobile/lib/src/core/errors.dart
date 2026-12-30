@@ -3,6 +3,9 @@ import 'dart:io';
 
 import 'package:dio/dio.dart';
 
+const guildHistoryUnavailableMessage =
+    'Some messages are unavailable from the guild’s home instance. Try again later.';
+
 final class UserInputException implements Exception {
   const UserInputException(this.message);
 
@@ -411,6 +414,7 @@ final class KaedeException implements Exception {
           'This operation is too large to send between instances. Reduce its size and try again.',
       'FEDERATED_DM_HISTORY_TRUNCATED':
           'This instance keeps recent messages here and loads older messages from their home instance as you scroll.',
+      'FEDERATED_GUILD_HISTORY_UNAVAILABLE': guildHistoryUnavailableMessage,
       'FEDERATED_DM_HISTORY_UNAVAILABLE':
           'Older messages could not be loaded from their home instance right now. Your recent messages are still available; try again in a moment.',
       'SEARCH_DISABLED_FOR_E2EE':

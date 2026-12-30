@@ -3961,11 +3961,23 @@ final class MobileController extends StateNotifier<MobileState> {
         after: newer && existing.isNotEmpty ? existing.last.ref : null,
         around: around,
       );
-      final hasMoreAfterAnchor = around != null &&
-          page.isNotEmpty &&
-          (await repository.messages(channelRef,
-                  after: page.first.ref, limit: 1))
-              .isNotEmpty;
+      const guildUnavailable = 'FEDERATED_GUILD_HISTORY_UNAVAILABLE';
+      var hasMoreAfterAnchor = false;
+      var probeUnavailable = false;
+      if (around != null && page.isNotEmpty) {
+        try {
+          final later = await repository.messages(channelRef,
+              after: page.first.ref, limit: 1);
+          hasMoreAfterAnchor = later.isNotEmpty;
+          probeUnavailable = later.isNotEmpty &&
+              later.last.historyPageErrorCode == guildUnavailable;
+        } on KaedeException catch (error) {
+          // Keep the authorized window when only the follow-up probe fails.
+          if (error.status != 503 || error.code != guildUnavailable) rethrow;
+          probeUnavailable = true;
+          hasMoreAfterAnchor = true;
+        }
+      }
       if (!_messageRequestIsCurrent(
         channelRef,
         generation,
@@ -3974,7 +3986,13 @@ final class MobileController extends StateNotifier<MobileState> {
       )) {
         return;
       }
-      var ordered = page.reversed.toList();
+      final boundary = page.isEmpty ? null : page.last;
+      final guildGap = boundary?.historyPageErrorCode == guildUnavailable;
+      // A partial cached page can jump over missing checkpoints. Keep the
+      // original cursor so a retry still requests the missing interval.
+      var ordered = guildGap && (older || newer) && existing.isNotEmpty
+          ? <KaedeMessage>[]
+          : page.reversed.toList();
       for (final message in ordered) {
         _acceptFreshSafetyMessage(message);
       }
@@ -4002,15 +4020,15 @@ final class MobileController extends StateNotifier<MobileState> {
           channel.oldestAvailableMessageRef != null &&
           page.isNotEmpty &&
           page.last.ref == channel.oldestAvailableMessageRef;
-      final authorityHistoryComplete =
-          page.isEmpty || page.last.historyPageComplete;
-      final authorityHistoryUnavailable = page.isNotEmpty &&
-          page.last.historyPageErrorCode == 'FEDERATED_DM_HISTORY_UNAVAILABLE';
+      final authorityHistoryUnavailable = probeUnavailable ||
+          guildGap ||
+          boundary?.historyPageErrorCode == 'FEDERATED_DM_HISTORY_UNAVAILABLE';
+      final hasMore = boundary?.historyPageComplete == false ||
+          (boundary?.historyPageComplete == null && page.length >= 50);
       if (!newer &&
-          (page.length >= 50 ||
-              around != null ||
-              authorityHistoryUnavailable) &&
-          !authorityHistoryComplete &&
+          boundary != null &&
+          boundary.historyPageComplete != true &&
+          (hasMore || around != null || authorityHistoryUnavailable) &&
           !reachedRetainedStart) {
         withOlder.add(channelRef);
       } else if (!newer) {
@@ -4031,7 +4049,7 @@ final class MobileController extends StateNotifier<MobileState> {
           .toList();
       final withNewer = Set<EntityRef>.of(state.channelsWithNewerMessages);
       if (!older) {
-        if (hasMoreAfterAnchor || (newer && page.length >= 50)) {
+        if (hasMoreAfterAnchor || (newer && (hasMore || guildGap))) {
           withNewer.add(channelRef);
         } else {
           withNewer.remove(channelRef);
@@ -4071,9 +4089,11 @@ final class MobileController extends StateNotifier<MobileState> {
           ...state.channelsWithHistoryErrors.where((ref) => ref != channelRef),
           if (authorityHistoryUnavailable) channelRef,
         }),
-        error: authorityHistoryUnavailable
-            ? 'Older messages are temporarily unavailable from this conversation’s home instance. Recent cached messages remain visible; retry in a moment.'
-            : null,
+        error: probeUnavailable || (guildGap && !older)
+            ? guildHistoryUnavailableMessage
+            : authorityHistoryUnavailable
+                ? 'Older messages are temporarily unavailable from this conversation’s home instance. Recent cached messages remain visible. Try again in a moment.'
+                : null,
         clearError: !authorityHistoryUnavailable,
       );
       _markMessageRowsDirty(

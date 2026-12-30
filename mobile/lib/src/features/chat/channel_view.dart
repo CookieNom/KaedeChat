@@ -1694,7 +1694,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                                       ? channel.historyRemoteAvailable &&
                                           !state.loadingMessages &&
                                           state.error == null
-                                      : messages.first.historyPageComplete,
+                                      : messages.first.historyPageComplete ==
+                                          true,
                                 );
                               }
                               return Padding(
