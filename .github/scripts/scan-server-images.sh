@@ -50,8 +50,14 @@ while IFS=$'\t' read -r role image; do
       and ($runtime == "" or (
         any(.Results[]; .Class == "os-pkgs" and (.Packages | length) > 0)
         and any(.Results[]; .Class == $runtime_class and any(.Packages[]?; .Name == $runtime))
+        and ($runtime != "uvicorn" or
+          ([.Results[] | select(.Class == "os-pkgs") | .Packages[]?.Name] |
+            (["ffmpeg", "libvips42"] - .) == []))
       )))' "$report" >/dev/null; then
     echo "Missing inventory or incorrect platform for $role on $arch (required package: ${runtime:-any})" >&2
+    if [[ "$runtime" == uvicorn ]]; then
+      echo "Backend OS inventory must also include ffmpeg and libvips42" >&2
+    fi
     failed=1
   fi
   # Filter vulnerabilities here so severity never suppresses secret matches.

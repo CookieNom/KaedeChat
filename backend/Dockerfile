@@ -55,10 +55,40 @@ RUN tar -xf /tmp/vips.tar.xz --strip-components=1 \
         'Description: libvips with KaedeChat image codecs' > /pkg/DEBIAN/control \
     && dpkg-deb --build /pkg /tmp/vips.deb
 
+# Keep Debian's patched FFmpeg source and package version, without the
+# desktop, capture and network libraries used by the distribution build.
+FROM python-base AS ffmpeg
+WORKDIR /src
+RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+    && apt-get update && apt-get install --no-install-recommends -y \
+        build-essential nasm pkg-config libdav1d-dev libwebp-dev libx264-dev libzimg-dev zlib1g-dev \
+    && apt-get source ffmpeg
+RUN cd ffmpeg-*/ \
+    && export DEB_BUILD_MAINT_OPTIONS=hardening=+all \
+    && ./configure --prefix=/usr --disable-doc --disable-debug --disable-autodetect \
+        --extra-cflags="$(dpkg-buildflags --get CPPFLAGS) $(dpkg-buildflags --get CFLAGS)" \
+        --extra-ldflags="$(dpkg-buildflags --get LDFLAGS)" \
+        --disable-network --disable-ffplay --disable-outdevs --disable-indevs --enable-indev=lavfi \
+        --disable-protocols --enable-protocol=file,pipe --enable-zlib --enable-gpl \
+        --enable-libdav1d --enable-libwebp --enable-libx264 --enable-libzimg \
+        --disable-encoders --enable-encoder=aac,libwebp,libx264,mpeg4,rawvideo,wrapped_avframe \
+    && make -j4 ffmpeg ffprobe \
+    && install -Dm755 -t /pkg/usr/bin ffmpeg ffprobe \
+    && install -Dm644 debian/copyright /pkg/usr/share/doc/ffmpeg/copyright \
+    && mkdir /pkg/DEBIAN \
+    && deps=$(dpkg-shlibdeps -O /pkg/usr/bin/ffmpeg /pkg/usr/bin/ffprobe) \
+    && printf '%s\n' 'Package: ffmpeg' "Version: $(dpkg-parsechangelog -S Version)+kaede1" \
+        "Architecture: $(dpkg --print-architecture)" 'Maintainer: KaedeChat' \
+        "Depends: ${deps#shlibs:Depends=}" \
+        'Description: FFmpeg for file-based media processing' > /pkg/DEBIAN/control \
+    && dpkg-deb --build /pkg /tmp/ffmpeg.deb
+
 FROM python-base AS runtime
+# Numba's OpenMP worker pool needs libgomp independently of the media codecs.
 RUN --mount=from=vips,source=/tmp/vips.deb,target=/tmp/vips.deb \
+    --mount=from=ffmpeg,source=/tmp/ffmpeg.deb,target=/tmp/ffmpeg.deb \
     apt-get update \
-    && apt-get install --no-install-recommends -y ffmpeg /tmp/vips.deb util-linux \
+    && apt-get install --no-install-recommends -y /tmp/ffmpeg.deb /tmp/vips.deb libgomp1 util-linux \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=production-dependencies /opt/venv /opt/venv

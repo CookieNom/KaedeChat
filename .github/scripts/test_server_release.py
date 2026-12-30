@@ -124,6 +124,12 @@ cp fixture.json "$report"
             self.assertIn("required package: nginx", partial.stderr)
             inventory["Packages"].append({"Name": "nginx"})
             packages.append({"Name": "uvicorn"})
+            inventory["Packages"].append({"Name": "ffmpeg-doc"})
+            for package in ("ffmpeg", "libvips42"):
+                incomplete = run([inventory, runtime], vendors=False)
+                self.assertNotEqual(incomplete.returncode, 0)
+                self.assertIn(package, incomplete.stderr)
+                inventory["Packages"].append({"Name": package})
             finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]
             self.assertEqual(run([inventory, runtime], vendors=False).returncode, 0)

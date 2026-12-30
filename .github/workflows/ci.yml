@@ -742,6 +742,7 @@ jobs:
       - name: Prepare the local API and pinned data services
         run: |
           docker build --target runtime -t kaede-recovery:local backend
+          docker run --rm --network none -i kaede-recovery:local python - development < .github/scripts/smoke-backend.py
           for service in postgres dragonfly garage; do
             docker pull "$(jq -er --arg key "$service" '.[$key]' deploy/server-images.json)"
           done

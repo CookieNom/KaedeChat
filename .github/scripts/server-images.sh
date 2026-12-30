@@ -36,22 +36,7 @@ case "$1" in
       if [[ "$role" == capacity ]]; then
         docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help
       elif [[ "$role" == backend ]]; then
-        docker run --rm --network none "$pin" ffmpeg -version
-        docker run --rm --network none "$pin" python -c '
-import io, os, sys, rembg, onnxruntime
-from PIL import Image
-from app.media.processing import image_derivatives
-assert os.environ["KAEDE_SOFTWARE_VERSION"] == sys.argv[1]
-for codec in ("JPEG", "PNG", "GIF", "WEBP"):
-    source = io.BytesIO()
-    Image.new("RGB", (64, 32), "red").save(source, format=codec)
-    previews, *_ = image_derivatives(source.getvalue(), sizes=(32,))
-    with Image.open(io.BytesIO(previews[0].content)) as preview:
-        preview.load()
-        assert preview.format == "WEBP" and preview.size == (32, 16)
-assert "CPUExecutionProvider" in onnxruntime.get_available_providers()
-assert callable(rembg.remove)
-' "$version"
+        docker run --rm --network none -i "$pin" python - "$version" < .github/scripts/smoke-backend.py
       else
         docker run --rm --network none --read-only --tmpfs /tmp "$pin" nginx -t
         (
