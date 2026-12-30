@@ -2507,7 +2507,12 @@ options and `--resume --yes`. Keep the saved settings and operation record
 intact. The API must still be active. The installer checks the target and
 repeats the application rollout without rerunning migrations. Kubernetes
 accepts only deployments matching the previous or intended configuration.
-Keep the original encrypted backup and identity until the switch finishes.
+Keep both signed release directories, the original encrypted backup and
+the identity until the switch finishes. If a scheduled check finds a newer
+release, you can still resume the recorded switch using those same signed
+files. Newly recorded withdrawals still apply. After recovery, the newer
+release remains the minimum version for new upgrades.
+
 The installer checks that the backup is at most 24 hours old when the
 switch starts. On manual resume it verifies the same archive again, even
 if the interruption lasted longer than a day. Take a new backup after

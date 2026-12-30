@@ -98,8 +98,9 @@ type Deployment struct {
 	NamespaceUID   string `json:"namespace_uid,omitempty"`
 	// Only for an in-progress online release switch. A resume must
 	// reverify the archive admitted before the first mutation.
-	OnlineBackupSHA256 string `json:"online_backup_sha256,omitempty"`
-	OnlineStartedNS    int64  `json:"online_started_ns,omitempty"`
+	OnlineBackupSHA256  string `json:"online_backup_sha256,omitempty"`
+	OnlineReleaseSHA256 string `json:"online_release_sha256,omitempty"`
+	OnlineStartedNS     int64  `json:"online_started_ns,omitempty"`
 }
 
 // CheckInstall permits only an exact retry of an installation checkpoint.
@@ -171,7 +172,7 @@ func readRecord(path string, pending bool) (*deploymentRecord, error) {
 		sum := sha256.Sum256(raw)
 		d.checkpoint = hex.EncodeToString(sum[:])
 	}
-	if !pending && (d.OnlineBackupSHA256 != "" || d.OnlineStartedNS != 0) {
+	if !pending && (d.OnlineBackupSHA256 != "" || d.OnlineReleaseSHA256 != "" || d.OnlineStartedNS != 0) {
 		return nil, errors.New("unexpected online checkpoint in installed deployment")
 	}
 	return &d, nil
@@ -204,6 +205,7 @@ func (d Deployment) Record(path string) error {
 		record.Attempt = attempt
 	} else {
 		record.OnlineBackupSHA256, record.OnlineStartedNS = "", 0
+		record.OnlineReleaseSHA256 = ""
 		pending, err := readRecord(path, true)
 		if err != nil {
 			return err

@@ -45,6 +45,7 @@ type Manifest struct {
 }
 
 type Policy struct {
+	ResumeSHA256  string // Only from a saved online transition checkpoint.
 	metadataOnly  bool
 	installedOnly bool
 	Installer     string

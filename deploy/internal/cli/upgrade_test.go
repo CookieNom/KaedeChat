@@ -32,6 +32,7 @@ func TestOnlineBackupSurvivesInterruptedSwitch(t *testing.T) {
 			bind := func(r backup.Receipt, pending *config.Deployment, now time.Time) (config.Deployment, error) {
 				d := next
 				err := bindOnlineBackup(r, before, &d, pending, s.Config.Domain, now, false)
+				d.OnlineReleaseSHA256 = strings.Repeat("c", 64)
 				return d, err
 			}
 			if _, err := bind(receipt, nil, later); err == nil {
@@ -55,7 +56,7 @@ func TestOnlineBackupSurvivesInterruptedSwitch(t *testing.T) {
 					t.Fatal(err)
 				}
 				pending, err := config.ReadDeployment(path, true)
-				if err != nil || pending == nil {
+				if err != nil || pending == nil || pending.OnlineReleaseSHA256 != d.OnlineReleaseSHA256 {
 					t.Fatal("missing checkpoint", err)
 				}
 				other := receipt

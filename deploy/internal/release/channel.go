@@ -151,8 +151,23 @@ func (m Mirror) Fetch(ctx context.Context, dir, version string, policy Policy) (
 // Observe is called under the installation lock. A deliberate application
 // rollback cannot also roll back the security state of the release channel.
 func Observe(configPath, installed string, m *Manifest) error {
-	return observe(configPath, installed, m, false, true)
+	return observe(configPath, installed, m, forwardChannel, true)
 }
+
+// TransitionPin binds both verified manifests and their signed channels in
+// order. Neither a replacement under the same tag nor a different direction
+// can use an interrupted switch's approval.
+func TransitionPin(installed, candidate *Manifest, rollback bool) string {
+	return hash([]byte(fmt.Sprintf("%t:%s:%s:%s:%s", rollback, installed.Digest, installed.ChannelDigest, candidate.Digest, candidate.ChannelDigest)))
+}
+
+type channelMode int
+
+const (
+	forwardChannel channelMode = iota
+	rollbackChannel
+	resumeChannel
+)
 
 // ObserveTransition combines withdrawals from both authenticated releases
 // and local state. A rollback can target an older trusted release without
@@ -168,8 +183,16 @@ func PreviewTransition(path string, installed, candidate *Manifest, rollback boo
 
 func checkTransition(path string, installed, candidate *Manifest, rollback bool, policy Policy, persist bool) error {
 	newer, other := candidate, installed
+	mode := forwardChannel
+	if policy.ResumeSHA256 != "" {
+		if policy.ResumeSHA256 != TransitionPin(installed, candidate, rollback) {
+			return errors.New("signed release files differ from the interrupted switch")
+		}
+		mode = resumeChannel
+	}
 	if rollback {
 		newer, other = installed, candidate
+		mode = rollbackChannel
 	}
 	if newer.Revoked == nil || candidate.installedOnly {
 		return errors.New("comparison metadata cannot authorize a transition")
@@ -182,7 +205,7 @@ func checkTransition(path string, installed, candidate *Manifest, rollback bool,
 	for digest := range other.Revoked {
 		newer.Revoked[digest] = true
 	}
-	if err := observe(path, installed.Version, newer, rollback, persist); err != nil {
+	if err := observe(path, installed.Version, newer, mode, persist); err != nil {
 		return err
 	}
 	policy.Revoked = newer.Revoked
@@ -192,7 +215,7 @@ func checkTransition(path string, installed, candidate *Manifest, rollback bool,
 	return nil
 }
 
-func observe(configPath, installed string, m *Manifest, rollback, persist bool) error {
+func observe(configPath, installed string, m *Manifest, mode channelMode, persist bool) error {
 	path := filepath.Join(filepath.Dir(configPath), ".kaede", "state", "channel.json")
 	var seen struct {
 		Version string          `json:"version"`
@@ -201,7 +224,9 @@ func observe(configPath, installed string, m *Manifest, rollback, persist bool) 
 	}
 	raw, err := os.ReadFile(path)
 	if err == nil {
-		if json.Unmarshal(raw, &seen) != nil || !sha256hex.MatchString(seen.Digest) || seen.Revoked == nil || (!rollback && !atLeast(m.Version, seen.Version)) || m.Version == seen.Version && seen.Digest != m.Digest {
+		if json.Unmarshal(raw, &seen) != nil || !Stable(seen.Version) || !sha256hex.MatchString(seen.Digest) || seen.Revoked == nil ||
+			(mode == forwardChannel && !atLeast(m.Version, seen.Version)) ||
+			(m.Version == seen.Version && seen.Digest != m.Digest) {
 			return errors.New("stale or conflicting signed channel")
 		}
 	} else if !os.IsNotExist(err) {
@@ -217,7 +242,7 @@ func observe(configPath, installed string, m *Manifest, rollback, persist bool) 
 		m.Revoked[revoked] = true
 	}
 	deny := m.Revoked
-	if rollback {
+	if mode == rollbackChannel {
 		// m is the installed source, not the rollback destination.
 		deny = nil
 	} else if m.installedOnly || m.Withdrawn(deny) {

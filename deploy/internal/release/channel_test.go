@@ -88,6 +88,41 @@ func TestLeaveWithdrawnRelease(t *testing.T) {
 			Images: map[string]string{"backend": "registry/api@sha256:" + hash([]byte("api"+version)), "frontend": "registry/web@sha256:" + schema},
 			Paths:  []MigrationPath{{schema, schema, []string{}}}}
 	}
+	t.Run("newer notice during interrupted switch", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "kaede.yaml")
+		if err := os.MkdirAll(filepath.Join(filepath.Dir(path), ".kaede", "state"), 0700); err != nil {
+			t.Fatal(err)
+		}
+		old, target, latest := makeRelease("1.0.0"), makeRelease("1.1.0"), makeRelease("1.2.0")
+		old.installedOnly = true
+		if err := ObserveTransition(path, &old, &target, false, policy); err != nil {
+			t.Fatal(err)
+		}
+		resume := policy
+		resume.ResumeSHA256 = TransitionPin(&old, &target, false)
+		if err := Observe(path, old.Version, &latest); err != nil {
+			t.Fatal(err)
+		}
+		if err := ObserveTransition(path, &old, &target, false, resume); err != nil {
+			t.Fatal("newer notice blocked the original switch", err)
+		}
+		if ObserveTransition(path, &old, &target, false, policy) == nil {
+			t.Fatal("resume lowered the release floor")
+		}
+		replacement := target
+		replacement.ChannelDigest = hash([]byte("other channel"))
+		if ObserveTransition(path, &old, &replacement, false, resume) == nil ||
+			ObserveTransition(path, &old, &target, true, resume) == nil {
+			t.Fatal("resumed a different signed transition")
+		}
+		latest.Revoked[hash([]byte("api1.1.0"))] = true
+		if err := Observe(path, old.Version, &latest); err != nil {
+			t.Fatal(err)
+		}
+		if ObserveTransition(path, &old, &target, false, resume) == nil {
+			t.Fatal("resume ignored a newly withdrawn image")
+		}
+	})
 	source, next, prior := makeRelease("1.1.0"), makeRelease("1.2.0"), makeRelease("1.0.0")
 	next.Revoked[source.Digest] = true
 	next.Revoked[hash([]byte("api1.1.0"))] = true

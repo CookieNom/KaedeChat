@@ -64,6 +64,12 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				return err
 			}
 			observe := release.ObserveTransition
+			if pending != nil && pending.OnlineReleaseSHA256 != "" {
+				if pending.Phase != "application" && pending.Phase != "online-migration" {
+					return config.ErrRecovery
+				}
+				policy.ResumeSHA256 = pending.OnlineReleaseSHA256
+			}
 			if preview {
 				observe = release.PreviewTransition
 			}
@@ -103,6 +109,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					if err := bindOnlineBackup(receipt, *d, target, pending, s.Config.Domain, now, rollback); err != nil {
 						return err
 					}
+					target.OnlineReleaseSHA256 = release.TransitionPin(old, next, rollback)
 					if now.Sub(receipt.Manifest.Created) > 24*time.Hour {
 						cmd.PrintErrln("Warning: resuming with the original verified backup, now over 24 hours old. Take a new backup after recovery.")
 					}
@@ -258,6 +265,8 @@ func bindOnlineBackup(receipt backup.Receipt, installed config.Deployment, targe
 	start := now
 	if pending != nil {
 		checkpoint := *pending
+		// ObserveTransition has already matched both signed release files.
+		checkpoint.OnlineReleaseSHA256 = ""
 		checkpoint.OnlineBackupSHA256, checkpoint.OnlineStartedNS = "", 0
 		if err := checkResume(&checkpoint, *target, rollback); err != nil {
 			return err
