@@ -561,9 +561,9 @@ void main() {
     expect(controller.state.channelsWithHistoryErrors, isEmpty);
   });
 
-  test('a failed newer probe keeps the authorized window only for an outage',
-      () async {
-    for (final status in [503, 403]) {
+  for (final status in [503, 403]) {
+    test('a newer probe returning $status keeps history only for an outage',
+        () async {
       final (controller, _, _) = await fixture(probeFailure: status);
       selectGuildHistory(controller);
       await controller.loadMessages(around: messageRef(100));
@@ -576,8 +576,8 @@ void main() {
       } else {
         expect(controller.state.messages, isEmpty);
       }
-    }
-  });
+    });
+  }
 
   test('a saved position at the latest message has no newer page', () async {
     final (controller, _, _) = await fixture();
