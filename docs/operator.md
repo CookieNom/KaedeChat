@@ -2027,7 +2027,8 @@ JSON and never contacts the cluster. It assumes the original server name
    and the Barman plugin. Create an `ObjectStore` there with read-only access
    to the original archive prefix. Keep the storage endpoint and encryption
    settings consistent. Allow enough space for the uncompressed database.
-3. Set `TARGET_TIME` to an RFC3339 timestamp with an explicit offset, for
+3. Set `TARGET_TIME` to an RFC3339 timestamp with an explicit offset and
+   at most six fractional digits, for
    example `2026-01-15T09:31:27.123456Z`. Generate and review the manifest.
    Confirm the context, namespace and storage class before creation.
 

@@ -379,7 +379,11 @@ func TestRecoveryManifest(t *testing.T) {
 	if params["barmanObjectName"] != "readonly" || params["serverName"] != "kaede-pg" {
 		t.Fatal(params)
 	}
-	for _, bad := range []string{"", "2025-04-01T06:00:00", "2025-04-01T06:00:00.1234567Z", "9999-01-01T00:00:00Z"} {
+	for _, bad := range []string{
+		"", "2025-04-01T06:00:00", "2025-04-01T06:00:00.1234567Z", "9999-01-01T00:00:00Z",
+		"2025-04-01T06:00:00.1234560009Z", "2025-04-01T06:00:00,5Z",
+		"2025-04-01T06:00:00+01:60", "2025-04-01T06:00:00+24:00",
+	} {
 		if code, _ := render(bad, pin); code == 0 {
 			t.Fatal("unsafe target", bad)
 		}

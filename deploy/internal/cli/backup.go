@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"time"
 
@@ -283,12 +284,16 @@ func (o *options) timerOutput(cmd *cobra.Command, result map[string]any, enabled
 	return o.recoveryOutput(cmd, result)
 }
 
+// time.Parse normalizes out-of-range offsets and truncates sub-nanosecond
+// digits. Require an exact PostgreSQL recovery boundary before parsing.
+var recoveryTimestamp = regexp.MustCompile(`^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6})?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$`)
+
 func (o *options) planPITR() *cobra.Command {
 	var f targetFlags
 	var store, class, size, timestamp string
 	cmd := &cobra.Command{Use: "plan-pitr", Short: "Render a database-only CloudNativePG recovery manifest without applying it", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
 		target, err := time.Parse(time.RFC3339Nano, timestamp)
-		if err != nil || target.IsZero() || target.After(time.Now()) || target.Nanosecond()%1000 != 0 {
+		if err != nil || !recoveryTimestamp.MatchString(timestamp) || target.UTC().Year() < 1 || target.IsZero() || target.After(time.Now()) {
 			return errors.New("select a past RFC3339 --target-time with at most microsecond precision")
 		}
 		images, err := f.images(cmd.Context())

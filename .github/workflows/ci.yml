@@ -754,6 +754,10 @@ jobs:
           done
           jq '. + {backend:"kaede-recovery:local",frontend:"kaede-unused:local"}' \
             deploy/server-images.json > "$RUNNER_TEMP/recovery-images.json"
+      - name: Verify the planned PostgreSQL recovery time with complete and missing WAL
+        run: |
+          make kaedectl-dev
+          bash deploy/tests/postgres_pitr.sh "$RUNNER_TEMP/recovery-images.json"
       - name: Exercise Community archive restore, legacy export and cold broker recovery
         working-directory: deploy
         env:
