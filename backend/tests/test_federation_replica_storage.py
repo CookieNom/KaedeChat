@@ -726,6 +726,15 @@ async def test_paused_guild_retries_through_storage_admission(
             assert not (await session.execute(query)).all()
 
 
+async def _enable_paging(session, guild):
+    from app.federation.guild_pages import CAPABILITY
+
+    peer = await session.get(Instance, guild.origin_domain)
+    peer.capabilities = [CAPABILITY]
+    await session.flush()
+    return peer
+
+
 @pytest.mark.asyncio
 async def test_rolling_shared_pressure_rechecked_after_proof(
     postgres_schema, migrate_to, monkeypatch
@@ -773,7 +782,7 @@ async def test_rolling_shared_pressure_rechecked_after_proof(
             ), batch
 
         monkeypatch.setattr(rolling_cache, "effective_limits", AsyncMock(return_value=limits))
-        monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
+        await _enable_paging(session, guild)
         monkeypatch.setattr(rolling_cache, "prove", prove)
         monkeypatch.setattr(Page, "authorize", AsyncMock())
         assert await rolling_cache.sweep_guild(session, configured, guild) == 0
@@ -846,9 +855,25 @@ async def test_opt_in_sweep_requires_live_proof_and_preserves_cursors(
                 42, 10, "remote.example", 7, "local.example", "after", 101, 2, "nonce"
             ), batch[:1]
 
-        monkeypatch.setattr(rolling_cache, "prove", prove)
-        monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
+        peer = await _enable_paging(session, guild)
+
+        async def withdraw_paging(*args):
+            proof = await prove(*args)
+            # Simulate discovery updating the row while the HTTP reply is in flight.
+            # Keep the old instance in this session's identity map.
+            await session.execute(
+                text("UPDATE instances SET capabilities='[]' WHERE domain='remote.example'")
+            )
+            assert rolling_cache.CAPABILITY in peer.capabilities
+            return proof
+
+        monkeypatch.setattr(rolling_cache, "prove", withdraw_paging)
         monkeypatch.setattr(Page, "authorize", AsyncMock())
+        assert await rolling_cache.sweep_guild(session, configured, guild) == 0
+        assert await replica_storage_usage(session, guild) == before
+        await session.refresh(peer)
+        await _enable_paging(session, guild)
+        monkeypatch.setattr(rolling_cache, "prove", prove)
         assert await rolling_cache.sweep(session, configured) == 1
         assert guild.replica_evicted_through_id is None
         assert (
@@ -916,7 +941,7 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
         guild = await session.get(Guild, (42, "remote.example"))
         limits = Limits(max_messages=10, rolling=True, media=False, bulk=False)
         monkeypatch.setattr(rolling_cache, "effective_limits", AsyncMock(return_value=limits))
-        monkeypatch.setattr(rolling_cache, "peer_advertises", AsyncMock(return_value=True))
+        await _enable_paging(session, guild)
         monkeypatch.setattr(Page, "authorize", AsyncMock())
         attempts = []
 

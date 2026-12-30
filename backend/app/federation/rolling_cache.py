@@ -23,6 +23,7 @@ from app.db.models import (
     FederationReplicaUsage,
     Guild,
     GuildMember,
+    Instance,
     Message,
     MessageView,
     Poll,
@@ -332,9 +333,17 @@ async def sweep_guild(
     if live is None or live.last_event_seq != sequence:
         return 0
     await policy_lock(session)
-    if limits != await effective_limits(session, live) or not await peer_advertises(
-        session, page.origin, CAPABILITY
-    ):
+    if limits != await effective_limits(session, live):
+        return 0
+    # Discovery can withdraw paging during the request. Read past the ORM
+    # identity map and hold the capability stable through deletion. If another
+    # worker is updating the peer, leave the cache for a later sweep.
+    capabilities = await session.scalar(
+        select(Instance.capabilities)
+        .where(Instance.domain == page.origin)
+        .with_for_update(read=True, skip_locked=True)
+    )
+    if not capabilities or CAPABILITY not in capabilities:
         return 0
     actor = await session.get(User, (page.actor_id, page.actor_domain), populate_existing=True)
     if not actor or actor.disabled_at or actor.deleted_at or actor.suspended_until:
