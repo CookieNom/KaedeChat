@@ -301,7 +301,7 @@ application ports or validate an existing production deployment.
 | `make chat-check` | Messages and DMs, Gateway replay, roles, moderation, invites, reactions, pins, unread state |
 | `make federation-check` | Discovery, signed delivery, remote joins/writes, replication, recovery, and revocation |
 | `make federation-tls-check` | Federation TLS and transport validation |
-| `make media-check` | Real Garage uploads, scan gating, derivatives, webhooks, and deletion |
+| `make media-check` | ClamAV connectivity and signature freshness, real Garage uploads, scan gating, derivatives, webhooks, and deletion |
 | `make voice-check` | LiveKit grants, occupancy, call transitions, replay, and orphan-room cleanup |
 | `make release-check` | Readiness warmup, rate limits, shared-stream fanout, and federation storage amplification |
 | `make migration-check` | Migration up/down/up, guarded downgrades, database invariants, and schema drift |

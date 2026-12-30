@@ -37,7 +37,7 @@
   "media-check": [
     "sh",
     "-ec",
-    "alembic upgrade head && kaede bootstrap && python -m scripts.verify_media"
+    "kaede scanner-status && alembic upgrade head && kaede bootstrap && python -m scripts.verify_media"
   ],
   "voice-check": [
     "python",
