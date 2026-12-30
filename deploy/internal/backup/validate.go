@@ -91,6 +91,38 @@ func checkObjects(input io.Reader) error {
 	return nil
 }
 
+func checkQueueInventory(data []byte, logical bool) error {
+	var inventory map[string]json.RawMessage
+	if json.Unmarshal(data, &inventory) != nil || inventory == nil {
+		return invalid
+	}
+	// Native snapshots used to store the bare stream map. Only new
+	// snapshots wrap it with a fingerprint. Logical copies verify DUMP.
+	if raw, ok := inventory["sha256"]; ok {
+		var digest string
+		if logical || len(inventory) != 2 || json.Unmarshal(raw, &digest) != nil ||
+			len(digest) != sha256.Size*2 || strings.Trim(digest, "0123456789abcdef") != "" {
+			return invalid
+		}
+		var streams map[string]json.RawMessage
+		if json.Unmarshal(inventory["streams"], &streams) != nil || streams == nil {
+			return invalid
+		}
+		inventory = streams
+	}
+	for key, raw := range inventory {
+		var row []json.RawMessage
+		var length *int64
+		var groups []json.RawMessage
+		if !strings.HasPrefix(key, "taskiq") || json.Unmarshal(raw, &row) != nil || len(row) != 2 ||
+			json.Unmarshal(row[0], &length) != nil || length == nil || *length < 0 ||
+			json.Unmarshal(row[1], &groups) != nil || groups == nil {
+			return invalid
+		}
+	}
+	return nil
+}
+
 func checkBroker(input io.Reader) error {
 	// archive/tar accepts clean EOF at a header boundary. Require the
 	// producer's complete two-block terminator even at such a boundary.
@@ -153,16 +185,8 @@ func checkBroker(input io.Reader) error {
 				return invalid
 			}
 			data, err := io.ReadAll(tr)
-			var queues map[string][]json.RawMessage
-			if err != nil || json.Unmarshal(data, &queues) != nil || queues == nil {
+			if err != nil || checkQueueInventory(data, logical) != nil {
 				return invalid
-			}
-			for _, row := range queues {
-				var length int64
-				var groups []json.RawMessage
-				if len(row) != 2 || json.Unmarshal(row[0], &length) != nil || length < 0 || json.Unmarshal(row[1], &groups) != nil || groups == nil {
-					return invalid
-				}
 			}
 		case "dump-summary.dfs", "dump.rdb":
 		default:

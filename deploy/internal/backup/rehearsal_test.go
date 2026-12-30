@@ -361,6 +361,14 @@ assert r.xpending(key, "taskiq")["pending"] == 1
 	if changed == proof {
 		t.Fatal("cutover accepted a replacement job with the same pending count")
 	}
+	// Count-only archives can still be restored. A new snapshot must also
+	// match the saved fingerprint even if all those counts are correct.
+	const counts = `{"taskiq:role:test":[1,[["taskiq",1]]]}`
+	checked(drill.transfer("check-broker", strings.NewReader(counts), nil))
+	wrong := `{"streams":` + counts + `,"sha256":"` + strings.Repeat("0", 64) + `"}`
+	if drill.transfer("check-broker", strings.NewReader(wrong), nil) == nil {
+		t.Fatal("restore accepted the wrong source queue fingerprint")
+	}
 	const verifySecrets = `
 import asyncio, base64
 from app.core.settings import get_settings

@@ -1950,8 +1950,12 @@ deleted rows, unfinished uploads and generated previews.
 Restore needs a nonexistent installation directory and private, encrypted
 scratch storage on its parent filesystem large enough for the decrypted
 components. It uses new volumes, verifies the original domain and keys,
-checks stored evidence, reads objects back and compares pending queue counts.
-The restored services stay isolated.
+checks stored evidence and reads objects back. New bundled Dragonfly backups
+record a fingerprint of queued jobs, delivery cursors and pending claims.
+Restore checks it against the recovered streams before continuing. Older
+bundled archives retain their original queue count checks. Use an installer
+that supports the new fingerprint when restoring new archives. The restored
+services stay isolated.
 
 To replace bundled service credentials, add `--rotate-bundled-credentials`
 to the restore command for a fresh destination. It generates PostgreSQL

@@ -8,6 +8,7 @@ import (
 	"encoding/binary"
 	"io"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -100,6 +101,26 @@ func TestPostgresDump(t *testing.T) {
 	defer f.Close()
 	if err = checkDump(f); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestQueueInventory(t *testing.T) {
+	const counts = `{"taskiq":[2,[["taskiq",1]]]}`
+	current := `{"streams":` + counts + `,"sha256":"` + strings.Repeat("a", 64) + `"}`
+	if checkQueueInventory([]byte(current), false) != nil || checkQueueInventory([]byte(counts), false) != nil ||
+		checkQueueInventory([]byte(counts), true) != nil || checkQueueInventory([]byte(current), true) == nil {
+		t.Fatal("incorrect native or logical queue format")
+	}
+	for _, bad := range []string{
+		strings.Replace(current, counts, "null", 1),
+		strings.Replace(current, "aaaa", "zzzz", 1),
+		strings.Replace(current, "aaaa", "", 1),
+		strings.Replace(current, "[2,", "[null,", 1),
+		`{"streams":{}}`,
+	} {
+		if checkQueueInventory([]byte(bad), false) == nil {
+			t.Fatal("accepted incomplete queue inventory", bad)
+		}
 	}
 }
 

@@ -295,6 +295,13 @@ def queue_proof(redis, proof):
             require(pending == group["pending"])
 
 
+def queue_digest(url):
+    proof = hashlib.sha256()
+    with Redis.from_url(url) as client:
+        queue_proof(client, proof)
+    return proof.hexdigest()
+
+
 def broker_identity(client):
     server = client.info("server")
     replication = client.info("replication")
@@ -433,13 +440,19 @@ def broker():
     if mode in {"check-broker", "restore-broker"}:
         require(re.fullmatch(r"redis://:[A-Za-z0-9_-]+@dragonfly:6379/0", url))
         expected = None if mode == "restore-broker" else json.load(source)
+        # Older native archives carry only the taskiq stream counts.
+        digest = None
+        if expected is not None and "sha256" in expected:
+            digest = expected["sha256"]
+            require(re.fullmatch("[0-9a-f]{64}", digest))
+            expected = expected["streams"]
         for _ in range(60):
             try:
                 if redis.ping():
                     if mode == "restore-broker":
                         break
                     if json.loads(json.dumps(queues(redis))) == expected:
-                        return
+                        break
             except Exception:
                 pass
             time.sleep(1)
@@ -448,13 +461,17 @@ def broker():
         if mode == "restore-broker":
             with Redis.from_url(url) as client:
                 expected = import_broker(client, source)
-        require(json.loads(json.dumps(queues(redis))) == expected)
+            require(json.loads(json.dumps(queues(redis))) == expected)
+        elif digest is not None:
+            require(queue_digest(url) == digest)
         return
+    digest = queue_digest(url)
     require(redis.save())
+    require(queue_digest(url) == digest)
     files = sorted(p for p in root.iterdir() if pattern.fullmatch(p.name))
     require(any(f.name in {"dump-summary.dfs", "dump.rdb"} for f in files))
     with tarfile.open(fileobj=output, mode="w|") as archive:
-        payload = json.dumps(queues(redis)).encode()
+        payload = json.dumps({"streams": queues(redis), "sha256": digest}).encode()
         header = tarfile.TarInfo("queues.json")
         header.size = len(payload)
         archive.addfile(header, io.BytesIO(payload))
