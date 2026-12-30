@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
@@ -156,6 +157,9 @@ func Import(ctx context.Context, dir, version, mirrors string, opts Options) (*r
 	if verify && docker || !verify && docker == (mirrors != "") {
 		return nil, errors.New("choose --verify-only, --docker or --mirrors")
 	}
+	if target := os.Getenv("DOCKER_CONTEXT"); docker && (os.Getenv("DOCKER_HOST") != "" || target != "" && target != "default") {
+		return nil, errors.New("Community uses the default Docker context, unset DOCKER_HOST and DOCKER_CONTEXT before importing")
+	}
 	if mirrors != "" {
 		if err := release.Independent(mirrors, dir); err != nil {
 			return nil, errors.New("supply operator-controlled --mirrors outside the bundle")
@@ -220,7 +224,7 @@ func push(ctx context.Context, dir, role, tag, digest string) error {
 func (l *layout) load(ctx context.Context, tag, pin string) error {
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "docker", "image", "load", "--quiet")
+	cmd := compose.DockerCommand(ctx, "image", "load", "--quiet")
 	w, err := cmd.StdinPipe()
 	if err != nil {
 		return err
@@ -233,7 +237,7 @@ func (l *layout) load(ctx context.Context, tag, pin string) error {
 	if cmd.Wait() != nil || err != nil {
 		return errors.New("Docker could not load the OCI archive, use the containerd image store or a registry mirror")
 	}
-	if exec.CommandContext(ctx, "docker", "image", "inspect", pin).Run() != nil {
+	if compose.DockerCommand(ctx, "image", "inspect", pin).Run() != nil {
 		return errors.New("Docker did not retain the signed digest, use the containerd image store or a registry mirror")
 	}
 	return nil

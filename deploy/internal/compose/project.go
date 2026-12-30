@@ -317,12 +317,14 @@ func readFile(path string) ([]byte, error) {
 // or a remote daemon address. Keep raw Docker output out of diagnostics.
 func (p *Project) Command(ctx context.Context, args ...string) *exec.Cmd {
 	base := []string{"compose", "--env-file", os.DevNull, "--project-name", p.Name, "--file", p.File}
-	cmd := exec.CommandContext(ctx, "docker", append(base, args...)...)
+	cmd := DockerCommand(ctx, append(base, args...)...)
 	cmd.Dir = filepath.Dir(p.File)
-	cmd.Env = composeEnvironment()
 	return cmd
 }
 
-func composeEnvironment() []string {
-	return []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "COMPOSE_DISABLE_ENV_FILE=1", "DOCKER_CONTEXT=default"}
+// DockerCommand targets the same local image store for import and rollout.
+func DockerCommand(ctx context.Context, args ...string) *exec.Cmd {
+	cmd := exec.CommandContext(ctx, "docker", args...)
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + os.Getenv("HOME"), "COMPOSE_DISABLE_ENV_FILE=1", "DOCKER_CONTEXT=default"}
+	return cmd
 }

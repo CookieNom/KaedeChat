@@ -28,7 +28,7 @@ func (o *options) images() *cobra.Command {
 			c.Use = "import"
 			c.Short = "Verify a bundle and load Docker or copy into an explicit registry mirror"
 			flags.BoolVar(&opts.VerifyOnly, "verify-only", false, "validate selected assets and images without changing Docker or a registry")
-			flags.BoolVar(&opts.Docker, "docker", false, "load the local Docker containerd image store")
+			flags.BoolVar(&opts.Docker, "docker", false, "load the containerd image store in the default Docker context")
 		}
 		c.RunE = func(cmd *cobra.Command, _ []string) error {
 			if bundle == "" || version == "" {
@@ -46,7 +46,7 @@ func (o *options) images() *cobra.Command {
 				m, err = distribution.Export(cmd.Context(), manifest, bundle, version, mirrors, opts)
 			} else {
 				if !opts.VerifyOnly && !o.yes {
-					return errors.New("use --verify-only or review your Docker context or mirror destinations and confirm with --yes")
+					return errors.New("use --verify-only or review the default Docker context or mirror destinations and confirm with --yes")
 				}
 				if !opts.VerifyOnly {
 					action = "imported"

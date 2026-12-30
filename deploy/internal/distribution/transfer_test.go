@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
@@ -77,5 +78,46 @@ func TestVerifyBeforeImport(t *testing.T) {
 	}
 	if _, err := os.Lstat(os.Getenv("MARK")); !os.IsNotExist(err) {
 		t.Fatal("registry changed during validation")
+	}
+}
+
+func TestDockerImportDestination(t *testing.T) {
+	for _, key := range []string{"DOCKER_HOST", "DOCKER_CONTEXT"} {
+		t.Run(key, func(t *testing.T) {
+			t.Setenv("DOCKER_HOST", "")
+			t.Setenv("DOCKER_CONTEXT", "default")
+			t.Setenv(key, "other")
+			_, err := Import(t.Context(), t.TempDir(), "1.0.0", "", Options{Docker: true, Policy: release.Policy{TrustedRoot: "root.json"}})
+			if err == nil || !strings.Contains(err.Error(), "default Docker context") {
+				t.Fatal("unexpected import destination", err)
+			}
+		})
+	}
+}
+
+// Run only with the disposable, network-isolated engine in offline-images.sh.
+func TestDockerOfflineLoad(t *testing.T) {
+	dir := os.Getenv("KAEDE_TEST_OCI_LAYOUT")
+	if dir == "" {
+		t.Skip("requires isolated Docker with the containerd image store")
+	}
+	root, err := compose.DockerCommand(t.Context(), "info", "--format", "{{.DockerRootDir}}").Output()
+	if err != nil || strings.TrimSpace(string(root)) != filepath.Join(filepath.Dir(dir), "data") {
+		t.Fatal("expected a dedicated offline Docker engine")
+	}
+	ref := os.Getenv("KAEDE_TEST_OCI_REF")
+	repo, digest := canonical(ref)
+	l, err := verifyLayout(dir, digest, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := l.load(t.Context(), repo+":kaede-"+digest[7:], repo+"@"+digest); err != nil {
+		t.Fatal(err)
+	}
+	// Compose receives the original tag@digest, not the importer's temporary tag.
+	p := compose.Project{Name: "kaede-offline", File: filepath.Join(t.TempDir(), "compose.yaml")}
+	write(t, p.File, []byte("services:\n  garage:\n    network_mode: none\n    image: "+ref+"\n"))
+	if out, err := p.Command(t.Context(), "create", "--pull", "never").CombinedOutput(); err != nil {
+		t.Fatalf("offline Compose create: %v %s", err, out)
 	}
 }

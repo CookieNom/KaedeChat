@@ -979,8 +979,9 @@ Verification checks asset signatures, hashes and all image layers for
 Linux amd64 and arm64 before any import. Review the destination and
 replace `--verify-only` with one of the following options.
 
-- For Community use `--docker --yes` with the intended Docker context
-  and containerd image store. The importer requires Docker to retain
+- For Community use `--docker --yes` with the default Docker context
+  and containerd image store. Unset `DOCKER_HOST` and `DOCKER_CONTEXT`
+  before import. The importer requires Docker to retain
   the signed index digest.
 - For an internal registry use `--mirrors /etc/kaede/mirrors.json --yes`
   with ORAS and scoped write access. Supply a separate JSON object mapping

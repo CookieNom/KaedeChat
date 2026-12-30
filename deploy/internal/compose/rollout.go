@@ -35,8 +35,7 @@ func Installed(path string, d config.Deployment) (*Project, error) {
 func CheckVersion(ctx context.Context) error {
 	op, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
-	cmd := exec.CommandContext(op, "docker", "compose", "version", "--short")
-	cmd.Env = composeEnvironment()
+	cmd := DockerCommand(op, "compose", "version", "--short")
 	raw, err := cmd.Output()
 	if err != nil {
 		return errors.Join(config.ErrPreflight, errors.New("Docker Compose 2.30.0 or newer required, check docker compose version --short"))
@@ -117,8 +116,7 @@ func (p *Project) prepareImages(ctx context.Context) error {
 		defer cancel()
 		var unavailable []string
 		for _, ref := range keys(images) {
-			cmd := exec.CommandContext(op, "docker", "image", "inspect", "--format", "{{.Id}}", ref)
-			cmd.Env = composeEnvironment()
+			cmd := DockerCommand(op, "image", "inspect", "--format", "{{.Id}}", ref)
 			if cmd.Run() != nil {
 				_, digest, _ := strings.Cut(ref, "@")
 				unavailable = append(unavailable, digest)
@@ -242,8 +240,7 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment)
 	if correcting {
 		// Older installers rewrote the checkpoint on every retry, even
 		// after volumes had been created. Never repurpose those volumes.
-		cmd := exec.CommandContext(ctx, "docker", "volume", "ls", "--quiet", "--filter", "label=com.docker.compose.project="+p.Name)
-		cmd.Env = p.Command(ctx).Env
+		cmd := DockerCommand(ctx, "volume", "ls", "--quiet", "--filter", "label=com.docker.compose.project="+p.Name)
 		out, err := cmd.Output()
 		if err != nil || len(out) != 0 {
 			return errors.New("cannot correct initial preflight without confirming the Compose project has no volumes")
