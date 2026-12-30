@@ -45,7 +45,7 @@ from app.db.models import (
 from app.federation.client import signed_request
 from app.federation.link import FederationLinkError, send_link_batch
 from app.federation.network import decode_federation_response_json, ensure_peer
-from app.federation.schemas import DMOpenFederationRequest, RelationshipEventContent
+from app.federation.schemas import DMOpenFederationRequest, InboxResult, RelationshipEventContent
 from app.federation.security import lock_block_policy_shared, matching_block
 from app.federation.storage import reconcile_federation_storage_usage
 
@@ -166,6 +166,38 @@ def due_ordered_prefix(
             break
         selected.append(row)
     return selected
+
+
+def ordered_inbox_results(response: object, rows: list[FederationOutbox]) -> dict[str, InboxResult]:
+    """Both transports return an ordered prefix ending at the first retry."""
+    invalid = "peer returned an invalid inbox response"
+    raw = response.get("results") if isinstance(response, dict) else None
+    if not isinstance(raw, list) or not 0 < len(raw) <= len(rows):
+        raise ValueError(invalid)
+    results: dict[str, InboxResult] = {}
+    for index, item in enumerate(raw):
+        try:
+            result = InboxResult.model_validate(item)
+        except ValidationError:
+            # Validation errors can include peer data. Only store the fixed diagnostic.
+            raise ValueError(invalid) from None
+        if result.event_id != rows[index].event_id:
+            raise ValueError(invalid)
+        # Peer diagnostics must never act as local policy or transport state.
+        if result.code and (
+            result.code.startswith(POLICY_HELD_OUTBOX_PREFIX)
+            or result.code in TRANSPORT_FAILURES
+            or not result.code.isprintable()
+        ):
+            raise ValueError(invalid)
+        results[result.event_id] = result
+        if result.status == "retry":
+            if index != len(raw) - 1:
+                raise ValueError(invalid)
+            return results
+    if len(raw) != len(rows):
+        raise ValueError(invalid)
+    return results
 
 
 def group_state_rejection_is_upgrade_retryable(
@@ -554,16 +586,7 @@ async def drain_destination(
                 )
                 response.raise_for_status()
                 response_payload = decode_federation_response_json(response)
-            if not isinstance(response_payload, dict):
-                raise ValueError("peer returned an invalid inbox response")
-            raw_results = response_payload.get("results")
-            if not isinstance(raw_results, list):
-                raise ValueError("peer returned an invalid inbox response")
-            results = {
-                str(item["event_id"]): item
-                for item in raw_results
-                if isinstance(item, dict) and "event_id" in item
-            }
+            results = ordered_inbox_results(response_payload, rows)
         except (httpx.HTTPError, ValueError, RuntimeError) as exc:
             await increment_metric(redis, "federation_delivery_failures")
             if isinstance(exc, httpx.HTTPStatusError) and exc.response.status_code == 429:
@@ -600,7 +623,8 @@ async def drain_destination(
                 row.next_retry_at = retry_barrier
                 row.last_error = None
                 continue
-            status = result.get("status") if result else None
+            status = result.status if result else None
+            peer_code = result.code if result else None
             if status in {"accepted", "duplicate"}:
                 row.status = "delivered"
                 row.last_error = None
@@ -616,7 +640,7 @@ async def drain_destination(
             elif status == "rejected":
                 await increment_metric(redis, "federation_delivery_failures")
                 event = by_ref.get((row.event_origin_domain, row.event_id))
-                rejection_code = str((result or {}).get("code") or "peer rejected event")[:500]
+                rejection_code = (peer_code or "peer rejected event")[:500]
                 if retry_rejected_durable_event(event, row, rejection_code, now):
                     # A peer can reject this event while running an older
                     # protocol build or while a recoverable tombstone quota is
@@ -659,7 +683,7 @@ async def drain_destination(
                 await increment_metric(redis, "federation_delivery_failures")
                 row.attempts += 1
                 row.status = "retry"
-                code = str((result or {}).get("code") or "missing result")[:500]
+                code = (peer_code or "missing result")[:500]
                 # A reachable replica has started a sync. Back off from the
                 # first sync attempt, independently of the preceding outage.
                 if status == "retry" and code == "KAED_FED_RESYNC_RETRY" and row.last_error != code:

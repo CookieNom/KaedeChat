@@ -894,6 +894,23 @@ def test_delivery_due_batch_stops_at_an_earlier_retry_barrier() -> None:
     assert due_ordered_prefix(rows[1:], now, peer_active=True) == []
 
 
+def test_inbox_acknowledgements_require_an_ordered_prefix() -> None:
+    rows = [FederationOutbox(event_id=key) for key in ("first", "second")]
+    first = {"event_id": "first", "status": "accepted"}
+    second = {"event_id": "second", "status": "duplicate"}
+    for results in (
+        [second, first],
+        [first, first],
+        [first],
+        [first, {**second, "status": []}],
+        [first, {**second, "status": "retry", "code": "held by local federation block: suspend"}],
+        [first, {**second, "status": "retry", "code": "peer discovery failed"}],
+        [first, {**second, "status": "rejected", "code": "bad\x00code"}],
+    ):
+        with pytest.raises(ValueError, match="^peer returned an invalid inbox response$"):
+            federation_delivery.ordered_inbox_results({"results": results}, rows)
+
+
 @pytest.mark.asyncio
 async def test_peer_return_and_guild_resync_release_ordered_dm(
     postgres_schema, monkeypatch: pytest.MonkeyPatch
@@ -967,12 +984,27 @@ async def test_peer_return_and_guild_resync_release_ordered_dm(
         guild.next_retry_at = dm.next_retry_at = now
         await session.commit()
 
+    # Neither transport processes a suffix after retry. A contradictory
+    # acknowledgement must not release the DM or count it as delivered.
     send.return_value = {
         "results": [
-            {"event_id": "guild", "status": "duplicate"},
+            {"event_id": "guild", "status": "retry"},
             {"event_id": "dm", "status": "accepted"},
         ]
     }
+    assert await drain_destination(maker, settings(), peer, wake_next=wake_next) == 0
+    wake_next.assert_not_awaited()
+    async with maker() as session:
+        guild, dm = await session.scalars(select(FederationOutbox).order_by(FederationOutbox.id))
+        assert guild.status == dm.status == "retry"
+        assert guild.last_error == dm.last_error == "peer returned an invalid inbox response"
+        guild.next_retry_at = dm.next_retry_at = now
+        await session.commit()
+
+    send.side_effect = [
+        {"results": [{"event_id": "guild", "status": "duplicate"}]},
+        {"results": [{"event_id": "dm", "status": "accepted"}]},
+    ]
     monkeypatch.setattr(federation_delivery, "MAX_BATCH_EVENTS", 1)
     assert (
         await drain_destination(maker, settings(), peer, check_recovery=True, wake_next=wake_next)
