@@ -77,6 +77,24 @@ func (f targetFlags) images(ctx context.Context) (map[string]string, error) {
 	return m.Images, nil
 }
 
+func (f targetFlags) deploymentImages(ctx context.Context, path string, before *config.Deployment, persist bool) (map[string]string, error) {
+	if f.local != "" {
+		return f.images(ctx)
+	}
+	m, err := f.signedRelease(ctx)
+	if err != nil {
+		return nil, err
+	}
+	var installed string
+	if before != nil {
+		installed = before.Version
+	}
+	if err := release.CheckDeployment(path, installed, m, persist); err != nil {
+		return nil, err
+	}
+	return m.Images, nil
+}
+
 func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, error) {
 	if f.manifest == "" || f.version == "" {
 		return nil, errors.New("select --release and --server-version or a local rehearsal with --local-images")
@@ -180,11 +198,11 @@ func (o *options) preview(ctx context.Context, f targetFlags) (overview, error) 
 		return overview{Profile: d.Profile, Revision: d.Revision, Services: services, Live: true}, e
 	}
 	f.publicTLS = f.publicTLS || s.Config.PublicTLS
-	images, err := f.images(ctx)
+	before, oldSettings, err := o.previousSettings(&f, s)
 	if err != nil {
 		return plan, err
 	}
-	before, oldSettings, err := o.previousSettings(&f, s)
+	images, err := f.deploymentImages(ctx, o.path, before, false)
 	if err != nil {
 		return plan, err
 	}

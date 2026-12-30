@@ -28,7 +28,7 @@ func (o *options) cutover() *cobra.Command {
 			if (d.Profile == "production") != (f.cluster != "") {
 				return errors.New("use --cluster only for the restored Production namespace")
 			}
-			images, err := f.images(ctx)
+			images, err := f.deploymentImages(ctx, o.path, &d, true)
 			if err != nil {
 				return err
 			}

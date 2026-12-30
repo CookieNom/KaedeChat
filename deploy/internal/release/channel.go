@@ -154,6 +154,20 @@ func Observe(configPath, installed string, m *Manifest) error {
 	return observe(configPath, installed, m, forwardChannel, true)
 }
 
+// CheckDeployment applies saved withdrawals even when the signed files came
+// from an offline cache. Only the already selected version may run below the
+// update floor, for example after a rollback. Persist under the installation lock.
+func CheckDeployment(path, installed string, m *Manifest, persist bool) error {
+	mode := forwardChannel
+	if installed != "" {
+		if installed != m.Version {
+			return errors.New("use upgrade or rollback to change the installed version")
+		}
+		mode = resumeChannel
+	}
+	return observe(path, m.Version, m, mode, persist)
+}
+
 // TransitionPin binds both verified manifests and their signed channels in
 // order. Neither a replacement under the same tag nor a different direction
 // can use an interrupted switch's approval.

@@ -25,11 +25,11 @@ func (o *options) deploy() *cobra.Command {
 		}
 		return config.WithSnapshot(o.path, func(s *config.Snapshot) error {
 			f.publicTLS = f.publicTLS || s.Config.PublicTLS
-			images, err := f.images(cmd.Context())
+			before, oldSettings, err := o.previousSettings(&f, s)
 			if err != nil {
 				return err
 			}
-			before, oldSettings, err := o.previousSettings(&f, s)
+			images, err := f.deploymentImages(cmd.Context(), o.path, before, true)
 			if err != nil {
 				return err
 			}

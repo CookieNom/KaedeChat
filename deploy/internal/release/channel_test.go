@@ -63,6 +63,12 @@ func TestChannelPersistsFloorAndRevocations(t *testing.T) {
 	if err := ObserveTransition(path, &installed, &prior, true, policy); err != nil {
 		t.Fatal(err)
 	}
+	if err := CheckDeployment(path, prior.Version, &prior, true); err != nil {
+		t.Fatalf("trusted rollback cannot be reconfigured: %v", err)
+	}
+	if CheckDeployment(path, "", &prior, false) == nil || CheckDeployment(path, installed.Version, &prior, true) == nil {
+		t.Fatal("accepted older release without an installed rollback")
+	}
 	if check(installed) == nil {
 		t.Fatal("rollback lowered the channel floor")
 	}
@@ -150,6 +156,13 @@ func TestLeaveWithdrawnRelease(t *testing.T) {
 	}
 	if !source.Withdrawn(source.Revoked) {
 		t.Fatal("lost saved withdrawals")
+	}
+	preview := makeRelease("1.3.0")
+	if err := CheckDeployment(path, "", &preview, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := Observe(path, prior.Version, &next); err != nil {
+		t.Fatalf("deployment preview advanced the channel floor: %v", err)
 	}
 	bad := makeRelease("1.1.0")
 	if ObserveTransition(path, &next, &bad, true, policy) == nil || Transition(&next, &bad, true) == nil {
