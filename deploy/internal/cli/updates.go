@@ -110,6 +110,11 @@ func (u updateOptions) validate() error {
 			return errors.New("use absolute paths for update checks")
 		}
 	}
+	if u.mirror != "" {
+		if err := release.IndependentMirrors(u.target.mirrors, u.mirror); err != nil {
+			return err
+		}
+	}
 	if u.mirror != "" && u.target.trustedRoot != "" {
 		if err := release.Independent(u.target.trustedRoot, u.mirror); err != nil {
 			return err
@@ -311,6 +316,13 @@ func (o *options) checkUpdates(cmd *cobra.Command, u updateOptions) error {
 		block = errors.New("bundled capacity reporters require a supervised maintenance upgrade")
 		notice.Maintenance = "required"
 		notice.Reasons = []string{"infrastructure"}
+	}
+	if block == nil {
+		block = release.Remap(u.target.mirrors, old, next)
+		if block != nil {
+			notice.Maintenance = "unknown"
+			notice.Reasons = []string{"unverified"}
+		}
 	}
 	if block == nil {
 		// Check before invoking a backup hook. The transition itself

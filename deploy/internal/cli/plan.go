@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"slices"
 	"sort"
 	"strings"
@@ -79,6 +80,9 @@ func (f targetFlags) images(ctx context.Context) (map[string]string, error) {
 func (f targetFlags) signedRelease(ctx context.Context) (*release.Manifest, error) {
 	if f.manifest == "" || f.version == "" {
 		return nil, errors.New("select --release and --server-version or a local rehearsal with --local-images")
+	}
+	if err := release.IndependentMirrors(f.mirrors, filepath.Dir(f.manifest)); err != nil {
+		return nil, err
 	}
 	m, err := release.Verify(ctx, f.manifest, f.version, release.Policy{Installer: installerVersion, TrustedRoot: f.trustedRoot})
 	if err != nil {

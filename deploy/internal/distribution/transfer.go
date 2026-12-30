@@ -113,6 +113,9 @@ func Export(ctx context.Context, manifest, dir, version, mirrors string, opts Op
 	if filepath.Base(manifest) != "release.json" {
 		return nil, errors.New("select release.json")
 	}
+	if err := release.IndependentMirrors(mirrors, filepath.Dir(manifest)); err != nil {
+		return nil, err
+	}
 	dir = filepath.Clean(dir)
 	if _, err := os.Lstat(dir); !os.IsNotExist(err) {
 		return nil, errors.New("select a new bundle directory")
@@ -160,10 +163,8 @@ func Import(ctx context.Context, dir, version, mirrors string, opts Options) (*r
 	if target := os.Getenv("DOCKER_CONTEXT"); docker && (os.Getenv("DOCKER_HOST") != "" || target != "" && target != "default") {
 		return nil, errors.New("Community uses the default Docker context, unset DOCKER_HOST and DOCKER_CONTEXT before importing")
 	}
-	if mirrors != "" {
-		if err := release.Independent(mirrors, dir); err != nil {
-			return nil, errors.New("supply operator-controlled --mirrors outside the bundle")
-		}
+	if err := release.IndependentMirrors(mirrors, dir); err != nil {
+		return nil, err
 	}
 	m, err := assets(ctx, dir, dir, version, opts)
 	if err != nil {

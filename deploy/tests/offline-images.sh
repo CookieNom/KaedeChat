@@ -6,6 +6,7 @@ work=$(mktemp -d "$RUNNER_TEMP/offline.XXXXXXXX")
 export KAEDE_TEST_OCI_REF KAEDE_TEST_OCI_LAYOUT="$work/image"
 KAEDE_TEST_OCI_REF=$(jq -er .garage server-images.json)
 oras cp --to-oci-layout "docker.io/${KAEDE_TEST_OCI_REF%%:*}@${KAEDE_TEST_OCI_REF##*@}" "$work/image:kaede"
+bash tests/offline-mirror.sh
 
 echo '{"features":{"containerd-snapshotter":true}}' > "$work/daemon.json"
 sudo unshare --net dockerd --config-file="$work/daemon.json" \

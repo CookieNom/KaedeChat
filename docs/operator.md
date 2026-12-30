@@ -993,6 +993,8 @@ replace `--verify-only` with one of the following options.
 Run `plan` and `deploy` with the same `--trusted-root`, version and
 `--release "server-v$VERSION/release.json"`. For a registry also pass
 the same `--mirrors` file and configure pull access on every host.
+Keep the map outside both release directories and the offline channel
+directory so a transfer cannot supply its own registry destinations.
 Keep those flags for upgrades, rollback and update checks. A failed
 transfer can leave a partial cache. Resolve the reported error and
 repeat the import before changing any workloads.

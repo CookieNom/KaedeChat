@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"path/filepath"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
@@ -37,6 +38,9 @@ func (o *options) transition(rollback bool) *cobra.Command {
 		}
 		if !maintenance && recipient != "" {
 			return errors.New("--recipient requires --maintenance")
+		}
+		if err := release.IndependentMirrors(f.mirrors, filepath.Dir(from), filepath.Dir(f.manifest)); err != nil {
+			return err
 		}
 		ctx := cmd.Context()
 		return config.WithSnapshot(o.path, func(s *config.Snapshot) error {

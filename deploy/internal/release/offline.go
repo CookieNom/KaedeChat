@@ -38,6 +38,20 @@ func Independent(path, dir string) error {
 	return nil
 }
 
+// IndependentMirrors keeps the registry destination under operator control,
+// including when an upgrade reads two different release directories.
+func IndependentMirrors(path string, dirs ...string) error {
+	if path == "" {
+		return nil
+	}
+	for _, dir := range dirs {
+		if err := Independent(path, dir); err != nil {
+			return errors.New("supply an operator-controlled --mirrors file outside the release and channel directories")
+		}
+	}
+	return nil
+}
+
 var repository = regexp.MustCompile(`^([a-z0-9]([a-z0-9-]*[a-z0-9])?)(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?(/[a-z0-9]+([._-][a-z0-9]+)*)+$`)
 
 // Remap changes repositories only after verifying signatures and transition

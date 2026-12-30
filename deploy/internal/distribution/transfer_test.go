@@ -8,7 +8,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 
@@ -16,8 +18,11 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
-func TestVerifyBeforeImport(t *testing.T) {
+func testBundle(t *testing.T, garage string) (string, string, string, Options) {
+	t.Helper()
 	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("DOCKER_CONFIG", dir)
 	bundle := filepath.Join(dir, "release")
 	trust := filepath.Join(dir, "root.json")
 	mirrors := filepath.Join(dir, "mirrors.json")
@@ -32,13 +37,27 @@ func TestVerifyBeforeImport(t *testing.T) {
 	m := release.Manifest{Format: 1, Version: version, Source: strings.Repeat("a", 40), MinimumInstaller: version, MinimumUpgrade: version,
 		MigrationSHA256: digest, SettingsSHA256: digest, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest, "pulumi-cli": digest},
 		Images: map[string]string{"backend": "ghcr.io/app/backend@" + pin, "frontend": "ghcr.io/app/frontend@" + pin}}
+	if garage != "" {
+		oras, err := exec.LookPath("oras")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = os.Symlink(oras, filepath.Join(dir, "oras")); err != nil {
+			t.Fatal(err)
+		}
+		m.Images["garage"] = os.Getenv("KAEDE_TEST_OCI_REF")
+		_, digest := canonical(m.Images["garage"])
+		cmd := exec.Command(oras, "cp", "--from-oci-layout", "--to-oci-layout", garage+"@"+digest, filepath.Join(bundle, "images", "garage")+":kaede")
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("copy Garage: %v %s", err, out)
+		}
+	}
 	raw, _ := json.Marshal(m)
 	channel, _ := json.Marshal(map[string]any{"format": 1, "source": m.Source, "version": version, "manifest_sha256": hash(raw), "revoked": []string{}})
 	for name, data := range map[string][]byte{"release.json": raw, "channel.json": channel, "migrations.json": body, "kaede.schema.json": body, "SHA256SUMS": body} {
 		write(t, filepath.Join(bundle, name), data)
 		write(t, filepath.Join(bundle, name+".sigstore.json"), []byte("signed"))
 	}
-	// Restrict PATH to these test doubles so the test can never publish.
 	t.Setenv("PATH", dir)
 	t.Setenv("ROOT", trust)
 	t.Setenv("MARK", filepath.Join(dir, "write-attempt"))
@@ -46,14 +65,22 @@ func TestVerifyBeforeImport(t *testing.T) {
 		"cosign": `test "$1" = verify-blob && test "$2" = --bundle && test "$4" = --certificate-identity && test "$5" = "https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@refs/tags/server-v1.0.0" && test "$6" = --certificate-oidc-issuer && test "$8" = --trusted-root && test "$9" = "$ROOT" && test "$(/bin/cat "$3")" = signed`,
 		"oras":   `echo write >"$MARK"; exit 1`,
 	} {
+		if name == "oras" && garage != "" {
+			continue
+		}
 		if err := os.WriteFile(filepath.Join(dir, name), []byte("#!/bin/sh\n"+script+"\n"), 0700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	opts := Options{Policy: release.Policy{Installer: version, TrustedRoot: trust}}
+	return bundle, mirrors, layer, opts
+}
+
+func TestVerifyBeforeImport(t *testing.T) {
+	bundle, mirrors, layer, opts := testBundle(t, "")
 	run := func(verify bool) error {
 		opts.VerifyOnly = verify
-		_, err := Import(context.Background(), bundle, version, mirrors, opts)
+		_, err := Import(context.Background(), bundle, opts.Policy.Installer, mirrors, opts)
 		return err
 	}
 	if err := run(true); err != nil {
@@ -119,5 +146,38 @@ func TestDockerOfflineLoad(t *testing.T) {
 	write(t, p.File, []byte("services:\n  garage:\n    network_mode: none\n    image: "+ref+"\n"))
 	if out, err := p.Command(t.Context(), "create", "--pull", "never").CombinedOutput(); err != nil {
 		t.Fatalf("offline Compose create: %v %s", err, out)
+	}
+}
+
+func TestOfflineMirror(t *testing.T) {
+	port := os.Getenv("KAEDE_TEST_REGISTRY_PORT")
+	if port == "" {
+		t.Skip("requires disposable loopback registry")
+	}
+	n, err := strconv.ParseUint(port, 10, 16)
+	if err != nil || n == 0 || os.Getenv("KAEDE_TEST_OCI_LAYOUT") == "" {
+		t.Fatal("invalid mirror fixture")
+	}
+	bundle, mirrors, _, opts := testBundle(t, os.Getenv("KAEDE_TEST_OCI_LAYOUT"))
+	host := "localhost:" + port + "/kaede/"
+	mapping, _ := json.Marshal(map[string]string{"backend": host + "backend", "frontend": host + "frontend", "garage": host + "garage"})
+	write(t, mirrors, mapping)
+	version := opts.Policy.Installer
+	m, err := Import(t.Context(), bundle, version, mirrors, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, suffix, _ := strings.Cut(os.Getenv("KAEDE_TEST_OCI_REF"), ":")
+	if m.Images["garage"] != host+"garage:"+suffix {
+		t.Fatal("lost upstream version or digest")
+	}
+	// Export resolves the mirrored images by digest, including both platforms.
+	dest := filepath.Join(t.TempDir(), "export")
+	if _, err := Export(t.Context(), filepath.Join(bundle, "release.json"), dest, version, mirrors, opts); err != nil {
+		t.Fatal(err)
+	}
+	opts.VerifyOnly = true
+	if _, err := Import(t.Context(), dest, version, "", opts); err != nil {
+		t.Fatal(err)
 	}
 }
