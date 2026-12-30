@@ -200,7 +200,7 @@ async def test_history_export_author_uses_strict_federation_profile_wire_shape(
         "history_channel_allowed",
         AsyncMock(return_value=True),
     )
-    monkeypatch.setattr(history_module, "render_poll_payload", AsyncMock(return_value=None))
+    monkeypatch.setattr(history_module, "poll_payloads_for_messages", AsyncMock(return_value={}))
 
     page = await history_module.history_export_page(
         session,
@@ -1643,6 +1643,61 @@ async def seed_interactive_history(postgres_schema, migrate_to):
     ):
         await postgres_schema.execute(text(statement), {"mid": mid, "created": created})
     return mid
+
+
+@pytest.mark.asyncio
+async def test_interactive_history_batches_polls_and_scopes_votes(postgres_schema, migrate_to):
+    from sqlalchemy import event, text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.chat.payloads import poll_payloads_for_messages
+    from app.db.models import User
+    from app.federation.guild_pages import Page, serve_page
+
+    from .test_settings import settings
+
+    mid = await seed_interactive_history(postgres_schema, migrate_to)
+    configured = settings(domain="home.example")
+    page = Page(42, 10, "home.example", 99, "reader.example", "latest", None, 50, "n" * 32)
+    queries = []
+
+    def count_polls(conn, cursor, statement, parameters, context, executemany):
+        if "FROM poll" in statement:
+            queries.append(statement)
+
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        channel = await session.get(Channel, (10, "home.example"))
+        channel.remote_history_reads = True
+        await session.flush()
+        event.listen(postgres_schema.sync_connection, "before_cursor_execute", count_polls)
+        plain = await serve_page(session, configured, page)
+        assert len(plain["messages"]) == 3
+        assert len(queries) == 1
+        for statement in (
+            """INSERT INTO polls (message_id,message_domain,question,expires_at)
+               SELECT id,origin_domain,'{"text":"Choose"}',now()+interval '1 day'
+               FROM messages WHERE id IN (:first,:second)""",
+            """INSERT INTO poll_answers (message_id,message_domain,answer_id,text)
+               SELECT message_id,message_domain,i,'choice' FROM polls, generate_series(1,2) i""",
+            """INSERT INTO poll_votes (message_id,message_domain,answer_id,user_id,user_domain)
+               VALUES (:first,'home.example',1,99,'reader.example'),
+                      (:second,'home.example',2,99,'reader.example')""",
+        ):
+            await session.execute(text(statement), {"first": mid, "second": mid + 1})
+        queries.clear()
+        mixed = await serve_page(session, configured, page)
+        assert len(queries) == 3
+        newest, second, first = mixed["messages"]
+        assert newest.get("poll") is None
+        for row, choice in [(first, 1), (second, 2)]:
+            assert row["poll"]["results"]["answer_counts"] == [
+                {"id": i, "count": int(i == choice), "me_voted": i == choice} for i in (1, 2)
+            ]
+
+        ref = (mid, "home.example")
+        other = User(id=99, origin_domain="other.example")
+        polls = await poll_payloads_for_messages(session, {ref}, viewer=other)
+        assert polls[ref]["results"]["answer_counts"][0] == {"id": 1, "count": 1, "me_voted": False}
 
 
 @pytest.mark.asyncio

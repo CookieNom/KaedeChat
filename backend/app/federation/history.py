@@ -26,7 +26,7 @@ from app.chat.message_references import (
     validate_channel_follow_message_fields,
     validate_message_reference_projection,
 )
-from app.chat.payloads import message_payload, render_poll_payload
+from app.chat.payloads import message_payload, poll_payloads_for_messages
 from app.chat.permissions import calculate_permissions
 from app.chat.poll_results import (
     POLL_RESULT_MESSAGE_TYPE,
@@ -821,6 +821,7 @@ async def history_export_page(
             select(Pin).where(tuple_(Pin.message_id, Pin.message_domain).in_(message_refs))
         ):
             pins_by_message[(pin.message_id, pin.message_domain)] = pin
+    polls = await poll_payloads_for_messages(session, set(message_refs[:limit]), viewer=None)
     rendered: list[dict[str, object]] = []
     rendered_bytes = 0
     for message in candidates[:limit]:
@@ -832,7 +833,7 @@ async def history_export_page(
             message,
             author,
             attachments_by_message.get(message_ref, []),
-            poll=await render_poll_payload(session, message),
+            poll=polls.get(message_ref),
             include_forward_source=True,
         )
         # History is a federation protocol, not a client response.  Keep both

@@ -16,7 +16,7 @@ from app.chat.channel_access import load_channel_access, lock_local_channel_muta
 from app.chat.e2ee import validate_message_encryption_policy
 from app.chat.forwarding import validate_forward_snapshot
 from app.chat.message_flags import MESSAGE_FLAG_IS_CROSSPOST
-from app.chat.payloads import message_payload, render_poll_payload, user_payload
+from app.chat.payloads import message_payload, poll_payloads_for_messages, user_payload
 from app.chat.permissions import calculate_permissions
 from app.chat.reaction_payloads import reaction_payloads_for_messages
 from app.core.channel_types import GUILD_MESSAGE_CHANNEL_TYPES
@@ -170,6 +170,7 @@ async def serve_page(session: AsyncSession, settings: Settings, page: Page) -> d
             rows.reverse()
     refs = {(m.id, m.origin_domain) for m in rows}
     attachments = await attachments_for_messages(session, refs)
+    polls = await poll_payloads_for_messages(session, refs, viewer=actor)
     reactions = await reaction_payloads_for_messages(session, refs, viewer=actor)
     authors = await users_by_ref(session, {(m.author_id, m.author_domain) for m in rows})
     messages: list[dict[str, object]] = []
@@ -181,7 +182,7 @@ async def serve_page(session: AsyncSession, settings: Settings, page: Page) -> d
             row,
             author,
             attachments.get((row.id, row.origin_domain), []),
-            poll=await render_poll_payload(session, row, viewer=actor),
+            poll=polls.get((row.id, row.origin_domain)),
             include_forward_source=True,
         )
         try:

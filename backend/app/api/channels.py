@@ -138,6 +138,7 @@ from app.chat.payloads import (
     dm_channel_payload,
     guild_payload,
     message_payload,
+    poll_payloads_for_messages,
     render_message_payload,
     render_poll_payload,
     rich_thread_member_payload,
@@ -3952,14 +3953,10 @@ async def list_messages(
             select(User).where(tuple_(User.id, User.origin_domain).in_(author_refs))
         )
         authors = {(user.id, user.origin_domain): user for user in users}
-    attachments = await attachments_for_messages(
-        session, {(item.id, item.origin_domain) for item in messages}
-    )
-    reaction_payloads = await reaction_payloads_for_messages(
-        session,
-        {(item.id, item.origin_domain) for item in messages},
-        viewer=auth.user,
-    )
+    refs = {(item.id, item.origin_domain) for item in messages}
+    attachments = await attachments_for_messages(session, refs)
+    polls = await poll_payloads_for_messages(session, refs, viewer=auth.user)
+    reaction_payloads = await reaction_payloads_for_messages(session, refs, viewer=auth.user)
     delivery_statuses = (
         await dm_delivery_statuses(session, settings, channel, messages)
         if access.guild is None
@@ -3974,7 +3971,7 @@ async def list_messages(
             item,
             authors.get((item.author_id, item.author_domain)),
             attachments.get((item.id, item.origin_domain), []),
-            poll=await render_poll_payload(session, item, viewer=auth.user),
+            poll=polls.get((item.id, item.origin_domain)),
         )
         source_starter_projection = parent_starter_ref == (item.id, item.origin_domain) and (
             item.channel_id,

@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import copy, deepcopy
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import false, func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.e2ee import channel_encryption_policy_payload
@@ -875,48 +875,68 @@ async def render_poll_payload(
     poll = await session.get(Poll, (message.id, message.origin_domain))
     if poll is None:
         return None
-    answers = list(
-        await session.scalars(
-            select(PollAnswer)
-            .where(
-                PollAnswer.message_id == message.id,
-                PollAnswer.message_domain == message.origin_domain,
-            )
-            .order_by(PollAnswer.answer_id)
-        )
+    ref = (message.id, message.origin_domain)
+    return (await _render_polls(session, {ref: poll}, viewer))[ref]
+
+
+async def poll_payloads_for_messages(
+    session: AsyncSession,
+    refs: set[tuple[int, str]],
+    *,
+    viewer: User | None,
+) -> dict[tuple[int, str], dict[str, object]]:
+    """Fetch polls once per page, including on pages without polls."""
+    if not refs:
+        return {}
+    polls = await session.scalars(
+        select(Poll).where(tuple_(Poll.message_id, Poll.message_domain).in_(refs))
     )
-    count_rows = (
-        await session.execute(
-            select(PollVote.answer_id, func.count())
-            .where(
-                PollVote.message_id == message.id,
-                PollVote.message_domain == message.origin_domain,
-            )
-            .group_by(PollVote.answer_id)
-        )
-    ).all()
-    counts: dict[int, int] = {
-        int(answer_id): int(vote_count) for answer_id, vote_count in count_rows
-    }
-    viewer_answers: set[int] = set()
-    if viewer is not None:
-        viewer_answers = set(
-            await session.scalars(
-                select(PollVote.answer_id).where(
-                    PollVote.message_id == message.id,
-                    PollVote.message_domain == message.origin_domain,
-                    PollVote.user_id == viewer.id,
-                    PollVote.user_domain == viewer.origin_domain,
-                )
-            )
-        )
+    return await _render_polls(
+        session, {(p.message_id, p.message_domain): p for p in polls}, viewer
+    )
+
+
+async def _render_polls(
+    session: AsyncSession, polls: dict[tuple[int, str], Poll], viewer: User | None
+) -> dict[tuple[int, str], dict[str, object]]:
+    if not polls:
+        return {}
+    refs = list(polls)
+    answers: dict[tuple[int, str], list[PollAnswer]] = {ref: [] for ref in refs}
+    for answer in await session.scalars(
+        select(PollAnswer)
+        .where(tuple_(PollAnswer.message_id, PollAnswer.message_domain).in_(refs))
+        .order_by(PollAnswer.answer_id)
+    ):
+        answers[(answer.message_id, answer.message_domain)].append(answer)
+
+    mine = (
+        (PollVote.user_id == viewer.id) & (PollVote.user_domain == viewer.origin_domain)
+        if viewer is not None
+        else false()
+    )
+    keys = (PollVote.message_id, PollVote.message_domain, PollVote.answer_id)
+    rows = await session.execute(
+        select(*keys, func.count(), func.count().filter(mine))
+        .where(tuple_(PollVote.message_id, PollVote.message_domain).in_(refs))
+        .group_by(*keys)
+    )
+    votes: dict[tuple[int, str], dict[int, tuple[int, bool]]] = {ref: {} for ref in refs}
+    for mid, domain, answer_id, count, voted in rows.all():
+        votes[(mid, domain)][answer_id] = (count, bool(voted))
+    return {ref: _poll_payload(poll, answers[ref], votes[ref]) for ref, poll in polls.items()}
+
+
+def _poll_payload(
+    poll: Poll, answers: list[PollAnswer], votes: dict[int, tuple[int, bool]]
+) -> dict[str, object]:
     results = {
         "is_finalized": poll.finalized_at is not None or poll.expires_at <= datetime.now(UTC),
         "answer_counts": [
             {
                 "id": answer.answer_id,
-                "count": int(counts.get(answer.answer_id, 0)),
-                "me_voted": answer.answer_id in viewer_answers,
+                "count": votes.get(answer.answer_id, (0, False))[0],
+                "me_voted": votes.get(answer.answer_id, (0, False))[1],
             }
             for answer in answers
         ],
