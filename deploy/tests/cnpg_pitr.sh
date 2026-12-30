@@ -116,7 +116,7 @@ k -n chat wait --for=condition=ContinuousArchiving cluster.postgresql.cnpg.io/ka
 # Both commits must be newer than the base backup, in archived WAL.
 sql -c 'INSERT INTO pitr_markers VALUES (1)'
 stamp=$(sql -c "SELECT to_char(clock_timestamp() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"')")
-sql -c 'INSERT INTO pitr_markers VALUES (2)'
+sql -c 'UPDATE pitr_markers SET id = 2 WHERE id = 1'
 wal=$(sql -c 'SELECT pg_walfile_name(pg_current_wal_insert_lsn())')
 sql -c 'SELECT pg_switch_wal()'
 [[ "$wal" =~ ^[0-9A-F]{24}$ ]]
@@ -126,6 +126,15 @@ for _ in {1..60}; do
     sleep 2
 done
 [[ "$archived" == "$wal" || "$archived" > "$wal" ]]
+test "$(sql -c 'SELECT array_agg(id ORDER BY id) FROM pitr_markers')" = '{2}'
+
+# Prove the archive is sufficient after losing the original database and disk.
+volume=$(k -n chat get pvc kaede-pg-1 -o jsonpath='{.spec.volumeName}')
+test -n "$volume"
+k delete namespace chat --timeout=180s
+k wait --for=delete "pv/$volume" --timeout=120s
+echo "Source database namespace and persistent volume removed"
+
 jq '. + {backend:"local",frontend:"local"}' deploy/server-images.json > "$w/pins"
 kaedectl backup plan-pitr --local-images "$w/pins" --namespace restore --object-store offsite \
     --storage-class local-path --size 2Gi --target-time "$stamp" --output json > "$w/recovery.json"
@@ -133,7 +142,6 @@ start=$SECONDS
 k create -f "$w/recovery.json"
 k -n restore wait --for=condition=Ready cluster.postgresql.cnpg.io/kaede-recovery --timeout=300s
 echo "Recovery ready after $((SECONDS-start)) seconds"
-test "$(sql -c 'SELECT array_agg(id ORDER BY id) FROM pitr_markers')" = '{1,2}'
 recovered=$(k -n restore exec kaede-recovery-1 -c postgres -- psql -XAt -d kaede \
     -c 'SELECT array_agg(id ORDER BY id),pg_is_in_recovery() FROM pitr_markers')
 test "$recovered" = '{1}|f'

@@ -325,10 +325,12 @@ KAEDE_TEST_BARMAN_RECOVERY=1 go test -count=1 -timeout=25m -run '^TestDisposable
 ```
 
 The test creates a disposable single-node k3d cluster with a private Garage
-bucket. It restores a scheduled Barman backup into a separate namespace with
-read-only bucket access, checks transactions on both sides of the requested
-time and runs `pg_amcheck`. All data stays on one host, so this drill does
-not test losing the host or accessing an external backup service.
+bucket. It overwrites a row after the target time, waits for WAL archiving
+and removes the source database namespace and volume. It then restores a
+scheduled Barman backup into a separate namespace with read-only bucket
+access, checks the original row and runs `pg_amcheck`. All data stays on one
+host, so this drill does not test losing the host or accessing an external
+backup service.
 
 ### CloudNativePG worker failure
 
