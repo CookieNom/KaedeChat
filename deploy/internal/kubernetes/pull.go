@@ -44,9 +44,13 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 				frontendChecked = true
 			}
 			command := []string{"/bin/sh", "-ec", ":"}
-			if role == "loki" {
+			switch role {
+			case "grafana":
+				// The distroless image does not include a shell.
+				command = []string{"/usr/share/grafana/bin/grafana", "--version"}
+			case "loki":
 				command = []string{"/usr/bin/loki", "-version"}
-			} else if role == "dragonfly" {
+			case "dragonfly":
 				// Recovery mounts the broker volume before capture but
 				// cannot start the broker until its snapshot is in place.
 				command = []string{"/usr/local/bin/dragonfly", "--version"}

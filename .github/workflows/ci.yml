@@ -861,7 +861,11 @@ jobs:
           export KAEDECTL_TEST_UID KAEDECTL_TEST_IMAGE=postgres:16.16-alpine
           kubectl create namespace kaedectl-lease-test
           kubectl create namespace kaedectl-pool-test
-          python3 -c 'import sys,dev; dev.import_images(sys.argv[1], [sys.argv[2]])' "$name" "$KAEDECTL_TEST_IMAGE"
+          grafana=$(jq -er .grafana deploy/server-images.json)
+          docker pull "$grafana"
+          export KAEDECTL_TEST_GRAFANA_IMAGE="kaede-grafana:$name"
+          docker tag "$grafana" "$KAEDECTL_TEST_GRAFANA_IMAGE"
+          python3 -c 'import sys,dev; dev.import_images(sys.argv[1], sys.argv[2:])' "$name" "$KAEDECTL_TEST_IMAGE" "$KAEDECTL_TEST_GRAFANA_IMAGE"
           cd deploy
           go test -count=1 -v -run '^TestDisposable(Lease|Preview|ComponentUpdate|ImageCheck|FailedPreflight|PoolMove|InterruptedScale|RecoveryIsolation)$' ./internal/kubernetes
       - run: make nginx-check

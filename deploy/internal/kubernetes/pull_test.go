@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-func sampleFrontend(image string) Object {
+func sampleWorkload(image string) Object {
 	return Object{"kind": "Deployment", "spec": Object{"template": Object{"spec": Object{
 		"nodeSelector": Object{"kubernetes.io/os": "linux"}, "imagePullSecrets": []Object{{"name": "mirror"}},
 		"hostNetwork": true, "volumes": []Object{{"name": "private"}},
@@ -47,8 +47,8 @@ func TestImageCheckIsolation(t *testing.T) {
 		}
 		return nil, errors.New("unexpected cluster mutation")
 	}
-	fixture := sampleFrontend("test-image")
-	broker := sampleFrontend("broker-image")
+	fixture := sampleWorkload("test-image")
+	broker := sampleWorkload("broker-image")
 	broker["kind"] = "StatefulSet"
 	if err := c.CheckImages(context.Background(), []Object{fixture, fixture, broker}, map[string]string{"frontend": "test-image", "dragonfly": "broker-image"}); err != nil || count != 2 {
 		t.Fatal(count, err)
@@ -66,17 +66,22 @@ func TestDisposableImageCheck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(op context.Context, ref string) error {
-		fixture := sampleFrontend(ref)
+	check := func(op context.Context, role, ref string) error {
+		fixture := sampleWorkload(ref)
 		delete(fixture["spec"].(Object)["template"].(Object)["spec"].(Object), "imagePullSecrets")
-		return c.CheckImages(op, []Object{fixture}, map[string]string{"frontend": ref})
+		return c.CheckImages(op, []Object{fixture}, map[string]string{role: ref})
 	}
-	if err = check(ctx, image); err != nil {
+	if err = check(ctx, "frontend", image); err != nil {
 		t.Fatal(err)
+	}
+	if grafana := os.Getenv("KAEDECTL_TEST_GRAFANA_IMAGE"); grafana != "" {
+		if err = check(ctx, "grafana", grafana); err != nil {
+			t.Fatal(err)
+		}
 	}
 	limited, stop := context.WithTimeout(ctx, 10*time.Second)
 	defer stop()
-	if err = check(limited, "invalid.local/frontend:absent"); err == nil {
+	if err = check(limited, "frontend", "invalid.local/frontend:absent"); err == nil {
 		t.Fatal("accepted missing frontend")
 	}
 	data, e := c.run(ctx, nil, "get", "pods", "-o", "json")
