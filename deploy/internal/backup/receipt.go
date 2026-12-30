@@ -52,14 +52,18 @@ func receiptMessage(path, digest string) []byte {
 	return []byte("kaede-recovery-v1\x00" + filepath.Base(path) + "\x00" + digest)
 }
 
-func signCopy(path, configPath, digest, pin string) error {
+func pinnedSigner(configPath, pin string) (ed25519.PrivateKey, error) {
 	key, err := receiptSigner(configPath, false)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if pin != hex.EncodeToString(key.Public().(ed25519.PublicKey)) {
-		return errors.New("offsite receipt signing key differs from the pinned key")
+		return nil, errors.New("offsite receipt signing key differs from the pinned key")
 	}
+	return key, nil
+}
+
+func signCopy(path, digest, pin string, key ed25519.PrivateKey) error {
 	signature := ed25519.Sign(key, receiptMessage(path, digest))
 	out, err := os.OpenFile(path+".sig", os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0600)
 	if err != nil {

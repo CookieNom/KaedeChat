@@ -1893,7 +1893,9 @@ For offsite backups, save the public `receipt_key` from `backup create` or
 `backup schedule` separately from the backup store. Keep each `.age` file
 with its matching `.age.sig` and retain both filenames. The private signing
 seed stays in `.kaede/state/receipt.seed` on the management host. Scheduled
-jobs pin the key. After rebuilding a host, record its new public key and
+jobs pin the key. If the seed is missing or the key has changed, the job
+keeps the local archive and reports `copy_failed` before writing offsite.
+After rebuilding a host, reschedule backups, record the new public key and
 keep the old one for older archives.
 
 After host loss, run the verification command above with the saved public
@@ -1905,7 +1907,9 @@ receipt saved independently. A hash computed from the offsite file alone
 does not authenticate its source.
 
 Use an absolute offsite directory on a filesystem separate from both the
-configuration and the local archive. A missing mount or failed read-back
+configuration and the local archive. Supplying an empty `--offsite-dir`,
+`--offsite-id` or `--receipt-key` stops the command before maintenance.
+A missing mount or failed read-back
 leaves the local archive in place and reports `copy_failed`. Scheduled copies
 pin the filesystem and directory IDs. Re-run `backup schedule` to pin an
 older timer or after verifying a replacement mount. Separate filesystems can

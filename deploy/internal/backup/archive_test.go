@@ -62,7 +62,7 @@ func TestRecoverySet(t *testing.T) {
 		t.Fatal(err)
 	}
 	status := Status{Started: time.Now()}
-	if err = status.finish(archive, &receipt, Offsite{Directory: t.TempDir()}, nil); err == nil {
+	if err = status.finish(archive, &receipt, Offsite{Directory: t.TempDir(), ReceiptKey: strings.Repeat("0", 64)}, nil); err == nil {
 		t.Fatal("same filesystem counted as independent")
 	}
 	if health := Health(archive); health.LastArchiveBytes == 0 || health.State != "copy_failed" || health.Copied || health.SHA256 != receipt.SHA256 {
@@ -88,6 +88,26 @@ func TestRecoverySet(t *testing.T) {
 			t.Fatal(err)
 		}
 		target.Identity = id
+		// A timer with a missing or changed signing key must leave the
+		// local capture available without publishing an unsigned archive.
+		pinned := target
+		pinned.ReceiptKey = strings.Repeat("0", 64)
+		for _, scenario := range []string{"missing", "mismatched"} {
+			if scenario == "mismatched" {
+				if _, err := ReceiptPublicKey(archive); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := status.finish(archive, &receipt, pinned, nil); err == nil || !strings.Contains(err.Error(), "signing key") {
+				t.Fatalf("%s signing key did not fail the copy: %v", scenario, err)
+			}
+			if health := Health(archive); health.State != "copy_failed" || health.Copied || health.SHA256 != receipt.SHA256 {
+				t.Fatal(health)
+			}
+			if entries, err := os.ReadDir(copies); err != nil || len(entries) != 0 {
+				t.Fatalf("%s signing key left offsite files: %v, %v", scenario, entries, err)
+			}
+		}
 		if err = status.finish(archive, &receipt, target, nil); err != nil {
 			t.Fatal(err)
 		}

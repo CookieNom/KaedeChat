@@ -15,6 +15,23 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
+func TestBackupRejectsEmptyOffsiteFlags(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	for _, tc := range []struct{ command, flag string }{
+		{"create", "offsite-dir"}, {"schedule", "offsite-dir"},
+		{"create", "receipt-key"}, {"create", "offsite-id"},
+	} {
+		args := []string{"--config", path, "--output", "json", "backup", tc.command, "--maintenance", "--yes", "--" + tc.flag + "="}
+		if tc.flag != "offsite-dir" {
+			args = append(args, "--offsite-dir", t.TempDir())
+		}
+		var out bytes.Buffer
+		if Run(args, &out, &out) != 2 || !json.Valid(out.Bytes()) || !strings.Contains(out.String(), "--"+tc.flag) {
+			t.Fatalf("%s with empty %s: %s", tc.command, tc.flag, out.String())
+		}
+	}
+}
+
 func TestBackupCheckDelivery(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "kaede.yaml")

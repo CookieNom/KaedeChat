@@ -75,6 +75,12 @@ func (o Offsite) copy(receipt Receipt, configPath string) error {
 	if _, _, err = o.check(receipt.Path); err != nil {
 		return err
 	}
+	// Check the timer's pin before writing any offsite bytes. Keep the
+	// validated signer for this copy even if the seed changes mid-transfer.
+	key, err := pinnedSigner(configPath, o.ReceiptKey)
+	if err != nil {
+		return err
+	}
 	destination := o.Directory
 	src, err := os.Open(receipt.Path)
 	if err != nil {
@@ -136,7 +142,7 @@ func (o Offsite) copy(receipt Receipt, configPath string) error {
 	if _, _, err = o.check(configPath); err != nil {
 		return err
 	}
-	return signCopy(final, configPath, receipt.SHA256, o.ReceiptKey)
+	return signCopy(final, receipt.SHA256, o.ReceiptKey, key)
 }
 
 type Entry struct {

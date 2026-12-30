@@ -150,6 +150,16 @@ func (o *options) backup() *cobra.Command {
 	schedule.Flags().BoolVar(&maintenance, "maintenance", false, "accept daily service interruption")
 	schedule.Flags().StringVar(&offsite, "offsite-dir", "", "existing independent mounted directory")
 	for _, command := range []*cobra.Command{create, schedule} {
+		// An unset shell variable must not silently disable a requested
+		// independent copy or remove a timer's key or mount pin.
+		command.PreRunE = func(cmd *cobra.Command, _ []string) error {
+			for _, name := range []string{"offsite-dir", "offsite-id", "receipt-key"} {
+				if flag := cmd.Flags().Lookup(name); flag != nil && flag.Changed && strings.TrimSpace(flag.Value.String()) == "" {
+					return fmt.Errorf("--%s cannot be empty", name)
+				}
+			}
+			return nil
+		}
 		command.Flags().IntVar(&keep, "keep-local", 0, "keep this many rotating local backups after verifying signed offsite copies (0 disables rotation)")
 	}
 	var fenced bool
