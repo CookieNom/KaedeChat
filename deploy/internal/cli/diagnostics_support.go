@@ -17,6 +17,7 @@ import (
 type supportChecks struct {
 	API          bool    `json:"api_ready"`
 	Workers      *bool   `json:"workers_ready"`
+	Search       *bool   `json:"search_ready,omitempty"`
 	Scanner      *bool   `json:"scanner_ready"`
 	Fresh        *bool   `json:"signatures_fresh"`
 	ReplicaRows  *uint64 `json:"replica_rows"`
@@ -27,7 +28,7 @@ type supportChecks struct {
 	CacheLimit   *uint64 `json:"remote_cache_limit_bytes"`
 }
 
-func supportHealth(ctx context.Context, client diagnosticTarget) supportChecks {
+func supportHealth(ctx context.Context, client diagnosticTarget, searchEnabled bool) supportChecks {
 	report := supportChecks{API: client.Ready(ctx)}
 	if !report.API {
 		return report
@@ -37,6 +38,14 @@ func supportHealth(ctx context.Context, client diagnosticTarget) supportChecks {
 	}
 	if data, _ := client.Probe(ctx, "worker-status"); json.Unmarshal(data, &health) == nil {
 		report.Workers = health.Ready
+	}
+	if searchEnabled {
+		var search struct {
+			Ready *bool `json:"ready"`
+		}
+		if data, _ := client.Probe(ctx, "search-status"); json.Unmarshal(data, &search) == nil {
+			report.Search = search.Ready
+		}
 	}
 	var scanner struct {
 		Ready      *bool  `json:"ready"`
@@ -137,7 +146,7 @@ func (o *options) support() *cobra.Command {
 				if err != nil {
 					return errors.New("cannot verify deployed target, run kaedectl doctor")
 				}
-				r["health"] = supportHealth(cmd.Context(), client)
+				r["health"] = supportHealth(cmd.Context(), client, s.Config.Settings["KAEDE_SEARCH_ENABLED"] == "true")
 			}
 			encoder := json.NewEncoder(cmd.OutOrStdout())
 			if o.output != "json" {

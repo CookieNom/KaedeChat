@@ -469,6 +469,36 @@ async def build_document(session: AsyncSession, message: Message) -> dict[str, o
     }
 
 
+async def search_status(session: AsyncSession, settings: Settings) -> str:
+    """Probe the serving index without creating it or disclosing any hits."""
+    from app.core.capacity import search_paused
+
+    client = MeiliClient(settings)
+    try:
+        schema = await client.configured_filterable_attributes()
+        if schema is None:
+            return "missing"
+        if schema != frozenset(FILTERABLE_ATTRIBUTES):
+            return "schema_mismatch"
+        result = await client.search({"q": "", "limit": 0, "attributesToRetrieve": []})
+        if result.get("hits") != []:
+            return "invalid_response"
+    except SearchUnavailable:
+        return "unavailable"
+    if await search_paused(settings):
+        return "capacity_paused"
+    state = await session.get(SearchIndexState, 1)
+    if state is None or not state.enabled or state.reset_required:
+        return "reset_pending"
+    if await session.scalar(select(exists().where(SearchIndexOutbox.attempts > 0))):
+        return "retrying"
+    if not state.backfill_completed or await session.scalar(
+        select(exists().select_from(SearchIndexOutbox))
+    ):
+        return "indexing"
+    return "ready"
+
+
 async def seed_search_backfill(session: AsyncSession, settings: Settings) -> int:
     """Advance the singleton historical backfill cursor by one bounded batch."""
 

@@ -65,6 +65,8 @@ func (supportFixture) Probe(_ context.Context, name string) (json.RawMessage, er
 	switch name {
 	case "worker-status":
 		return json.RawMessage(`{"ready":false,"error":"PRIVATE","streams":{"PRIVATE":[]}}`), errors.New("PRIVATE")
+	case "search-status":
+		return json.RawMessage(`{"ready":false,"status":"PRIVATE"}`), errors.New("PRIVATE")
 	case "scanner-status":
 		return json.RawMessage(`{"ready":true,"signatures":"PRIVATE"}`), nil
 	case "replica-usage":
@@ -74,7 +76,10 @@ func (supportFixture) Probe(_ context.Context, name string) (json.RawMessage, er
 }
 
 func TestSupportBundleAllowlist(t *testing.T) {
-	report := supportHealth(context.Background(), supportFixture{})
+	report := supportHealth(context.Background(), supportFixture{}, true)
+	if report.Search == nil || *report.Search || supportHealth(context.Background(), supportFixture{}, false).Search != nil {
+		t.Fatal("search health must distinguish disabled from unhealthy")
+	}
 	data, err := json.Marshal(report)
 	if err != nil || bytes.Contains(data, []byte("PRIVATE")) || report.Fresh != nil || report.Workers == nil || *report.Workers || report.Paused == nil || *report.Paused != 1 || report.CacheBytes == nil || *report.CacheBytes != 512 {
 		t.Fatal("untrusted health data must be reduced to counts and booleans")

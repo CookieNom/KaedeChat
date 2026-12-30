@@ -108,7 +108,7 @@ func (p *Project) Check(ctx context.Context) (err error) {
 
 func (p *Project) Probe(ctx context.Context, command string) (json.RawMessage, error) {
 	switch command {
-	case "replica-usage", "worker-status", "scanner-status", "monitoring-status":
+	case "replica-usage", "worker-status", "scanner-status", "search-status", "monitoring-status":
 	default:
 		return nil, errors.New("unknown diagnostic")
 	}

@@ -14,12 +14,15 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 )
 
-func TestLogTailUsesDeployedRoles(t *testing.T) {
+func TestDiagnosticsUseDeployedSettings(t *testing.T) {
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
 	const docker = `#!/bin/sh
 echo PRIVATE >&2
 case "$*" in
+  *"exec -T api kaede search-status")
+    echo '{"ready":false,"status":"missing"}'; exit 1 ;;
+  *"exec -T api python -c "*) exit 0 ;;
   *"logs --no-color --no-log-prefix --timestamps --tail 7 worker")
     echo '2026-12-23T10:01:02Z {"event":"request_completed","status_code":200,"url":"PRIVATE"}' ;;
   *) exit 2 ;;
@@ -31,6 +34,12 @@ esac
 	path := filepath.Join(dir, "kaede.yaml")
 	s, err := config.New("community", "chat.example.org")
 	if err != nil {
+		t.Fatal(err)
+	}
+	if err = s.SetSecret("KAEDE_SEARCH_MASTER_KEY", strings.Repeat("s", 32)); err != nil {
+		t.Fatal(err)
+	}
+	if err = s.Config.Set("settings.KAEDE_SEARCH_ENABLED", "true"); err != nil {
 		t.Fatal(err)
 	}
 	if err = s.Save(path); err != nil {
@@ -51,6 +60,9 @@ esac
 	if err = s.Config.SetPool("heavy", 2, 1); err != nil {
 		t.Fatal(err)
 	}
+	if err = s.Config.Set("settings.KAEDE_SEARCH_ENABLED", "false"); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -65,5 +77,12 @@ esac
 	}
 	if run("gateway") == 0 || strings.Contains(output.String(), "PRIVATE") {
 		t.Fatal("expected a sanitized process failure")
+	}
+	output.Reset()
+	var report summary
+	if Run([]string{"--config", path, "--output", "json", "doctor"}, &output, &output) != 1 ||
+		json.Unmarshal(output.Bytes(), &report) != nil || report.Ready == nil || !*report.Ready ||
+		!bytes.Contains(report.Checks["search-status"], []byte("missing")) || bytes.Contains(output.Bytes(), []byte("PRIVATE")) {
+		t.Fatal("doctor should show search failure separately from API readiness while edits are pending")
 	}
 }

@@ -619,6 +619,39 @@ def test_federated_search_response_is_minimal_and_bounded() -> None:
 
 
 @pytest.mark.asyncio
+async def test_search_status_uses_a_body_free_query_and_checks_projection_progress(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.search import meili
+
+    configured = settings(search_enabled=True, search_master_key="s" * 32)
+    session = AsyncMock()
+    client = AsyncMock(spec=MeiliClient)
+    monkeypatch.setattr(meili, "MeiliClient", lambda _: client)
+    client.configured_filterable_attributes.return_value = None
+    assert await meili.search_status(session, configured) == "missing"
+    client.search.assert_not_awaited()
+    client.configured_filterable_attributes.return_value = frozenset(FILTERABLE_ATTRIBUTES)
+    client.search.return_value = {"hits": [{"content": "private"}]}
+    assert await meili.search_status(session, configured) == "invalid_response"
+    client.search.assert_awaited_once_with({"q": "", "limit": 0, "attributesToRetrieve": []})
+    client.search.return_value = {"hits": []}
+    state = meili.SearchIndexState(id=1, enabled=True, reset_required=True)
+    session.get.return_value = state
+    assert await meili.search_status(session, configured) == "reset_pending"
+    state.reset_required = False
+    state.backfill_completed = True
+    for retrying, pending, expected in (
+        (True, True, "retrying"),
+        (False, True, "indexing"),
+        (False, False, "ready"),
+    ):
+        session.scalar.side_effect = [retrying, pending]
+        assert await meili.search_status(session, configured) == expected
+    session.commit.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("enabled", "pending", "requested", "expected"),
     [

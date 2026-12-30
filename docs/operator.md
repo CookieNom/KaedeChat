@@ -3035,7 +3035,16 @@ make search-rebuild            # refresh every authoritative SQL message
 make search-rebuild RESET=1    # have the worker discard and recreate the index first
 ```
 
-A Meilisearch outage only affects search. Monitor `search.index_sweep`,
+A Meilisearch outage only affects search. Run `kaedectl doctor` (add
+`--cluster TARGET.json` on Kubernetes) or `kaede search-status` inside the
+API container. When search is enabled, doctor checks the live schema, runs
+a query that returns no documents and checks SQL indexing progress.
+`indexing` means search works but results may be incomplete. For
+`capacity_paused`, check free space and the search volume's capacity report.
+For `missing`, `schema_mismatch` or `reset_pending`, check that the search
+worker is running and check again after its next sweep.
+
+Monitor `search.index_sweep`,
 `kaede_search_index_pending_messages`, and
 `kaede_search_index_retrying_messages`. Repeated `SEARCH_BACKEND_UNAVAILABLE`
 points to the URL, key, service health, disk, or a failed index task; fix the

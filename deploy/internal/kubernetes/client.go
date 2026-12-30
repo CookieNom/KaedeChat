@@ -177,7 +177,7 @@ func (c *Client) transitionSourceReady(ctx context.Context, rollback bool) bool 
 
 func (c *Client) Probe(ctx context.Context, name string) (json.RawMessage, error) {
 	switch name {
-	case "replica-usage", "worker-status", "scanner-status", "monitoring-status":
+	case "replica-usage", "worker-status", "scanner-status", "search-status", "monitoring-status":
 	default:
 		return nil, errors.New("unknown diagnostic")
 	}

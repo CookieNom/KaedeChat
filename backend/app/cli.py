@@ -300,6 +300,35 @@ def monitoring_health() -> None:
         raise typer.Exit(code=1)
 
 
+@cli.command("search-status")
+def search_health() -> None:
+    """Check private search and its SQL backfill without returning message data."""
+    from asyncpg.exceptions import PostgresError  # type: ignore[import-untyped]
+    from sqlalchemy.exc import SQLAlchemyError
+
+    from app.search.meili import search_status
+
+    async def run() -> str:
+        settings = get_settings()
+        if not settings.search_enabled:
+            return "disabled"
+        engine, factory = create_engine_and_sessionmaker(settings.database_url.get_secret_value())
+        try:
+            async with factory() as session:
+                return await search_status(session, settings)
+        finally:
+            await engine.dispose()
+
+    try:
+        status = asyncio.run(asyncio.wait_for(run(), timeout=15))
+    except (SQLAlchemyError, PostgresError, OSError, ValueError):
+        status = "unavailable"
+    ready = status in {"ready", "indexing"}
+    typer.echo(json.dumps({"ready": ready, "status": status}))
+    if not ready:
+        raise typer.Exit(code=1)
+
+
 @cli.command("scanner-status")
 def scanner_health(max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] = 48) -> None:
     """Check the private ClamAV daemon and UTC signature database timestamp."""

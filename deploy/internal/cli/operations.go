@@ -274,7 +274,14 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		age := int64(time.Since(*health.Completed) / time.Second)
 		state.BackupAge = &age
 	}
+	active := s
 	if diagnose {
+		if d != nil {
+			active, err = config.SavedRevision(o.path, d.Revision)
+			if err != nil {
+				return err
+			}
+		}
 		state.Issues = append(state.Issues, health.RestartWarnings...)
 		raw, err := json.Marshal(health)
 		if err != nil {
@@ -282,13 +289,6 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		}
 		state.Checks = map[string]json.RawMessage{"backup": raw}
 		if public, _ := cmd.Flags().GetBool("public"); public {
-			active := s
-			if d != nil {
-				active, err = config.SavedRevision(o.path, d.Revision)
-				if err != nil {
-					return err
-				}
-			}
 			report, issues := publicDiagnostics(cmd.Context(), active.Config)
 			if endpoint, _ := cmd.Flags().GetString("alertmanager"); endpoint != "" {
 				instance, _ := cmd.Flags().GetString("instance")
@@ -319,7 +319,10 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 		// when HTTP readiness fails. Keep each diagnostic bounded.
 		if diagnose {
 			checks := []string{"replica-usage", "worker-status", "scanner-status"}
-			if !state.Pending && s.Config.Settings["KAEDE_OBSERVABILITY_ENABLED"] == "true" {
+			if active.Config.Settings["KAEDE_SEARCH_ENABLED"] == "true" {
+				checks = append(checks, "search-status")
+			}
+			if active.Config.Settings["KAEDE_OBSERVABILITY_ENABLED"] == "true" {
 				checks = append(checks, "monitoring-status")
 			}
 			for _, key := range checks {
@@ -370,7 +373,7 @@ func (o *options) inspect(cmd *cobra.Command, diagnose bool, cluster string) err
 	if state.Ready != nil && *state.Ready {
 		cmd.Println("API ready.")
 	}
-	for _, k := range []string{"backup", "public", "replica-usage", "worker-status", "scanner-status", "monitoring-status"} {
+	for _, k := range []string{"backup", "public", "replica-usage", "worker-status", "scanner-status", "search-status", "monitoring-status"} {
 		if v := state.Checks[k]; v != nil {
 			formatted, err := json.MarshalIndent(v, "", "  ")
 			if err != nil {
