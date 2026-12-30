@@ -358,6 +358,9 @@ func (c *Client) MovePools(ctx context.Context, previous, desired []Object, old,
 			}
 		}
 		if !committed {
+			if err = c.CheckImages(op, desired, map[string]string{"backend": record["backend"]}); err != nil {
+				return err
+			}
 			for _, ch := range changes {
 				if ch.Action == "create" && slices.Contains(m.inputs, ch.Resource) {
 					if err = c.write(op, "create", m.next[ch.Resource]); err != nil {

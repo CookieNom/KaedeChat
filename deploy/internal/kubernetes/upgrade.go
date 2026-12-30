@@ -208,10 +208,9 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 				return errors.New("target drift or existing unmanaged resource")
 			}
 		}
-		if !settings {
-			if err = c.CheckImages(op, desired, map[string]string{"frontend": target.Images["frontend"]}); err != nil {
-				return err
-			}
+		// The migration Job may run on a different node from dedicated workers.
+		if err = c.CheckImages(op, desired, map[string]string{"frontend": target.Images["frontend"], "backend": target.Images["backend"]}); err != nil {
+			return err
 		}
 		// Only create new versioned inputs. Keep old revisions for rollback.
 		for _, r := range inputs {

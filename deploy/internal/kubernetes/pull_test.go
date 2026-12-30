@@ -30,6 +30,9 @@ func TestImageCheckIsolation(t *testing.T) {
 			return []byte(`{"status":{"conditions":[{"type":"Complete","status":"True"}]}}`), nil
 		case "create":
 			count++
+			if strings.Contains(string(raw), `"pool":"media"`) {
+				return nil, errors.New("unavailable")
+			}
 			if strings.Contains(string(raw), "broker-image") && !strings.Contains(string(raw), `"/usr/local/bin/dragonfly","--version"`) {
 				t.Fatal("broker check must exit without serving")
 			}
@@ -51,6 +54,20 @@ func TestImageCheckIsolation(t *testing.T) {
 	broker := sampleWorkload("broker-image")
 	broker["kind"] = "StatefulSet"
 	if err := c.CheckImages(context.Background(), []Object{fixture, fixture, broker}, map[string]string{"frontend": "test-image", "dragonfly": "broker-image"}); err != nil || count != 2 {
+		t.Fatal(count, err)
+	}
+
+	digest := "@sha256:" + strings.Repeat("a", 64)
+	image := "mirror.local/backend" + digest
+	images := map[string]string{"backend": image}
+	if err := c.CheckImages(context.Background(), nil, images); err == nil {
+		t.Fatal("accepted missing backend")
+	}
+	warm, cold := sampleWorkload(image), sampleWorkload(image)
+	cold["spec"].(Object)["template"].(Object)["spec"].(Object)["nodeSelector"].(Object)["pool"] = "media"
+	count = 0
+	err := c.CheckImages(context.Background(), []Object{warm, warm, cold}, images)
+	if count != 2 || err == nil || !strings.Contains(err.Error(), digest) {
 		t.Fatal(count, err)
 	}
 }

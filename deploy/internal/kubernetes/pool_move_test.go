@@ -111,7 +111,7 @@ func TestDisposablePoolMove(t *testing.T) {
 	after := config.Deployment{Version: "local", Digest: "split", Revision: "two"}
 	schema := strings.Repeat("a", 64)
 	initial := config.Deployment{Version: "local", Digest: "legacy", Revision: "zero"}
-	record := c.record("kaede-release", map[string]string{"backend": "test", "frontend": "test", "infrastructure": "test", "version": "local", "inventory": initial.Digest, "revision": initial.Revision, "migration_manifest": "test", "schema": schema})
+	record := c.record("kaede-release", map[string]string{"backend": image, "frontend": "test", "infrastructure": "test", "version": "local", "inventory": initial.Digest, "revision": initial.Revision, "migration_manifest": "test", "schema": schema})
 	for _, obj := range append(legacy, record) {
 		if err = c.write(ctx, "apply", obj); err != nil {
 			t.Fatal(err)

@@ -119,13 +119,13 @@ func (c *Client) PrepareMaintenance(ctx context.Context, m Maintenance) error {
 			return errors.New("unexpected maintenance inventory change")
 		}
 	}
-	changed := map[string]string{}
+	required := map[string]string{}
 	for role, image := range m.Target.Images {
-		if m.Source.Images[role] != image {
-			changed[role] = image
+		if role == "backend" || role == "frontend" || m.Source.Images[role] != image {
+			required[role] = image
 		}
 	}
-	if err = c.CheckImages(ctx, m.Desired, changed); err != nil {
+	if err = c.CheckImages(ctx, m.Desired, required); err != nil {
 		return err
 	}
 	preflight := next[Resource{"Job", "preflight"}]

@@ -5,7 +5,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 )
+
+var probeDigest = regexp.MustCompile(`@sha256:[a-f0-9]{64}$`)
 
 // CheckImages starts short-lived Jobs on the same scheduling constraints as
 // each selected workload. Never run entrypoints or copy application mounts,
@@ -22,7 +25,7 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 		}
 	}
 	seen := map[string]bool{}
-	frontendChecked := images["frontend"] == ""
+	checked := map[string]bool{}
 	for _, item := range items {
 		if item["kind"] != "Deployment" && item["kind"] != "StatefulSet" {
 			continue
@@ -40,9 +43,7 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 			if role == "" {
 				continue
 			}
-			if ctr.Image == images["frontend"] {
-				frontendChecked = true
-			}
+			checked[ctr.Image] = true
 			command := []string{"/bin/sh", "-ec", ":"}
 			switch role {
 			case "grafana":
@@ -77,12 +78,15 @@ func (c *Client) CheckImages(ctx context.Context, items []Object, images map[str
 			job := Object{"kind": "Job", "apiVersion": "batch/v1", "metadata": Object{"namespace": c.target.Namespace},
 				"spec": Object{"backoffLimit": 0, "activeDeadlineSeconds": 180, "ttlSecondsAfterFinished": 300, "template": Object{"spec": pod}}}
 			if _, err = c.oneOff(ctx, "image-check", job); err != nil {
-				return fmt.Errorf("image availability check for %s failed: %w", role, err)
+				digest := probeDigest.FindString(ctr.Image)
+				return fmt.Errorf("image availability check for %s%s failed: %w", role, digest, err)
 			}
 		}
 	}
-	if !frontendChecked {
-		return errors.New("target frontend image missing from the workload inventory")
+	for _, role := range []string{"frontend", "backend"} {
+		if image := images[role]; image != "" && !checked[image] {
+			return fmt.Errorf("target %s image missing from the workload inventory", role)
+		}
 	}
 	return nil
 }
