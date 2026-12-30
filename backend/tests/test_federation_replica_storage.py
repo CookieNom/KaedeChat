@@ -1440,8 +1440,16 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
         return await delivery_envelope(session, configured, subscriber, envelope)
 
     poll = event | {"content": {"message": raw | {"poll": {"question": "private"}}}}
+    finalized = event | {
+        "type": "guild.poll.finalize",
+        "content": {
+            "message": {"id": raw["id"], "origin_domain": guild.origin_domain},
+            "finalized_at": datetime.now(UTC).isoformat(),
+        },
+    }
     webhook = event | {"content": {"message": raw | {"webhook": {"name": "private"}}}}
     assert await deliver(poll) is poll
+    assert await deliver(finalized) is finalized
     assert await deliver(webhook) is webhook
     for missing in advertised.capabilities:
         original = advertised.capabilities
@@ -1464,6 +1472,9 @@ async def test_selective_lease_is_shared_and_never_suppresses_controls(monkeypat
     advertised.capabilities = []
     assert await deliver() == cold
     assert await deliver(poll) == cold
+    closed = await deliver(finalized)
+    assert closed == await deliver(event | {"type": "guild.message.update"})
+    assert closed["content"] == {"original_type": "guild.message.update", "invalidate_id": "111"}
     assert await deliver(webhook) == cold
     member = None
     departed = await deliver(webhook)

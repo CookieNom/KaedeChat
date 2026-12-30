@@ -317,7 +317,10 @@ async def delivery_envelope(
                 raise ValueError("invalid authority checkpoint")
     elif agreement.mode != "proxy":
         return envelope
-    elif kind == "guild.message.update":
+    elif kind in {"guild.message.update", "guild.poll.finalize"}:
+        # Proxy readers have no local poll to finalize. Use the existing
+        # subscriptions/1 message invalidation so they refresh the open poll.
+        notice["original_type"] = "guild.message.update"
         notice["invalidate_id"] = raw["id"]
     guild = await session.get(Guild, (guild_id, settings.domain))
     if guild is None:
