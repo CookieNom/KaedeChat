@@ -815,6 +815,8 @@ jobs:
           git fetch --no-tags --depth=1 origin \
             fbbde11f015e510c65fa3a3658d36e51d78f9d18 \
             74cbda8d11056d9b759502cc92162be5a1848e9d
+      - uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+        with: { version: "1.4.0" }
       - name: Check Go deployment compatibility
         env:
           KAEDECTL_TEST_OFFSITE_ROOT: /dev/shm
@@ -829,6 +831,8 @@ jobs:
         working-directory: deploy
         run: |
           docker pull postgres:16.16-alpine
+          docker pull "$(jq -r .postgres server-images.json)"
+          KAEDE_TEST_CACHED_IMAGE="$(jq -r .postgres server-images.json)" go test -count=1 -run "^TestOfflineImages$" ./internal/compose
           KAEDE_REHEARSAL_COMPOSE_STOP=1 go test -count=1 -run '^TestComposeBackupRestart$' ./internal/backup
       - name: Exercise installer recovery, ownership and lease checks on disposable K3s
         shell: bash

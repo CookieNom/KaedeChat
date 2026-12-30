@@ -124,7 +124,7 @@ func (o *options) deploy() *cobra.Command {
 				}
 				return o.report(cmd, s, "Deployed")
 			}
-			if err = project.Install(cmd.Context(), o.path, d, f.local != ""); err != nil {
+			if err = project.Install(cmd.Context(), o.path, d); err != nil {
 				return err
 			}
 			if before == nil && o.output == "text" {

@@ -29,9 +29,6 @@ func (m Maintenance) Prepare(ctx context.Context) error {
 	if err := release.MaintenanceTransition(m.Source, m.Target, m.Rollback); err != nil {
 		return err
 	}
-	if err := p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
-		return err
-	}
 	if err := p.Check(ctx); err != nil {
 		return err
 	}

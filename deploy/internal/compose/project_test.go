@@ -310,3 +310,36 @@ func TestStartupNetworkDiagnostic(t *testing.T) {
 		}
 	}
 }
+
+// Exercise the real default Docker daemon without taking a registry offline.
+// A closed loopback port supplies a deterministic registry outage.
+func TestOfflineImages(t *testing.T) {
+	warm := os.Getenv("KAEDE_TEST_CACHED_IMAGE")
+	if warm == "" {
+		t.Skip("requires a locally cached image digest")
+	}
+	if !pinned.MatchString(warm) {
+		t.Fatal("expected a pinned test image")
+	}
+	dir := t.TempDir()
+	p := Project{Name: "kaede-offline", File: filepath.Join(dir, "compose.yaml")}
+	check := func(extra string) error {
+		t.Helper()
+		p.YAML = []byte("services:\n  api:\n    image: " + warm + "\n" + extra)
+		if err := os.WriteFile(p.File, p.YAML, 0600); err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+		defer cancel()
+		return p.prepareImages(ctx)
+	}
+	if err := check(""); err != nil {
+		t.Fatal(err)
+	}
+	cold := "sha256:" + strings.Repeat("b", 64)
+	err := check("  migrate:\n    profiles: [jobs]\n    image: 127.0.0.1:1/kaede@" + cold + "\n")
+	_, cached, _ := strings.Cut(warm, "@")
+	if err == nil || !strings.Contains(err.Error(), cold) || strings.Contains(err.Error(), cached) {
+		t.Fatalf("expected only the uncached job digest, got %v", err)
+	}
+}

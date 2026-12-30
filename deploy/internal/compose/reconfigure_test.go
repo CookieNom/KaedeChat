@@ -251,7 +251,7 @@ esac
 	}
 	write(script)
 	ctx := context.Background()
-	if err := initial.Install(ctx, opt.ConfigPath, deployment(initial), true); !errors.Is(err, config.ErrPreflight) {
+	if err := initial.Install(ctx, opt.ConfigPath, deployment(initial)); !errors.Is(err, config.ErrPreflight) {
 		t.Fatal("expected failed preflight", err)
 	}
 	if err := s.Config.Set("settings.KAEDE_CADDY_HOST_PORT", "19876"); err != nil {
@@ -269,11 +269,11 @@ esac
 	}
 	target := deployment(next)
 	write("#!/bin/sh\nif [ \"$1\" = volume ]; then echo data; fi\n")
-	if err := next.Install(ctx, opt.ConfigPath, target, true); err == nil || !strings.Contains(err.Error(), "volumes") {
+	if err := next.Install(ctx, opt.ConfigPath, target); err == nil || !strings.Contains(err.Error(), "volumes") {
 		t.Fatal("ignored persistent storage", err)
 	}
 	write("#!/bin/sh\ncase \"$*\" in *status*) echo '{}' ;; esac\n")
-	if err := next.Install(ctx, opt.ConfigPath, target, true); err != nil {
+	if err := next.Install(ctx, opt.ConfigPath, target); err != nil {
 		t.Fatal(err)
 	}
 	if installed, err := config.ReadDeployment(opt.ConfigPath, false); err != nil || installed == nil || *installed != target {
@@ -293,7 +293,7 @@ func TestLaterRetryPreservesStorageCheckpoint(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", t.TempDir())
-	if err := p.Install(context.Background(), opt.ConfigPath, deployment(p), true); !errors.Is(err, config.ErrPreflight) {
+	if err := p.Install(context.Background(), opt.ConfigPath, deployment(p)); !errors.Is(err, config.ErrPreflight) {
 		t.Fatal(err)
 	}
 	if saved, err := config.ReadDeployment(opt.ConfigPath, true); err != nil || saved == nil || *saved != d {
@@ -314,7 +314,7 @@ func TestInstallRefusesIsolatedRecovery(t *testing.T) {
 		if err = d.Record(opt.ConfigPath); err != nil {
 			t.Fatal(err)
 		}
-		if err = p.Install(context.Background(), opt.ConfigPath, deployment(p), true); err == nil {
+		if err = p.Install(context.Background(), opt.ConfigPath, deployment(p)); err == nil {
 			t.Fatal("recovery treated as a new install")
 		}
 		pending, e := config.ReadDeployment(opt.ConfigPath, true)
@@ -504,7 +504,7 @@ esac
 	if err = os.WriteFile(filepath.Join(bin, "docker"), []byte(script), 0700); err != nil {
 		t.Fatal(err)
 	}
-	err = p.Install(context.Background(), opt.ConfigPath, d, true)
+	err = p.Install(context.Background(), opt.ConfigPath, d)
 	if err == nil || !strings.Contains(err.Error(), "scheduler (0 ready") || !strings.Contains(err.Error(), "caddy (0 ready") || strings.Contains(err.Error(), "private-marker") || strings.Contains(err.Error(), "migrate (") || strings.Contains(err.Error(), "api (") {
 		t.Fatal("incorrect service report", err)
 	}

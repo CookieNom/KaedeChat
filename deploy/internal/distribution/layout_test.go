@@ -26,6 +26,11 @@ func write(t *testing.T, path string, b []byte) {
 
 func fixture(t *testing.T, path string) (string, string) {
 	t.Helper()
+	return fixtureWithImages(t, path, func(images []descriptor) []descriptor { return images })
+}
+
+func fixtureWithImages(t *testing.T, path string, edit func([]descriptor) []descriptor) (string, string) {
+	t.Helper()
 	data := func(v any) []byte {
 		b, err := json.Marshal(v)
 		if err != nil {
@@ -39,17 +44,48 @@ func fixture(t *testing.T, path string) (string, string) {
 		return d
 	}
 	layer := put("layer.v1.tar", []byte("layer data"))
-	var images []any
+	var images []descriptor
 	for _, arch := range []string{"arm64", "amd64"} {
 		config := put("config.v1+json", data(map[string]string{"os": "linux", "architecture": arch}))
 		d := put("manifest.v1+json", data(document{Version: 2, Config: &config, Layers: []descriptor{layer}}))
-		images = append(images, map[string]any{"digest": d.Digest, "size": d.Size, "mediaType": d.MediaType, "platform": map[string]string{"os": "linux", "architecture": arch}})
+		d.Platform = &platform{OS: "linux", Architecture: arch}
+		images = append(images, d)
 	}
-	root := put("index.v1+json", data(map[string]any{"schemaVersion": 2, "manifests": images}))
+	root := put("index.v1+json", data(document{Version: 2, Manifests: edit(images)}))
 	root.Annotations = map[string]string{refName: "kaede", "io.containerd.image.name": "malicious.invalid/other:latest"}
 	write(t, filepath.Join(path, "oci-layout"), []byte(`{"imageLayoutVersion":"1.0.0"}`))
 	write(t, filepath.Join(path, "index.json"), data(document{Version: 2, Manifests: []descriptor{root}}))
 	return root.Digest, layer.Digest
+}
+
+func TestImagePlatforms(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		edit    func([]descriptor) []descriptor
+		wantErr string
+	}{
+		{"mislabeled shared image", func(images []descriptor) []descriptor {
+			images[1].Digest, images[1].Size = images[0].Digest, images[0].Size
+			return images
+		}, "does not match Linux amd64"},
+		{"duplicate", func(images []descriptor) []descriptor {
+			return append(images, images[0])
+		}, "duplicate Linux arm64"},
+		{"additional unknown platform", func(images []descriptor) []descriptor {
+			extra := images[0]
+			extra.Platform = &platform{OS: "unknown", Architecture: "unknown"}
+			return append(images, extra)
+		}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			digest, _ := fixtureWithImages(t, dir, tc.edit)
+			_, err := verifyLayout(dir, digest, nil)
+			if (err == nil) != (tc.wantErr == "") || err != nil && !strings.Contains(err.Error(), tc.wantErr) {
+				t.Fatalf("got %v, want %q", err, tc.wantErr)
+			}
+		})
+	}
 }
 
 func TestSignedImageGraph(t *testing.T) {

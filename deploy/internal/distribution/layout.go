@@ -17,17 +17,19 @@ import (
 	"strings"
 )
 
+type platform struct {
+	OS           string `json:"os"`
+	Architecture string `json:"architecture"`
+}
+
 type descriptor struct {
 	MediaType   string            `json:"mediaType"`
 	Digest      string            `json:"digest"`
 	Size        int64             `json:"size"`
 	Annotations map[string]string `json:"annotations,omitempty"`
-	Platform    *struct {
-		OS           string `json:"os"`
-		Architecture string `json:"architecture"`
-	} `json:"platform,omitempty"`
-	URLs []string `json:"urls,omitempty"`
-	Data string   `json:"data,omitempty"`
+	Platform    *platform         `json:"platform,omitempty"`
+	URLs        []string          `json:"urls,omitempty"`
+	Data        string            `json:"data,omitempty"`
 }
 
 type document struct {
@@ -115,46 +117,64 @@ func verifyLayout(path, digest string, revoked map[string]bool) (*layout, error)
 			l.root = d
 		}
 	}
-	var visit func(descriptor, int, bool) error
-	visit = func(d descriptor, depth int, manifest bool) error {
-		if depth > 8 || !digestRE.MatchString(d.Digest) || d.Size < 0 || len(d.URLs) != 0 || d.Data != "" || revoked[strings.TrimPrefix(d.Digest, "sha256:")] {
+	// Decode only the bytes verified against the descriptor, even for shared configs.
+	read := func(d descriptor, target any) error {
+		if !digestRE.MatchString(d.Digest) || d.Size < 0 || len(d.URLs) != 0 || d.Data != "" || revoked[strings.TrimPrefix(d.Digest, "sha256:")] {
 			return malformed
 		}
 		if size, ok := l.blobs[d.Digest]; ok {
 			if size != d.Size {
 				return malformed
 			}
-			if !manifest {
+			if target == nil {
 				return nil
 			}
 		}
-		if manifest && d.Size > maxMetadata {
-			return malformed
-		}
 		var buf bytes.Buffer
 		var dst io.Writer = io.Discard
-		if manifest {
+		if target != nil {
+			if d.Size > maxMetadata {
+				return malformed
+			}
 			dst = &buf
 		}
 		if err := stream(filepath.Join(path, blob(d.Digest)), d.Size, d.Digest[7:], dst); err != nil {
 			return fmt.Errorf("verify %s: %w", d.Digest, err)
 		}
 		l.blobs[d.Digest] = d.Size
-		if !manifest {
-			return nil
+		if target != nil && json.Unmarshal(buf.Bytes(), target) != nil {
+			return malformed
+		}
+		return nil
+	}
+	var visit func(descriptor, int, string) error
+	visit = func(d descriptor, depth int, arch string) error {
+		if depth > 8 {
+			return malformed
 		}
 		var doc document
-		if json.Unmarshal(buf.Bytes(), &doc) != nil || doc.Version != 2 {
+		if err := read(d, &doc); err != nil {
+			return err
+		}
+		if doc.Version != 2 {
 			return malformed
 		}
 		switch d.MediaType {
 		case "application/vnd.oci.image.index.v1+json", "application/vnd.docker.distribution.manifest.list.v2+json":
+			if arch != "" {
+				return malformed
+			}
 			platforms := map[string]bool{}
 			for _, sub := range doc.Manifests {
-				if sub.Platform != nil && sub.Platform.OS == "linux" {
-					platforms[sub.Platform.Architecture] = true
+				var required string
+				if p := sub.Platform; depth == 0 && p != nil && p.OS == "linux" && (p.Architecture == "amd64" || p.Architecture == "arm64") {
+					required = p.Architecture
+					if platforms[required] {
+						return fmt.Errorf("duplicate Linux %s image", required)
+					}
+					platforms[required] = true
 				}
-				if err := visit(sub, depth+1, true); err != nil {
+				if err := visit(sub, depth+1, required); err != nil {
 					return err
 				}
 			}
@@ -165,11 +185,19 @@ func verifyLayout(path, digest string, revoked map[string]bool) (*layout, error)
 			if depth == 0 || doc.Config == nil || doc.Layers == nil {
 				return malformed
 			}
-			if err := visit(*doc.Config, depth+1, false); err != nil {
+			if arch != "" {
+				var actual platform
+				if err := read(*doc.Config, &actual); err != nil {
+					return err
+				}
+				if actual.OS != "linux" || actual.Architecture != arch {
+					return fmt.Errorf("image config does not match Linux %s", arch)
+				}
+			} else if err := read(*doc.Config, nil); err != nil {
 				return err
 			}
 			for _, layer := range doc.Layers {
-				if err := visit(layer, depth+1, false); err != nil {
+				if err := read(layer, nil); err != nil {
 					return err
 				}
 			}
@@ -178,7 +206,7 @@ func verifyLayout(path, digest string, revoked map[string]bool) (*layout, error)
 		}
 		return nil
 	}
-	if err := visit(l.root, 0, true); err != nil {
+	if err := visit(l.root, 0, ""); err != nil {
 		return nil, err
 	}
 	for _, d := range idx.Manifests {

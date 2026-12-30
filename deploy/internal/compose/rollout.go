@@ -94,6 +94,48 @@ func (p *Project) failure(phase string, err error) error {
 	return fmt.Errorf("Compose %s failed for project %s", phase, p.Name)
 }
 
+// Check exact references locally before contacting the registry. Compose may
+// complete only part of a pull, so verify the resulting cache even on success.
+func (p *Project) prepareImages(ctx context.Context) error {
+	m, err := p.model()
+	if err != nil {
+		return err
+	}
+	images := map[string]bool{}
+	for _, svc := range m.Services {
+		if svc["pull_policy"] == "never" {
+			continue // development images
+		}
+		ref, _ := svc["image"].(string)
+		if !pinned.MatchString(ref) {
+			return errors.New("expected pinned Compose image")
+		}
+		images[ref] = true
+	}
+	missing := func() []string {
+		op, cancel := context.WithTimeout(ctx, time.Minute)
+		defer cancel()
+		var unavailable []string
+		for _, ref := range keys(images) {
+			cmd := exec.CommandContext(op, "docker", "image", "inspect", "--format", "{{.Id}}", ref)
+			cmd.Env = composeEnvironment()
+			if cmd.Run() != nil {
+				_, digest, _ := strings.Cut(ref, "@")
+				unavailable = append(unavailable, digest)
+			}
+		}
+		return unavailable
+	}
+	if len(missing()) == 0 {
+		return nil
+	}
+	err = p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing")
+	if refs := missing(); len(refs) > 0 {
+		return errors.Join(err, fmt.Errorf("could not verify local Docker images: %s", strings.Join(refs, ", ")))
+	}
+	return err
+}
+
 func (p *Project) Check(ctx context.Context) (err error) {
 	defer func() {
 		if err != nil {
@@ -101,6 +143,9 @@ func (p *Project) Check(ctx context.Context) (err error) {
 		}
 	}()
 	if err := p.run(ctx, "validation", "--profile", "jobs", "config", "--quiet"); err != nil {
+		return err
+	}
+	if err := p.prepareImages(ctx); err != nil {
 		return err
 	}
 	return p.run(ctx, "preflight", "run", "--no-deps", "--rm", "-T", "preflight")
@@ -147,7 +192,7 @@ func (p *Project) CheckInstall(pending, target config.Deployment) error {
 }
 
 // Install initializes a fresh project.
-func (p *Project) Install(ctx context.Context, path string, d config.Deployment, local bool) error {
+func (p *Project) Install(ctx context.Context, path string, d config.Deployment) error {
 	previous, err := config.ReadDeployment(path, false)
 	if err != nil {
 		return err
@@ -210,11 +255,6 @@ func (p *Project) Install(ctx context.Context, path string, d config.Deployment,
 			return err
 		}
 	}
-	if !local {
-		if err = p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
-			return err
-		}
-	}
 	if err = p.Check(ctx); err != nil {
 		return err
 	}
@@ -249,9 +289,6 @@ func (p *Project) Cutover(ctx context.Context, path string, d config.Deployment,
 		return errors.New("expected a verified isolated restore")
 	}
 	if err := verify(false); err != nil {
-		return err
-	}
-	if err := p.run(ctx, "pull", "--profile", "jobs", "pull", "--policy", "missing"); err != nil {
 		return err
 	}
 	if err := p.Check(ctx); err != nil {

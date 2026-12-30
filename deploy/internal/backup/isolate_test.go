@@ -100,7 +100,7 @@ func TestIsolatedComposePreservesStagedRelease(t *testing.T) {
 }
 
 func TestCommunityCutover(t *testing.T) {
-	for _, mode := range []string{"active-helper", "changed-before", "changed-after", "slow-scanner", "port-conflict", "failed-writer", "success"} {
+	for _, mode := range []string{"missing-image", "active-helper", "changed-before", "changed-after", "slow-scanner", "port-conflict", "failed-writer", "success"} {
 		t.Run(mode, func(t *testing.T) {
 			root := t.TempDir()
 			check := func(e error) {
@@ -131,6 +131,10 @@ func TestCommunityCutover(t *testing.T) {
 			// No connection to Docker. Simulate a restart changing recovered
 			// data and an application failure after workers have started.
 			script := `#!/bin/sh
+if test "$1" = image; then
+  if test "$MODE" = missing-image && test "${5%%@*}" = caddy; then exit 1; fi
+  exit 0
+fi
 last=""
 for arg; do last="$arg"; done
 printf '%s\n' "$last" >> "$HOME/log"
@@ -199,6 +203,12 @@ esac
 				t.Fatal("unsafe promotion", err, string(log))
 			}
 			expected := "cutover"
+			if mode == "missing-image" {
+				if !strings.Contains(err.Error(), "sha256:"+strings.Repeat("c", 64)) || bytes.Contains(log, []byte("clamav")) {
+					t.Fatal("missing image must block scanner startup", err, string(log))
+				}
+				expected = "isolated-verified"
+			}
 			if mode == "changed-before" || mode == "active-helper" {
 				expected = "isolated-verified"
 			}
