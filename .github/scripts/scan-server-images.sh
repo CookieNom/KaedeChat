@@ -20,6 +20,34 @@ else
   [[ "$VENDORS" == false && -n "$BACKEND" && -n "$FRONTEND" && -n "$CAPACITY" ]]
   printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" > images.tsv
 fi
+# Garage ships one static binary without embedded Cargo metadata. These are
+# the sole layer DiffIDs whose /garage matched the vendor's v2.4.1 musl
+# binaries byte for byte. Scan the full upstream lock, including build deps.
+garage_inventory() {
+  local layer
+  case "$arch" in
+    amd64) layer=010cfa4b0488cf587503f268dca2f4cd6a8fc26645c550825e9c39d4a3e5908f ;;
+    arm64) layer=310ba525f6c7f7fdfe6a7db97fc1ba61043bda3ef2733725cca213f83772eac4 ;;
+  esac
+  jq -e --arg layer "sha256:$layer" '
+    .Metadata.DiffIDs == [$layer] and .Metadata.ImageConfig.config.Cmd == ["/garage","server"]
+    and (.Results == null or (.Results | type) == "array")' "$report" >/dev/null || return 1
+  mkdir -p garage-source || return 1
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 60 \
+    https://git.deuxfleurs.fr/Deuxfleurs/garage/raw/commit/268334bd2530fa99f8b06c7383b2e9f776691edd/Cargo.lock \
+    -o garage-source/Cargo.lock || return 1
+  echo '02ed5aba4ef8644207309f16e808abf17bcee6423efb7ae91341916e9a3598aa  garage-source/Cargo.lock' |
+    sha256sum -c - || return 1
+  ./trivy fs --skip-version-check --timeout 12m --scanners vuln --list-all-pkgs \
+    --format json --output garage-lock.json garage-source || return 1
+  jq -e --slurpfile lock garage-lock.json '
+    select(($lock | length) == 1 and any($lock[0].Results[]?;
+      .Type == "cargo" and any(.Packages[]?; .Name == "garage" and .Version == "2.4.1")
+      and any(.Packages[]?; .Name == "garage_rpc"))) |
+    .Results += $lock[0].Results' "$report" > garage-combined.json || return 1
+  mv garage-combined.json "$report"
+}
+
 failed=0
 while IFS=$'\t' read -r role image; do
   report="$role-$arch.json"
@@ -30,6 +58,10 @@ while IFS=$'\t' read -r role image; do
     echo "Scan failed for $role on $arch" >&2
     failed=1
     continue
+  fi
+  if [[ "$role" == garage ]] && ! garage_inventory; then
+    echo "Cannot verify Garage layer and dependency inventory on $arch" >&2
+    failed=1
   fi
   # Static vendor binaries may have no OS packages. Application images
   # must also expose their actual runtime, not just a bundled tool like pip.

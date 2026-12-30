@@ -40,7 +40,7 @@ var namespace = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$`)
 var images = settings{
 	"postgres":    "postgres:16.16-alpine",
 	"dragonfly":   "docker.dragonflydb.io/dragonflydb/dragonfly:v1.39.0",
-	"garage":      "dxflrs/garage:v2.3.0",
+	"garage":      "dxflrs/garage:v2.4.1",
 	"clamav":      "clamav/clamav:1.5.5-debian",
 	"meilisearch": "getmeili/meilisearch:v1.51.0",
 	"caddy":       "caddy:2.11.9-alpine",
@@ -248,6 +248,8 @@ func (r *renderer) add(w workload) rendered {
 	image := cmp.Or(w.image, images[name])
 	if r.Setup != nil {
 		switch image {
+		case images["garage"]:
+			image = "dxflrs/garage:v2.3.0"
 		case images["postgres"]:
 			image = "postgres:16.14-alpine"
 		case images["clamav"]:

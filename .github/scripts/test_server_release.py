@@ -139,6 +139,12 @@ cp fixture.json "$report"
                 self.assertNotEqual(blocked.returncode, 0)
                 self.assertIn("test-finding", blocked.stdout)
 
+            # A package list from another layer cannot stand in for Garage.
+            (root / "pins.json").write_text(json.dumps({"garage": "example@sha256:" + "a" * 64}))
+            unverified = run([inventory])
+            self.assertNotEqual(unverified.returncode, 0)
+            self.assertIn("Cannot verify Garage layer", unverified.stderr)
+
     @patch.object(server_mirrors, "inspect_index")
     def test_controller_variants_require_the_scanned_index(self, inspect):
         digest = "sha256:" + "a" * 64
