@@ -1359,7 +1359,13 @@ The test expires the selective lease between bursts, times catch-up and
 checks that every message reappears exactly once. It waits for the worker
 to update the recipient’s mention count at each stage. Byte counts exclude
 join notices, history reads, transport overhead and media. The job also
-checks concurrent proxy reads, media responses and retained data. Use `python -m scripts.verify_guild_delivery` separately only inside
+checks concurrent proxy reads, media responses and retained data. Before
+restarting the subscriber, the runner verifies that marked messages and an
+attachment filename appear in the authority’s PostgreSQL dump and are absent
+from the subscriber’s dump and application logs. If Docker has exhausted its
+address pools, set `KAEDE_TEST_SUBNET` to an unused private subnet for the run.
+
+Use `python -m scripts.verify_guild_delivery` separately only inside
 an isolated alpha verification container with both test databases, HTTP
 endpoints and the alpha media bucket configured.
 

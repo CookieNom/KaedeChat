@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import os
 import secrets
 import sys
 import time
@@ -123,7 +124,8 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 await beta.post(f"/api/v1/invites/{invite['code']}@alpha.localhost", headers=reader)
             )
         print("joined", flush=True)
-        marker = secrets.token_hex(16)
+        proxy_marker = os.getenv("PROXY_TEST_MARKER") if mode == "proxy" else None
+        marker = proxy_marker or secrets.token_hex(16)
 
         sent_ids: list[str] = []
 
@@ -313,7 +315,7 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                         message_domain=first["origin_domain"],
                         uploader_id=int(first["author_id"]),
                         uploader_domain=first["author_domain"],
-                        filename="pixel.png",
+                        filename=f"{marker}-pixel.png",
                         content_type="image/png",
                         size=len(body),
                         object_key=key,

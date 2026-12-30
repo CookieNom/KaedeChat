@@ -8,6 +8,7 @@ import base64
 import copy
 import json
 import os
+import secrets
 import subprocess
 import tempfile
 import time
@@ -148,6 +149,7 @@ def run_check(action: str) -> None:
             "wait_seconds": 1200,
         }
         created = False
+        subnet = os.environ.get("KAEDE_TEST_SUBNET")
         try:
             run(
                 [
@@ -155,6 +157,7 @@ def run_check(action: str) -> None:
                     "cluster",
                     "create",
                     name,
+                    *(["--subnet", subnet] if subnet else []),
                     "--image",
                     K3S_IMAGE,
                     "--no-lb",
@@ -603,6 +606,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             raise RuntimeError("missing alpha storage fixture")
         runner = "kaede-alpha"
         name = "guild-delivery-check"
+        marker = secrets.token_hex(16)
         for namespace in sets:
             targets = [("postgres", 5432)]
             if namespace == runner:
@@ -626,6 +630,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
                 backend,
                 extra | {
                     "KAEDE_DOMAIN": "alpha.localhost",
+                    "PROXY_TEST_MARKER": marker,
                     "KAEDE_FEDERATION_PEER_OVERRIDES": sets[runner]["KAEDE_FEDERATION_PEER_OVERRIDES"],
                     "KAEDE_MEDIA_SCAN_ENABLED": "false",
                 },
@@ -635,6 +640,27 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         # The subscriber must prove recoverability with its own signing key.
         # Restart its API after eviction, then stop the disposable authority.
         subscriber = dict(cfg, namespace="kaede-beta")
+        # Inspect logical backups in memory, including tables outside the ORM.
+        # Prove that each marker is visible in the authority's export first.
+        for namespace in (runner, "kaede-beta"):
+            dump = kubectl(
+                dict(cfg, namespace=namespace), "exec", "statefulset/postgres", "--",
+                "pg_dump", "-U", "kaede", "-d", "kaede", "--data-only", capture=True,
+            )
+            if namespace == runner:
+                for suffix in (" 0 ", " outbound", "-pixel.png"):
+                    if marker + suffix not in dump:
+                        raise RuntimeError("Proxy fixture missing from authority backup")
+            elif marker in dump:
+                raise RuntimeError("Proxy content retained in subscriber backup")
+        # Read before the API restart removes the original pods and their logs.
+        logs = kubectl(
+            subscriber, "logs", "-l", "app in (api,gateway,public,worker,scheduler)",
+            "--all-containers=true", "--tail=-1", capture=True,
+        )
+        if not logs.strip() or marker in logs:
+            raise RuntimeError("Subscriber service logs unavailable or contain proxy content")
+        print("Proxy backup and service log checks passed", flush=True)
         name = "rolling-cache-check"
         apply(subscriber, [data_access_policy("kaede-beta", "postgres", 5432, [name], name=name)])
         values = sets["kaede-beta"]
