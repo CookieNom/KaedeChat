@@ -19,6 +19,7 @@ services:
     volumes: ["dragonfly-data:/data"]
   clamav:
     restart: unless-stopped
+    tmpfs: ["/tmp:rw,nosuid,nodev,noexec,mode=1777,size=512m"]
     volumes: ["clamav-data:/var/lib/clamav"]
   frontend:
     restart: unless-stopped

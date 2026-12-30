@@ -650,6 +650,13 @@ of the workers. It checks connectivity and the UTC database timestamp. The
 default freshness window is 48 hours. Set `--max-age-hours` to adjust it.
 Missing, stale and unparseable signature dates fail the check.
 
+ClamAV writes incoming streams to temporary files, including proxy-only
+attachments. New kaedectl deployments mount a memory-backed `/tmp` capped at
+512 MiB per scanner. Allow for that memory in addition to the signature
+database. If you manage the scanner separately, put its temporary directory
+on a memory-backed filesystem and keep signatures under `/var/lib/clamav`.
+Disable swap on scanner hosts if temporary data must never reach disk.
+
 ### What gets checked
 
 Plaintext local uploads and plaintext images fetched from federated homes are

@@ -201,6 +201,9 @@ func TestComposeConfig(t *testing.T) {
 					t.Fatalf("unexpected %s limits %q %v", name, svc.Memory, svc.Tmpfs)
 				}
 			}
+			if tmp := result.Services["clamav"].Tmpfs; len(tmp) != 1 || !strings.HasPrefix(tmp[0], "/tmp:") || !strings.Contains(tmp[0], "size=512m") {
+				t.Fatalf("unexpected scanner scratch %v", tmp)
+			}
 			probe := result.Services["capacity"]
 			if mode == "full" {
 				if !strings.Contains(string(p.YAML), "alerts.example.org:443") || !strings.Contains(string(p.YAML), "out-prometheus") {

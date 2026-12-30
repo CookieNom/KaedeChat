@@ -178,6 +178,11 @@ scanners:
 	if workloads["worker-media"]["replicas"] != 3 || workloads["photodna"]["replicas"] != 2 || workloads["clamav"]["volumeClaimTemplates"] == nil {
 		t.Fatal("replica configuration lost")
 	}
+	scanner := workloads["clamav"]["template"].(object)["spec"].(object)
+	volumes := scanner["volumes"].([]object)
+	if len(volumes) != 1 || volumes[0]["name"] != "tmp" || volumes[0]["emptyDir"].(object)["medium"] != "Memory" {
+		t.Fatal("replicated scanners must keep temporary files in memory")
+	}
 }
 
 func TestBundledProductionTarget(t *testing.T) {

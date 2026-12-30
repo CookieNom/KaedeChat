@@ -51,11 +51,17 @@ func (r *renderer) dataServices() {
 			mounts: []mount{cfg, pvc("meta", "garage-meta", "/var/lib/garage/meta"), pvc("data", "garage-data", "/var/lib/garage/data")}})
 	}
 	if r.value("KAEDE_MEDIA_SCAN_ENABLED", "true") == "true" {
-		scanner := r.add(workload{name: "clamav", stateful: true, ports: []int{3310}, mounts: []mount{pvc("data", "clamav-data", "/var/lib/clamav")}})
+		mounts := []mount{pvc("data", "clamav-data", "/var/lib/clamav")}
+		if r.Setup == nil {
+			// clamd spools INSTREAM payloads, including proxy-only media, in /tmp.
+			mounts = append(mounts, mount{name: "tmp", path: "/tmp", source: object{"emptyDir": object{"medium": "Memory", "sizeLimit": "512Mi"}}})
+		}
+		scanner := r.add(workload{name: "clamav", stateful: true, ports: []int{3310}, mounts: mounts})
 		if r.snapshot != nil && r.snapshot.Config.Scanners["clamav"].Replicas > 1 {
 			// A single RWO claim cannot be shared between scanner nodes.
 			delete(r.claims, "clamav-data")
-			delete(scanner.pod, "volumes")
+			// Replace only the data claim, keeping each pod's private scratch.
+			scanner.pod["volumes"] = scanner.pod["volumes"].([]object)[1:]
 			scanner.spec["replicas"] = r.snapshot.Config.Scanners["clamav"].Replicas
 			scanner.spec["volumeClaimTemplates"] = []object{{"metadata": object{"name": "data"}, "spec": r.claimSpec("clamav-data")}}
 		}

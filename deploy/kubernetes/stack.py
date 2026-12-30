@@ -378,7 +378,10 @@ def render(
             IMAGES["clamav"],
             stateful=True,
             ports=[3310],
-            volumes={"data": persistent("clamav-data", "/var/lib/clamav")},
+            volumes={
+                "data": persistent("clamav-data", "/var/lib/clamav"),
+                "tmp": {"path": "/tmp", "emptyDir": {"medium": "Memory", "sizeLimit": "512Mi"}},
+            },
         )
     if (
         values.get("KAEDE_SEARCH_ENABLED") == "true"
