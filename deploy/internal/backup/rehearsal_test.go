@@ -211,6 +211,11 @@ asyncio.run(seed_records())
 	if err := p.transfer("objects", nil, nil); err == nil {
 		t.Fatal("accepted shared attachment with conflicting digest")
 	}
+	for _, step := range []string{"verify", "verify-recovery"} {
+		if err := p.transfer(step, nil, nil); err == nil {
+			t.Fatalf("%s accepted a same-size attachment with a conflicting digest", step)
+		}
+	}
 	sql(`UPDATE attachments SET content_sha256=encode(sha256('synthetic'::bytea),'hex') WHERE id=202;
 	     INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,created_floor_id)
 	     VALUES (207,'rehearsal.example.org',102,'rehearsal.example.org',0,'general',1);
@@ -218,6 +223,7 @@ asyncio.run(seed_records())
 	     VALUES (208,'rehearsal.example.org',207,'rehearsal.example.org',101,'rehearsal.example.org','before backup');
 	     UPDATE attachments SET message_id=208,message_domain=origin_domain,
 	         upload_channel_id=207,upload_channel_domain=origin_domain WHERE id=201`)
+	checked(p.transfer("verify", nil, nil))
 	// The last PUT could have started just before the deleted ticket expired.
 	// Observe the real drain decision without waiting fifteen minutes in CI.
 	sql(`UPDATE attachments SET upload_expires_at=now()-interval '1 minute' WHERE id=203`)

@@ -179,7 +179,7 @@ async def verify_database(proof=None):
                         await asyncio.sleep(wait + 1)
             if mode in {"verify", "verify-recovery"}:
                 with httpx.Client(trust_env=False, timeout=120) as client:
-                    await check_attachments(session, listed(client, buckets[0]))
+                    await check_attachments(session, listed(client, buckets[0]), client)
             rows = await session.stream_scalars(
                 select(ChildSafetyEvidence)
                 .where(
@@ -526,7 +526,14 @@ def keys(client, bucket):
         yield key
 
 
-async def check_attachments(session, objects):
+def object_digest(response):
+    body = hashlib.sha256()
+    for chunk in response.iter_raw():
+        body.update(chunk)
+    return body.digest()
+
+
+async def check_attachments(session, objects, client=None):
     # Merge the ordered S3 listing with a server-side cursor. This also
     # handles multiple attachment identities sharing one immutable blob.
     rows = await session.stream(
@@ -544,16 +551,18 @@ async def check_attachments(session, objects):
     expected = await anext(rows, None)
     for key, size, digest in objects:
         while expected is not None and expected.object_key <= key:
-            if (
-                expected.object_key != key
-                or expected.size != size
-                or (
-                    digest is not None
-                    and expected.content_sha256 is not None
-                    and expected.content_sha256 != digest
-                )
-            ):
+            if expected.object_key != key or expected.size != size:
                 raise ValueError("missing or inconsistent local attachment")
+            if expected.content_sha256 is not None:
+                # Capture supplies a digest. Restore listings only provide sizes,
+                # so read the original once even when several rows share it.
+                if digest is None:
+                    with request(client, "GET", buckets[0], key) as response:
+                        response.raise_for_status()
+                        digest = object_digest(response).hex()
+                        require(response.num_bytes_downloaded == size)
+                if expected.content_sha256 != digest:
+                    raise ValueError("inconsistent local attachment digest")
             expected = await anext(rows, None)
     if expected is not None:
         raise ValueError("missing local attachment")
@@ -678,10 +687,7 @@ def load_objects(client):
             with request(client, "GET", bucket, key) as response:
                 response.raise_for_status()
                 require(metadata(response) == headers)
-                restored = hashlib.sha256()
-                for chunk in response.iter_raw():
-                    restored.update(chunk)
-                require(restored.digest() == digest.digest())
+                require(object_digest(response) == digest.digest())
             count += 1
         require(sum(1 for _ in keys(client, bucket)) == count)
     require(not source.read(1))
@@ -701,10 +707,7 @@ def recovery_proof():
                     proof.update(
                         json.dumps([key, metadata(response)], sort_keys=True).encode()
                     )
-                    body = hashlib.sha256()
-                    for chunk in response.iter_raw():
-                        body.update(chunk)
-                    proof.update(body.digest())
+                    proof.update(object_digest(response))
     output.write(proof.hexdigest().encode())
 
 
