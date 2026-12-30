@@ -3,6 +3,7 @@ package config
 import (
 	"bytes"
 	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"os"
@@ -141,7 +142,16 @@ func SaveProjectIdentity(path, name string) error {
 	return atomic(id, []byte(name))
 }
 
-func ReadDeployment(path string, pending bool) (*Deployment, error) {
+// Keep journal metadata out of deployment comparisons and backup manifests.
+// A new attempt at the same target must never match an earlier completion.
+type deploymentRecord struct {
+	Deployment
+	Attempt    string `json:"attempt,omitempty"`
+	Completed  string `json:"completed_checkpoint_sha256,omitempty"`
+	checkpoint string
+}
+
+func readRecord(path string, pending bool) (*deploymentRecord, error) {
 	raw, err := private(stateFile(path, pending))
 	if os.IsNotExist(err) {
 		return nil, nil
@@ -149,15 +159,52 @@ func ReadDeployment(path string, pending bool) (*Deployment, error) {
 	if err != nil {
 		return nil, err
 	}
-	var d Deployment
+	var d deploymentRecord
 	if json.Unmarshal(raw, &d) != nil || !revision.MatchString(d.Revision) || d.Version == "" || d.Profile == "" || pending != (d.Phase != "") {
 		return nil, errors.New("invalid deployment record")
+	}
+	if pending && d.Attempt != "" {
+		sum := sha256.Sum256(raw)
+		d.checkpoint = hex.EncodeToString(sum[:])
 	}
 	return &d, nil
 }
 
+func ReadDeployment(path string, pending bool) (*Deployment, error) {
+	d, err := readRecord(path, pending)
+	if err != nil || d == nil {
+		return nil, err
+	}
+	if pending && d.checkpoint != "" {
+		installed, err := readRecord(path, false)
+		if err != nil {
+			return nil, err
+		}
+		if installed != nil && installed.Completed == d.checkpoint {
+			return nil, nil
+		}
+	}
+	return &d.Deployment, nil
+}
+
 func (d Deployment) Record(path string) error {
-	data, err := json.Marshal(d)
+	record := deploymentRecord{Deployment: d}
+	if d.Phase != "" {
+		attempt, err := random(16)
+		if err != nil {
+			return err
+		}
+		record.Attempt = attempt
+	} else {
+		pending, err := readRecord(path, true)
+		if err != nil {
+			return err
+		}
+		if pending != nil {
+			record.Completed = pending.checkpoint
+		}
+	}
+	data, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}
@@ -166,7 +213,9 @@ func (d Deployment) Record(path string) error {
 	}
 	if d.Phase == "" {
 		err = os.Remove(stateFile(path, true))
-		if os.IsNotExist(err) {
+		// Publication commits the exact checkpoint. A failed cleanup
+		// must not cause the caller to fence an already committed rollout.
+		if os.IsNotExist(err) || record.Completed != "" {
 			return nil
 		}
 	}

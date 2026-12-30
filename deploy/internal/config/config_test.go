@@ -434,6 +434,69 @@ combined_worker:
 	}
 }
 
+func TestInterruptedJournalCleanup(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	s, err := New("community", "journal.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	before := Deployment{Profile: "community", Version: "1.0.0", Revision: s.Revision, Project: "test"}
+	pending := before
+	pending.Version, pending.Phase = "1.0.1", "application"
+	backup := func() error { return WithDeployedSnapshot(path, func(*Snapshot) error { return nil }) }
+	if err := before.Record(path); err != nil {
+		t.Fatal(err)
+	}
+	for _, version := range []string{"1.0.0", "1.0.1"} {
+		// A recovered rollout may be retried with the exact same target.
+		if err := pending.Record(path); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(backup(), ErrRecovery) {
+			t.Fatal("unfinished switch did not block backup")
+		}
+		raw, err := private(stateFile(path, true))
+		if err != nil {
+			t.Fatal(err)
+		}
+		final := before
+		final.Version = version
+		if err := final.Record(path); err != nil {
+			t.Fatal(err)
+		}
+		// Model a crash after publishing deployed.json but before unlink.
+		if err := atomic(stateFile(path, true), raw); err != nil {
+			t.Fatal(err)
+		}
+		if err := backup(); err != nil {
+			t.Fatalf("completed switch still blocked: %v", err)
+		}
+		if got, err := ReadDeployment(path, false); err != nil || got == nil || *got != final {
+			t.Fatal("lost installed release", err)
+		}
+		changed := bytes.Replace(raw, []byte(`"application"`), []byte(`"maintenance"`), 1)
+		if err := atomic(stateFile(path, true), changed); err != nil {
+			t.Fatal(err)
+		}
+		if !errors.Is(backup(), ErrRecovery) {
+			t.Fatal("completion covered an altered checkpoint")
+		}
+	}
+	legacy, err := json.Marshal(pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := atomic(stateFile(path, true), legacy); err != nil {
+		t.Fatal(err)
+	}
+	if !errors.Is(backup(), ErrRecovery) {
+		t.Fatal("legacy checkpoint treated as completed")
+	}
+}
+
 func TestBackupRestartRequiresSameInstallation(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kaede.yaml")
 	s, err := New("production", "restart.example.org")
