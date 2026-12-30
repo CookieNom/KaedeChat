@@ -21,28 +21,28 @@ else
   printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" > images.tsv
 fi
 # Garage ships one static binary without embedded Cargo metadata. These are
-# the sole layer DiffIDs whose /garage matched the vendor's v2.4.1 musl
+# the sole layer DiffIDs whose /garage matched the vendor's v2.6.0 musl
 # binaries byte for byte. Scan the full upstream lock, including build deps.
 garage_inventory() {
   local layer
   case "$arch" in
-    amd64) layer=010cfa4b0488cf587503f268dca2f4cd6a8fc26645c550825e9c39d4a3e5908f ;;
-    arm64) layer=310ba525f6c7f7fdfe6a7db97fc1ba61043bda3ef2733725cca213f83772eac4 ;;
+    amd64) layer=6a267b5d66555c552053ac07cefd685c9466e372f9df189402a9c2bac3879a0e ;;
+    arm64) layer=cef41d94591ee44d06d6d2e0b88f32b09615e044f6e9f64a9e54546ec0c6bba5 ;;
   esac
   jq -e --arg layer "sha256:$layer" '
     .Metadata.DiffIDs == [$layer] and .Metadata.ImageConfig.config.Cmd == ["/garage","server"]
     and (.Results == null or (.Results | type) == "array")' "$report" >/dev/null || return 1
   mkdir -p garage-source || return 1
   curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 60 \
-    https://git.deuxfleurs.fr/Deuxfleurs/garage/raw/commit/268334bd2530fa99f8b06c7383b2e9f776691edd/Cargo.lock \
+    https://git.deuxfleurs.fr/Deuxfleurs/garage/raw/commit/9a4a1a2bdb0641f859f4458ff1e19f00a378e25c/Cargo.lock \
     -o garage-source/Cargo.lock || return 1
-  echo '02ed5aba4ef8644207309f16e808abf17bcee6423efb7ae91341916e9a3598aa  garage-source/Cargo.lock' |
+  echo '7dd882d49e7cb72e06e19d0cc4d1fdcaea1cbece42053dea9a2c7422c3ac1478  garage-source/Cargo.lock' |
     sha256sum -c - || return 1
   ./trivy fs --skip-version-check --timeout 12m --scanners vuln --list-all-pkgs \
     --format json --output garage-lock.json garage-source || return 1
   jq -e --slurpfile lock garage-lock.json '
     select(($lock | length) == 1 and any($lock[0].Results[]?;
-      .Type == "cargo" and any(.Packages[]?; .Name == "garage" and .Version == "2.4.1")
+      .Type == "cargo" and any(.Packages[]?; .Name == "garage" and .Version == "2.6.0")
       and any(.Packages[]?; .Name == "garage_rpc"))) |
     .Results += $lock[0].Results' "$report" > garage-combined.json || return 1
   mv garage-combined.json "$report"
