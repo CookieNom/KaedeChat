@@ -10,5 +10,5 @@
   "prometheus": "prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9",
   "grafana": "grafana/grafana:13.1.13@sha256:b70c572c5b5b7459672882971ad23481f4c35b4992332be77d1558858ef12645",
   "loki": "grafana/loki:3.7.11@sha256:4c86f2ad5003304c8da84d29da2279b04eb999d716f8089c88e4fa4a44b0781e",
-  "cnpg-postgres": "ghcr.io/cloudnative-pg/postgresql:16.16-system-trixie@sha256:af46defa4f1a34d81e13b0791b41b29e8a556020a3f200bf9f9d2ca49378195d"
+  "cnpg-postgres": "ghcr.io/cloudnative-pg/postgresql:16.16-standard-trixie@sha256:cb0df38ed4d267f315463f12b02966494330d40b496b44b0be9bee03be5e7b8b"
 }

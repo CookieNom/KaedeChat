@@ -1587,6 +1587,12 @@ for `push.` on your domain. For a hostname change the installer waits for
 the Gateway listener to accept the current HTTPRoute and resolve its
 references. Verify the public endpoint separately.
 
+Install the Barman Cloud plugin before creating a managed database or
+restoring its WAL archive. The CloudNativePG `standard` PostgreSQL image
+uses the plugin for archiving and recovery. If an existing database uses
+the in-tree Barman integration, keep its current image until you have
+migrated to the plugin and verified recovery from a fresh backup.
+
 New CloudNativePG installations request an immediate Barman base backup
 and schedule another nightly at 02:00 on the controller clock. Before
 starting workers, the installer waits up to 15 minutes for a completed
