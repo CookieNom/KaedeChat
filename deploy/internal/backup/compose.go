@@ -406,7 +406,7 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			if transition.Before != *d || transition.Identity == "" || transition.Prepare == nil || transition.Apply == nil {
 				return errors.New("invalid backup handoff or changed installation")
 			}
-			prepare, handoff = transition.Prepare, transition.Apply
+			handoff = transition.Apply
 		}
 		if pending, e := config.ReadDeployment(path, true); e != nil || pending != nil {
 			return errors.New("finish interrupted operations before backup")
@@ -451,6 +451,22 @@ func createLocked(ctx context.Context, s *config.Snapshot, path, destination, re
 			return err
 		}
 		manifest := Manifest{StayStopped: stayStopped && transition == nil, Domain: s.Config.Domain, Deployment: *d}
+		if transition == nil {
+			manifest.Channel, err = release.ReadChannel(path)
+			if err != nil {
+				return err
+			}
+		} else {
+			// The handoff can observe a newer signed channel before capture.
+			prepare = func(op context.Context) error {
+				if e := transition.Prepare(op); e != nil {
+					return e
+				}
+				var e error
+				manifest.Channel, e = release.ReadChannel(path)
+				return e
+			}
+		}
 		capture := func(p adapter) error {
 			if err = p.transfer("drain", nil, nil); err != nil {
 				return err
@@ -795,6 +811,9 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 	if expected == "" || archive.SHA256 != expected || !slices.Contains([]string{"community", "production"}, archive.Manifest.Deployment.Profile) {
 		return "", errors.New("recovery checksum or source profile mismatch")
 	}
+	if err := archive.Manifest.Channel.CheckRecovery(policy.Signed); err != nil {
+		return "", err
+	}
 	migration, err := policy.migration(archive.Manifest, version)
 	if err != nil {
 		return "", err
@@ -840,18 +859,29 @@ func Restore(ctx context.Context, path, identity, expected, version string, opt 
 // MoveCommunity holds the source lock while preparing an isolated target.
 // Only capture the final archive once storage and the recovery helper are
 // ready. Never change the source snapshot when translating the target.
-func MoveCommunity(ctx context.Context, path, archive, recipient, identity, version string, opt compose.Options, client *kubernetes.Client) (Receipt, error) {
+func MoveCommunity(ctx context.Context, path, archive, recipient, identity string, signed *release.Manifest, opt compose.Options, client *kubernetes.Client) (Receipt, error) {
 	var receipt Receipt
 	if client == nil {
 		return receipt, errors.New("select a pinned Kubernetes target")
 	}
 	err := config.WithSnapshot(path, func(source *config.Snapshot) error {
+		version := "local"
+		if signed != nil {
+			version, opt.Images = signed.Version, signed.Images
+		} else if !opt.AllowLocalImages {
+			return errors.New("select a signed Community release")
+		}
 		d, err := config.ReadDeployment(path, false)
 		if err != nil || d == nil || d.Profile != "community" || d.Version != version || d.Revision != source.Revision || source.Modified() {
 			return errors.New("select the unchanged deployed Community revision")
 		}
 		if pending, e := config.ReadDeployment(path, true); e != nil || pending != nil {
 			return errors.New("finish interrupted operations before moving")
+		}
+		if signed != nil {
+			if err := release.CheckDeployment(path, d.Version, signed, true); err != nil {
+				return err
+			}
 		}
 		if err = validate(source); err != nil {
 			return err
@@ -915,6 +945,9 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 	}
 	var projectName string
 	err = config.WithSnapshot(opt.ConfigPath, func(restored *config.Snapshot) error {
+		if err := archive.Manifest.Channel.Restore(opt.ConfigPath); err != nil {
+			return err
+		}
 		if client != nil {
 			projectName = ns
 			result, err := render.KubernetesWithFiles(restored, render.Options{Bundled: client.Target().Bundled, Namespace: ns, Backend: opt.Images["backend"], Frontend: opt.Images["frontend"], Images: opt.Images})
@@ -948,6 +981,9 @@ func restorePrepared(ctx context.Context, s *config.Snapshot, work, version stri
 						return e
 					}
 					archive = final
+					if e = final.Manifest.Channel.Restore(opt.ConfigPath); e != nil {
+						return e
+					}
 					d.ArchiveSHA256 = final.SHA256
 					if e = d.Record(opt.ConfigPath); e != nil {
 						return e

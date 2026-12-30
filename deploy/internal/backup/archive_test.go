@@ -11,7 +11,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
 func TestRecoverySet(t *testing.T) {
@@ -72,6 +74,25 @@ func TestRecoverySet(t *testing.T) {
 	if err != nil || report.SHA256 != receipt.SHA256 || report.Manifest.Files["objects.bin"].Bytes <= block {
 		t.Fatal("invalid recovery", err)
 	}
+	t.Run("withdrawn before host loss", func(t *testing.T) {
+		denied := strings.Repeat("a", 64)
+		source := m
+		source.Deployment.Version = "1.0.0"
+		source.Channel = &release.ChannelState{Version: "1.1.0", Digest: strings.Repeat("b", 64), Revoked: map[string]bool{denied: true}}
+		rec, err := publish(filepath.Join(dir, "withdrawn.age"), recipient, source, inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		opt := compose.Options{ConfigPath: filepath.Join(dir, "destination", "kaede.yaml")}
+		target := &release.Manifest{Version: source.Deployment.Version, Images: map[string]string{"backend": "registry/api@sha256:" + denied}}
+		_, err = Restore(t.Context(), rec.Path, key, rec.SHA256, target.Version, opt, nil, RestorePolicy{Signed: target})
+		if err == nil || !strings.Contains(err.Error(), "withdrawn") {
+			t.Fatal("expected archived withdrawal", err)
+		}
+		if _, err := os.Stat(filepath.Dir(opt.ConfigPath)); !os.IsNotExist(err) {
+			t.Fatal("withdrawn restore created a destination")
+		}
+	})
 	t.Run("independent filesystem", func(t *testing.T) {
 		root := os.Getenv("KAEDECTL_TEST_OFFSITE_ROOT")
 		if root == "" {

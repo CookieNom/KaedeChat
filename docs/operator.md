@@ -1934,6 +1934,12 @@ an older unsigned backup, compare the hash against a trusted creation
 receipt saved independently. A hash computed from the offsite file alone
 does not authenticate its source.
 
+New backups carry the highest release version and withdrawals known to the
+installation at capture time. Restore rejects a signed target withdrawn in
+that record, even on a fresh host. Older archives and converted legacy
+exports may lack this history. Check the latest signed channel for newer
+withdrawals before activating any restore.
+
 Use an absolute offsite directory on a filesystem separate from both the
 configuration and the local archive. Supplying an empty `--offsite-dir`,
 `--offsite-id` or `--receipt-key` stops the command before maintenance.
@@ -2108,8 +2114,9 @@ revision or inventory requires the matching management copy. Do not use a
 data restore to resolve a management mismatch.
 
 Review the recovered plan and take a new backup before scheduling updates.
-The channel history starts at the supplied signed release. Check for newer
-withdrawals separately and retain any newer channel state from the old host.
+Management recovery retains archived channel history when available.
+Keep any newer channel state from the old host and check for withdrawals
+issued since the backup.
 Recreate timers and record the new offsite receipt key. Keep the previous
 public key for older archives.
 

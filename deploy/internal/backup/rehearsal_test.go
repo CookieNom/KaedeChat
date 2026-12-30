@@ -17,6 +17,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
 )
 
@@ -240,11 +241,14 @@ asyncio.sleep = observe
 	sql(`UPDATE attachments SET upload_expires_at=now()-interval '17 minutes' WHERE id=203`)
 	checked((config.Deployment{Profile: "community", Project: p.Name, Version: "local", Revision: source.Revision, Digest: p.Digest}).Record(opt.ConfigPath))
 	archive := filepath.Join(root, "set.age")
+	denied := strings.Repeat("c", 64)
+	channel := release.ChannelState{Version: "1.2.0", Digest: strings.Repeat("d", 64), Revoked: map[string]bool{denied: true}}
+	checked(channel.Restore(opt.ConfigPath))
 	rec, err := Create(ctx, opt.ConfigPath, archive, "", Offsite{}, true, nil)
 	checked(err)
 	report, err := Verify(archive, identity)
 	checked(err)
-	if rec.SHA256 != report.SHA256 || !report.Manifest.StayStopped {
+	if rec.SHA256 != report.SHA256 || !report.Manifest.StayStopped || report.Manifest.Channel == nil || !report.Manifest.Channel.Revoked[denied] {
 		t.Fatal("archive read-back mismatch")
 	}
 	if os.Getenv("KAEDE_REHEARSAL_LEGACY") == "1" {
@@ -269,7 +273,7 @@ asyncio.sleep = observe
 		if os.Getenv("KAEDE_REHEARSAL_MOVE") == "1" {
 			checked(cluster.RequireNewNamespace(ctx))
 			archive = filepath.Join(root, "move.age")
-			rec, err = MoveCommunity(ctx, opt.ConfigPath, archive, recipient, identity, "local", option, cluster)
+			rec, err = MoveCommunity(ctx, opt.ConfigPath, archive, recipient, identity, nil, option, cluster)
 			checked(err)
 			if !rec.Manifest.StayStopped {
 				t.Fatal("move did not produce a final archive")
@@ -340,6 +344,13 @@ asyncio.sleep = observe
 	recovered, e := config.Open(restored.ConfigPath)
 	checked(e)
 	checkRotation(source, recovered)
+	if rec.Manifest.Channel != nil {
+		saved, err := release.ReadChannel(restored.ConfigPath)
+		checked(err)
+		if saved == nil || saved.Version != channel.Version || !saved.Revoked[denied] {
+			t.Fatal("restore lost release history")
+		}
+	}
 	// Check the same fingerprint used at cutover. Keep the stream ID, group,
 	// owner and pending count fixed while changing only the queued job.
 	drill := project{target, ctx}

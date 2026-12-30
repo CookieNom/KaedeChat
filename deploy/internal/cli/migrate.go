@@ -9,6 +9,7 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/backup"
 	"github.com/CookieNom/KaedeChat/deploy/internal/compose"
 	"github.com/CookieNom/KaedeChat/deploy/internal/kubernetes"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 	"github.com/spf13/cobra"
 )
 
@@ -73,27 +74,29 @@ func (o *options) migrate() *cobra.Command {
 }
 
 func (o *options) moveToKubernetes() *cobra.Command {
-	var release targetFlags
+	var f targetFlags
 	var target, identity, archive, recipient string
 	var maintenance bool
 	cmd := &cobra.Command{Use: "compose-to-kubernetes", Short: "Stop a Community source and verify its recovery in a fresh isolated namespace", Args: cobra.NoArgs, RunE: func(cmd *cobra.Command, args []string) error {
-		if !o.yes || !maintenance || release.cluster == "" || target == "" || identity == "" || archive == "" {
+		if !o.yes || !maintenance || f.cluster == "" || target == "" || identity == "" || archive == "" {
 			return errors.New("select --cluster, --destination, --archive and --identity, then confirm --maintenance --yes")
 		}
-		if release.infisical != "" || release.platform != "" || release.namespace != "" || release.publicTLS || release.subnets != "" || release.gateway != "" || release.port != 0 {
+		if f.infisical != "" || f.platform != "" || f.namespace != "" || f.publicTLS || f.subnets != "" || f.gateway != "" || f.port != 0 {
 			return errors.New("use only the pinned target and release for a private rehearsal")
 		}
-		client, err := kubernetes.OpenTarget(cmd.Context(), release.cluster)
+		client, err := kubernetes.OpenTarget(cmd.Context(), f.cluster)
 		if err != nil {
 			return err
 		}
-		images, err := release.images(cmd.Context())
+		var signed *release.Manifest
+		opt := compose.Options{AllowLocalImages: f.local != ""}
+		if opt.AllowLocalImages {
+			opt.Images, err = f.images(cmd.Context())
+		} else {
+			signed, err = f.signedRelease(cmd.Context())
+		}
 		if err != nil {
 			return err
-		}
-		version := release.version
-		if release.local != "" {
-			version = "local"
 		}
 		abs, err := filepath.Abs(target)
 		if err != nil {
@@ -105,14 +108,15 @@ func (o *options) moveToKubernetes() *cobra.Command {
 		if err = client.RequireNewNamespace(cmd.Context()); err != nil {
 			return err
 		}
-		receipt, err := backup.MoveCommunity(cmd.Context(), o.path, archive, recipient, identity, version, compose.Options{Images: images, ConfigPath: abs}, client)
+		opt.ConfigPath = abs
+		receipt, err := backup.MoveCommunity(cmd.Context(), o.path, archive, recipient, identity, signed, opt, client)
 		if err != nil {
 			return err
 		}
 		ns := client.Target().Namespace
 		return o.recoveryOutput(cmd, map[string]any{"source": "stopped", "target": "isolated-verified", "namespace": ns, "receipt": receipt})
 	}}
-	release.bind(cmd)
+	f.bind(cmd)
 	cmd.Flags().StringVar(&target, "destination", "", "new installation configuration filename")
 	cmd.Flags().StringVar(&archive, "archive", "", "new encrypted archive in a private directory")
 	cmd.Flags().StringVar(&identity, "identity", "", "offline age identity for the restore")

@@ -179,7 +179,7 @@ type channelMode int
 
 const (
 	forwardChannel channelMode = iota
-	rollbackChannel
+	sourceChannel
 	resumeChannel
 )
 
@@ -206,7 +206,7 @@ func checkTransition(path string, installed, candidate *Manifest, rollback bool,
 	}
 	if rollback {
 		newer, other = installed, candidate
-		mode = rollbackChannel
+		mode = sourceChannel
 	}
 	if newer.Revoked == nil || candidate.installedOnly {
 		return errors.New("comparison metadata cannot authorize a transition")
@@ -229,35 +229,97 @@ func checkTransition(path string, installed, candidate *Manifest, rollback bool,
 	return nil
 }
 
-func observe(configPath, installed string, m *Manifest, mode channelMode, persist bool) error {
-	path := filepath.Join(filepath.Dir(configPath), ".kaede", "state", "channel.json")
-	var seen struct {
-		Version string          `json:"version"`
-		Digest  string          `json:"digest"`
-		Revoked map[string]bool `json:"revoked"`
+// ChannelState is the installation's highest observed release and cumulative
+// withdrawals. A missing state is valid for installations predating tracking.
+type ChannelState struct {
+	Version string          `json:"version"`
+	Digest  string          `json:"digest"`
+	Revoked map[string]bool `json:"revoked"`
+}
+
+func channelPath(configPath string) string {
+	return filepath.Join(filepath.Dir(configPath), ".kaede", "state", "channel.json")
+}
+
+func (s *ChannelState) Validate() error {
+	if s == nil {
+		return nil
 	}
-	raw, err := os.ReadFile(path)
-	if err == nil {
-		if json.Unmarshal(raw, &seen) != nil || !Stable(seen.Version) || !sha256hex.MatchString(seen.Digest) || seen.Revoked == nil ||
-			(mode == forwardChannel && !atLeast(m.Version, seen.Version)) ||
-			(m.Version == seen.Version && seen.Digest != m.Digest) {
-			return errors.New("stale or conflicting signed channel")
+	if !Stable(s.Version) || !sha256hex.MatchString(s.Digest) || s.Revoked == nil {
+		return errors.New("invalid saved release channel")
+	}
+	for digest, denied := range s.Revoked {
+		if !sha256hex.MatchString(digest) || !denied {
+			return errors.New("invalid saved revocation")
 		}
-	} else if !os.IsNotExist(err) {
+	}
+	return nil
+}
+
+func ReadChannel(configPath string) (*ChannelState, error) {
+	raw, err := os.ReadFile(channelPath(configPath))
+	if os.IsNotExist(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var seen ChannelState
+	if json.Unmarshal(raw, &seen) != nil {
+		return nil, errors.New("invalid saved release channel")
+	}
+	return &seen, seen.Validate()
+}
+
+// CheckRecovery permits an older installed version after a rollback, but
+// never a withdrawn image or a changed manifest under the saved version.
+func (s *ChannelState) CheckRecovery(m *Manifest) error {
+	if s != nil && m != nil && (m.Withdrawn(s.Revoked) || m.Version == s.Version && m.Digest != s.Digest) {
+		return errors.New("withdrawn or conflicting recovery release")
+	}
+	return nil
+}
+
+// Restore seeds a new, locked installation from a verified recovery set.
+func (s *ChannelState) Restore(configPath string) error {
+	if s == nil {
+		return nil
+	}
+	if err := s.Validate(); err != nil {
 		return err
+	}
+	if _, err := os.Lstat(channelPath(configPath)); !os.IsNotExist(err) {
+		return errors.New("cannot replace existing release channel")
+	}
+	return s.save(configPath)
+}
+
+// RecordInstalled restores management of an already running, inventory-matched
+// source. It can be withdrawn because no workload is started or changed.
+func RecordInstalled(path string, m *Manifest) error {
+	return observe(path, m.Version, m, sourceChannel, true)
+}
+
+func observe(configPath, installed string, m *Manifest, mode channelMode, persist bool) error {
+	seen, err := ReadChannel(configPath)
+	if err != nil {
+		return err
+	}
+	if seen == nil {
+		seen = &ChannelState{}
+	} else if (mode == forwardChannel && !atLeast(m.Version, seen.Version)) ||
+		(m.Version == seen.Version && seen.Digest != m.Digest) {
+		return errors.New("stale or conflicting signed channel")
 	}
 	if !atLeast(m.Version, installed) || !sha256hex.MatchString(m.Digest) || m.Revoked == nil {
 		return errors.New("release older than installation or unverifiable channel")
 	}
 	for revoked := range seen.Revoked {
-		if !sha256hex.MatchString(revoked) {
-			return errors.New("invalid saved revocation")
-		}
 		m.Revoked[revoked] = true
 	}
 	deny := m.Revoked
-	if mode == rollbackChannel {
-		// m is the installed source, not the rollback destination.
+	if mode == sourceChannel {
+		// Keep the withdrawals for every subsequent destination check.
 		deny = nil
 	} else if m.installedOnly || m.Withdrawn(deny) {
 		return errors.New("withdrawn release")
@@ -272,6 +334,11 @@ func observe(configPath, installed string, m *Manifest, mode channelMode, persis
 		seen.Version, seen.Digest = m.Version, m.Digest
 	}
 	seen.Revoked = m.Revoked
+	return seen.save(configPath)
+}
+
+func (seen *ChannelState) save(configPath string) error {
+	path := channelPath(configPath)
 	f, err := os.CreateTemp(filepath.Dir(path), ".channel-*")
 	if err != nil {
 		return err

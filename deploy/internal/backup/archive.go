@@ -17,6 +17,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
+	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
 const block = 1 << 20
@@ -29,15 +30,16 @@ type checksum struct {
 	SHA256 string `json:"sha256"`
 }
 type Manifest struct {
-	SetupMigrationSHA256 string              `json:"setup_migration_sha256,omitempty"`
-	PublicTLS            bool                `json:"public_tls,omitempty"`
-	EdgePort             int                 `json:"edge_port,omitempty"`
-	StayStopped          bool                `json:"stay_stopped,omitempty"`
-	Format               int                 `json:"format"`
-	Created              time.Time           `json:"created"`
-	Domain               string              `json:"domain"`
-	Deployment           config.Deployment   `json:"deployment"`
-	Files                map[string]checksum `json:"files"`
+	Channel              *release.ChannelState `json:"channel,omitempty"`
+	SetupMigrationSHA256 string                `json:"setup_migration_sha256,omitempty"`
+	PublicTLS            bool                  `json:"public_tls,omitempty"`
+	EdgePort             int                   `json:"edge_port,omitempty"`
+	StayStopped          bool                  `json:"stay_stopped,omitempty"`
+	Format               int                   `json:"format"`
+	Created              time.Time             `json:"created"`
+	Domain               string                `json:"domain"`
+	Deployment           config.Deployment     `json:"deployment"`
+	Files                map[string]checksum   `json:"files"`
 }
 type Receipt struct {
 	ReceiptKey      string   `json:"receipt_key,omitempty"`
@@ -266,6 +268,9 @@ func readSet(path, identity, dest string) (opened, error) {
 		return out, invalid
 	}
 	m := out.Manifest
+	if err := m.Channel.Validate(); err != nil {
+		return out, err
+	}
 	if m.Format != 1 || m.Created.IsZero() || m.Deployment.Version == "" || m.Deployment.Revision == "" || m.Deployment.Digest == "" || len(m.Files) != len(checks) {
 		return out, invalid
 	}

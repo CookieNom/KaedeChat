@@ -30,9 +30,19 @@ func TestRecoverManagementRevision(t *testing.T) {
 	d := config.Deployment{Revision: strings.Repeat("b", 32), Digest: digest, Profile: "production", Version: m.Version, Project: s.Config.ClusterUID + "/kaede"}
 	set := opened{snapshot: s}
 	set.Manifest.Deployment = d
+	// The already running release must remain manageable so it can be replaced.
+	denied := m.Digest
+	set.Manifest.Channel = &release.ChannelState{Version: "1.2.0", Digest: strings.Repeat("e", 64), Revoked: map[string]bool{denied: true}}
 	path := filepath.Join(t.TempDir(), "new", "kaede.yaml")
 	if err = saveManagement(path, set, items, m); err != nil {
 		t.Fatal(err)
+	}
+	channel, err := release.ReadChannel(path)
+	if err != nil || channel == nil || channel.Version != "1.2.0" || !channel.Revoked[denied] {
+		t.Fatal("management recovery lost newer channel or withdrawals", err)
+	}
+	if release.CheckDeployment(path, d.Version, m, false) == nil {
+		t.Fatal("management recovery authorized a withdrawn destination")
 	}
 	if err = saveManagement(path, set, items, m); !errors.Is(err, os.ErrExist) {
 		t.Fatal("replaced management directory", err)

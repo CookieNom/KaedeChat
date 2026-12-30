@@ -89,7 +89,10 @@ func saveManagement(path string, set opened, items []kubernetes.Object, m *relea
 		if err := config.SaveInventory(path, d.Digest, items); err != nil {
 			return err
 		}
-		if err := release.Observe(path, d.Version, m); err != nil {
+		if err := set.Manifest.Channel.Restore(path); err != nil {
+			return err
+		}
+		if err := release.RecordInstalled(path, m); err != nil {
 			return err
 		}
 		return d.Record(path)
