@@ -46,7 +46,7 @@ var images = settings{
 	"caddy":       "caddy:2.11.9-alpine",
 	"livekit":     "livekit/livekit-server:v1.14.1",
 	"prometheus":  "prom/prometheus:v3.13.7",
-	"grafana":     "grafana/grafana:13.1.13",
+	"grafana":     "grafana/grafana:13.1.13-distroless",
 	"loki":        "grafana/loki:3.7.11",
 }
 
