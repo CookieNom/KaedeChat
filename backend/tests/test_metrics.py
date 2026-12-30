@@ -137,8 +137,19 @@ async def test_metrics_expose_federation_capacity_and_replica_pauses(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("database_down", [True, False])
-async def test_dependency_failure_isolated_and_redacted(database_down: bool) -> None:
+@pytest.mark.parametrize(
+    ("database_down", "scanner_state"),
+    [
+        (True, "disabled"),
+        (False, "unavailable"),
+        (False, "unknown"),
+        (True, "stale"),
+        (False, "fresh"),
+    ],
+)
+async def test_dependency_failure_isolated_and_redacted(
+    monkeypatch: pytest.MonkeyPatch, database_down: bool, scanner_state: str
+) -> None:
     from unittest.mock import AsyncMock, MagicMock
 
     engine = MagicMock()
@@ -148,9 +159,29 @@ async def test_dependency_failure_isolated_and_redacted(database_down: bool) -> 
     broker.ping.return_value = True
     failed = query if database_down else broker.ping
     failed.side_effect = ConnectionError("private connection details")
+    settings = SimpleNamespace(
+        media_scan_enabled=scanner_state != "disabled",
+        media_clamav_host="private",
+        media_clamav_port=3310,
+    )
+    monkeypatch.setattr(metrics, "get_settings", lambda: settings)
+    scanner = AsyncMock(return_value={"ready": True, "signatures": scanner_state})
+    if scanner_state == "unavailable":
+        scanner.side_effect = TimeoutError("private scanner details")
+    monkeypatch.setattr(metrics, "scanner_status", scanner)
 
     body = await metrics.dependency_metrics(broker, engine)
 
     assert "private" not in body
     assert f'kaede_dependency_up{{service="postgres"}} {int(not database_down)}' in body
     assert f'kaede_dependency_up{{service="dragonfly"}} {int(database_down)}' in body
+    if scanner_state == "disabled":
+        scanner.assert_not_awaited()
+        assert "clamav" not in body
+    elif scanner_state == "unavailable":
+        assert 'kaede_dependency_up{service="clamav"} 0' in body
+        assert "kaede_clamav_signatures_fresh" not in body
+    else:
+        scanner.assert_awaited_once_with("private", 3310, 48)
+        assert 'kaede_dependency_up{service="clamav"} 1' in body
+        assert f"kaede_clamav_signatures_fresh {int(scanner_state == 'fresh')}" in body

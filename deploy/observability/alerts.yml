@@ -16,6 +16,18 @@ groups:
         for: 1m
         labels: { severity: critical }
         annotations: { summary: "An API process cannot ping the broker within three seconds" }
+      - alert: KaedeScannerUnavailable
+        expr: kaede_dependency_up{service="clamav"} == 0
+        for: 1m
+        labels: { severity: critical }
+        annotations: { summary: "The API cannot reach ClamAV. Media scanning may stall." }
+      - alert: KaedeScannerSignaturesUnhealthy
+        # A service may alternate between current and stale scanner replicas.
+        # Require repeated failures and stop reporting freshness during an outage.
+        expr: min_over_time(kaede_clamav_signatures_fresh[5m]) == 0 and kaede_clamav_signatures_fresh
+        for: 5m
+        labels: { severity: warning }
+        annotations: { summary: "ClamAV signatures are stale or unreadable. Check freshclam and reload the scanner." }
       - alert: KaedeDependencyProbeMissing
         expr: absent(kaede_dependency_up) or min(up{job="kaede-dependencies"}) == 0
         for: 2m

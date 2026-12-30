@@ -29,6 +29,7 @@ from app.db.models import (
     VideoEncode,
 )
 from app.federation.storage_report import remote_cache_usage
+from app.media.clamav_health import DEFAULT_MAX_AGE_HOURS, scanner_status
 
 P = ParamSpec("P")
 R = TypeVar("R")
@@ -94,7 +95,7 @@ def _sample(name: str, value: int | float, *, labels: dict[str, str] | None = No
 
 
 async def dependency_metrics(redis: Redis, engine: AsyncEngine) -> str:
-    """Probe each service even if the other prevents a normal metrics scrape."""
+    """Probe services independently even when normal metrics are unavailable."""
 
     async def database() -> bool:
         async with engine.connect() as connection:
@@ -111,13 +112,39 @@ async def dependency_metrics(redis: Redis, engine: AsyncEngine) -> str:
     async def broker() -> bool:
         return bool(await redis.ping())
 
-    postgres, dragonfly = await asyncio.gather(probe(database), probe(broker))
+    async def scanner() -> list[str]:
+        settings = get_settings()
+        if not settings.media_scan_enabled:
+            return []
+        try:
+            async with asyncio.timeout(3):
+                report = await scanner_status(
+                    settings.media_clamav_host, settings.media_clamav_port, DEFAULT_MAX_AGE_HOURS
+                )
+        except Exception:
+            report = {}
+        ready = bool(report.get("ready"))
+        samples = [_sample("kaede_dependency_up", int(ready), labels={"service": "clamav"})]
+        if ready:
+            samples.extend(
+                [
+                    "# HELP kaede_clamav_signatures_fresh Loaded signatures are current.",
+                    "# TYPE kaede_clamav_signatures_fresh gauge",
+                    _sample(
+                        "kaede_clamav_signatures_fresh", int(report.get("signatures") == "fresh")
+                    ),
+                ]
+            )
+        return samples
+
+    postgres, dragonfly, clamav = await asyncio.gather(probe(database), probe(broker), scanner())
     return "\n".join(
         [
             "# HELP kaede_dependency_up Whether this API process can use a required service.",
             "# TYPE kaede_dependency_up gauge",
             _sample("kaede_dependency_up", postgres, labels={"service": "postgres"}),
             _sample("kaede_dependency_up", dragonfly, labels={"service": "dragonfly"}),
+            *clamav,
             "",
         ]
     )

@@ -30,6 +30,7 @@ from app.core.snowflake import SnowflakeGenerator, WorkerLease
 from app.db.bot_models import InstanceAdminGrant
 from app.db.models import User
 from app.db.session import create_engine_and_sessionmaker
+from app.media.clamav_health import DEFAULT_MAX_AGE_HOURS, scanner_status
 from app.media.photodna_sdk import PhotoDNASDKError, validate_sdk_installation
 
 cli = typer.Typer(no_args_is_help=True)
@@ -330,10 +331,10 @@ def search_health() -> None:
 
 
 @cli.command("scanner-status")
-def scanner_health(max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] = 48) -> None:
+def scanner_health(
+    max_age_hours: Annotated[int, typer.Option(min=1, max=8760)] = DEFAULT_MAX_AGE_HOURS,
+) -> None:
     """Check the private ClamAV daemon and UTC signature database timestamp."""
-    from app.media.clamav_health import scanner_status
-
     settings = get_settings()
     report = asyncio.run(
         scanner_status(settings.media_clamav_host, settings.media_clamav_port, max_age_hours)

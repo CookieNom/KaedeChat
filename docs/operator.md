@@ -649,6 +649,10 @@ Run `kaede scanner-status` inside the API container to check ClamAV independentl
 of the workers. It checks connectivity and the UTC database timestamp. The
 default freshness window is 48 hours. Set `--max-age-hours` to adjust it.
 Missing, stale and unparseable signature dates fail the check.
+With monitoring enabled, `KaedeScannerUnavailable` reports a minute of
+failed API probes. `KaedeScannerSignaturesUnhealthy` warns when stale or
+unreadable signatures recur over five minutes. Check each replica’s
+`freshclam` logs and loaded database version if results alternate.
 
 ClamAV writes incoming streams to temporary files, including proxy-only
 attachments. New kaedectl deployments mount a memory-backed `/tmp` capped at

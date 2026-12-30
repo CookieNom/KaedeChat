@@ -6,6 +6,8 @@ import asyncio
 from contextlib import suppress
 from datetime import UTC, datetime
 
+DEFAULT_MAX_AGE_HOURS = 48
+
 
 async def _command(host: str, port: int, command: bytes) -> str:
     async with asyncio.timeout(5):

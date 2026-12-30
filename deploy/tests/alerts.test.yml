@@ -2,6 +2,32 @@ rule_files:
   - ../observability/alerts.yml
 evaluation_interval: 1m
 tests:
+  - name: Stale replicas remain visible behind healthy ones and outages are separate
+    interval: 1m
+    input_series:
+      - series: 'kaede_dependency_up{service="clamav"}'
+        values: '1+0x5 0 0 1'
+      - series: kaede_clamav_signatures_fresh
+        values: '0 1 0 1 0 1 stale _ 1'
+      - series: 'kaede_clamav_signatures_fresh{instance="transient"}'
+        values: '0 1+0x7'
+    alert_rule_test:
+      - alertname: KaedeScannerSignaturesUnhealthy
+        eval_time: 5m
+        exp_alerts:
+          - exp_labels: { severity: warning }
+            exp_annotations: { summary: "ClamAV signatures are stale or unreadable. Check freshclam and reload the scanner." }
+      - alertname: KaedeScannerSignaturesUnhealthy
+        eval_time: 7m
+        exp_alerts: []
+      - alertname: KaedeScannerUnavailable
+        eval_time: 7m
+        exp_alerts:
+          - exp_labels: { severity: critical, service: clamav }
+            exp_annotations: { summary: "The API cannot reach ClamAV. Media scanning may stall." }
+      - alertname: KaedeScannerUnavailable
+        eval_time: 8m
+        exp_alerts: []
   - name: Reservations count towards the media budget and exact capacity is healthy
     interval: 1m
     input_series:
