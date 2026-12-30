@@ -1,5 +1,7 @@
 import base64
 import json
+import os
+import secrets
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -616,6 +618,62 @@ def test_federated_search_response_is_minimal_and_bounded() -> None:
         assert [error["loc"] for error in denied.value.errors()] == [
             ("results", 0, next(iter(mutation)))
         ]
+
+
+@pytest.mark.asyncio
+async def test_search_recovers_lost_index_from_current_messages(postgres_schema, migrate_to):
+    from sqlalchemy import text
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from app.search import meili
+
+    from .test_federated_history import seed_interactive_history
+
+    port = os.environ.get("TEST_MEILI_PORT")
+    if not port:
+        pytest.skip("requires a disposable Meilisearch instance")
+    configured = settings(
+        domain="home.example",
+        search_enabled=True,
+        search_url=f"http://127.0.0.1:{int(port)}",
+        search_master_key=os.environ["TEST_MEILI_KEY"],
+        search_index_prefix="recovery_" + secrets.token_hex(8),
+    )
+    mid = await seed_interactive_history(postgres_schema, migrate_to)
+    client = MeiliClient(configured)
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+
+        async def rebuild():
+            assert await meili.search_status(session, configured) == "missing"
+            assert await meili.reconcile_search_index_state(session, configured)
+            assert await meili.purge_index_for_encryption_transition(session, configured)
+            for _ in range(2):
+                await meili.seed_search_backfill(session, configured)
+                await meili.process_search_outbox(session, configured)
+            assert await meili.search_status(session, configured) == "ready"
+
+        async def matches(query):
+            result = await client.search({"q": query})
+            return {hit["message_ref"] for hit in result["hits"]}
+
+        try:
+            await rebuild()
+            refs = [f"{mid + i}@home.example" for i in range(3)]
+            assert await matches("message") == set(refs)
+            await client.reset_index()
+            await session.execute(
+                text("UPDATE messages SET content='replaced' WHERE id=:id"), {"id": mid}
+            )
+            await session.execute(
+                text("UPDATE messages SET content=NULL, deleted_at=now() WHERE id=:id"),
+                {"id": mid + 1},
+            )
+            await session.commit()
+            await rebuild()
+            assert await matches("message") == {refs[2]}
+            assert await matches("replaced") == {refs[0]}
+        finally:
+            await client.reset_index()
 
 
 @pytest.mark.asyncio

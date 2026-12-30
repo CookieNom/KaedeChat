@@ -3096,6 +3096,14 @@ make search-rebuild            # refresh every authoritative SQL message
 make search-rebuild RESET=1    # have the worker discard and recreate the index first
 ```
 
+If Meilisearch refuses a database version after an image change, preserve
+the volume and stop the rollout. An in-place database upgrade can make the
+index unreadable by the previous image. For recovery, use a fresh search
+volume with the selected release and let the worker rebuild from PostgreSQL.
+Reattaching a stale index can miss edits and deletions made during the outage.
+Before reopening search, check that indexing is complete and verify a recent
+edit and a deletion.
+
 A Meilisearch outage only affects search. Run `kaedectl doctor` (add
 `--cluster TARGET.json` on Kubernetes) or `kaede search-status` inside the
 API container. When search is enabled, doctor checks the live schema, runs

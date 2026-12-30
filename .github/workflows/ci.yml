@@ -744,7 +744,18 @@ jobs:
       - name: Exercise PostgreSQL contracts against the migrated disposable database
         env:
           TEST_DATABASE_URL: postgresql+asyncpg://kaede:kaede@127.0.0.1:5432/kaede
-        run: uv run pytest -q -m postgres
+        run: |
+          TEST_MEILI_KEY=$(openssl rand -hex 32)
+          export TEST_MEILI_KEY
+          echo "::add-mask::$TEST_MEILI_KEY"
+          image=$(jq -er .meilisearch ../deploy/server-images.json)
+          search=$(MEILI_MASTER_KEY="$TEST_MEILI_KEY" docker run --rm -d \
+            -p 127.0.0.1::7700 -e MEILI_NO_ANALYTICS=true -e MEILI_ENV=production \
+            -e MEILI_MASTER_KEY "$image")
+          trap 'docker stop "$search" >/dev/null' EXIT
+          address=$(docker port "$search" 7700/tcp)
+          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://$address/health"
+          TEST_MEILI_PORT="${address##*:}" uv run pytest -q -m postgres
       - run: uv run alembic check
 
   community-recovery:
