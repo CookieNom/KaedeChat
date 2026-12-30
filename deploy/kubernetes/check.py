@@ -635,9 +635,9 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         name = "guild-delivery-check"
         marker = secrets.token_hex(16)
         for namespace in sets:
-            targets = [("postgres", 5432)]
+            targets = [("postgres", 5432), ("dragonfly", 6379)]
             if namespace == runner:
-                targets.extend([("dragonfly", 6379), ("garage", 3900)])
+                targets.append(("garage", 3900))
             apply(
                 dict(cfg, namespace=namespace),
                 [

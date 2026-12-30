@@ -11,6 +11,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 
 import httpx
+from redis.asyncio import Redis
 from sqlalchemy import Text, exists, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -37,6 +38,7 @@ from scripts.verify_federation import (
     ALPHA_DATABASE_URL,
     ALPHA_URL,
     BETA_DATABASE_URL,
+    BETA_DRAGONFLY_URL,
     BETA_URL,
     drain_peer_outbox,
     entity_ref,
@@ -74,7 +76,21 @@ async def check_no_body(s: AsyncSession, marker: str) -> None:
         require(not await s.scalar(query), f"retained body in {table}")
 
 
-async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
+async def check_broker_streams(full: bytes, proxy: bytes) -> None:
+    # Gateway replays and pending worker jobs survive in the broker backup.
+    found_control = False
+    async with Redis.from_url(BETA_DRAGONFLY_URL) as broker:
+        async for key in broker.scan_iter(_type="stream", count=256):
+            for _, fields in await broker.xrange(key):
+                for value in fields.values():
+                    require(proxy not in value, "proxy content retained in a subscriber stream")
+                    if key.startswith(b"dispatch:stream:") and full in value:
+                        found_control = True
+    require(found_control, "fully replicated message missing from subscriber replay streams")
+    print("PASS proxy broker stream check", flush=True)
+
+
+async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Traffic:
     settings = get_settings()
     require(
         settings.environment != "production" and settings.domain == "alpha.localhost",
@@ -129,8 +145,6 @@ async def probe(mode: Literal["selective", "proxy", "full"]) -> Traffic:
                 await beta.post(f"/api/v1/invites/{invite['code']}@alpha.localhost", headers=reader)
             )
         print("joined", flush=True)
-        proxy_marker = os.getenv("PROXY_TEST_MARKER") if mode == "proxy" else None
-        marker = proxy_marker or secrets.token_hex(16)
 
         sent_ids: list[str] = []
 
@@ -676,9 +690,12 @@ async def rolling(phase: str) -> None:
 
 
 async def main() -> None:
-    full = await probe("full")
-    selective = await probe("selective")
-    proxy = await probe("proxy")
+    full_marker = secrets.token_hex(16)
+    proxy_marker = os.getenv("PROXY_TEST_MARKER") or secrets.token_hex(16)
+    full = await probe("full", full_marker)
+    selective = await probe("selective", secrets.token_hex(16))
+    proxy = await probe("proxy", proxy_marker)
+    await check_broker_streams(full_marker.encode(), proxy_marker.encode())
     print(
         "Delivery for four idle, three warm and one reopened send",
         dict(full=full, selective=selective, proxy=proxy),
