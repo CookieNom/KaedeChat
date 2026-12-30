@@ -93,14 +93,18 @@ func (o *options) transition(rollback bool) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			verifyRecovery := func(target config.Deployment) error {
-				if err := checkResume(pending, target, rollback); err != nil {
-					return err
-				}
+			verifyRecovery := func(target *config.Deployment) error {
 				if !maintenance {
 					receipt, err := backup.Verify(archive, identity)
-					if err != nil || !transitionBackup(receipt.Manifest, *d, target, s.Config.Domain, time.Now(), rollback) {
-						return errors.New("verify a matching recovery set for this installation created within the last 24 hours")
+					if err != nil {
+						return errors.New("cannot verify the online transition recovery set")
+					}
+					now := time.Now()
+					if err := bindOnlineBackup(receipt, *d, target, pending, s.Config.Domain, now, rollback); err != nil {
+						return err
+					}
+					if now.Sub(receipt.Manifest.Created) > 24*time.Hour {
+						cmd.PrintErrln("Warning: resuming with the original verified backup, now over 24 hours old. Take a new backup after recovery.")
 					}
 				}
 				return o.reserveSwitch(old.Version, next.Version, rollback, auto)
@@ -134,7 +138,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 					return err
 				}
 				after.Digest = target.Digest
-				if err = verifyRecovery(after); err != nil {
+				if err = verifyRecovery(&after); err != nil {
 					return err
 				}
 				if maintenance {
@@ -191,7 +195,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if err != nil {
 					return err
 				}
-				if err = verifyRecovery(after); err != nil {
+				if err = verifyRecovery(&after); err != nil {
 					return err
 				}
 				if err = config.SaveInventory(o.path, d.Digest, items); err != nil {
@@ -245,6 +249,31 @@ func currentBackup(m backup.Manifest, installed config.Deployment, domain string
 // set if its entire deployment record matches the signed rollback target.
 func transitionBackup(m backup.Manifest, installed, target config.Deployment, domain string, now time.Time, rollback bool) bool {
 	return currentBackup(m, installed, domain, now) || (rollback && currentBackup(m, target, domain, now))
+}
+
+// Ordinary backups are fenced while the switch is pending. Check freshness
+// at admission, never advance that timestamp on retries, and keep legacy
+// checkpoints on the original 24-hour rule until a fresh set is verified.
+func bindOnlineBackup(receipt backup.Receipt, installed config.Deployment, target *config.Deployment, pending *config.Deployment, domain string, now time.Time, rollback bool) error {
+	start := now
+	if pending != nil {
+		checkpoint := *pending
+		checkpoint.OnlineBackupSHA256, checkpoint.OnlineStartedNS = "", 0
+		if err := checkResume(&checkpoint, *target, rollback); err != nil {
+			return err
+		}
+		if pending.OnlineBackupSHA256 != "" || pending.OnlineStartedNS != 0 {
+			start = time.Unix(0, pending.OnlineStartedNS)
+			if pending.OnlineStartedNS <= 0 || start.After(now) || pending.OnlineBackupSHA256 != receipt.SHA256 {
+				return errors.New("resume requires the original verified online backup and a valid start time")
+			}
+		}
+	}
+	if len(receipt.SHA256) != 64 || !transitionBackup(receipt.Manifest, installed, *target, domain, start, rollback) {
+		return errors.New("verify a matching recovery set created within 24 hours before the switch")
+	}
+	target.OnlineBackupSHA256, target.OnlineStartedNS = receipt.SHA256, start.UnixNano()
+	return nil
 }
 
 // The target is independently reconstructed from the verified releases,

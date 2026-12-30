@@ -2507,8 +2507,13 @@ options and `--resume --yes`. Keep the saved settings and operation record
 intact. The API must still be active. The installer checks the target and
 repeats the application rollout without rerunning migrations. Kubernetes
 accepts only deployments matching the previous or intended configuration.
-Release changes still require a matching backup. Maintenance, restore and
-cutover require separate recovery.
+Keep the original encrypted backup and identity until the switch finishes.
+The installer checks that the backup is at most 24 hours old when the
+switch starts. On manual resume it verifies the same archive again, even
+if the interruption lasted longer than a day. Take a new backup after
+recovery. Older checkpoints without a recorded backup digest still require
+a matching backup from the past 24 hours. Maintenance, restore and cutover
+require separate recovery.
 
 ### Optional automatic updates
 
