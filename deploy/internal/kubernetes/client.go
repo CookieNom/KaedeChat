@@ -6,10 +6,12 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net/netip"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"time"
 
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
@@ -64,7 +66,9 @@ func Connect(ctx context.Context, t Target) (*Client, error) {
 		out, err := cmd.Output()
 		// kubectl can include values and raw manifests in either stream.
 		if err != nil {
-			if len(args) == 5 && args[0] == "exec" && args[1] == "deployment/api" && args[2] == "--" && args[3] == "kaede" && json.Valid(out) {
+			diagnostic := len(args) == 5 && args[3] == "kaede"
+			replica := len(args) == 7 && args[3] == "env" && args[5] == "kaede" && args[6] == "scanner-status"
+			if (diagnostic || replica) && args[0] == "exec" && args[1] == "deployment/api" && args[2] == "--" && json.Valid(out) {
 				return out, errors.New("application diagnostic failed")
 			}
 			var exit *exec.ExitError
@@ -188,7 +192,64 @@ func (c *Client) Probe(ctx context.Context, name string) (json.RawMessage, error
 	if len(data) > 8<<20 || !json.Valid(data) {
 		return nil, errors.New("diagnostic unavailable")
 	}
+	if name == "scanner-status" && err == nil {
+		return c.scannerReplicas(ctx, data)
+	}
 	return data, err
+}
+
+// The Service can route both checks to one healthy daemon. Each HA replica
+// has an independent database and updater. Check them from the API as well.
+func (c *Client) scannerReplicas(ctx context.Context, service json.RawMessage) (json.RawMessage, error) {
+	var sts struct {
+		Metadata struct{ UID string }
+		Spec     struct{ Replicas int }
+	}
+	ok, err := c.get(ctx, "statefulset", "clamav", &sts)
+	if err != nil {
+		return nil, err
+	}
+	if !ok || sts.Spec.Replicas <= 1 {
+		return service, nil
+	}
+	for i := 0; i < sts.Spec.Replicas; i++ {
+		name := "clamav-" + strconv.Itoa(i)
+		var pod struct {
+			Metadata struct {
+				OwnerReferences []struct {
+					UID        string
+					Controller bool
+				}
+			}
+			Status struct{ PodIP string }
+		}
+		ok, err := c.get(ctx, "pod", name, &pod)
+		if err != nil {
+			return nil, err
+		}
+		owned := false
+		for _, ref := range pod.Metadata.OwnerReferences {
+			if ref.Controller && ref.UID != "" && ref.UID == sts.Metadata.UID {
+				owned = true
+			}
+		}
+		ip, err := netip.ParseAddr(pod.Status.PodIP)
+		if !ok || !owned || err != nil {
+			return nil, errors.New(name + " is unavailable")
+		}
+		data, err := c.run(ctx, nil, "exec", "deployment/api", "--", "env", "KAEDE_MEDIA_CLAMAV_HOST="+ip.String(), "kaede", "scanner-status")
+		var report struct {
+			Ready      bool
+			Signatures string
+		}
+		if len(data) > 8<<20 || json.Unmarshal(data, &report) != nil {
+			return nil, errors.New(name + " diagnostic unavailable")
+		}
+		if err != nil || !report.Ready || report.Signatures != "fresh" {
+			return data, errors.New(name + " scanner check failed")
+		}
+	}
+	return service, nil
 }
 
 func (c *Client) PreviewReplicas(ctx context.Context, draft *config.Config) (json.RawMessage, error) {
