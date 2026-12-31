@@ -670,15 +670,19 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         subscriber = dict(cfg, namespace="kaede-beta")
         # The fixture uploads one pixel on alpha. An orphaned copy on beta
         # would survive even if its database record had been removed.
-        for namespace, bucket, expected in (
+        # S3-created aliases are local to the access key. The Garage CLI
+        # resolves these buckets by ID, including any without global aliases.
+        garage = ("exec", "statefulset/garage", "--", "/garage", "bucket")
+        listing = kubectl(subscriber, *garage, "list", capture=True)
+        buckets = {row.split()[0] for row in listing.splitlines()[1:] if row.strip()}
+        if len(buckets) != 3:
+            raise RuntimeError("Expected all three subscriber media buckets")
+        for namespace, bucket, expected in [
             (runner, "kaede-attachments", 1),
-            ("kaede-beta", "kaede-attachments", 0),
-            ("kaede-beta", "kaede-derived", 0),
-            ("kaede-beta", "kaede-remote-cache", 0),
-        ):
+            *(("kaede-beta", bucket_id, 0) for bucket_id in buckets),
+        ]:
             info = kubectl(
-                dict(cfg, namespace=namespace), "exec", "statefulset/garage", "--",
-                "/garage", "bucket", "info", bucket, capture=True,
+                dict(cfg, namespace=namespace), *garage, "info", bucket, capture=True,
             )
             counts = [line.split() for line in info.splitlines() if line.startswith("Objects:")]
             if counts != [["Objects:", str(expected)]]:
