@@ -28,6 +28,16 @@ func Needs(roles []string, service string) bool {
 	}
 }
 
+// InteractionSetting identifies flags and keys used only by request handlers.
+// The legacy catalog retains them for installations that predate file mounts.
+func InteractionSetting(key string) bool {
+	switch key {
+	case "KAEDE_KLIPY_ENABLED", "KAEDE_KLIPY_API_KEY", "KAEDE_TURNSTILE_ENABLED", "KAEDE_TURNSTILE_SITE_KEY", "TURNSTILE_SECRET":
+		return true
+	}
+	return false
+}
+
 // PoolEnvironment limits each worker to the union of its role credentials.
 func PoolEnvironment(roles []string, values, credentials map[string]string) (map[string]string, map[string]string, error) {
 	values = maps.Clone(values)
@@ -61,8 +71,6 @@ func PoolEnvironment(roles []string, values, credentials map[string]string) (map
 		delete(values, "PHOTODNA_EDGEHASHGENERATOR")
 		delete(values, "KAEDE_PHOTODNA_SCANNER_URL")
 	}
-	delete(credentials, "KAEDE_KLIPY_API_KEY")
-	delete(credentials, "TURNSTILE_SECRET")
 	env, mounts, err := RoleEnvironment("worker", values, credentials)
 	if err == nil && len(roles) > 0 {
 		env["KAEDE_WORKER_ROLES"] = strings.Join(roles, ",")

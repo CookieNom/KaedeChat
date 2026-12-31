@@ -193,7 +193,13 @@ esac
 
 func TestPreviewRotatedApplicationCredential(t *testing.T) {
 	s, opt := fixture(t)
-	var prev *Project
+	prev, err := Prepare(s, opt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Config.Set("settings.KAEDE_KLIPY_ENABLED", "true"); err != nil {
+		t.Fatal(err)
+	}
 	for _, key := range []string{"first-token", "replacement-token"} {
 		if err := s.SetSecret("KAEDE_KLIPY_API_KEY", key); err != nil {
 			t.Fatal(err)
@@ -205,11 +211,9 @@ func TestPreviewRotatedApplicationCredential(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if prev != nil {
-			changed, err := next.PreviewChanges(*prev)
-			if err != nil || !slices.Equal(changed, []string{"api"}) {
-				t.Fatalf("rotation incorrectly scoped: %v %v", changed, err)
-			}
+		changed, err := next.PreviewChanges(*prev)
+		if err != nil || !slices.Equal(changed, []string{"api"}) {
+			t.Fatalf("GIF rollout incorrectly scoped: %v %v", changed, err)
 		}
 		prev = next
 	}

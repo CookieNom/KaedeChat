@@ -54,6 +54,9 @@ func RoleEnvironment(role string, values, credentials map[string]string) (map[st
 		keys = append(append([]string{}, keys...), "LIVEKIT_API_KEY", "LIVEKIT_API_SECRET", "LIVEKIT_TURN_CERT_PATH", "LIVEKIT_TURN_KEY_PATH")
 	}
 	for _, key := range keys {
+		if role == "worker" && InteractionSetting(key) {
+			continue
+		}
 		dest := key
 		if role == "gateway" && key == "KAEDE_SECRET_KEY" {
 			key = "KAEDE_GATEWAY_SECRET_KEY"

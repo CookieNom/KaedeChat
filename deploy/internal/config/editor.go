@@ -229,6 +229,9 @@ func ChangedServices(a, b *Snapshot) []string {
 			continue
 		}
 		for _, key := range keys {
+			if role == "worker" && catalog.InteractionSetting(key) {
+				continue
+			}
 			if role == "gateway" && key == "KAEDE_SECRET_KEY" {
 				key = "KAEDE_GATEWAY_SECRET_KEY"
 			}

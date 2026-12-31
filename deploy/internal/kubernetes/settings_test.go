@@ -28,6 +28,9 @@ func TestSettingsRevisionRollout(t *testing.T) {
 	if err = s.SetSecret("KAEDE_KLIPY_API_KEY", "synthetic"); err != nil {
 		t.Fatal(err)
 	}
+	if err = s.Config.Set("settings.KAEDE_KLIPY_ENABLED", "true"); err != nil {
+		t.Fatal(err)
+	}
 	if err = s.Save(path); err != nil {
 		t.Fatal(err)
 	}
@@ -98,6 +101,9 @@ func TestSettingsRevisionRollout(t *testing.T) {
 	}
 	if !slices.Contains(updates, Resource{"Deployment", "api"}) || len(inputs) == 0 {
 		t.Fatalf("missing API rollout or mounted input: %v %v", updates, inputs)
+	}
+	if slices.Contains(updates, Resource{"Deployment", "worker"}) {
+		t.Fatal("enabling GIF search restarted the worker")
 	}
 	if _, _, err = applicationChanges(before, after, false); err == nil {
 		t.Fatal("allowed a settings change during a release upgrade")
