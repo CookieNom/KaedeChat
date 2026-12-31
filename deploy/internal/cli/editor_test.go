@@ -47,6 +47,24 @@ func TestUnattendedEdit(t *testing.T) {
 		t.Fatal(err)
 	}
 	run(2, "config", "credential", "KAEDE_SECRET_KEY", "--file", credential, "--yes")
+	// The API parses supplied keys even before the operator enables the feature.
+	before, err := config.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(credential, append(marker, '\n'), 0600); err != nil {
+		t.Fatal(err)
+	}
+	run(2, supply...)
+	run(2, "config", "credential", "TURNSTILE_SECRET", "--file", credential, "--yes")
+	run(2, "config", "set", "settings.KAEDE_TURNSTILE_SITE_KEY", "short", "--yes")
+	after, err := config.Open(path)
+	if err != nil || after.Revision != before.Revision {
+		t.Fatal("invalid integration input changed the saved revision", err)
+	}
+	if err := os.WriteFile(credential, marker, 0600); err != nil {
+		t.Fatal(err)
+	}
 	run(0, supply...)
 	run(0, "config", "set", "settings.KAEDE_KLIPY_ENABLED", "true", "--yes")
 	run(0, "config", "show")

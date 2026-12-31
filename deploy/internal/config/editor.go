@@ -141,20 +141,26 @@ func (s *Snapshot) ValidateFeatures() error {
 		}
 		return value
 	}
-	if settings["KAEDE_KLIPY_ENABLED"] == "true" {
-		if value := needs("GIF search", "KAEDE_KLIPY_API_KEY"); value != "" && !apiKey.MatchString(value) {
-			issues = append(issues, errors.New("invalid KLIPY key"))
+	// The API validates nonblank keys at startup even for disabled integrations.
+	// Only require a key when the corresponding feature is enabled.
+	checkKey := func(enabled bool, section, key, label string) {
+		value := s.Secrets[s.Config.Credentials[key]]
+		if enabled {
+			value = needs(section, key)
+		} else if strings.TrimSpace(value) == "" {
+			return
+		}
+		if value != "" && !apiKey.MatchString(value) {
+			issues = append(issues, fmt.Errorf("invalid %s", label))
 		}
 	}
-	if settings["KAEDE_TURNSTILE_ENABLED"] == "true" {
-		site := settings["KAEDE_TURNSTILE_SITE_KEY"]
-		if !apiKey.MatchString(site) || len(site) > 128 {
-			issues = append(issues, errors.New("invalid Turnstile site key"))
-		}
-		if value := needs("Turnstile", "TURNSTILE_SECRET"); value != "" && !apiKey.MatchString(value) {
-			issues = append(issues, errors.New("invalid Turnstile secret"))
-		}
+	checkKey(settings["KAEDE_KLIPY_ENABLED"] == "true", "GIF search", "KAEDE_KLIPY_API_KEY", "KLIPY key")
+	turnstile := settings["KAEDE_TURNSTILE_ENABLED"] == "true"
+	site := settings["KAEDE_TURNSTILE_SITE_KEY"]
+	if (turnstile || strings.TrimSpace(site) != "") && (!apiKey.MatchString(site) || len(site) > 128) {
+		issues = append(issues, errors.New("invalid Turnstile site key"))
 	}
+	checkKey(turnstile, "Turnstile", "TURNSTILE_SECRET", "Turnstile secret")
 	switch settings["KAEDE_EMAIL_BACKEND"] {
 	case "smtp":
 		v := needs("Email", "KAEDE_SMTP_URL")
