@@ -359,6 +359,24 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
         rows, final = await sample("reopened", last["id"])
         require(rows[-1][1] == (mode == "proxy"), "wrong delivery after reopening")
         await check_mentions()
+        # Scroll from the idle mention across the lease change, then probe the
+        # live edge as the client does after an exactly full page.
+        newer = await request(
+            await beta.get(
+                path + "/messages", params={"after": entity_ref(anchor), "limit": 3}, headers=bob
+            )
+        )
+        require(
+            [m["id"] for m in newer] == sent_ids[5:8][::-1]
+            and all(marker in m["content"] and not m.get("history_page_error_code") for m in newer),
+            "forward page skipped a reply or returned a checkpoint",
+        )
+        probe = await request(
+            await beta.get(
+                path + "/messages", params={"after": entity_ref(newer[0]), "limit": 1}, headers=bob
+            )
+        )
+        require(probe == [], "expected an empty page at the live edge")
         # Acknowledging a checkpoint clears only the mentions up to that cursor.
         for index in (5, 7):
             cursor = sent_ids[index]
