@@ -60,6 +60,9 @@ class Traffic(NamedTuple):
     catch_up_ms: int
     projection_count: int
     max_projection_delay_ms: int
+    quota_growth_bytes: int
+    message_row_bytes: int
+    local_send_ms: dict[str, float]
 
 
 async def check_no_body(s: AsyncSession, marker: str) -> None:
@@ -146,6 +149,43 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
             )
         print("joined", flush=True)
 
+        # Keep the local sender independent of remote memberships and send limits.
+        local_name = "local" + mode
+        local_id = 9_000_000_020_000 + ("full", "selective", "proxy").index(mode)
+        await seed_user(BETA_DATABASE_URL, "beta.localhost", local_id, local_name)
+        sender = await login(beta, local_name, "beta.localhost")
+        local_guild = await request(
+            await beta.post("/api/v1/guilds", headers=sender, json={"name": "Local " + mode})
+        )
+        local_ref = entity_ref(local_guild["channels"][0])
+        local_ms: dict[str, float] = {}
+
+        async def local_send(phase: str) -> None:
+            content = "Local chat " + phase
+            started = time.perf_counter()
+            result = await request(
+                await beta.post(
+                    f"/api/v1/channels/{local_ref}/messages",
+                    headers=sender,
+                    json={"content": content, "client_nonce": secrets.token_hex(12)},
+                )
+            )
+            local_ms[phase] = round(1000 * (time.perf_counter() - started), 1)
+            require(
+                result["content"] == content and result["origin_domain"] == "beta.localhost",
+                "local chat send failed during federation delivery",
+            )
+
+        # Quota charges include a minimum per row, even for body-free checkpoints.
+        async def quota_bytes() -> int:
+            async with sessions() as s:
+                usage = await s.get(FederationReplicaUsage, (int(guild["id"]), "alpha.localhost"))
+                if usage is None:
+                    raise AssertionError("missing subscriber usage")
+                return usage.message_bytes
+
+        initial_bytes = await quota_bytes()
+        await local_send("baseline")
         sent_ids: list[str] = []
 
         async def send(i: int) -> dict[str, Any]:
@@ -209,15 +249,23 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
                     await s.execute(
                         text(
                             "SELECT id, history_checkpoint, content IS NULL, "
-                            "jsonb_array_length(mention_user_refs) FROM messages "
-                            "WHERE channel_id=:cid ORDER BY id"
+                            "jsonb_array_length(mention_user_refs), pg_column_size(m) "
+                            "FROM messages m WHERE channel_id=:cid "
+                            "AND origin_domain='alpha.localhost' "
+                            "AND id = ANY(CAST(:ids AS bigint[])) ORDER BY id"
                         ),
-                        {"cid": int(channel["id"])},
+                        {"cid": int(channel["id"]), "ids": [int(mid) for mid in sent_ids]},
                     )
                 ).all()
                 print("settle ms", elapsed, "received envelopes", res, "messages", rows, flush=True)
+                require(len(rows) == len(sent_ids), "missing subscriber message rows")
                 require(sum(row[2] for row in res) == len(sent_ids), "wrong envelope count")
                 return list(rows), sum(int(row[1]) for row in res)
+
+        async def sample(phase: str, expected_id: str) -> tuple[list[Any], int]:
+            delivery: tuple[list[Any], int]
+            delivery, _ = await asyncio.gather(measure(expected_id), local_send(phase))
+            return delivery
 
         read_key = (9_000_000_000_002, "beta.localhost", int(channel["id"]), "alpha.localhost")
 
@@ -245,7 +293,7 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
             )
 
         first = await send(0)
-        rows, initial = await measure(first["id"])
+        rows, initial = await sample("idle", first["id"])
         require(rows and rows[-1][1] == (mode != "full"), "wrong idle path")
         await check_mentions()
         start = time.perf_counter()
@@ -258,7 +306,7 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
         last = first
         for i in range(1, 4):
             last = await send(i)
-        rows, received = await measure(last["id"])
+        rows, received = await sample("warm", last["id"])
         require(len(rows) >= 4 and rows[-1][1] == (mode == "proxy"), "wrong warm path")
         require(sum(row[3] for row in rows) == 4, "missing or duplicate mentions")
         await check_mentions()
@@ -293,7 +341,7 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
             "old mention jump missed the requested message",
         )
         last = await send(6)
-        rows, idle = await measure(last["id"])
+        rows, idle = await sample("idle_burst", last["id"])
         require(all(row[1] == (mode != "full") for row in rows[-3:]), "wrong idle burst delivery")
         await check_mentions()
         start = time.perf_counter()
@@ -308,7 +356,7 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
         )
         print("catch-up ms", elapsed, "messages", len(ids), flush=True)
         last = await send(7)
-        rows, final = await measure(last["id"])
+        rows, final = await sample("reopened", last["id"])
         require(rows[-1][1] == (mode == "proxy"), "wrong delivery after reopening")
         await check_mentions()
         # Acknowledging a checkpoint clears only the mentions up to that cursor.
@@ -347,6 +395,9 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
             elapsed,
             len(delays),
             max(delays),
+            await quota_bytes() - initial_bytes,
+            sum(row[4] for row in rows),
+            local_ms,
         )
         if mode == "proxy":
             outbound = {
@@ -719,6 +770,10 @@ async def main() -> None:
     require(
         0 < selective.idle_bytes < full.idle_bytes and 0 < proxy.idle_bytes < full.idle_bytes,
         "expected smaller idle delivery envelopes",
+    )
+    require(
+        0 < proxy.message_row_bytes < selective.message_row_bytes < full.message_row_bytes,
+        "expected subscriber storage to reflect retained bodies and checkpoints",
     )
     require(
         0 < proxy.warm_bytes < selective.warm_bytes
