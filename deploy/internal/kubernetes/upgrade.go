@@ -140,6 +140,11 @@ func (c *Client) rolloutSource(ctx context.Context, previous []Object, next map[
 	return source, nil
 }
 
+func (c *Client) verifyStorage(ctx context.Context, next map[Resource]Object) error {
+	_, err := c.oneOff(ctx, "storage-init", next[Resource{"Job", "storage-init"}], "python", "-c", config.VerifyS3)
+	return err
+}
+
 type UpgradeOptions struct {
 	Baseline    []byte
 	Rollback    bool
@@ -230,11 +235,6 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 				return err
 			}
 		}
-		if options.CheckS3 {
-			if _, err = c.oneOff(op, "storage-init", next[Resource{"Job", "storage-init"}], "python", "-c", config.VerifyS3); err != nil {
-				return errors.Join(config.ErrPreflight, err)
-			}
-		}
 		if !rollback && !settings && !resume {
 			report, err := c.migrationReport(op, target.Images["backend"], baseline, preflight)
 			if err != nil {
@@ -256,6 +256,14 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 			}
 			if !c.Ready(op) {
 				return errors.New("source lost readiness after migration")
+			}
+		}
+		if options.CheckS3 || (!rollback && !settings) {
+			if err = c.verifyStorage(op, next); err != nil {
+				if settings {
+					return errors.Join(config.ErrPreflight, err)
+				}
+				return fmt.Errorf("media bucket access check before application switch: %w", err)
 			}
 		}
 		after.Phase = "application"

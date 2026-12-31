@@ -66,6 +66,9 @@ func (m Maintenance) Apply(ctx context.Context, path string) (result error) {
 		if err = p.run(ctx, "maintenance migration", append([]string{"run", "--rm", "--no-deps", "-T", "migrate"}, cmd...)...); err != nil {
 			return errors.Join(config.ErrRecovery, err)
 		}
+		if err = p.verifyStorage(ctx); err != nil {
+			return errors.Join(config.ErrRecovery, err)
+		}
 	}
 	defer func() {
 		if result != nil {

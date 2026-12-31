@@ -208,7 +208,7 @@ func (p *Project) Reconfigure(ctx context.Context, previous Project, record conf
 		return err
 	}
 	if slices.Contains(changed, "storage-init") {
-		if err = target.run(ctx, "external storage check", "run", "--no-deps", "--rm", "-T", "storage-init", "python", "-c", config.VerifyS3); err != nil {
+		if err = target.verifyStorage(ctx); err != nil {
 			return errors.Join(config.ErrPreflight, err)
 		}
 	}

@@ -83,12 +83,12 @@ func (s *Snapshot) prepareS3(file string) (*Snapshot, SecretChange, error) {
 	return draft, SecretChange{Key: "media-s3", Roles: ChangedServices(s, draft)}, nil
 }
 
-// Use the installed backend's storage-only entry point without ever creating
-// a missing bucket during a credential change.
+// Verify existing buckets without creating replacements during a release
+// switch or credential change.
 const VerifyS3 = `import asyncio, os
 os.environ["KAEDE_MEDIA_S3_CREATE_BUCKETS"] = "false"
 try:
     from app.media.init_buckets import initialize
     asyncio.run(initialize())
 except Exception:
-    raise SystemExit("External bucket access check failed") from None`
+    raise SystemExit("Media bucket access check failed") from None`

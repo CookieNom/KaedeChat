@@ -204,6 +204,9 @@ func (c *Client) ResumeMaintenance(ctx context.Context, m Maintenance, path stri
 		if _, err = c.oneOff(ctx, "migrate", next[Resource{"Job", "migrate"}], command...); err != nil {
 			return err
 		}
+		if err = c.verifyStorage(ctx, next); err != nil {
+			return err
+		}
 	}
 	if err = c.checkMaintenanceStopped(ctx, next); err != nil {
 		return err

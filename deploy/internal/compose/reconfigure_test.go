@@ -354,24 +354,33 @@ func testUnreadySource(t *testing.T, rollback bool) {
 	}
 	dir := t.TempDir()
 	t.Setenv("PATH", dir)
-	run := func(active bool) error {
+	run := func(active, storageReady bool) error {
 		script := fmt.Sprintf(`#!/bin/sh
 case "$*" in
  *migration-plan*|*" migrate "*) exit 1 ;;
  *" ps "*) %t && echo api; exit 0 ;;
+ *"storage-init python -c "*"CREATE_BUCKETS"*) %t ;;
  *%s*" exec "*) exit 1 ;;
  *) echo '{}' ;;
 esac
-`, active, old.Digest)
+`, active, storageReady, old.Digest)
 		if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
 			t.Fatal(err)
 		}
 		return next.Upgrade(context.Background(), opt.ConfigPath, old, before, after, nil, nil, rollback)
 	}
-	if err := run(false); err == nil || !strings.Contains(err.Error(), "active") {
+	if err := run(false, true); err == nil || !strings.Contains(err.Error(), "active") {
 		t.Fatal("stopped API must stay stopped", err)
 	}
-	if err := run(true); err != nil {
+	if !rollback {
+		if err := run(true, false); err == nil || !strings.Contains(err.Error(), "media bucket") {
+			t.Fatal("resumed with inaccessible media", err)
+		}
+		if pending, e := config.ReadDeployment(opt.ConfigPath, true); e != nil || pending == nil || *pending != after {
+			t.Fatal("lost the resumable application checkpoint", e)
+		}
+	}
+	if err := run(true, !rollback); err != nil {
 		t.Fatal(err)
 	}
 	after.Phase = ""

@@ -2506,6 +2506,11 @@ kaedectl upgrade --from-release "$CURRENT/release.json" \
   --backup "$ARCHIVE" --identity "$IDENTITY" --yes
 ```
 
+Before switching applications, a forward upgrade checks that the target
+image can access all three media buckets. It never recreates missing buckets.
+If this fails after an online migration, restore bucket access and resume
+the same upgrade. For a maintenance failure, keep writers stopped.
+
 For Production, include `--cluster TARGET.json`. For a single CloudNativePG
 instance with bundled Dragonfly, also supply the unchanged
 `--platform platform.json`. Maintenance checks the same primary before and

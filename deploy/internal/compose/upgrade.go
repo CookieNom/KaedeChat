@@ -84,6 +84,10 @@ func (p *Project) stageImages(source, target map[string]string, maintenance, per
 	return stageRelease(&next, files)
 }
 
+func (p *Project) verifyStorage(ctx context.Context) error {
+	return p.run(ctx, "media bucket access check", "run", "--no-deps", "--rm", "-T", "storage-init", "python", "-c", config.VerifyS3)
+}
+
 func (p *Project) switchApplication(ctx context.Context) error {
 	var workers []string
 	for _, name := range p.Services {
@@ -162,6 +166,11 @@ func (p *Project) Upgrade(ctx context.Context, path string, old *Project, before
 		}
 		if !old.Ready(ctx) {
 			return errors.New("source failed readiness after migration, reconcile before changing services")
+		}
+	}
+	if !rollback {
+		if err := p.verifyStorage(ctx); err != nil {
+			return err
 		}
 	}
 	after.Phase = "application"
