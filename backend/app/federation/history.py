@@ -3262,7 +3262,16 @@ async def request_and_import_history(
         )
         .on_conflict_do_nothing(constraint="uq_guild_history_imports_grant_generation")
     )
-    await admit_replica_storage(session, settings, guild)
+    guild_key = (guild.id, guild.origin_domain)
+    try:
+        await admit_replica_storage(session, settings, guild)
+    except FederationReplicaQuotaExceeded as exc:
+        # No lease yet. Undo the grant and any attempted eviction before
+        # recording the pause, without changing another worker's import.
+        await session.rollback()
+        await mark_replica_quota_paused(session, settings, *guild_key, exc)
+        await session.commit()
+        raise user_facing_history_error(exc) from exc
     await session.commit()
     now = datetime.now(UTC)
     history_import = await session.scalar(
@@ -3286,7 +3295,6 @@ async def request_and_import_history(
         seconds=settings.federation_history_max_duration_seconds + 60
     )
     import_key = (history_import.export_id, history_import.export_domain)
-    guild_key = (guild.id, guild.origin_domain)
     owned = (
         GuildHistoryImport.export_id == import_key[0],
         GuildHistoryImport.export_domain == import_key[1],

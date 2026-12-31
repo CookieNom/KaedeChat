@@ -595,9 +595,26 @@ async def test_history_retry_replaces_expired_export_but_keeps_provenance(
         transfer.lease_expires_at = datetime.now(UTC) - timedelta(minutes=5)
         await session.commit()
         assert (await session.execute(candidates)).all() == [(42, remote, 7)]
+        # An instance budget reduction can reject admission before the worker
+        # owns a lease. Roll back attempted eviction and keep the resumable grant.
+        tight = local.model_copy(update={"federation_replica_max_rows_total": 1})
+        with pytest.raises(history.FederatedHistorySyncError) as rejected:
+            await history.request_and_import_history(
+                session,
+                tight,
+                await session.get(Guild, (42, remote)),
+                await session.get(User, (7, local.domain)),
+            )
+        assert rejected.value.code == REPLICA_QUOTA_ERROR_CODE
+        assert (await session.get(Guild, (42, remote))).sync_status == "quota_paused"
+        assert await session.scalar(text("SELECT count(*) FROM guild_history_staged_messages")) == 1
+        assert (await session.get(GuildHistoryImport, (1, remote))).lease_owner == "interrupted"
+        assert calls == [""]
+        calls.clear()
         with pytest.raises(history.FederatedHistorySyncError) as err:
             await sync()
         assert err.value.retryable
+        assert (await session.get(Guild, (42, remote))).sync_status != "quota_paused"
         transfer = await session.get(GuildHistoryImport, (1, remote))
         assert transfer.status == "failed" and transfer.lease_owner is None
         assert await sync() == 0
