@@ -2012,6 +2012,86 @@ async def test_full_peer_queue_preserves_guild_writes_and_security_controls(
 
 
 @pytest.mark.asyncio
+async def test_catch_up_after_missed_ownership_transfer(postgres_schema, migrate_to, monkeypatch):
+    from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
+    from sqlalchemy import text
+
+    from app.api import federation
+    from app.core.federation import sign_envelope
+    from app.federation.schemas import EventEnvelope
+    from app.federation.security import FederationPrincipal
+
+    await _seed_remote_guild(postgres_schema, migrate_to)
+    origin = "remote.example"
+    key = Ed25519PrivateKey.generate()
+    principal = FederationPrincipal(origin=origin, key_id="ed25519:test")
+    local = quota_settings().model_copy(update={"domain": "local.example"})
+    enqueue = AsyncMock()
+    monkeypatch.setattr(federation, "enqueue_best_effort", enqueue)
+    timestamp = int(datetime.now(UTC).timestamp() * 1000)
+    async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
+        session.add(
+            PeerKey(
+                domain=origin,
+                key_id=principal.key_id,
+                public_key=key.public_key().public_bytes_raw(),
+            )
+        )
+        await session.execute(
+            text(
+                "INSERT INTO users (id,origin_domain,username,is_local,"
+                "federation_introduced_by_domain,account_type) VALUES "
+                "(98,'remote.example','successor',false,'remote.example','human')"
+            )
+        )
+        await session.execute(
+            text(
+                "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain,joined_at) "
+                "VALUES(42,'remote.example',7,'local.example',now()),"
+                "(42,'remote.example',98,'remote.example',now())"
+            )
+        )
+        await session.flush()
+        guild = await session.get(Guild, (42, origin))
+        assert guild.owner_id == 99
+
+        async def receive(actor):
+            raw = {
+                "event_id": f"kcfe_catch_up_after_transfer_{actor}",
+                "origin": origin,
+                "type": "guild.resync.required",
+                "ts": timestamp,
+                "actor": {"id": str(actor), "domain": origin},
+                "context": {"guild_id": "42", "guild_domain": origin, "snapshot_seq": "2"},
+                "content": {"reason": "catch_up"},
+            }
+            raw["signatures"] = {origin: {principal.key_id: sign_envelope(raw, key)}}
+            return await federation.process_event(
+                session,
+                AsyncMock(),
+                local,
+                principal,
+                EventEnvelope.model_validate(raw),
+                AsyncMock(),
+            )
+
+        result = await receive(98)
+        assert result.code == "KAED_FED_RESYNC_RETRY", result
+        enqueue.assert_awaited_once_with(federation.federation_guild_sync, origin, 42)
+        await session.refresh(guild)
+        assert guild.sync_status == "stale" and guild.owner_id == 99
+
+        # A marker cannot change ownership. Only the authoritative sync can.
+        guild.owner_id = 98
+        guild.last_event_seq = 2
+        guild.next_event_seq = 3
+        guild.sync_status = "ready"
+        await session.commit()
+        assert (await receive(98)).status == "accepted"
+        assert (await receive(99)).status == "rejected"
+
+
+@pytest.mark.asyncio
 async def test_abandoned_join_stops_delaying_delivery_and_a_retry_owns_its_intent(
     postgres_schema, migrate_to
 ):

@@ -5947,18 +5947,22 @@ async def process_event(
             replicated_guild = await session.get(Guild, (guild_id, guild_domain))
             if replicated_guild is None:
                 raise ValueError("guild resync marker references an unknown replica")
-            if (
+            marker_actor = (
                 database_snowflake(envelope.actor.id, "guild resync actor id"),
                 envelope.actor.domain,
-            ) != (replicated_guild.owner_id, replicated_guild.owner_domain):
-                raise ValueError("guild resync marker was not signed for the guild owner")
+            )
             required_snapshot_seq = database_snowflake(
                 envelope.context.get("snapshot_seq"), "required snapshot sequence"
             )
-            if await replica_access_ended(session, settings, replicated_guild):
-                replicated_guild = None
-            elif replicated_guild.last_event_seq < required_snapshot_seq:
+            ended = await replica_access_ended(session, settings, replicated_guild)
+            # The missing sequence may include an ownership transfer. A signed
+            # home marker can request a sync, but cannot establish a new owner.
+            if not ended and replicated_guild.last_event_seq < required_snapshot_seq:
                 raise FederationResyncRetry
+            if marker_actor != (replicated_guild.owner_id, replicated_guild.owner_domain):
+                raise ValueError("guild resync marker was not signed for the guild owner")
+            if ended:
+                replicated_guild = None
         elif envelope.type == "guild.proxy.message.create":
             if queued_proxy_request_value is None:
                 raise RuntimeError("queued proxy request validation state disappeared")
