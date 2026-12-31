@@ -12,6 +12,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"time"
 
@@ -50,6 +51,19 @@ type Receipt struct {
 	Manifest        Manifest `json:"manifest"`
 }
 
+// On Unix, syncing the file alone does not persist its new directory entry.
+// Windows does not support File.Sync on a directory handle.
+func syncParent(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(filepath.Dir(path))
+	if err != nil {
+		return err
+	}
+	return errors.Join(dir.Sync(), dir.Close())
+}
+
 func Keygen(path string) (string, error) {
 	key, err := age.GenerateX25519Identity()
 	if err != nil {
@@ -65,6 +79,9 @@ func Keygen(path string) (string, error) {
 	closeErr := out.Close()
 	if err != nil || closeErr != nil {
 		return "", errors.New("cannot save recovery identity")
+	}
+	if err = syncParent(path); err != nil {
+		return "", err
 	}
 	return key.Recipient().String(), nil
 }
@@ -173,6 +190,9 @@ func publish(path, recipient string, manifest Manifest, sources map[string]produ
 	}
 	// An interrupted write must never replace a previously verified archive.
 	if err = os.Link(file.Name(), path); err != nil {
+		return result, err
+	}
+	if err = syncParent(path); err != nil {
 		return result, err
 	}
 	return Receipt{Path: path, SHA256: hex.EncodeToString(h.Sum(nil)), Manifest: manifest}, nil

@@ -32,6 +32,9 @@ func receiptSigner(path string, initialize bool) (ed25519.PrivateKey, error) {
 		if err = errors.Join(err, out.Close()); err != nil {
 			return nil, err
 		}
+		if err = syncParent(file); err != nil {
+			return nil, err
+		}
 	}
 	seed, err := config.ReadPrivate(file)
 	if err != nil || len(seed) != ed25519.SeedSize {
@@ -73,6 +76,11 @@ func signCopy(path, digest, pin string, key ed25519.PrivateKey) error {
 		err = out.Sync()
 	}
 	if err = errors.Join(err, out.Close()); err != nil {
+		return err
+	}
+	// Persist both the archive link and its adjacent signature before
+	// reporting an independent copy or retiring older local archives.
+	if err = syncParent(path); err != nil {
 		return err
 	}
 	return verifySignature(path, digest, pin)
