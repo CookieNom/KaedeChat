@@ -23,7 +23,7 @@ from app.db.models import (
 )
 from app.media import blobs
 from app.media.digest_revocation import (
-    DIGEST_REVOCATION_STATUSES,
+    has_terminal_evidence,
     try_lock_asset_digest,
     valid_content_digest,
 )
@@ -274,16 +274,7 @@ async def process_attachment_record(
         # the inverse cycle; rollback and let the media task retry instead.
         if not await try_lock_asset_digest(session, digest):
             raise TerminalCommitPreparationError("clean asset digest fence is busy")
-        terminal_evidence = await session.scalar(
-            select(Attachment.id)
-            .where(
-                Attachment.origin_domain == settings.domain,
-                Attachment.content_sha256 == digest,
-                Attachment.scan_status.in_(DIGEST_REVOCATION_STATUSES),
-            )
-            .limit(1)
-        )
-        if terminal_evidence is None:
+        if not await has_terminal_evidence(session, settings.domain, digest):
             return False
         # The bytes passed their independent scan, so do not copy or disclose
         # the original moderation category. A neutral terminal state is the

@@ -17,7 +17,11 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.core.settings import Settings
 from app.db.models import Attachment, Message, VideoEncode
 from app.media.blobs import store_blob
-from app.media.digest_revocation import valid_content_digest
+from app.media.digest_revocation import (
+    has_terminal_evidence,
+    try_lock_asset_digest,
+    valid_content_digest,
+)
 from app.media.processing import VIDEO_TYPES
 from app.media.storage import S3Storage
 from app.media.transcode import MAX_INPUT, InvalidVideo, encode_video, fetch_source
@@ -115,7 +119,15 @@ async def live_asset(
     if lock:
         query = query.with_for_update(of=Attachment)
     asset = await session.scalar(query)
-    return asset if asset and eligible(asset, settings) else None
+    if not asset or not eligible(asset, settings) or asset.content_sha256 is None:
+        return None
+    # Never wait for a verdict holding the digest lock while we own the row.
+    # Contention is retryable. A confirmed match prevents upload and dispatch.
+    if lock and not await try_lock_asset_digest(session, asset.content_sha256):
+        raise RuntimeError("video digest fence is busy")
+    if await has_terminal_evidence(session, settings.domain, asset.content_sha256):
+        return None
+    return asset
 
 
 async def own_job(session: AsyncSession, job: VideoEncode) -> VideoEncode | None:
@@ -181,7 +193,7 @@ async def process(
     # The client must be able to authorize the MP4 before the event arrives.
     # Retain the job until dispatch succeeds. Retries skip an existing encode.
     async with factory.begin() as session:
-        published = await live_asset(session, job, settings)
+        published = await live_asset(session, job, settings, lock=True)
         if published and "h264" in published.variants:
             await notify(session, published)
         owned = await own_job(session, job)

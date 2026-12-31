@@ -22,7 +22,7 @@ from app.db.bot_models import (
 )
 from app.db.models import Attachment, User, UserDailyUploadUsage, UserStorageUsage
 from app.media.digest_revocation import (
-    DIGEST_REVOCATION_STATUSES,
+    has_terminal_evidence,
     try_lock_asset_digest,
     valid_content_digest,
 )
@@ -712,16 +712,7 @@ async def bind_asset(
             detail={"code": "MEDIA_NOT_AVAILABLE"},
             headers={"Retry-After": "1"},
         )
-    terminal_evidence = await session.scalar(
-        select(Attachment.id)
-        .where(
-            Attachment.origin_domain == attachment.origin_domain,
-            Attachment.content_sha256 == digest,
-            Attachment.scan_status.in_(DIGEST_REVOCATION_STATUSES),
-        )
-        .limit(1)
-    )
-    if terminal_evidence is not None:
+    if await has_terminal_evidence(session, attachment.origin_domain, digest):
         # Do not disclose whether the retained affirmative digest evidence was
         # malware or a PhotoDNA match.
         raise HTTPException(status_code=409, detail={"code": "MEDIA_NOT_AVAILABLE"})

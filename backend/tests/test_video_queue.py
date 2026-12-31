@@ -144,23 +144,34 @@ async def test_publish_only_after_successful_upload_and_retry_notification(queue
         assert await session.get(VideoEncode, (1, cfg.domain)) is None
 
 
-async def test_delete_during_encode_prevents_publication(queue, monkeypatch):
+@pytest.mark.parametrize("verdict", ["deleted", "infected", "quarantined", "rejected"])
+async def test_revocation_during_encode(queue, monkeypatch, verdict):
     storage = AsyncMock()
     monkeypatch.setattr(video_queue, "S3Storage", lambda _: storage)
     monkeypatch.setattr(video_queue, "fetch_source", AsyncMock())
 
     async def remove_during_encode(source, output, mime):
         async with queue.begin() as session:
-            item = await session.get(Attachment, (1, "home.test"))
-            item.deleted_at = datetime.now(UTC)
+            if verdict == "deleted":
+                item = await session.get(Attachment, (1, "home.test"))
+                item.deleted_at = datetime.now(UTC)
+            else:
+                # A separate upload of the same bytes receives a verdict mid-encode.
+                duplicate = await session.get(Attachment, (2, "home.test"))
+                duplicate.scan_status = verdict
         output.write_bytes(b"encoded")
         return {"size": 7, "content_type": "video/mp4"}
 
     monkeypatch.setattr(video_queue, "encode_video", remove_during_encode)
     notify = AsyncMock()
     assert await video_queue.work_one(queue, config(), notify)
-    storage.put_file.assert_not_awaited()
-    notify.assert_not_awaited()
+    if verdict == "rejected":
+        # A neutral rejection is not evidence against other copies.
+        storage.put_file.assert_awaited_once()
+        notify.assert_awaited_once()
+    else:
+        storage.put_file.assert_not_awaited()
+        notify.assert_not_awaited()
 
 
 async def test_encode_produces_fast_start_mp4_with_every_frame(tmp_path):

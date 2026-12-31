@@ -31,7 +31,7 @@ from app.db.models import (
 )
 from app.federation.relationships import queue_profile_updates
 from app.media.digest_revocation import (
-    DIGEST_REVOCATION_STATUSES,
+    has_terminal_evidence,
     lock_asset_digest,
     valid_content_digest,
 )
@@ -502,16 +502,7 @@ async def invalidate_terminal_digest_binding_batch(
     if not 1 <= limit <= 100:
         raise ValueError("terminal asset invalidation batch limit is invalid")
     await lock_asset_digest(session, digest)
-    terminal_evidence = await session.scalar(
-        select(Attachment.id)
-        .where(
-            Attachment.origin_domain == settings.domain,
-            Attachment.content_sha256 == digest,
-            Attachment.scan_status.in_(DIGEST_REVOCATION_STATUSES),
-        )
-        .limit(1)
-    )
-    if terminal_evidence is None:
+    if not await has_terminal_evidence(session, settings.domain, digest):
         return [], [], 0, False
     missing_deletion_source = ~exists(
         select(MediaTombstoneSource.attachment_id).where(

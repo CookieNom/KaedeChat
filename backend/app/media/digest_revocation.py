@@ -6,6 +6,8 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql import Select
 
+from app.db.models import Attachment
+
 # Every terminal verdict prevents the individual upload from being published,
 # but only affirmative moderation findings are evidence against the digest.
 # ``rejected`` also represents neutral decoder/policy failures and propagated
@@ -45,3 +47,17 @@ async def try_lock_asset_digest(session: AsyncSession, digest: str) -> bool:
     """Take the digest fence without waiting while cleanup holds other locks."""
 
     return bool(await session.scalar(_digest_lock_statement(digest, try_lock=True)))
+
+
+async def has_terminal_evidence(session: AsyncSession, origin: str, digest: str) -> bool:
+    """Only affirmative verdicts on the same origin revoke duplicate content."""
+    evidence = await session.scalar(
+        select(Attachment.id)
+        .where(
+            Attachment.origin_domain == origin,
+            Attachment.content_sha256 == digest,
+            Attachment.scan_status.in_(DIGEST_REVOCATION_STATUSES),
+        )
+        .limit(1)
+    )
+    return evidence is not None
