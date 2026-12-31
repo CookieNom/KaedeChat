@@ -1848,7 +1848,7 @@ database URL.
 
 For HA, fence every other broker client before capture. The helper reads
 **every key** in the selected database twice. Allow time for both passes
-and memory for per-key digests and the largest value. Use Dragonfly 1.39.0
+and memory for per-key digests and the largest value. Use Dragonfly 1.40.2 or 1.39.0
 in standalone mode on the writable endpoint. The account needs INFO,
 CLIENT ID, SCAN, TYPE, XLEN, XINFO GROUPS, PEXPIRETIME, DUMP, TIME and
 DBSIZE. Keys over 1 MiB or serialized values over 512 MiB abort capture.

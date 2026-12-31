@@ -22,7 +22,7 @@ from validate_deploy_env import read_env_file  # noqa: E402
 ROLE_KEYS = json.loads((Path(__file__).parent / "environment-keys.json").read_text())
 IMAGES = {
     "postgres": "postgres:16.16-alpine",
-    "dragonfly": "docker.dragonflydb.io/dragonflydb/dragonfly:v1.39.0",
+    "dragonfly": "docker.dragonflydb.io/dragonflydb/dragonfly:v1.40.2",
     "garage": "dxflrs/garage:v2.6.0",
     "clamav": "clamav/clamav:1.5.5-debian",
     "meilisearch": "getmeili/meilisearch:v1.51.0",
