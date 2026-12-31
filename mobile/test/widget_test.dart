@@ -377,6 +377,224 @@ void main() {
       expect(pressed, isTrue);
     });
 
+    test('canCreateChannelInCategory checks guild and category permissions',
+        () {
+      final owner = EntityRef.parse('40@home.example');
+      final actor = EntityRef.parse('30@home.example');
+      final guildWithManage = KaedeGuild(
+        ref: guild,
+        name: 'Guild',
+        ownerRef: owner,
+        permissions: BigInt.from(Permission.manageChannels),
+        unavailable: false,
+      );
+      final guildWithoutManage = KaedeGuild(
+        ref: guild,
+        name: 'Guild',
+        ownerRef: owner,
+        permissions: BigInt.zero,
+        unavailable: false,
+      );
+      final allowedCategory = KaedeChannel(
+        ref: EntityRef.parse('20@home.example'),
+        guildRef: guild,
+        type: ChannelType.category,
+        name: 'Voice',
+        position: 0,
+        permissions: BigInt.from(
+          Permission.viewChannel | Permission.manageChannels,
+        ),
+      );
+      final noViewCategory = KaedeChannel(
+        ref: EntityRef.parse('21@home.example'),
+        guildRef: guild,
+        type: ChannelType.category,
+        name: 'Hidden',
+        position: 1,
+        permissions: BigInt.from(Permission.manageChannels),
+      );
+      final textChannel = KaedeChannel(
+        ref: EntityRef.parse('22@home.example'),
+        guildRef: guild,
+        type: ChannelType.text,
+        name: 'general',
+        position: 2,
+        permissions: BigInt.from(
+          Permission.viewChannel | Permission.manageChannels,
+        ),
+      );
+
+      expect(
+        canCreateChannelInCategory(guildWithManage, allowedCategory, actor),
+        isTrue,
+      );
+      expect(
+        canCreateChannelInCategory(guildWithManage, noViewCategory, actor),
+        isFalse,
+      );
+      expect(
+        canCreateChannelInCategory(guildWithoutManage, allowedCategory, actor),
+        isFalse,
+      );
+      expect(
+        canCreateChannelInCategory(guildWithoutManage, noViewCategory, owner),
+        isTrue,
+      );
+      expect(
+        canCreateChannelInCategory(guildWithManage, textChannel, owner),
+        isFalse,
+      );
+    });
+
+    testWidgets(
+        'GuildCategoryHeader supports toggle, long press, and permitted add button',
+        (tester) async {
+      final category = KaedeChannel(
+        ref: EntityRef.parse('20@home.example'),
+        guildRef: guild,
+        type: ChannelType.category,
+        name: 'VCS',
+        position: 0,
+        permissions: BigInt.zero,
+      );
+      var toggled = 0;
+      var added = 0;
+      var held = 0;
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: GuildCategoryHeader(
+            category: category,
+            expanded: true,
+            onToggle: () => toggled++,
+            onCreateChannel: () => added++,
+            onLongPress: () => held++,
+          ),
+        ),
+      ));
+
+      expect(find.text('VCS'), findsOneWidget);
+      final addButton = find.byKey(
+        ValueKey('category-add-channel-${category.ref.wire}'),
+      );
+      expect(addButton, findsOneWidget);
+
+      await tester.tap(addButton);
+      expect(added, 1);
+      expect(toggled, 0);
+
+      await tester.tap(find.text('VCS'));
+      expect(toggled, 1);
+
+      await tester.longPress(find.text('VCS'));
+      expect(held, 1);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: GuildCategoryHeader(
+            category: category,
+            expanded: false,
+            onToggle: () => toggled++,
+          ),
+        ),
+      ));
+
+      expect(addButton, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('showGuildCategoryActionsSheet only displays permitted actions',
+        (tester) async {
+      final category = KaedeChannel(
+        ref: EntityRef.parse('20@home.example'),
+        guildRef: guild,
+        type: ChannelType.category,
+        name: 'VCS',
+        position: 0,
+        permissions: BigInt.zero,
+      );
+      var created = false;
+      var edited = false;
+      var toggled = false;
+      var copied = false;
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showGuildCategoryActionsSheet(
+                context,
+                category: category,
+                expanded: true,
+                onToggleExpanded: () => toggled = true,
+                onCreateChannel: () => created = true,
+                onEditCategory: () => edited = true,
+                onCopyCategoryId: () => copied = true,
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.byKey(const ValueKey('category-menu-create-channel')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('category-menu-edit')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('category-menu-toggle')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('category-menu-copy-id')),
+        findsOneWidget,
+      );
+      expect(
+        find.byKey(const ValueKey('category-menu-delete')),
+        findsNothing,
+      );
+
+      await tester.tap(
+        find.byKey(const ValueKey('category-menu-create-channel')),
+      );
+      await tester.pumpAndSettle();
+      expect(created, isTrue);
+      expect(edited, isFalse);
+      expect(toggled, isFalse);
+      expect(copied, isFalse);
+
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => TextButton(
+              onPressed: () => showGuildCategoryActionsSheet(
+                context,
+                category: category,
+                expanded: true,
+                onToggleExpanded: () => toggled = true,
+              ),
+              child: const Text('Open'),
+            ),
+          ),
+        ),
+      ));
+
+      await tester.tap(find.text('Open'));
+      await tester.pumpAndSettle();
+      expect(
+        find.byKey(const ValueKey('category-menu-copy-id')),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    });
+
     test('around-page indices account for reversed messages and outbox rows',
         () {
       expect(
@@ -2803,6 +3021,65 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('voice media fits two cards without scrolling and hints on 3+',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(360, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+
+    List<_CallParticipant> makeParticipants(int count) => List.generate(
+          count,
+          (i) {
+            final participant = _CallParticipant();
+            when(() => participant.name).thenReturn('Person $i');
+            when(() => participant.videoTrackPublications).thenReturn([]);
+            return participant;
+          },
+        );
+
+    Future<void> showParticipants(List<Participant> participants) async {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: VoiceRoomMedia(
+            participants: participants,
+            singleHero: true,
+            tileBuilder: (participant, _) => Center(
+              child: Text(participant.name),
+            ),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await showParticipants(makeParticipants(2));
+    expect(find.byType(GridView), findsNothing);
+    expect(find.text('Person 0').hitTestable(), findsOneWidget);
+    expect(find.text('Person 1').hitTestable(), findsOneWidget);
+    expect(find.byKey(const ValueKey('voice-scroll-more-indicator')),
+        findsNothing);
+    expect(
+      tester.getRect(find.text('Person 1')).bottom,
+      lessThanOrEqualTo(640),
+    );
+
+    await showParticipants(makeParticipants(8));
+    expect(find.byType(GridView), findsOneWidget);
+    final indicator = find.byKey(const ValueKey('voice-scroll-more-indicator'));
+    expect(indicator, findsOneWidget);
+    final opacityBefore = tester.widget<AnimatedOpacity>(
+      find.ancestor(of: indicator, matching: find.byType(AnimatedOpacity)),
+    );
+    expect(opacityBefore.opacity, 1);
+
+    await tester.drag(find.byType(GridView), const Offset(0, -1000));
+    await tester.pumpAndSettle();
+    final opacityAfter = tester.widget<AnimatedOpacity>(
+      find.ancestor(of: indicator, matching: find.byType(AnimatedOpacity)),
+    );
+    expect(opacityAfter.opacity, 0);
+    expect(tester.takeException(), isNull);
+  });
 
   test('voice roster refreshes follow the room and its home server', () {
     final guild = EntityRef.parse('10@chat.example');

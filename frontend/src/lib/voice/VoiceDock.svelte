@@ -16,6 +16,7 @@
   import { initializeE2EE } from '$lib/e2ee/client';
   import { base64url, randomBytes } from '$lib/e2ee/encoding';
   import { entityKey, entityRef } from '$lib/chat/refs';
+  import { confirmDialog, promptDialog, promptWithOptionDialog } from '$lib/ui/dialogs';
   import { guildMemberOutranks } from '$lib/chat/moderation';
   import { userDisplayName } from '$lib/chat/users';
   import type { Channel, UserSummary } from '$lib/chat/types';
@@ -1226,7 +1227,24 @@
 
   async function startStage() {
     if (!channelRef || !canManageStage || stageLoading) return;
-    const topic = prompt('What is this Stage about?', stageInstance?.topic ?? '')?.trim();
+    const targetRef = channelRef;
+    const result = await promptWithOptionDialog({
+      title: 'Start Stage',
+      inputLabel: 'What is this Stage about?',
+      inputPlaceholder: 'Enter a Stage topic',
+      inputDefault: stageInstance?.topic ?? '',
+      inputMaxLength: 120,
+      inputRequired: true,
+      validate: (value) =>
+        value.length > 120 ? $t('ui_stage_topics_can_be_at_most_120_characters_dae43069') : null,
+      checkboxLabel: canNotifyStage
+        ? $t('ui_notify_everyone_in_this_server_that_the_stage_619e8203')
+        : undefined,
+      checkboxDefault: false,
+      confirmLabel: 'Start Stage'
+    });
+    if (!result || channelRef !== targetRef || !canManageStage || stageLoading) return;
+    const topic = result.value.trim();
     if (!topic) return;
     if (topic.length > 120) {
       error = $t('ui_stage_topics_can_be_at_most_120_characters_dae43069');
@@ -1235,8 +1253,7 @@
     stageLoading = true;
     error = '';
     try {
-      const sendStartNotification =
-        canNotifyStage && confirm($t('ui_notify_everyone_in_this_server_that_the_stage_619e8203'));
+      const sendStartNotification = canNotifyStage && result.checked;
       stageInstance = await api<StageInstance>('/stage-instances', {
         method: 'POST',
         body: JSON.stringify({
@@ -1256,8 +1273,30 @@
 
   async function editStageTopic() {
     if (!channelRef || !stageInstance || !canManageStage || stageLoading) return;
-    const topic = prompt('Stage topic', stageInstance.topic)?.trim();
-    if (!topic || topic === stageInstance.topic) return;
+    const targetRef = channelRef;
+    const originalTopic = stageInstance.topic;
+    const topic = (
+      await promptDialog({
+        title: 'Edit Stage topic',
+        inputLabel: 'Stage topic',
+        inputDefault: originalTopic,
+        inputMaxLength: 120,
+        inputRequired: true,
+        disableIfUnchanged: true,
+        validate: (value) =>
+          value.length > 120 ? $t('ui_stage_topics_can_be_at_most_120_characters_dae43069') : null,
+        confirmLabel: 'Save topic'
+      })
+    )?.trim();
+    if (
+      !topic ||
+      topic === originalTopic ||
+      channelRef !== targetRef ||
+      !stageInstance ||
+      !canManageStage ||
+      stageLoading
+    )
+      return;
     if (topic.length > 120) {
       error = $t('ui_stage_topics_can_be_at_most_120_characters_dae43069');
       return;
@@ -1277,13 +1316,15 @@
   }
 
   async function endStage() {
-    if (
-      !channelRef ||
-      !stageInstance ||
-      !canManageStage ||
-      stageLoading ||
-      !confirm($t('ui_end_this_stage_for_everyone_5569b25d'))
-    )
+    if (!channelRef || !stageInstance || !canManageStage || stageLoading) return;
+    const targetRef = channelRef;
+    const confirmed = await confirmDialog({
+      title: 'End Stage',
+      message: $t('ui_end_this_stage_for_everyone_5569b25d'),
+      confirmLabel: 'End Stage',
+      danger: true
+    });
+    if (!confirmed || channelRef !== targetRef || !stageInstance || !canManageStage || stageLoading)
       return;
     stageLoading = true;
     error = '';

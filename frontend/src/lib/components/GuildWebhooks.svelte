@@ -2,6 +2,7 @@
   import UploadProgress from './UploadProgress.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { userErrorMessage } from '$lib/api/client';
   import { entityRef } from '$lib/chat/refs';
@@ -21,6 +22,7 @@
   } from '$lib/chat/webhooks';
   import { assetUrl } from '$lib/media/assets';
   import { uploadObject } from '$lib/media/uploads';
+  import { overallUploadProgress, type MediaUploadStage } from '$lib/stores/media-uploads.svelte';
   import Icon from './Icon.svelte';
 
   let { guild, canManage }: { guild: Guild; canManage: boolean } = $props();
@@ -33,6 +35,8 @@
   let revealedExecutionUrl = $state('');
   let loading = $state(false);
   let avatarProgress = $state<number | null>(null);
+  let avatarStage = $state<MediaUploadStage | undefined>(undefined);
+  let avatarPreview = $state<{ webhookId: string; url: string } | null>(null);
   let busyRef = $state('');
   let error = $state('');
   let notice = $state('');
@@ -160,12 +164,17 @@
   }
 
   async function rotateWebhook(webhook: WebhookSummary) {
+    if (!canManage || busyRef) return;
     if (
-      !canManage ||
-      busyRef ||
-      !confirm(`Rotate the token for “${webhook.name}”? The current token will stop working.`)
+      !(await confirmDialog({
+        title: 'Rotate webhook token',
+        message: `Rotate the token for “${webhook.name}”? The current token will stop working.`,
+        confirmLabel: 'Rotate token',
+        danger: true
+      }))
     )
       return;
+    if (!canManage || busyRef) return;
     busyRef = webhook.id;
     error = '';
     notice = '';
@@ -187,7 +196,17 @@
     const question = followed
       ? `Stop following ${webhook.source_channel?.name ?? webhook.name}?`
       : `Delete the webhook “${webhook.name}”? This cannot be undone.`;
-    if (!canManage || busyRef || !confirm(question)) return;
+    if (!canManage || busyRef) return;
+    if (
+      !(await confirmDialog({
+        title: followed ? 'Stop following channel' : 'Delete webhook',
+        message: question,
+        confirmLabel: followed ? 'Stop following' : 'Delete webhook',
+        danger: true
+      }))
+    )
+      return;
+    if (!canManage || busyRef) return;
     busyRef = webhook.id;
     error = '';
     notice = '';
@@ -240,8 +259,11 @@
       return;
     }
     const controller = new AbortController();
+    const previewUrl = URL.createObjectURL(file);
     busyRef = webhook.id;
-    avatarProgress = 0;
+    avatarPreview = { webhookId: webhook.id, url: previewUrl };
+    avatarStage = 'preparing';
+    avatarProgress = overallUploadProgress('preparing', 0, 0, 45);
     error = '';
     notice = '';
     try {
@@ -255,15 +277,23 @@
         },
         controller.signal
       );
+      avatarStage = 'uploading';
+      avatarProgress = overallUploadProgress('uploading', 0, 0, 45);
       await uploadObject(
         ticket,
         file,
-        (progress) => (avatarProgress = progress),
+        (progress) => {
+          avatarStage = 'uploading';
+          avatarProgress = overallUploadProgress('uploading', progress, 0, 45);
+        },
         controller.signal
       );
-      avatarProgress = 100;
+      avatarStage = 'scanning';
+      avatarProgress = overallUploadProgress('scanning', 100, 0, 45);
       let updated: WebhookSummary | null = null;
       for (let attempt = 0; attempt < 45; attempt += 1) {
+        avatarStage = 'scanning';
+        avatarProgress = overallUploadProgress('scanning', 100, attempt + 1, 45);
         const result = await commitGuildWebhookAvatar(
           guildRef,
           webhook,
@@ -271,6 +301,8 @@
           controller.signal
         );
         if ('guild_id' in result) {
+          avatarStage = 'finalizing';
+          avatarProgress = overallUploadProgress('finalizing', 100, 45, 45);
           updated = result;
           break;
         }
@@ -288,19 +320,26 @@
       error = userErrorMessage(caught, $t('ui_could_not_update_the_webhook_avatar_5257094d'));
     } finally {
       controller.abort();
+      URL.revokeObjectURL(previewUrl);
+      avatarPreview = null;
+      avatarStage = undefined;
       avatarProgress = null;
       busyRef = '';
     }
   }
 
   async function removeAvatar(webhook: WebhookSummary) {
+    if (!canManage || busyRef || !webhook.avatar_hash) return;
     if (
-      !canManage ||
-      busyRef ||
-      !webhook.avatar_hash ||
-      !confirm(`Remove the avatar for “${webhook.name}”?`)
+      !(await confirmDialog({
+        title: 'Remove webhook avatar',
+        message: `Remove the avatar for “${webhook.name}”?`,
+        confirmLabel: 'Remove',
+        danger: true
+      }))
     )
       return;
+    if (!canManage || busyRef || !webhook.avatar_hash) return;
     busyRef = webhook.id;
     error = '';
     notice = '';
@@ -390,7 +429,9 @@
       {#each ordinaryWebhooks as webhook (webhook.id)}
         <article class="webhook-row">
           <div class="avatar-editor">
-            {#if webhook.avatar_hash}
+            {#if avatarPreview?.webhookId === webhook.id}
+              <img src={avatarPreview.url} alt="" />
+            {:else if webhook.avatar_hash}
               <img
                 src={assetUrl(webhook.avatar_hash, 'thumbnail_128', webhook.guild_domain)}
                 alt=""
@@ -417,7 +458,11 @@
               />
             </label>
             {#if busyRef === webhook.id && avatarProgress !== null}
-              <UploadProgress progress={avatarProgress} />
+              <UploadProgress
+                progress={avatarProgress}
+                stage={avatarStage}
+                label="Webhook avatar upload"
+              />
             {/if}
             {#if webhook.avatar_hash}
               <button

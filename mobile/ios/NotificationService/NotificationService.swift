@@ -3,14 +3,23 @@ import UserNotifications
 
 final class NotificationService: UNNotificationServiceExtension {
   private let appGroup = "group.chat.kaede.mobile"
+  private let maxRedeemAttempts = 4
+  private let wakeTTLSeconds = 600
+  private let wakeClockSkewSeconds = 60
   private var handler: ((UNNotificationContent) -> Void)?
   private var content: UNMutableNotificationContent?
+  private var session: URLSession?
+  private var activeTask: URLSessionDataTask?
+  private var pendingRetry: DispatchWorkItem?
+  private var finished = false
+  private var deadline: Date = .distantPast
 
   override func didReceive(
     _ request: UNNotificationRequest,
     withContentHandler contentHandler: @escaping (UNNotificationContent) -> Void
   ) {
     handler = contentHandler
+    deadline = Date().addingTimeInterval(24)
     guard let fallback = request.content.mutableCopy() as? UNMutableNotificationContent else {
       finish(request.content)
       return
@@ -22,9 +31,15 @@ final class NotificationService: UNNotificationServiceExtension {
       finish(fallback)
       return
     }
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 7
+    config.timeoutIntervalForResource = 24
+    config.waitsForConnectivity = false
+    let urlSession = URLSession(configuration: config)
+    session = urlSession
     var call = URLRequest(url: url)
     call.httpMethod = "POST"
-    call.timeoutInterval = 8
+    call.timeoutInterval = 7
     call.setValue("application/json", forHTTPHeaderField: "Content-Type")
     call.httpBody = try? JSONSerialization.data(withJSONObject: [
       "installation_id": state.installationID,
@@ -35,9 +50,25 @@ final class NotificationService: UNNotificationServiceExtension {
       "expires_at": wake.expiresAt,
       "wake_mac": wake.mac,
     ])
-    URLSession.shared.dataTask(with: call) { [weak self] data, response, _ in
-      guard let self else { contentHandler(fallback); return }
-      if (response as? HTTPURLResponse)?.statusCode == 204 {
+    redeem(call: call, wake: wake, state: state, fallback: fallback, attempt: 1, session: urlSession)
+  }
+
+  private func redeem(
+    call: URLRequest,
+    wake: Wake,
+    state: RelayState,
+    fallback: UNMutableNotificationContent,
+    attempt: Int,
+    session: URLSession
+  ) {
+    guard !isFinished() else { return }
+    var attemptRequest = call
+    attemptRequest.timeoutInterval = min(7.0, max(1.0, deadline.timeIntervalSinceNow))
+    let task = session.dataTask(with: attemptRequest) { [weak self] data, response, _ in
+      guard let self else { return }
+      guard !self.isFinished() else { return }
+      let http = response as? HTTPURLResponse
+      if http?.statusCode == 204 {
         fallback.sound = nil
         fallback.badge = nil
         if #available(iOS 15.0, *) { fallback.interruptionLevel = .passive }
@@ -45,9 +76,34 @@ final class NotificationService: UNNotificationServiceExtension {
         self.finish(fallback)
         return
       }
-      guard let response = response as? HTTPURLResponse,
+      if self.shouldRetry(statusCode: http?.statusCode, attempt: attempt) {
+        let delay = self.retryDelay(response: http, attempt: attempt)
+        if self.deadline.timeIntervalSinceNow - delay >= 1.0 {
+          let work = DispatchWorkItem { [weak self] in
+            guard let self, !self.isFinished() else { return }
+            self.redeem(
+              call: call,
+              wake: wake,
+              state: state,
+              fallback: fallback,
+              attempt: attempt + 1,
+              session: session
+            )
+          }
+          self.completionLock.lock()
+          if self.finished {
+            self.completionLock.unlock()
+            return
+          }
+          self.pendingRetry = work
+          self.completionLock.unlock()
+          DispatchQueue.global(qos: .userInitiated).asyncAfter(deadline: .now() + delay, execute: work)
+          return
+        }
+      }
+      guard let http,
             self.relayState()?.routeID == state.routeID,
-            response.statusCode == 200, let data,
+            http.statusCode == 200, let data,
             let result = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
             let title = result["title"] as? String,
             let body = result["body"] as? String else {
@@ -86,7 +142,41 @@ final class NotificationService: UNNotificationServiceExtension {
         fallback.userInfo["message_ref"] = message
       }
       self.finish(fallback)
-    }.resume()
+    }
+    completionLock.lock()
+    if finished {
+      completionLock.unlock()
+      return
+    }
+    activeTask = task
+    completionLock.unlock()
+    task.resume()
+  }
+
+  private func shouldRetry(statusCode: Int?, attempt: Int) -> Bool {
+    guard attempt < maxRedeemAttempts else { return false }
+    guard let statusCode else { return true }
+    return statusCode == 429 || statusCode >= 500
+  }
+
+  private func retryDelay(response: HTTPURLResponse?, attempt: Int) -> TimeInterval {
+    if response?.statusCode == 429,
+       let raw = response?.value(forHTTPHeaderField: "Retry-After"),
+       let seconds = TimeInterval(raw.trimmingCharacters(in: .whitespaces)) {
+      return min(3.0, max(0.25, seconds))
+    }
+    switch attempt {
+    case 1: return 0.5
+    case 2: return 1.5
+    default: return 3.5
+    }
+  }
+
+  private func isFinished() -> Bool {
+    completionLock.lock()
+    let value = finished
+    completionLock.unlock()
+    return value
   }
 
   private func includeRedemption(_ data: Data, wake: Wake, state: RelayState, content: UNMutableNotificationContent) {
@@ -100,9 +190,19 @@ final class NotificationService: UNNotificationServiceExtension {
   private let completionLock = NSLock()
   private func finish(_ value: UNNotificationContent) {
     completionLock.lock()
+    finished = true
     let complete = handler
     handler = nil
+    let task = activeTask
+    activeTask = nil
+    let retry = pendingRetry
+    pendingRetry = nil
+    let urlSession = session
+    session = nil
     completionLock.unlock()
+    retry?.cancel()
+    task?.cancel()
+    urlSession?.invalidateAndCancel()
     complete?(value)
   }
 
@@ -131,14 +231,15 @@ final class NotificationService: UNNotificationServiceExtension {
   }
 
   private func wake(from info: [AnyHashable: Any]) -> Wake? {
+    let now = Int(Date().timeIntervalSince1970)
     guard String(describing: info["sync_version"] ?? "") == "2",
           let routeID = info["route_id"] as? String,
           let eventToken = info["event_token"] as? String,
           let deliveryID = info["delivery_id"] as? String,
           let expiresAt = Int(String(describing: info["expires_at"] ?? "")),
           let mac = info["wake_mac"] as? String,
-          expiresAt >= Int(Date().timeIntervalSince1970),
-          expiresAt <= Int(Date().timeIntervalSince1970) + 600 else { return nil }
+          expiresAt >= now,
+          expiresAt <= now + wakeTTLSeconds + wakeClockSkewSeconds else { return nil }
     return Wake(routeID: routeID, eventToken: eventToken, deliveryID: deliveryID, expiresAt: expiresAt, mac: mac)
   }
 

@@ -111,6 +111,9 @@ final class OpaquePushWake {
   }
 }
 
+const _pushWakeTtlSeconds = 600;
+const _pushWakeClockSkewSeconds = 60;
+
 Future<bool> authenticatePushWake(
   OpaquePushWake wake,
   RelayPushState? state, {
@@ -129,7 +132,7 @@ Future<bool> authenticatePushWake(
       wake.routeId != state.routeId ||
       expiresAt == null ||
       expiresAt < now ||
-      expiresAt > now + 600) {
+      expiresAt > now + _pushWakeTtlSeconds + _pushWakeClockSkewSeconds) {
     return false;
   }
   try {

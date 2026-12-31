@@ -3180,6 +3180,7 @@ fn screen_share_settings(preferences: &DesktopPreferences) -> ScreenShareSetting
             height: 720,
             frame_rate: 15,
             max_bitrate: 1_200_000,
+            preserve_resolution: true,
             ..ScreenShareSettings::default()
         },
         ScreenShareProfilePreference::Smooth => ScreenShareSettings::default(),
@@ -3188,6 +3189,7 @@ fn screen_share_settings(preferences: &DesktopPreferences) -> ScreenShareSetting
             height: 1080,
             frame_rate: 30,
             max_bitrate: 4_500_000,
+            preserve_resolution: true,
             ..ScreenShareSettings::default()
         },
         ScreenShareProfilePreference::Source => ScreenShareSettings {
@@ -3195,6 +3197,7 @@ fn screen_share_settings(preferences: &DesktopPreferences) -> ScreenShareSetting
             height: 2160,
             frame_rate: 30,
             max_bitrate: 8_000_000,
+            preserve_resolution: true,
             ..ScreenShareSettings::default()
         },
     };

@@ -8,6 +8,7 @@ export interface ScannedMediaOptions {
   maxAttempts?: number;
   rejectedMessage?: string;
   timeoutMessage?: string;
+  onAttempt?: (attempt: number, maxAttempts: number) => void;
 }
 
 function scanStatus(value: unknown): string {
@@ -38,6 +39,7 @@ export async function completeScannedMediaResource<R, T extends R>(
     throw new RangeError('Media scan attempts must be a positive integer.');
   }
   for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+    options.onAttempt?.(attempt + 1, maxAttempts);
     const result = await commit();
     if (isComplete(result)) return result;
     const status = scanStatus(result);

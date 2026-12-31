@@ -485,8 +485,15 @@ export async function prepareImageUpload(file: File): Promise<File> {
       new Uint8Array(await file.slice(0, 16 * 1024 * 1024).arrayBuffer())
     );
     const { translate } = await import('$lib/ui/locale');
+    const { confirmDialog } = await import('$lib/ui/dialogs');
     if (!preview) throw new Error(translate('raw_no_preview'));
-    if (!window.confirm(translate('raw_preview_offer', { filename: file.name })))
+    if (
+      !(await confirmDialog({
+        title: 'Send embedded preview?',
+        message: translate('raw_preview_offer', { filename: file.name }),
+        confirmLabel: 'Send preview'
+      }))
+    )
       throw new DOMException('Upload cancelled', 'AbortError');
     return new File([preview], name + '.jpg', { type: 'image/jpeg' });
   }

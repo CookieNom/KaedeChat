@@ -351,7 +351,7 @@ def bind_bot_thread_runtime_grant(
 
     binding = bot_runtime_grant_payload(grant)
     rendered.update(binding)
-    for key in ("starter_message", "message"):
+    for key in ("starter_message", "message", "last_message"):
         nested = rendered.get(key)
         if isinstance(nested, dict):
             rendered[key] = dict(nested) | binding
@@ -732,7 +732,7 @@ def redact_bot_thread_payload(
         (bool(rendered.get("e2ee_required")) or rendered.get("encryption_mode") == "e2ee")
         and not can_read_e2ee
     )
-    for key in ("starter_message", "message"):
+    for key in ("starter_message", "message", "last_message"):
         starter = rendered.get(key)
         if not isinstance(starter, dict):
             continue
@@ -1649,7 +1649,7 @@ async def bot_get_channel(
         if can_read_e2ee:
             starters = [
                 item
-                for key in ("starter_message", "message")
+                for key in ("starter_message", "message", "last_message")
                 if isinstance((item := rendered.get(key)), dict)
             ]
             visible_starters = await bot_messages_after_history_floor(

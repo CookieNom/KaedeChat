@@ -57,7 +57,7 @@ it('uploads both profile images, waits for scanning, and removes the active imag
       () =>
         expect(
           document.querySelector(
-            `.profile-preview${kind === 'icon' ? '.avatar' : ':not(.avatar)'} img`
+            `.profile-preview${kind === 'icon' ? '.avatar' : ':not(.avatar)'} img:not([data-preview="pending"])`
           )
         ).not.toBeNull(),
       { timeout: 2500 }
@@ -68,10 +68,15 @@ it('uploads both profile images, waits for scanning, and removes the active imag
   await select('cover');
   expect(assets.map((asset) => asset.kind)).toEqual(['icon', 'cover']);
   expect(document.body.textContent).toContain('No need to save app settings again');
-  vi.stubGlobal('confirm', () => true);
   [...document.querySelectorAll('button')]
     .find((button) => button.textContent?.trim() === 'Remove profile picture')!
     .click();
+  await vi.waitFor(() =>
+    expect(document.querySelector('dialog.kaede-action-dialog')).not.toBeNull()
+  );
+  const dialog = document.querySelector<HTMLDialogElement>('dialog.kaede-action-dialog')!;
+  expect(dialog.textContent).toContain('Delete ');
+  dialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
   await vi.waitFor(() => expect(document.querySelector('.avatar img')).toBeNull());
   expect(document.querySelector('.profile-preview:not(.avatar) img')).not.toBeNull();
 });

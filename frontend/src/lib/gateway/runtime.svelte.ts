@@ -163,6 +163,16 @@ export function evictDeletedMessages(refs: ReadonlySet<string>) {
     .catch(() => undefined);
 }
 
+let detachedHistoryChannel: string | null = null;
+
+export function setDetachedHistoryChannel(channelKey: string | null): void {
+  detachedHistoryChannel = channelKey;
+}
+
+export function clearDetachedHistoryChannel(channelKey: string): void {
+  if (detachedHistoryChannel === channelKey) detachedHistoryChannel = null;
+}
+
 function storeMessageDispatch(message: Message): void {
   const current = chatEntities.messages.get(entityKey(message));
   chatEntities.messages.upsert(mergeMessageUpdate(current ?? message, message));
@@ -263,7 +273,16 @@ function applyEntityDispatch(dispatch: Dispatch): void {
       rememberAttachments(message);
       // The channel publishes encrypted messages after decryption. Inserting the
       // raw echo here briefly displays a failure beside the readable local draft.
-      if (!message.e2ee) storeMessageDispatch(message);
+      // Likewise, when the active route is viewing an older history window
+      // (hasLater/jumpingHistory), inserting a live message directly into the
+      // shared list creates a gap and advances loadLater()'s cursor past missed
+      // messages.
+      if (
+        !message.e2ee &&
+        detachedHistoryChannel !== `${message.channel_id}@${message.channel_domain}`
+      ) {
+        storeMessageDispatch(message);
+      }
       const channel = chatEntities.channels.get(`${message.channel_id}@${message.channel_domain}`);
       if (channel?.guild_id === null) chatEntities.channels.upsert(channel, { append: false });
       chatEntities.readStates.replace(

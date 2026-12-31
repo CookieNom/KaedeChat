@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
+  import { confirmWithInputDialog } from '$lib/ui/dialogs';
 
   import { ApiError, api, userErrorMessage } from '$lib/api/client';
   import { entityRef } from '$lib/chat/refs';
@@ -70,16 +71,17 @@
   }
 
   async function grant() {
-    if (
-      busy ||
-      !selectedChannelRef ||
-      !confirm(
-        `Allow ${applicationName}'s verified devices to join this encrypted channel? The app can decrypt future messages and messages after each device's displayed history floor. Removing access triggers another room rekey but cannot erase data the app already received.`
-      )
-    ) {
-      return;
-    }
-    const reason = prompt('Audit-log reason (optional)', '') ?? '';
+    if (busy || !selectedChannelRef) return;
+    const result = await confirmWithInputDialog({
+      title: 'Allow encrypted channel access',
+      message: `Allow ${applicationName}'s verified devices to join this encrypted channel? The app can decrypt future messages and messages after each device's displayed history floor. Removing access triggers another room rekey but cannot erase data the app already received.`,
+      inputLabel: 'Audit-log reason (optional)',
+      inputDefault: '',
+      confirmLabel: 'Allow access',
+      wide: true
+    });
+    if (!result || busy || !selectedChannelRef) return;
+    const reason = result.value;
     busy = true;
     error = '';
     notice = '';
@@ -97,16 +99,18 @@
   }
 
   async function revoke() {
-    if (
-      busy ||
-      !selectedChannelRef ||
-      !confirm(
-        `Revoke ${applicationName}'s access to this encrypted channel? Kaede will rekey the room. This stops future access but cannot erase messages the app already decrypted.`
-      )
-    ) {
-      return;
-    }
-    const reason = prompt('Audit-log reason (optional)', '') ?? '';
+    if (busy || !selectedChannelRef) return;
+    const result = await confirmWithInputDialog({
+      title: 'Revoke encrypted channel access',
+      message: `Revoke ${applicationName}'s access to this encrypted channel? Kaede will rekey the room. This stops future access but cannot erase messages the app already decrypted.`,
+      inputLabel: 'Audit-log reason (optional)',
+      inputDefault: '',
+      confirmLabel: 'Revoke access',
+      danger: true,
+      wide: true
+    });
+    if (!result || busy || !selectedChannelRef) return;
+    const reason = result.value;
     busy = true;
     error = '';
     notice = '';

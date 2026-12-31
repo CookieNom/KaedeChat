@@ -1,6 +1,7 @@
 <script lang="ts">
   import Icon from './Icon.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { userErrorMessage } from '$lib/api/client';
   import {
@@ -76,14 +77,18 @@
   }
 
   async function revoke(installation: UserApplicationInstallation) {
+    if (busyId) return;
     if (
-      busyId ||
-      !window.confirm(
-        `Revoke ${installation.application_name}? Its user-installed commands will disappear.`
-      )
+      !(await confirmDialog({
+        title: 'Revoke app',
+        message: `Revoke ${installation.application_name}? Its user-installed commands will disappear.`,
+        confirmLabel: 'Revoke',
+        danger: true
+      }))
     ) {
       return;
     }
+    if (busyId) return;
     busyId = installation.id;
     error = '';
     notice = '';

@@ -25,26 +25,26 @@ describe('encrypted room disclosures', () => {
     expect(hasAcknowledgedEncryptedRoom('4@home.test', '2@room.test', storage)).toBe(false);
   });
 
-  it('does not acknowledge a warning the user declines', () => {
+  it('does not acknowledge a warning the user declines', async () => {
     const storage = memoryStorage();
     const confirm = vi.fn(() => false);
 
     expect(
-      confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'messages', confirm, storage)
+      await confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'messages', confirm, storage)
     ).toBe(false);
     expect(hasAcknowledgedEncryptedRoom('1@home.test', '2@room.test', storage)).toBe(false);
     expect(confirm).toHaveBeenCalledOnce();
   });
 
-  it('shows an unacknowledged warning once and then remembers it', () => {
+  it('shows an unacknowledged warning once and then remembers it', async () => {
     const storage = memoryStorage();
     const confirm = vi.fn(() => true);
 
     expect(
-      confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'conversation', confirm, storage)
+      await confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'conversation', confirm, storage)
     ).toBe(true);
     expect(
-      confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'conversation', confirm, storage)
+      await confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'conversation', confirm, storage)
     ).toBe(true);
     expect(confirm).toHaveBeenCalledOnce();
   });
@@ -57,7 +57,7 @@ describe('encrypted room disclosures', () => {
     expect(warning).toContain('safety number');
   });
 
-  it('fails open for room access but never silently suppresses a warning when storage fails', () => {
+  it('fails open for room access but never silently suppresses a warning when storage fails', async () => {
     const storage = {
       getItem: () => {
         throw new Error('blocked');
@@ -69,11 +69,11 @@ describe('encrypted room disclosures', () => {
     const confirm = vi.fn(() => true);
 
     expect(
-      confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'messages', confirm, storage)
+      await confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'messages', confirm, storage)
     ).toBe(true);
     expect(confirm).toHaveBeenCalledOnce();
     expect(
-      confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'messages', confirm, storage)
+      await confirmEncryptedRoomJoin('1@home.test', '2@room.test', 'messages', confirm, storage)
     ).toBe(true);
     expect(confirm).toHaveBeenCalledTimes(2);
   });

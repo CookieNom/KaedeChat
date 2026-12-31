@@ -142,8 +142,8 @@
     if (
       !width ||
       !height ||
-      width > 512 ||
-      height > 512 ||
+      width > 640 ||
+      height > 640 ||
       bytes.byteLength !== 12 + width * height * 4
     ) {
       return null;
@@ -155,7 +155,7 @@
     if (!context) return null;
     const rgba = new Uint8ClampedArray(bytes.slice(12).buffer);
     context.putImageData(new ImageData(rgba, width, height), 0, 0);
-    return canvas.toDataURL('image/webp', 0.78);
+    return canvas.toDataURL('image/webp', 0.9);
   }
 
   function close() {
@@ -406,6 +406,13 @@
             class:active={preferences.screenProfile === 'sharp'}
             aria-label={$t('ui_high_definition_1080p_at_30_frames_per_second_87882f9b')}
             onclick={() => (preferences.screenProfile = 'sharp')}>1080p</button
+          >
+          <button
+            type="button"
+            class:active={preferences.screenProfile === 'source'}
+            aria-label={$t('ui_source_0e570ca6')}
+            onclick={() => (preferences.screenProfile = 'source')}
+            >{$t('ui_source_0e570ca6')}</button
           >
         </div>
 
@@ -961,7 +968,7 @@
 
   .quick-quality {
     display: grid;
-    grid-template-columns: 1fr 1fr;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
     padding: 4px;
     border-radius: 13px;
     background: var(--rail);

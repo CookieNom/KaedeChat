@@ -331,12 +331,11 @@ void main() {
       await tester.binding.setSurfaceSize(size);
       for (final entry in {
         if (defaultTargetPlatform == TargetPlatform.iOS)
-          'Paste Image': ComposerAction.pasteImage
-        else ...{
-          'Photos and videos': ComposerAction.photos,
-          'Camera': ComposerAction.camera,
-          'Files': ComposerAction.attach,
-        },
+          'Paste Image': ComposerAction.pasteImage,
+        'Photos and videos': ComposerAction.photos,
+        'Camera': ComposerAction.camera,
+        'Files': ComposerAction.attach,
+        'Create a poll': ComposerAction.poll,
       }.entries) {
         await tester.tap(find.text('Open'));
         await tester.pumpAndSettle();
@@ -364,7 +363,9 @@ void main() {
       variant: const TargetPlatformVariant(
           {TargetPlatform.android, TargetPlatform.iOS}));
 
-  testWidgets('add sheet keeps all mobile media in one action', (tester) async {
+  testWidgets('add sheet removes redundant media row unless compact',
+      (tester) async {
+    var showMediaAction = false;
     await tester.pumpWidget(MaterialApp(
       theme: kaedeTheme(),
       home: Scaffold(
@@ -375,6 +376,7 @@ void main() {
               canAttach: false,
               gifsAllowed: false,
               canCreatePoll: false,
+              showMediaAction: showMediaAction,
             ),
             child: const Text('Open'),
           );
@@ -389,15 +391,8 @@ void main() {
       find.byKey(const ValueKey('composer-action-attach')),
     );
     expect(attach.enabled, isFalse);
-    expect(
-      find.text('GIFs are unavailable here; stickers and emoji work'),
-      findsOneWidget,
-    );
-    expect(find.text('GIFs, stickers, and emoji'), findsOneWidget);
-    expect(
-      find.byKey(const ValueKey('composer-action-media')),
-      findsOneWidget,
-    );
+    expect(find.text('GIFs, stickers, and emoji'), findsNothing);
+    expect(find.byKey(const ValueKey('composer-action-media')), findsNothing);
     expect(
       tester
           .widget<SettingsRow>(
@@ -407,6 +402,22 @@ void main() {
     );
     expect(find.byKey(const ValueKey('composer-action-gif')), findsNothing);
     expect(find.byKey(const ValueKey('composer-action-sticker')), findsNothing);
+
+    Navigator.of(tester.element(find.text('Create a poll'))).pop();
+    await tester.pumpAndSettle();
+
+    showMediaAction = true;
+    await tester.tap(find.text('Open'));
+    await tester.pumpAndSettle();
+    expect(
+      find.text('GIFs are unavailable here; stickers and emoji work'),
+      findsOneWidget,
+    );
+    expect(find.text('GIFs, stickers, and emoji'), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey('composer-action-media')),
+      findsOneWidget,
+    );
   });
 
   testWidgets('mobile media pane switches between GIFs, stickers, and emoji',
@@ -445,8 +456,12 @@ void main() {
       findsOneWidget,
     );
     expect(
-      find.byKey(const ValueKey('composer-gif-search')),
+      find.byKey(const ValueKey('composer-emoji-search')),
       findsOneWidget,
+    );
+    expect(
+      find.byKey(const ValueKey('composer-gif-search')),
+      findsNothing,
     );
     expect(
       find.byKey(const ValueKey('composer-sticker-search')),
@@ -465,7 +480,7 @@ void main() {
       findsOneWidget,
     );
 
-    await tester.tap(find.text('Emoji'));
+    await tester.tap(find.text('GIFs'));
     await tester.pumpAndSettle();
 
     expect(
@@ -473,7 +488,7 @@ void main() {
       findsNothing,
     );
     expect(
-      find.byKey(const ValueKey('composer-emoji-search')),
+      find.byKey(const ValueKey('composer-gif-search')),
       findsOneWidget,
     );
     expect(tester.takeException(), isNull);

@@ -1889,7 +1889,7 @@ def encrypted_bot_content_channel_refs(
     encrypted_refs: set[tuple[int, str]] = set()
     for thread in thread_payloads:
         nested_messages: list[dict[str, Any]] = []
-        for message_field in ("starter_message", "message"):
+        for message_field in ("starter_message", "message", "last_message"):
             value = thread.get(message_field)
             if value is None:
                 continue
@@ -1948,7 +1948,7 @@ def _encrypted_event_message_refs(
                 continue
             payloads.extend(
                 message
-                for key in ("starter_message", "message")
+                for key in ("starter_message", "message", "last_message")
                 if isinstance(message := thread.get(key), dict)
             )
     refs: set[tuple[int, str]] = set()

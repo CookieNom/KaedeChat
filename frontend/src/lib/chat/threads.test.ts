@@ -29,6 +29,8 @@ import {
   createThreadFromMessage,
   updateThread
 } from './threads';
+import { mergeMessageUpdate, mergeThreadSummary } from './reconcile';
+import type { Message } from './types';
 
 function channel(id: string, type: number, overrides: Partial<Channel> = {}): Channel {
   return {
@@ -411,5 +413,44 @@ describe('thread and forum helpers', () => {
       body: JSON.stringify({ name: 'Renamed' }),
       headers: { 'If-Match': 'v3' }
     });
+  });
+
+  it('merges partial thread updates without dropping last_message', () => {
+    const lastMessage = {
+      id: '50',
+      origin_domain: 'guild.test',
+      channel_id: '9',
+      channel_domain: 'guild.test',
+      author_id: '3',
+      author_domain: 'guild.test',
+      content: 'hello!',
+      created_at: '2026-08-24T12:05:00Z'
+    } as Message;
+    const existing = channel('9', 11, {
+      name: 'Works',
+      message_count: 1,
+      last_message: lastMessage
+    });
+    expect(mergeThreadSummary(existing, channel('9', 11, { name: 'Renamed' }))).toMatchObject({
+      name: 'Renamed',
+      last_message: lastMessage
+    });
+    expect(
+      mergeThreadSummary(existing, channel('9', 11, { last_message: null })).last_message
+    ).toBeNull();
+    const source = {
+      id: '9',
+      origin_domain: 'guild.test',
+      channel_id: '1',
+      channel_domain: 'guild.test',
+      flags: 1 << 5,
+      thread: existing
+    } as Message;
+    const merged = mergeMessageUpdate(source, {
+      ...source,
+      thread: channel('9', 11, { name: 'Renamed', message_count: 2 })
+    });
+    expect(merged.thread?.name).toBe('Renamed');
+    expect(merged.thread?.last_message).toEqual(lastMessage);
   });
 });

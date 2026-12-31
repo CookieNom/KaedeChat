@@ -4,6 +4,7 @@
   import { api, userErrorMessage } from '$lib/api/client';
   import { assetUrl } from '$lib/media/assets';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import { mediaUploads, userAssetKey } from '$lib/stores/media-uploads.svelte';
   import type { UserSummary } from '$lib/chat/types';
   import {
     userDisplayName,
@@ -45,12 +46,17 @@
   let error = $state('');
   let form = $state<HTMLFormElement>();
   let brokenAvatarSrc = $state<string | null>(null);
+  const optimisticAvatarSrc = $derived(
+    isSystemUser(user) ? '' : mediaUploads.previewFor(userAssetKey(user, 'avatar'))
+  );
   const avatarSrc = $derived(
-    isSystemUser(user)
-      ? SYSTEM_AVATAR_URL
-      : user.avatar_hash
-        ? assetUrl(user.avatar_hash, 'thumbnail_128', user)
-        : ''
+    optimisticAvatarSrc
+      ? optimisticAvatarSrc
+      : isSystemUser(user)
+        ? SYSTEM_AVATAR_URL
+        : user.avatar_hash
+          ? assetUrl(user.avatar_hash, 'thumbnail_128', user)
+          : ''
   );
   const status = $derived(statusText(user, $statusClock));
   const bubble = $derived(

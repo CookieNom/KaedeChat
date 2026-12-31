@@ -7,6 +7,7 @@
   import ChildSafetyQueue from '$lib/admin/ChildSafetyQueue.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { resolve } from '$app/paths';
   import { hasAdminCapability } from '$lib/admin/capabilities';
@@ -897,11 +898,15 @@
   async function patchUser(user: User): Promise<void> {
     const disabled = !userIsSuspended(user);
     if (
-      !confirm(
-        `${disabled ? $t('ui_ban_520ed297') : $t('ui_restore_access_for_d81d3c37')} ${user.username}?`
-      )
+      !(await confirmDialog({
+        title: disabled ? 'Ban account' : 'Restore account',
+        message: `${disabled ? $t('ui_ban_520ed297') : $t('ui_restore_access_for_d81d3c37')} ${user.username}?`,
+        confirmLabel: disabled ? 'Ban account' : 'Restore access',
+        danger: disabled
+      }))
     )
       return;
+    if (busyAction) return;
     clearFeedback();
     busyAction = `user:${user.id}@${user.origin_domain}`;
     try {
@@ -927,11 +932,14 @@
   ): Promise<void> {
     if (ageAssuranceState === user.age_assurance_state) return;
     if (
-      !confirm(
-        `Set age assurance for ${user.username} to ${ageAssuranceState}? This changes access to age-restricted commands.`
-      )
+      !(await confirmDialog({
+        title: 'Update age assurance',
+        message: `Set age assurance for ${user.username} to ${ageAssuranceState}? This changes access to age-restricted commands.`,
+        confirmLabel: 'Update'
+      }))
     )
       return;
+    if (busyAction) return;
     clearFeedback();
     busyAction = `user:${user.id}@${user.origin_domain}`;
     try {
@@ -954,11 +962,15 @@
     if (!app.can_manage_state) return;
     const status = app.status === 'suspended' ? 'active' : 'suspended';
     if (
-      !confirm(
-        `${status === 'suspended' ? $t('ui_suspend_4948e134') : $t('ui_activate_24433c70')} ${app.name}?`
-      )
+      !(await confirmDialog({
+        title: status === 'suspended' ? 'Suspend application' : 'Activate application',
+        message: `${status === 'suspended' ? $t('ui_suspend_4948e134') : $t('ui_activate_24433c70')} ${app.name}?`,
+        confirmLabel: status === 'suspended' ? 'Suspend' : 'Activate',
+        danger: status === 'suspended'
+      }))
     )
       return;
+    if (busyAction) return;
     clearFeedback();
     busyAction = `app:${app.ref}`;
     try {
@@ -986,11 +998,15 @@
     }
     const approved = !app.directory_approved;
     if (
-      !confirm(
-        `${approved ? $t('ui_approve_6007acbe') : $t('ui_remove_c3812fc4')} ${app.name} from the App Directory?`
-      )
+      !(await confirmDialog({
+        title: approved ? 'Approve application' : 'Remove from App Directory',
+        message: `${approved ? $t('ui_approve_6007acbe') : $t('ui_remove_c3812fc4')} ${app.name} from the App Directory?`,
+        confirmLabel: approved ? 'Approve' : 'Remove',
+        danger: !approved
+      }))
     )
       return;
+    if (busyAction) return;
     clearFeedback();
     busyAction = `app-directory:${app.ref}`;
     try {
@@ -1071,13 +1087,17 @@
       messageActionOptions.find((option) => option.value === draft.message_action)?.label
     ].filter((label) => label && !label.startsWith('No ') && label !== 'Keep messages');
     if (
-      !confirm(
-        `Apply to ${identityName(report.subject_user, subject)} (${identityContext(report.subject_user, subject)})?\n\n${selected.join('\n')}${
+      !(await confirmDialog({
+        title: 'Apply enforcement action',
+        message: `Apply to ${identityName(report.subject_user, subject)} (${identityContext(report.subject_user, subject)})?\n\n${selected.join('\n')}${
           draft.message_action === 'none' ? '' : $t('ui_message_deletion_cannot_be_undone_68e73d30')
-        }`
-      )
+        }`,
+        confirmLabel: 'Apply action',
+        danger: true
+      }))
     )
       return;
+    if (busyAction || loading.reports || closedReportStatuses.has(report.status)) return;
     clearFeedback();
     busyAction = `enforce:${report.id}`;
     try {
@@ -1142,7 +1162,16 @@
   }
 
   async function removeBlock(domain: string): Promise<void> {
-    if (!confirm(`Remove the block for ${domain}?`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Remove federation block',
+        message: `Remove the block for ${domain}?`,
+        confirmLabel: 'Remove block',
+        danger: true
+      }))
+    )
+      return;
+    if (busyAction) return;
     clearFeedback();
     busyAction = `block:${domain}`;
     try {
@@ -1179,11 +1208,17 @@
   }
 
   async function removeOperator(operator: Operator): Promise<void> {
+    if (operator.role === 'owner') return;
     if (
-      operator.role === 'owner' ||
-      !confirm(`Revoke ${operator.role.replaceAll('_', ' ')} from ${operator.user.username}?`)
+      !(await confirmDialog({
+        title: 'Revoke role',
+        message: `Revoke ${operator.role.replaceAll('_', ' ')} from ${operator.user.username}?`,
+        confirmLabel: 'Revoke role',
+        danger: true
+      }))
     )
       return;
+    if (busyAction) return;
     clearFeedback();
     busyAction = `operator:${operator.id}`;
     try {

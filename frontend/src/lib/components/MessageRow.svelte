@@ -380,6 +380,32 @@
     }
     return (reference.e2ee ? reference.decrypted_content : reference.content) || 'Attachment';
   }
+
+  function threadLastMessagePreview(last: Message): string {
+    if (last.deleted_at) return 'Message removed';
+    if (last.content_unavailable) return 'Message unavailable';
+    if (last.e2ee && last.e2ee_verified !== true) return $t('ui_encrypted_message_4cc7138f');
+    const text = (last.e2ee ? last.decrypted_content : last.content)?.trim();
+    if (text) return text;
+    const count = last.attachments?.length ?? 0;
+    if (count === 1) return 'Attachment';
+    if (count > 1) return `${count} attachments`;
+    return $t('ui_open_thread_a901aa25');
+  }
+
+  function formatThreadRelativeTime(value: string): string {
+    const timestamp = Date.parse(value);
+    if (!Number.isFinite(timestamp)) return '';
+    const seconds = Math.max(0, Math.floor((Date.now() - timestamp) / 1000));
+    if (seconds < 60) return 'just now';
+    const minutes = Math.floor(seconds / 60);
+    if (minutes < 60) return `${minutes}m ago`;
+    const hours = Math.floor(minutes / 60);
+    if (hours < 24) return `${hours}h ago`;
+    const days = Math.floor(hours / 24);
+    if (days < 30) return `${days}d ago`;
+    return new Date(timestamp).toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+  }
   const stageSystemText = $derived(
     stageSystemMessageText(message.message_type, authorName(), renderedContent)
   );
@@ -1618,27 +1644,6 @@
           {resolveInteractionRequest}
         />
       {/if}
-      {#if message.thread && !threadCreatedNotice}
-        <button class="thread-preview-card" type="button" onclick={openProjectedThread}>
-          <span>
-            <strong>{message.thread.name ?? $t('ui_thread_5373c7f8')}</strong>
-            <b>
-              {message.thread.message_count ?? 0}
-              {(message.thread.message_count ?? 0) === 1
-                ? $t('ui_message_2f77668a')
-                : $t('ui_messages_04d7b483')} ›
-            </b>
-          </span>
-          <small>
-            {#if message.thread.last_message?.author}
-              <strong>{userDisplayName(message.thread.last_message.author)}</strong>
-            {/if}
-            {message.thread.last_message?.e2ee
-              ? $t('ui_encrypted_message_4cc7138f')
-              : (message.thread.last_message?.content ?? $t('ui_open_thread_a901aa25'))}
-          </small>
-        </button>
-      {/if}
       {#if !presentedMessage.deleted_at && richPresentationVerified && presentedMessage.attachments?.length}
         <div class="message-attachments">
           {#each presentedMessage.attachments as attachment (`${attachment.id}@${attachment.origin_domain}`)}
@@ -1974,6 +1979,65 @@
           </div>
         {/if}
       </div>
+    {/if}
+    {#if message.thread && !groupSystemNotice}
+      {#if !compact}
+        <span class="thread-preview-spine" aria-hidden="true"></span>
+      {/if}
+      <button
+        class="thread-preview-card"
+        type="button"
+        disabled={!onOpenThread}
+        onclick={openProjectedThread}
+      >
+        <span class="thread-preview-header">
+          <strong>{message.thread.name ?? $t('ui_thread_5373c7f8')}</strong>
+          <b>
+            {message.thread.message_count ?? 0}
+            {(message.thread.message_count ?? 0) === 1
+              ? $t('ui_message_2f77668a')
+              : $t('ui_messages_04d7b483')}
+            <span class="thread-preview-chevron" aria-hidden="true">›</span>
+          </b>
+        </span>
+        <span class="thread-preview-latest">
+          {#if message.thread.last_message}
+            {@const last = message.thread.last_message}
+            {@const lastAuthor = last.author}
+            {#if lastAuthor?.avatar_hash}
+              <img
+                class="thread-preview-avatar"
+                src={assetUrl(lastAuthor.avatar_hash, 'thumbnail_128', lastAuthor.origin_domain)}
+                alt=""
+                width="16"
+                height="16"
+              />
+            {:else if lastAuthor}
+              <span class="thread-preview-avatar thread-preview-avatar-fallback" aria-hidden="true"
+                >{userDisplayName(lastAuthor).slice(0, 1).toUpperCase()}</span
+              >
+            {/if}
+            {#if lastAuthor}
+              <strong class="thread-preview-author">{userDisplayName(lastAuthor)}</strong>
+            {/if}
+            <span class="thread-preview-snippet">
+              <PreviewMarkdown content={threadLastMessagePreview(last)} />
+            </span>
+            {#if last.created_at && Number.isFinite(Date.parse(last.created_at))}
+              <time
+                class="thread-preview-time"
+                datetime={last.created_at}
+                title={new Date(last.created_at).toLocaleString()}
+                >{formatThreadRelativeTime(last.created_at)}</time
+              >
+            {/if}
+          {:else}
+            <span class="thread-preview-snippet thread-preview-empty"
+              >{$t('ui_open_thread_a901aa25')}</span
+            >
+          {/if}
+        </span>
+      </button>
     {/if}
     {#if menuOpen}
       <div

@@ -7,6 +7,7 @@
   import PublicShoppingSwitch from './PublicShoppingSwitch.svelte';
   import { isNativeDesktop } from '$lib/platform/native';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   let { pane }: { pane: AffiliatePane } = $props();
   const path = '/administration/extensions/affiliate';
@@ -76,14 +77,21 @@
     changed();
   }
 
-  function removeAccount() {
+  async function removeAccount() {
     if (!account || locked || editing) return;
+    const targetId = current;
     if (
       account.merchants.length &&
-      !confirm(`Remove ${account.name} and all ${account.merchants.length} merchant programs?`)
+      !(await confirmDialog({
+        title: 'Remove account',
+        message: `Remove ${account.name} and all ${account.merchants.length} merchant programs?`,
+        confirmLabel: 'Remove account',
+        danger: true
+      }))
     )
       return;
-    accounts = accounts.filter((a) => a.id !== current);
+    if (locked || editing || current !== targetId) return;
+    accounts = accounts.filter((a) => a.id !== targetId);
     current = accounts[0]?.id ?? '';
     changed();
   }

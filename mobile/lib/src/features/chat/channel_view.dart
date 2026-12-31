@@ -1233,9 +1233,16 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         if (box is! RenderBox || !box.hasSize || !box.attached) continue;
         final end = box.localToGlobal(Offset(0, box.size.height)).dy;
         if (end > top && end <= bottom + 1) {
-          unawaited(ref
-              .read(mobileControllerProvider.notifier)
-              .acknowledgeVisibleMessage(message.channelRef, message.ref));
+          final controller = ref.read(mobileControllerProvider.notifier);
+          if (!_initialScrollPending && _scroll.hasClients) {
+            controller.setSavedScrollOffset(
+              message.channelRef,
+              _scroll.offset - _scroll.position.minScrollExtent,
+              anchor: message.ref,
+            );
+          }
+          unawaited(controller.acknowledgeVisibleMessage(
+              message.channelRef, message.ref));
           return;
         }
       }
@@ -1255,6 +1262,16 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     }
     _autocompleteRequests.clear();
     _highlightTimer?.cancel();
+    if (_renderedChannel case final channel?) {
+      if (!_initialScrollPending && _scroll.hasClients) {
+        final offset = _scroll.offset - _scroll.position.minScrollExtent;
+        _controller.setSavedScrollOffset(
+          channel,
+          offset,
+          anchor: _captureVisibleReadingAnchor(channel),
+        );
+      }
+    }
     if (_composerChannel case final channel?) {
       final draft = _composer.text;
       // Riverpod removes this view's listeners after State.dispose returns.
@@ -1352,8 +1369,19 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         }
       }
     }
+    final previousChannel = _renderedChannel;
     _renderedChannel = channel.ref;
     if (channelChanged) {
+      if (previousChannel != null &&
+          !_initialScrollPending &&
+          _scroll.hasClients) {
+        final offset = _scroll.offset - _scroll.position.minScrollExtent;
+        _controller.setSavedScrollOffset(
+          previousChannel,
+          offset,
+          anchor: _captureVisibleReadingAnchor(previousChannel),
+        );
+      }
       _userScrolledHistory = false;
       _highlightedMessage = null;
       _showJumpToPresent = false;
@@ -1364,7 +1392,13 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       _initialScrollPending = false;
       if (jump == null &&
           !state.channelsWithNewerMessages.contains(channel.ref)) {
-        _scheduleScrollToBottom();
+        final savedOffset = _controller.savedScrollOffset(channel.ref);
+        if (savedOffset != null && savedOffset > 0) {
+          _userScrolledHistory = true;
+          _scheduleRestoreScrollOffset(channel.ref, savedOffset);
+        } else {
+          _scheduleScrollToBottom();
+        }
       }
     } else if (_renderedLastMessage != null &&
         _renderedLastMessage != lastMessage &&
@@ -1916,6 +1950,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
                         state.channelsWithNewerMessages.contains(channel.ref),
                     unread: state.unreadCounts[channel.ref] ?? 0,
                     onTap: () {
+                      _controller.setSavedScrollOffset(channel.ref, null);
                       if (_controller.isManuallyUnread(channel.ref) ||
                           state.channelsWithNewerMessages
                               .contains(channel.ref)) {
@@ -2228,6 +2263,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
 
   Future<void> _showApplicationCommandLauncher(KaedeChannel channel) async {
     if (_sending) return;
+    _composerFocus.unfocus();
     final state = ref.read(mobileControllerProvider);
     final account = state.user?.ref;
     final home =
@@ -2863,11 +2899,63 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     _maybeAutomaticallyLoadEarlier();
     // The reversed list starts at the newest message, so being scrolled away
     // from the minimum extent means older history is on screen.
+    if (!_initialScrollPending &&
+        _renderedChannel != null &&
+        _scroll.hasClients) {
+      _controller.setSavedScrollOffset(
+        _renderedChannel!,
+        _scroll.offset - _scroll.position.minScrollExtent,
+      );
+    }
     final scrolledBack = _scroll.hasClients &&
         _scroll.offset - _scroll.position.minScrollExtent > 420;
     if (scrolledBack != _showJumpToPresent && mounted) {
       setState(() => _showJumpToPresent = scrolledBack);
     }
+  }
+
+  EntityRef? _captureVisibleReadingAnchor(EntityRef channel) {
+    final viewport = _historyViewportKey.currentContext?.findRenderObject();
+    if (viewport is! RenderBox || !viewport.hasSize) return null;
+    final top = viewport.localToGlobal(Offset.zero).dy;
+    final bottom = top + viewport.size.height;
+    final messages = ref.read(mobileControllerProvider).messageStore[channel];
+    if (messages == null) return null;
+    for (final message in messages.reversed) {
+      final box =
+          _messageKeys[message.ref.wire]?.currentContext?.findRenderObject();
+      if (box is! RenderBox || !box.hasSize || !box.attached) continue;
+      final end = box.localToGlobal(Offset(0, box.size.height)).dy;
+      if (end > top && end <= bottom + 1) {
+        return message.ref;
+      }
+    }
+    return null;
+  }
+
+  void _scheduleRestoreScrollOffset(EntityRef channel, double offset) {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || channel != _renderedChannel || !_scroll.hasClients) {
+        return;
+      }
+      final current = ref.read(mobileControllerProvider);
+      if (_revealingMessage ||
+          current.messageJump != null ||
+          current.loadingMessages ||
+          current.channelsWithNewerMessages.contains(channel)) {
+        return;
+      }
+      final position = _scroll.position;
+      final target = (position.minScrollExtent + offset)
+          .clamp(position.minScrollExtent, position.maxScrollExtent)
+          .toDouble();
+      _scroll.jumpTo(target);
+      final scrolledBack =
+          _scroll.offset - _scroll.position.minScrollExtent > 420;
+      if (scrolledBack != _showJumpToPresent && mounted) {
+        setState(() => _showJumpToPresent = scrolledBack);
+      }
+    });
   }
 
   void _scheduleAutomaticHistoryCheck() {
@@ -3030,13 +3118,15 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
               )) {
             return;
           }
-          _highlightTimer?.cancel();
-          setState(() => _highlightedMessage = request.message);
-          _highlightTimer = Timer(Duration(seconds: 2), () {
-            if (mounted && _highlightedMessage == request.message) {
-              setState(() => _highlightedMessage = null);
-            }
-          });
+          if (request.highlight) {
+            _highlightTimer?.cancel();
+            setState(() => _highlightedMessage = request.message);
+            _highlightTimer = Timer(Duration(seconds: 2), () {
+              if (mounted && _highlightedMessage == request.message) {
+                setState(() => _highlightedMessage = null);
+              }
+            });
+          }
           return;
         }
         if (!_scroll.hasClients) {
@@ -3116,6 +3206,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
       atAttachmentLimit: _uploads.length >= 10,
       gifsAllowed: composerAllowsGifs(channel),
       canCreatePoll: canCreatePollInChannel(channel),
+      showMediaAction: MediaQuery.sizeOf(context).width <= 360,
     );
     if (!mounted || action == null) return;
     await _runComposerAction(channel, action);
@@ -3146,6 +3237,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         await _pickFiles(channel.ref, action);
         break;
       case ComposerAction.media:
+        _composerFocus.unfocus();
         final state = ref.read(mobileControllerProvider);
         final recent = await _recentReactions(state.user?.ref);
         if (!mounted ||
@@ -3489,7 +3581,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
     if (action == ComposerAction.camera) {
       final photo = await ImagePicker().pickImage(source: ImageSource.camera);
       files = [if (photo != null) photo];
-    } else {
+    } else if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
       // Opt into the system photo picker, including its AndroidX backport,
       // without changing picker behavior elsewhere in the app.
       final picker = ImagePickerAndroid()..useAndroidPhotoPicker = true;
@@ -3499,6 +3591,14 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           limit: capacity > 1 ? capacity : null,
         ),
       );
+    } else {
+      final imagePicker = ImagePicker();
+      if (capacity <= 1) {
+        final media = await imagePicker.pickMedia();
+        files = [if (media != null) media];
+      } else {
+        files = await imagePicker.pickMultipleMedia(limit: capacity);
+      }
     }
     final additions = <_PendingUpload>[];
     for (final file in files.take(capacity)) {
@@ -3692,7 +3792,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
           .showSnackBar(SnackBar(content: Text(L10n.of(context).spoilerEmpty)));
       return;
     }
-    var content = expandSpoilerCommand(_composer.text);
+    final rawContent = _composer.text;
+    var content = expandSpoilerCommand(rawContent);
     final reply = _reply;
     final notifyReply = _notifyReply;
     final pendingUploads = List<_PendingUpload>.of(_uploads);
@@ -3810,8 +3911,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
             mentionUsers: mentionReferences(nativeThread.message),
           );
         }
-        controller.setDraft(channel.ref, '');
-        if (_composerChannel == channel.ref) {
+        if (_composerChannel == channel.ref && _composer.text == rawContent) {
+          controller.setDraft(channel.ref, '');
           _updatingComposer = true;
           _composer.clear();
           _updatingComposer = false;
@@ -3897,8 +3998,8 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         notify: notifyReply,
         tts: tts,
       );
-      controller.setDraft(channel.ref, '');
-      if (_composerChannel == channel.ref) {
+      if (_composerChannel == channel.ref && _composer.text == rawContent) {
+        controller.setDraft(channel.ref, '');
         _updatingComposer = true;
         _composer.clear();
         _updatingComposer = false;
@@ -3915,6 +4016,7 @@ final class _ChannelViewState extends ConsumerState<ChannelView>
         _startSlowMode(channel, Duration(seconds: channel.slowModeSeconds));
       }
       await WidgetsBinding.instance.endOfFrame;
+      _controller.setSavedScrollOffset(channel.ref, null);
       if (_composerChannel == channel.ref && _scroll.hasClients) {
         await _scroll.animateTo(_scroll.position.minScrollExtent,
             duration: Duration(milliseconds: 250), curve: Curves.easeOut);
@@ -7122,6 +7224,7 @@ final class _ReplyingBar extends StatelessWidget {
     required this.notify,
     required this.onNotifyChanged,
     required this.onClose,
+    super.key,
   });
 
   final String author;
@@ -7803,7 +7906,7 @@ final class _MessageTile extends StatelessWidget {
       onLongPress: onMenu == null ? null : _openMenu,
       onDoubleTapReaction: deleted ? null : onQuickReaction,
       child: Padding(
-        padding: EdgeInsets.fromLTRB(12, compact ? 1 : 8, 12, 1),
+        padding: EdgeInsets.fromLTRB(16, compact ? 2 : 14, 16, 2),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -7824,7 +7927,7 @@ final class _MessageTile extends StatelessWidget {
                           child: UserAvatar(user: author, radius: 20),
                         ),
             ),
-            SizedBox(width: 8),
+            SizedBox(width: 12),
             Expanded(
               child: Column(
                 crossAxisAlignment: CrossAxisAlignment.start,
@@ -7871,7 +7974,7 @@ final class _MessageTile extends StatelessWidget {
                     ),
                   if (!compact)
                     Padding(
-                      padding: EdgeInsets.only(bottom: 2),
+                      padding: EdgeInsets.only(bottom: 3),
                       child: Row(
                         crossAxisAlignment: CrossAxisAlignment.baseline,
                         textBaseline: TextBaseline.alphabetic,
@@ -13891,161 +13994,170 @@ final class _Composer extends StatelessWidget {
       top: false,
       child: Padding(
         padding: EdgeInsets.fromLTRB(8, 4, 8, 8),
-        child: DecoratedBox(
-          decoration: BoxDecoration(
-            color: context.kaede.raised,
-            borderRadius: BorderRadius.circular(24),
-            border: Border.all(color: context.kaede.border),
-          ),
-          child: Column(
-            children: [
-              if (reply case final message?)
-                _ReplyingBar(
-                  author: message.author?.name ?? 'Unknown author',
-                  preview: spoilerSafeReplyPreview(
-                    message.content ?? 'Attachment',
+        child: TextFieldTapRegion(
+          child: DecoratedBox(
+            decoration: BoxDecoration(
+              color: context.kaede.raised,
+              borderRadius: BorderRadius.circular(24),
+              border: Border.all(color: context.kaede.border),
+            ),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (reply case final message?)
+                  _ReplyingBar(
+                    key: const ValueKey('composer-reply-bar'),
+                    author: message.author?.name ?? 'Unknown author',
+                    preview: spoilerSafeReplyPreview(
+                      message.content ?? 'Attachment',
+                    ),
+                    notify: notifyReply,
+                    onNotifyChanged: onNotifyChanged,
+                    onClose: onCancelReply,
                   ),
-                  notify: notifyReply,
-                  onNotifyChanged: onNotifyChanged,
-                  onClose: onCancelReply,
-                ),
-              if (uploads.isNotEmpty)
-                SizedBox(
-                  height: 78,
-                  child: ListView.separated(
-                    scrollDirection: Axis.horizontal,
-                    padding: EdgeInsets.fromLTRB(10, 10, 10, 4),
-                    separatorBuilder: (_, __) => SizedBox(width: 8),
-                    itemCount: uploads.length,
-                    itemBuilder: (_, index) {
-                      final item = uploads[index];
-                      return _UploadChip(
-                        item: item,
-                        onEdit: sending ? null : () => onEditUpload(item),
-                        onRemove: () => onRemoveUpload(item),
-                      );
-                    },
-                  ),
-                ),
-              if (coolingDown)
-                Padding(
-                  padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
-                  child: Row(
-                    children: [
-                      Icon(Icons.timer_outlined,
-                          size: 15, color: context.kaede.muted),
-                      SizedBox(width: 6),
-                      Text(
-                        L10n.of(context)
-                            .ui_slow_mode_value0_s_remaining_65bfa54c(
-                                (seconds).toString()),
-                        style: TextStyle(
-                          color: context.kaede.muted,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
-                        ),
-                      ),
-                    ],
-                  ),
-                ),
-              Row(
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                  _ComposerButton(
-                    icon: Icons.add_rounded,
-                    tooltip: compact
-                        ? L10n.of(context)
-                            .ui_add_files_emoji_stickers_or_gif_76e061dc
-                        : L10n.of(context)
-                            .ui_add_files_media_or_a_poll_74a1da28,
-                    size: 22,
-                    onPressed: sending ? null : onMore,
-                  ),
-                  _ComposerButton(
-                    icon: Icons.apps_rounded,
-                    tooltip: L10n.of(context).ui_apps_53d91aad,
-                    size: 20,
-                    onPressed: sending || !appsEnabled ? null : onApps,
-                  ),
-                  Expanded(
-                    child: TextField(
-                      controller: controller,
-                      focusNode: focusNode,
-                      contextMenuBuilder: (context, field) =>
-                          composerContextMenu(context, field,
-                              onPasteImage:
-                                  paste == null ? null : () => paste(null)),
-                      contentInsertionConfiguration:
-                          defaultTargetPlatform == TargetPlatform.android &&
-                                  paste != null
-                              ? ContentInsertionConfiguration(
-                                  allowedMimeTypes:
-                                      _keyboardImageExtensions.keys.toList(),
-                                  onContentInserted: paste,
-                                )
-                              : null,
-                      minLines: 1,
-                      maxLines: 5,
-                      textCapitalization: TextCapitalization.sentences,
-                      keyboardType: TextInputType.multiline,
-                      textInputAction: TextInputAction.newline,
-                      style: TextStyle(fontSize: 15.5, height: 1.35),
-                      decoration: InputDecoration(
-                        hintText: hint,
-                        isCollapsed: true,
-                        filled: false,
-                        contentPadding: EdgeInsets.symmetric(
-                          horizontal: 4,
-                          vertical: 15,
-                        ),
-                        border: InputBorder.none,
-                        enabledBorder: InputBorder.none,
-                        focusedBorder: InputBorder.none,
-                        counterText: '',
-                      ),
+                if (uploads.isNotEmpty)
+                  SizedBox(
+                    key: const ValueKey('composer-uploads-strip'),
+                    height: 78,
+                    child: ListView.separated(
+                      scrollDirection: Axis.horizontal,
+                      padding: EdgeInsets.fromLTRB(10, 10, 10, 4),
+                      separatorBuilder: (_, __) => SizedBox(width: 8),
+                      itemCount: uploads.length,
+                      itemBuilder: (_, index) {
+                        final item = uploads[index];
+                        return _UploadChip(
+                          item: item,
+                          onEdit: sending ? null : () => onEditUpload(item),
+                          onRemove: () => onRemoveUpload(item),
+                        );
+                      },
                     ),
                   ),
-                  if (!compact)
+                if (coolingDown)
+                  Padding(
+                    key: const ValueKey('composer-slow-mode-bar'),
+                    padding: EdgeInsets.fromLTRB(16, 8, 16, 0),
+                    child: Row(
+                      children: [
+                        Icon(Icons.timer_outlined,
+                            size: 15, color: context.kaede.muted),
+                        SizedBox(width: 6),
+                        Text(
+                          L10n.of(context)
+                              .ui_slow_mode_value0_s_remaining_65bfa54c(
+                                  (seconds).toString()),
+                          style: TextStyle(
+                            color: context.kaede.muted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                Row(
+                  key: const ValueKey('composer-input-row'),
+                  crossAxisAlignment: CrossAxisAlignment.end,
+                  children: [
                     _ComposerButton(
-                      icon: Icons.emoji_emotions_outlined,
-                      tooltip:
-                          L10n.of(context).ui_gifs_stickers_and_emoji_eba59fbd,
-                      onPressed: sending ? null : onMedia,
+                      icon: Icons.add_rounded,
+                      tooltip: compact
+                          ? L10n.of(context)
+                              .ui_add_files_emoji_stickers_or_gif_76e061dc
+                          : L10n.of(context)
+                              .ui_add_files_media_or_a_poll_74a1da28,
+                      size: 22,
+                      onPressed: sending ? null : onMore,
                     ),
-                  _ComposerSend(
-                    controller: controller,
-                    hasAttachments: uploads.isNotEmpty,
-                    sending: sending,
-                    enabled: !coolingDown,
-                    idleAction: idleAction,
-                    onSend: onSend,
-                  ),
-                ],
-              ),
-              ValueListenableBuilder<TextEditingValue>(
-                valueListenable: controller,
-                builder: (context, value, _) {
-                  final remaining = 3000 - value.text.length;
-                  if (remaining > 200) return const SizedBox.shrink();
-                  return Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
-                    child: Align(
-                      alignment: Alignment.centerRight,
-                      child: Text(
-                        '$remaining',
-                        style: TextStyle(
-                          color: remaining < 0
-                              ? context.kaede.danger
-                              : context.kaede.muted,
-                          fontSize: 12,
-                          fontWeight: FontWeight.w600,
+                    _ComposerButton(
+                      icon: Icons.apps_rounded,
+                      tooltip: L10n.of(context).ui_apps_53d91aad,
+                      size: 20,
+                      onPressed: sending || !appsEnabled ? null : onApps,
+                    ),
+                    Expanded(
+                      child: TextField(
+                        controller: controller,
+                        focusNode: focusNode,
+                        contextMenuBuilder: (context, field) =>
+                            composerContextMenu(
+                                context, field,
+                                onPasteImage:
+                                    paste == null ? null : () => paste(null)),
+                        contentInsertionConfiguration:
+                            defaultTargetPlatform == TargetPlatform.android &&
+                                    paste != null
+                                ? ContentInsertionConfiguration(
+                                    allowedMimeTypes:
+                                        _keyboardImageExtensions.keys.toList(),
+                                    onContentInserted: paste,
+                                  )
+                                : null,
+                        minLines: 1,
+                        maxLines: 5,
+                        textCapitalization: TextCapitalization.sentences,
+                        keyboardType: TextInputType.multiline,
+                        textInputAction: TextInputAction.newline,
+                        style: TextStyle(fontSize: 15.5, height: 1.35),
+                        decoration: InputDecoration(
+                          hintText: hint,
+                          isCollapsed: true,
+                          filled: false,
+                          contentPadding: EdgeInsets.symmetric(
+                            horizontal: 4,
+                            vertical: 15,
+                          ),
+                          border: InputBorder.none,
+                          enabledBorder: InputBorder.none,
+                          focusedBorder: InputBorder.none,
+                          counterText: '',
                         ),
                       ),
                     ),
-                  );
-                },
-              ),
-            ],
+                    if (!compact)
+                      _ComposerButton(
+                        icon: Icons.emoji_emotions_outlined,
+                        tooltip: L10n.of(context)
+                            .ui_gifs_stickers_and_emoji_eba59fbd,
+                        onPressed: sending ? null : onMedia,
+                      ),
+                    _ComposerSend(
+                      controller: controller,
+                      hasAttachments: uploads.isNotEmpty,
+                      sending: sending,
+                      enabled: !coolingDown,
+                      idleAction: idleAction,
+                      onSend: onSend,
+                    ),
+                  ],
+                ),
+                ValueListenableBuilder<TextEditingValue>(
+                  key: const ValueKey('composer-char-counter'),
+                  valueListenable: controller,
+                  builder: (context, value, _) {
+                    final remaining = 3000 - value.text.length;
+                    if (remaining > 200) return const SizedBox.shrink();
+                    return Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 0, 16, 8),
+                      child: Align(
+                        alignment: Alignment.centerRight,
+                        child: Text(
+                          '$remaining',
+                          style: TextStyle(
+                            color: remaining < 0
+                                ? context.kaede.danger
+                                : context.kaede.muted,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    );
+                  },
+                ),
+              ],
+            ),
           ),
         ),
       ),

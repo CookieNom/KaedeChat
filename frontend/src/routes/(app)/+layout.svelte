@@ -25,6 +25,8 @@
   import { onMount, tick } from 'svelte';
   import { contentSafety } from '$lib/chat/content-safety.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import { mediaUploads } from '$lib/stores/media-uploads.svelte';
+  import Toast from '$lib/components/Toast.svelte';
   import { presenceControl, type PresenceStatePayload } from '$lib/stores/presence.svelte';
 
   import ShoppingPrompt from '$lib/vendor/ShoppingPrompt.svelte';
@@ -58,8 +60,10 @@
   let notificationPromptHeight = $state(0);
   let notificationRetryBusy = $state(false);
   let notificationController: AbortController | null = null;
+  let userSettingsRequest: Promise<void> | null = null;
   let guildPreferenceRequest: Promise<void> | null = null;
   let guildPrivacyRequest: Promise<void> | null = null;
+  let lastGatewayState = '';
   const canCheckMessages = $derived(
     authenticatedGateway.status.state === 'connected' ||
       authenticatedGateway.status.state === 'degraded'
@@ -145,75 +149,107 @@
     return caught instanceof DOMException && caught.name === 'AbortError';
   }
 
-  async function refreshUserSettings(): Promise<void> {
-    const controller = notificationController;
-    const signal = controller?.signal;
-    try {
-      const {
-        theme,
-        locale,
-        dm_privacy,
-        default_guild_dms,
-        presence_preference,
-        presence_state,
-        notification_settings
-      } = await api<UserSettingsPayload>('/users/@me/settings', { signal });
-      if (controller?.signal.aborted || notificationController !== controller) return;
-      applyTheme(theme);
-      applyLocale(locale);
-      guildPrivacy.applyUserSettings({ dm_privacy, default_guild_dms });
-      if (presence_state) {
-        presenceControl.apply(presence_state);
-      } else {
-        presenceControl.applyFallbackPreference(presence_preference);
-      }
-      authenticatedGateway.client.rememberPresence(presence_preference);
-      developerMode.apply(notification_settings);
-      animatedMedia.apply(notification_settings);
-      browserNotifications.apply(notification_settings);
-      applyTtsPreferences(notification_settings);
-      notificationSettingsLoaded = true;
-      browserNotifications.clearHealthIssue('settings');
-    } catch (caught) {
-      if (
-        requestWasAborted(caught) ||
-        controller?.signal.aborted ||
-        notificationController !== controller
-      )
-        return;
-      browserNotifications.reportHealthIssue(
-        'settings',
-        userErrorMessage(caught, $t('ui_could_not_load_notification_settings_notifica_0921d755'))
-      );
+  function isTransientRefreshError(caught: unknown): boolean {
+    if (requestWasAborted(caught)) return false;
+    if (
+      caught &&
+      typeof caught === 'object' &&
+      'status' in caught &&
+      typeof (caught as { status?: unknown }).status === 'number'
+    ) {
+      const status = (caught as { status: number }).status;
+      return status === 0 || status === 502 || status === 503 || status === 504;
     }
+    return caught instanceof TypeError;
   }
 
-  function refreshGuildNotificationPreferences(): Promise<void> {
-    if (guildPreferenceRequest) return guildPreferenceRequest;
+  function refreshUserSettings(): Promise<void> {
+    if (userSettingsRequest) return userSettingsRequest;
     const controller = notificationController;
-    guildPreferenceRequest = api<GuildNotificationPreference[]>(
-      '/users/@me/guild-notification-settings',
-      { signal: controller?.signal }
-    )
-      .then((preferences) => {
+    const signal = controller?.signal;
+    const run = async (attempt: number): Promise<void> => {
+      try {
+        const {
+          theme,
+          locale,
+          dm_privacy,
+          default_guild_dms,
+          presence_preference,
+          presence_state,
+          notification_settings
+        } = await api<UserSettingsPayload>('/users/@me/settings', { signal });
         if (controller?.signal.aborted || notificationController !== controller) return;
-        browserNotifications.applyGuildPreferences(preferences);
-      })
-      .catch((caught: unknown) => {
+        applyTheme(theme);
+        applyLocale(locale);
+        guildPrivacy.applyUserSettings({ dm_privacy, default_guild_dms });
+        if (presence_state) {
+          presenceControl.apply(presence_state);
+        } else {
+          presenceControl.applyFallbackPreference(presence_preference);
+        }
+        authenticatedGateway.client.rememberPresence(presence_preference);
+        developerMode.apply(notification_settings);
+        animatedMedia.apply(notification_settings);
+        browserNotifications.apply(notification_settings);
+        applyTtsPreferences(notification_settings);
+        notificationSettingsLoaded = true;
+        browserNotifications.clearHealthIssue('settings');
+      } catch (caught) {
         if (
           requestWasAborted(caught) ||
           controller?.signal.aborted ||
           notificationController !== controller
         )
           return;
+        if (attempt === 0 && isTransientRefreshError(caught)) {
+          await new Promise((resolve) => window.setTimeout(resolve, 400));
+          if (controller?.signal.aborted || notificationController !== controller) return;
+          return run(1);
+        }
+        browserNotifications.reportHealthIssue(
+          'settings',
+          userErrorMessage(caught, $t('ui_could_not_load_notification_settings_notifica_0921d755'))
+        );
+      }
+    };
+    userSettingsRequest = run(0).finally(() => {
+      userSettingsRequest = null;
+    });
+    return userSettingsRequest;
+  }
+
+  function refreshGuildNotificationPreferences(): Promise<void> {
+    if (guildPreferenceRequest) return guildPreferenceRequest;
+    const controller = notificationController;
+    const run = async (attempt: number): Promise<void> => {
+      try {
+        const preferences = await api<GuildNotificationPreference[]>(
+          '/users/@me/guild-notification-settings',
+          { signal: controller?.signal }
+        );
+        if (controller?.signal.aborted || notificationController !== controller) return;
+        browserNotifications.applyGuildPreferences(preferences);
+      } catch (caught: unknown) {
+        if (
+          requestWasAborted(caught) ||
+          controller?.signal.aborted ||
+          notificationController !== controller
+        )
+          return;
+        if (attempt === 0 && isTransientRefreshError(caught)) {
+          await new Promise((resolve) => window.setTimeout(resolve, 400));
+          if (controller?.signal.aborted || notificationController !== controller) return;
+          return run(1);
+        }
         browserNotifications.reportHealthIssue(
           'guild-preferences',
           userErrorMessage(caught, $t('ui_could_not_load_guild_notification_preferences_f7a391ff'))
         );
-      })
-      .finally(() => {
-        guildPreferenceRequest = null;
-      });
+      }
+    };
+    guildPreferenceRequest = run(0).finally(() => {
+      guildPreferenceRequest = null;
+    });
     return guildPreferenceRequest;
   }
 
@@ -278,14 +314,40 @@
     );
     let disposed = false;
 
+    function recoverNotificationHealth() {
+      if (!notificationSettingsLoaded || browserNotifications.hasHealthIssue('settings')) {
+        void refreshUserSettings();
+      }
+      if (browserNotifications.hasHealthIssue('guild-preferences')) {
+        void refreshGuildNotificationPreferences();
+      }
+    }
+
     function refreshPreferencesWhenBackgrounded() {
+      if (document.visibilityState === 'visible' && document.hasFocus()) {
+        browserNotifications.handleAppActive();
+      }
+      if (!notificationSettingsLoaded || browserNotifications.hasHealthIssue('settings')) {
+        void refreshUserSettings();
+      }
       void refreshGuildNotificationPreferences();
       void refreshGuildPrivacyPreferences();
       void guildNavigation.load(true);
     }
 
+    function handleWindowFocus() {
+      browserNotifications.handleAppActive();
+      recoverNotificationHealth();
+    }
+
+    function handleOnline() {
+      recoverNotificationHealth();
+      void refreshGuildPrivacyPreferences();
+    }
+
     developerMode.reset();
     animatedMedia.reset();
+    browserNotifications.setHealthRecoveryHandler(recoverNotificationHealth);
     void initializeNativeInstance()
       .then(() => {
         if (!disposed) authenticatedGateway.start();
@@ -302,8 +364,13 @@
     void refreshGuildPrivacyPreferences();
     void guildNavigation.load();
     window.addEventListener('blur', refreshPreferencesWhenBackgrounded);
+    window.addEventListener('focus', handleWindowFocus);
+    window.addEventListener('online', handleOnline);
     document.addEventListener('visibilitychange', refreshPreferencesWhenBackgrounded);
     const guildPreferenceRefreshTimer = window.setInterval(() => {
+      if (!notificationSettingsLoaded || browserNotifications.hasHealthIssue('settings')) {
+        void refreshUserSettings();
+      }
       void refreshGuildNotificationPreferences();
       void refreshGuildPrivacyPreferences();
     }, 60_000);
@@ -313,14 +380,31 @@
       if (notificationController === controller) notificationController = null;
       window.clearInterval(guildPreferenceRefreshTimer);
       window.removeEventListener('blur', refreshPreferencesWhenBackgrounded);
+      window.removeEventListener('focus', handleWindowFocus);
+      window.removeEventListener('online', handleOnline);
       document.removeEventListener('visibilitychange', refreshPreferencesWhenBackgrounded);
+      browserNotifications.setHealthRecoveryHandler(null);
       authenticatedGateway.stop();
       developerMode.reset();
       animatedMedia.reset();
       browserNotifications.disable();
       guildPrivacy.reset();
       guildNavigation.reset();
+      mediaUploads.reset();
     };
+  });
+
+  $effect(() => {
+    const gatewayState = authenticatedGateway.status.state;
+    const reconnected = gatewayState === 'connected' && lastGatewayState !== 'connected';
+    lastGatewayState = gatewayState;
+    if (!reconnected || !notificationController) return;
+    if (!notificationSettingsLoaded || browserNotifications.hasHealthIssue('settings')) {
+      void refreshUserSettings();
+    }
+    if (browserNotifications.hasHealthIssue('guild-preferences')) {
+      void refreshGuildNotificationPreferences();
+    }
   });
 
   function dismissNotificationPrompt() {
@@ -423,6 +507,14 @@
   />{/if}
 {#if notificationSettingsLoaded}<LanguageSuggestion />{/if}
 {#if contentSafety.ready}<InteractionOverlay />{/if}
+{#if mediaUploads.notifications.length > 0}
+  {@const activeMediaToast = mediaUploads.notifications[0]}
+  <Toast
+    message={activeMediaToast.message}
+    tone={activeMediaToast.kind}
+    onDismiss={() => mediaUploads.dismissNotification(activeMediaToast.id)}
+  />
+{/if}
 
 {#if !contentSafety.error && ((authenticatedGateway.status.state === 'reconnecting' && showDelayNotice) || authenticatedGateway.status.state === 'offline' || (authenticatedGateway.status.state === 'degraded' && contentSafety.ready))}
   <aside

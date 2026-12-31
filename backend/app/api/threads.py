@@ -1994,6 +1994,7 @@ async def create_thread_from_message(
         guild_domain=guild.origin_domain,
         user_id=auth.user.id,
         user_domain=auth.user.origin_domain,
+        joined_at=now,
         flags=0,
         notification_level="inherit",
     )
@@ -3427,7 +3428,7 @@ async def render_bot_thread_result(
     can_read_e2ee = participation is not None
     starters = [
         item
-        for key in ("starter_message", "message")
+        for key in ("starter_message", "message", "last_message")
         if isinstance((item := rendered.get(key)), dict)
     ]
     if can_read_e2ee and starters:

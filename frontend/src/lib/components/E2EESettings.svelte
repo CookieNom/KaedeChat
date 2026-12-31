@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { api, userErrorMessage } from '$lib/api/client';
   import type { UserSummary } from '$lib/chat/types';
@@ -142,7 +143,15 @@
         throw new Error($t('ui_recovery_backup_is_too_large_20a13449'));
       const bundle = JSON.parse(await file.text()) as RecoveryBundle;
       const recovered = await importRecoveryBundle(accountRef, passphrase, bundle);
-      if (!window.confirm($t('ui_restore_this_backup_kaede_will_discard_the_en_24816c8d'))) {
+      if (
+        !(await confirmDialog({
+          title: 'Restore encryption backup',
+          message: $t('ui_restore_this_backup_kaede_will_discard_the_en_24816c8d'),
+          confirmLabel: 'Restore backup',
+          danger: true,
+          wide: true
+        }))
+      ) {
         return;
       }
       const client = await restoreRecoveredIdentity(user, recovered, {
@@ -167,7 +176,17 @@
 
   async function startFresh() {
     if (busy) return;
-    if (!window.confirm($t('ui_start_a_new_encryption_identity_any_encrypted_86cc8935'))) return;
+    if (
+      !(await confirmDialog({
+        title: $t('ui_start_a_new_encryption_identity_14cf3971'),
+        message: $t('ui_start_a_new_encryption_identity_any_encrypted_86cc8935'),
+        confirmLabel: 'Start fresh',
+        danger: true,
+        wide: true
+      }))
+    )
+      return;
+    if (busy) return;
     busy = true;
     error = '';
     notice = '';

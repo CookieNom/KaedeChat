@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { ApiError, api, userErrorMessage } from '$lib/api/client';
   import {
@@ -87,14 +88,17 @@
   }
 
   async function consent() {
+    if (busy || !selected) return;
     if (
-      busy ||
-      !selected ||
-      !confirm(
-        `Consent to add ${selected.application_name} to ${channelName}? Every human participant must separately consent. Once all agree, verified app devices can decrypt future messages after the displayed history floor. The app may retain anything it receives.`
-      )
+      !(await confirmDialog({
+        title: 'Add app to encrypted conversation',
+        message: `Consent to add ${selected.application_name} to ${channelName}? Every human participant must separately consent. Once all agree, verified app devices can decrypt future messages after the displayed history floor. The app may retain anything it receives.`,
+        confirmLabel: 'Give consent',
+        wide: true
+      }))
     )
       return;
+    if (busy || !selected) return;
     busy = true;
     error = '';
     notice = '';
@@ -112,14 +116,18 @@
   }
 
   async function revoke() {
+    if (busy || !selected) return;
     if (
-      busy ||
-      !selected ||
-      !confirm(
-        `Remove ${selected.application_name} from this encrypted conversation? Kaede will rekey the room. This stops future access but cannot erase content already delivered to the app.`
-      )
+      !(await confirmDialog({
+        title: 'Remove app from encrypted conversation',
+        message: `Remove ${selected.application_name} from this encrypted conversation? Kaede will rekey the room. This stops future access but cannot erase content already delivered to the app.`,
+        confirmLabel: 'Remove app',
+        danger: true,
+        wide: true
+      }))
     )
       return;
+    if (busy || !selected) return;
     busy = true;
     error = '';
     notice = '';

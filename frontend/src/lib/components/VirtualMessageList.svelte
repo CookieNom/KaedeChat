@@ -1,5 +1,11 @@
 <script lang="ts" generics="T extends { key: string }">
   import { t, preferredLocale } from '$lib/ui/locale';
+  import {
+    bottomReadingPosition,
+    captureViewportPosition,
+    restoreViewportPosition,
+    type SavedReadingPosition
+  } from '$lib/chat/reading-position';
 
   import { onMount, tick, untrack, type Snippet } from 'svelte';
 
@@ -27,6 +33,10 @@
     onJumpToLatest,
     jumpingHistory = false,
     targetKey,
+    positionKey = null,
+    positionRevision = null,
+    savedPosition = null,
+    onPositionChange,
     label = $t('ui_messages_04d7b483')
   }: {
     items: T[];
@@ -54,6 +64,14 @@
     onJumpToLatest?: () => Promise<unknown> | unknown;
     jumpingHistory?: boolean;
     targetKey?: string | null;
+    positionKey?: string | null;
+    positionRevision?: number | null;
+    savedPosition?: SavedReadingPosition | null;
+    onPositionChange?: (
+      position: SavedReadingPosition,
+      key: string | null,
+      revision: number | null
+    ) => void;
     label?: string;
   } = $props();
 
@@ -79,6 +97,22 @@
   let resizeFrame = 0;
   let userScrolling = false;
   let readTimer: ReturnType<typeof setTimeout> | undefined;
+  let positionTimer: ReturnType<typeof setTimeout> | undefined;
+  let mountedPositionKey: string | null = null;
+  let mountedPositionRevision: number | null = null;
+
+  function emitPosition(immediate = false) {
+    if (!onPositionChange || !viewport || !initialized) return;
+    const key = mountedPositionKey ?? positionKey;
+    const revision = mountedPositionRevision ?? positionRevision;
+    const commit = () => {
+      if (!viewport || !initialized) return;
+      onPositionChange(captureViewportPosition(viewport, atBottom && !hasLater), key, revision);
+    };
+    clearTimeout(positionTimer);
+    if (immediate) commit();
+    else positionTimer = setTimeout(commit, 150);
+  }
 
   function scheduleRead() {
     clearTimeout(readTimer);
@@ -105,7 +139,17 @@
 
   async function jumpToLatest() {
     if ((hasLater || forceJumpToLatest) && onJumpToLatest) await onJumpToLatest();
-    else await scrollToBottom();
+    else {
+      await scrollToBottom();
+      if (onPositionChange && viewport) {
+        clearTimeout(positionTimer);
+        onPositionChange(
+          bottomReadingPosition(viewport.scrollTop),
+          mountedPositionKey ?? positionKey,
+          mountedPositionRevision ?? positionRevision
+        );
+      }
+    }
   }
 
   function historyKeydown(event: KeyboardEvent) {
@@ -149,6 +193,7 @@
     const nextAtBottom = isNearBottom(viewport);
     updateBottom(nextAtBottom && !hasLater);
     scheduleRead();
+    emitPosition(false);
     if (nextAtBottom) unseen = 0;
     if (userScrolling && initialized && viewport.scrollTop <= 24 && hasEarlier && !loadingEarlier) {
       void loadEarlierAnchored();
@@ -206,7 +251,24 @@
     return true;
   }
 
+  async function restoreSavedPosition(position: SavedReadingPosition): Promise<boolean> {
+    if (!viewport) return false;
+    await tick();
+    if (!viewport) return false;
+    const restored = restoreViewportPosition(viewport, position);
+    if (!restored) return scrollToBottom();
+    initialized = true;
+    userScrolling = false;
+    window.cancelAnimationFrame(resizeFrame);
+    updateBottom(!hasLater && isNearBottom(viewport));
+    unseen = 0;
+    scheduleRead();
+    return true;
+  }
+
   onMount(() => {
+    mountedPositionKey = positionKey;
+    mountedPositionRevision = positionRevision;
     if (!viewport) return;
     const currentViewport = viewport;
     const resizeObserver = new ResizeObserver(() => {
@@ -223,6 +285,14 @@
     document.addEventListener('visibilitychange', scheduleRead);
     return () => {
       clearTimeout(readTimer);
+      clearTimeout(positionTimer);
+      if (onPositionChange && initialized) {
+        onPositionChange(
+          captureViewportPosition(currentViewport, atBottom && !hasLater),
+          mountedPositionKey,
+          mountedPositionRevision
+        );
+      }
       window.removeEventListener('focus', scheduleRead);
       document.removeEventListener('visibilitychange', scheduleRead);
       resizeObserver.disconnect();
@@ -250,7 +320,9 @@
       }
       if (!previousLastKey) {
         if (targetKey) void tick().then(() => scrollToTarget(targetKey));
-        else void tick().then(scrollToBottom);
+        else if (savedPosition && !savedPosition.atBottom) {
+          void tick().then(() => restoreSavedPosition(savedPosition));
+        } else void tick().then(scrollToBottom);
       } else if (currentLastKey !== previousLastKey) {
         if (atBottom) void tick().then(scrollToBottom);
         else unseen += 1;

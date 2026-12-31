@@ -8,6 +8,7 @@
   import ReportMenu from '$lib/components/ReportMenu.svelte';
   let saveNotice = $state('');
   import { guildLandingPath, rememberGuildChannel } from '$lib/navigation/guild-landing';
+  import { alertDialog, confirmDialog } from '$lib/ui/dialogs';
   import { presenceControl } from '$lib/stores/presence.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
@@ -184,6 +185,7 @@
     messageReferenceTarget,
     reconcileMessage,
     mergeMessageUpdate,
+    mergeThreadSummary,
     resolvedReferencedMessage
   } from '$lib/chat/reconcile';
   import { compareEntityRefs, entityKey, entityRef, matchesEntityRef } from '$lib/chat/refs';
@@ -213,7 +215,12 @@
     type Dispatch,
     type GatewayClient
   } from '$lib/gateway/client';
-  import { authenticatedGateway, evictDeletedMessages } from '$lib/gateway/runtime.svelte';
+  import {
+    authenticatedGateway,
+    clearDetachedHistoryChannel,
+    evictDeletedMessages,
+    setDetachedHistoryChannel
+  } from '$lib/gateway/runtime.svelte';
   import { Permission } from '$lib/generated/permissions';
   import ComposerAutocomplete, {
     type Completion
@@ -250,6 +257,13 @@
   import TaskTrackerView from '$lib/components/TaskTrackerView.svelte';
   import UserProfileCard from '$lib/components/UserProfileCard.svelte';
   import VirtualMessageList from '$lib/components/VirtualMessageList.svelte';
+  import {
+    bottomReadingPosition,
+    readReadingPosition,
+    readingPositionKey,
+    saveReadingPosition,
+    type SavedReadingPosition
+  } from '$lib/chat/reading-position';
   import {
     decryptConversationMessages,
     encryptedMessageEditBindings,
@@ -484,6 +498,8 @@
   let completionActive = $state(0);
   let completionOpen = $state(false);
   let timelineAtBottom = $state(false);
+  let activeReadingKey = $state<string | null>(null);
+  let initialSavedPosition = $state<SavedReadingPosition | null>(null);
   // Keep the visit's starting point even as acknowledgements advance on other devices.
   let visitUnreadCount = $state<number | null>(0);
   let visitUnreadSince = $state<string | null>(null);
@@ -2113,7 +2129,22 @@
     const target = guild;
     const question = $t('ui_confirm_leave_guild', { name: target.name });
     const warning = $t('ui_you_will_lose_access_to_this_guild_and_its_ca_7fbdc849');
-    if (!window.confirm(`${question}\n\n${warning}`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Leave server',
+        message: `${question}\n\n${warning}`,
+        confirmLabel: 'Leave server',
+        danger: true
+      }))
+    )
+      return;
+    if (
+      !guild ||
+      !canLeaveGuild ||
+      leavingGuild ||
+      !isCurrentGuild(target.id, target.origin_domain)
+    )
+      return;
 
     leavingGuild = true;
     error = '';
@@ -2720,10 +2751,19 @@
       const speak = contentSafety.ready ? speakTtsMessage : undefined;
       if (isCurrentChannel(message.channel_id, message.channel_domain)) {
         if (message.e2ee && channel && e2eeClient) {
-          void decryptConversationMessages(e2eeClient, channel, [message]).then(([decrypted]) => {
-            speak?.(decrypted, entityRef(channel));
-            if (!hasLater && !jumpingHistory) reconcile(decrypted);
-          });
+          const targetChannel = channel;
+          const targetRef = channelId;
+          const generation = loadGeneration;
+          void decryptConversationMessages(e2eeClient, targetChannel, [message])
+            .then(([decrypted]) => {
+              if (generation !== loadGeneration || targetRef !== channelId) return;
+              speak?.(decrypted, entityRef(targetChannel));
+              if (!hasLater && !jumpingHistory) reconcile(decrypted);
+            })
+            .catch(() => {
+              if (generation !== loadGeneration || targetRef !== channelId) return;
+              if (!hasLater && !jumpingHistory) reconcile(message);
+            });
         } else {
           speak?.(message, channel ? entityRef(channel) : null);
           if (!hasLater && !jumpingHistory) reconcile(message);
@@ -2743,9 +2783,9 @@
             candidate.origin_domain === message.channel_domain
         );
         if (message.e2ee && target?.encryption_mode === 'e2ee' && e2eeClient) {
-          void decryptConversationMessages(e2eeClient, target, [message]).then(([decrypted]) =>
-            speak?.(decrypted, channel ? entityRef(channel) : null)
-          );
+          void decryptConversationMessages(e2eeClient, target, [message])
+            .then(([decrypted]) => speak?.(decrypted, channel ? entityRef(channel) : null))
+            .catch(() => undefined);
         } else if (!message.e2ee) {
           speak?.(message, channel ? entityRef(channel) : null);
         }
@@ -2800,9 +2840,13 @@
       }
       if (update.e2ee && channel && e2eeClient && !decryptedUpdate) {
         const generation = loadGeneration;
-        void decryptConversationMessages(e2eeClient, channel, [update]).then(([decrypted]) => {
-          if (generation === loadGeneration) applyDispatch({ ...dispatch, d: decrypted }, true);
-        });
+        const targetRef = channelId;
+        void decryptConversationMessages(e2eeClient, channel, [update])
+          .then(([decrypted]) => {
+            if (generation === loadGeneration && targetRef === channelId)
+              applyDispatch({ ...dispatch, d: decrypted }, true);
+          })
+          .catch(() => undefined);
         return;
       }
       setMessages(messages.map((item) => mergeMessageUpdate(item, update, decryptedUpdate)));
@@ -2982,6 +3026,18 @@
       threadDirectoryArchived = threadDirectoryArchived.filter(
         (item) => entityKey(item) !== deletedKey
       );
+      if (messages.some((item) => item.thread && entityKey(item.thread) === deletedKey)) {
+        setMessages(
+          messages.map((item) => {
+            if (!item.thread || entityKey(item.thread) !== deletedKey) return item;
+            return {
+              ...item,
+              flags: item.message_type === 18 ? item.flags : item.flags & ~(1 << 5),
+              thread: null
+            };
+          })
+        );
+      }
       if (guild) {
         setCurrentChannels((guild.channels ?? []).filter((item) => entityKey(item) !== deletedKey));
         if (channel && entityKey(channel) === deletedKey) {
@@ -3694,6 +3750,8 @@
       resetForumUploads();
       publicPosting.settle(null);
       activeDraftKey = targetAccount ? draftKey(targetAccount, targetChannel) : null;
+      activeReadingKey = readingPositionKey(targetAccount, targetChannel);
+      initialSavedPosition = targetAround ? null : readReadingPosition(activeReadingKey);
       content = activeDraftKey ? readDraft(activeDraftKey) : '';
       applicationCommands = [];
       selectedApplicationCommand = null;
@@ -3831,6 +3889,14 @@
     void load(targetGuild, targetChannel, routeGeneration, snapshot, buffered, true, targetAround);
   }
 
+  $effect(() => {
+    const key = channel && (hasLater || jumpingHistory) ? entityKey(channel) : null;
+    setDetachedHistoryChannel(key);
+    return () => {
+      if (key) clearDetachedHistoryChannel(key);
+    };
+  });
+
   function trackHistoryCounts() {
     const generation = loadGeneration;
     const snapshot = snapshotGeneration;
@@ -3856,6 +3922,7 @@
     preserveMessages: boolean,
     targetAround: string | null
   ) {
+    let loadedAroundSavedAnchor = false;
     const finishCounts = trackHistoryCounts();
     try {
       const [loadedGuildResponse, routeChannel] = await Promise.all([
@@ -3986,7 +4053,35 @@
         visitUnreadSince = state?.first_unread_at ?? null;
         visitReadVersion = state?.read_version ?? 0;
         historyTarget = targetAround;
-        if (!targetAround && state?.unread && visitReadRef && historyAccessible && !trackerRoute) {
+        const savedScroll = !targetAround ? initialSavedPosition : null;
+        if (
+          savedScroll &&
+          !savedScroll.atBottom &&
+          savedScroll.messageRef &&
+          historyAccessible &&
+          !trackerRoute
+        ) {
+          const anchorRef = savedScroll.messageRef;
+          const alreadyHasAnchor = loadedMessages.some((item) => entityKey(item) === anchorRef);
+          if (!alreadyHasAnchor) {
+            const history = await loadMessageHistory(targetChannel, anchorRef);
+            if (
+              routeGeneration !== loadGeneration ||
+              snapshot !== snapshotGeneration ||
+              targetChannel !== channelId
+            )
+              return;
+            loadedMessages.splice(0, loadedMessages.length, ...history.messages);
+            loadedHistory.hasLater = history.hasLater;
+            loadedAroundSavedAnchor = true;
+          }
+        } else if (
+          !targetAround &&
+          state?.unread &&
+          visitReadRef &&
+          historyAccessible &&
+          !trackerRoute
+        ) {
           targetAround = entityRef(visitReadRef);
           const history = await loadMessageHistory(targetChannel, targetAround);
           if (
@@ -4014,7 +4109,7 @@
       );
       void loadVoiceOccupancy(loadedGuild.channels ?? [], routeGeneration);
       hasEarlier = historyAccessible
-        ? targetAround
+        ? targetAround || loadedAroundSavedAnchor
           ? loadedMessages.length > 0
           : loadedMessages.length === 50
         : false;
@@ -4113,13 +4208,13 @@
         (loadedChannel.encryption_state === 'active' ||
           loadedChannel.encryption_state === 'rekeying')
       ) {
-        if (
-          !confirmEncryptedRoomJoin(
-            entityRef(loadedCurrentUser),
-            entityRef(loadedChannel),
-            isVoiceLikeChannel(loadedChannel) ? 'media' : 'messages'
-          )
-        ) {
+        const accepted = await confirmEncryptedRoomJoin(
+          entityRef(loadedCurrentUser),
+          entityRef(loadedChannel),
+          isVoiceLikeChannel(loadedChannel) ? 'media' : 'messages'
+        );
+        if (routeGeneration !== loadGeneration || targetChannel !== channelId) return;
+        if (!accepted) {
           window.location.assign(resolve('home'));
           return;
         }
@@ -4191,11 +4286,14 @@
   async function showEncryptionInfo() {
     if (!channel || channel.encryption_mode !== 'e2ee') return;
     if (channel.encryption_state !== 'active') {
-      window.alert(
-        channel.encryption_state === 'rekeying'
-          ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
-          : $t('ui_encrypted_room_state_is_unavailable_on_this_d_3c6e6cd7')
-      );
+      await alertDialog({
+        title: 'End-to-end encryption',
+        message:
+          channel.encryption_state === 'rekeying'
+            ? $t('ui_paused_the_member_list_changed_and_requires_f_53f1fd53')
+            : $t('ui_encrypted_room_state_is_unavailable_on_this_d_3c6e6cd7'),
+        confirmLabel: 'Close'
+      });
       return;
     }
     if (currentUser) {
@@ -4207,9 +4305,12 @@
         // The cached number or an explicit unavailable state remains useful.
       }
     }
-    window.alert(
-      `End-to-end encryption is on, but participant identities remain unverified until this safety number is compared with the other members using a separate trusted channel. A match detects first-contact key substitution by an actively malicious instance. Compare it again after membership or identity changes:\n\n${e2eeSafetyNumber || $t('ui_safety_number_unavailable_on_this_device_52363a69')}`
-    );
+    await alertDialog({
+      title: 'Safety number',
+      message: `End-to-end encryption is on, but participant identities remain unverified until this safety number is compared with the other members using a separate trusted channel. A match detects first-contact key substitution by an actively malicious instance. Compare it again after membership or identity changes:\n\n${e2eeSafetyNumber || $t('ui_safety_number_unavailable_on_this_device_52363a69')}`,
+      confirmLabel: 'Close',
+      wide: true
+    });
   }
 
   async function loadEarlier() {
@@ -4269,8 +4370,18 @@
       if (generation !== loadGeneration) return;
       for (const message of decryptedNewer) byKey[entityKey(message)] = message;
       for (const message of messages) byKey[entityKey(message)] = message;
-      setMessages(Object.values(byKey).sort(compareMessages).slice(-1_000));
-      hasLater = newer.length === 50;
+      const combined = Object.values(byKey).sort(compareMessages).slice(-1_000);
+      setMessages(combined);
+      if (newer.length === 50 && combined.length) {
+        const last = combined[combined.length - 1];
+        const probe = await api<Message[]>(
+          `/channels/${encodeURIComponent(targetChannel)}/messages?after=${encodeURIComponent(entityRef(last))}&limit=1`
+        );
+        if (generation !== loadGeneration || targetChannel !== channelId) return;
+        hasLater = probe.length > 0;
+      } else {
+        hasLater = false;
+      }
     } catch (caught) {
       if (generation !== loadGeneration || targetChannel !== channelId) return;
       error = userErrorMessage(caught, $t('ui_could_not_load_newer_messages_try_again_e1bc8d7b'));
@@ -4404,6 +4515,31 @@
     loadedRouteChannel = matchesEntityRef(channelId, thread, localDomain)
       ? { ...loadedRouteChannel, ...thread }
       : loadedRouteChannel;
+    if (
+      channel &&
+      thread.parent_id === channel.id &&
+      thread.parent_domain === channel.origin_domain
+    ) {
+      const targetKey = entityKey(thread);
+      let updatedMessages = false;
+      const nextMessages = messages.map((item) => {
+        const matchesThread = Boolean(item.thread && entityKey(item.thread) === targetKey);
+        const matchesStarter = Boolean(
+          thread.starter_message_id &&
+          item.id === thread.starter_message_id &&
+          item.origin_domain === thread.starter_message_domain
+        );
+        const matchesNotice = item.message_type === 18 && entityKey(item) === targetKey;
+        if (!matchesThread && !matchesStarter && !matchesNotice) return item;
+        updatedMessages = true;
+        return {
+          ...item,
+          flags: item.message_type === 18 ? item.flags : item.flags | (1 << 5),
+          thread: mergeThreadSummary(item.thread, thread)
+        };
+      });
+      if (updatedMessages) setMessages(nextMessages);
+    }
     // Syncs can include other forums and unloaded pages. Only the ordered,
     // filtered forum endpoint should insert cards into the feed.
     const index = forumPosts.findIndex((item) => entityKey(item) === entityKey(thread));
@@ -4447,8 +4583,11 @@
       e2eeClient = client;
       if (
         matchesEntityRef(channelId, updated, localDomain) &&
-        !confirmEncryptedRoomJoin(entityRef(currentUser), entityRef(updated), 'messages')
+        !(await confirmEncryptedRoomJoin(entityRef(currentUser), entityRef(updated), 'messages'))
       ) {
+        if (!matchesEntityRef(channelId, updated, localDomain)) {
+          throw new Error($t('ui_the_encrypted_room_disclosure_was_declined_57d48289'));
+        }
         threadEncryptionStatus =
           'Open the post again when you are ready to review its encryption disclosure.';
         if (guild && parent) window.location.assign(guildChannelPath(guild, parent));
@@ -5136,11 +5275,15 @@
     const warning =
       'Turn on end-to-end encryption for this thread? This is permanent and protects only new content; existing history stays readable to the server. Server search, link and GIF previews, server file previews, malware scanning, and PhotoDNA scanning will stop. Webhooks receive no access automatically; a server administrator must explicitly grant a verified webhook device future-only access, which stages a rekey and history floor. Participant-mode apps follow the same future-only admission rule. Notifications become generic, while participants, timing, and message-size metadata remain visible. Participant identities remain unverified until everyone compares the safety number through a separate trusted channel; repeat that comparison after membership or identity changes to detect key substitution by an actively malicious instance. Losing the synchronized account vault, all trusted local state, and the recovery backup loses encrypted history. Removed members, apps, and webhooks keep content they already received.';
     if (
-      !window.confirm(
-        rekey ? $t('ui_create_fresh_encryption_keys_for_the_current__f01e2172') : warning
-      )
+      !(await confirmDialog({
+        title: rekey ? 'Rotate encryption keys' : 'Enable end-to-end encryption',
+        message: rekey ? $t('ui_create_fresh_encryption_keys_for_the_current__f01e2172') : warning,
+        confirmLabel: rekey ? 'Rotate keys' : 'Enable encryption',
+        wide: !rekey
+      }))
     )
       return;
+    if (!channel || !isThreadChannel(channel) || !currentUser || threadActionBusy) return;
     threadActionBusy = true;
     threadEncryptionBusy = true;
     threadEncryptionStatus = rekey
@@ -5227,7 +5370,24 @@
     )
       return;
     const label = isForumChannel(parentChannel) ? 'post' : 'thread';
-    if (!window.confirm(`Delete “${channel.name ?? label}”? This cannot be undone.`)) return;
+    if (
+      !(await confirmDialog({
+        title: `Delete ${label}`,
+        message: `Delete “${channel.name ?? label}”? This cannot be undone.`,
+        confirmLabel: `Delete ${label}`,
+        danger: true
+      }))
+    )
+      return;
+    if (
+      !channel ||
+      !isThreadChannel(channel) ||
+      !parentChannel ||
+      !guild ||
+      !canManageThreads ||
+      threadActionBusy
+    )
+      return;
     threadActionBusy = true;
     error = '';
     try {
@@ -6014,13 +6174,20 @@
     skipConfirmation = false
   ) {
     if (!channel || !canPinMessages) return;
+    const targetChannelRef = entityRef(channel);
     if (
       !skipConfirmation &&
-      !window.confirm(
-        shouldPin ? $t('ui_pin_this_message_befe11f0') : $t('ui_unpin_this_message_27c1a290')
-      )
+      !(await confirmDialog({
+        title: shouldPin ? 'Pin message' : 'Unpin message',
+        message: shouldPin
+          ? $t('ui_pin_this_message_befe11f0')
+          : $t('ui_unpin_this_message_27c1a290'),
+        confirmLabel: shouldPin ? 'Pin' : 'Unpin',
+        danger: !shouldPin
+      }))
     )
       return;
+    if (!channel || !canPinMessages || entityRef(channel) !== targetChannelRef) return;
     try {
       await api(messagePinPath(entityRef(channel), entityRef(message)), {
         method: shouldPin ? 'PUT' : 'DELETE'
@@ -6609,6 +6776,10 @@
         history = await decryptConversationMessages(e2eeClient, targetChannel, history);
       if (generation !== loadGeneration) return;
       historyTarget = reference;
+      initialSavedPosition = null;
+      if (reference === null && activeReadingKey) {
+        saveReadingPosition(activeReadingKey, bottomReadingPosition());
+      }
       timelineAtBottom = false;
       hasEarlier = reference ? history.length > 0 : history.length === 50;
       hasLater = page.hasLater;
@@ -6651,6 +6822,20 @@
   function timelineBottomChanged(value: boolean) {
     timelineAtBottom = value;
     if (value) acknowledgeLatestIfVisible();
+  }
+
+  function handleReadingPositionChange(
+    position: SavedReadingPosition,
+    key: string | null,
+    revision: number | null = null
+  ) {
+    if (
+      !key ||
+      (key === activeReadingKey &&
+        (!channelReady || jumpingHistory || (revision !== null && revision !== historyRevision)))
+    )
+      return;
+    saveReadingPosition(key, position);
   }
 </script>
 
@@ -7772,6 +7957,10 @@
                 onLoadEarlier={loadEarlier}
                 onLoadLater={loadLater}
                 targetKey={targetTimelineKey}
+                positionKey={activeReadingKey}
+                positionRevision={historyRevision}
+                savedPosition={historyTarget ? null : initialSavedPosition}
+                onPositionChange={handleReadingPositionChange}
                 onRead={acknowledgeVisible}
                 canJumpToRead={Boolean(visitReadRef) &&
                   visitUnreadCount !== 0 &&

@@ -12,6 +12,7 @@ import {
   browserNotificationsConfigured,
   browserNotificationsFromSettings,
   BrowserNotifications,
+  desktopNotificationPopupsFromSettings,
   guildNotificationPreferenceKey,
   notificationAuthorName,
   resolveNotificationPresence,
@@ -231,6 +232,75 @@ describe('browser notification settings', () => {
 
     expect(notifications.health.pendingCount).toBe(1);
     expect(notifications.health.message).toContain('blocked');
+  });
+
+  it('defaults desktop notification popups to enabled unless explicitly set to false', () => {
+    expect(desktopNotificationPopupsFromSettings({})).toBe(true);
+    expect(desktopNotificationPopupsFromSettings({ desktop_notification_popups: true })).toBe(true);
+    expect(desktopNotificationPopupsFromSettings({ desktop_notification_popups: false })).toBe(
+      false
+    );
+    expect(desktopNotificationPopupsFromSettings({ desktop_notification_popups: 'false' })).toBe(
+      true
+    );
+  });
+
+  it('suppresses background popups when desktop_notification_popups is false while keeping foreground reply sound', async () => {
+    const delivered = vi.fn();
+    const play = vi.fn().mockResolvedValue(undefined);
+    class GrantedNotification {
+      constructor() {
+        delivered();
+      }
+      close() {}
+      static permission: NotificationPermission = 'granted';
+    }
+    vi.stubGlobal('window', { Notification: GrantedNotification });
+    vi.stubGlobal('Notification', GrantedNotification);
+    vi.stubGlobal(
+      'Audio',
+      class {
+        play = play;
+      }
+    );
+    vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+    chatEntities.ingestCurrentUser(currentUser);
+    chatEntities.channels.upsert({
+      id: '10',
+      origin_domain: 'home.test',
+      guild_id: null,
+      guild_domain: null
+    } as Channel);
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: true, desktop_notification_popups: false });
+    notifications.applyGuildPreferences([]);
+
+    const reply = {
+      ...message,
+      id: '30',
+      origin_domain: 'home.test',
+      channel_id: '10',
+      channel_domain: 'home.test',
+      referenced_message_id: '4',
+      mention_user_refs: [currentUser]
+    };
+    notifications.notifyMessage(reply);
+    await Promise.resolve();
+
+    expect(delivered).not.toHaveBeenCalled();
+    expect(notifications.health).toEqual({ message: '', retryable: false, pendingCount: 0 });
+
+    // Foreground reply sound still plays when popups are disabled.
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true });
+    notifications.notifyMessage(reply);
+    expect(play).toHaveBeenCalledTimes(1);
+
+    // Re-enabling popups restores background popup delivery.
+    vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+    notifications.apply({ browser_notifications: true, desktop_notification_popups: true });
+    notifications.notifyMessage({ ...reply, id: '31' });
+    await Promise.resolve();
+    expect(delivered).toHaveBeenCalledTimes(1);
   });
 
   it('deliberately skips alerts when notifications are disabled without creating a failure', async () => {
@@ -624,6 +694,250 @@ describe('browser notification settings', () => {
           suppress_everyone: true
         }
       );
+      notifications.disable();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not queue pending notifications when disabled or popups are off and guild preferences fail', () => {
+    vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: false });
+    notifications.reportHealthIssue(
+      'guild-preferences',
+      'Kaede lost contact with your instance. Check your connection and try again.'
+    );
+
+    notifications.notifyMessage({
+      ...message,
+      id: '40',
+      origin_domain: 'home.test',
+      channel_id: '10',
+      channel_domain: 'home.test'
+    });
+    expect(notifications.health.pendingCount).toBe(0);
+
+    notifications.apply({ browser_notifications: true, desktop_notification_popups: false });
+    notifications.notifyMessage({
+      ...message,
+      id: '41',
+      origin_domain: 'home.test',
+      channel_id: '10',
+      channel_domain: 'home.test'
+    });
+    expect(notifications.health.pendingCount).toBe(0);
+    notifications.disable();
+  });
+
+  it('suppresses lost-contact delivery errors when the app regains focus during channel lookup', async () => {
+    let rejectFetch!: (reason: unknown) => void;
+    vi.mocked(fetchChannel).mockImplementation(
+      () =>
+        new Promise<Channel>((_resolve, reject) => {
+          rejectFetch = reject;
+        })
+    );
+    class GrantedNotification {
+      static permission: NotificationPermission = 'granted';
+      close() {}
+    }
+    vi.stubGlobal('window', { Notification: GrantedNotification });
+    vi.stubGlobal('Notification', GrantedNotification);
+    vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+    chatEntities.ingestCurrentUser(currentUser);
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: true });
+    notifications.applyGuildPreferences([]);
+
+    notifications.notifyMessage({
+      ...message,
+      id: '42',
+      origin_domain: 'home.test',
+      channel_id: '99',
+      channel_domain: 'home.test'
+    });
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true });
+    rejectFetch(
+      new Error('Kaede lost contact with your instance. Check your connection and try again.')
+    );
+    await vi.waitFor(() => {
+      expect(notifications.health).toEqual({ message: '', retryable: false, pendingCount: 0 });
+    });
+    notifications.disable();
+  });
+
+  it('recovers and delivers a queued notification after a transient lost-contact channel fetch failure', async () => {
+    const delivered = vi.fn();
+    class GrantedNotification {
+      static permission: NotificationPermission = 'granted';
+      constructor() {
+        delivered();
+      }
+      close() {}
+    }
+    vi.stubGlobal('window', { Notification: GrantedNotification });
+    vi.stubGlobal('Notification', GrantedNotification);
+    vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+    chatEntities.ingestCurrentUser(currentUser);
+    const lostContactError =
+      'Kaede lost contact with your instance. Check your connection and try again.';
+    vi.mocked(fetchChannel)
+      .mockRejectedValueOnce(new Error(lostContactError))
+      .mockResolvedValueOnce({
+        id: '100',
+        origin_domain: 'home.test',
+        guild_id: null,
+        guild_domain: null
+      } as Channel);
+
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: true });
+    notifications.applyGuildPreferences([]);
+    notifications.notifyMessage({
+      ...message,
+      id: '43',
+      origin_domain: 'home.test',
+      channel_id: '100',
+      channel_domain: 'home.test'
+    });
+
+    await vi.waitFor(() => {
+      expect(notifications.health).toEqual({
+        message: lostContactError,
+        retryable: true,
+        pendingCount: 1
+      });
+    });
+    expect(delivered).not.toHaveBeenCalled();
+
+    notifications.retryPending();
+    await vi.waitFor(() => {
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(notifications.health).toEqual({ message: '', retryable: false, pendingCount: 0 });
+    });
+    notifications.disable();
+  });
+
+  it('does not queue own or silent messages while preferences are degraded and triggers recovery', () => {
+    const recover = vi.fn();
+    vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+    chatEntities.ingestCurrentUser(currentUser);
+    const notifications = new BrowserNotifications();
+    notifications.setHealthRecoveryHandler(recover);
+    notifications.apply({ browser_notifications: true });
+    notifications.reportHealthIssue(
+      'guild-preferences',
+      'Kaede lost contact with your instance. Check your connection and try again.'
+    );
+
+    notifications.notifyMessage({
+      ...message,
+      id: '44',
+      origin_domain: 'home.test',
+      channel_id: '10',
+      channel_domain: 'home.test',
+      author_id: currentUser.id,
+      author_domain: currentUser.origin_domain
+    });
+    notifications.notifyMessage({
+      ...message,
+      id: '45',
+      origin_domain: 'home.test',
+      channel_id: '10',
+      channel_domain: 'home.test',
+      flags: MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS
+    });
+    expect(notifications.health.pendingCount).toBe(0);
+    expect(recover).not.toHaveBeenCalled();
+
+    notifications.notifyMessage({
+      ...message,
+      id: '46',
+      origin_domain: 'home.test',
+      channel_id: '10',
+      channel_domain: 'home.test'
+    });
+    expect(notifications.health.pendingCount).toBe(1);
+    expect(recover).toHaveBeenCalledOnce();
+    notifications.setHealthRecoveryHandler(null);
+    notifications.disable();
+  });
+
+  it('clears pending delivery failure when the desktop window regains focus', async () => {
+    class GrantedNotification {
+      static permission: NotificationPermission = 'granted';
+      close() {}
+    }
+    vi.stubGlobal('window', { Notification: GrantedNotification });
+    vi.stubGlobal('Notification', GrantedNotification);
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => false });
+    chatEntities.ingestCurrentUser(currentUser);
+    vi.mocked(fetchChannel).mockRejectedValueOnce(
+      new Error('Kaede lost contact with your instance. Check your connection and try again.')
+    );
+
+    const notifications = new BrowserNotifications();
+    notifications.apply({ browser_notifications: true });
+    notifications.applyGuildPreferences([]);
+    notifications.notifyMessage({
+      ...message,
+      id: '47',
+      origin_domain: 'home.test',
+      channel_id: '101',
+      channel_domain: 'home.test'
+    });
+
+    await vi.waitFor(() => {
+      expect(notifications.health.pendingCount).toBe(1);
+    });
+
+    vi.stubGlobal('document', { visibilityState: 'visible', hasFocus: () => true });
+    notifications.handleAppActive();
+    expect(notifications.health).toEqual({ message: '', retryable: false, pendingCount: 0 });
+    notifications.disable();
+  });
+
+  it('retries fetchChannel once on a transient transport error before surfacing lost contact', async () => {
+    vi.useFakeTimers();
+    try {
+      const delivered = vi.fn();
+      class GrantedNotification {
+        static permission: NotificationPermission = 'granted';
+        constructor() {
+          delivered();
+        }
+        close() {}
+      }
+      vi.stubGlobal('window', { Notification: GrantedNotification });
+      vi.stubGlobal('Notification', GrantedNotification);
+      vi.stubGlobal('document', { visibilityState: 'hidden', hasFocus: () => false });
+      chatEntities.ingestCurrentUser(currentUser);
+      vi.mocked(fetchChannel)
+        .mockRejectedValueOnce(Object.assign(new Error('Service unavailable'), { status: 503 }))
+        .mockResolvedValueOnce({
+          id: '102',
+          origin_domain: 'home.test',
+          guild_id: null,
+          guild_domain: null
+        } as Channel);
+
+      const notifications = new BrowserNotifications();
+      notifications.apply({ browser_notifications: true });
+      notifications.applyGuildPreferences([]);
+      notifications.notifyMessage({
+        ...message,
+        id: '48',
+        origin_domain: 'home.test',
+        channel_id: '102',
+        channel_domain: 'home.test'
+      });
+
+      await vi.advanceTimersByTimeAsync(450);
+
+      expect(fetchChannel).toHaveBeenCalledTimes(2);
+      expect(delivered).toHaveBeenCalledOnce();
+      expect(notifications.health).toEqual({ message: '', retryable: false, pendingCount: 0 });
       notifications.disable();
     } finally {
       vi.useRealTimers();

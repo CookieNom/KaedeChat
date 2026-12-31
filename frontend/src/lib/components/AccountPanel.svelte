@@ -12,6 +12,7 @@
   import { assetUrl } from '$lib/media/assets';
   import { isNativeDesktop } from '$lib/platform/native';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import { mediaUploads, userAssetKey } from '$lib/stores/media-uploads.svelte';
   import {
     presenceControl,
     type PresencePreference,
@@ -56,6 +57,18 @@
       Number(profile.profile_version ?? 0) >= Number(user.profile_version ?? 0)
       ? profile
       : user
+  );
+  const displayedAvatarSrc = $derived(
+    displayed
+      ? mediaUploads.previewFor(userAssetKey(displayed, 'avatar')) ||
+          (displayed.avatar_hash ? assetUrl(displayed.avatar_hash, 'thumbnail_128', displayed) : '')
+      : ''
+  );
+  const displayedBannerSrc = $derived(
+    displayed
+      ? mediaUploads.previewFor(userAssetKey(displayed, 'banner')) ||
+          (displayed.banner_hash ? assetUrl(displayed.banner_hash, 'original', displayed) : '')
+      : ''
   );
   const effectivePreference = $derived(presenceControl.state?.effective_status ?? presence);
   const presenceLabel = $derived(
@@ -192,10 +205,7 @@
   disabled={!user}
 >
   <span class="avatar avatar-small presence-avatar">
-    {#if displayed?.avatar_hash}<img
-        src={assetUrl(displayed.avatar_hash, 'thumbnail_128', displayed)}
-        alt=""
-      />
+    {#if displayedAvatarSrc}<img src={displayedAvatarSrc} alt="" />
     {:else}{displayed?.username.slice(0, 1).toUpperCase() ?? 'K'}{/if}
     {#if user}
       <span class="account-presence" title={presenceLabel}>
@@ -226,10 +236,7 @@
   aria-label={$t('account_menu')}
 >
   <div class="banner">
-    {#if displayed?.banner_hash}<img
-        src={assetUrl(displayed.banner_hash, 'original', displayed)}
-        alt=""
-      />{/if}
+    {#if displayedBannerSrc}<img src={displayedBannerSrc} alt="" />{/if}
     <button
       class="close"
       aria-label={$t('account_close_menu')}

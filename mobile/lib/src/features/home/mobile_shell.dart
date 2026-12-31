@@ -100,6 +100,19 @@ bool canManageChannelSettings(
       isOwner: actor == guild.ownerRef,
     );
 
+bool canCreateChannelInCategory(
+  KaedeGuild? guild,
+  KaedeChannel category,
+  EntityRef? actor,
+) {
+  if (guild == null || category.type != ChannelType.category) return false;
+  final isOwner = actor != null && actor == guild.ownerRef;
+  final canManageGuildChannels =
+      isOwner || guild.allows(Permission.manageChannels);
+  return canManageGuildChannels &&
+      channelCategoryTargetEligible(category, isOwner: isOwner);
+}
+
 KaedeGuild? liveGuildByRef(MobileState state, EntityRef ref) =>
     state.guilds.where((guild) => guild.ref == ref).firstOrNull;
 
@@ -5835,6 +5848,7 @@ final class _GuildBrowser extends ConsumerWidget {
             onAddChannel: canManageChannels
                 ? () => _createGuildChannel(
                       context,
+                      ref,
                       controller,
                       guild,
                       channels,
@@ -5864,6 +5878,63 @@ final class _GuildBrowser extends ConsumerWidget {
                           inviteTargets: inviteTargets,
                           onOpenChannel: onOpenChannel,
                         )),
+                        onCreateChannel: canCreateChannelInCategory(
+                          guild,
+                          channel,
+                          state.user?.ref,
+                        )
+                            ? () => unawaited(_createGuildChannel(
+                                  context,
+                                  ref,
+                                  controller,
+                                  guild,
+                                  guild.channels
+                                      .where((candidate) =>
+                                          candidate.type ==
+                                              ChannelType.category &&
+                                          channelCategoryTargetEligible(
+                                            candidate,
+                                            isOwner: isOwner,
+                                          ))
+                                      .toList(growable: false),
+                                  state.e2eeActivationEnabled,
+                                  initialParent: channel.ref,
+                                ))
+                            : null,
+                        onEditCategory: canManageChannelSettings(
+                          guild,
+                          channel,
+                          state.user?.ref,
+                        )
+                            ? () => unawaited(_editGuildCategory(
+                                  context,
+                                  ref,
+                                  controller,
+                                  guild,
+                                  channel,
+                                  state.e2eeActivationEnabled,
+                                ))
+                            : null,
+                        onDeleteCategory: canManageChannelSettings(
+                          guild,
+                          channel,
+                          state.user?.ref,
+                        )
+                            ? () => unawaited(_deleteGuildCategory(
+                                  context,
+                                  ref,
+                                  controller,
+                                  guild,
+                                  channel,
+                                ))
+                            : null,
+                        onCopyCategoryId: state.developerMode
+                            ? () => unawaited(copyDeveloperId(
+                                  context,
+                                  value: channel.ref.wire,
+                                  label: L10n.of(context).ui_category_afb3e591,
+                                ))
+                            : null,
                       )
                     else
                       _ChannelWithThreads(
@@ -6273,20 +6344,48 @@ final class GuildChannelsHeader extends StatelessWidget {
 
 Future<void> _createGuildChannel(
   BuildContext context,
+  WidgetRef ref,
   MobileController controller,
   KaedeGuild guild,
   List<KaedeChannel> channels,
-  bool e2eeActivationEnabled,
-) async {
+  bool e2eeActivationEnabled, {
+  EntityRef? initialParent,
+}) async {
   final draft = await showGuildChannelEditorSheet(
     context,
     channels: channels,
+    initialParent: initialParent,
     e2eeActivationEnabled: e2eeActivationEnabled,
     loadVoiceRegions: () => controller.repository.voiceRegions(guild.ref),
   );
   if (draft == null || !context.mounted) return;
+  final state = ref.read(mobileControllerProvider);
+  final currentGuild = liveGuildByRef(state, guild.ref);
+  final currentOwner =
+      currentGuild != null && state.user?.ref == currentGuild.ownerRef;
+  final canManage = currentGuild != null &&
+      (currentOwner || currentGuild.allows(Permission.manageChannels));
+  final parentAllowed = draft.parentRef == null ||
+      currentGuild?.channels.any((candidate) =>
+              candidate.ref == draft.parentRef &&
+              candidate.type == ChannelType.category &&
+              channelCategoryTargetEligible(
+                candidate,
+                isOwner: currentOwner,
+              )) ==
+          true;
+  if (!canManage || !parentAllowed) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+            L10n.of(context).ui_channel_permissions_changed_try_again_dfa2520f),
+      ),
+    );
+    return;
+  }
   try {
-    final created = await controller.createGuildChannel(guild.ref, draft.json);
+    final created =
+        await controller.createGuildChannel(currentGuild.ref, draft.json);
     if (!context.mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -6306,6 +6405,251 @@ Future<void> _createGuildChannel(
       );
     }
   }
+}
+
+Future<void> _editGuildCategory(
+  BuildContext context,
+  WidgetRef ref,
+  MobileController controller,
+  KaedeGuild guild,
+  KaedeChannel category,
+  bool e2eeActivationEnabled,
+) async {
+  final draft = await showGuildChannelEditorSheet(
+    context,
+    channel: category,
+    channels: guild.channels,
+    e2eeActivationEnabled: e2eeActivationEnabled,
+    loadVoiceRegions: () => controller.repository.voiceRegions(guild.ref),
+  );
+  if (draft == null || !context.mounted) return;
+  final state = ref.read(mobileControllerProvider);
+  final currentGuild = liveGuildByRef(state, guild.ref);
+  final current = liveChannelByRef(state, category.ref);
+  if (currentGuild == null ||
+      current == null ||
+      !canManageChannelSettings(currentGuild, current, state.user?.ref)) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+            L10n.of(context).ui_channel_permissions_changed_try_again_dfa2520f),
+      ),
+    );
+    return;
+  }
+  try {
+    await controller.repository.updateChannel(
+      currentGuild.ref,
+      current.ref,
+      current.version ?? '*',
+      draft.json,
+    );
+    await controller.refreshNavigation();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(L10n.of(context).ui_channel_saved_abc0dbb7)),
+    );
+  } on Object catch (error) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(userFacingError(
+          error,
+          summary: L10n.of(context).ui_could_not_save_the_channel_03e95f40,
+        )),
+        backgroundColor: context.kaede.danger,
+      ),
+    );
+  }
+}
+
+Future<void> _deleteGuildCategory(
+  BuildContext context,
+  WidgetRef ref,
+  MobileController controller,
+  KaedeGuild guild,
+  KaedeChannel category,
+) async {
+  final name = category.name?.trim().isNotEmpty == true
+      ? category.name!.trim()
+      : L10n.of(context).ui_category_afb3e591;
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text('Delete "$name"?'),
+      content: Text(
+        '"$name" will be permanently removed. The category must be empty before it can be deleted.',
+      ),
+      actions: [
+        ActionButton(
+          kind: ActionButtonKind.text,
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(L10n.of(context).ui_cancel_35afca3b),
+        ),
+        ActionButton(
+          style: FilledButton.styleFrom(
+            backgroundColor: context.kaede.danger,
+            foregroundColor: Colors.white,
+          ),
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: Text(L10n.of(context).ui_delete_5797ea6a),
+        ),
+      ],
+    ),
+  );
+  if (confirmed != true || !context.mounted) return;
+  final state = ref.read(mobileControllerProvider);
+  final currentGuild = liveGuildByRef(state, guild.ref);
+  final current = liveChannelByRef(state, category.ref);
+  if (currentGuild == null ||
+      current == null ||
+      !canManageChannelSettings(currentGuild, current, state.user?.ref)) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(
+            L10n.of(context).ui_channel_permissions_changed_try_again_dfa2520f),
+      ),
+    );
+    return;
+  }
+  try {
+    await controller.repository.deleteChannel(
+      currentGuild.ref,
+      current.ref,
+      current.version ?? '*',
+    );
+    await controller.refreshNavigation();
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('Category "$name" deleted')),
+    );
+  } on Object catch (error) {
+    if (!context.mounted) return;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(userFacingError(
+          error,
+          summary: 'Could not delete the category.',
+        )),
+        backgroundColor: context.kaede.danger,
+      ),
+    );
+  }
+}
+
+Future<void> showGuildCategoryActionsSheet(
+  BuildContext context, {
+  required KaedeChannel category,
+  required bool expanded,
+  required VoidCallback onToggleExpanded,
+  VoidCallback? onCreateChannel,
+  VoidCallback? onEditCategory,
+  VoidCallback? onDeleteCategory,
+  VoidCallback? onCopyCategoryId,
+}) {
+  final labels = L10n.of(context);
+  final name = category.name?.trim().isNotEmpty == true
+      ? category.name!.trim()
+      : labels.ui_category_afb3e591;
+  return showModalBottomSheet<void>(
+    context: context,
+    useSafeArea: true,
+    showDragHandle: true,
+    isScrollControlled: true,
+    builder: (sheetContext) => ListView(
+      shrinkWrap: true,
+      padding: EdgeInsets.zero,
+      children: [
+        Padding(
+          padding: const EdgeInsets.fromLTRB(20, 4, 20, 8),
+          child: Row(
+            children: [
+              Icon(
+                Icons.folder_outlined,
+                size: 20,
+                color: sheetContext.kaede.muted,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  name,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: Theme.of(sheetContext).textTheme.titleMedium?.copyWith(
+                        fontWeight: FontWeight.w700,
+                      ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        const Divider(height: 1),
+        if (onCreateChannel != null)
+          ListTile(
+            key: const ValueKey('category-menu-create-channel'),
+            leading: const Icon(Icons.add_rounded),
+            title: Text(labels.ui_create_channel_fd2226d6),
+            subtitle: Text(labels.ui_add_a_channel_to_this_category_d12cb039),
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              onCreateChannel();
+            },
+          ),
+        if (onEditCategory != null)
+          ListTile(
+            key: const ValueKey('category-menu-edit'),
+            leading: const Icon(Icons.edit_outlined),
+            title: const Text('Edit category'),
+            subtitle: const Text('Rename this category'),
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              onEditCategory();
+            },
+          ),
+        ListTile(
+          key: const ValueKey('category-menu-toggle'),
+          leading: Icon(
+            expanded ? Icons.unfold_less_rounded : Icons.unfold_more_rounded,
+          ),
+          title: Text(expanded ? 'Collapse category' : 'Expand category'),
+          onTap: () {
+            Navigator.of(sheetContext).pop();
+            onToggleExpanded();
+          },
+        ),
+        if (onCopyCategoryId != null)
+          ListTile(
+            key: const ValueKey('category-menu-copy-id'),
+            leading: const Icon(Icons.badge_outlined),
+            title: const Text('Copy category ID'),
+            subtitle: Text(category.ref.wire),
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              onCopyCategoryId();
+            },
+          ),
+        if (onDeleteCategory != null) ...[
+          const Divider(height: 1),
+          ListTile(
+            key: const ValueKey('category-menu-delete'),
+            leading: Icon(
+              Icons.delete_outline_rounded,
+              color: sheetContext.kaede.danger,
+            ),
+            title: Text(
+              'Delete category',
+              style: TextStyle(color: sheetContext.kaede.danger),
+            ),
+            onTap: () {
+              Navigator.of(sheetContext).pop();
+              onDeleteCategory();
+            },
+          ),
+        ],
+        const SizedBox(height: 8),
+      ],
+    ),
+  );
 }
 
 void _openChannel(MobileController controller, KaedeChannel channel,
@@ -6351,6 +6695,86 @@ Future<void> _handleGuildChannelTap(
   }
 }
 
+final class GuildCategoryHeader extends StatelessWidget {
+  const GuildCategoryHeader({
+    required this.category,
+    required this.expanded,
+    required this.onToggle,
+    this.onCreateChannel,
+    this.onLongPress,
+    super.key,
+  });
+
+  final KaedeChannel category;
+  final bool expanded;
+  final VoidCallback onToggle;
+  final VoidCallback? onCreateChannel;
+  final VoidCallback? onLongPress;
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = L10n.of(context);
+    return Padding(
+      padding: EdgeInsets.fromLTRB(0, 10, 0, 2),
+      child: Row(
+        children: [
+          Expanded(
+            child: InkWell(
+              borderRadius: BorderRadius.circular(KaedeRadius.small),
+              onTap: onToggle,
+              onLongPress: onLongPress,
+              child: Padding(
+                padding: EdgeInsets.fromLTRB(
+                  8,
+                  onCreateChannel == null ? 6 : 8,
+                  8,
+                  onCreateChannel == null ? 6 : 8,
+                ),
+                child: Row(
+                  children: [
+                    AnimatedRotation(
+                      turns: expanded ? 0 : -.25,
+                      duration: Duration(milliseconds: 150),
+                      child: Icon(Icons.keyboard_arrow_down_rounded,
+                          size: 16, color: context.kaede.muted),
+                    ),
+                    SizedBox(width: 4),
+                    Expanded(
+                      child: Text(
+                        (category.name ?? 'Category').toUpperCase(),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: TextStyle(
+                          color: context.kaede.muted,
+                          fontSize: 11,
+                          fontWeight: FontWeight.w800,
+                          letterSpacing: .9,
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          if (onCreateChannel != null)
+            IconButton(
+              key: ValueKey('category-add-channel-${category.ref.wire}'),
+              tooltip: labels.ui_add_a_channel_to_this_category_d12cb039,
+              onPressed: onCreateChannel,
+              padding: EdgeInsets.zero,
+              constraints: const BoxConstraints.tightFor(width: 36, height: 36),
+              visualDensity: VisualDensity.compact,
+              splashRadius: 18,
+              color: context.kaede.muted,
+              icon: const Icon(Icons.add_rounded, size: 18),
+            ),
+        ],
+      ),
+    );
+  }
+}
+
 final class _CategoryGroup extends StatefulWidget {
   const _CategoryGroup({
     required this.category,
@@ -6358,6 +6782,10 @@ final class _CategoryGroup extends StatefulWidget {
     required this.state,
     required this.activeThreads,
     required this.onOpen,
+    this.onCreateChannel,
+    this.onEditCategory,
+    this.onDeleteCategory,
+    this.onCopyCategoryId,
   });
 
   final KaedeChannel category;
@@ -6365,6 +6793,10 @@ final class _CategoryGroup extends StatefulWidget {
   final MobileState state;
   final Map<EntityRef, List<KaedeChannel>> activeThreads;
   final ValueChanged<KaedeChannel> onOpen;
+  final VoidCallback? onCreateChannel;
+  final VoidCallback? onEditCategory;
+  final VoidCallback? onDeleteCategory;
+  final VoidCallback? onCopyCategoryId;
 
   @override
   State<_CategoryGroup> createState() => _CategoryGroupState();
@@ -6380,6 +6812,19 @@ final class _CategoryGroupState extends State<_CategoryGroup> {
       (widget.state.unreadCounts[channel.ref] ?? 0) > 0 ||
       (widget.state.mentionCounts[channel.ref] ?? 0) > 0;
 
+  void _openCategoryMenu(BuildContext context) {
+    unawaited(showGuildCategoryActionsSheet(
+      context,
+      category: widget.category,
+      expanded: expanded,
+      onToggleExpanded: () => setState(() => expanded = !expanded),
+      onCreateChannel: widget.onCreateChannel,
+      onEditCategory: widget.onEditCategory,
+      onDeleteCategory: widget.onDeleteCategory,
+      onCopyCategoryId: widget.onCopyCategoryId,
+    ));
+  }
+
   @override
   Widget build(BuildContext context) {
     final visible = expanded
@@ -6387,36 +6832,12 @@ final class _CategoryGroupState extends State<_CategoryGroup> {
         : widget.children.where(_keepVisible).toList(growable: false);
     return Column(
       children: [
-        InkWell(
-          borderRadius: BorderRadius.circular(KaedeRadius.small),
-          onTap: () => setState(() => expanded = !expanded),
-          child: Padding(
-            padding: EdgeInsets.fromLTRB(8, 14, 8, 4),
-            child: Row(
-              children: [
-                AnimatedRotation(
-                  turns: expanded ? 0 : -.25,
-                  duration: Duration(milliseconds: 150),
-                  child: Icon(Icons.keyboard_arrow_down_rounded,
-                      size: 16, color: context.kaede.muted),
-                ),
-                SizedBox(width: 4),
-                Expanded(
-                  child: Text(
-                    (widget.category.name ?? 'Category').toUpperCase(),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: TextStyle(
-                      color: context.kaede.muted,
-                      fontSize: 11,
-                      fontWeight: FontWeight.w800,
-                      letterSpacing: .9,
-                    ),
-                  ),
-                ),
-              ],
-            ),
-          ),
+        GuildCategoryHeader(
+          category: widget.category,
+          expanded: expanded,
+          onToggle: () => setState(() => expanded = !expanded),
+          onCreateChannel: widget.onCreateChannel,
+          onLongPress: () => _openCategoryMenu(context),
         ),
         for (final channel in visible)
           _ChannelWithThreads(

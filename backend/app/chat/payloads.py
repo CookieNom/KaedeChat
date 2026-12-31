@@ -3,7 +3,7 @@ from __future__ import annotations
 from copy import copy, deepcopy
 from datetime import UTC, datetime
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.chat.e2ee import channel_encryption_policy_payload
@@ -802,6 +802,90 @@ def message_payload(
             mention_everyone=False,
         )
     return payload
+
+
+async def thread_last_messages_by_thread(
+    session: AsyncSession,
+    threads: list[Channel],
+) -> dict[tuple[int, str], dict[str, object]]:
+    """Batch-load non-deleted, non-restricted latest reply summaries for threads."""
+
+    candidates = [
+        thread
+        for thread in threads
+        if thread.last_message_id is not None and thread.last_message_domain is not None
+    ]
+    if not candidates:
+        return {}
+    message_refs = {
+        (thread.last_message_id, thread.last_message_domain)
+        for thread in candidates
+        if thread.last_message_id is not None and thread.last_message_domain is not None
+    }
+    messages = list(
+        await session.scalars(
+            select(Message).where(tuple_(Message.id, Message.origin_domain).in_(message_refs))
+        )
+    )
+    messages_by_ref = {
+        (message.id, message.origin_domain): message
+        for message in messages
+        if message.deleted_at is None and not getattr(message, "safety_state", None)
+    }
+    if not messages_by_ref:
+        return {}
+    author_refs = {
+        (message.author_id, message.author_domain) for message in messages_by_ref.values()
+    }
+    authors: dict[tuple[int, str], User] = {}
+    if author_refs:
+        users = await session.scalars(
+            select(User).where(tuple_(User.id, User.origin_domain).in_(author_refs))
+        )
+        authors = {(user.id, user.origin_domain): user for user in users}
+    attachments_by_message: dict[tuple[int, str], list[Attachment]] = {}
+    plaintext_refs = {ref for ref, message in messages_by_ref.items() if message.e2ee is None}
+    if plaintext_refs:
+        attachment_rows = list(
+            await session.scalars(
+                select(Attachment)
+                .where(
+                    tuple_(Attachment.message_id, Attachment.message_domain).in_(plaintext_refs),
+                    Attachment.deleted_at.is_(None),
+                )
+                .order_by(Attachment.id)
+            )
+        )
+        for attachment in attachment_rows:
+            if attachment.message_id is not None and attachment.message_domain is not None:
+                attachments_by_message.setdefault(
+                    (attachment.message_id, attachment.message_domain), []
+                ).append(attachment)
+    summaries: dict[tuple[int, str], dict[str, object]] = {}
+    for thread in candidates:
+        ref = (thread.last_message_id, thread.last_message_domain)
+        message = messages_by_ref.get(ref)  # type: ignore[arg-type]
+        if message is None or (message.channel_id, message.channel_domain) != (
+            thread.id,
+            thread.origin_domain,
+        ):
+            continue
+        summaries[(thread.id, thread.origin_domain)] = message_payload(
+            message,
+            authors.get((message.author_id, message.author_domain)),
+            attachments_by_message.get((message.id, message.origin_domain), []),
+        )
+    return summaries
+
+
+async def thread_last_message_payload(
+    session: AsyncSession,
+    thread: Channel,
+) -> dict[str, object] | None:
+    """Return the latest visible reply summary for one thread, or None."""
+
+    summaries = await thread_last_messages_by_thread(session, [thread])
+    return summaries.get((thread.id, thread.origin_domain))
 
 
 async def render_message_payload(

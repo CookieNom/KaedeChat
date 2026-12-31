@@ -221,3 +221,77 @@ it.each([false, true])(
     expect(newer).toHaveBeenCalledTimes(hasLater ? 1 : 0);
   }
 );
+
+it('restores a saved scrolled-up position and keeps it when a live message arrives', async () => {
+  vi.stubGlobal(
+    'ResizeObserver',
+    class {
+      observe() {}
+      disconnect() {}
+    }
+  );
+  const onPositionChange = vi.fn();
+  const props = $state({
+    items: [
+      { key: 'message:1@chat.example' },
+      { key: 'message:2@chat.example' },
+      { key: 'message:3@chat.example' }
+    ]
+  });
+  component = mount(VirtualMessageList, {
+    target: document.body,
+    props: {
+      get items() {
+        return props.items;
+      },
+      positionKey: 'me@chat.example:dm1@chat.example',
+      positionRevision: 3,
+      savedPosition: {
+        atBottom: false,
+        anchorKey: 'message:2@chat.example',
+        anchorOffset: -10,
+        messageRef: '2@chat.example',
+        scrollTop: 300
+      },
+      onPositionChange,
+      renderItem: createRawSnippet(() => ({ render: () => '<p>Message</p>' }))
+    }
+  });
+  flushSync();
+  const viewport = document.querySelector<HTMLElement>('.virtual-message-viewport')!;
+  Object.defineProperties(viewport, {
+    scrollHeight: { value: 1200 },
+    clientHeight: { value: 400 }
+  });
+  viewport.getBoundingClientRect = () => ({ top: 0, bottom: 400 }) as DOMRect;
+  const rows = document.querySelectorAll<HTMLElement>('[data-virtual-key]');
+  rows[0].getBoundingClientRect = () => ({ top: -200, bottom: -50 }) as DOMRect;
+  rows[1].getBoundingClientRect = () => ({ top: 90, bottom: 240 }) as DOMRect;
+  rows[2].getBoundingClientRect = () => ({ top: 240, bottom: 390 }) as DOMRect;
+  viewport.scrollTo = (options?: ScrollToOptions | number, y?: number) => {
+    viewport.scrollTop = Number(typeof options === 'number' ? y : options?.top);
+  };
+  await tick();
+  await tick();
+  // targetTop (90) - anchorOffset (-10) = 100
+  expect(viewport.scrollTop).toBe(100);
+  expect(Boolean(document.querySelector('.new-message-pill'))).toBe(true);
+
+  props.items = [...props.items, { key: 'message:4@chat.example' }];
+  flushSync();
+  await tick();
+  await tick();
+  expect(viewport.scrollTop).toBe(100);
+
+  await unmount(component);
+  expect(onPositionChange).toHaveBeenCalledWith(
+    expect.objectContaining({
+      atBottom: false,
+      anchorKey: 'message:2@chat.example',
+      messageRef: '2@chat.example'
+    }),
+    'me@chat.example:dm1@chat.example',
+    3
+  );
+  component = undefined as unknown as ReturnType<typeof mount>;
+});

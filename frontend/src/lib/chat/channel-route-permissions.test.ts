@@ -57,6 +57,8 @@ vi.mock('$lib/e2ee/client', async (original) => ({
   initializeE2EE: network.initializeE2EE
 }));
 vi.mock('$lib/gateway/runtime.svelte', () => ({
+  setDetachedHistoryChannel: vi.fn(),
+  clearDetachedHistoryChannel: vi.fn(),
   authenticatedGateway: {
     client: Object.assign(new EventTarget(), {
       subscribeMembers: vi.fn(),

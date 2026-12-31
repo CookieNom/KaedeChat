@@ -745,36 +745,82 @@ final class ComposerGifPage {
   final int? nextPage;
 }
 
-class _AndroidAttachmentActions extends StatelessWidget {
-  const _AndroidAttachmentActions();
+class _AttachmentActionDock extends StatelessWidget {
+  const _AttachmentActionDock({
+    required this.canAttach,
+    required this.atAttachmentLimit,
+    required this.canCreatePoll,
+  });
+
+  final bool canAttach;
+  final bool atAttachmentLimit;
+  final bool canCreatePoll;
 
   @override
   Widget build(BuildContext context) {
     final strings = L10n.of(context);
     final colors = Theme.of(context).colorScheme;
-    Widget tile(ComposerAction action, IconData icon, String label) {
-      final primary = action == ComposerAction.photos;
+    final attachEnabled = canAttach && !atAttachmentLimit;
+    Widget tile(
+      ComposerAction action,
+      IconData icon,
+      String label, {
+      required bool enabled,
+      bool primary = false,
+    }) {
       return Expanded(
-        child: FilledButton(
-          key: ValueKey('composer-action-${action.name}'),
-          style: FilledButton.styleFrom(
-            backgroundColor: primary
-                ? colors.primaryContainer
-                : colors.surfaceContainerHighest,
-            foregroundColor:
-                primary ? colors.onPrimaryContainer : colors.onSurface,
-            padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 14),
-            shape:
-                RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-          ),
-          onPressed: () => Navigator.pop(context, action),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(icon, size: 28),
-              const SizedBox(height: 8),
-              Text(label, textAlign: TextAlign.center),
-            ],
+        child: Semantics(
+          button: true,
+          enabled: enabled,
+          label: label,
+          child: Material(
+            color: !enabled
+                ? colors.surfaceContainerHighest.withValues(alpha: 0.45)
+                : primary
+                    ? colors.primaryContainer
+                    : colors.surfaceContainerHighest,
+            borderRadius: BorderRadius.circular(18),
+            child: InkWell(
+              key: ValueKey('composer-action-${action.name}'),
+              borderRadius: BorderRadius.circular(18),
+              onTap: enabled ? () => Navigator.pop(context, action) : null,
+              child: Padding(
+                padding:
+                    const EdgeInsets.symmetric(horizontal: 4, vertical: 14),
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  mainAxisAlignment: MainAxisAlignment.center,
+                  children: [
+                    Icon(
+                      icon,
+                      size: 26,
+                      color: !enabled
+                          ? colors.onSurface.withValues(alpha: 0.38)
+                          : primary
+                              ? colors.onPrimaryContainer
+                              : colors.onSurface,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      label,
+                      maxLines: 2,
+                      overflow: TextOverflow.ellipsis,
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w600,
+                        height: 1.15,
+                        color: !enabled
+                            ? colors.onSurface.withValues(alpha: 0.38)
+                            : primary
+                                ? colors.onPrimaryContainer
+                                : colors.onSurface,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
         ),
       );
@@ -782,20 +828,59 @@ class _AndroidAttachmentActions extends StatelessWidget {
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            tile(ComposerAction.photos, Icons.photo_library_outlined,
-                strings.attachmentPhotosAndVideos),
-            const SizedBox(width: 8),
-            tile(ComposerAction.camera, Icons.photo_camera_outlined,
-                strings.attachmentCamera),
-            const SizedBox(width: 8),
-            tile(ComposerAction.attach, Icons.attach_file_rounded,
-                strings.attachmentFiles),
-          ],
-        ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          IntrinsicHeight(
+            child: Row(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                tile(
+                  ComposerAction.photos,
+                  Icons.photo_library_outlined,
+                  strings.attachmentPhotosAndVideos,
+                  enabled: attachEnabled,
+                  primary: true,
+                ),
+                const SizedBox(width: 8),
+                tile(
+                  ComposerAction.camera,
+                  Icons.photo_camera_outlined,
+                  strings.attachmentCamera,
+                  enabled: attachEnabled,
+                ),
+                const SizedBox(width: 8),
+                tile(
+                  ComposerAction.attach,
+                  Icons.attach_file_rounded,
+                  strings.attachmentFiles,
+                  enabled: attachEnabled,
+                ),
+                const SizedBox(width: 8),
+                tile(
+                  ComposerAction.poll,
+                  Icons.poll_outlined,
+                  strings.ui_create_a_poll_b010ece7,
+                  enabled: canCreatePoll,
+                ),
+              ],
+            ),
+          ),
+          if (!canCreatePoll)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
+              child: Text(
+                strings
+                    .ui_polls_are_unavailable_here_or_you_lack_permis_4a9b6859,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: colors.onSurfaceVariant,
+                ),
+              ),
+            ),
+        ],
       ),
     );
   }
@@ -807,6 +892,7 @@ Future<ComposerAction?> showComposerActionPicker(
   bool atAttachmentLimit = false,
   required bool gifsAllowed,
   required bool canCreatePoll,
+  bool showMediaAction = false,
 }) =>
     showModalBottomSheet<ComposerAction>(
       context: context,
@@ -817,28 +903,39 @@ Future<ComposerAction?> showComposerActionPicker(
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              if (canAttach &&
-                  !atAttachmentLimit &&
-                  !kIsWeb &&
-                  defaultTargetPlatform == TargetPlatform.android)
-                const _AndroidAttachmentActions()
-              else
+              if (canAttach && !atAttachmentLimit)
+                _AttachmentActionDock(
+                  canAttach: canAttach,
+                  atAttachmentLimit: atAttachmentLimit,
+                  canCreatePoll: canCreatePoll,
+                )
+              else ...[
                 SettingsRow.chevron(
                   key: ValueKey('composer-action-attach'),
                   leading: Icon(Icons.attach_file_rounded),
                   title: L10n.of(context).ui_attach_files_01ac02eb,
                   subtitle: canAttach && atAttachmentLimit
                       ? L10n.of(context).attachmentLimitReached
-                      : canAttach
-                          ? L10n.of(context)
-                              .ui_upload_images_video_audio_or_documents_33ffb7b2
-                          : L10n.of(context)
-                              .ui_you_do_not_have_permission_to_attach_files_765a3568,
-                  enabled: canAttach && !atAttachmentLimit,
-                  onTap: canAttach && !atAttachmentLimit
-                      ? () => Navigator.pop(context, ComposerAction.attach)
+                      : L10n.of(context)
+                          .ui_you_do_not_have_permission_to_attach_files_765a3568,
+                  enabled: false,
+                  onTap: null,
+                ),
+                SettingsRow.chevron(
+                  key: ValueKey('composer-action-poll'),
+                  leading: Icon(Icons.poll_outlined),
+                  title: L10n.of(context).ui_create_a_poll_b010ece7,
+                  subtitle: canCreatePoll
+                      ? L10n.of(context)
+                          .ui_ask_up_to_10_choices_with_an_optional_emoji_6397a884
+                      : L10n.of(context)
+                          .ui_polls_are_unavailable_here_or_you_lack_permis_4a9b6859,
+                  enabled: canCreatePoll,
+                  onTap: canCreatePoll
+                      ? () => Navigator.pop(context, ComposerAction.poll)
                       : null,
                 ),
+              ],
               if (canAttach &&
                   !atAttachmentLimit &&
                   !kIsWeb &&
@@ -846,6 +943,7 @@ Future<ComposerAction?> showComposerActionPicker(
                 ClipboardImageAvailability(
                   builder: (available) => available
                       ? SettingsRow.chevron(
+                          key: ValueKey('composer-action-paste'),
                           leading: const Icon(Icons.content_paste_rounded),
                           title: L10n.of(context).pasteImage,
                           onTap: () =>
@@ -853,31 +951,18 @@ Future<ComposerAction?> showComposerActionPicker(
                         )
                       : const SizedBox.shrink(),
                 ),
-              SettingsRow.chevron(
-                key: ValueKey('composer-action-media'),
-                leading: Icon(Icons.emoji_emotions_outlined),
-                title: L10n.of(context).ui_gifs_stickers_and_emoji_eba59fbd,
-                subtitle: gifsAllowed
-                    ? L10n.of(context).ui_open_the_media_picker_07e97f64
-                    : L10n.of(context)
-                        .ui_gifs_are_unavailable_here_stickers_and_emoji__c0d9c245,
-                onTap: () => Navigator.pop(context, ComposerAction.media),
-              ),
-              SettingsRow.chevron(
-                key: ValueKey('composer-action-poll'),
-                leading: Icon(Icons.poll_outlined),
-                title: L10n.of(context).ui_create_a_poll_b010ece7,
-                subtitle: canCreatePoll
-                    ? L10n.of(context)
-                        .ui_ask_up_to_10_choices_with_an_optional_emoji_6397a884
-                    : L10n.of(context)
-                        .ui_polls_are_unavailable_here_or_you_lack_permis_4a9b6859,
-                enabled: canCreatePoll,
-                onTap: canCreatePoll
-                    ? () => Navigator.pop(context, ComposerAction.poll)
-                    : null,
-              ),
-              SizedBox(height: 4),
+              if (showMediaAction)
+                SettingsRow.chevron(
+                  key: ValueKey('composer-action-media'),
+                  leading: Icon(Icons.emoji_emotions_outlined),
+                  title: L10n.of(context).ui_gifs_stickers_and_emoji_eba59fbd,
+                  subtitle: gifsAllowed
+                      ? L10n.of(context).ui_open_the_media_picker_07e97f64
+                      : L10n.of(context)
+                          .ui_gifs_are_unavailable_here_stickers_and_emoji__c0d9c245,
+                  onTap: () => Navigator.pop(context, ComposerAction.media),
+                ),
+              SizedBox(height: 8),
             ],
           ),
         ),
@@ -1027,14 +1112,7 @@ final class ComposerMediaPicker extends StatefulWidget {
 }
 
 final class _ComposerMediaPickerState extends State<ComposerMediaPicker> {
-  late _ComposerMediaMode _mode;
-
-  @override
-  void initState() {
-    super.initState();
-    _mode =
-        widget.gifsAllowed ? _ComposerMediaMode.gifs : _ComposerMediaMode.emoji;
-  }
+  var _mode = _ComposerMediaMode.emoji;
 
   @override
   Widget build(BuildContext context) => _KeyboardSafePickerSheet(

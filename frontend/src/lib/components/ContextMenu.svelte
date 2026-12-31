@@ -32,7 +32,8 @@
     label,
     compact = false,
     items,
-    onClose
+    onClose,
+    ignoreDismiss
   }: {
     x: number;
     y: number;
@@ -40,6 +41,7 @@
     compact?: boolean;
     items: ContextMenuItem[];
     onClose: (restoreFocus?: boolean) => void;
+    ignoreDismiss?: (target: EventTarget) => boolean;
   } = $props();
 
   let menuElement = $state<HTMLElement | null>(null);
@@ -78,7 +80,12 @@
     void positionMenu(true);
 
     const dismissOnPointer = (event: PointerEvent) => {
-      if (menuElement && event.target instanceof Node && !menuElement.contains(event.target)) {
+      if (
+        menuElement &&
+        event.target instanceof Node &&
+        !menuElement.contains(event.target) &&
+        !ignoreDismiss?.(event.target)
+      ) {
         onClose(false);
       }
     };

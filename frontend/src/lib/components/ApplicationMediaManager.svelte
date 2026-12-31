@@ -1,9 +1,11 @@
 <script lang="ts">
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { onDestroy } from 'svelte';
   import ImageUploadField from './ImageUploadField.svelte';
+  import UploadProgress from './UploadProgress.svelte';
   import Icon from './Icon.svelte';
 
   import { api, userErrorMessage } from '$lib/api/client';
@@ -19,6 +21,7 @@
   } from '$lib/media/image-prepare';
   import { completeScannedMediaResource } from '$lib/media/scanned';
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
+  import { applicationAssetKey, mediaUploads } from '$lib/stores/media-uploads.svelte';
 
   interface ApplicationEmoji {
     id: string;
@@ -68,6 +71,7 @@
   let busy = $state('');
   let error = $state('');
   let notice = $state('');
+  let profileNotice = $state('');
   let uploadProgress = $state(0);
   let assetName = $state('');
   let assetKind = $state<ApplicationAssetKind>('other');
@@ -81,6 +85,15 @@
   let requestGeneration = 0;
 
   const mediaDomain = $derived(loadedRef.slice(loadedRef.lastIndexOf('@') + 1));
+  const iconUploadKey = $derived(loadedRef ? applicationAssetKey(loadedRef, 'icon') : '');
+  const coverUploadKey = $derived(loadedRef ? applicationAssetKey(loadedRef, 'cover') : '');
+  const iconUploadTask = $derived(iconUploadKey ? mediaUploads.get(iconUploadKey) : undefined);
+  const coverUploadTask = $derived(coverUploadKey ? mediaUploads.get(coverUploadKey) : undefined);
+  const activeProfileUploads = $derived(
+    [iconUploadTask, coverUploadTask].filter((task): task is NonNullable<typeof task> =>
+      Boolean(task)
+    )
+  );
 
   function requestIsCurrent(
     targetApplicationRef: string,
@@ -179,6 +192,8 @@
 
   async function uploadProfile(kind: 'icon' | 'cover', file: File | null, input: HTMLInputElement) {
     if (!file || busy) return;
+    const key = applicationAssetKey(loadedRef, kind);
+    if (mediaUploads.isActive(key)) return;
     // Preserve older artwork because other parts of the app may still reference it.
     const label = kind === 'icon' ? 'Profile picture' : 'Profile banner';
     let name = label;
@@ -188,8 +203,77 @@
       suffix++
     )
       name = `${label} ${suffix}`;
-    await createAsset(file, kind, name);
+    const currentAppRef = loadedRef;
+    const targetRef = encodeURIComponent(currentAppRef);
+    const signal = controller.signal;
+    error = '';
+    notice = '';
+    profileNotice = '';
+    const previewUrl = URL.createObjectURL(file);
     input.value = '';
+    await mediaUploads.start({
+      key,
+      label,
+      previewUrl,
+      formatError: (caught) => {
+        const message = userErrorMessage(
+          caught,
+          $t('ui_could_not_create_the_application_asset_266c3598')
+        );
+        if (operationIsCurrent(currentAppRef, signal)) error = message;
+        return message;
+      },
+      run: async (controls) => {
+        validateImage(file);
+        controls.setStage('uploading');
+        const ticket = await api<UploadTicket>(`/applications/${targetRef}/assets/tickets`, {
+          method: 'POST',
+          signal: controls.signal,
+          body: JSON.stringify({
+            filename: file.name || 'application-asset',
+            content_type: file.type,
+            size: file.size
+          })
+        });
+        await uploadObject(
+          ticket,
+          file,
+          (progress) => controls.setUploadProgress(progress),
+          controls.signal
+        );
+        controls.setScanProgress(0, 45);
+        const commit = () =>
+          api<ApplicationAsset | AttachmentStatus>(`/applications/${targetRef}/assets`, {
+            method: 'POST',
+            signal: controls.signal,
+            body: JSON.stringify({
+              attachment_id: ticket.id,
+              kind,
+              name
+            })
+          });
+        const created = await completeScannedMediaResource(
+          commit,
+          (value): value is ApplicationAsset => 'media_hash' in value,
+          {
+            signal: controls.signal,
+            onAttempt: (attempt, max) => controls.setScanProgress(attempt, max)
+          }
+        );
+        controls.setStage('finalizing');
+        if (operationIsCurrent(currentAppRef, signal)) {
+          savedAssets[created.id] = assetDraft(created);
+          updateProfile(created);
+          replaceAssets(
+            [...assets.filter((item) => item.id !== created.id), created].sort((a, b) =>
+              `${a.kind}:${a.name}`.localeCompare(`${b.kind}:${b.name}`)
+            )
+          );
+          profileNotice = `${created.name} saved. No need to save app settings again.`;
+        }
+        return `${created.name} saved. No need to save app settings again.`;
+      }
+    });
   }
 
   async function createAsset(
@@ -366,7 +450,17 @@
   }
 
   async function deleteAsset(asset: ApplicationAsset): Promise<void> {
-    if (busy || !confirm(`Delete ${asset.name}? Existing references will stop resolving.`)) return;
+    if (busy) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete asset',
+        message: `Delete ${asset.name}? Existing references will stop resolving.`,
+        confirmLabel: 'Delete',
+        danger: true
+      }))
+    )
+      return;
+    if (busy) return;
     const applicationRef = loadedRef;
     const targetRef = encodeURIComponent(applicationRef);
     const operation = `asset-${asset.id}`;
@@ -417,7 +511,17 @@
   }
 
   async function deleteEmoji(emoji: ApplicationEmoji): Promise<void> {
-    if (busy || !confirm(`Delete :${emoji.name}:? Existing uses may stop rendering.`)) return;
+    if (busy) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete emoji',
+        message: `Delete :${emoji.name}:? Existing uses may stop rendering.`,
+        confirmLabel: 'Delete',
+        danger: true
+      }))
+    )
+      return;
+    if (busy) return;
     const applicationRef = loadedRef;
     const targetRef = encodeURIComponent(applicationRef);
     const operation = `emoji-${emoji.id}`;
@@ -458,7 +562,9 @@
 <Toast message={notice} onDismiss={() => (notice = '')} />
 
 {#if error}<div class="media-notice error" role="alert">{error}</div>{/if}
-{#if notice}<div class="media-notice success" role="status">{notice}</div>{/if}
+{#if notice || profileNotice}<div class="media-notice success" role="status">
+    {notice || profileNotice}
+  </div>{/if}
 
 {#if loading}
   <p class="state">{$t('ui_loading_application_media_b98a26af')}</p>
@@ -468,10 +574,16 @@
       {@const currentAsset = assets.find(
         (asset) => asset.kind === image.kind && asset.media_hash === image.hash
       )}
+      {@const previewUrl = mediaUploads.previewFor(applicationAssetKey(loadedRef, image.kind))}
+      {@const uploadingKind = Boolean(previewUrl)}
       <div class="profile-image" role="group" aria-label={image.label}>
         <h3>{image.label}</h3>
         <div class="profile-preview" class:avatar={image.kind === 'icon'}>
-          {#if image.hash}<img
+          {#if previewUrl}<img
+              src={previewUrl}
+              alt={image.label}
+              data-preview="pending"
+            />{:else if image.hash}<img
               src={assetUrl(image.hash, 'thumbnail_512', mediaDomain)}
               alt={image.label}
             />{:else}<span
@@ -485,13 +597,13 @@
         <p>{image.hint}</p>
         <ImageUploadField
           id={`application-${image.kind}`}
-          disabled={Boolean(busy)}
+          disabled={Boolean(busy) || uploadingKind}
           onSelect={(file, input) => void uploadProfile(image.kind, file, input)}
         />
         <div class="profile-actions">
           {#if currentAsset}<button
               class="remove-image"
-              disabled={Boolean(busy)}
+              disabled={Boolean(busy) || uploadingKind}
               onclick={() => deleteAsset(currentAsset)}
               >{$t('ui_remove_value0_3028bf7d', {
                 value0: String(image.label.toLowerCase())
@@ -501,11 +613,30 @@
       </div>
     {/each}
   </div>
-  <p class="state" role="status">
-    {busy === 'asset-create'
-      ? `Uploading image… ${uploadProgress}%`
-      : $t('ui_images_save_automatically_after_upload_0e897298')}
-  </p>
+  {#if activeProfileUploads.length > 0}
+    <div class="profile-upload-progress" aria-live="polite">
+      {#each activeProfileUploads as task (task.key)}
+        <UploadProgress
+          progress={task.progress}
+          stage={task.stage}
+          stageLabel={task.stage === 'preparing'
+            ? `Preparing ${task.label.toLowerCase()}…`
+            : task.stage === 'uploading'
+              ? `Uploading ${task.label.toLowerCase()}…`
+              : task.stage === 'scanning'
+                ? `Scanning ${task.label.toLowerCase()}…`
+                : `Applying ${task.label.toLowerCase()}…`}
+          label={`${task.label} upload`}
+        />
+      {/each}
+    </div>
+  {:else}
+    <p class="state" role="status">
+      {busy === 'asset-create'
+        ? `Uploading image… ${uploadProgress}%`
+        : $t('ui_images_save_automatically_after_upload_0e897298')}
+    </p>
+  {/if}
   <details class="asset-library">
     <summary>{$t('ui_more_assets_and_custom_emoji_2162eec1')}</summary>
     <div class="media-grid">
@@ -712,6 +843,11 @@
   }
   .profile-actions:empty {
     display: none;
+  }
+  .profile-upload-progress {
+    display: grid;
+    gap: 0.5rem;
+    margin-top: 0.85rem;
   }
   button.remove-image {
     color: var(--text-muted);
