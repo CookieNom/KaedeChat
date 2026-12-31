@@ -7,7 +7,7 @@ import os
 import secrets
 import sys
 import time
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, NamedTuple
 
 import httpx
@@ -20,6 +20,8 @@ from app.db.base import Base
 from app.db.models import (
     Attachment,
     Channel,
+    FederationEvent,
+    FederationOutbox,
     FederationReplicaUsage,
     Guild,
     GuildSubscription,
@@ -30,6 +32,7 @@ from app.db.models import (
 )
 from app.db.session import create_engine_and_sessionmaker
 from app.federation.cache_policy import Limits
+from app.federation.delivery import MAX_QUEUE_AGE, expire_stale_outbox
 from app.federation.guild_pages import UNAVAILABLE
 from app.federation.rolling_cache import inspect_or_clean, policy_change, sweep
 from app.media.storage import S3Storage
@@ -42,6 +45,7 @@ from scripts.verify_federation import (
     BETA_URL,
     drain_peer_outbox,
     entity_ref,
+    hold_outbox_delivery,
     login,
     seed_user,
     wait_for,
@@ -105,7 +109,8 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
     username = "rollingowner" if mode == "full" else "tester" + secrets.token_hex(4)
     uid = 9_000_000_010_000 + secrets.randbelow(100000)
     await seed_user(ALPHA_DATABASE_URL, "alpha.localhost", uid, username)
-    await seed_user(BETA_DATABASE_URL, "beta.localhost", 9_000_000_000_002, "bob")
+    bob_id = 9_000_000_000_002
+    await seed_user(BETA_DATABASE_URL, "beta.localhost", bob_id, "bob")
     async with (
         httpx.AsyncClient(base_url=ALPHA_URL, timeout=25) as alpha,
         httpx.AsyncClient(base_url=BETA_URL, timeout=25) as beta,
@@ -267,7 +272,7 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
             delivery, _ = await asyncio.gather(measure(expected_id), local_send(phase))
             return delivery
 
-        read_key = (9_000_000_000_002, "beta.localhost", int(channel["id"]), "alpha.localhost")
+        read_key = (bob_id, "beta.localhost", int(channel["id"]), "alpha.localhost")
 
         async def check_mentions() -> None:
             # Wait for the subscriber's worker, not just the inbox commit.
@@ -550,6 +555,65 @@ async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Tra
                     ),
                     "retained file",
                 )
+        if mode == "selective":
+            # Lose the ownership update in transit. The expiry sweep signs
+            # its recovery marker for the new owner, unknown to beta so far.
+            home = "alpha.localhost"
+            peer = "beta.localhost"
+            gid = int(guild["id"])
+            outgoing = (
+                select(FederationOutbox)
+                .join(FederationEvent)
+                .where(
+                    FederationOutbox.destination == peer,
+                    FederationEvent.envelope["context"]["guild_id"].as_string() == str(gid),
+                )
+            )
+            async with hold_outbox_delivery(ALPHA_DATABASE_URL, peer) as locked:
+                version = (
+                    await locked.scalars(
+                        select(Guild.updated_at).where(Guild.id == gid, Guild.origin_domain == home)
+                    )
+                ).one()
+                await request(
+                    await alpha.put(
+                        f"/api/v1/guilds/{scope}/owner",
+                        headers=alice | {"If-Match": version.isoformat()},
+                        json={"owner_id": f"{bob_id}@{peer}"},
+                    )
+                )
+                transfer = (
+                    await locked.scalars(
+                        outgoing.where(
+                            FederationOutbox.status == "pending",
+                            FederationEvent.event_type == "guild.update",
+                        )
+                    )
+                ).one()
+                transfer.created_at = datetime.now(UTC) - MAX_QUEUE_AGE - timedelta(minutes=1)
+                await locked.flush()
+                require(await expire_stale_outbox(locked, settings) == 1, "transfer did not expire")
+
+            async def owner_recovered() -> bool:
+                await drain_peer_outbox(ALPHA_DATABASE_URL, settings, peer)
+                async with homes() as origin_session:
+                    marker_row = (
+                        await origin_session.scalars(
+                            outgoing.where(FederationEvent.event_type == "guild.resync.required")
+                        )
+                    ).one()
+                    if marker_row.status != "delivered":
+                        return False
+                async with sessions() as s:
+                    replica = await s.get(Guild, (gid, home))
+                    return (
+                        replica is not None
+                        and replica.sync_status == "ready"
+                        and (replica.owner_id, replica.owner_domain) == (bob_id, peer)
+                    )
+
+            await wait_for(owner_recovered, bool, "missed owner transfer", poll_seconds=1)
+            print("PASS expired ownership transfer recovery", flush=True)
         print("PASS", mode, flush=True)
     await db.dispose()
     await authority.dispose()
