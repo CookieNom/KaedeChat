@@ -911,11 +911,21 @@ files, unsaved edits and other missing credentials. If interrupted during
 a write, start from a fresh offline copy. Export again after changing the
 saved revision. Keep full backups for data and whole-installation recovery.
 
-For Production, configure an independently recovered Infisical service
-and a pinned operator with the v1beta1 API. Keep Infisical's own encryption
-and authentication keys outside that service. The sync workflow currently
-compares operator-managed Secrets with the protected local revision before
-deployment. Keep the local revision for verification and recovery.
+For Production, use a separate Infisical service and a pinned operator
+with the v1beta1 API. Keep an encrypted backup of Infisical's PostgreSQL
+database and a separate offline copy of its encryption and authentication
+keys (`ENCRYPTION_KEY` and `AUTH_SECRET` for the environment-based setup).
+Kaede's root export does not include them.
+
+Before relying on sync, rehearse restoring that database in an isolated
+environment with outbound access blocked. Start the same Infisical version
+with the original keys and a fresh Redis instance. Use a test identity
+created before the backup to read a known test secret and compare its
+value without logging it. Keep the live operator pointed at the original
+service throughout the drill.
+
+Before deployment, sync compares operator-managed Secrets with the
+protected local revision. Keep that revision for verification and recovery.
 
 1. Create an `InfisicalAuth` reference in the application namespace. Run
    `kaedectl secrets roles --output json` to list role names and filenames.
