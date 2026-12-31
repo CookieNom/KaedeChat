@@ -668,6 +668,22 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
         # The subscriber must prove recoverability with its own signing key.
         # Restart its API after eviction, then stop the disposable authority.
         subscriber = dict(cfg, namespace="kaede-beta")
+        # The fixture uploads one pixel on alpha. An orphaned copy on beta
+        # would survive even if its database record had been removed.
+        for namespace, bucket, expected in (
+            (runner, "kaede-attachments", 1),
+            ("kaede-beta", "kaede-attachments", 0),
+            ("kaede-beta", "kaede-derived", 0),
+            ("kaede-beta", "kaede-remote-cache", 0),
+        ):
+            info = kubectl(
+                dict(cfg, namespace=namespace), "exec", "statefulset/garage", "--",
+                "/garage", "bucket", "info", bucket, capture=True,
+            )
+            counts = [line.split() for line in info.splitlines() if line.startswith("Objects:")]
+            if counts != [["Objects:", str(expected)]]:
+                raise RuntimeError(f"Expected {expected} objects in {namespace}/{bucket}")
+        print("Proxy attachment stored only on the authority", flush=True)
         # Inspect logical backups in memory, including tables outside the ORM.
         # Prove that each marker is visible in the authority's export first.
         for namespace in (runner, "kaede-beta"):
