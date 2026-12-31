@@ -927,7 +927,10 @@ service throughout the drill.
 Before deployment, sync compares operator-managed Secrets with the
 protected local revision. Keep that revision for verification and recovery.
 
-1. Create an `InfisicalAuth` reference in the application namespace. Run
+1. Create an [InfisicalConnection](https://infisical.com/docs/integrations/platforms/kubernetes/infisical-connection-crd)
+   with `spec.address` set to the server origin, such as
+   `https://secrets.example.org`. Omit `/api` because the operator appends it.
+   Reference that connection from an `InfisicalAuth` in the application namespace. Run
    `kaedectl secrets roles --output json` to list role names and filenames.
    Provision each folder independently with only those keys and the exact
    expected bytes. Use the managed writer URL for a CNPG target.
