@@ -3,6 +3,7 @@
   import AnimatedAssetImage from '$lib/components/AnimatedAssetImage.svelte';
   let hoveredPermissionMember = $state<string | null>(null);
   import { guildLandingPath } from '$lib/navigation/guild-landing';
+  import { confirmDialog } from '$lib/ui/dialogs';
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import GuildWelcome from '$lib/components/GuildWelcome.svelte';
   import GuildOnboarding from '$lib/components/GuildOnboarding.svelte';
@@ -102,6 +103,7 @@
   import { completeScannedMediaResource } from '$lib/media/scanned';
   import { moveCrop, resizeCrop, type CropCorner, type NormalizedCrop } from '$lib/media/crop';
   import { chatEntities as entities } from '$lib/stores/entities.svelte';
+  import { guildAssetKey, mediaUploads } from '$lib/stores/media-uploads.svelte';
   import { TRACKER_CHANNEL_TYPE } from '$lib/task-tracker/types';
   import {
     browserNotifications,
@@ -247,7 +249,6 @@
       };
 
   type GuildAssetKind = 'icon' | 'banner';
-  type GuildAssetStage = 'uploading' | 'scanning';
 
   const MEMBER_PAGE_SIZE = 25;
   const acceptedImageTypes = new Set(['image/png', 'image/jpeg', 'image/gif', 'image/webp']);
@@ -317,15 +318,58 @@
   let loadGeneration = 0;
   let routeController: AbortController | null = null;
   let observedGuildProjectionRef = '';
-  let guildAssetKind = $state<GuildAssetKind | null>(null);
-  let guildAssetStage = $state<GuildAssetStage | null>(null);
-  let guildAssetProgress = $state(0);
+  const guildIconUploadKey = $derived(guild ? guildAssetKey(guild, 'icon') : '');
+  const guildBannerUploadKey = $derived(guild ? guildAssetKey(guild, 'banner') : '');
+  const guildIconUploadTask = $derived(
+    guildIconUploadKey ? mediaUploads.get(guildIconUploadKey) : undefined
+  );
+  const guildBannerUploadTask = $derived(
+    guildBannerUploadKey ? mediaUploads.get(guildBannerUploadKey) : undefined
+  );
+  const guildIconPreview = $derived(mediaUploads.previewFor(guildIconUploadKey));
+  const guildBannerPreview = $derived(mediaUploads.previewFor(guildBannerUploadKey));
+  const guildIconUploading = $derived(Boolean(guildIconUploadTask));
+  const guildBannerUploading = $derived(Boolean(guildBannerUploadTask));
+  const activeGuildUploads = $derived(
+    [guildIconUploadTask, guildBannerUploadTask].filter((task): task is NonNullable<typeof task> =>
+      Boolean(task)
+    )
+  );
+  const observedGuildUploadCompletions = new SvelteMap<string, number>();
+  $effect(() => {
+    const syncKeys = [guildIconUploadKey, guildBannerUploadKey].filter(Boolean);
+    let updated = false;
+    for (const key of syncKeys) {
+      const done = mediaUploads.completions[key] ?? 0;
+      const previous = observedGuildUploadCompletions.get(key);
+      if (previous === undefined) {
+        observedGuildUploadCompletions.set(key, done);
+      } else if (done > previous) {
+        observedGuildUploadCompletions.set(key, done);
+        updated = true;
+      }
+    }
+    if (!updated) return;
+    const live = normalizedGuildPermissionProjection;
+    if (!guild || !live) return;
+    const nextIcon = live.icon_hash ?? null;
+    const nextBanner = live.banner_hash !== undefined ? live.banner_hash : guild.banner_hash;
+    if (nextIcon !== guild.icon_hash || nextBanner !== guild.banner_hash) {
+      guild = {
+        ...guild,
+        icon_hash: nextIcon,
+        banner_hash: nextBanner
+      };
+    }
+  });
   let guildAssetError = $state('');
   let guildIconInput = $state<HTMLInputElement | null>(null);
   let guildBannerInput = $state<HTMLInputElement | null>(null);
   let emojiName = $state('');
   let cropTarget = $state<'emoji' | 'sticker' | null>(null);
   let emojiSource = $state<File | null>(null);
+  let emojiCrop = $state<NormalizedCrop | undefined>();
+  let emojiZoom = $state<number | undefined>();
   let emojiPreview = $state('');
   let emojiAnimated = $state(false);
   let emojiUploadCrop = $state<NormalizedCrop | undefined>();
@@ -596,6 +640,8 @@
     stickerSelectionToken += 1;
     emojiName = '';
     emojiSource = null;
+    emojiCrop = undefined;
+    emojiZoom = undefined;
     cropTarget = null;
     emojiFile = null;
     emojiContentType = '';
@@ -1476,17 +1522,34 @@
     channelForumTags = channelForumTags.filter((_, tagIndex) => tagIndex !== index);
   }
 
-  function changeForumEncryptionRequirement(event: Event) {
+  async function changeForumEncryptionRequirement(event: Event) {
     const input = event.currentTarget as HTMLInputElement;
     if (!input.checked) {
       channelForumE2EE = false;
       return;
     }
-    const confirmed = window.confirm(
-      $t('ui_require_end_to_end_encryption_for_future_post_a1d64bc1')
-    );
-    channelForumE2EE = confirmed;
-    if (!confirmed) input.checked = false;
+    const targetRef = selectedChannel ? entityKey(selectedChannel) : null;
+    // Keep the checkbox unchecked until the user explicitly confirms.
+    input.checked = false;
+    channelForumE2EE = false;
+    const confirmed = await confirmDialog({
+      title: 'Require end-to-end encryption',
+      message: $t('ui_require_end_to_end_encryption_for_future_post_a1d64bc1'),
+      confirmLabel: 'Require encryption',
+      wide: true
+    });
+    if (
+      !confirmed ||
+      busy ||
+      !selectedChannel ||
+      entityKey(selectedChannel) !== targetRef ||
+      Boolean(selectedChannel.e2ee_required) ||
+      !e2eeActivationEnabled
+    ) {
+      return;
+    }
+    channelForumE2EE = true;
+    input.checked = true;
   }
 
   function selectChannelPanel(panel: ChannelSettingsPanel) {
@@ -1674,7 +1737,7 @@
     });
   }
 
-  function enableChannelEncryption() {
+  async function enableChannelEncryption() {
     if (!selectedChannel || !signedInUser) return;
     const channel = selectedChannel;
     const user = signedInUser;
@@ -1686,11 +1749,17 @@
         ? 'Turn on end-to-end encryption for this voice channel? This is permanent. Microphone, camera, screen video, and screen audio will be encrypted on participant devices. Recording, transcription, server media moderation, and unsupported clients will stop working. Participant, timing, track, and traffic metadata remains visible. Anyone can still record content on their own device. Participant identities remain unverified until members compare the safety number through a separate trusted channel; repeat that comparison after membership or identity changes to detect key substitution by an actively malicious instance.'
         : 'Turn on end-to-end encryption for this channel? This is permanent and protects only new content; existing history stays readable to the server. Server search, link and GIF previews, file previews, malware scanning, and PhotoDNA scanning will stop. Webhooks receive no access automatically; a verified webhook device can receive only future content after a server administrator grants it and the room establishes a rekey and history floor. Verified participant-mode apps follow the same future-only admission rule. Notifications become generic, while participants, timing, and message-size metadata remain visible. Participant identities remain unverified until members compare the safety number through a separate trusted channel; repeat that comparison after membership or identity changes to detect key substitution by an actively malicious instance. Losing the synchronized account vault, all trusted local state, and the recovery backup loses encrypted history. Removed members, apps, and webhooks keep content they already received.';
     if (
-      !window.confirm(
-        rekey ? $t('ui_create_fresh_encryption_keys_for_the_current__3f02ee10') : activationWarning
-      )
+      !(await confirmDialog({
+        title: rekey ? 'Rotate encryption keys' : 'Enable end-to-end encryption',
+        message: rekey
+          ? $t('ui_create_fresh_encryption_keys_for_the_current__3f02ee10')
+          : activationWarning,
+        confirmLabel: rekey ? 'Rotate keys' : 'Enable encryption',
+        wide: !rekey
+      }))
     )
       return;
+    if (!selectedChannel || entityKey(selectedChannel) !== entityKey(channel)) return;
     return run(async (_guildRef, generation) => {
       const client = await initializeE2EE(user);
       const updated = rekey
@@ -2350,8 +2419,7 @@
   }
 
   async function uploadGuildAsset(kind: GuildAssetKind, file: File) {
-    const controller = routeController;
-    if (busy || loading || !guild || !canManageGuildAssets || !controller) return;
+    if (loading || !guild || !canManageGuildAssets) return;
     if (file.size < 1) {
       guildAssetError = $t('ui_choose_a_non_empty_image_file_b81ea05c');
       error = '';
@@ -2359,109 +2427,106 @@
       return;
     }
 
+    const key = guildAssetKey(guild, kind);
+    if (mediaUploads.isActive(key)) return;
+
     const targetGuild = guildId;
     const generation = loadGeneration;
-    busy = true;
+    const label = kind === 'icon' ? 'Guild icon' : 'Guild banner';
     error = '';
     notice = '';
     guildAssetError = '';
-    guildAssetKind = kind;
-    guildAssetStage = 'uploading';
-    guildAssetProgress = 0;
+    const initialPreview = URL.createObjectURL(file);
 
-    try {
-      const prepared = await prepareImageForUpload(file, {
-        maxWidth: kind === 'icon' ? 512 : 1920,
-        maxHeight: kind === 'icon' ? 512 : 1080
-      });
-      if (controller.signal.aborted || generation !== loadGeneration || targetGuild !== guildId) {
-        return;
-      }
-      if (!acceptedImageTypes.has(prepared.contentType)) {
-        guildAssetError = $t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205');
-        return;
-      }
-      const ticket = await api<UploadTicket>(
-        `/guilds/${encodeURIComponent(targetGuild)}/assets/${kind}`,
-        {
-          method: 'POST',
-          signal: controller.signal,
-          body: JSON.stringify({
-            filename: prepared.file.name || `${kind}.png`,
-            content_type: prepared.contentType,
-            size: prepared.file.size
-          })
+    void mediaUploads.start({
+      key,
+      label,
+      previewUrl: initialPreview,
+      formatError: (caught) => {
+        const message = userErrorMessage(
+          caught,
+          $t('ui_could_not_update_the_guild_image_choose_the_f_4f8f9940')
+        );
+        if (generation === loadGeneration && targetGuild === guildId) {
+          guildAssetError = message;
         }
-      );
-      await uploadObject(
-        ticket,
-        prepared.file,
-        (progress) => {
-          if (
-            !controller.signal.aborted &&
-            generation === loadGeneration &&
-            targetGuild === guildId
-          ) {
-            guildAssetProgress = progress;
+        return message;
+      },
+      run: async (controls) => {
+        const prepared = await prepareImageForUpload(file, {
+          maxWidth: kind === 'icon' ? 512 : 1920,
+          maxHeight: kind === 'icon' ? 512 : 1080
+        });
+        if (!acceptedImageTypes.has(prepared.contentType)) {
+          throw new Error($t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205'));
+        }
+        controls.setStage('uploading');
+        const ticket = await api<UploadTicket>(
+          `/guilds/${encodeURIComponent(targetGuild)}/assets/${kind}`,
+          {
+            method: 'POST',
+            signal: controls.signal,
+            body: JSON.stringify({
+              filename: prepared.file.name || `${kind}.png`,
+              content_type: prepared.contentType,
+              size: prepared.file.size
+            })
           }
-        },
-        controller.signal,
-        targetGuild
-      );
-      if (controller.signal.aborted || generation !== loadGeneration || targetGuild !== guildId) {
-        return;
-      }
-      guildAssetProgress = 100;
-      guildAssetStage = 'scanning';
-      await completeScannedMediaResource(
-        () =>
-          api<{ scan_status: string }>(
-            `/guilds/${encodeURIComponent(targetGuild)}/assets/${kind}`,
-            {
-              method: 'PUT',
-              signal: controller.signal,
-              body: JSON.stringify({ attachment_id: ticket.id })
-            }
-          ),
-        (attachment): attachment is { scan_status: string } => attachment.scan_status === 'clean',
-        {
-          signal: controller.signal,
-          maxAttempts: 30,
-          rejectedMessage: 'The image did not pass media processing.'
+        );
+        await uploadObject(
+          ticket,
+          prepared.file,
+          (progress) => controls.setUploadProgress(progress),
+          controls.signal,
+          targetGuild
+        );
+        const maxAttempts = prepared.animated ? 60 : 30;
+        controls.setScanProgress(0, maxAttempts);
+        await completeScannedMediaResource(
+          () =>
+            api<{ scan_status: string }>(
+              `/guilds/${encodeURIComponent(targetGuild)}/assets/${kind}`,
+              {
+                method: 'PUT',
+                signal: controls.signal,
+                body: JSON.stringify({ attachment_id: ticket.id })
+              }
+            ),
+          (attachment): attachment is { scan_status: string } => attachment.scan_status === 'clean',
+          {
+            signal: controls.signal,
+            maxAttempts,
+            rejectedMessage: 'The image did not pass media processing.',
+            onAttempt: (attempt, max) => controls.setScanProgress(attempt, max)
+          }
+        );
+        controls.setStage('finalizing');
+        const updated = await api<GuildView>(`/guilds/${encodeURIComponent(targetGuild)}`, {
+          signal: controls.signal
+        });
+        entities.guilds.upsert(updated);
+        if (generation === loadGeneration && targetGuild === guildId && guild) {
+          guild = mergeGuildState(guild, updated);
         }
-      );
-      const updated = await api<GuildView>(`/guilds/${encodeURIComponent(targetGuild)}`, {
-        signal: controller.signal
-      });
-      if (controller.signal.aborted || generation !== loadGeneration || targetGuild !== guildId) {
-        return;
+        return `${label} updated.`;
       }
-      if (guild) guild = mergeGuildState(guild, updated);
-      notice = `${kind === 'icon' ? 'Guild icon' : 'Guild banner'} updated.`;
-      return;
-    } catch (caught) {
-      if (controller.signal.aborted || generation !== loadGeneration || targetGuild !== guildId) {
-        return;
-      }
-      guildAssetError = userErrorMessage(
-        caught,
-        $t('ui_could_not_update_the_guild_image_choose_the_f_4f8f9940')
-      );
-    } finally {
-      if (generation === loadGeneration && targetGuild === guildId) {
-        busy = false;
-        guildAssetKind = null;
-        guildAssetStage = null;
-        guildAssetProgress = 0;
-      }
-    }
+    });
   }
 
   async function removeGuildAsset(kind: GuildAssetKind) {
     const controller = routeController;
     if (busy || loading || !guild || !canManageGuildAssets || !controller) return;
     const label = kind === 'icon' ? 'guild icon' : 'guild banner';
-    if (!window.confirm(`Remove the ${label}? You can upload a new one at any time.`)) return;
+    if (
+      !(await confirmDialog({
+        title: `Remove ${label}`,
+        message: `Remove the ${label}? You can upload a new one at any time.`,
+        confirmLabel: 'Remove',
+        danger: true
+      }))
+    )
+      return;
+    if (busy || loading || !guild || !canManageGuildAssets || controller.signal.aborted) return;
     const targetGuild = guildId;
     const generation = loadGeneration;
     busy = true;
@@ -2491,12 +2556,16 @@
   function selectEmojiFile(file: File | null, input: HTMLInputElement) {
     emojiSource = file;
     emojiInput = input;
+    emojiCrop = undefined;
+    emojiZoom = undefined;
     prepareEmoji(file);
   }
 
-  function prepareEmoji(file: File | null, crop?: NormalizedCrop) {
+  function prepareEmoji(file: File | null, crop?: NormalizedCrop, zoom?: number) {
     const token = ++emojiSelectionToken;
     emojiUploadCrop = undefined;
+    emojiCrop = file ? crop : undefined;
+    emojiZoom = file ? zoom : undefined;
     emojiFile = file;
     emojiContentType = '';
     emojiError = '';
@@ -2616,6 +2685,8 @@
       emojiSelectionToken += 1;
       emojiName = '';
       emojiSource = null;
+      emojiCrop = undefined;
+      emojiZoom = undefined;
       cropTarget = null;
       emojiFile = null;
       emojiContentType = '';
@@ -2636,7 +2707,16 @@
 
   async function deleteEmoji(emoji: CustomEmoji) {
     if (!guild || !canEditEmoji(emoji) || emojiBusy) return;
-    if (!confirm(`Delete :${emoji.name}:? This cannot be undone.`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete emoji',
+        message: `Delete :${emoji.name}:? This cannot be undone.`,
+        confirmLabel: 'Delete emoji',
+        danger: true
+      }))
+    )
+      return;
+    if (!guild || !canEditEmoji(emoji) || emojiBusy) return;
     emojiBusy = true;
     emojiError = '';
     error = '';
@@ -3026,7 +3106,16 @@
 
   async function deleteSticker(sticker: GuildSticker) {
     if (!guild || !canEditSticker(sticker) || stickerBusy) return;
-    if (!confirm(`Delete the sticker “${sticker.name}”? This cannot be undone.`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete sticker',
+        message: `Delete the sticker “${sticker.name}”? This cannot be undone.`,
+        confirmLabel: 'Delete sticker',
+        danger: true
+      }))
+    )
+      return;
+    if (!guild || !canEditSticker(sticker) || stickerBusy) return;
     stickerBusy = true;
     stickerError = '';
     error = '';
@@ -3689,14 +3778,18 @@
     });
   }
 
-  function rotateWebhook(webhook: WebhookSummary) {
+  async function rotateWebhook(webhook: WebhookSummary) {
     if (!canManageWebhook(webhook)) return;
     if (
-      !confirm(
-        `Rotate the token for “${webhook.name}”? The current token will stop working immediately.`
-      )
+      !(await confirmDialog({
+        title: 'Rotate webhook token',
+        message: `Rotate the token for “${webhook.name}”? The current token will stop working immediately.`,
+        confirmLabel: 'Rotate token',
+        danger: true
+      }))
     )
       return;
+    if (!canManageWebhook(webhook)) return;
     return run(async (targetGuild, generation) => {
       const updated = await rotateGuildWebhook(targetGuild, webhook);
       if (generation !== loadGeneration) return;
@@ -3813,9 +3906,18 @@
     });
   }
 
-  function deleteWebhookAvatar(webhook: WebhookSummary) {
+  async function deleteWebhookAvatar(webhook: WebhookSummary) {
     if (!canManageWebhook(webhook) || !webhook.avatar_hash) return;
-    if (!confirm(`Remove the avatar for “${webhook.name}”?`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Remove webhook avatar',
+        message: `Remove the avatar for “${webhook.name}”?`,
+        confirmLabel: 'Remove',
+        danger: true
+      }))
+    )
+      return;
+    if (!canManageWebhook(webhook) || !webhook.avatar_hash) return;
     return run(async (targetGuild, generation) => {
       const updated = await deleteGuildWebhookAvatar(targetGuild, webhook);
       if (generation !== loadGeneration) return;
@@ -3824,9 +3926,18 @@
     });
   }
 
-  function deleteWebhook(webhook: WebhookSummary) {
+  async function deleteWebhook(webhook: WebhookSummary) {
     if (!canManageWebhook(webhook)) return;
-    if (!confirm(`Delete the webhook “${webhook.name}”? This cannot be undone.`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete webhook',
+        message: `Delete the webhook “${webhook.name}”? This cannot be undone.`,
+        confirmLabel: 'Delete webhook',
+        danger: true
+      }))
+    )
+      return;
+    if (!canManageWebhook(webhook)) return;
     return run(async (targetGuild, generation) => {
       await deleteGuildWebhook(targetGuild, webhook);
       if (generation !== loadGeneration) return;
@@ -4390,14 +4501,13 @@
     createdInvite = null;
     selectedChannel = null;
     selectedRole = null;
-    guildAssetKind = null;
-    guildAssetStage = null;
-    guildAssetProgress = 0;
     guildAssetError = '';
     emojiSelectionToken += 1;
     stickerSelectionToken += 1;
     emojiName = '';
     emojiSource = null;
+    emojiCrop = undefined;
+    emojiZoom = undefined;
     cropTarget = null;
     emojiFile = null;
     emojiContentType = '';
@@ -4434,9 +4544,11 @@
   <AvatarCropDialog
     file={(cropTarget === 'emoji' ? emojiSource : stickerFile)!}
     expression={cropTarget}
+    initialCrop={cropTarget === 'emoji' ? emojiCrop : currentStickerCrop()}
+    initialZoom={cropTarget === 'emoji' ? emojiZoom : undefined}
     onCancel={() => (cropTarget = null)}
-    onSave={(crop) => {
-      if (cropTarget === 'emoji') prepareEmoji(emojiSource, crop);
+    onSave={(crop, zoom) => {
+      if (cropTarget === 'emoji') prepareEmoji(emojiSource, crop, zoom);
       else if (crop) applyStickerCrop(crop);
       cropTarget = null;
     }}
@@ -4530,7 +4642,9 @@
       </a>
       <div class="settings-account-mini">
         <span class="avatar avatar-small guild-avatar">
-          {#if guild?.icon_hash}
+          {#if guildIconPreview}
+            <img src={guildIconPreview} alt="" />
+          {:else if guild?.icon_hash}
             <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
           {:else}
             {guild?.name.slice(0, 2).toUpperCase() ?? '—'}
@@ -4982,7 +5096,9 @@
           <div class="profile-layout">
             <div class="profile-card">
               <div class="profile-banner">
-                {#if guild.banner_hash}
+                {#if guildBannerPreview}
+                  <img src={guildBannerPreview} alt="" />
+                {:else if guild.banner_hash}
                   <img src={assetUrl(guild.banner_hash, 'original', guild)} alt="" />
                 {:else}
                   <span aria-hidden="true"></span>
@@ -4991,11 +5107,11 @@
                   <button
                     type="button"
                     class="profile-banner-trigger"
-                    disabled={busy}
+                    disabled={busy || guildBannerUploading}
                     aria-label={$t('ui_change_banner_6ca19843')}
                     title={$t('ui_change_banner_6ca19843')}
                     onclick={() => {
-                      if (!busy) guildBannerInput?.click();
+                      if (!busy && !guildBannerUploading) guildBannerInput?.click();
                     }}
                   >
                     <span class="profile-media-overlay" aria-hidden="true">
@@ -5010,14 +5126,16 @@
                   <button
                     type="button"
                     class="avatar avatar-large guild-avatar guild-avatar-trigger"
-                    disabled={busy}
+                    disabled={busy || guildIconUploading}
                     aria-label={$t('ui_change_icon_87f2c4e6')}
                     title={$t('ui_change_icon_87f2c4e6')}
                     onclick={() => {
-                      if (!busy) guildIconInput?.click();
+                      if (!busy && !guildIconUploading) guildIconInput?.click();
                     }}
                   >
-                    {#if guild.icon_hash}
+                    {#if guildIconPreview}
+                      <img src={guildIconPreview} alt="" />
+                    {:else if guild.icon_hash}
                       <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
                     {:else}
                       {guild.name.slice(0, 2).toUpperCase()}
@@ -5028,7 +5146,9 @@
                   </button>
                 {:else}
                   <span class="avatar avatar-large guild-avatar">
-                    {#if guild.icon_hash}
+                    {#if guildIconPreview}
+                      <img src={guildIconPreview} alt="" />
+                    {:else if guild.icon_hash}
                       <img src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)} alt="" />
                     {:else}
                       {guild.name.slice(0, 2).toUpperCase()}
@@ -5056,10 +5176,11 @@
                         class="visually-hidden"
                         type="file"
                         accept="image/png,image/jpeg,image/gif,image/webp"
-                        disabled={busy}
+                        disabled={busy || guildIconUploading}
                         onchange={(event) => {
                           const file = event.currentTarget.files?.[0];
-                          if (file && !busy) void uploadGuildAsset('icon', file);
+                          if (file && !busy && !guildIconUploading)
+                            void uploadGuildAsset('icon', file);
                           event.currentTarget.value = '';
                         }}
                       />
@@ -5068,7 +5189,7 @@
                       <button
                         class="secondary-button"
                         type="button"
-                        disabled={busy}
+                        disabled={busy || guildIconUploading}
                         onclick={() => void removeGuildAsset('icon')}
                       >
                         <Icon name="trash" size={16} />{$t('ui_remove_icon_93d6de71')}
@@ -5081,10 +5202,11 @@
                         class="visually-hidden"
                         type="file"
                         accept="image/png,image/jpeg,image/gif,image/webp"
-                        disabled={busy}
+                        disabled={busy || guildBannerUploading}
                         onchange={(event) => {
                           const file = event.currentTarget.files?.[0];
-                          if (file && !busy) void uploadGuildAsset('banner', file);
+                          if (file && !busy && !guildBannerUploading)
+                            void uploadGuildAsset('banner', file);
                           event.currentTarget.value = '';
                         }}
                       />
@@ -5093,7 +5215,7 @@
                       <button
                         class="secondary-button"
                         type="button"
-                        disabled={busy}
+                        disabled={busy || guildBannerUploading}
                         onclick={() => void removeGuildAsset('banner')}
                       >
                         <Icon name="trash" size={16} />{$t('ui_remove_banner_0f667465')}
@@ -5101,19 +5223,22 @@
                     {/if}
                   </div>
                 </div>
-                {#if guildAssetKind && guildAssetStage}
+                {#if activeGuildUploads.length > 0}
                   <div class="upload-progress" aria-live="polite">
-                    {#if guildAssetStage === 'uploading'}
-                      <progress
-                        max="100"
-                        value={guildAssetProgress}
-                        aria-label={`Guild ${guildAssetKind} upload: ${guildAssetProgress}%`}
-                      ></progress>
-                      <span>{guildAssetProgress}%</span>
-                    {:else}
-                      <progress aria-label={`Scanning guild ${guildAssetKind}`}></progress>
-                      <span>{$t('ui_scanning_38d96da6')}</span>
-                    {/if}
+                    {#each activeGuildUploads as task (task.key)}
+                      <UploadProgress
+                        progress={task.progress}
+                        stage={task.stage}
+                        stageLabel={task.stage === 'preparing'
+                          ? `Preparing ${task.label.toLowerCase()}…`
+                          : task.stage === 'uploading'
+                            ? `Uploading ${task.label.toLowerCase()}…`
+                            : task.stage === 'scanning'
+                              ? `Scanning ${task.label.toLowerCase()}…`
+                              : `Applying ${task.label.toLowerCase()}…`}
+                        label={`${task.label} upload`}
+                      />
+                    {/each}
                   </div>
                 {/if}
                 {#if guildAssetError}

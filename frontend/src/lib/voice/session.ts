@@ -713,7 +713,7 @@ export class VoiceSession extends EventTarget {
   ): Room {
     const camera = webCameraDefaults(policy.video_quality_mode);
     const room = this.#roomFactory({
-      adaptiveStream: true,
+      adaptiveStream: { pixelDensity: 'screen' },
       dynacast: true,
       disconnectOnPageLeave: true,
       stopLocalTrackOnUnpublish: true,

@@ -3279,18 +3279,367 @@ final class VoiceRoomMedia extends StatelessWidget {
         },
       );
     }
-    return GridView.builder(
-      key: const PageStorageKey(TrackSource.camera),
-      padding: const EdgeInsets.all(14),
-      gridDelegate: SliverGridDelegateWithMaxCrossAxisExtent(
-        maxCrossAxisExtent: items.length <= 2 ? 440 : 260,
-        childAspectRatio: items.length <= 2 ? 1.18 : 0.88,
-        crossAxisSpacing: 12,
-        mainAxisSpacing: 12,
+    if (items.length == 2) {
+      return LayoutBuilder(
+        builder: (context, constraints) {
+          const padding = 14.0;
+          const spacing = 12.0;
+          final availableWidth = math.max(
+            0.0,
+            constraints.maxWidth - padding * 2,
+          );
+          final availableHeight =
+              math.max(0.0, constraints.maxHeight - padding * 2);
+          final sideBySide = constraints.maxWidth > constraints.maxHeight;
+          if (!sideBySide && (availableHeight - spacing) / 2 >= 110) {
+            return Padding(
+              padding: const EdgeInsets.all(padding),
+              child: Column(
+                children: [
+                  Expanded(child: tileBuilder(items[0], TrackSource.camera)),
+                  const SizedBox(height: spacing),
+                  Expanded(child: tileBuilder(items[1], TrackSource.camera)),
+                ],
+              ),
+            );
+          }
+          if (sideBySide &&
+              (availableWidth - spacing) / 2 >= 140 &&
+              availableHeight >= 110) {
+            return Padding(
+              padding: const EdgeInsets.all(padding),
+              child: Row(
+                children: [
+                  Expanded(child: tileBuilder(items[0], TrackSource.camera)),
+                  const SizedBox(width: spacing),
+                  Expanded(child: tileBuilder(items[1], TrackSource.camera)),
+                ],
+              ),
+            );
+          }
+          return _PeopleParticipantGrid(
+            items: items,
+            tileBuilder: tileBuilder,
+          );
+        },
+      );
+    }
+    return _PeopleParticipantGrid(
+      items: items,
+      tileBuilder: tileBuilder,
+    );
+  }
+}
+
+int _hiddenGridItemsBelow({
+  required int itemCount,
+  required BoxConstraints constraints,
+  required SliverGridDelegateWithMaxCrossAxisExtent delegate,
+  required EdgeInsets padding,
+  required double scrollOffset,
+  required double viewportExtent,
+}) {
+  if (itemCount <= 0 || viewportExtent <= 0) return 0;
+  final crossAxisExtent = math.max(
+    0.0,
+    constraints.maxWidth - padding.horizontal,
+  );
+  if (crossAxisExtent <= 0) return 0;
+  final crossAxisCount = math.max(
+    1,
+    (crossAxisExtent /
+            (delegate.maxCrossAxisExtent + delegate.crossAxisSpacing))
+        .ceil(),
+  );
+  final usableCross = math.max(
+    0.0,
+    crossAxisExtent - delegate.crossAxisSpacing * (crossAxisCount - 1),
+  );
+  final tileWidth = usableCross / crossAxisCount;
+  final tileHeight = tileWidth / delegate.childAspectRatio;
+  final rowStride = tileHeight + delegate.mainAxisSpacing;
+  if (tileHeight <= 0 || rowStride <= 0) return 0;
+  final threshold = math.min(24.0, tileHeight * 0.5);
+  final visibleEnd = scrollOffset + viewportExtent;
+  final lastVisibleRow =
+      ((visibleEnd - padding.top - threshold) / rowStride).floor();
+  final visibleCount = math.min(
+    itemCount,
+    math.max(0, (lastVisibleRow + 1) * crossAxisCount),
+  );
+  return math.max(0, itemCount - visibleCount);
+}
+
+final class _ScrollableGridIndicator extends StatefulWidget {
+  const _ScrollableGridIndicator({
+    required this.builder,
+    this.belowLabelBuilder,
+  });
+
+  final Widget Function(BuildContext context, ScrollController controller)
+      builder;
+  final String Function(
+    double offset,
+    double viewportExtent,
+    BoxConstraints constraints,
+  )? belowLabelBuilder;
+
+  @override
+  State<_ScrollableGridIndicator> createState() =>
+      _ScrollableGridIndicatorState();
+}
+
+final class _ScrollableGridIndicatorState
+    extends State<_ScrollableGridIndicator> {
+  final ScrollController _controller = ScrollController();
+  var _syncScheduled = false;
+  var _hasMoreAbove = false;
+  var _hasMoreBelow = false;
+  var _offset = 0.0;
+  var _viewport = 0.0;
+  var _maxExtent = 0.0;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller.addListener(_scheduleSync);
+    _scheduleSync();
+  }
+
+  @override
+  void didUpdateWidget(covariant _ScrollableGridIndicator oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    _scheduleSync();
+  }
+
+  @override
+  void dispose() {
+    _controller
+      ..removeListener(_scheduleSync)
+      ..dispose();
+    super.dispose();
+  }
+
+  void _scheduleSync() {
+    if (_syncScheduled || !mounted) return;
+    _syncScheduled = true;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _syncScheduled = false;
+      if (!mounted || !_controller.hasClients) return;
+      final position = _controller.position;
+      if (!position.hasContentDimensions || !position.hasViewportDimension) {
+        return;
+      }
+      final offset = position.pixels;
+      final viewport = position.viewportDimension;
+      final maxExtent = position.maxScrollExtent;
+      final hasMoreAbove = offset > 16;
+      final hasMoreBelow = maxExtent - offset > 16;
+      if (hasMoreAbove == _hasMoreAbove &&
+          hasMoreBelow == _hasMoreBelow &&
+          (offset - _offset).abs() < 4 &&
+          (viewport - _viewport).abs() < 1 &&
+          (maxExtent - _maxExtent).abs() < 1) {
+        return;
+      }
+      setState(() {
+        _hasMoreAbove = hasMoreAbove;
+        _hasMoreBelow = hasMoreBelow;
+        _offset = offset;
+        _viewport = viewport;
+        _maxExtent = maxExtent;
+      });
+    });
+  }
+
+  void _scrollDown() {
+    if (!_controller.hasClients) return;
+    final position = _controller.position;
+    final target = math.min(
+      position.maxScrollExtent,
+      position.pixels + math.max(120.0, position.viewportDimension * 0.75),
+    );
+    unawaited(
+      _controller.animateTo(
+        target,
+        duration: const Duration(milliseconds: 260),
+        curve: Curves.easeOutCubic,
       ),
-      itemCount: items.length,
-      itemBuilder: (context, index) =>
-          tileBuilder(items[index], TrackSource.camera),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final palette = VoiceUiPalette.of(context);
+    return LayoutBuilder(
+      builder: (context, constraints) {
+        final belowLabel = widget.belowLabelBuilder?.call(
+              _offset,
+              _viewport > 0 ? _viewport : constraints.maxHeight,
+              constraints,
+            ) ??
+            'More below';
+        return NotificationListener<ScrollMetricsNotification>(
+          onNotification: (_) {
+            _scheduleSync();
+            return false;
+          },
+          child: Stack(
+            children: [
+              widget.builder(context, _controller),
+              if (_hasMoreAbove)
+                Positioned(
+                  top: 0,
+                  left: 0,
+                  right: 0,
+                  height: 24,
+                  child: IgnorePointer(
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.topCenter,
+                          end: Alignment.bottomCenter,
+                          colors: [
+                            palette.canvas.withValues(alpha: 0.78),
+                            palette.canvas.withValues(alpha: 0),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              Positioned(
+                bottom: 0,
+                left: 0,
+                right: 0,
+                height: 52,
+                child: IgnorePointer(
+                  child: AnimatedOpacity(
+                    duration: const Duration(milliseconds: 160),
+                    opacity: _hasMoreBelow ? 1 : 0,
+                    child: DecoratedBox(
+                      decoration: BoxDecoration(
+                        gradient: LinearGradient(
+                          begin: Alignment.bottomCenter,
+                          end: Alignment.topCenter,
+                          colors: [
+                            palette.canvas.withValues(alpha: 0.92),
+                            palette.canvas.withValues(alpha: 0),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+              Positioned(
+                bottom: 10,
+                left: 0,
+                right: 0,
+                child: Center(
+                  child: IgnorePointer(
+                    ignoring: !_hasMoreBelow,
+                    child: AnimatedOpacity(
+                      duration: const Duration(milliseconds: 160),
+                      opacity: _hasMoreBelow ? 1 : 0,
+                      child: Material(
+                        key: const ValueKey('voice-scroll-more-indicator'),
+                        color: palette.dock.withValues(alpha: 0.95),
+                        shape: StadiumBorder(
+                          side: BorderSide(color: palette.dockBorder),
+                        ),
+                        elevation: 2,
+                        shadowColor: Colors.black.withValues(alpha: 0.3),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          onTap: _scrollDown,
+                          child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 14,
+                              vertical: 8,
+                            ),
+                            child: Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Text(
+                                  belowLabel,
+                                  style: TextStyle(
+                                    color: palette.text,
+                                    fontSize: 12.5,
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                const SizedBox(width: 4),
+                                Icon(
+                                  Icons.keyboard_arrow_down_rounded,
+                                  size: 18,
+                                  color: palette.text,
+                                ),
+                              ],
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        );
+      },
+    );
+  }
+}
+
+final class _PeopleParticipantGrid extends StatelessWidget {
+  const _PeopleParticipantGrid({
+    required this.items,
+    required this.tileBuilder,
+  });
+
+  static const _padding = EdgeInsets.all(14);
+  static const _twoDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 440,
+    childAspectRatio: 1.18,
+    crossAxisSpacing: 12,
+    mainAxisSpacing: 12,
+  );
+  static const _multiDelegate = SliverGridDelegateWithMaxCrossAxisExtent(
+    maxCrossAxisExtent: 260,
+    childAspectRatio: 0.88,
+    crossAxisSpacing: 12,
+    mainAxisSpacing: 12,
+  );
+
+  final List<Participant> items;
+  final Widget Function(Participant, TrackSource) tileBuilder;
+
+  @override
+  Widget build(BuildContext context) {
+    final delegate = items.length <= 2 ? _twoDelegate : _multiDelegate;
+    return _ScrollableGridIndicator(
+      belowLabelBuilder: (offset, viewport, constraints) {
+        final hidden = _hiddenGridItemsBelow(
+          itemCount: items.length,
+          constraints: constraints,
+          delegate: delegate,
+          padding: _padding,
+          scrollOffset: offset,
+          viewportExtent: viewport,
+        );
+        if (hidden <= 0) return 'More below';
+        return hidden == 1 ? '1 more below' : '$hidden more below';
+      },
+      builder: (context, controller) => GridView.builder(
+        key: const PageStorageKey(TrackSource.camera),
+        controller: controller,
+        padding: _padding,
+        gridDelegate: delegate,
+        itemCount: items.length,
+        itemBuilder: (context, index) =>
+            tileBuilder(items[index], TrackSource.camera),
+      ),
     );
   }
 }
@@ -3311,6 +3660,7 @@ final class _SharedScreenGrid extends StatefulWidget {
 }
 
 final class _SharedScreenGridState extends State<_SharedScreenGrid> {
+  static const _padding = EdgeInsets.all(14);
   static const _delegate = SliverGridDelegateWithMaxCrossAxisExtent(
     maxCrossAxisExtent: 440,
     childAspectRatio: 16 / 10,
@@ -3334,37 +3684,53 @@ final class _SharedScreenGridState extends State<_SharedScreenGrid> {
       itemBuilder: (context, index) =>
           widget.tileBuilder(widget.participants[index]),
     );
-    return CustomScrollView(
-      key: const PageStorageKey(TrackSource.screenShareVideo),
-      slivers: [
-        SliverPadding(
-          padding: const EdgeInsets.all(14),
-          sliver: SliverLayoutBuilder(builder: (context, constraints) {
-            // Only the painted rows count. Flutter also builds offscreen tiles.
-            final layout = _delegate.getLayout(constraints);
-            final start = constraints.scrollOffset;
-            final end = start + constraints.remainingPaintExtent;
-            // Exclude the previous row if only its trailing gap is visible.
-            final first = layout.getMinChildIndexForScrollOffset(
-                start + _delegate.mainAxisSpacing);
-            final last =
-                end > start ? layout.getMaxChildIndexForScrollOffset(end) : -1;
-            final visible = widget.participants
-                .skip(first)
-                .take(math.max(0, last - first + 1))
-                .toList();
-            if (!listEquals(_visible, visible)) {
-              _visible = visible;
-              WidgetsBinding.instance.addPostFrameCallback((_) {
-                if (mounted && identical(_visible, visible)) {
-                  widget.onWatchedScreensChanged?.call(visible);
-                }
-              });
-            }
-            return grid;
-          }),
-        ),
-      ],
+    return _ScrollableGridIndicator(
+      belowLabelBuilder: (offset, viewport, constraints) {
+        final hidden = _hiddenGridItemsBelow(
+          itemCount: widget.participants.length,
+          constraints: constraints,
+          delegate: _delegate,
+          padding: _padding,
+          scrollOffset: offset,
+          viewportExtent: viewport,
+        );
+        if (hidden <= 0) return 'More screens below';
+        return hidden == 1 ? '1 more screen' : '$hidden more screens';
+      },
+      builder: (context, controller) => CustomScrollView(
+        key: const PageStorageKey(TrackSource.screenShareVideo),
+        controller: controller,
+        slivers: [
+          SliverPadding(
+            padding: _padding,
+            sliver: SliverLayoutBuilder(builder: (context, constraints) {
+              // Only painted rows count. Flutter also builds offscreen tiles.
+              final layout = _delegate.getLayout(constraints);
+              final start = constraints.scrollOffset;
+              final end = start + constraints.remainingPaintExtent;
+              // Exclude the previous row if only its trailing gap is visible.
+              final first = layout.getMinChildIndexForScrollOffset(
+                  start + _delegate.mainAxisSpacing);
+              final last = end > start
+                  ? layout.getMaxChildIndexForScrollOffset(end)
+                  : -1;
+              final visible = widget.participants
+                  .skip(first)
+                  .take(math.max(0, last - first + 1))
+                  .toList();
+              if (!listEquals(_visible, visible)) {
+                _visible = visible;
+                WidgetsBinding.instance.addPostFrameCallback((_) {
+                  if (mounted && identical(_visible, visible)) {
+                    widget.onWatchedScreensChanged?.call(visible);
+                  }
+                });
+              }
+              return grid;
+            }),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -3553,6 +3919,7 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
       onTap: widget.participant is RemoteParticipant
           ? () => unawaited(_showParticipantControls(context, identity, name))
           : null,
+      onDoubleTap: hasVideo ? () => unawaited(_openFullScreen(context)) : null,
       child: AnimatedContainer(
         duration: const Duration(milliseconds: 120),
         clipBehavior: Clip.antiAlias,
@@ -3576,7 +3943,8 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
           builder: (context, constraints) {
             final avatarRadius =
                 (math.min(constraints.maxWidth, constraints.maxHeight) * 0.16)
-                    .clamp(28.0, 46.0);
+                    .clamp(24.0, 46.0);
+            final pillMargin = constraints.maxHeight < 170 ? 8.0 : 12.0;
             return Stack(
               fit: StackFit.expand,
               children: [
@@ -3614,12 +3982,39 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
                             ),
                           ),
                   ),
+                if (hasVideo)
+                  Positioned(
+                    top: 8,
+                    right: 8,
+                    child: Tooltip(
+                      message: 'Full screen',
+                      child: Material(
+                        color: palette.namePillBg,
+                        shape: const CircleBorder(),
+                        clipBehavior: Clip.antiAlias,
+                        child: InkWell(
+                          key: ValueKey(
+                            'voice-fullscreen-${widget.source.name}-$identity',
+                          ),
+                          onTap: () => unawaited(_openFullScreen(context)),
+                          child: const SizedBox.square(
+                            dimension: 40,
+                            child: Icon(
+                              Icons.fullscreen_rounded,
+                              color: Colors.white,
+                              size: 22,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
                 Align(
                   alignment: hasVideo || screenShare
                       ? Alignment.bottomLeft
                       : Alignment.bottomCenter,
                   child: Container(
-                    margin: const EdgeInsets.all(12),
+                    margin: EdgeInsets.all(pillMargin),
                     padding:
                         const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
                     decoration: BoxDecoration(
@@ -3669,6 +4064,27 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
               ],
             );
           },
+        ),
+      ),
+    );
+  }
+
+  Future<void> _openFullScreen(BuildContext context) async {
+    await Navigator.of(context).push<void>(
+      PageRouteBuilder<void>(
+        opaque: true,
+        transitionDuration: const Duration(milliseconds: 180),
+        reverseTransitionDuration: const Duration(milliseconds: 150),
+        pageBuilder: (routeContext, _, __) => _FullScreenVoiceVideo(
+          participant: widget.participant,
+          source: widget.source,
+          knownName: widget.knownName,
+          showLocalCamera: widget.showLocalCamera,
+          session: widget.session,
+        ),
+        transitionsBuilder: (_, animation, __, child) => FadeTransition(
+          opacity: animation,
+          child: child,
         ),
       ),
     );
@@ -3934,6 +4350,335 @@ final class _ParticipantTileState extends State<_ParticipantTile> {
           actorHighestRole: guildActorHighestRole(guild),
           target: target!,
         );
+  }
+}
+
+final class _FullScreenVoiceVideo extends StatefulWidget {
+  const _FullScreenVoiceVideo({
+    required this.participant,
+    required this.source,
+    required this.knownName,
+    required this.showLocalCamera,
+    required this.session,
+  });
+
+  final Participant participant;
+  final TrackSource source;
+  final String? knownName;
+  final bool showLocalCamera;
+  final VoiceSession session;
+
+  @override
+  State<_FullScreenVoiceVideo> createState() => _FullScreenVoiceVideoState();
+}
+
+final class _FullScreenVoiceVideoState extends State<_FullScreenVoiceVideo> {
+  var _showControls = true;
+  var _closing = false;
+
+  @override
+  void initState() {
+    super.initState();
+    widget.participant.addListener(_onChanged);
+    widget.session.addListener(_onSessionChanged);
+  }
+
+  @override
+  void didUpdateWidget(covariant _FullScreenVoiceVideo oldWidget) {
+    if (oldWidget.participant != widget.participant) {
+      oldWidget.participant.removeListener(_onChanged);
+      widget.participant.addListener(_onChanged);
+    }
+    if (oldWidget.session != widget.session) {
+      oldWidget.session.removeListener(_onSessionChanged);
+      widget.session.addListener(_onSessionChanged);
+    }
+    super.didUpdateWidget(oldWidget);
+  }
+
+  @override
+  void dispose() {
+    widget.participant.removeListener(_onChanged);
+    widget.session.removeListener(_onSessionChanged);
+    super.dispose();
+  }
+
+  void _onChanged() {
+    if (mounted) setState(() {});
+  }
+
+  void _onSessionChanged() {
+    if (!mounted) return;
+    if (!widget.session.joined && !_closing) {
+      _closing = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted) Navigator.of(context).maybePop();
+      });
+      return;
+    }
+    setState(() {});
+  }
+
+  void _close() {
+    if (_closing) return;
+    _closing = true;
+    Navigator.of(context).pop();
+  }
+
+  Future<void> _flipCamera() async {
+    try {
+      await widget.session.flipCamera();
+    } on Object catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(
+            userFacingError(
+              error,
+              summary: 'Could not switch cameras. Try again.',
+            ),
+          ),
+        ),
+      );
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final publication = widget.participant.videoTrackPublications
+        .where((publication) =>
+            publication.source == widget.source &&
+            !publication.muted &&
+            publication.track != null)
+        .firstOrNull;
+    final isLocal = widget.participant is LocalParticipant;
+    final screenShare = widget.source == TrackSource.screenShareVideo;
+    final hideSelfPreview = isLocal &&
+        widget.source == TrackSource.camera &&
+        !widget.showLocalCamera;
+    final track = hideSelfPreview ? null : publication?.track;
+    final hasVideo = track is VideoTrack;
+    final identity = widget.participant.identity;
+    final name = voiceParticipantLabel(
+      liveName: widget.participant.name,
+      identity: identity,
+      knownName: widget.knownName,
+    );
+    final occupancy = widget.session.occupant(identity);
+    final isMuted = isLocal
+        ? widget.session.muted
+        : occupancy?['self_mute'] == true || occupancy?['server_mute'] == true;
+    final isDeafened = isLocal
+        ? widget.session.deafened
+        : occupancy?['self_deaf'] == true || occupancy?['server_deaf'] == true;
+    final label =
+        screenShare ? L10n.of(context).voice_shared_screen(name) : name;
+
+    return Scaffold(
+      backgroundColor: Colors.black,
+      body: GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: () => setState(() => _showControls = !_showControls),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            if (hasVideo)
+              InteractiveViewer(
+                minScale: 1,
+                maxScale: 4,
+                child: Center(
+                  child: VideoTrackRenderer(
+                    track,
+                    fit: VideoViewFit.contain,
+                  ),
+                ),
+              )
+            else
+              Center(
+                child: Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Icon(
+                        screenShare
+                            ? Icons.stop_screen_share_outlined
+                            : Icons.videocam_off_outlined,
+                        color: Colors.white70,
+                        size: 40,
+                      ),
+                      const SizedBox(height: 12),
+                      Text(
+                        screenShare
+                            ? 'Screen share ended'
+                            : 'Camera turned off',
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          color: Colors.white,
+                          fontSize: 16,
+                          fontWeight: FontWeight.w600,
+                        ),
+                      ),
+                      const SizedBox(height: 16),
+                      FilledButton.tonalIcon(
+                        onPressed: _close,
+                        icon: const Icon(Icons.fullscreen_exit_rounded),
+                        label: const Text('Exit full screen'),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            Positioned(
+              top: 0,
+              left: 0,
+              right: 0,
+              child: IgnorePointer(
+                ignoring: !_showControls && hasVideo,
+                child: AnimatedOpacity(
+                  duration: const Duration(milliseconds: 160),
+                  opacity: _showControls || !hasVideo ? 1 : 0,
+                  child: DecoratedBox(
+                    decoration: const BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topCenter,
+                        end: Alignment.bottomCenter,
+                        colors: [
+                          Color(0xB8000000),
+                          Color(0x00000000),
+                        ],
+                      ),
+                    ),
+                    child: SafeArea(
+                      bottom: false,
+                      child: Padding(
+                        padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
+                        child: Row(
+                          children: [
+                            Expanded(
+                              child: Container(
+                                padding: const EdgeInsets.symmetric(
+                                  horizontal: 12,
+                                  vertical: 8,
+                                ),
+                                decoration: BoxDecoration(
+                                  color: const Color(0x99121216),
+                                  borderRadius: BorderRadius.circular(14),
+                                ),
+                                child: Row(
+                                  mainAxisSize: MainAxisSize.min,
+                                  children: [
+                                    if (screenShare) ...[
+                                      const Icon(
+                                        Icons.screen_share_outlined,
+                                        color: Colors.white,
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    if (isDeafened) ...[
+                                      const Icon(
+                                        Icons.headset_off_rounded,
+                                        color: Colors.white70,
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ] else if (isMuted) ...[
+                                      const Icon(
+                                        Icons.mic_off_rounded,
+                                        color: Colors.white70,
+                                        size: 16,
+                                      ),
+                                      const SizedBox(width: 6),
+                                    ],
+                                    Flexible(
+                                      child: Text(
+                                        label,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: const TextStyle(
+                                          color: Colors.white,
+                                          fontSize: 14.5,
+                                          fontWeight: FontWeight.w600,
+                                        ),
+                                      ),
+                                    ),
+                                  ],
+                                ),
+                              ),
+                            ),
+                            if (isLocal &&
+                                widget.source == TrackSource.camera &&
+                                hasVideo) ...[
+                              const SizedBox(width: 8),
+                              Tooltip(
+                                message: widget.session.cameraPosition ==
+                                        CameraPosition.front
+                                    ? 'Switch to back camera'
+                                    : 'Switch to front camera',
+                                child: Material(
+                                  color: const Color(0x99121216),
+                                  shape: const CircleBorder(),
+                                  clipBehavior: Clip.antiAlias,
+                                  child: InkWell(
+                                    onTap: widget.session.cameraSwitching
+                                        ? null
+                                        : () => unawaited(_flipCamera()),
+                                    child: SizedBox.square(
+                                      dimension: 44,
+                                      child: widget.session.cameraSwitching
+                                          ? const Padding(
+                                              padding: EdgeInsets.all(12),
+                                              child: CircularProgressIndicator(
+                                                strokeWidth: 2,
+                                                color: Colors.white,
+                                              ),
+                                            )
+                                          : const Icon(
+                                              Icons.flip_camera_ios_rounded,
+                                              color: Colors.white,
+                                              size: 22,
+                                            ),
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ],
+                            const SizedBox(width: 8),
+                            Tooltip(
+                              message: 'Exit full screen',
+                              child: Material(
+                                color: const Color(0x99121216),
+                                shape: const CircleBorder(),
+                                clipBehavior: Clip.antiAlias,
+                                child: InkWell(
+                                  key: const ValueKey(
+                                    'voice-fullscreen-exit',
+                                  ),
+                                  onTap: _close,
+                                  child: const SizedBox.square(
+                                    dimension: 44,
+                                    child: Icon(
+                                      Icons.fullscreen_exit_rounded,
+                                      color: Colors.white,
+                                      size: 24,
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ],
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }
 

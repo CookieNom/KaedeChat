@@ -3100,6 +3100,8 @@
   "ui_choose_when_kaede_may_get_your_attention_outs_558c1c4f": "Choose when Kaede may get your attention outside the active tab.",
   "ui_desktop_notifications_04c55b31": "Desktop notifications",
   "ui_browser_notifications_7761b572": "Browser notifications",
+  "settings_notification_popups": "Show notification popups",
+  "settings_notification_popups_description": "Display operating-system popup alerts for messages and incoming calls while Kaede is in the background. Unread badges, sounds, mentions, inbox alerts, and mobile push notifications stay active.",
   "ui_show_operating_system_notifications_for_direc_a6842ff8": "Show operating-system notifications for direct messages and guild alerts while Kaede is minimized or running in the background. Do Not Disturb suppresses them.",
   "ui_notify_you_about_direct_messages_and_messages_5fae53f0": "Notify you about direct messages and messages allowed by each guild’s notification setting while Kaede is in the background. Your browser will ask for permission before this is enabled.",
   "ui_this_browser_does_not_support_system_notifica_2b042d5d": "This browser does not support system notifications.",

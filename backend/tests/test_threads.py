@@ -2697,3 +2697,250 @@ async def test_bot_update_thread_never_returns_e2ee_required_starter(
     assert starter["attachments"] == []
     assert starter["content_unavailable"] is True
     assert starter["attachments_unavailable"] is True
+
+
+@pytest.mark.asyncio
+async def test_create_thread_from_message_emits_canonical_payloads_and_joined_at(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor = User(
+        id=9,
+        origin_domain="guild.example",
+        username="maple",
+        is_local=True,
+        profile_resolved=True,
+    )
+    parent = channel(
+        id=20,
+        origin_domain="guild.example",
+        guild_id=44,
+        guild_domain="guild.example",
+        type=0,
+        default_auto_archive_duration=1440,
+        default_thread_rate_limit_per_user=0,
+    )
+    guild = SimpleNamespace(id=44, origin_domain="guild.example")
+    access = SimpleNamespace(guild=guild, channel=parent)
+    source = SimpleNamespace(
+        id=81,
+        origin_domain="guild.example",
+        channel_id=20,
+        channel_domain="guild.example",
+        author_id=9,
+        author_domain="guild.example",
+        content="**formatted** message",
+        e2ee=None,
+        embeds=[],
+        components=[],
+        sticker_items=[],
+        application_id=None,
+        application_domain=None,
+        interaction_metadata=None,
+        view_version=0,
+        forwarded_message_id=None,
+        forwarded_message_domain=None,
+        forwarded_channel_id=None,
+        forwarded_channel_domain=None,
+        forward_snapshot=None,
+        message_reference=None,
+        poll_result=None,
+        encryption_policy_generation=0,
+        encryption_epoch=None,
+        message_type=0,
+        tts=False,
+        flags=0,
+        client_nonce=None,
+        referenced_message_id=None,
+        referenced_message_domain=None,
+        mention_user_refs=[],
+        mention_role_refs=[],
+        mention_everyone=False,
+        webhook_id=None,
+        webhook_domain=None,
+        webhook_name=None,
+        webhook_avatar_hash=None,
+        webhook_avatar_url=None,
+        published_at=None,
+        edited_at=None,
+        deleted_at=None,
+        created_at=datetime(2026, 8, 24, 12, 0, tzinfo=UTC),
+        safety_state=None,
+    )
+    created_objects: list[Any] = []
+    queued_events: list[tuple[str, dict[str, Any]]] = []
+
+    async def fake_queue_guild_mutation(
+        _session: Any,
+        _settings: Any,
+        _guild: Any,
+        _actor: Any,
+        event_type: str,
+        content: dict[str, Any],
+        **_kwargs: Any,
+    ) -> int:
+        # Must remain strictly canonicalizable (no shared list containers or floats).
+        canonical_json(content)
+        queued_events.append((event_type, content))
+        return len(queued_events)
+
+    async def fake_session_get(model: Any, key: Any) -> Any:
+        if model is threads_api.Channel:
+            return next(
+                (
+                    obj
+                    for obj in created_objects
+                    if isinstance(obj, threads_api.Channel) and (obj.id, obj.origin_domain) == key
+                ),
+                None,
+            )
+        if model is threads_api.ThreadMember:
+            return next(
+                (
+                    obj
+                    for obj in created_objects
+                    if isinstance(obj, threads_api.ThreadMember)
+                    and (obj.thread_id, obj.thread_domain, obj.user_id, obj.user_domain) == key
+                ),
+                None,
+            )
+        if model is threads_api.User and key == (actor.id, actor.origin_domain):
+            return actor
+        return None
+
+    session = SimpleNamespace(
+        scalar=AsyncMock(side_effect=[source, None]),
+        scalars=AsyncMock(return_value=iter([])),
+        get=AsyncMock(side_effect=fake_session_get),
+        add=Mock(side_effect=created_objects.append),
+        commit=AsyncMock(),
+    )
+    monkeypatch.setattr(threads_api, "load_channel_access", AsyncMock(return_value=access))
+    monkeypatch.setattr(
+        threads_api,
+        "lock_local_channel_mutation",
+        AsyncMock(return_value=access),
+    )
+    monkeypatch.setattr(
+        threads_api,
+        "require_permissions",
+        AsyncMock(return_value=int(Permission.ADMINISTRATOR)),
+    )
+    monkeypatch.setattr(threads_api, "require_active_thread_capacity", AsyncMock())
+    monkeypatch.setattr(threads_api, "enforce_thread_create_slowmode", AsyncMock())
+    monkeypatch.setattr(threads_api, "add_audit_entry", AsyncMock())
+    monkeypatch.setattr(threads_api, "queue_guild_mutation", fake_queue_guild_mutation)
+    monkeypatch.setattr(threads_api, "wake_queued_guild_federation", AsyncMock())
+    monkeypatch.setattr(threads_api, "publish_dispatch", AsyncMock())
+    monkeypatch.setattr(
+        threads_api,
+        "rendered_thread",
+        AsyncMock(return_value={"id": "81", "origin_domain": "guild.example"}),
+    )
+
+    result = await threads_api.create_thread_from_message(
+        EntityRef("20@guild.example"),
+        EntityRef("81@guild.example"),
+        threads_api.ThreadFromMessageCreate(name="Works"),
+        AuthenticatedUser(actor, AccessGrant(9, "guild.example", "session"), "", False),
+        cast(Any, session),
+        cast(Any, SimpleNamespace()),
+        cast(Any, SimpleNamespace()),
+        settings("guild.example"),
+    )
+
+    assert result["id"] == "81"
+    membership = next(obj for obj in created_objects if isinstance(obj, threads_api.ThreadMember))
+    assert membership.joined_at is not None
+    assert membership.joined_at.tzinfo is not None
+    event_types = [event_type for event_type, _ in queued_events]
+    assert event_types == [
+        "guild.channel.create",
+        "guild.thread.member.upsert",
+        "guild.message.update",
+    ]
+    message_update = queued_events[2][1]
+    embedded_thread = message_update["message"]["thread"]
+    assert embedded_thread["applied_tags"] == embedded_thread["applied_tag_ids"] == []
+    assert embedded_thread["applied_tags"] is not embedded_thread["applied_tag_ids"]
+
+
+@pytest.mark.asyncio
+async def test_thread_last_message_payload_handles_active_deleted_and_mismatched() -> None:
+    from app.chat.payloads import thread_last_message_payload
+
+    thread = channel(id=81, origin_domain="guild.example", type=11)
+    thread.last_message_id = 900
+    thread.last_message_domain = "guild.example"
+    author = User(
+        id=9,
+        origin_domain="guild.example",
+        username="maple",
+        display_name="Maple",
+        is_local=True,
+        profile_resolved=True,
+    )
+    reply = SimpleNamespace(
+        id=900,
+        origin_domain="guild.example",
+        channel_id=81,
+        channel_domain="guild.example",
+        author_id=9,
+        author_domain="guild.example",
+        content="hello!",
+        e2ee=None,
+        embeds=[],
+        components=[],
+        sticker_items=[],
+        application_id=None,
+        application_domain=None,
+        interaction_metadata=None,
+        view_version=0,
+        forwarded_message_id=None,
+        forwarded_message_domain=None,
+        forwarded_channel_id=None,
+        forwarded_channel_domain=None,
+        forward_snapshot=None,
+        message_reference=None,
+        poll_result=None,
+        encryption_policy_generation=0,
+        encryption_epoch=None,
+        message_type=0,
+        tts=False,
+        flags=0,
+        client_nonce=None,
+        referenced_message_id=None,
+        referenced_message_domain=None,
+        mention_user_refs=[],
+        mention_role_refs=[],
+        mention_everyone=False,
+        webhook_id=None,
+        webhook_domain=None,
+        webhook_name=None,
+        webhook_avatar_hash=None,
+        webhook_avatar_url=None,
+        published_at=None,
+        edited_at=None,
+        deleted_at=None,
+        created_at=datetime(2026, 8, 24, 12, 5, tzinfo=UTC),
+        safety_state=None,
+    )
+    session = SimpleNamespace(
+        scalars=AsyncMock(side_effect=[[reply], [author], []]),
+    )
+    summary = await thread_last_message_payload(cast(Any, session), thread)
+    assert summary is not None
+    assert summary["id"] == "900"
+    assert summary["content"] == "hello!"
+    assert cast(dict[str, object], summary["author"])["display_name"] == "Maple"
+    assert "thread" not in summary
+
+    # Deleted latest replies must not leak a preview.
+    reply.deleted_at = datetime(2026, 8, 24, 12, 6, tzinfo=UTC)
+    session = SimpleNamespace(scalars=AsyncMock(side_effect=[[reply]]))
+    assert await thread_last_message_payload(cast(Any, session), thread) is None
+
+    # Messages belonging to another channel must never be attached.
+    reply.deleted_at = None
+    reply.channel_id = 999
+    session = SimpleNamespace(scalars=AsyncMock(side_effect=[[reply], [author], []]))
+    assert await thread_last_message_payload(cast(Any, session), thread) is None

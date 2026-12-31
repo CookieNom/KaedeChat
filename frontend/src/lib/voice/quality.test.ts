@@ -157,6 +157,17 @@ describe('media quality preferences', () => {
     );
   });
 
+  it('requests maintain-resolution for detail profiles and maintain-framerate for smooth', () => {
+    for (const screenProfile of ['data_saver', 'sharp', 'source'] as const) {
+      const options = webScreenShareOptions({ ...DEFAULT_MEDIA_QUALITY, screenProfile });
+      expect(options.capture.contentHint).toBe('detail');
+      expect(options.publish.degradationPreference).toBe('maintain-resolution');
+    }
+    const smooth = webScreenShareOptions({ ...DEFAULT_MEDIA_QUALITY, screenProfile: 'smooth' });
+    expect(smooth.capture.contentHint).toBe('motion');
+    expect(smooth.publish.degradationPreference).toBe('maintain-framerate');
+  });
+
   it('passes the selected source category to the protected browser picker', () => {
     expect(webScreenShareOptions(DEFAULT_MEDIA_QUALITY, 'window').capture.video).toEqual({
       displaySurface: 'window'

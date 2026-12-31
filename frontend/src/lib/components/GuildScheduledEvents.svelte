@@ -3,6 +3,7 @@
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { onDestroy, onMount, untrack } from 'svelte';
   import { userErrorMessage } from '$lib/api/client';
@@ -317,7 +318,11 @@
     if (busyRef) return;
     if (
       status === ScheduledEventStatus.active &&
-      !window.confirm($t('event_start_confirm', { name: event.name }))
+      !(await confirmDialog({
+        title: 'Start event',
+        message: $t('event_start_confirm', { name: event.name }),
+        confirmLabel: 'Start event'
+      }))
     )
       return;
     if (
@@ -328,10 +333,16 @@
     const label = { 1: 'restore', 2: 'start', 3: 'complete', 4: 'cancel' }[status];
     if (
       status === 4 &&
-      !window.confirm(`Cancel “${event.name}”? Subscribers will no longer see it.`)
+      !(await confirmDialog({
+        title: 'Cancel event',
+        message: `Cancel “${event.name}”? Subscribers will no longer see it.`,
+        confirmLabel: 'Cancel event',
+        danger: true
+      }))
     ) {
       return;
     }
+    if (busyRef) return;
     busyRef = reference;
     error = '';
     try {
@@ -354,7 +365,17 @@
 
   async function remove(event: ScheduledEvent) {
     const reference = scheduledEventRef(event);
-    if (busyRef || !window.confirm(`Delete “${event.name}” permanently?`)) return;
+    if (busyRef) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete event',
+        message: `Delete “${event.name}” permanently?`,
+        confirmLabel: 'Delete event',
+        danger: true
+      }))
+    )
+      return;
+    if (busyRef) return;
     busyRef = reference;
     error = '';
     try {

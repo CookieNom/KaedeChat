@@ -1,6 +1,20 @@
 import { entityKey } from './refs';
-import type { Message } from './types';
+import type { Channel, Message } from './types';
 import { permitsSafetyRestoration, protectMessage } from './content-safety.svelte';
+
+/** Merge a partial thread update onto an existing summary without losing last_message. */
+export function mergeThreadSummary(
+  existing: Channel | null | undefined,
+  incoming: Channel
+): Channel {
+  if (!existing || entityKey(existing) !== entityKey(incoming)) return incoming;
+  return {
+    ...existing,
+    ...incoming,
+    last_message:
+      incoming.last_message === undefined ? existing.last_message : incoming.last_message
+  };
+}
 
 /** Only authenticated plaintext is eligible for encrypted message presentation. */
 export function verifiedMessageContent(message: Message): string | null {
@@ -23,7 +37,17 @@ export function mergeMessageUpdate(
   const restoring = message.safety_state === 'pending_review' && permitsSafetyRestoration(update);
   if (!restoring && message.edited_at && update.edited_at && message.edited_at > update.edited_at)
     return message;
-  const merged = protectMessage({ ...message, ...update, e2ee: update.e2ee ?? message.e2ee });
+  const merged = protectMessage({
+    ...message,
+    ...update,
+    e2ee: update.e2ee ?? message.e2ee,
+    thread:
+      update.thread === undefined
+        ? message.thread
+        : update.thread === null
+          ? null
+          : mergeThreadSummary(message.thread, update.thread)
+  });
   // Client verification belongs to this ciphertext, never to a previous edit
   // or a server-supplied field. Encryption cannot be removed by a dispatch.
   return merged.e2ee && !decryptedUpdate

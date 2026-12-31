@@ -8,6 +8,7 @@
   import { selectedPermissionMetadata } from '$lib/chat/permission-selection';
   import { hasAllPermissions } from '$lib/chat/permissions';
   import { entityRef } from '$lib/chat/refs';
+  import { confirmDialog } from '$lib/ui/dialogs';
   import { isThreadChannel } from '$lib/chat/threads';
   import type { Guild } from '$lib/chat/types';
   import ApplicationCommandPermissions from '$lib/components/ApplicationCommandPermissions.svelte';
@@ -169,8 +170,23 @@
       !loadedGuild ||
       busyRef ||
       targetGuildRef !== guildRef ||
-      !installations.includes(installation) ||
-      !confirm(`Remove ${installation.application.name} from ${loadedGuild.name}?`)
+      !installations.includes(installation)
+    )
+      return;
+    if (
+      !(await confirmDialog({
+        title: 'Remove integration',
+        message: `Remove ${installation.application.name} from ${loadedGuild.name}?`,
+        confirmLabel: 'Remove',
+        danger: true
+      }))
+    )
+      return;
+    if (
+      busyRef ||
+      loadedGuildRef !== targetGuildRef ||
+      guildRef !== targetGuildRef ||
+      guild !== loadedGuild
     )
       return;
     const operation = `${targetGuildRef}:${installation.application.ref}`;

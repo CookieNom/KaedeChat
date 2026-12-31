@@ -1489,3 +1489,13 @@ it('keeps capture closed during recovery and cancels the watchdog after the SDK 
   expect(lost).toHaveBeenCalledOnce();
   await voice.disconnect();
 });
+
+it('configures adaptiveStream with screen pixelDensity for crisp HiDPI screen shares', () => {
+  const roomFactory = vi.fn(() => new FakeVoiceRoom() as unknown as Room);
+  new VoiceSession(roomFactory);
+  expect(roomFactory).toHaveBeenCalledWith(
+    expect.objectContaining({
+      adaptiveStream: { pixelDensity: 'screen' }
+    })
+  );
+});

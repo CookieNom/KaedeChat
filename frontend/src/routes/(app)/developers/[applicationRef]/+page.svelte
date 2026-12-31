@@ -2,6 +2,7 @@
   import Toast from '$lib/components/Toast.svelte';
   import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
   import { beforeNavigate, goto } from '$app/navigation';
 
   import { api, ApiError, userErrorMessage } from '$lib/api/client';
@@ -779,7 +780,16 @@
     if (credentials === null || !routeOwnsApplication(ref, application)) return;
     const applicationRef = ref;
     const currentApplication = application;
-    if (!confirm($t('ui_revoke_this_control_credential_d9571ed2'))) return;
+    if (
+      !(await confirmDialog({
+        title: 'Revoke credential',
+        message: $t('ui_revoke_this_control_credential_d9571ed2'),
+        confirmLabel: 'Revoke',
+        danger: true
+      }))
+    )
+      return;
+    if (!routeOwnsApplication(applicationRef, currentApplication)) return;
     await api(`/applications/${encodeURIComponent(applicationRef)}/credentials/${id}`, {
       method: 'DELETE'
     });
@@ -825,7 +835,16 @@
     if (!routeOwnsApplication(ref, application)) return;
     const applicationRef = ref;
     const currentApplication = application;
-    if (!confirm($t('ui_revoke_this_worker_existing_tokens_and_gatewa_b261f624'))) return;
+    if (
+      !(await confirmDialog({
+        title: 'Revoke worker',
+        message: $t('ui_revoke_this_worker_existing_tokens_and_gatewa_b261f624'),
+        confirmLabel: 'Revoke worker',
+        danger: true
+      }))
+    )
+      return;
+    if (!routeOwnsApplication(applicationRef, currentApplication)) return;
     await api(`/applications/${encodeURIComponent(applicationRef)}/workers/${id}`, {
       method: 'DELETE'
     });

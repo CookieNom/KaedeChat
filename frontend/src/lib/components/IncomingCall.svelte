@@ -110,6 +110,7 @@
     return untrack(() => {
       if (document.hasFocus() && document.visibilityState === 'visible') return;
       if (browserNotifications.configured && !browserNotifications.enabled) return;
+      if (!browserNotifications.popupsEnabled) return;
       if (isNativeDesktop()) {
         void nativeInvoke('native_notify', {
           title,

@@ -453,11 +453,13 @@ final class MessageJumpRequest {
     required this.channel,
     required this.message,
     required this.generation,
+    this.highlight = true,
   });
 
   final EntityRef channel;
   final EntityRef message;
   final int generation;
+  final bool highlight;
 }
 
 final class IncomingCall {
@@ -1492,6 +1494,36 @@ final class MobileController extends StateNotifier<MobileState> {
       <EntityRef, _PendingAcknowledgement>{};
   final Set<EntityRef> _acknowledgementsInFlight = <EntityRef>{};
   final Map<EntityRef, EntityRef> _latestReceivedMessages = {};
+  final Map<EntityRef, List<KaedeMessage>> _pendingIncomingMessages = {};
+  var _hasReceivedReady = false;
+  String? _lastReadySessionId;
+  final Map<EntityRef, ({double offset, EntityRef? anchor})>
+      _savedReadingPositions = {};
+
+  double? savedScrollOffset(EntityRef channel) =>
+      _savedReadingPositions[channel]?.offset;
+
+  EntityRef? savedReadingAnchor(EntityRef channel) =>
+      _savedReadingPositions[channel]?.anchor;
+
+  void setSavedScrollOffset(
+    EntityRef channel,
+    double? offset, {
+    EntityRef? anchor,
+  }) {
+    if (offset == null ||
+        (offset <= 24 && !state.channelsWithNewerMessages.contains(channel))) {
+      _savedReadingPositions.remove(channel);
+    } else if (offset > 24 || anchor != null) {
+      _savedReadingPositions[channel] = (
+        offset: offset > 24
+            ? offset
+            : (_savedReadingPositions[channel]?.offset ?? 0),
+        anchor: anchor ?? _savedReadingPositions[channel]?.anchor,
+      );
+    }
+  }
+
   var _malformedGatewayEvents = 0;
   var _validGatewayEventsAfterWarning = 0;
   Future<MobileE2EEClient>? _e2eeFuture;
@@ -2038,7 +2070,21 @@ final class MobileController extends StateNotifier<MobileState> {
   Future<void> _openConversationHistory() async {
     final channel = state.selectedChannel;
     final cursor = state.visitReadPosition;
-    if (cursor != null && (state.unreadCounts[channel] ?? 0) > 0) {
+    if (channel != null && savedScrollOffset(channel) != null) {
+      final anchor = savedReadingAnchor(channel);
+      final hasAnchor = anchor != null &&
+          (state.messageStore[channel]?.any((m) => m.ref == anchor) ?? false);
+      if (anchor != null && !hasAnchor) {
+        await _jumpToMessage(
+          anchor,
+          expectedChannel: channel,
+          nearest: true,
+          highlight: false,
+        );
+      } else {
+        await loadMessages();
+      }
+    } else if (cursor != null && (state.unreadCounts[channel] ?? 0) > 0) {
       await _jumpToMessage(cursor, expectedChannel: channel, nearest: true);
     } else {
       await loadMessages();
@@ -2259,6 +2305,10 @@ final class MobileController extends StateNotifier<MobileState> {
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
+    _pendingIncomingMessages.clear();
+    _hasReceivedReady = false;
+    _lastReadySessionId = null;
+    _savedReadingPositions.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
     _firstUnreadTimes.clear();
@@ -3731,6 +3781,7 @@ final class MobileController extends StateNotifier<MobileState> {
     if (previous != null) {
       _messageRequestGenerations[previous] =
           (_messageRequestGenerations[previous] ?? 0) + 1;
+      _pendingIncomingMessages.remove(previous);
       _setChannelLoading(previous, false);
     }
     _conversationSelectionGeneration += 1;
@@ -3949,7 +4000,6 @@ final class MobileController extends StateNotifier<MobileState> {
       return;
     }
     final channelRef = channel.ref;
-    final receivedBeforeRequest = _latestReceivedMessages[channelRef];
     final generation = (_messageRequestGenerations[channelRef] ?? 0) + 1;
     _messageRequestGenerations[channelRef] = generation;
     final existing = state.messageStore[channelRef] ?? const <KaedeMessage>[];
@@ -3989,7 +4039,13 @@ final class MobileController extends StateNotifier<MobileState> {
       }
       var hasMoreAfterAnchor = false;
       var probeUnavailable = false;
-      if (around != null && page.isNotEmpty) {
+      final boundary = page.isEmpty ? null : page.last;
+      final guildGap = boundary?.historyPageErrorCode == guildUnavailable;
+      final probeNewer = newer &&
+          !guildGap &&
+          boundary?.historyPageComplete == null &&
+          page.length >= 50;
+      if ((around != null || probeNewer) && page.isNotEmpty) {
         try {
           final later = await repository.messages(channelRef,
               after: page.first.ref, limit: 1);
@@ -4011,8 +4067,6 @@ final class MobileController extends StateNotifier<MobileState> {
       )) {
         return;
       }
-      final boundary = page.isEmpty ? null : page.last;
-      final guildGap = boundary?.historyPageErrorCode == guildUnavailable;
       // A partial cached page can jump over missing checkpoints. Keep the
       // original cursor so a retry still requests the missing interval.
       var ordered = guildGap && (older || newer) && existing.isNotEmpty
@@ -4072,25 +4126,26 @@ final class MobileController extends StateNotifier<MobileState> {
               (message.safetyState != 'pending_review' &&
                   message.safetyState != 'unavailable'))
           .toList();
+      final buffered =
+          _pendingIncomingMessages.remove(channelRef) ?? const <KaedeMessage>[];
       final withNewer = Set<EntityRef>.of(state.channelsWithNewerMessages);
       if (!older) {
-        if (hasMoreAfterAnchor || (newer && (hasMore || guildGap))) {
+        if (hasMoreAfterAnchor ||
+            (newer && (boundary?.historyPageComplete == false || guildGap))) {
           withNewer.add(channelRef);
         } else {
           withNewer.remove(channelRef);
         }
       }
-      final latestReceived = _latestReceivedMessages[channelRef];
-      if (!older &&
-          latestReceived != null &&
-          latestReceived != receivedBeforeRequest &&
-          (page.isEmpty ||
-              compareReadPositions(latestReceived, page.first.ref) > 0)) {
-        withNewer.add(channelRef);
-      }
+      final liveBuffered =
+          withNewer.contains(channelRef) ? const <KaedeMessage>[] : buffered;
       var nextMessages = older || newer
-          ? mergeMessages(<KaedeMessage>[...ordered, ...current])
-          : ordered;
+          ? mergeMessages(
+              <KaedeMessage>[...ordered, ...current, ...liveBuffered],
+            )
+          : liveBuffered.isEmpty
+              ? ordered
+              : mergeMessages(<KaedeMessage>[...ordered, ...liveBuffered]);
       // An empty successful older page cannot carry the per-page terminal
       // marker. Preserve that state on the oldest retained row so ordinary
       // rebuilds show a real conversation start instead of a cache boundary.
@@ -4108,6 +4163,10 @@ final class MobileController extends StateNotifier<MobileState> {
       );
       state = state.copyWith(
         offline: false,
+        // Live events can append directly once the page is merged, even while
+        // its cache write is still pending.
+        loadingChannels:
+            Set.unmodifiable({...state.loadingChannels}..remove(channelRef)),
         channelsWithOlderMessages: Set.unmodifiable(withOlder),
         channelsWithNewerMessages: Set.unmodifiable(withNewer),
         channelsWithHistoryErrors: Set.unmodifiable({
@@ -4133,6 +4192,8 @@ final class MobileController extends StateNotifier<MobileState> {
         accountKey,
         sessionGeneration,
       )) {
+        final buffered = _pendingIncomingMessages.remove(channelRef) ??
+            const <KaedeMessage>[];
         final offline = _isOffline(error);
         final accessDenied = error is KaedeException &&
             const {401, 403, 404, 410}.contains(error.status);
@@ -4150,6 +4211,24 @@ final class MobileController extends StateNotifier<MobileState> {
                 channelRef, accountKey, sessionGeneration);
           } on Object {
             // A failed cache read must not hide the reason the history request failed.
+          }
+        }
+        if (!accessDenied &&
+            buffered.isNotEmpty &&
+            !state.channelsWithNewerMessages.contains(channelRef)) {
+          final existingMessages = state.messageStore[channelRef];
+          if ((existingMessages != null && existingMessages.isNotEmpty) ||
+              channelRef == state.selectedChannel) {
+            _setChannelMessages(
+              channelRef,
+              mergeMessages(<KaedeMessage>[
+                ...?existingMessages,
+                ...buffered,
+              ]),
+            );
+            for (final item in buffered) {
+              unawaited(_cacheMessage(item));
+            }
           }
         }
         if (!_messageRequestIsCurrent(
@@ -4547,8 +4626,16 @@ final class MobileController extends StateNotifier<MobileState> {
     if (latest == null || compareReadPositions(message.ref, latest) > 0) {
       _latestReceivedMessages[message.channelRef] = message.ref;
     }
-    if (state.channelsWithNewerMessages.contains(message.channelRef) ||
-        state.loadingChannels.contains(message.channelRef)) {
+    if (state.loadingChannels.contains(message.channelRef)) {
+      if (!state.channelsWithNewerMessages.contains(message.channelRef)) {
+        _pendingIncomingMessages
+            .putIfAbsent(message.channelRef, () => <KaedeMessage>[])
+            .add(message);
+      }
+      await _cacheMessage(message);
+      return;
+    }
+    if (state.channelsWithNewerMessages.contains(message.channelRef)) {
       await _cacheMessage(message);
       return;
     }
@@ -4828,6 +4915,7 @@ final class MobileController extends StateNotifier<MobileState> {
     int? expectedSelectionGeneration,
     bool Function()? shouldContinue,
     bool nearest = false,
+    bool highlight = true,
   }) async {
     if (shouldContinue?.call() == false) return false;
     final channel = state.activeChannel;
@@ -4876,6 +4964,7 @@ final class MobileController extends StateNotifier<MobileState> {
         channel: channelRef,
         message: target,
         generation: generation,
+        highlight: highlight,
       ),
     );
     return true;
@@ -4903,6 +4992,10 @@ final class MobileController extends StateNotifier<MobileState> {
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
+    _pendingIncomingMessages.clear();
+    _hasReceivedReady = false;
+    _lastReadySessionId = null;
+    _savedReadingPositions.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
     _firstUnreadTimes.clear();
@@ -5119,6 +5212,10 @@ final class MobileController extends StateNotifier<MobileState> {
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
+    _pendingIncomingMessages.clear();
+    _hasReceivedReady = false;
+    _lastReadySessionId = null;
+    _savedReadingPositions.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
     _firstUnreadTimes.clear();
@@ -5418,8 +5515,14 @@ final class MobileController extends StateNotifier<MobileState> {
       _patchThreadStarter(message.ref, (_) => displayed);
     } else {
       final existing = state.messageStore[message.channelRef];
-      if (!state.loadingChannels.contains(message.channelRef) &&
-          !state.channelsWithNewerMessages.contains(message.channelRef) &&
+      if (state.loadingChannels.contains(message.channelRef)) {
+        if (!state.channelsWithNewerMessages.contains(message.channelRef)) {
+          _pendingIncomingMessages
+              .putIfAbsent(message.channelRef, () => <KaedeMessage>[])
+              .add(displayed);
+        }
+      } else if (!state.channelsWithNewerMessages
+              .contains(message.channelRef) &&
           (existing != null || message.channelRef == state.selectedChannel)) {
         final fast = appendNewestMessage(
           existing ?? const <KaedeMessage>[],
@@ -5627,6 +5730,9 @@ final class MobileController extends StateNotifier<MobileState> {
     }
   }
 
+  @visibleForTesting
+  void handleGatewayEventForTest(GatewayEvent event) => _applyGateway(event);
+
   void _applyGateway(GatewayEvent event) {
     if (event.name == 'READY' || event.name == 'RESUMED') {
       // Catch requests received before the personal gateway subscription was active.
@@ -5720,6 +5826,25 @@ final class MobileController extends StateNotifier<MobileState> {
           );
           _scheduleMetadataCache(const <String>{'preferences'});
         }
+        final rawSessionId = event.data['session_id'];
+        final sessionId = rawSessionId is String ? rawSessionId : null;
+        final isReplacementReady = _hasReceivedReady &&
+            (_lastReadySessionId == null ||
+                sessionId == null ||
+                _lastReadySessionId != sessionId);
+        _hasReceivedReady = true;
+        if (sessionId != null) _lastReadySessionId = sessionId;
+        if (isReplacementReady && state.phase == SessionPhase.ready) {
+          _scheduleNavigationRefresh();
+          final active = state.selectedChannel;
+          if (active != null &&
+              !state.channelsWithNewerMessages.contains(active)) {
+            _messageRequestGenerations[active] =
+                (_messageRequestGenerations[active] ?? 0) + 1;
+            _setChannelLoading(active, false);
+            unawaited(loadMessages());
+          }
+        }
         break;
       case 'RESUMED':
         _applyPresenceSnapshot(event.data['presences']);
@@ -5751,19 +5876,28 @@ final class MobileController extends StateNotifier<MobileState> {
           _latestReceivedMessages[message.channelRef] = message.ref;
         }
         final existing = state.messageStore[message.channelRef];
-        if (message.e2ee == null &&
-            !state.loadingChannels.contains(message.channelRef) &&
-            !state.channelsWithNewerMessages.contains(message.channelRef) &&
-            (existing != null || message.channelRef == state.selectedChannel)) {
-          final fast = appendNewestMessage(
-            existing ?? const <KaedeMessage>[],
-            message,
-          );
-          _setChannelMessages(
-            message.channelRef,
-            fast ?? mergeMessages(<KaedeMessage>[...?existing, message]),
-          );
-          unawaited(_cacheMessage(message));
+        if (message.e2ee == null) {
+          if (state.loadingChannels.contains(message.channelRef)) {
+            if (!state.channelsWithNewerMessages.contains(message.channelRef)) {
+              _pendingIncomingMessages
+                  .putIfAbsent(message.channelRef, () => <KaedeMessage>[])
+                  .add(message);
+              unawaited(_cacheMessage(message));
+            }
+          } else if (!state.channelsWithNewerMessages
+                  .contains(message.channelRef) &&
+              (existing != null ||
+                  message.channelRef == state.selectedChannel)) {
+            final fast = appendNewestMessage(
+              existing ?? const <KaedeMessage>[],
+              message,
+            );
+            _setChannelMessages(
+              message.channelRef,
+              fast ?? mergeMessages(<KaedeMessage>[...?existing, message]),
+            );
+            unawaited(_cacheMessage(message));
+          }
         }
         final decryption = message.e2ee != null
             ? _decryptIncoming(message, notify: true)
@@ -8904,6 +9038,7 @@ final class MobileController extends StateNotifier<MobileState> {
     _proxyRetries.remove(channel);
     _dirtyMessageRows.remove(channel);
     _pendingAcknowledgements.remove(channel);
+    _pendingIncomingMessages.remove(channel);
     final store = Map<EntityRef, List<KaedeMessage>>.of(state.messageStore)
       ..remove(channel);
     final older = Set<EntityRef>.of(state.channelsWithOlderMessages)
@@ -9215,6 +9350,10 @@ final class MobileController extends StateNotifier<MobileState> {
     _messageRequestGenerations.clear();
     _cancelCheckpointRefresh();
     _latestReceivedMessages.clear();
+    _pendingIncomingMessages.clear();
+    _hasReceivedReady = false;
+    _lastReadySessionId = null;
+    _savedReadingPositions.clear();
     _readVersions.clear();
     _firstUnreadPositions.clear();
     _firstUnreadTimes.clear();

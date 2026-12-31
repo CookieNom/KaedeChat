@@ -895,14 +895,15 @@ private struct VoipWake {
   let mac: String
 
   init?(_ value: [AnyHashable: Any]) {
+    let now = Int(Date().timeIntervalSince1970)
     guard String(describing: value["sync_version"] ?? "") == "2",
           let routeID = value["route_id"] as? String,
           let eventToken = value["event_token"] as? String,
           let deliveryID = value["delivery_id"] as? String,
           let expiresAt = Int(String(describing: value["expires_at"] ?? "")),
           let mac = value["wake_mac"] as? String,
-          expiresAt >= Int(Date().timeIntervalSince1970),
-          expiresAt <= Int(Date().timeIntervalSince1970) + 600 else { return nil }
+          expiresAt >= now,
+          expiresAt <= now + 600 + 60 else { return nil }
     self.routeID = routeID
     self.eventToken = eventToken
     self.deliveryID = deliveryID

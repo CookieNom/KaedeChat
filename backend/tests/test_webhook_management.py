@@ -1145,6 +1145,7 @@ async def test_shared_message_deletion_converges_thread_media_and_federation(
     attachment = SimpleNamespace(id=41, origin_domain="chat.example")
     session = SimpleNamespace(
         execute=AsyncMock(),
+        scalars=AsyncMock(return_value=[]),
         flush=AsyncMock(),
         refresh=AsyncMock(),
         commit=AsyncMock(),
@@ -1200,6 +1201,7 @@ async def test_shared_message_deletion_converges_thread_media_and_federation(
         "MESSAGE_DELETE",
         "THREAD_UPDATE",
     ]
+    assert publish.await_args_list[1].args[3] == {"id": "13", "last_message": None}
     assert enqueue.await_count == 2
 
     from app.tasks import federation_deliver, media_local_purge

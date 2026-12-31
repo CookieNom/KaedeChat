@@ -606,10 +606,12 @@ void main() {
     await controller.acknowledgeVisibleMessage(channelRef, cursor);
     expect(log.where((r) => r.path.endsWith('/ack')), isEmpty);
     gap = false;
+    final beforeRetry = log.length;
     await controller.loadMessages(newer: true);
     expect(
         log
-            .lastWhere((r) => r.path.endsWith('/messages'))
+            .skip(beforeRetry)
+            .firstWhere((r) => r.path.endsWith('/messages'))
             .queryParameters['after'],
         cursor.wire);
     expect(controller.state.messages.last.ref, isNot(cursor));
@@ -702,13 +704,13 @@ void main() {
     expect(controller.state.channelsWithNewerMessages, contains(channelRef));
     controller.setDraft(channelRef, 'Unsent draft');
     final newestLoaded = controller.state.messages.last.ref;
+    final beforePaging = log.length;
     await controller.loadMessages(newer: true);
-    expect(
-        log
-            .where((r) => r.path.endsWith('/messages'))
-            .last
-            .queryParameters['after'],
-        newestLoaded.wire);
+    final requests =
+        log.skip(beforePaging).where((r) => r.path.endsWith('/messages'));
+    expect(requests.first.queryParameters['after'], newestLoaded.wire);
+    expect(requests.last.queryParameters['after'], messageRef(94).wire);
+    expect(requests.last.queryParameters['limit'], 1);
     expect(controller.state.messages, hasLength(94));
     await controller.jumpToLatest();
     expect(controller.state.messages.last.ref, messageRef(200));
@@ -926,5 +928,92 @@ void main() {
       await tester.pump();
     }
     expect(drained, isTrue);
+  });
+
+  test('saved reading anchor takes precedence over unread cursor jump',
+      () async {
+    final (controller, log, _) = await fixture();
+    final anchor = messageRef(42);
+    controller.state = controller.state.copyWith(
+      selectedChannel: channelRef,
+      readPositions: {channelRef: messageRef(180)},
+      unreadCounts: {channelRef: 20},
+    );
+    controller.setSavedScrollOffset(channelRef, 360, anchor: anchor);
+    expect(controller.savedScrollOffset(channelRef), 360);
+    expect(controller.savedReadingAnchor(channelRef), anchor);
+
+    await controller.selectDm(controller.state.dms.single);
+    final aroundRequests =
+        log.where((r) => r.queryParameters.containsKey('around')).toList();
+    expect(aroundRequests, isNotEmpty);
+    expect(aroundRequests.last.queryParameters['around'], anchor.wire);
+
+    controller.setSavedScrollOffset(channelRef, null);
+    expect(controller.savedScrollOffset(channelRef), isNull);
+    expect(controller.savedReadingAnchor(channelRef), isNull);
+  });
+
+  test(
+      'replacement READY reloads active channel and mid-flight MESSAGE_CREATE is merged without latching',
+      () async {
+    final (controller, log, _) = await fixture();
+    controller.state = controller.state.copyWith(selectedChannel: channelRef);
+    await controller.loadMessages();
+    final requestsBeforeReady =
+        log.where((r) => r.path.endsWith('/messages')).length;
+
+    controller.handleGatewayEventForTest(const GatewayEvent(
+      'READY',
+      <String, Object?>{'session_id': 'sess-1'},
+      1,
+    ));
+    await Future<void>.delayed(Duration.zero);
+    expect(
+      log.where((r) => r.path.endsWith('/messages')).length,
+      requestsBeforeReady,
+    );
+
+    controller.handleGatewayEventForTest(const GatewayEvent(
+      'READY',
+      <String, Object?>{'session_id': 'sess-2'},
+      2,
+    ));
+    expect(controller.state.loadingChannels, contains(channelRef));
+    final reloaded = Completer<void>();
+    final stopListening = controller.addListener((state) {
+      if (!state.loadingChannels.contains(channelRef) &&
+          !reloaded.isCompleted) {
+        reloaded.complete();
+      }
+    });
+    final liveRef = messageRef(999);
+    controller.handleGatewayEventForTest(GatewayEvent(
+      'MESSAGE_CREATE',
+      <String, Object?>{
+        'message': KaedeMessage(
+          ref: liveRef,
+          channelRef: channelRef,
+          authorRef: messageRef(900),
+          content: 'live message while loading',
+          createdAt: DateTime.utc(2026, 12, 31, 4),
+        ).toJson(),
+      },
+      3,
+    ));
+    await reloaded.future;
+    stopListening();
+    expect(
+      log.where((r) => r.path.endsWith('/messages')).length,
+      greaterThan(requestsBeforeReady),
+    );
+    expect(
+      controller.state.messages.any((m) => m.ref == liveRef),
+      isTrue,
+    );
+    expect(
+      controller.state.channelsWithNewerMessages.contains(channelRef),
+      isFalse,
+    );
   });
 }

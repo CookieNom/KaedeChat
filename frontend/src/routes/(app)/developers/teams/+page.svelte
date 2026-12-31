@@ -2,6 +2,7 @@
   import UserListAvatar from '$lib/components/UserListAvatar.svelte';
   import type { UserSummary } from '$lib/chat/types';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import DeveloperPortalNav from '$lib/components/DeveloperPortalNav.svelte';
   import { api, userErrorMessage } from '$lib/api/client';
@@ -133,7 +134,18 @@
   }
 
   async function removeMember(member: TeamMember) {
-    if (!selected || !confirm(`Remove ${member.user.username} from ${selected.name}?`)) return;
+    if (!selected) return;
+    const team = selected;
+    if (
+      !(await confirmDialog({
+        title: 'Remove team member',
+        message: `Remove ${member.user.username} from ${team.name}?`,
+        confirmLabel: 'Remove',
+        danger: true
+      }))
+    )
+      return;
+    if (!selected || selected.ref !== team.ref) return;
     error = '';
     try {
       await api(

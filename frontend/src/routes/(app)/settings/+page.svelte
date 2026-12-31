@@ -9,6 +9,7 @@
   import { shopping } from '$lib/vendor/shopping.svelte';
   import { ringtoneFromSetting, playCallSound } from '$lib/voice/call-sounds';
   import { cancelableDelay } from '$lib/ui/delay';
+  import { confirmDialog } from '$lib/ui/dialogs';
   import { beforeNavigate, goto } from '$app/navigation';
   import { resolve } from '$app/paths';
   import { page } from '$app/state';
@@ -18,6 +19,7 @@
   import { loadPasswordKdfContext, preparePassword } from '$lib/auth/password-kdf';
   import type { UserSummary } from '$lib/chat/types';
   import Icon from '$lib/components/Icon.svelte';
+  import UploadProgress from '$lib/components/UploadProgress.svelte';
   import AccountDeletion from '$lib/components/AccountDeletion.svelte';
   import Toast from '$lib/components/Toast.svelte';
   import UnsavedChangesBar from '$lib/components/UnsavedChangesBar.svelte';
@@ -40,7 +42,8 @@
   import { uploadObject, type UploadTicket } from '$lib/media/uploads';
   import {
     browserNotifications,
-    browserNotificationsFromSettings
+    browserNotificationsFromSettings,
+    desktopNotificationPopupsFromSettings
   } from '$lib/notifications/browser.svelte';
   import {
     spoilerMode,
@@ -58,10 +61,12 @@
   import { loadMediaQuality, saveMediaQuality } from '$lib/voice/quality';
   import { activeVoice } from '$lib/voice/active.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import { mediaUploads, userAssetKey } from '$lib/stores/media-uploads.svelte';
   import { defaultGuildDmsFromSettings, guildPrivacy } from '$lib/stores/guild-privacy.svelte';
   import { dismissOnBackdrop } from '$lib/ui/dismiss-on-backdrop';
   import SettingsNavigation from '$lib/components/SettingsNavigation.svelte';
   import { onMount, tick } from 'svelte';
+  import { SvelteMap } from 'svelte/reactivity';
 
   const conversationHref = $derived(inCallSettingsReturnPath(page.url));
   const returnHref = $derived(conversationHref ?? resolve('home'));
@@ -129,8 +134,59 @@
   let avatarFile = $state<File | null>(null);
   let avatarInput = $state<HTMLInputElement | null>(null);
   let bannerInput = $state<HTMLInputElement | null>(null);
-  let assetProgress = $state(0);
-  let assetStage = $state<'uploading' | 'processing' | null>(null);
+  const avatarUploadKey = $derived(profile ? userAssetKey(profile, 'avatar') : '');
+  const bannerUploadKey = $derived(profile ? userAssetKey(profile, 'banner') : '');
+  const avatarUploadTask = $derived(
+    avatarUploadKey ? mediaUploads.get(avatarUploadKey) : undefined
+  );
+  const bannerUploadTask = $derived(
+    bannerUploadKey ? mediaUploads.get(bannerUploadKey) : undefined
+  );
+  const profileAvatarPreview = $derived(mediaUploads.previewFor(avatarUploadKey));
+  const profileBannerPreview = $derived(mediaUploads.previewFor(bannerUploadKey));
+  const avatarUploading = $derived(Boolean(avatarUploadTask));
+  const bannerUploading = $derived(Boolean(bannerUploadTask));
+  const activeProfileUploads = $derived(
+    [avatarUploadTask, bannerUploadTask].filter((task): task is NonNullable<typeof task> =>
+      Boolean(task)
+    )
+  );
+  const observedUploadCompletions = new SvelteMap<string, number>();
+  $effect(() => {
+    const syncKeys = [avatarUploadKey, bannerUploadKey].filter(Boolean);
+    let updated = false;
+    for (const key of syncKeys) {
+      const done = mediaUploads.completions[key] ?? 0;
+      const previous = observedUploadCompletions.get(key);
+      if (previous === undefined) {
+        observedUploadCompletions.set(key, done);
+      } else if (done > previous) {
+        observedUploadCompletions.set(key, done);
+        updated = true;
+      }
+    }
+    if (!updated) return;
+    const current = chatEntities.currentUser;
+    if (
+      !profile ||
+      !current ||
+      current.id !== profile.id ||
+      current.origin_domain !== profile.origin_domain
+    ) {
+      return;
+    }
+    const nextAvatar = current.avatar_hash ?? null;
+    const nextBanner =
+      current.banner_hash !== undefined ? current.banner_hash : profile.banner_hash;
+    if (nextAvatar !== profile.avatar_hash || nextBanner !== profile.banner_hash) {
+      profile = {
+        ...profile,
+        avatar_hash: nextAvatar,
+        banner_hash: nextBanner,
+        profile_version: current.profile_version ?? profile.profile_version
+      };
+    }
+  });
   let lifecycle = 0;
   let routeController: AbortController | null = null;
   let displayName = $state('');
@@ -164,6 +220,7 @@
   let opusDtxDraft = $state(true);
   let savedOpusDtx = $state(true);
   let browserNotificationsDraft = $state(false);
+  let desktopNotificationPopupsDraft = $state(true);
   let ringtoneDraft = $state<ReturnType<typeof ringtoneFromSetting>>('chime');
   let testingNotification = $state(false);
   let ttsEnabledDraft = $state(false);
@@ -190,6 +247,8 @@
       alwaysPlayAvatarsDraft !== savedAnimated.alwaysPlayAvatars ||
       browserNotificationsDraft !==
         browserNotificationsFromSettings(savedSettings.notification_settings) ||
+      desktopNotificationPopupsDraft !==
+        desktopNotificationPopupsFromSettings(savedSettings.notification_settings) ||
       ringtoneDraft !== ringtoneFromSetting(savedSettings.notification_settings?.call_ringtone) ||
       ttsEnabledDraft !== savedTts.enabled ||
       ttsPlaybackDraft !== savedTts.playback ||
@@ -306,6 +365,9 @@
         spoilerDraft = spoilerMode(loadedSettings.notification_settings);
         animatedMedia.apply(loadedSettings.notification_settings);
         browserNotificationsDraft = browserNotificationsFromSettings(
+          loadedSettings.notification_settings
+        );
+        desktopNotificationPopupsDraft = desktopNotificationPopupsFromSettings(
           loadedSettings.notification_settings
         );
         ringtoneDraft = ringtoneFromSetting(loadedSettings.notification_settings?.call_ringtone);
@@ -429,6 +491,7 @@
             show_spoilers: spoilerDraft === 'always',
             show_moderated_spoilers: spoilerDraft === 'moderated',
             browser_notifications: browserNotificationsDraft,
+            desktop_notification_popups: desktopNotificationPopupsDraft,
             call_ringtone: ringtoneDraft,
             tts_enabled: ttsEnabledDraft,
             tts_playback: ttsPlaybackDraft,
@@ -476,6 +539,9 @@
           spoilerDraft = spoilerMode(savedSettings.notification_settings);
           animatedMedia.apply(updated.notification_settings);
           browserNotificationsDraft = browserNotificationsFromSettings(
+            updated.notification_settings
+          );
+          desktopNotificationPopupsDraft = desktopNotificationPopupsFromSettings(
             updated.notification_settings
           );
           ringtoneDraft = ringtoneFromSetting(updated.notification_settings?.call_ringtone);
@@ -630,6 +696,9 @@
       browserNotificationsDraft = browserNotificationsFromSettings(
         savedSettings.notification_settings
       );
+      desktopNotificationPopupsDraft = desktopNotificationPopupsFromSettings(
+        savedSettings.notification_settings
+      );
       ringtoneDraft = ringtoneFromSetting(savedSettings.notification_settings?.call_ringtone);
       const savedTts = ttsPreferencesFromSettings(savedSettings.notification_settings);
       ttsEnabledDraft = savedTts.enabled;
@@ -658,6 +727,7 @@
       !isNativeDesktop() ||
       !developerModeDraft ||
       !browserNotificationsDraft ||
+      !desktopNotificationPopupsDraft ||
       testingNotification
     )
       return;
@@ -817,99 +887,111 @@
   }
 
   async function uploadAsset(kind: 'avatar' | 'banner', file: File, crop?: NormalizedCrop) {
-    const controller = routeController;
-    if (busy || !loaded || !controller) return;
+    if (!loaded || !profile) return;
+    const key = userAssetKey(profile, kind);
+    if (mediaUploads.isActive(key)) return;
     const generation = lifecycle;
-    beginAction();
-    assetProgress = 0;
-    assetStage = 'uploading';
-    notice = `Preparing ${kind}…`;
-    try {
-      const prepared = await prepareImageForUpload(file, {
-        maxWidth: kind === 'avatar' ? 512 : 1920,
-        maxHeight: kind === 'avatar' ? 512 : 1080,
-        crop,
-        cropAnimatedGif: kind === 'avatar'
-      });
-      if (crop && (crop.width < 1 || crop.height < 1) && !prepared.cropApplied) {
-        throw new Error($t('avatar_crop_error'));
-      }
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      if (!['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(prepared.contentType)) {
-        throw new Error($t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205'));
-      }
-      notice = `Uploading ${kind}…`;
-      const ticket = await api<UploadTicket>(`/users/@me/assets/${kind}`, {
-        method: 'POST',
-        signal: controller.signal,
-        body: JSON.stringify({
-          filename: prepared.file.name || `${kind}.png`,
-          content_type: prepared.contentType,
-          size: prepared.file.size
-        })
-      });
-      await uploadObject(
-        ticket,
-        prepared.file,
-        (progress) => {
-          if (generation === lifecycle) assetProgress = progress;
-        },
-        controller.signal
-      );
-      assetProgress = 100;
-      assetStage = 'processing';
-      notice = `Scanning and optimizing ${kind}…`;
-      await api(`/users/@me/assets/${kind}`, {
-        method: 'PUT',
-        signal: controller.signal,
-        body: JSON.stringify({ attachment_id: ticket.id })
-      });
-      const maxAttempts = prepared.animated ? 90 : 45;
-      for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
-        const attachment = await api<{ scan_status: string }>(`/attachments/${ticket.id}`, {
-          signal: controller.signal
+    const label = kind === 'avatar' ? 'Avatar' : 'Banner';
+    error = '';
+    notice = '';
+    const initialPreview = URL.createObjectURL(file);
+    void mediaUploads.start({
+      key,
+      label,
+      previewUrl: initialPreview,
+      formatError: (caught) => {
+        const message = userErrorMessage(caught, $t('ui_could_not_update_media_94de5bae'));
+        if (generation === lifecycle) error = message;
+        return message;
+      },
+      run: async (controls) => {
+        const prepared = await prepareImageForUpload(file, {
+          maxWidth: kind === 'avatar' ? 512 : 1920,
+          maxHeight: kind === 'avatar' ? 512 : 1080,
+          crop,
+          cropAnimatedGif: kind === 'avatar'
         });
-        if (attachment.scan_status === 'clean') {
-          await api(`/users/@me/assets/${kind}`, {
-            method: 'PUT',
-            signal: controller.signal,
-            body: JSON.stringify({ attachment_id: ticket.id })
-          });
-          const updatedProfile = await api<UserProfile>('/users/@me', {
-            signal: controller.signal
-          });
-          if (controller.signal.aborted || generation !== lifecycle) return;
-          profile = updatedProfile;
-          notice = `${kind === 'avatar' ? 'Avatar' : 'Banner'} updated.`;
-          return;
+        if (crop && (crop.width < 1 || crop.height < 1) && !prepared.cropApplied) {
+          throw new Error($t('avatar_crop_error'));
         }
         if (
-          attachment.scan_status === 'rejected' ||
-          attachment.scan_status === 'infected' ||
-          attachment.scan_status === 'failed'
+          !['image/png', 'image/jpeg', 'image/gif', 'image/webp'].includes(prepared.contentType)
         ) {
-          throw new Error($t('ui_the_image_did_not_pass_media_processing_31c2350e'));
+          throw new Error($t('ui_choose_a_png_jpeg_gif_or_webp_image_4cef2205'));
         }
-        await cancelableDelay(1000, controller.signal);
+        if (prepared.cropApplied) {
+          controls.setPreview(URL.createObjectURL(prepared.file));
+        }
+        controls.setStage('uploading');
+        const ticket = await api<UploadTicket>(`/users/@me/assets/${kind}`, {
+          method: 'POST',
+          signal: controls.signal,
+          body: JSON.stringify({
+            filename: prepared.file.name || `${kind}.png`,
+            content_type: prepared.contentType,
+            size: prepared.file.size
+          })
+        });
+        await uploadObject(
+          ticket,
+          prepared.file,
+          (progress) => controls.setUploadProgress(progress),
+          controls.signal
+        );
+        controls.setScanProgress(0, prepared.animated ? 90 : 45);
+        await api(`/users/@me/assets/${kind}`, {
+          method: 'PUT',
+          signal: controls.signal,
+          body: JSON.stringify({ attachment_id: ticket.id })
+        });
+        const maxAttempts = prepared.animated ? 90 : 45;
+        for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+          controls.setScanProgress(attempt + 1, maxAttempts);
+          const attachment = await api<{ scan_status: string }>(`/attachments/${ticket.id}`, {
+            signal: controls.signal
+          });
+          if (attachment.scan_status === 'clean') {
+            controls.setStage('finalizing');
+            await api(`/users/@me/assets/${kind}`, {
+              method: 'PUT',
+              signal: controls.signal,
+              body: JSON.stringify({ attachment_id: ticket.id })
+            });
+            const updatedProfile = await api<UserProfile>('/users/@me', {
+              signal: controls.signal
+            });
+            chatEntities.applyUserProfile(updatedProfile);
+            if (generation === lifecycle) profile = updatedProfile;
+            return `${label} updated.`;
+          }
+          if (
+            attachment.scan_status === 'rejected' ||
+            attachment.scan_status === 'infected' ||
+            attachment.scan_status === 'failed'
+          ) {
+            throw new Error($t('ui_the_image_did_not_pass_media_processing_31c2350e'));
+          }
+          await cancelableDelay(1000, controls.signal);
+        }
+        throw new Error($t('ui_media_processing_is_taking_longer_than_expect_44788698'));
       }
-      throw new Error($t('ui_media_processing_is_taking_longer_than_expect_44788698'));
-    } catch (caught) {
-      if (controller.signal.aborted || generation !== lifecycle) return;
-      actionError(caught, $t('ui_could_not_update_media_94de5bae'));
-    } finally {
-      if (generation === lifecycle) {
-        busy = false;
-        assetProgress = 0;
-        assetStage = null;
-      }
-    }
+    });
   }
 
   async function removeAsset(kind: 'avatar' | 'banner') {
     const controller = routeController;
     if (busy || !loaded || !controller) return;
     const label = kind === 'avatar' ? 'avatar' : 'banner';
-    if (!window.confirm(`Remove your ${label}? You can upload a new one at any time.`)) return;
+    if (
+      !(await confirmDialog({
+        title: `Remove ${label}`,
+        message: `Remove your ${label}? You can upload a new one at any time.`,
+        confirmLabel: 'Remove',
+        danger: true
+      }))
+    )
+      return;
+    if (busy || !loaded || controller.signal.aborted) return;
     const generation = lifecycle;
     beginAction();
     try {
@@ -972,7 +1054,9 @@
     </a>
     <div class="settings-account-mini">
       <span class="avatar avatar-small">
-        {#if profile?.avatar_hash}
+        {#if profileAvatarPreview}
+          <img src={profileAvatarPreview} alt="" />
+        {:else if profile?.avatar_hash}
           <img src={assetUrl(profile.avatar_hash, 'thumbnail_128')} alt="" />
         {:else}
           {profile?.username.slice(0, 1).toUpperCase() ?? 'K'}
@@ -1096,18 +1180,21 @@
         <div class="profile-layout">
           <div class="profile-card">
             <div class="profile-banner">
-              {#if profile?.banner_hash}<img
+              {#if profileBannerPreview}<img
+                  src={profileBannerPreview}
+                  alt=""
+                />{:else if profile?.banner_hash}<img
                   src={assetUrl(profile.banner_hash, 'original')}
                   alt=""
                 />{:else}<span aria-hidden="true"></span>{/if}
               <button
                 type="button"
                 class="profile-banner-trigger"
-                disabled={busy || !loaded}
+                disabled={busy || bannerUploading || !loaded}
                 aria-label={$t('ui_change_banner_6ca19843')}
                 title={$t('ui_change_banner_6ca19843')}
                 onclick={() => {
-                  if (!busy && loaded) bannerInput?.click();
+                  if (!busy && !bannerUploading && loaded) bannerInput?.click();
                 }}
               >
                 <span class="profile-media-overlay" aria-hidden="true">
@@ -1126,9 +1213,9 @@
                     custom_status_expires_at: null
                   }}
                   presence={presenceControl.state?.effective_status ?? 'online'}
-                  disabled={busy || !loaded}
+                  disabled={busy || avatarUploading || !loaded}
                   onEditAvatar={() => {
-                    if (!busy && loaded) avatarInput?.click();
+                    if (!busy && !avatarUploading && loaded) avatarInput?.click();
                   }}
                 />{/if}
             </div>
@@ -1140,10 +1227,10 @@
                   class="visually-hidden"
                   type="file"
                   accept="image/png,image/jpeg,image/gif,image/webp"
-                  disabled={busy || !loaded}
+                  disabled={busy || avatarUploading || !loaded}
                   onchange={(event) => {
                     const file = event.currentTarget.files?.[0];
-                    if (file && !busy && loaded) avatarFile = file;
+                    if (file && !busy && !avatarUploading && loaded) avatarFile = file;
                     event.currentTarget.value = '';
                   }}
                 />
@@ -1152,7 +1239,7 @@
                 <button
                   class="secondary-button"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || avatarUploading}
                   onclick={() => void removeAsset('avatar')}
                 >
                   <Icon name="trash" size={16} />{$t('ui_remove_avatar_5ae2a862')}
@@ -1165,10 +1252,11 @@
                   class="visually-hidden"
                   type="file"
                   accept="image/png,image/jpeg,image/gif,image/webp"
-                  disabled={busy || !loaded}
+                  disabled={busy || bannerUploading || !loaded}
                   onchange={(event) => {
                     const file = event.currentTarget.files?.[0];
-                    if (file && !busy && loaded) void uploadAsset('banner', file);
+                    if (file && !busy && !bannerUploading && loaded)
+                      void uploadAsset('banner', file);
                     event.currentTarget.value = '';
                   }}
                 />
@@ -1177,27 +1265,29 @@
                 <button
                   class="secondary-button"
                   type="button"
-                  disabled={busy}
+                  disabled={busy || bannerUploading}
                   onclick={() => void removeAsset('banner')}
                 >
                   <Icon name="trash" size={16} />{$t('ui_remove_banner_0f667465')}
                 </button>
               {/if}
             </div>
-            {#if busy && assetStage}
+            {#if activeProfileUploads.length > 0}
               <div class="upload-progress" aria-live="polite">
-                {#if assetStage === 'uploading'}
-                  <progress
-                    max="100"
-                    value={assetProgress}
-                    aria-label={`Profile image upload: ${assetProgress}%`}
-                  ></progress>
-                  <span>{assetProgress}%</span>
-                {:else}
-                  <progress aria-label={$t('ui_scanning_and_optimizing_profile_image_d6fefab1')}
-                  ></progress>
-                  <span>{$t('ui_processing_42074396')}</span>
-                {/if}
+                {#each activeProfileUploads as task (task.key)}
+                  <UploadProgress
+                    progress={task.progress}
+                    stage={task.stage}
+                    stageLabel={task.stage === 'preparing'
+                      ? `Preparing ${task.label.toLowerCase()}…`
+                      : task.stage === 'uploading'
+                        ? `Uploading ${task.label.toLowerCase()}…`
+                        : task.stage === 'scanning'
+                          ? `Scanning ${task.label.toLowerCase()}…`
+                          : `Applying ${task.label.toLowerCase()}…`}
+                    label={`${task.label} upload`}
+                  />
+                {/each}
               </div>
             {/if}
           </div>
@@ -1398,12 +1488,21 @@
               {$t('ui_notifications_are_blocked_in_your_browser_all_bfd725b6')}
             </p>
           {/if}
+          <label class="toggle-row">
+            <span>
+              <strong>{$t('settings_notification_popups')}</strong>
+              <small>{$t('settings_notification_popups_description')}</small>
+            </span>
+            <input type="checkbox" bind:checked={desktopNotificationPopupsDraft} disabled={busy} />
+          </label>
           {#if isNativeDesktop() && developerModeDraft}
             <div class="native-device-actions">
               <button
                 type="button"
                 class="secondary-button"
-                disabled={testingNotification || !browserNotificationsDraft}
+                disabled={testingNotification ||
+                  !browserNotificationsDraft ||
+                  !desktopNotificationPopupsDraft}
                 onclick={() => void testDesktopNotification()}
               >
                 {testingNotification

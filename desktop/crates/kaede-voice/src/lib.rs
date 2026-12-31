@@ -468,6 +468,9 @@ pub struct ScreenShareSettings {
     pub height: u32,
     pub frame_rate: u32,
     pub max_bitrate: u64,
+    /// When true, prefer keeping capture resolution crisp under load and reduce
+    /// frame rate first (used by detail-oriented profiles such as Sharp and Source).
+    pub preserve_resolution: bool,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -509,6 +512,7 @@ impl Default for ScreenShareSettings {
             height: 720,
             frame_rate: 30,
             max_bitrate: 2_500_000,
+            preserve_resolution: false,
         }
     }
 }
@@ -772,7 +776,7 @@ pub async fn join(
         elapsed_ms = started.elapsed().as_millis(),
         "voice join: room connected"
     );
-    let source = if grant.can_speak {
+    let microphone = if grant.can_speak {
         let source = NativeAudioSource::new(
             AudioSourceOptions::default(),
             VOICE_SAMPLE_RATE,
@@ -783,13 +787,16 @@ pub async fn join(
             "microphone",
             RtcAudioSource::Native(source.clone()),
         );
+        if initially_muted || initially_deafened {
+            track.mute();
+        }
         tracing::info!(
             elapsed_ms = started.elapsed().as_millis(),
             "voice join: microphone track ready, publishing"
         );
         room.local_participant()
             .publish_track(
-                LocalTrack::Audio(track),
+                LocalTrack::Audio(track.clone()),
                 TrackPublishOptions {
                     source: TrackSource::Microphone,
                     dtx: media.publish.opus_dtx,
@@ -803,7 +810,7 @@ pub async fn join(
                 },
             )
             .await?;
-        Some(source)
+        Some((source, track))
     } else {
         None
     };
@@ -828,7 +835,7 @@ pub async fn join(
         status_tx,
         capture,
         playback,
-        source,
+        microphone,
         grant.can_speak,
         grant.can_stream,
         grant.can_use_vad,
@@ -1215,6 +1222,17 @@ async fn swap_capture_device(
     }
 }
 
+fn sync_microphone_mute(track: Option<&LocalAudioTrack>, muted: bool) {
+    let Some(track) = track else { return };
+    if muted {
+        if !track.is_muted() {
+            track.mute();
+        }
+    } else if track.is_muted() {
+        track.unmute();
+    }
+}
+
 #[allow(
     clippy::fn_params_excessive_bools,
     clippy::too_many_arguments,
@@ -1227,7 +1245,7 @@ async fn run_room(
     status: watch::Sender<VoiceStatus>,
     mut capture: Option<NativeCapture>,
     playback: NativePlayback,
-    source: Option<NativeAudioSource>,
+    microphone: Option<(NativeAudioSource, LocalAudioTrack)>,
     can_speak: bool,
     can_stream: bool,
     can_use_vad: bool,
@@ -1246,6 +1264,8 @@ async fn run_room(
     video_degraded: Arc<AtomicBool>,
     restarting: Arc<AtomicBool>,
 ) {
+    let (source, mic_track) =
+        microphone.map_or((None, None), |(source, track)| (Some(source), Some(track)));
     let mut input_gate = capture.as_ref().map(|capture| capture.gate.clone());
     let mut input_mode = capture_settings.mode;
     let mut playback_sink = playback.sink();
@@ -1685,9 +1705,11 @@ async fn run_room(
                     }
                     Some(VoiceCommand::SetMuted(muted)) => {
                         explicitly_muted = muted;
+                        let effective_mute = explicitly_muted || deafened;
                         if let Some(capture) = capture.as_ref() {
-                            capture.gate.set_muted(explicitly_muted || deafened);
+                            capture.gate.set_muted(effective_mute);
                         }
+                        sync_microphone_mute(mic_track.as_ref(), effective_mute);
                         if muted {
                             deactivate_local_priority_speaker(
                                 &room,
@@ -1706,9 +1728,11 @@ async fn run_room(
                         }
                         // Match the familiar voice-client behavior: deafen also
                         // suppresses local publication while it is active.
+                        let effective_mute = explicitly_muted || deafened;
                         if let Some(capture) = capture.as_ref() {
-                            capture.gate.set_muted(explicitly_muted || deafened);
+                            capture.gate.set_muted(effective_mute);
                         }
+                        sync_microphone_mute(mic_track.as_ref(), effective_mute);
                         if next_deafened {
                             deactivate_local_priority_speaker(
                                 &room,
@@ -2201,6 +2225,7 @@ async fn run_room(
                                         capture.gate.set_muted(true);
                                         capture.gate.set_push_to_talk(false);
                                     }
+                                    sync_microphone_mute(mic_track.as_ref(), true);
                                     deactivate_local_priority_speaker(
                                         &room,
                                         capture.as_ref(),
@@ -2571,10 +2596,10 @@ struct PerformanceReport {
     software_variants: Vec<String>,
 }
 
-/// Text shares (<= 15 fps profiles) keep pixels until the lowest budget and
-/// surrender frames instead; motion shares and cameras trade pixels first.
+/// Detail/text shares keep pixels until the lowest budget and surrender frames
+/// instead; motion shares and cameras trade pixels first.
 fn adapted_screen_settings(settings: ScreenShareSettings, level: u32) -> ScreenShareSettings {
-    if settings.frame_rate <= 15 {
+    if settings.preserve_resolution || settings.frame_rate <= 15 {
         let halve = u32::from(level >= 3);
         return ScreenShareSettings {
             width: (settings.width >> halve).max(640),
@@ -3023,7 +3048,9 @@ fn change_video_codec(
             } else {
                 livekit::webrtc::rtp_sender::VideoEncoderBackend::Auto
             },
-            simulcast: compatible && codec != VideoCodec::VP9,
+            // Hardware probes only validate a single stream (and MediaFoundation rejects
+            // simulcast), so only enable simulcast on the non-hardware compatible path.
+            simulcast: compatible && !hardware && codec != VideoCodec::VP9,
             scalability_mode: mode.map(str::to_owned),
             ..video_publish_options(encrypted, encoding.clone())
         };
@@ -3643,6 +3670,19 @@ fn preview_dimensions(width: u32, height: u32) -> (u32, u32) {
     bounded_dimensions(width, height, max_width, max_height)
 }
 
+fn preview_dimensions_for_source(source: VideoFrameSource, width: u32, height: u32) -> (u32, u32) {
+    if source == VideoFrameSource::LocalScreen {
+        let (max_width, max_height) = if width >= height {
+            (1920, 1080)
+        } else {
+            (1080, 1920)
+        };
+        bounded_dimensions(width, height, max_width, max_height)
+    } else {
+        preview_dimensions(width, height)
+    }
+}
+
 struct LocalVideoPreview {
     reader: JoinHandle<()>,
     source: VideoFrameSource,
@@ -3672,8 +3712,11 @@ impl LocalVideoPreview {
                 if !*visible.borrow() {
                     continue;
                 }
-                let (width, height) =
-                    preview_dimensions(frame.buffer.width(), frame.buffer.height());
+                let (width, height) = preview_dimensions_for_source(
+                    source,
+                    frame.buffer.width(),
+                    frame.buffer.height(),
+                );
                 let scaled = frame
                     .buffer
                     .to_i420()
@@ -4054,37 +4097,36 @@ pub fn screen_source_thumbnail(source_id: &str) -> Option<ScreenThumbnail> {
             let Ok(height) = u32::try_from(frame.height()) else {
                 return;
             };
-            let (preview_width, preview_height) = bounded_dimensions(width, height, 384, 216);
-            let width_usize = usize::try_from(width).unwrap_or(0);
-            let height_usize = usize::try_from(height).unwrap_or(0);
-            let preview_width_usize = usize::try_from(preview_width).unwrap_or(0);
-            let preview_height_usize = usize::try_from(preview_height).unwrap_or(0);
-            let stride = frame.stride() as usize;
-            if width_usize == 0
-                || height_usize == 0
-                || preview_width_usize == 0
-                || preview_height_usize == 0
-                || stride < width_usize.saturating_mul(4)
-                || frame.data().len() < stride.saturating_mul(height_usize)
-            {
+            let Ok(stride) = usize::try_from(frame.stride()) else {
                 return;
-            }
-            let mut rgba = vec![0_u8; preview_width_usize * preview_height_usize * 4];
-            for target_y in 0..preview_height_usize {
-                let source_y = target_y * height_usize / preview_height_usize;
-                for target_x in 0..preview_width_usize {
-                    let source_x = target_x * width_usize / preview_width_usize;
-                    let source_offset = source_y * stride + source_x * 4;
-                    let target_offset = (target_y * preview_width_usize + target_x) * 4;
-                    rgba[target_offset] = frame.data()[source_offset + 2];
-                    rgba[target_offset + 1] = frame.data()[source_offset + 1];
-                    rgba[target_offset + 2] = frame.data()[source_offset];
-                    rgba[target_offset + 3] = 255;
-                }
-            }
+            };
+            let (max_width, max_height) = if width >= height {
+                (640, 360)
+            } else {
+                (360, 640)
+            };
+            let Some(scaled) = prepare_packed_screen_frame(
+                PackedFrame {
+                    width,
+                    height,
+                    stride,
+                    format: PackedPixelFormat::Bgra,
+                    data: frame.data(),
+                },
+                ScreenShareSettings {
+                    width: max_width,
+                    height: max_height,
+                    ..ScreenShareSettings::default()
+                },
+            ) else {
+                return;
+            };
+            let Some(rgba) = frame_rgba(&scaled) else {
+                return;
+            };
             let _ = sender.try_send(ScreenThumbnail {
-                width: preview_width,
-                height: preview_height,
+                width: scaled.width(),
+                height: scaled.height(),
                 rgba,
             });
         });
@@ -4645,7 +4687,7 @@ fn run_screen_capture(
                     adapted_frame_rate(
                         settings.frame_rate,
                         capture_level.load(Ordering::Acquire),
-                        settings.frame_rate <= 15,
+                        settings.preserve_resolution || settings.frame_rate <= 15,
                     )
                     .max(1),
                 ),
@@ -5546,6 +5588,21 @@ mod tests {
         assert_eq!(super::adapted_frame_rate(15, 2, true), 6);
         assert_eq!(super::adapted_frame_rate(15, 3, true), 5);
         assert_eq!(super::adapted_frame_rate(10, 3, false), 10);
+
+        let sharp = super::ScreenShareSettings {
+            width: 1920,
+            height: 1080,
+            frame_rate: 30,
+            max_bitrate: 4_500_000,
+            preserve_resolution: true,
+            ..super::ScreenShareSettings::default()
+        };
+        assert_eq!(super::adapted_screen_settings(sharp, 1).width, 1920);
+        assert_eq!(super::adapted_screen_settings(sharp, 2).height, 1080);
+        assert_eq!(super::adapted_screen_settings(sharp, 3).width, 960);
+
+        let smooth = super::ScreenShareSettings::default();
+        assert_eq!(super::adapted_screen_settings(smooth, 1).width, 1024);
     }
 
     #[test]
@@ -6163,6 +6220,22 @@ mod tests {
         assert_eq!(super::preview_dimensions(2560, 1440), (960, 540));
         assert_eq!(super::preview_dimensions(1440, 2560), (540, 960));
         assert_eq!(super::preview_dimensions(1600, 1200), (720, 540));
+        assert_eq!(
+            super::preview_dimensions_for_source(super::VideoFrameSource::LocalScreen, 2560, 1440),
+            (1920, 1080)
+        );
+        assert_eq!(
+            super::preview_dimensions_for_source(super::VideoFrameSource::LocalScreen, 1920, 1080),
+            (1920, 1080)
+        );
+        assert_eq!(
+            super::preview_dimensions_for_source(super::VideoFrameSource::LocalScreen, 1440, 2560),
+            (1080, 1920)
+        );
+        assert_eq!(
+            super::preview_dimensions_for_source(super::VideoFrameSource::LocalCamera, 2560, 1440),
+            (960, 540)
+        );
     }
 
     #[cfg(target_os = "linux")]

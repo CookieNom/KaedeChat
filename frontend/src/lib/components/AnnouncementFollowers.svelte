@@ -1,5 +1,6 @@
 <script lang="ts">
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { userErrorMessage } from '$lib/api/client';
   import {
@@ -123,7 +124,16 @@
   async function removeFollow(follow: AnnouncementFollow) {
     if (busyFollowId || !canDeleteAnnouncementFollow(follow, guilds)) return;
     const label = targetLabel(follow);
-    if (!window.confirm(`Stop publishing new announcements to ${label}?`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Remove follower',
+        message: `Stop publishing new announcements to ${label}?`,
+        confirmLabel: 'Stop publishing',
+        danger: true
+      }))
+    )
+      return;
+    if (busyFollowId || !canDeleteAnnouncementFollow(follow, guilds)) return;
     busyFollowId = follow.ref;
     error = '';
     notice = '';

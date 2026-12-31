@@ -85,6 +85,15 @@ let hooks: WebhookSummary[];
 let component: ReturnType<typeof mount> | undefined;
 const button = (label: string, within: ParentNode = document) =>
   Array.from(within.querySelectorAll('button')).find((b) => b.textContent?.trim() === label)!;
+async function confirmAction(label: string) {
+  const dialog = await vi.waitFor(() => {
+    const open = document.querySelector<HTMLDialogElement>('dialog.kaede-action-dialog[open]');
+    expect(open).not.toBeNull();
+    return open!;
+  });
+  button(label, dialog).click();
+}
+
 async function render() {
   component = mount(Integrations, { target: document.body });
   flushSync();
@@ -93,10 +102,6 @@ async function render() {
 }
 beforeEach(() => {
   hooks = [];
-  vi.stubGlobal(
-    'confirm',
-    vi.fn(() => true)
-  );
   vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue();
   network.api.mockReset().mockImplementation(async (path: string, options: RequestInit = {}) => {
     const method = options.method ?? 'GET';
@@ -136,7 +141,6 @@ afterEach(async () => {
   document.body.replaceChildren();
   chatEntities.clearSession();
   vi.restoreAllMocks();
-  vi.unstubAllGlobals();
 });
 describe('server integrations', () => {
   it('does not claim there are no bots when the list request fails', async () => {
@@ -170,6 +174,7 @@ describe('server integrations', () => {
     expect(button('Create webhook').disabled).toBe(true);
     expect(button('Follow')).toBeDefined();
     button('Remove bot').click();
+    await confirmAction('Remove');
     await vi.waitFor(() =>
       expect(document.body.textContent).toContain('No bots or apps installed')
     );
@@ -246,6 +251,7 @@ describe('server integrations', () => {
     );
     await vi.waitFor(() => expect(button('Rotate token', list).disabled).toBe(false));
     button('Rotate token', list).click();
+    await confirmAction('Rotate token');
     await vi.waitFor(() => expect(document.body.textContent).toContain('kwh_rotated'));
     button('Copy webhook URL', list).click();
     expect(navigator.clipboard.writeText).toHaveBeenLastCalledWith(
@@ -253,6 +259,7 @@ describe('server integrations', () => {
     );
     await vi.waitFor(() => expect(button('Delete', list).disabled).toBe(false));
     button('Delete', list).click();
+    await confirmAction('Delete webhook');
     await vi.waitFor(() => expect(list.querySelector('article')).toBeNull());
     expect(network.api).toHaveBeenCalledWith(hookPath, { method: 'DELETE' });
   });

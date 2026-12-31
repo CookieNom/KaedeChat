@@ -107,6 +107,8 @@ export interface Channel {
   e2ee_required?: boolean;
   default_thread_encryption_mode?: 'plaintext' | 'e2ee';
   member?: ThreadMember | null;
+  starter_message_id?: string | null;
+  starter_message_domain?: string | null;
   starter_message?: Message | null;
   last_message?: Message | null;
   pinned?: boolean;

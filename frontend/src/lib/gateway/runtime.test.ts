@@ -23,7 +23,11 @@ vi.mock('./client', () => ({
     rememberPresence() {}
   }
 }));
-import { authenticatedGateway } from './runtime.svelte';
+import {
+  authenticatedGateway,
+  clearDetachedHistoryChannel,
+  setDetachedHistoryChannel
+} from './runtime.svelte';
 
 const message: Message = {
   id: '12',
@@ -442,4 +446,26 @@ it('updates unread state without showing a metadata checkpoint as a message', ()
     last_message_id: message.id,
     unread: true
   });
+});
+
+it('does not insert live plaintext messages into a channel viewing an older history window', () => {
+  const channelKey = `${message.channel_id}@${message.channel_domain}`;
+  const older: Message = { ...message, id: '10', client_nonce: null };
+  const liveGap: Message = { ...message, id: '81', client_nonce: null };
+  const liveAfterClear: Message = { ...message, id: '82', client_nonce: null };
+  chatEntities.messages.upsert(older);
+  setDetachedHistoryChannel(channelKey);
+  try {
+    dispatch(liveGap);
+    expect(chatEntities.messages.get('81@chat.example')).toBeUndefined();
+    expect(chatEntities.messages.values).toEqual([older]);
+    clearDetachedHistoryChannel('other@chat.example');
+    dispatch({ ...message, id: '83', client_nonce: null });
+    expect(chatEntities.messages.get('83@chat.example')).toBeUndefined();
+    clearDetachedHistoryChannel(channelKey);
+    dispatch(liveAfterClear);
+    expect(chatEntities.messages.get('82@chat.example')).toEqual(liveAfterClear);
+  } finally {
+    clearDetachedHistoryChannel(channelKey);
+  }
 });

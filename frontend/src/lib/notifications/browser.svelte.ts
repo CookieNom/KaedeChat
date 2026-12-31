@@ -152,6 +152,10 @@ export function browserNotificationsConfigured(settings: Record<string, unknown>
   return typeof settings.browser_notifications === 'boolean';
 }
 
+export function desktopNotificationPopupsFromSettings(settings: Record<string, unknown>): boolean {
+  return settings.desktop_notification_popups !== false;
+}
+
 export function resolveNotificationPresence(
   storedPreference: string | null,
   projectedPresence: PresenceStatus
@@ -216,6 +220,7 @@ export function notificationAuthorName(author: UserSummary | null | undefined): 
 export class BrowserNotifications {
   enabled = $state(false);
   configured = $state(false);
+  popupsEnabled = $state(true);
   ringtone = $state<ReturnType<typeof ringtoneFromSetting>>('chime');
   permission = $state<NotificationPermission>('default');
   permissionError = $state('');
@@ -233,6 +238,8 @@ export class BrowserNotifications {
   #dismissedPrompts = new SvelteSet<string>();
   #healthIssues = new SvelteMap<string, string>();
   #generation = 0;
+  #onHealthRecoveryNeeded: (() => void) | null = null;
+  #lastRecoveryTriggerAt = 0;
 
   get supported(): boolean {
     return isNativeDesktop() || (typeof window !== 'undefined' && 'Notification' in window);
@@ -246,6 +253,7 @@ export class BrowserNotifications {
     this.ringtone = ringtoneFromSetting(settings.call_ringtone);
     this.configured = browserNotificationsConfigured(settings);
     this.enabled = browserNotificationsFromSettings(settings);
+    this.popupsEnabled = desktopNotificationPopupsFromSettings(settings);
     this.#settingsLoaded = true;
     this.clearHealthIssue('settings');
     this.refreshPermission();
@@ -478,6 +486,7 @@ export class BrowserNotifications {
     this.#clearMuteExpiryTimer();
     this.enabled = false;
     this.configured = false;
+    this.popupsEnabled = true;
     this.promptHandled = false;
     this.#settingsLoaded = false;
     this.#guildPreferencesLoaded = false;
@@ -487,6 +496,7 @@ export class BrowserNotifications {
     this.#deliveryFailures.clear();
     this.#healthIssues.clear();
     this.dismissedHealthMessage = '';
+    this.#lastRecoveryTriggerAt = 0;
     this.#syncHealth();
   }
 
@@ -601,11 +611,54 @@ export class BrowserNotifications {
       }
       return;
     }
+    if (this.#settingsLoaded && (!this.enabled || !this.popupsEnabled)) {
+      return;
+    }
+    if (((message.flags ?? 0) & MESSAGE_FLAG_SUPPRESS_NOTIFICATIONS) !== 0) {
+      return;
+    }
+    const currentUser = chatEntities.currentUser;
+    if (
+      currentUser &&
+      message.author_id === currentUser.id &&
+      message.author_domain === currentUser.origin_domain
+    ) {
+      return;
+    }
     if (!this.#settingsLoaded || !this.#guildPreferencesLoaded) {
+      if (this.#healthIssues.has('settings') || this.#healthIssues.has('guild-preferences')) {
+        this.#triggerHealthRecovery();
+      }
       this.#queuePending(message);
       return;
     }
     void this.#attemptDelivery(message, this.#generation);
+  }
+
+  hasHealthIssue(key: 'settings' | 'guild-preferences'): boolean {
+    return this.#healthIssues.has(key);
+  }
+
+  setHealthRecoveryHandler(handler: (() => void) | null): void {
+    this.#onHealthRecoveryNeeded = handler;
+  }
+
+  handleAppActive(): void {
+    if (document.visibilityState !== 'visible' || !document.hasFocus()) return;
+    if (!this.#pendingMessages.size && !this.#deliveryFailures.size) return;
+    this.#pendingMessages.clear();
+    this.#deliveryFailures.clear();
+    this.#healthIssues.delete('delivery');
+    this.#healthIssues.delete('entities');
+    this.#syncHealth();
+  }
+
+  #triggerHealthRecovery(): void {
+    if (!this.#onHealthRecoveryNeeded) return;
+    const now = Date.now();
+    if (now - this.#lastRecoveryTriggerAt < 5_000) return;
+    this.#lastRecoveryTriggerAt = now;
+    this.#onHealthRecoveryNeeded();
   }
 
   reportHealthIssue(key: 'settings' | 'guild-preferences', message: string): void {
@@ -654,7 +707,7 @@ export class BrowserNotifications {
   }
 
   async #deliver(message: Message, generation: number): Promise<boolean> {
-    if (!this.enabled) return true;
+    if (!this.enabled || !this.popupsEnabled) return true;
     if (!this.supported) {
       this.#deliveryFailed(
         message,
@@ -683,14 +736,16 @@ export class BrowserNotifications {
       return false;
     }
     const channelRef = `${message.channel_id}@${message.channel_domain}`;
-    let channel = chatEntities.channels.get(channelRef);
+    let channel: Channel | null | undefined = chatEntities.channels.get(channelRef);
     if (!channel) {
       try {
-        channel = await fetchChannel(channelRef);
+        channel = await this.#fetchChannelWithRetry(channelRef, generation);
+        if (!channel) return true;
         if (generation !== this.#generation) return true;
         chatEntities.channels.upsert(channel);
       } catch (caught) {
         if (generation !== this.#generation) return true;
+        if (document.visibilityState === 'visible' && document.hasFocus()) return true;
         this.#deliveryFailed(
           message,
           userErrorMessage(
@@ -702,7 +757,7 @@ export class BrowserNotifications {
       }
       if (document.visibilityState === 'visible' && document.hasFocus()) return true;
     }
-    if (!this.enabled) return true;
+    if (!this.enabled || !this.popupsEnabled) return true;
     this.#healthIssues.delete('entities');
     if (!this.#allowsNotification(message, currentUser, channel)) return true;
     const isDirectMessage = channel.guild_id === null;
@@ -771,6 +826,33 @@ export class BrowserNotifications {
       return false;
     }
     return true;
+  }
+
+  async #fetchChannelWithRetry(channelRef: string, generation: number): Promise<Channel | null> {
+    try {
+      return await fetchChannel(channelRef);
+    } catch (caught) {
+      if (generation !== this.#generation) return null;
+      if (document.visibilityState === 'visible' && document.hasFocus()) return null;
+      if (!this.#isTransientFetchError(caught)) throw caught;
+      await new Promise((resolve) => setTimeout(resolve, 400));
+      if (generation !== this.#generation) return null;
+      if (document.visibilityState === 'visible' && document.hasFocus()) return null;
+      return fetchChannel(channelRef);
+    }
+  }
+
+  #isTransientFetchError(caught: unknown): boolean {
+    if (
+      caught &&
+      typeof caught === 'object' &&
+      'status' in caught &&
+      typeof (caught as { status?: unknown }).status === 'number'
+    ) {
+      const status = (caught as { status: number }).status;
+      return status === 0 || status === 502 || status === 503 || status === 504;
+    }
+    return caught instanceof TypeError;
   }
 
   #deliveryFailed(message: Message, detail: string): void {

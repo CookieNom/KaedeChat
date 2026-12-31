@@ -1012,3 +1012,151 @@ async def test_late_gone_reply_does_not_disable_reenrolled_device(postgres_schem
     async with sessions() as db:
         assert await db.scalar(select(PushDevice.enabled))
         assert await db.get(PushWakeOutbox, "request") is None
+
+
+@pytest.mark.asyncio
+async def test_redeem_wake_allows_small_clock_skew_and_rejects_expired_or_far_future(
+    monkeypatch,
+) -> None:
+    import time
+
+    from app.push.relay import (
+        PUSH_WAKE_CLOCK_SKEW_SECONDS,
+        PUSH_WAKE_TTL_SECONDS,
+        encrypt_wake_secret,
+    )
+
+    fixed_now = 1_800_000_000
+    monkeypatch.setattr(time, "time", lambda: fixed_now)
+    monkeypatch.setattr(push_api, "federation_client_ip", lambda _req, _settings: "127.0.0.1")
+    monkeypatch.setattr(push_api, "_push_relay_rate_limit", AsyncMock())
+
+    settings = SimpleNamespace(secret_key_bytes=b"s" * 32)
+    wake_secret = "A" * 43
+    route_id = "r" * 43
+    delivery_id = "d" * 43
+    device_id = uuid4()
+    recipient = SimpleNamespace(id=123, origin_domain="home.example")
+    redis = MemoryRedis()
+
+    def make_body(token: str, expires_at: int) -> PushNotificationWakeRedeem:
+        return PushNotificationWakeRedeem(
+            installation_id=device_id,
+            version=2,
+            route_id=route_id,
+            event_token=token,
+            delivery_id=delivery_id,
+            expires_at=expires_at,
+            wake_mac=wake_mac(
+                wake_secret,
+                route_id=route_id,
+                event_token=token,
+                delivery_id=delivery_id,
+                expires_at=expires_at,
+            ),
+        )
+
+    device = SimpleNamespace(
+        id=str(device_id),
+        session_id="current-session",
+        enabled=True,
+        relay_route_id=route_id,
+        relay_wake_secret_encrypted=encrypt_wake_secret(wake_secret, settings),  # type: ignore[arg-type]
+        relay_voip_route_id=None,
+        relay_voip_wake_secret_encrypted=None,
+    )
+    session = SimpleNamespace(
+        scalar=AsyncMock(return_value=device),
+        get=AsyncMock(
+            side_effect=lambda model, _key: (
+                recipient if model is User else SimpleNamespace(notification_settings={})
+            )
+        ),
+    )
+
+    # Within clock-skew grace window: succeeds.
+    grace_token = await issue_push_sync(
+        redis,  # type: ignore[arg-type]
+        PushSyncEvent(
+            session_id="current-session",
+            device_id=str(device_id),
+            user_id=recipient.id,
+            user_domain=recipient.origin_domain,
+            message_id=789,
+            message_domain=recipient.origin_domain,
+            kind="moderation",
+            title="Account notice",
+            body="Check your account.",
+            event_ref="mod:789",
+        ),
+    )
+    response = await push_api.redeem_push_notification_with_wake(
+        make_body(grace_token, fixed_now + PUSH_WAKE_TTL_SECONDS + 30),
+        SimpleNamespace(),  # type: ignore[arg-type]
+        session,  # type: ignore[arg-type]
+        redis,  # type: ignore[arg-type]
+        settings,  # type: ignore[arg-type]
+    )
+    assert response.title == "Account notice"
+    assert response.body == "Check your account."
+
+    # Authenticated retry after single-use event token claim returns cached preview.
+    retried = await push_api.redeem_push_notification_with_wake(
+        make_body(grace_token, fixed_now + PUSH_WAKE_TTL_SECONDS + 30),
+        SimpleNamespace(),  # type: ignore[arg-type]
+        session,  # type: ignore[arg-type]
+        redis,  # type: ignore[arg-type]
+        settings,  # type: ignore[arg-type]
+    )
+    assert retried == response
+
+    # Retry with wrong MAC fails with 404 without returning cached receipt.
+    wrong_mac_body = make_body(grace_token, fixed_now + PUSH_WAKE_TTL_SECONDS + 30).model_copy(
+        update={"wake_mac": "B" * 43}
+    )
+    with pytest.raises(HTTPException) as bad_mac_exc:
+        await push_api.redeem_push_notification_with_wake(
+            wrong_mac_body,
+            SimpleNamespace(),  # type: ignore[arg-type]
+            session,  # type: ignore[arg-type]
+            redis,  # type: ignore[arg-type]
+            settings,  # type: ignore[arg-type]
+        )
+    assert bad_mac_exc.value.status_code == 404
+
+    # Retry with wrong device fails with 404 without returning cached receipt.
+    wrong_device_session = SimpleNamespace(scalar=AsyncMock(return_value=None))
+    with pytest.raises(HTTPException) as bad_device_exc:
+        await push_api.redeem_push_notification_with_wake(
+            make_body(grace_token, fixed_now + PUSH_WAKE_TTL_SECONDS + 30),
+            SimpleNamespace(),  # type: ignore[arg-type]
+            wrong_device_session,  # type: ignore[arg-type]
+            redis,  # type: ignore[arg-type]
+            settings,  # type: ignore[arg-type]
+        )
+    assert bad_device_exc.value.status_code == 404
+
+    # Expired wake: rejected with 404.
+    with pytest.raises(HTTPException) as expired_exc:
+        await push_api.redeem_push_notification_with_wake(
+            make_body("x" * 43, fixed_now - 1),
+            SimpleNamespace(),  # type: ignore[arg-type]
+            session,  # type: ignore[arg-type]
+            redis,  # type: ignore[arg-type]
+            settings,  # type: ignore[arg-type]
+        )
+    assert expired_exc.value.status_code == 404
+
+    # Beyond grace window: rejected with 404.
+    with pytest.raises(HTTPException) as future_exc:
+        await push_api.redeem_push_notification_with_wake(
+            make_body(
+                "y" * 43,
+                fixed_now + PUSH_WAKE_TTL_SECONDS + PUSH_WAKE_CLOCK_SKEW_SECONDS + 1,
+            ),
+            SimpleNamespace(),  # type: ignore[arg-type]
+            session,  # type: ignore[arg-type]
+            redis,  # type: ignore[arg-type]
+            settings,  # type: ignore[arg-type]
+        )
+    assert future_exc.value.status_code == 404

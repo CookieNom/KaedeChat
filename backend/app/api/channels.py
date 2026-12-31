@@ -4,6 +4,7 @@ import hashlib
 import json
 import secrets
 from collections.abc import Awaitable, Collection, Mapping, Sequence
+from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from typing import Annotated, Any, Literal, cast
@@ -142,6 +143,8 @@ from app.chat.payloads import (
     render_message_payload,
     render_poll_payload,
     rich_thread_member_payload,
+    thread_last_message_payload,
+    thread_last_messages_by_thread,
     thread_member_payload,
     thread_source_starter_payload,
     user_payload,
@@ -3962,6 +3965,59 @@ async def list_messages(
         if access.guild is None
         else {}
     )
+    linked_thread_payloads: dict[tuple[int, str], dict[str, object]] = {}
+    if access.guild is not None:
+        thread_candidate_refs = {
+            (item.id, item.origin_domain)
+            for item in messages
+            if not getattr(item, "safety_state", None)
+            and (int(item.flags or 0) & (1 << 5) or int(item.message_type or 0) == 18)
+            and not (
+                parent_starter_ref == (item.id, item.origin_domain)
+                and (item.channel_id, item.channel_domain)
+                == (channel.parent_id, channel.parent_domain)
+            )
+        }
+        if thread_candidate_refs:
+            linked_threads = list(
+                await session.scalars(
+                    select(Channel).where(
+                        tuple_(Channel.id, Channel.origin_domain).in_(thread_candidate_refs),
+                        Channel.parent_id == channel.id,
+                        Channel.parent_domain == channel.origin_domain,
+                        Channel.type.in_(THREAD_CHANNEL_TYPES),
+                        Channel.unavailable.is_(False),
+                    )
+                )
+            )
+            visible_threads: list[Channel] = []
+            history_threads: list[Channel] = []
+            for linked_thread in linked_threads:
+                thread_perms = await get_permissions(
+                    session, redis, access.guild, auth.user, channel=linked_thread
+                )
+                if linked_thread.type == 12 and not thread_perms & Permission.VIEW_CHANNEL:
+                    continue
+                visible_threads.append(linked_thread)
+                if (
+                    thread_perms & Permission.READ_MESSAGE_HISTORY
+                    and linked_thread.last_message_id is not None
+                    and linked_thread.last_message_domain is not None
+                ):
+                    history_threads.append(linked_thread)
+            last_messages = (
+                await thread_last_messages_by_thread(session, history_threads)
+                if history_threads
+                else {}
+            )
+            for linked_thread in visible_threads:
+                thread_data = channel_payload(linked_thread)
+                last_msg = last_messages.get((linked_thread.id, linked_thread.origin_domain))
+                if last_msg is not None:
+                    thread_data["last_message"] = last_msg
+                linked_thread_payloads[(linked_thread.id, linked_thread.origin_domain)] = (
+                    thread_data
+                )
     payloads: list[dict[str, object]] = []
     for item in messages:
         reaction_counts, reacted_emoji = reaction_payloads.get(
@@ -3982,6 +4038,17 @@ async def list_messages(
         else:
             payload["reaction_counts"] = reaction_counts
             payload["reacted_emoji"] = reacted_emoji
+            linked_thread_data = linked_thread_payloads.get((item.id, item.origin_domain))
+            if linked_thread_data is not None:
+                payload["thread"] = linked_thread_data
+                if int(item.message_type or 0) == 18 and payload.get("message_reference") is None:
+                    payload["message_reference"] = {
+                        "type": 0,
+                        "channel_id": linked_thread_data["id"],
+                        "channel_domain": linked_thread_data["origin_domain"],
+                        "guild_id": linked_thread_data["guild_id"],
+                        "guild_domain": linked_thread_data["guild_domain"],
+                    }
         delivery = delivery_statuses.get((item.id, item.origin_domain))
         if delivery is not None:
             payload["delivery_status"] = delivery[0]
@@ -7122,6 +7189,18 @@ async def create_message(
         # gateway fanout must never lazy-load ORM state.
         await materialize_updated_at(session, channel)
         rendered_thread = channel_payload(channel)
+        if not admission_options.mark_thread_starter and not admission_options.defer_dispatch:
+            if (
+                channel.last_message_id == message.id
+                and channel.last_message_domain == message.origin_domain
+                and message.deleted_at is None
+                and not getattr(message, "safety_state", None)
+            ):
+                rendered_thread["last_message"] = deepcopy(result)
+            else:
+                rendered_thread["last_message"] = await thread_last_message_payload(
+                    session, channel
+                )
     postcommit = MessageCreatePostCommit(
         automod=automod_post_commit,
         access=access,
@@ -8333,6 +8412,7 @@ async def commit_local_message_deletion(
     if not already_deleted and channel.type in THREAD_CHANNEL_TYPES:
         await materialize_updated_at(session, channel)
         rendered_thread = channel_payload(channel)
+        rendered_thread["last_message"] = await thread_last_message_payload(session, channel)
     await session.commit()
     if not already_deleted and access.guild is not None:
         await wake_queued_guild_federation(access.guild)
@@ -8616,6 +8696,7 @@ async def bulk_delete_messages(
     if thread_projection_changed:
         await materialize_updated_at(session, access.channel)
         rendered_thread = channel_payload(access.channel)
+        rendered_thread["last_message"] = await thread_last_message_payload(session, access.channel)
     await session.commit()
     await wake_queued_guild_federation(access.guild)
     await announcement_effects.publish(redis)

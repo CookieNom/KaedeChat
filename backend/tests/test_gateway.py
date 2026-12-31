@@ -17,6 +17,7 @@ from app.chat.events import (
     PUBLISH_PRESENCE_SCRIPT,
     publish_ephemeral,
 )
+from app.core.permissions import Permission
 from app.db.models import Channel, Guild, User
 
 
@@ -1451,3 +1452,88 @@ async def test_heartbeat_renewal_requires_same_live_session(monkeypatch, case):
         assert replies == ([] if case == "legacy" else [challenge])
         presence.assert_not_awaited()
         socket.close.assert_awaited_once_with(code=gateway.GatewayCloseCode.AUTHENTICATION_FAILED)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("permissions", "last_message", "expected_present"),
+    [
+        (
+            int(Permission.VIEW_CHANNEL | Permission.READ_MESSAGE_HISTORY),
+            {"id": "99", "content": "hi"},
+            True,
+        ),
+        (int(Permission.VIEW_CHANNEL), {"id": "99", "content": "secret"}, False),
+        (int(Permission.VIEW_CHANNEL), None, True),
+    ],
+)
+async def test_thread_update_last_message_requires_read_message_history(
+    monkeypatch,
+    permissions,
+    last_message,
+    expected_present,
+):
+    from contextlib import asynccontextmanager
+
+    guild_obj = SimpleNamespace(id=10, origin_domain="home.test")
+    thread_obj = SimpleNamespace(id=20, origin_domain="home.test")
+
+    class DummySession:
+        async def get(self, model, key):
+            if model is gateway.Guild and key == (10, "home.test"):
+                return guild_obj
+            if model is gateway.Channel and key == (20, "home.test"):
+                return thread_obj
+            return None
+
+    @asynccontextmanager
+    async def sessionmaker():
+        yield DummySession()
+
+    perm_mock = AsyncMock(return_value=permissions)
+    progress = AsyncMock()
+    monkeypatch.setattr(gateway, "persist_gateway_progress", progress)
+    monkeypatch.setattr(gateway, "get_permissions", perm_mock)
+    monkeypatch.setattr(gateway, "event_visibility", AsyncMock(return_value=(True, True)))
+    monkeypatch.setattr(gateway, "apply_user_topic_control", AsyncMock())
+    monkeypatch.setattr(gateway, "interaction_response_dispatch_expired", lambda _event: False)
+    monkeypatch.setattr(gateway.settings, "domain", "home.test")
+
+    source_data = {
+        "id": "20",
+        "origin_domain": "home.test",
+        "guild_id": "10",
+        "guild_domain": "home.test",
+        "last_message": last_message,
+    }
+    event = {"t": "THREAD_UPDATE", "d": source_data, "topic_seq": 2}
+    socket = AsyncMock()
+    visibility = gateway.VisibilitySummary(guilds={(10, "home.test")}, channels={})
+
+    await gateway.deliver_topic_event(
+        socket,
+        AsyncMock(),
+        AsyncMock(),
+        sessionmaker,
+        User(id=7, origin_domain="home.test"),
+        visibility,
+        gateway.guild_topic("home.test", 10),
+        event,
+        [],
+        {},
+        0,
+        "thread-session",
+    )
+
+    progress.assert_awaited_once()
+    assert socket.send_json.await_count == 1
+    sent = socket.send_json.await_args.args[0]["d"]
+    assert ("last_message" in sent) is expected_present
+    if expected_present:
+        assert sent["last_message"] == last_message
+    # Source event dict must never be mutated for other subscribers.
+    assert "last_message" in source_data
+    if last_message is None:
+        perm_mock.assert_not_awaited()
+    else:
+        perm_mock.assert_awaited_once()

@@ -9,12 +9,13 @@ import { chatEntities } from '$lib/stores/entities.svelte';
 import { draftKey, writeDraft } from './local-drafts';
 import type { Message } from './types';
 
-const { api, initializeE2EE } = vi.hoisted(() => ({
+const { api, initializeE2EE, pageState } = vi.hoisted(() => ({
   api: vi.fn(),
-  initializeE2EE: vi.fn()
+  initializeE2EE: vi.fn(),
+  pageState: { params: { dmId: '2@chat.example' }, url: new URL('https://chat.example/home/2') }
 }));
 vi.mock('$app/state', () => ({
-  page: { params: { dmId: '2@chat.example' }, url: new URL('https://chat.example/home/2') }
+  page: pageState
 }));
 vi.mock('$lib/api/client', async (original) => ({
   ...(await original<typeof import('$lib/api/client')>()),
@@ -47,6 +48,8 @@ afterEach(async () => {
   writeDraft(key, '');
   document.body.replaceChildren();
   localStorage.clear();
+  pageState.params.dmId = '2@chat.example';
+  pageState.url = new URL('https://chat.example/home/2');
 });
 
 it('keeps authorized pre-encryption history readable and gates sending through initialization failure and retry', async () => {
@@ -697,20 +700,21 @@ it('opens the DM sidebar context menu inside an active conversation to view prof
   expect(menuItem('Add Friend')).toBeUndefined();
   expect(menuItem('Remove Friend')).toBeUndefined();
   expect(menuItem('Block User')).toBeUndefined();
-  const confirm = vi.fn(() => true);
-  vi.stubGlobal('confirm', confirm);
-  try {
-    menuItem('Leave Group')!.click();
-    expect(confirm).toHaveBeenCalledTimes(1);
-    expect(confirm).toHaveBeenCalledWith('Are you sure you want to leave Study Group?');
+  menuItem('Leave Group')!.click();
+  flushSync();
+  await vi.waitFor(() =>
+    expect(document.querySelector('dialog.kaede-action-dialog')).not.toBeNull()
+  );
+  const leaveDialog = document.querySelector<HTMLDialogElement>('dialog.kaede-action-dialog')!;
+  expect(leaveDialog.textContent).toContain('Are you sure you want to leave Study Group?');
+  leaveDialog.querySelector<HTMLButtonElement>('button[type="submit"]')!.click();
+  await vi.waitFor(() =>
     expect(api).toHaveBeenCalledWith('/users/@me/channels/4%40chat.example/group/leave', {
       method: 'POST'
-    });
-    await vi.waitFor(() => expect(groupDmLink.isConnected).toBe(false));
-    expect(activeDmLink.isConnected).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+    })
+  );
+  await vi.waitFor(() => expect(groupDmLink.isConnected).toBe(false));
+  expect(activeDmLink.isConnected).toBe(true);
 });
 
 it('keeps the member menu inside group settings and opens profiles on left click', async () => {
@@ -769,19 +773,30 @@ it('keeps the member menu inside group settings and opens profiles on left click
   members.querySelector<HTMLButtonElement>('[aria-label="Group settings"]')!.click();
   flushSync();
   const dialog = document.querySelector<HTMLDialogElement>('.group-dm-dialog')!;
-  const confirm = vi.fn(() => false);
-  vi.stubGlobal('confirm', confirm);
-  try {
-    api.mockClear();
-    dialog.querySelector<HTMLButtonElement>('.group-member-action')!.click();
-    expect(confirm).toHaveBeenCalledWith('Are you sure you want to remove Peer from this group?');
-    dialog.querySelector<HTMLButtonElement>('.group-leave-button')!.click();
-    expect(confirm).toHaveBeenCalledWith('Are you sure you want to leave Study Group?');
-    expect(api).not.toHaveBeenCalled();
-    expect(dialog.open).toBe(true);
-  } finally {
-    vi.unstubAllGlobals();
-  }
+  api.mockClear();
+  dialog.querySelector<HTMLButtonElement>('.group-member-action')!.click();
+  flushSync();
+  await vi.waitFor(() =>
+    expect(document.querySelector('dialog.kaede-action-dialog')).not.toBeNull()
+  );
+  const removeDialog = document.querySelector<HTMLDialogElement>('dialog.kaede-action-dialog')!;
+  expect(removeDialog.textContent).toContain(
+    'Are you sure you want to remove Peer from this group?'
+  );
+  removeDialog.querySelector<HTMLButtonElement>('button.secondary-button')!.click();
+  await vi.waitFor(() => expect(document.querySelector('dialog.kaede-action-dialog')).toBeNull());
+
+  dialog.querySelector<HTMLButtonElement>('.group-leave-button')!.click();
+  flushSync();
+  await vi.waitFor(() =>
+    expect(document.querySelector('dialog.kaede-action-dialog')).not.toBeNull()
+  );
+  const leaveDialog = document.querySelector<HTMLDialogElement>('dialog.kaede-action-dialog')!;
+  expect(leaveDialog.textContent).toContain('Are you sure you want to leave Study Group?');
+  leaveDialog.querySelector<HTMLButtonElement>('button.secondary-button')!.click();
+  await vi.waitFor(() => expect(document.querySelector('dialog.kaede-action-dialog')).toBeNull());
+  expect(api).not.toHaveBeenCalled();
+  expect(dialog.open).toBe(true);
   const [self, other] = dialog.querySelectorAll<HTMLButtonElement>('.group-member-profile');
   for (const row of [self, other]) {
     row.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }));
@@ -800,5 +815,117 @@ it('keeps the member menu inside group settings and opens profiles on left click
   expect(dialog.open).toBe(false);
   await vi.waitFor(() =>
     expect(document.querySelector('[aria-label="Peer\'s profile"]')).not.toBeNull()
+  );
+});
+
+it('hides Load earlier messages in a new unread DM with no earlier history and checks before boundary for around links', async () => {
+  const onlyMessage: Message = {
+    id: '10',
+    origin_domain: 'chat.example',
+    channel_id: '2',
+    channel_domain: 'chat.example',
+    author: peer,
+    author_id: peer.id,
+    author_domain: peer.origin_domain,
+    content: 'Hey there',
+    message_type: 0,
+    flags: 0,
+    client_nonce: null,
+    referenced_message_id: null,
+    referenced_message_domain: null,
+    mention_user_refs: [],
+    created_at: '2026-12-29T07:36:00Z',
+    edited_at: null,
+    deleted_at: null
+  };
+  api.mockImplementation(async (path: string) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return [
+        {
+          id: '2',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 1,
+          recipients: [peer],
+          encryption_mode: 'plaintext'
+        }
+      ];
+    if (path === '/users/@me/read-states')
+      return [
+        {
+          channel_id: '2',
+          channel_domain: 'chat.example',
+          read_message_id: null,
+          read_message_domain: null,
+          first_unread_message_id: '10',
+          first_unread_message_domain: 'chat.example',
+          unread: true,
+          unread_count: 1,
+          mention_count: 0
+        }
+      ];
+    if (path === room + '/messages') return [onlyMessage];
+    if (path === room + '/messages?around=10%40chat.example') return [onlyMessage];
+    if (path === room + '/messages?after=10%40chat.example&limit=1') return [];
+    if (path === room + '/messages?before=10%40chat.example&limit=1') return [];
+    if (path === room + '/calls/active') return { call: null, joined: false };
+    return [];
+  });
+
+  chatEntities.ingestCurrentUser(viewer);
+  initializeE2EE.mockResolvedValue(null);
+  component = mount(Route, { target: document.body });
+  flushSync();
+
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="log"]')?.textContent).toContain('Hey there')
+  );
+  expect(document.querySelector('.history-button')).toBeNull();
+  expect(document.querySelector('[role="log"]')?.textContent).not.toContain(
+    'Load earlier messages'
+  );
+  expect(api).not.toHaveBeenCalledWith(room + '/messages?around=10%40chat.example');
+
+  await unmount(component);
+  api.mockClear();
+  pageState.url = new URL('https://chat.example/home/2?around=10@chat.example');
+  component = mount(Route, { target: document.body });
+  flushSync();
+
+  await vi.waitFor(() =>
+    expect(document.querySelector('[role="log"]')?.textContent).toContain('Hey there')
+  );
+  expect(api).toHaveBeenCalledWith(room + '/messages?before=10%40chat.example&limit=1');
+  expect(document.querySelector('.history-button')).toBeNull();
+
+  await unmount(component);
+  api.mockImplementation(async (path: string) => {
+    if (path === '/users/@me') return viewer;
+    if (path === '/users/@me/channels')
+      return [
+        {
+          id: '2',
+          origin_domain: 'chat.example',
+          guild_id: null,
+          type: 1,
+          recipients: [peer],
+          encryption_mode: 'plaintext'
+        }
+      ];
+    if (path === room + '/messages?around=10%40chat.example') return [onlyMessage];
+    if (path === room + '/messages?after=10%40chat.example&limit=1') return [];
+    if (path === room + '/messages?before=10%40chat.example&limit=1')
+      return [{ ...onlyMessage, id: '9', content: 'Earlier message' }];
+    if (path === room + '/calls/active') return { call: null, joined: false };
+    return [];
+  });
+  component = mount(Route, { target: document.body });
+  flushSync();
+
+  await vi.waitFor(() =>
+    expect(document.querySelector('.history-button')?.textContent).toContain(
+      'Load earlier messages'
+    )
   );
 });

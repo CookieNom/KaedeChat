@@ -3,6 +3,7 @@
   let saveNotice = $state('');
   import Toast from '$lib/components/Toast.svelte';
   import { chatEntities } from '$lib/stores/entities.svelte';
+  import { guildAssetKey, mediaUploads } from '$lib/stores/media-uploads.svelte';
   import { activeLocale, t } from '$lib/ui/locale';
 
   import { resolve } from '$app/paths';
@@ -634,7 +635,13 @@
             if (hoveredGuildRef === item.guild) hoveredGuildRef = null;
           }}
         >
-          {#if guild.icon_hash}
+          {#if mediaUploads.previewFor(guildAssetKey(guild, 'icon'))}
+            <img
+              src={mediaUploads.previewFor(guildAssetKey(guild, 'icon'))}
+              alt=""
+              class="guild-icon-preview"
+            />
+          {:else if guild.icon_hash}
             <AnimatedAssetImage
               src={assetUrl(guild.icon_hash, 'thumbnail_128', guild)}
               kind="guild-icon"
@@ -695,7 +702,10 @@
         >
           <span class="folder-preview" aria-hidden="true">
             {#each groupGuilds.slice(0, 4) as member (member.ref)}
-              {#if member.guild.icon_hash}
+              {@const previewIcon = mediaUploads.previewFor(guildAssetKey(member.guild, 'icon'))}
+              {#if previewIcon}
+                <img src={previewIcon} alt="" class="guild-icon-preview" />
+              {:else if member.guild.icon_hash}
                 <AnimatedAssetImage
                   src={assetUrl(member.guild.icon_hash, 'thumbnail_128', member.guild)}
                   kind="guild-icon"
@@ -725,6 +735,7 @@
             {#each groupGuilds as member (member.ref)}
               {@const mentions = mentionCount(member.guild)}
               {@const memberUnread = mentions === 0 && unreadForGuild(member.guild)}
+              {@const previewIcon = mediaUploads.previewFor(guildAssetKey(member.guild, 'icon'))}
               <a
                 class:active={activeGuildKey === member.ref}
                 class:rail-has-unread={memberUnread}
@@ -754,7 +765,9 @@
                   if (hoveredGuildRef === member.ref) hoveredGuildRef = null;
                 }}
               >
-                {#if member.guild.icon_hash}
+                {#if previewIcon}
+                  <img src={previewIcon} alt="" class="guild-icon-preview" />
+                {:else if member.guild.icon_hash}
                   <AnimatedAssetImage
                     src={assetUrl(member.guild.icon_hash, 'thumbnail_128', member.guild)}
                     kind="guild-icon"

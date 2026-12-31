@@ -72,6 +72,8 @@ from app.push.presentation import (
     relationship_alerts_enabled,
 )
 from app.push.relay import (
+    PUSH_WAKE_CLOCK_SKEW_SECONDS,
+    PUSH_WAKE_TTL_SECONDS,
     RELAY_GRANT_TTL_SECONDS,
     RELAY_SUBSCRIPTION_DAYS,
     decrypt_wake_secret,
@@ -1082,6 +1084,43 @@ async def redeem_push_notification(
     )
 
 
+PUSH_WAKE_RETRY_RECEIPT_TTL_SECONDS = 60
+
+
+def _wake_retry_receipt_key(
+    *,
+    installation_id: UUID,
+    route_id: str,
+    delivery_id: str,
+    event_token: str,
+) -> str:
+    canonical = f"{installation_id}\n{route_id}\n{delivery_id}\n{event_token}".encode("ascii")
+    return f"push:wake:receipt:v1:{hashlib.sha256(canonical).hexdigest()}"
+
+
+def _verify_device_wake_mac(
+    device: PushDevice,
+    body: PushNotificationWakeRedeem,
+    settings: Settings,
+) -> bool:
+    if body.route_id == device.relay_route_id:
+        encrypted_wake_secret = device.relay_wake_secret_encrypted
+    elif body.route_id == device.relay_voip_route_id:
+        encrypted_wake_secret = device.relay_voip_wake_secret_encrypted
+    else:
+        return False
+    if encrypted_wake_secret is None:
+        return False
+    expected_mac = wake_mac(
+        decrypt_wake_secret(encrypted_wake_secret, settings),
+        route_id=body.route_id,
+        event_token=body.event_token,
+        delivery_id=body.delivery_id,
+        expires_at=body.expires_at,
+    )
+    return secrets.compare_digest(expected_mac, body.wake_mac)
+
+
 @router.post(
     "/notifications/redeem-wake",
     response_model=PushNotificationResponse,
@@ -1099,10 +1138,42 @@ async def redeem_push_notification_with_wake(
     source = federation_client_ip(request, settings)
     await _push_relay_rate_limit(redis, f"wake-redemption:{source}", limit=600)
     now = int(time.time())
-    if body.expires_at < now or body.expires_at > now + 600:
+    if (
+        body.expires_at < now
+        or body.expires_at > now + PUSH_WAKE_TTL_SECONDS + PUSH_WAKE_CLOCK_SKEW_SECONDS
+    ):
         raise _push_event_not_found()
+    receipt_key = _wake_retry_receipt_key(
+        installation_id=body.installation_id,
+        route_id=body.route_id,
+        delivery_id=body.delivery_id,
+        event_token=body.event_token,
+    )
     loaded = await load_push_sync(redis, body.event_token)
     if loaded is None:
+        device = await session.scalar(
+            select(PushDevice).where(
+                PushDevice.id == str(body.installation_id),
+                PushDevice.transport == "relay",
+                PushDevice.enabled.is_(True),
+                active_push_session(),
+            )
+        )
+        if device is None or not _verify_device_wake_mac(device, body, settings):
+            raise _push_event_not_found()
+        cached = await redis.get(receipt_key)
+        if cached is None:
+            raise _push_event_not_found()
+        try:
+            receipt = json.loads(cached)
+        except (TypeError, ValueError, json.JSONDecodeError):
+            raise _push_event_not_found() from None
+        if not isinstance(receipt, dict):
+            raise _push_event_not_found()
+        if receipt.get("status") == 204:
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+        if receipt.get("status") == 200 and isinstance(receipt.get("body"), dict):
+            return PushNotificationResponse.model_validate(receipt["body"])
         raise _push_event_not_found()
     _, event = loaded
     device = await session.scalar(
@@ -1115,29 +1186,12 @@ async def redeem_push_notification_with_wake(
             active_push_session(),
         )
     )
-    if device is None:
-        raise _push_event_not_found()
-    if body.route_id == device.relay_route_id:
-        encrypted_wake_secret = device.relay_wake_secret_encrypted
-    elif body.route_id == device.relay_voip_route_id:
-        encrypted_wake_secret = device.relay_voip_wake_secret_encrypted
-    else:
-        raise _push_event_not_found()
-    if encrypted_wake_secret is None:
-        raise _push_event_not_found()
-    expected_mac = wake_mac(
-        decrypt_wake_secret(encrypted_wake_secret, settings),
-        route_id=body.route_id,
-        event_token=body.event_token,
-        delivery_id=body.delivery_id,
-        expires_at=body.expires_at,
-    )
-    if not secrets.compare_digest(expected_mac, body.wake_mac):
+    if device is None or not _verify_device_wake_mac(device, body, settings):
         raise _push_event_not_found()
     user = await session.get(User, (event.user_id, event.user_domain))
     if user is None:
         raise _push_event_not_found()
-    return await redeem_push_notification(
+    result = await redeem_push_notification(
         PushNotificationRedeem(
             installation_id=body.installation_id,
             event_token=body.event_token,
@@ -1146,6 +1200,19 @@ async def redeem_push_notification_with_wake(
         session,
         redis,
     )
+    if isinstance(result, PushNotificationResponse):
+        encoded_receipt = json.dumps(
+            {"status": 200, "body": result.model_dump(mode="json")},
+            separators=(",", ":"),
+        )
+        await redis.set(receipt_key, encoded_receipt, ex=PUSH_WAKE_RETRY_RECEIPT_TTL_SECONDS)
+    elif result.status_code == status.HTTP_204_NO_CONTENT:
+        await redis.set(
+            receipt_key,
+            json.dumps({"status": 204}, separators=(",", ":")),
+            ex=PUSH_WAKE_RETRY_RECEIPT_TTL_SECONDS,
+        )
+    return result
 
 
 @router.delete("/{device_id}", status_code=status.HTTP_204_NO_CONTENT)

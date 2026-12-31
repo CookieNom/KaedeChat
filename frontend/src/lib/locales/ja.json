@@ -1589,6 +1589,8 @@
   "ui_choose_when_kaede_may_get_your_attention_outs_558c1c4f": "Kaedeのタブを開いていないときに、どのように通知するか選んでください。",
   "ui_desktop_notifications_04c55b31": "デスクトップ通知",
   "ui_browser_notifications_7761b572": "ブラウザー通知",
+  "settings_notification_popups": "通知ポップアップを表示",
+  "settings_notification_popups_description": "Kaedeがバックグラウンドにあるときに、メッセージや着信のOS通知ポップアップを表示します。未読バッジ、通知音、メンション、受信トレイ、モバイルプッシュ通知は引き続き有効です。",
   "ui_show_operating_system_notifications_for_direc_a6842ff8": "Kaedeが最小化されているときやバックグラウンドで動作しているときに、DMやサーバーの通知をOSの通知として表示します。取り込み中モードでは表示しません。",
   "ui_notify_you_about_direct_messages_and_messages_5fae53f0": "Kaedeがバックグラウンドにあるときに、DMと各サーバーの通知設定で許可されたメッセージを通知します。有効化する前にブラウザーが許可を求めます。",
   "ui_this_browser_does_not_support_system_notifica_2b042d5d": "このブラウザーはシステム通知に対応していません。",

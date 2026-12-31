@@ -6,15 +6,22 @@
   import { detectImageFileContentType } from '$lib/media/privacy-metadata';
   import { t } from '$lib/ui/locale';
 
+  const MIN_ZOOM = 100;
+  const MAX_ZOOM = 400;
+
   let {
     file,
     expression,
+    initialCrop,
+    initialZoom,
     onSave,
     onCancel
   }: {
     file: File;
     expression?: 'emoji' | 'sticker';
-    onSave: (crop?: NormalizedCrop) => void;
+    initialCrop?: NormalizedCrop;
+    initialZoom?: number;
+    onSave: (crop?: NormalizedCrop, zoom?: number) => void;
     onCancel: () => void;
   } = $props();
 
@@ -24,9 +31,69 @@
   let originalOnly = $state(false);
   let width = $state(0),
     height = $state(0);
-  let zoom = $state(100);
+  let zoom = $state(MIN_ZOOM);
+  const zoomPercent = $derived(
+    Math.min(100, Math.max(0, Math.round(((zoom - MIN_ZOOM) / (MAX_ZOOM - MIN_ZOOM)) * 100)))
+  );
   let crop = $state<NormalizedCrop>({ x: 0, y: 0, width: 1, height: 1 });
   let drag: { id: number; x: number; y: number } | null = null;
+
+  function clampZoom(value: number): number {
+    if (!Number.isFinite(value)) return MIN_ZOOM;
+    return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(value)));
+  }
+
+  function applySquareCrop(nextZoom: number, centerX?: number, centerY?: number) {
+    if (!width || !height) return;
+    const clampedZoom = clampZoom(nextZoom);
+    const baseSide = Math.min(width, height);
+    const size = Math.max(1, Math.min(baseSide, Math.round((baseSide * 100) / clampedZoom)));
+    const nextWidth = size / width;
+    const nextHeight = size / height;
+    const targetCenterX = centerX ?? crop.x + crop.width / 2;
+    const targetCenterY = centerY ?? crop.y + crop.height / 2;
+    zoom = clampedZoom;
+    crop = moveCrop(
+      {
+        x: targetCenterX - nextWidth / 2,
+        y: targetCenterY - nextHeight / 2,
+        width: nextWidth,
+        height: nextHeight
+      },
+      0,
+      0
+    );
+  }
+
+  function restoreInitialCrop() {
+    if (!width || !height) return;
+    if (
+      initialCrop &&
+      Number.isFinite(initialCrop.x) &&
+      Number.isFinite(initialCrop.y) &&
+      Number.isFinite(initialCrop.width) &&
+      Number.isFinite(initialCrop.height) &&
+      initialCrop.width > 0 &&
+      initialCrop.height > 0
+    ) {
+      const baseSide = Math.min(width, height);
+      const cropSide = Math.min(initialCrop.width * width, initialCrop.height * height);
+      const derivedZoom = cropSide > 0 ? (baseSide * 100) / cropSide : MIN_ZOOM;
+      const targetZoom =
+        typeof initialZoom === 'number' && Number.isFinite(initialZoom) ? initialZoom : derivedZoom;
+      applySquareCrop(
+        targetZoom,
+        initialCrop.x + initialCrop.width / 2,
+        initialCrop.y + initialCrop.height / 2
+      );
+      return;
+    }
+    if (typeof initialZoom === 'number' && Number.isFinite(initialZoom)) {
+      applySquareCrop(initialZoom, 0.5, 0.5);
+      return;
+    }
+    applySquareCrop(MIN_ZOOM, 0.5, 0.5);
+  }
 
   onMount(() => {
     dialog.showModal();
@@ -46,10 +113,7 @@
   });
 
   function setZoom(value: number) {
-    zoom = value;
-    const size = Math.max(1, Math.round((Math.min(width, height) * 100) / zoom));
-    const next = { ...crop, width: size / width, height: size / height };
-    crop = moveCrop(next, (crop.width - next.width) / 2, (crop.height - next.height) / 2);
+    applySquareCrop(value);
   }
 
   function pan(dx: number, dy: number) {
@@ -88,7 +152,8 @@
   <form
     onsubmit={(event) => {
       event.preventDefault();
-      if (width && !failed) onSave(originalOnly ? undefined : crop);
+      if (width && !failed)
+        onSave(originalOnly ? undefined : crop, originalOnly ? undefined : zoom);
     }}
   >
     <header>
@@ -123,7 +188,7 @@
               if (!(event.currentTarget instanceof HTMLImageElement)) return;
               width = event.currentTarget.naturalWidth;
               height = event.currentTarget.naturalHeight;
-              if (!originalOnly) setZoom(100);
+              if (!originalOnly) restoreInitialCrop();
             }}
             onerror={() => (failed = true)}
           />
@@ -141,6 +206,7 @@
               onpointermove={(event) => {
                 if (drag?.id !== event.pointerId) return;
                 const side = event.currentTarget.clientWidth;
+                if (!side) return;
                 pan((event.clientX - drag.x) / side, (event.clientY - drag.y) / side);
                 drag.x = event.clientX;
                 drag.y = event.clientY;
@@ -159,12 +225,15 @@
             >{$t('avatar_zoom')}
             <input
               type="range"
-              min="100"
-              max="400"
-              value={zoom}
-              oninput={(event) => setZoom(event.currentTarget.valueAsNumber)}
+              min="0"
+              max="100"
+              value={zoomPercent}
+              oninput={(event) =>
+                setZoom(
+                  MIN_ZOOM + (event.currentTarget.valueAsNumber / 100) * (MAX_ZOOM - MIN_ZOOM)
+                )}
             />
-            <span>{zoom}%</span>
+            <span>{zoomPercent}%</span>
           </label>
         {/if}
       {/if}

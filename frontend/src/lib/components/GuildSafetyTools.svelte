@@ -2,6 +2,7 @@
   let saveNotice = $state('');
   import Toast from '$lib/components/Toast.svelte';
   import { t } from '$lib/ui/locale';
+  import { confirmDialog } from '$lib/ui/dialogs';
 
   import { api, userErrorMessage } from '$lib/api/client';
   import {
@@ -346,7 +347,16 @@
   async function deleteRule() {
     const rule = rules.find((item) => item.id === selectedRuleId);
     if (!rule || automodBusy) return;
-    if (!confirm(`Delete the AutoMod rule “${rule.name}”? This cannot be undone.`)) return;
+    if (
+      !(await confirmDialog({
+        title: 'Delete AutoMod rule',
+        message: `Delete the AutoMod rule “${rule.name}”? This cannot be undone.`,
+        confirmLabel: 'Delete rule',
+        danger: true
+      }))
+    )
+      return;
+    if (automodBusy) return;
     automodBusy = true;
     automodError = '';
     try {
@@ -395,11 +405,15 @@
     if (pruneBusy) return;
     const count = pruneEstimate ?? 0;
     if (
-      !confirm(
-        `Prune ${count} currently eligible member${count === 1 ? '' : 's'} inactive for at least ${pruneDays} days? Active members and bots are never included.`
-      )
+      !(await confirmDialog({
+        title: 'Prune inactive members',
+        message: `Prune ${count} currently eligible member${count === 1 ? '' : 's'} inactive for at least ${pruneDays} days? Active members and bots are never included.`,
+        confirmLabel: 'Prune members',
+        danger: true
+      }))
     )
       return;
+    if (pruneBusy) return;
     pruneBusy = true;
     pruneError = '';
     try {
@@ -433,11 +447,15 @@
       return;
     }
     if (
-      !confirm(
-        `Ban ${userIds.length} user${userIds.length === 1 ? '' : 's'}? Each user is checked separately against role hierarchy and existing bans.`
-      )
+      !(await confirmDialog({
+        title: 'Bulk ban users',
+        message: `Ban ${userIds.length} user${userIds.length === 1 ? '' : 's'}? Each user is checked separately against role hierarchy and existing bans.`,
+        confirmLabel: `Ban ${userIds.length} user${userIds.length === 1 ? '' : 's'}`,
+        danger: true
+      }))
     )
       return;
+    if (bulkBusy) return;
     bulkBusy = true;
     bulkError = '';
     bulkResult = null;
@@ -702,12 +720,17 @@
   }
 
   async function deleteSound(sound: SoundboardSound) {
+    if (!canEditSound(sound) || soundBusy) return;
     if (
-      !canEditSound(sound) ||
-      soundBusy ||
-      !confirm(`Delete the sound “${sound.name}”? This cannot be undone.`)
+      !(await confirmDialog({
+        title: 'Delete sound',
+        message: `Delete the sound “${sound.name}”? This cannot be undone.`,
+        confirmLabel: 'Delete sound',
+        danger: true
+      }))
     )
       return;
+    if (!canEditSound(sound) || soundBusy) return;
     soundBusy = true;
     soundError = '';
     try {

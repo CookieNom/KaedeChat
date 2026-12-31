@@ -1,3 +1,5 @@
+import { confirmDialog } from '$lib/ui/dialogs';
+
 export type EncryptedRoomKind = 'conversation' | 'messages' | 'media';
 
 type DisclosureStorage = Pick<Storage, 'getItem' | 'setItem'>;
@@ -49,6 +51,12 @@ export function acknowledgeEncryptedRoom(
   }
 }
 
+export function encryptedRoomJoinTitle(kind: EncryptedRoomKind): string {
+  if (kind === 'media') return 'Encrypted voice channel';
+  if (kind === 'messages') return 'Encrypted channel';
+  return 'Encrypted conversation';
+}
+
 export function encryptedRoomJoinWarning(kind: EncryptedRoomKind): string {
   const protectedContent =
     kind === 'media'
@@ -75,15 +83,21 @@ export function encryptedRoomJoinWarning(kind: EncryptedRoomKind): string {
   );
 }
 
-export function confirmEncryptedRoomJoin(
+export async function confirmEncryptedRoomJoin(
   accountRef: string,
   channelRef: string,
   kind: EncryptedRoomKind,
-  confirm: (message: string) => boolean = (message) => window.confirm(message),
+  confirm: (message: string) => boolean | Promise<boolean> = (message) =>
+    confirmDialog({
+      title: encryptedRoomJoinTitle(kind),
+      message,
+      confirmLabel: 'Continue',
+      wide: true
+    }),
   storage?: DisclosureStorage
-): boolean {
+): Promise<boolean> {
   if (hasAcknowledgedEncryptedRoom(accountRef, channelRef, storage)) return true;
-  if (!confirm(encryptedRoomJoinWarning(kind))) return false;
+  if (!(await confirm(encryptedRoomJoinWarning(kind)))) return false;
   acknowledgeEncryptedRoom(accountRef, channelRef, storage);
   return true;
 }

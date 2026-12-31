@@ -2437,6 +2437,30 @@ async def deliver_topic_event(
     if not visible:
         await persist_gateway_progress(redis, gateway_session_id, sequence, cursors, topics)
         return sequence
+    payload = cast(dict[str, object], event["d"])
+    if (
+        guild_key is not None
+        and event.get("t") == "THREAD_UPDATE"
+        and isinstance(payload.get("last_message"), dict)
+    ):
+        can_read_history = False
+        try:
+            thread_ref = validate_entity_reference(
+                f"{payload.get('id')}@{payload.get('origin_domain') or guild_key[1]}"
+            ).resolve(guild_key[1])
+        except ValueError:
+            thread_ref = None
+        if thread_ref is not None:
+            async with sessionmaker() as session:
+                guild = await session.get(Guild, guild_key)
+                thread_channel = await session.get(Channel, thread_ref)
+                if guild is not None and thread_channel is not None:
+                    perms = await get_permissions(
+                        session, redis, guild, user, channel=thread_channel
+                    )
+                    can_read_history = bool(perms & Permission.READ_MESSAGE_HISTORY)
+        if not can_read_history:
+            payload = {key: value for key, value in payload.items() if key != "last_message"}
     await apply_user_topic_control(
         pubsub,
         redis,
@@ -2448,7 +2472,7 @@ async def deliver_topic_event(
         topics,
         cursors,
     )
-    await send(str(event["t"]), cast(dict[str, object], event["d"]))
+    await send(str(event["t"]), payload)
     return sequence
 
 
