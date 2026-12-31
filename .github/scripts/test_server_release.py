@@ -344,8 +344,19 @@ cp fixture.json "$report"
             previous.write_text(server.safety.manifest(migrations), newline="")
             server.write(previous.with_name("release.json"), {
                 "version": "1.2.3", "migration_sha256": server.digest(previous), "queue_protocol": 1,
-                "renderer_sha256": "a" * 64,
+                "renderer_sha256": "a" * 64, "source": "b" * 40,
             })
+            prior_channel = previous.with_name("channel.json")
+            withdrawal = "f" * 64
+            prior_index = {
+                "format": 1, "version": "1.2.3", "source": "b" * 40,
+                "manifest_sha256": server.digest(previous.with_name("release.json")),
+                "revoked": [withdrawal],
+            }
+            server.write(prior_channel, prior_index)
+            revocations = root / "revoked.json"
+            self.enterContext(patch.object(server, "REVOCATIONS", revocations))
+            server.write(revocations, [])
             args = SimpleNamespace(
                 tag="server-v1.2.4",
                 source="a" * 40,
@@ -388,11 +399,15 @@ cp fixture.json "$report"
             }])
             for name in ("channel.json", "release.json", "SHA256SUMS"):
                 (assets / name).unlink()
+            with self.assertRaisesRegex(ValueError, "retain all withdrawals"):
+                server.assemble(args)
+            server.write(revocations, [withdrawal, "d" * 64])
             server.assemble(args)
             manifest = assets / "release.json"
             release = json.loads(manifest.read_text())
             channel = json.loads((assets / "channel.json").read_text())
             self.assertEqual(channel["manifest_sha256"], server.digest(manifest))
+            self.assertEqual(channel["revoked"], [withdrawal, "d" * 64])
             self.assertEqual(release["queue_protocol"], 1)
             self.assertEqual(release["renderer_sha256"], server.server_renderer.fingerprint())
             self.assertEqual(release["minimum_installer"], "1.2.4")
@@ -415,6 +430,9 @@ cp fixture.json "$report"
             metadata["renderer_sha256"] = release["renderer_sha256"]
             server.write(previous_manifest, metadata)
             source = server.digest(previous_manifest)
+            with self.assertRaisesRegex(ValueError, "channel does not match"):
+                server.assemble(args)
+            server.write(prior_channel, prior_index | {"manifest_sha256": source})
             approvals = root / "maintenance.json"
             with patch.object(server, "APPROVALS", approvals):
                 server.write(approvals, {"1.2.4": {source: ["wrong"]}})

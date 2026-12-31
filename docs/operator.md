@@ -2536,6 +2536,10 @@ eligible node per image and scheduling configuration. Other nodes may
 still need registry access. Wait for outstanding checks to finish before
 retrying an interrupted cutover.
 
+Release maintainers should append withdrawn SHA-256 digests to
+`deploy/revoked.json`. Keep all previous entries. Before signing, the release
+workflow checks this list against every published stable server channel.
+
 Release maintainers can authorize an exact upgrade in `deploy/maintenance.json`
 using `{"1.2.4":{"<SHA-256 of previous release.json>":["revision1","revision2"]}}`.
 List every new revision in order. Use an empty array for a settings schema or

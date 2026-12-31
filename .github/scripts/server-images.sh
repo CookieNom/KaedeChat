@@ -105,11 +105,6 @@ PYVERIFY
       echo "$role=$digest" >> "$GITHUB_OUTPUT"
       printf '%s %s\n' "$role" "$pin" >> image-pins
     done
-    # Check every assembled role before requesting the first signature.
-    while read -r role pin <&3; do
-      cosign sign --yes "$pin"
-      cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
-    done 3< image-pins
     python3 .github/scripts/server_mirrors.py >> image-pins
     jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add' image-pins > images.json
     ;;

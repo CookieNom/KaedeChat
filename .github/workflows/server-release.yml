@@ -198,7 +198,9 @@ jobs:
           while read -r tag; do
             [[ "$tag" =~ ^server-v[0-9]+\.[0-9]+\.[0-9]+$ ]]
             mkdir -p "previous/$tag"
-            gh release download "$tag" --pattern 'migrations.json*' --pattern 'release.json*' --dir "previous/$tag"
+            gh release download "$tag" --pattern 'migrations.json*' --pattern 'release.json*' --pattern 'channel.json*' --dir "previous/$tag"
+            channel="previous/$tag/channel.json"
+            cosign verify-blob --certificate-identity "${IDENTITY%/*}/$tag" --certificate-oidc-issuer "$ISSUER" --bundle "$channel.sigstore.json" "$channel"
             prior="previous/$tag/migrations.json"
             cosign verify-blob --certificate-identity "${IDENTITY%/*}/$tag" --certificate-oidc-issuer "$ISSUER" --bundle "$prior.sigstore.json" "$prior"
             previous="previous/$tag/release.json"
@@ -208,6 +210,12 @@ jobs:
           done < "$RUNNER_TEMP/server-baselines"
           python3 .github/scripts/server-release.py --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --assets assets --images images.json "${args[@]}"
           (cd assets && sha256sum -c SHA256SUMS)
+          # Sign application indexes only after checking cumulative withdrawals.
+          for role in frontend backend capacity; do
+            pin=$(jq -er --arg role "$role" '.images[$role]' assets/release.json)
+            cosign sign --yes "$pin"
+            cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
+          done
           for file in assets/*; do
             cosign sign-blob --yes --bundle "$file.sigstore.json" "$file"
             cosign verify-blob --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" --bundle "$file.sigstore.json" "$file"

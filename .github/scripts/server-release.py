@@ -15,6 +15,7 @@ sys.path.insert(0, str(ROOT / "backend"))
 from app.core import migration_safety as safety  # noqa: E402
 
 APPROVALS = ROOT / "deploy/maintenance.json"
+REVOCATIONS = ROOT / "deploy/revoked.json"
 VERSION = re.compile(r"(?:0|[1-9][0-9]{0,8})(?:\.(?:0|[1-9][0-9]{0,8})){2}")
 PIN = re.compile(r"[a-z0-9][a-z0-9.:/_-]*@sha256:[0-9a-f]{64}")
 
@@ -104,6 +105,10 @@ def assemble(args):
             "baseline_sha256": schema, "target_sha256": schema, "revisions": []
         }
     maintenance = {}
+    revoked = json.loads(REVOCATIONS.read_text())
+    if not isinstance(revoked, list) or not all(re.fullmatch("[0-9a-f]{64}", v) for v in revoked):
+        raise ValueError("invalid revocations")
+    denied = set(revoked)
     approvals = APPROVALS
     reviewed = json.loads(approvals.read_text()).get(version, {}) if approvals.exists() else {}
     if not isinstance(reviewed, dict):
@@ -122,6 +127,13 @@ def assemble(args):
             installer = min(installer, prior, key=lambda v: tuple(map(int, v.split("."))))
         report = safety.migration_plan(baseline.read_text(), ROOT / "backend/migrations")
         source_digest = digest(baseline.with_name("release.json"))
+        channel = json.loads(baseline.with_name("channel.json").read_text())
+        if (channel["format"] != 1 or channel["version"] != prior
+                or channel["source"] != previous["source"]
+                or channel["manifest_sha256"] != source_digest):
+            raise ValueError(f"channel does not match verified release {prior}")
+        if not isinstance(channel["revoked"], list) or not denied.issuperset(channel["revoked"]):
+            raise ValueError(f"deploy/revoked.json must retain all withdrawals from {prior}")
         if source_digest in reviewed:
             revisions = safety.appended_revisions(baseline.read_text(), files, online=False)
             if revisions != reviewed[source_digest] or previous["queue_protocol"] != 1:
@@ -151,11 +163,8 @@ def assemble(args):
         "maintenance_paths": maintenance,
         "setup_restore_paths": setup_paths(assets["migrations.json"]),
     })
-    revoked = json.loads((ROOT / "deploy/revoked.json").read_text())
-    if not isinstance(revoked,list) or not all(re.fullmatch("[0-9a-f]{64}", v) for v in revoked):
-        raise ValueError("invalid revocations")
     manifest_hash = digest(out / "release.json")
-    if set(revoked).intersection([manifest_hash, *assets.values(), *(v[-64:] for v in images.values())]):
+    if denied.intersection([manifest_hash, *assets.values(), *(v[-64:] for v in images.values())]):
         raise ValueError("a withdrawn digest cannot be released")
     write(out / "channel.json", {"format": 1, "version": version, "source": args.source,
                                  "manifest_sha256": manifest_hash, "revoked": revoked})
