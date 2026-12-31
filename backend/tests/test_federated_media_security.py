@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import os
 from collections.abc import AsyncIterator
@@ -308,6 +309,34 @@ async def test_photodna_match_retires_every_previously_clean_cached_variant(
     assert len(session.statements) == 3
     assert all("remote_media_orphans" in str(statement) for statement in session.statements)
     enqueue.assert_awaited_once_with(media_api.media_cache_gc)
+
+
+async def test_proxy_media_releases_stalled_scanner_without_serving_bytes(monkeypatch):
+    body = b"%PDF-1.7\n"
+
+    @asynccontextmanager
+    async def stream(*args, **kwargs):
+        yield httpx.Response(
+            200, headers={"Content-Type": "application/pdf"}, stream=ChunkStream([body])
+        )
+
+    config = media_settings()
+    config.media_scan_enabled = True
+    config.media_clamav_host = "scanner.test"
+    config.media_clamav_port = 3310
+    writer = Mock()
+    writer.drain = asyncio.Event().wait
+    monkeypatch.setattr(media_api, "signed_stream_request", stream)
+    monkeypatch.setattr("app.media.processing.CLAMAV_SEND_TIMEOUT", 0)
+    monkeypatch.setattr(asyncio, "open_connection", AsyncMock(return_value=(AsyncMock(), writer)))
+    async with asyncio.timeout(2):
+        with pytest.raises(HTTPException) as error:
+            await media_api.proxy_history_bytes(
+                CacheSession(None), config, "beta.localhost", 7, "original", {}
+            )
+    assert error.value.status_code == 503
+    assert error.value.detail == {"code": "REMOTE_MEDIA_UNAVAILABLE"}
+    writer.transport.abort.assert_called_once_with()
 
 
 async def test_remote_scanner_outage_removes_spool_without_cache_admission(monkeypatch):

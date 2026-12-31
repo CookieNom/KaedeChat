@@ -29,6 +29,7 @@ import pyvips  # type: ignore[import-untyped]
 Image.MAX_IMAGE_PIXELS = MAX_STATIC_SOURCE_PIXELS
 ImageFile.LOAD_TRUNCATED_IMAGES = False
 
+CLAMAV_SEND_TIMEOUT = 60
 SAFE_FILENAME_RE = re.compile(r"[^A-Za-z0-9._ -]+")
 IMAGE_TYPES = {
     "image/gif",
@@ -275,27 +276,28 @@ async def _clamav_scan_chunks(chunks: AsyncIterable[bytes], settings: Settings) 
         if settings.environment == "production":
             raise RuntimeError("malware scanning cannot be disabled in production")
         return "clean"
-    writer: asyncio.StreamWriter | None = None
     try:
-        reader, connected_writer = await asyncio.wait_for(
+        reader, writer = await asyncio.wait_for(
             asyncio.open_connection(settings.media_clamav_host, settings.media_clamav_port),
             timeout=5,
         )
-        writer = connected_writer
-        connected_writer.write(b"zINSTREAM\0")
-        async for chunk in chunks:
-            connected_writer.write(len(chunk).to_bytes(4, "big") + chunk)
-            await connected_writer.drain()
-        connected_writer.write(b"\0\0\0\0")
-        await connected_writer.drain()
-        result = await asyncio.wait_for(reader.readuntil(b"\0"), timeout=60)
+        try:
+            async with asyncio.timeout(CLAMAV_SEND_TIMEOUT):
+                writer.write(b"zINSTREAM\0")
+                async for chunk in chunks:
+                    writer.write(len(chunk).to_bytes(4, "big") + chunk)
+                    await writer.drain()
+                writer.write(b"\0\0\0\0")
+                await writer.drain()
+            result = await asyncio.wait_for(reader.readuntil(b"\0"), timeout=60)
+        except BaseException:
+            # A stalled scanner may never drain queued bytes on graceful close.
+            writer.transport.abort()
+            raise
+        else:
+            writer.close()
     except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
         raise RuntimeError("malware scanner is unavailable") from exc
-    finally:
-        if writer is not None:
-            writer.close()
-            with suppress(OSError):
-                await writer.wait_closed()
     rendered = result.rstrip(b"\0").decode("utf-8", "replace")
     if rendered.endswith(" OK"):
         return "clean"
