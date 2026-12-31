@@ -30,12 +30,12 @@ def write(path, data):
 
 
 def setup_paths(target):
-    # The migration runner itself changed after setup.sh. These two reviewed
-    # paths apply only to isolated restores and this exact set of target files.
+    # The migration runner itself changed after setup.sh. Only isolated
+    # restores from reviewed commits to these exact target files qualify.
     if target != "782ce47482e2bd688cceaf4d03ff9cfad1100505c4a3925d3c06e5334cab1670":
         return {}
     federation = ["70e9c521ab36", "7a6e4fca302e", "96b3421fce7d", "31cec66bb1b4", "9d7648ef2a06", "b4f6c83e7d21"]
-    return {
+    paths = {
         "fbbde11f015e510c65fa3a3658d36e51d78f9d18": {
             "baseline_sha256": "841e30a82d9767c3210979b3c53f2b2d0a45afea9d7ecfbabda4d869c380f2ee",
             "target_sha256": target,
@@ -47,6 +47,13 @@ def setup_paths(target):
             "revisions": federation,
         },
     }
+    # Same deployment templates, queue implementation and migration tree.
+    for revision in (
+        "de9e4d78d9672e7e391264a6ae3f8a7effc81fc1",
+        "fbe7db1f49fc1f00fd0271bcd72a6e65f63b9636",
+    ):
+        paths[revision] = paths["74cbda8d11056d9b759502cc92162be5a1848e9d"]
+    return paths
 
 
 def assemble(args):

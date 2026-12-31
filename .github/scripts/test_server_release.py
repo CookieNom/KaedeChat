@@ -390,6 +390,8 @@ cp fixture.json "$report"
             for revision, head in {
                 "fbbde11f015e510c65fa3a3658d36e51d78f9d18": "f627bce216a9",
                 "74cbda8d11056d9b759502cc92162be5a1848e9d": "b97ea46d35c1",
+                "de9e4d78d9672e7e391264a6ae3f8a7effc81fc1": "b97ea46d35c1",
+                "fbe7db1f49fc1f00fd0271bcd72a6e65f63b9636": "b97ea46d35c1",
             }.items():
                 path = first["setup_restore_paths"][revision]
                 self.assertEqual(path["target_sha256"], schema)
