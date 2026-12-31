@@ -532,6 +532,17 @@ async def reconcile_replica_storage(
     surviving rows before quota admission or commit.
     """
 
+    # Wait for trigger updates before counting. Waiting only at the final
+    # upsert lets a stale count overwrite a concurrent commit. A separate
+    # statement gives the recount a fresh READ COMMITTED snapshot.
+    await session.scalar(
+        select(FederationReplicaUsage.guild_id)
+        .where(
+            FederationReplicaUsage.guild_id == guild_id,
+            FederationReplicaUsage.guild_domain == guild_domain,
+        )
+        .with_for_update()
+    )
     await session.scalar(select(func.kaede_reconcile_replica_usage(guild_id, guild_domain)))
     await session.scalar(select(func.kaede_reconcile_tracker_replica_usage(guild_id, guild_domain)))
 

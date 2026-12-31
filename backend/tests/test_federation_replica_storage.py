@@ -1118,6 +1118,62 @@ async def test_replica_quota_evicts_old_history_and_preserves_anchors(
 
 
 @pytest.mark.asyncio
+async def test_recount_keeps_concurrent_message_charges(postgres_schema, wait_for_postgres_lock):
+    import asyncio
+    from uuid import uuid4
+
+    from sqlalchemy import delete, text
+    from sqlalchemy.ext.asyncio import async_sessionmaker
+
+    from app.db.models import Channel, FederationReplicaUsage, Message
+
+    # Independent transactions need a committed replica on the migrated database.
+    engine = postgres_schema.engine
+    sessions = async_sessionmaker(engine)
+    domain = f"ledger-{uuid4().hex}.example"
+    async with sessions.begin() as seed:
+        for sql in (
+            "INSERT INTO instances(domain,is_self) VALUES (:d,false)",
+            "INSERT INTO users(id,origin_domain,username,is_local,federation_introduced_by_domain) "
+            "VALUES (99,:d,'owner',false,:d)",
+            "INSERT INTO guilds(id,origin_domain,name,owner_id,owner_domain) "
+            "VALUES (42,:d,'Remote',99,:d)",
+            "INSERT INTO guild_members(guild_id,guild_domain,user_id,user_domain,joined_at) "
+            "VALUES (42,:d,99,:d,now())",
+            "INSERT INTO channels(id,origin_domain,guild_id,guild_domain,type,name,"
+            "created_floor_id) "
+            "VALUES (10,:d,42,:d,0,'general',1)",
+        ):
+            await seed.execute(text(sql), {"d": domain})
+
+    async def recount():
+        async with sessions.begin() as session:
+            await reconcile_replica_storage(session, 42, domain)
+
+    try:
+        for expected, mutation in (
+            (
+                1,
+                "INSERT INTO messages(id,origin_domain,channel_id,channel_domain,author_id,"
+                "author_domain,content) VALUES (100,:d,10,:d,99,:d,'cached')",
+            ),
+            (0, "DELETE FROM messages WHERE id=100 AND origin_domain=:d"),
+        ):
+            async with asyncio.TaskGroup() as tasks, sessions.begin() as writer:
+                await writer.execute(text(mutation), {"d": domain})
+                await wait_for_postgres_lock(engine, tasks.create_task(recount()))
+            async with sessions() as reader:
+                ledger = await reader.get(FederationReplicaUsage, (42, domain))
+                assert ledger.message_rows == expected
+                assert ledger.message_bytes == expected * 4096
+    finally:
+        async with sessions.begin() as cleanup:
+            for model in (Message, Channel, Guild, User):
+                await cleanup.execute(delete(model).where(model.origin_domain == domain))
+            await cleanup.execute(delete(Instance).where(Instance.domain == domain))
+
+
+@pytest.mark.asyncio
 async def test_concurrent_origins_cannot_spend_same_capacity(postgres_schema, monkeypatch):
     import asyncio
     from uuid import uuid4
