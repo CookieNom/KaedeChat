@@ -1311,9 +1311,11 @@ join. The guild home serializes mode changes against membership. Existing
 members on that subscriber cannot be switched to another mode by a later join.
 Neither mode imports bulk history.
 
-**Selective delivery.** A successful authorized `latest` or `around` page
-warms the channel for five minutes, shared across readers on the requesting
-instance. Outside that window ordinary remote plaintext creates in channels
+**Selective delivery.** A successful authorized `latest` page warms the
+channel for five minutes, shared across readers on the requesting instance.
+An `around` jump to an older mention does not renew that window because the
+reader may still be missing newer messages. Outside that window ordinary
+remote plaintext creates in channels
 with an interactive grant use a signed `guild.event.redacted` carrying
 `original_type` and a `checkpoint`. The checkpoint carries message, author
 and channel IDs, creation time, mention targets and the notification suppression
