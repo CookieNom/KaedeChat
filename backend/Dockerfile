@@ -85,10 +85,12 @@ RUN cd ffmpeg-*/ \
 
 FROM python-base AS runtime
 # Numba's OpenMP worker pool needs libgomp independently of the media codecs.
+# The container runtime mounts volumes. Drop the unused setuid mount helpers.
 RUN --mount=from=vips,source=/tmp/vips.deb,target=/tmp/vips.deb \
     --mount=from=ffmpeg,source=/tmp/ffmpeg.deb,target=/tmp/ffmpeg.deb \
     apt-get update \
     && apt-get install --no-install-recommends -y /tmp/ffmpeg.deb /tmp/vips.deb libgomp1 util-linux \
+    && dpkg --purge mount \
     && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 COPY --from=production-dependencies /opt/venv /opt/venv
