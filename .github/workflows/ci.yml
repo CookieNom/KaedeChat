@@ -92,6 +92,41 @@ jobs:
         env:
           TRIVY_IMAGE_SRC: docker
 
+  # Regular CI already exercises the standalone installer on Linux amd64
+  # and Windows. Cover the remaining release hosts before creating a tag.
+  native-installer:
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04-arm, target: linux-arm64 }
+          - { runner: macos-15, target: darwin-arm64 }
+          - { runner: macos-15-intel, target: darwin-amd64 }
+    steps:
+      - uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        with:
+          go-version: 1.26.12
+          cache-dependency-path: deploy/go.sum
+      - name: Exercise the native installer
+        working-directory: deploy
+        env:
+          TARGET: ${{ matrix.target }}
+          CGO_ENABLED: "0"
+        run: |
+          test "$(go env GOOS)-$(go env GOARCH)" = "$TARGET"
+          tool="$RUNNER_TEMP/kaedectl-$TARGET"
+          go build -mod=readonly -trimpath -o "$tool" ./cmd/kaedectl
+          python3 ../.github/scripts/smoke-installer.py "$tool"
+          if [[ "$TARGET" = linux-* ]]; then
+            python3 ../.github/scripts/smoke-installer.py "$tool" --offline
+          fi
+
   windows-credential-store:
     runs-on: windows-2025
     timeout-minutes: 10
