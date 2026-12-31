@@ -282,6 +282,9 @@ func (o *options) secret() *cobra.Command {
 // Only show escaped, bounded peer-controlled fields in the operator terminal.
 func replicaPreview(data []byte) string {
 	var report struct {
+		Media struct {
+			Over *bool `json:"over_limit"`
+		} `json:"remote_media"`
 		Replicas struct {
 			Messages *uint64 `json:"eligible_messages"`
 			Staged   *uint64 `json:"eligible_staged"`
@@ -298,17 +301,24 @@ func replicaPreview(data []byte) string {
 	if len(data) > 8<<20 || json.Unmarshal(data, &report) != nil || r.Messages == nil || r.Staged == nil {
 		return "This API did not return an eviction preview. Check replica usage before saving."
 	}
-	lines := []string{fmt.Sprintf("Eligible for removal across over-budget guilds · %d cached messages and %d staged messages", *r.Messages, *r.Staged)}
+	lines := []string{fmt.Sprintf("Messages eligible for removal\n%d cached, %d staged", *r.Messages, *r.Staged)}
+	if report.Media.Over == nil {
+		lines = append(lines, "Remote media usage unavailable.")
+	} else if *report.Media.Over {
+		lines = append(lines, "Remote media exceeds the limit.\nCheck reservations and pending deletes.")
+	}
+	shown := 0
 	for _, g := range r.Guilds {
 		if g.Messages == nil || g.Staged == nil {
 			continue
 		}
-		if len(lines) > 6 {
+		if shown == 6 {
 			lines = append(lines, "More guilds listed in kaede replica-usage with these limits.")
 			break
 		}
 		label := fmt.Sprintf("%.48s (%.20s@%.64s)", g.Name, g.ID, g.Domain)
 		lines = append(lines, fmt.Sprintf("%s · %d cached, %d staged", strconv.QuoteToGraphic(label), *g.Messages, *g.Staged))
+		shown++
 	}
 	return strings.Join(lines, "\n")
 }

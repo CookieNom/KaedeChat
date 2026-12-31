@@ -382,6 +382,9 @@ def replica_usage(
     total_bytes: Annotated[int | None, typer.Option(min=1)] = None,
     uncapped_total_bytes: bool = False,
     remote_media_bytes: Annotated[int | None, typer.Option(min=1)] = None,
+    draft_limits: Annotated[
+        bool, typer.Option(help="Use backend defaults for limits omitted from a complete draft.")
+    ] = False,
 ) -> None:
     """Report usage and preview proposed limits without changing any data."""
     from app.federation.storage_report import storage_report
@@ -397,6 +400,10 @@ def replica_usage(
     }
     try:
         supplied: dict[str, int | None] = {k: v for k, v in proposals.items() if v is not None}
+        if draft_limits:
+            # A removed setting must not inherit the running API's environment.
+            for field in proposals:
+                supplied.setdefault(field, Settings.model_fields[field].default)
         if uncapped_total_bytes:
             if total_bytes is not None:
                 raise ValueError("conflicting instance limits")

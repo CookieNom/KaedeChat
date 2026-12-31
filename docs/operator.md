@@ -2965,8 +2965,10 @@ With proposed limits it also counts eligible cached and staged messages across
 all batches. This can take time on large replicas. Counts can change during
 the scan and represent possible removals, not a prediction of the next batch.
 
-In `kaedectl configure capacity`, choose **Check affected guilds on this
-installation** for a read-only preview before accepting the budgets.
+In `kaedectl configure capacity`, choose **Check affected guilds** for a
+read-only preview of the draft row and byte limits. It also warns if cached
+media and pending storage exceed the proposed media budget. Removing a limit
+previews the backend default, including an uncapped instance total.
 On Kubernetes, supply `--cluster` with the installed target file. Offline
 review skips the check. Look for `replica_history_evicted` in application
 logs for committed counts per guild and the reason (`quota` or `rolling`).

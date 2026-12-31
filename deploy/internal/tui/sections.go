@@ -369,9 +369,10 @@ func (w *wizard) budgets(s *config.Snapshot) error {
 	if err := s.Config.SetFields(changes); err != nil {
 		return err
 	}
-	review := budgets(s.Config) + "\nLower budgets may remove eligible cached history on the next write."
+	// Keep the summary and long guild lists outside the choice viewport.
+	w.Message(budgets(s.Config) + "\nLower limits may evict cached history\non the next write.")
 	if w.PreviewReplicas != nil {
-		choice, err := w.Choose("Review capacity", review, "Check affected guilds on this installation", "Review offline", "Back")
+		choice, err := w.Choose("Review capacity", "Check the running installation?", "Check affected guilds", "Review offline", "Back")
 		if err != nil {
 			return err
 		}
@@ -379,10 +380,10 @@ func (w *wizard) budgets(s *config.Snapshot) error {
 			return back
 		}
 		if choice == 0 {
-			review += "\n" + w.PreviewReplicas(s.Config)
+			w.Message(w.PreviewReplicas(s.Config))
 		}
 	}
-	choice, err := w.Choose("Review capacity", review, "Accept budgets", "Back")
+	choice, err := w.Choose("Review capacity", "Use these limits in the draft?", "Accept budgets", "Back")
 	if err != nil {
 		return err
 	}

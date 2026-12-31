@@ -589,20 +589,21 @@ func (c *Config) scanners(n *yaml.Node) error {
 	return nil
 }
 
-// ReplicaPreviewArgs supplies the draft's byte budgets, including removed caps.
+// ReplicaPreviewArgs sends a complete draft. The backend supplies defaults
+// for omitted limits, independent of the running deployment's environment.
 func (c *Config) ReplicaPreviewArgs() ([]string, error) {
-	args := []string{"replica-usage"}
-	for _, field := range []struct{ key, flag, fallback string }{
-		{"PER_GUILD", "--guild-bytes", "68719476736"},
-		{"PER_ORIGIN", "--origin-bytes", "343597383680"},
-		{"TOTAL", "--total-bytes", ""},
+	args := []string{"replica-usage", "--draft-limits"}
+	for _, field := range []struct{ key, flag string }{
+		{"KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD", "--guild-bytes"},
+		{"KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_ORIGIN", "--origin-bytes"},
+		{"KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL", "--total-bytes"},
+		{"KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_GUILD", "--guild-rows"},
+		{"KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_ORIGIN", "--origin-rows"},
+		{"KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL", "--total-rows"},
+		{"KAEDE_MEDIA_REMOTE_CACHE_BYTES", "--remote-media-bytes"},
 	} {
-		value := c.Settings["KAEDE_FEDERATION_REPLICA_MAX_BYTES_"+field.key]
-		if value == "" {
-			value = field.fallback
-		}
-		if value == "" {
-			args = append(args, "--uncapped-total-bytes")
+		value, ok := c.Settings[field.key]
+		if !ok {
 			continue
 		}
 		n, err := strconv.ParseInt(value, 10, 64)

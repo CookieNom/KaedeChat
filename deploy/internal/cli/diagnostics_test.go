@@ -139,16 +139,22 @@ func TestSupportBundleOffline(t *testing.T) {
 }
 
 func TestReplicaPreview(t *testing.T) {
-	draft := &config.Config{Settings: map[string]string{"KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD": "1073741824"}}
+	draft := &config.Config{Settings: map[string]string{
+		"KAEDE_FEDERATION_REPLICA_MAX_BYTES_PER_GUILD": "1073741824",
+		"KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_GUILD":  "10000",
+		"KAEDE_FEDERATION_REPLICA_MAX_ROWS_PER_ORIGIN": "20000",
+		"KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL":      "30000",
+		"KAEDE_MEDIA_REMOTE_CACHE_BYTES":               "4096",
+	}}
 	args, err := draft.ReplicaPreviewArgs()
-	if err != nil || strings.Join(args, " ") != "replica-usage --guild-bytes 1073741824 --origin-bytes 343597383680 --uncapped-total-bytes" {
+	if err != nil || strings.Join(args, " ") != "replica-usage --draft-limits --guild-bytes 1073741824 --guild-rows 10000 --origin-rows 20000 --total-rows 30000 --remote-media-bytes 4096" {
 		t.Fatal(args, err)
 	}
 	if !strings.Contains(replicaPreview([]byte(`{"replicas":{"affected_guilds":[]}}`)), "did not return") {
 		t.Fatal("accepted old report as zero impact")
 	}
-	got := replicaPreview([]byte(`{"replicas":{"eligible_messages":501,"eligible_staged":1,"affected_guilds":[{"name":"Guild\u001b[31m","guild_id":"42","domain":"example.test","eligible_messages":501,"eligible_staged":1}]}}`))
-	if strings.Contains(got, "\x1b") || !strings.Contains(got, "42@example.test") || !strings.Contains(got, "501 cached") {
+	got := replicaPreview([]byte(`{"remote_media":{"over_limit":true},"replicas":{"eligible_messages":501,"eligible_staged":1,"affected_guilds":[{"name":"Guild\u001b[31m","guild_id":"42","domain":"example.test","eligible_messages":501,"eligible_staged":1}]}}`))
+	if strings.Contains(got, "\x1b") || !strings.Contains(got, "42@example.test") || !strings.Contains(got, "501 cached") || !strings.Contains(got, "Remote media exceeds") {
 		t.Fatal(got)
 	}
 }

@@ -126,7 +126,9 @@ func (u *UI) Choose(title, description string, choices ...string) (int, error) {
 	idx := 0
 	_, height, _ := term.GetSize(u.out.Fd())
 	title = lipgloss.NewStyle().Bold(true).Render(title)
-	field := huh.NewSelect[int]().Title(title).Description(description).Options(options...).Height(min(len(choices), max(4, height-9))).Value(&idx)
+	// Select.Height includes the title and description above the options.
+	rows := lipgloss.Height(title) + lipgloss.Height(description) + len(choices)
+	field := huh.NewSelect[int]().Title(title).Description(description).Options(options...).Height(min(rows, max(4, height-4))).Value(&idx)
 	err := u.run(field)
 	return idx, err
 }
