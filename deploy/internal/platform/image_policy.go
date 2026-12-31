@@ -37,7 +37,7 @@ func ImagePolicy(namespace string, enforce bool, manifests ...*release.Manifest)
 	backend, _ := json.Marshal(api)
 	frontend, _ := json.Marshal(web)
 	role := "object.metadata.labels['app']"
-	match := fmt.Sprintf("('app' in object.metadata.labels) && (%s in ['api','frontend','gateway','photodna','worker','scheduler','migrate','preflight','storage-init','cnpg-capacity'] || %s.startsWith('worker-'))", role, role)
+	match := fmt.Sprintf("('app' in object.metadata.labels) && (%s in ['api','public','frontend','gateway','photodna','worker','scheduler','migrate','preflight','storage-init','cnpg-capacity'] || %s.startsWith('worker-'))", role, role)
 	pins := fmt.Sprintf("!has(object.spec.initContainers) && !has(object.spec.ephemeralContainers) && object.spec.containers.all(c, %s == 'frontend' ? c.image in %s : c.image in %s)", role, frontend, backend)
 	spec := object{
 		// Kyverno's background scanner cannot list the ephemeralcontainers

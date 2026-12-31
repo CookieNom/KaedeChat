@@ -1770,8 +1770,9 @@ kaedectl infra image-policy --mode audit --cluster TARGET.json \
    `--namespace NAME` in place of both cluster flags to inspect the policy
    itself without contacting Kubernetes.
 2. Wait for readiness and repeat the preview with `--check`. Signed images
-   must pass. A frontend image placed in an API Pod must produce the
-   expected warning. The probes use server-side dry runs and create no Pods.
+   must pass. A frontend image in either an API Pod or a signed-out public
+   service Pod must trigger a warning. The probes use server-side dry runs
+   and create no Pods.
 3. Review the audit reports. Repeat the preview, approval and check with
    `--mode enforce`. The same role mismatch must now be denied. An
    unavailable webhook or registry blocks the check.

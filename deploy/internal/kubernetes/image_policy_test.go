@@ -32,7 +32,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		meta["annotations"] = Object{"keep": "yes"}
 		live["status"] = Object{"conditionStatus": Object{"ready": ready}}
 		b, _ := json.Marshal(live)
-		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`, `"background":{"enabled":false}`, `"pods/ephemeralcontainers"`} {
+		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`, `"background":{"enabled":false}`, `"pods/ephemeralcontainers"`, "'public'"} {
 			if !strings.Contains(string(b), literal) {
 				t.Fatal("policy lacks", literal)
 			}
@@ -77,8 +77,13 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		return nil, nil
 	}
 	var negative admissionResult
+	publicCovered := true
 	client.admit = func(_ context.Context, raw []byte) (admissionResult, error) {
-		if strings.Contains(string(raw), `"app":"api"`) && strings.Contains(string(raw), manifest.Images["frontend"]) {
+		public := strings.Contains(string(raw), `"app":"public"`)
+		if public && !publicCovered {
+			return accepted, nil
+		}
+		if (public || strings.Contains(string(raw), `"app":"api"`)) && strings.Contains(string(raw), manifest.Images["frontend"]) {
 			if negative == "" {
 				return "", errors.New("webhook timeout")
 			}
@@ -105,6 +110,11 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		}
 	}
 	negative = warned
+	publicCovered = false
+	if review(true, false) == nil {
+		t.Fatal("enforcement allowed while the public service skipped admission")
+	}
+	publicCovered = true
 	if err := review(true, false); err != nil {
 		t.Fatal(err)
 	}
