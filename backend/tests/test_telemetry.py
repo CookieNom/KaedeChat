@@ -70,7 +70,20 @@ def test_trace_export_endpoint_rejects_credentials() -> None:
 
 
 async def test_readiness_requires_live_scrapes_and_evaluated_alerts() -> None:
-    healthy = True
+    rows = [
+        {"metric": {"job": job, "instance": "api:8000"}, "value": [0, "1"]}
+        for job in ("kaede-api", "kaede-dependencies")
+    ]
+    rules = [
+        {"name": name, "health": "ok"}
+        for name in (
+            "KaedeAPIDown",
+            "KaedeTelemetryLoss",
+            "KaedeDependencyProbeMissing",
+            "KaedeWorkerScratchPressure",
+            "KaedeStoragePressure",
+        )
+    ]
 
     def service(request: httpx.Request) -> httpx.Response:
         if request.url.host == "loki":
@@ -78,20 +91,26 @@ async def test_readiness_requires_live_scrapes_and_evaluated_alerts() -> None:
         if request.url.host == "grafana":
             return httpx.Response(200, json={"database": "ok"})
         if request.url.path.endswith("/query"):
-            return httpx.Response(
-                200, json={"status": "success", "data": {"result": [{"value": [0, "1"]}]}}
-            )
-        rules = [
-            {"name": "KaedeAPIDown", "health": "ok"},
-            {"name": "KaedeTelemetryLoss", "health": "ok" if healthy else "private-error"},
-        ]
+            return httpx.Response(200, json={"status": "success", "data": {"result": rows}})
         return httpx.Response(
             200, json={"status": "success", "data": {"groups": [{"rules": rules}]}}
         )
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(service)) as client:
         assert (await monitoring_status(client))["ready"]
-        healthy = False
+        dependency = rows.pop()
+        assert not (await monitoring_status(client))["scrape"]
+        rows.append(dependency)
+        rows.append({"metric": {"job": "kaede-api", "instance": "other:8000"}, "value": [0, "1"]})
+        assert not (await monitoring_status(client))["scrape"]
+        rows.pop()
+        dependency["value"] = [0, "0"]
+        assert not (await monitoring_status(client))["ready"]
+        dependency["value"] = [0, "1"]
+        storage = rules.pop()
+        assert not (await monitoring_status(client))["alerts"]
+        rules.append(storage)
+        storage["health"] = "private-error"
         report = await monitoring_status(client)
         assert not report["alerts"] and not report["ready"]
         assert "private" not in str(report)

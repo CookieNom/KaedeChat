@@ -139,13 +139,16 @@ async def monitoring_status(client: httpx.AsyncClient) -> dict[str, bool]:
     urls = {
         "grafana": "http://grafana:3000/api/health",
         "loki": LOKI + "/ready",
-        "scrape": PROMETHEUS + "/query?query=up%7Bjob%3D%22kaede-api%22%7D",
+        "scrape": PROMETHEUS + "/query",
         "alerts": PROMETHEUS + "/rules?type=alert",
     }
 
     async def check(key: str, url: str) -> None:
         try:
-            async with asyncio.timeout(4), client.stream("GET", url) as response:
+            params = (
+                {"query": 'up{job=~"kaede-api|kaede-dependencies"}'} if key == "scrape" else None
+            )
+            async with asyncio.timeout(4), client.stream("GET", url, params=params) as response:
                 response.raise_for_status()
                 raw = bytearray()
                 async for chunk in response.aiter_bytes():
@@ -162,7 +165,14 @@ async def monitoring_status(client: httpx.AsyncClient) -> dict[str, bool]:
                         return
                     if key == "scrape":
                         rows = payload["data"]["result"]
-                        checks[key] = bool(rows) and all(row["value"][1] == "1" for row in rows)
+                        # Both jobs discover the same API endpoints, including unready pods.
+                        targets: dict[str, set[str]] = {}
+                        for row in rows:
+                            if row["value"][1] != "1":
+                                return
+                            metric = row["metric"]
+                            targets.setdefault(metric["job"], set()).add(metric["instance"])
+                        checks[key] = targets["kaede-api"] == targets["kaede-dependencies"]
                     else:
                         rules = {
                             rule["name"]
@@ -170,7 +180,13 @@ async def monitoring_status(client: httpx.AsyncClient) -> dict[str, bool]:
                             for rule in group["rules"]
                             if rule["health"] == "ok"
                         }
-                        checks[key] = {"KaedeAPIDown", "KaedeTelemetryLoss"} <= rules
+                        checks[key] = {
+                            "KaedeAPIDown",
+                            "KaedeTelemetryLoss",
+                            "KaedeDependencyProbeMissing",
+                            "KaedeStoragePressure",
+                            "KaedeWorkerScratchPressure",
+                        } <= rules
         except (TimeoutError, httpx.HTTPError, IndexError, KeyError, TypeError, ValueError):
             return
 
