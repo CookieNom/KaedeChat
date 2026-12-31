@@ -33,6 +33,7 @@ func TestColdBrokerRecovery(t *testing.T) {
 	check(json.Unmarshal(raw, &opt.Images))
 	source, err := config.New("community", "cold.example.org")
 	check(err)
+	check(source.Config.Set("settings.KAEDE_MEDIA_VIDEO_ENCODE_SLOTS", "1"))
 	check(source.Save(opt.ConfigPath))
 	instance, err := compose.Stage(source, opt)
 	check(err)
