@@ -754,7 +754,7 @@ jobs:
             -e MEILI_MASTER_KEY "$image")
           trap 'docker stop "$search" >/dev/null' EXIT
           address=$(docker port "$search" 7700/tcp)
-          curl -fsS --retry 10 --retry-connrefused --retry-delay 1 "http://$address/health"
+          curl -fsS --retry 10 --retry-all-errors --retry-delay 1 "http://$address/health"
           TEST_MEILI_PORT="${address##*:}" uv run pytest -q -m postgres
       - run: uv run alembic check
 
