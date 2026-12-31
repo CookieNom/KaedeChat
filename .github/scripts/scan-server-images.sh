@@ -84,11 +84,13 @@ while IFS=$'\t' read -r role image; do
         and any(.Results[]; .Class == $runtime_class and any(.Packages[]?; .Name == $runtime))
         and ($runtime != "uvicorn" or
           ([.Results[] | select(.Class == "os-pkgs") | .Packages[]?.Name] |
-            (["ffmpeg", "libvips42"] - .) == []))
+            (["ffmpeg", "libvips42"] - .) == []) and
+          ([.Results[] | select(.Class == "lang-pkgs") | .Packages[]?.Name | ascii_downcase] |
+            (["onnxruntime", "pillow", "pyvips", "rembg"] - .) == []))
       )))' "$report" >/dev/null; then
     echo "Missing inventory or incorrect platform for $role on $arch (required package: ${runtime:-any})" >&2
     if [[ "$runtime" == uvicorn ]]; then
-      echo "Backend OS inventory must also include ffmpeg and libvips42" >&2
+      echo "Backend inventory requires ffmpeg and libvips42 OS packages plus onnxruntime, pillow, pyvips and rembg Python packages" >&2
     fi
     failed=1
   fi

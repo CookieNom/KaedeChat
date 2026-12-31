@@ -130,6 +130,15 @@ cp fixture.json "$report"
                 self.assertNotEqual(incomplete.returncode, 0)
                 self.assertIn(package, incomplete.stderr)
                 inventory["Packages"].append({"Name": package})
+            media = [{"Name": name} for name in ("onnxruntime", "pillow", "pyvips", "rembg")]
+            for missing_package in media:
+                partial_runtime = {"Class": "lang-pkgs", "Packages": packages + [
+                    package for package in media if package != missing_package
+                ]}
+                incomplete = run([inventory, partial_runtime], vendors=False)
+                self.assertNotEqual(incomplete.returncode, 0)
+                self.assertIn(missing_package["Name"], incomplete.stderr)
+            packages.extend(media)
             finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]
             self.assertEqual(run([inventory, runtime], vendors=False).returncode, 0)
