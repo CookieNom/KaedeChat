@@ -49,6 +49,12 @@ func main() {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	defer cancel()
 	if err := execute(ctx); err != nil {
+		if errors.Is(err, previewFailed) {
+			os.Exit(infra.ExitPreviewFailed)
+		}
+		if errors.Is(err, blockedChange) {
+			os.Exit(infra.ExitBlockedChange)
+		}
 		if errors.Is(err, pending) {
 			os.Exit(infra.ExitPending)
 		}
@@ -63,6 +69,8 @@ func main() {
 }
 
 var pending = errors.New("unresolved Pulumi operations")
+var previewFailed = errors.New("Pulumi preview failed")
+var blockedChange = errors.New("operation outside create-only policy")
 var unverified = errors.New("Infrastructure applied but outputs could not be verified. Inspect the existing stack before retrying.")
 var invalid = errors.New("invalid or blocked infrastructure operation")
 
@@ -153,7 +161,7 @@ func execute(ctx context.Context) error {
 	previewOptions, applyOptions := planOptions(plan, run.Input.Request)
 	preview, err := stack.Preview(ctx, previewOptions...)
 	if err != nil {
-		return err
+		return previewFailed
 	}
 	raw, err := os.ReadFile(plan)
 	if err != nil {
@@ -166,7 +174,7 @@ func execute(ctx context.Context) error {
 	result.Changes = map[string]int{}
 	for action, count := range preview.ChangeSummary {
 		if action != apitype.OpCreate && action != apitype.OpSame {
-			return invalid
+			return blockedChange
 		}
 		result.Changes[string(action)] = count
 	}
@@ -286,13 +294,16 @@ func reviewPlan(raw []byte, digest, backend, release string) (string, error) {
 		return "", invalid
 	}
 	for urn, res := range plan.ResourcePlans {
-		if res.Goal == nil || len(res.Steps) == 0 {
+		if len(res.Steps) == 0 {
 			return "", invalid
 		}
 		for _, op := range res.Steps {
 			if op != apitype.OpCreate && op != apitype.OpSame {
-				return "", invalid
+				return "", blockedChange
 			}
+		}
+		if res.Goal == nil {
+			return "", invalid
 		}
 		if !strings.HasPrefix(string(res.Goal.Type), "pulumi:") && !res.Goal.Protect {
 			return "", invalid

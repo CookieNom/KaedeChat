@@ -249,9 +249,12 @@ func TestPlanPolicy(t *testing.T) {
 		t.Fatal("approval not bound to request")
 	}
 	for _, op := range []string{"update", "replace", "delete", "delete-replaced", "import", "refresh"} {
-		if _, err = reviewPlan(plan(op, true), "input", "backend", "1"); err == nil {
-			t.Fatalf("unsafe %s accepted", op)
+		if digest, err := reviewPlan(plan(op, true), "input", "backend", "1"); err != blockedChange || digest != "" {
+			t.Fatalf("expected blocked %s without approval digest, got %q, %v", op, digest, err)
 		}
+	}
+	if _, err := reviewPlan([]byte(`{"resourcePlans":{"vm":{"steps":["delete"]}}}`), "input", "backend", "1"); err != blockedChange {
+		t.Fatalf("deletion with no target state should report a blocked change, got %v", err)
 	}
 	if _, err = reviewPlan(plan("create", false), "input", "backend", "1"); err == nil {
 		t.Fatal("unprotected resource accepted")

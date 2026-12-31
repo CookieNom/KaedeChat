@@ -149,14 +149,22 @@ func Execute(ctx context.Context, bundle string, m *release.Manifest, run Run) (
 	if ctx.Err() != nil {
 		return Report{}, errors.New("infrastructure operation interrupted, reconcile the stack and provider inventory before retrying")
 	}
-	if failure, ok := err.(*exec.ExitError); ok && failure.ExitCode() == ExitPending {
-		return Report{}, errors.New("Pulumi has pending operations. Match the stack to provider resources and resolve interrupted operations before retrying")
-	}
-	if failure, ok := err.(*exec.ExitError); ok && failure.ExitCode() == ExitUnverified && run.Approval != "" {
-		if check.Provider == "proxmoxve" {
-			return Report{}, errors.New("Proxmox applied the plan but the VM inventory is unverified. Check guest agents and addresses, then review a fresh preview on the same stack before retrying")
+	if failure, ok := err.(*exec.ExitError); ok {
+		switch failure.ExitCode() {
+		case ExitPreviewFailed:
+			return Report{}, errors.New("Pulumi preview failed before apply. Check provider access and compare the stack with the current inventory, including addresses and protected resources")
+		case ExitBlockedChange:
+			return Report{}, errors.New("preview blocked before apply. Kaede can only create resources or leave them unchanged. Review the proposed changes in Pulumi, including any effects on volumes and network access")
+		case ExitPending:
+			return Report{}, errors.New("Pulumi has pending operations. Match the stack to provider resources and resolve interrupted operations before retrying")
+		case ExitUnverified:
+			if run.Approval != "" {
+				if check.Provider == "proxmoxve" {
+					return Report{}, errors.New("Proxmox applied the plan but the VM inventory is unverified. Check guest agents and addresses, then review a fresh preview on the same stack before retrying")
+				}
+				return Report{}, errors.New("infrastructure applied but provider outputs are unverified, reconcile the existing stack before proceeding")
+			}
 		}
-		return Report{}, errors.New("infrastructure applied but provider outputs are unverified, reconcile the existing stack before proceeding")
 	}
 	if err != nil || Decode(output, &result) != nil || result.Version != Version || result.Provider != check.Provider || result.Applied != (run.Approval != "") {
 		return Report{}, errors.New("infrastructure operation failed, inspect stack state and run a fresh preview")
@@ -169,6 +177,10 @@ const ExitUnverified = 3
 
 // ExitPending blocks a retry after an interrupted provider change.
 const ExitPending = 4
+
+// These failures occur before Up. Never expose the provider's raw diagnostics.
+const ExitPreviewFailed = 5
+const ExitBlockedChange = 6
 
 // Pulumi passes the environment to child plugins. Select credentials by
 // project and backend, and prevent fallback to the caller's home directory.

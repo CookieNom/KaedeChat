@@ -13,29 +13,51 @@ import (
 	"github.com/CookieNom/KaedeChat/deploy/internal/release"
 )
 
-func TestCancelWaitsForHelperBeforeRemovingWorkspace(t *testing.T) {
-	root, bundle := t.TempDir(), t.TempDir()
-	t.Setenv("TMPDIR", root)
+func helperFixture(t *testing.T, script string) (string, *release.Manifest, Run) {
+	t.Helper()
+	bundle := t.TempDir()
 	t.Setenv("PULUMI_BACKEND_URL", "file://"+bundle)
 	run := Run{Input: setup(t, "bare-metal", "platform"), Release: "1.0.0"}
 	manifest := &release.Manifest{Version: run.Release, Artifacts: map[string]string{}}
 	for asset, name := range Assets(run.Input.Request) {
 		data := []byte("fixture")
 		if name == "kaedectl-infra" {
-			data = []byte(`#!/bin/sh
-set -e
-trap 'test -x "$HOME/kaedectl-infra" && touch ../stopped; exit 1' INT
-touch ../started
-i=0
-while [ "$i" -lt 60 ]; do sleep 0.05; i=$((i+1)); done
-exit 1
-`)
+			data = []byte("#!/bin/sh\nset -e\n" + script)
 		}
 		if err := os.WriteFile(filepath.Join(bundle, asset), data, 0600); err != nil {
 			t.Fatal(err)
 		}
 		manifest.Artifacts[asset] = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
+	return bundle, manifest, run
+}
+
+func TestPreviewFailureDiagnostics(t *testing.T) {
+	for code, want := range map[int]string{
+		ExitBlockedChange: "only create resources",
+		ExitPreviewFailed: "Pulumi preview failed",
+		1:                 "inspect stack state",
+	} {
+		bundle, manifest, run := helperFixture(t, fmt.Sprintf("echo sensitive; echo sensitive >&2; exit %d", code))
+		for _, approval := range []string{"", strings.Repeat("a", 64)} {
+			run.Approval = approval
+			report, err := Execute(t.Context(), bundle, manifest, run)
+			if err == nil || !strings.Contains(err.Error(), want) || strings.Contains(err.Error(), "sensitive") || report.Applied || report.Digest != "" {
+				t.Fatalf("unsafe or misleading response for exit %d: %v", code, err)
+			}
+		}
+	}
+}
+
+func TestCancelWaitsForHelperBeforeRemovingWorkspace(t *testing.T) {
+	bundle, manifest, run := helperFixture(t, `trap 'test -x "$HOME/kaedectl-infra" && touch ../stopped; exit 1' INT
+touch ../started
+i=0
+while [ "$i" -lt 60 ]; do sleep 0.05; i=$((i+1)); done
+exit 1
+`)
+	root := t.TempDir()
+	t.Setenv("TMPDIR", root)
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
 	done := make(chan error, 1)
