@@ -1868,6 +1868,27 @@ async def test_interactive_history_authority_opt_in_and_revocation(
                 assert unavailable.value.status_code == 503
                 assert unavailable.value.detail["retry_after_ms"] == delay
                 assert unavailable.value.detail.get("reason") == reason
+
+            async def advance_replica(*args, **kwargs):
+                await session.execute(
+                    text(
+                        "UPDATE guilds SET last_event_seq=last_event_seq+1, "
+                        "next_event_seq=next_event_seq+1 WHERE id=42"
+                    )
+                )
+                return await reply(*args, **kwargs)
+
+            request.side_effect = advance_replica
+            with pytest.raises(HTTPException) as raced:
+                await guild_pages.read_gap(
+                    session, reader, guild, channel, actor, [], None, None, None, 3
+                )
+            assert raced.value.status_code == 503
+            assert raced.value.detail == {
+                "code": guild_pages.UNAVAILABLE,
+                "reason": "local_busy",
+                "retry_after_ms": 500,
+            }
             request.side_effect = None
             for body in (b'{"code":"CHANNEL_NOT_FOUND"}', b"not json"):
                 request.return_value = httpx.Response(404, content=body)

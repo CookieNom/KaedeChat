@@ -530,11 +530,17 @@ async def read_gap(
         raise HTTPException(404, detail={"code": "CHANNEL_NOT_FOUND"})
     session.expire(channel)
     await page.authorize(session, settings, actor)
-    if live.last_event_seq != sequence:
-        raise HTTPException(503, detail={"code": UNAVAILABLE, "retry_after_ms": 500})
-    if busy and not local:
+    # A moving replica needs a fresh authorized read, even with local rows.
+    # Signal the same bounded client retry as a saturated local reader.
+    changed = live.last_event_seq != sequence
+    if changed or (busy and not local):
         raise HTTPException(
-            503, detail={"code": UNAVAILABLE, "reason": "local_busy", "retry_after_ms": 1000}
+            503,
+            detail={
+                "code": UNAVAILABLE,
+                "reason": "local_busy",
+                "retry_after_ms": 500 if changed else 1000,
+            },
         )
     if response is None or response.status_code != 200:
         if (
