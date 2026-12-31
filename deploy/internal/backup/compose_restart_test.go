@@ -54,6 +54,9 @@ services:
   postgres: *stub
   dragonfly: *stub
   inactive: *stub
+  migrate:
+    <<: *stub
+    profiles: ["jobs"]
   worker-pair:
     <<: *stub
     profiles: ["drill"]
@@ -79,6 +82,22 @@ services:
 		t.Fatal("unexpected initial state", active, err)
 	}
 	p.Services = slices.Clone(active)
+	// A job started with Compose up lacks the compose run one-off label.
+	// Backup must not interrupt it or start it again during recovery.
+	p.Services = append(p.Services, "migrate")
+	if err := p.run("migration", nil, nil, "up", "-d", "--pull", "never", "migrate"); err != nil {
+		t.Fatal(err)
+	}
+	err = p.withStoppedWriters(false, &Receipt{}, func([]string) error {
+		t.Fatal("backup began shutdown with an active migration")
+		return nil
+	}, nil)
+	if err == nil || !strings.Contains(err.Error(), "migrate") {
+		t.Fatal("expected active migration refusal", err)
+	}
+	if err := p.stopServices([]string{"migrate"}); err != nil {
+		t.Fatal(err)
+	}
 	root := t.TempDir()
 	file := filepath.Join(root, "kaede.yaml")
 	if err := os.MkdirAll(filepath.Join(root, ".kaede", "state"), 0700); err != nil {

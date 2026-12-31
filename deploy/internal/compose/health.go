@@ -64,6 +64,10 @@ func (s serviceState) oneOff() bool {
 	return strings.Contains(","+strings.ToLower(s.Labels)+",", ",com.docker.compose.oneoff=true,")
 }
 
+func setupJob(name string) bool {
+	return name == "migrate" || name == "storage-init" || name == "preflight"
+}
+
 // RecoveryServices refuses to mistake a compose run helper for its parent
 // service. A helper can outlive the backup process and its installation lock.
 func (p *Project) RecoveryServices(ctx context.Context) ([]string, error) {
@@ -90,6 +94,11 @@ func (p *Project) RecoveryServices(ctx context.Context) ([]string, error) {
 		case "created":
 			continue
 		case "running":
+			// Compose up can run a setup job without the one-off label.
+			// Never include it in a backup's stop or restart set.
+			if setupJob(row.Service) {
+				return nil, fmt.Errorf("Community job %s is still running, wait for it to finish before recovery", row.Service)
+			}
 			active = append(active, row.Service)
 		default:
 			return nil, errors.New("cannot confirm stable Compose service state, inspect the project before recovery")
@@ -138,8 +147,7 @@ func (m model) checkServices(data []byte, names []string) (bool, error) {
 	var issues []string
 	wait := false
 	for _, name := range names {
-		switch name {
-		case "migrate", "storage-init", "preflight":
+		if setupJob(name) {
 			continue
 		}
 		if m.Services[name] == nil {
