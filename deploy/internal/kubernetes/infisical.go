@@ -178,7 +178,8 @@ func (c *Client) checkBinding(ctx context.Context, b binding) (string, error) {
 	}
 	var secret struct {
 		Metadata struct {
-			OwnerReferences []struct {
+			DeletionTimestamp string
+			OwnerReferences   []struct {
 				APIVersion, Kind, Name, UID string
 				Controller                  bool
 			}
@@ -201,8 +202,9 @@ func (c *Client) checkBinding(ctx context.Context, b binding) (string, error) {
 	if json.Unmarshal(raw, &desired) != nil || !projected(desired, existing) {
 		return "", conflict
 	}
-	uid, _ := existing["metadata"].(Object)["uid"].(string)
-	if uid == "" {
+	meta, _ := existing["metadata"].(Object)
+	uid, _ := meta["uid"].(string)
+	if uid == "" || meta["deletionTimestamp"] != nil || secret.Metadata.DeletionTimestamp != "" {
 		return "", conflict
 	}
 	if !hasSecret {
@@ -282,11 +284,12 @@ func (c *Client) Sync(ctx context.Context, s Infisical, items []Object, apply bo
 		if apply {
 			raw, err := c.run(ctx, nil, "get", "deployment", s.OperatorName, "--namespace="+s.OperatorNamespace, "-o", "json")
 			var operator observedItem
-			if err != nil || json.Unmarshal(raw, &operator) != nil || !operator.ready("Available") || operator.controllerVersion("infisical-secrets-operator", "kubernetes-operator") != strings.TrimPrefix(s.OperatorVersion, "v") {
+			if err != nil || json.Unmarshal(raw, &operator) != nil || operator.Metadata.DeletionTimestamp != "" ||
+				!operator.ready("Available") || operator.controllerVersion("infisical-secrets-operator", "kubernetes-operator") != strings.TrimPrefix(s.OperatorVersion, "v") {
 				return errors.New("pinned Infisical operator unavailable")
 			}
 			var auth observedItem
-			if found, err := c.get(ctx, "infisicalauths.secrets.infisical.com", s.Auth, &auth); err != nil || !found {
+			if found, err := c.get(ctx, "infisicalauths.secrets.infisical.com", s.Auth, &auth); err != nil || !found || auth.Metadata.DeletionTimestamp != "" {
 				return errors.New("Infisical authentication reference unavailable")
 			}
 		}

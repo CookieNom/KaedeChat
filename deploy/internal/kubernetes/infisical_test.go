@@ -42,6 +42,8 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 	synced := map[string]Object{}
 	secrets := map[string]Object{}
 	operatorDown := false
+	operatorMeta := Object{"labels": Object{"app.kubernetes.io/version": "v0.11.0"}}
+	authMeta := Object{}
 	var held lease
 	c.run = func(_ context.Context, data []byte, args ...string) ([]byte, error) {
 		switch args[0] {
@@ -57,9 +59,11 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 				if operatorDown {
 					return nil, errors.New("operator offline")
 				}
-				return []byte(`{"metadata":{"labels":{"app.kubernetes.io/version":"v0.11.0"}},"status":{"conditions":[{"type":"Available","status":"True"}]}}`), nil
+				return json.Marshal(Object{"metadata": operatorMeta, "status": Object{
+					"conditions": []Object{{"type": "Available", "status": "True"}},
+				}})
 			case "infisicalauths.secrets.infisical.com":
-				return []byte("{}"), nil
+				return json.Marshal(Object{"metadata": authMeta})
 			case syncResource:
 				if obj := synced[args[2]]; obj != nil {
 					return json.Marshal(obj)
@@ -108,6 +112,14 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 	if err != nil || len(report) == 0 || len(synced) != 0 {
 		t.Fatal("preview mutated operator state")
 	}
+	const deleting = "2026-01-01T00:00:00Z"
+	for kind, meta := range map[string]Object{"auth": authMeta, "deployment": operatorMeta} {
+		meta["deletionTimestamp"] = deleting
+		if _, err = c.Sync(ctx, spec, inventory(), true); err == nil || len(synced) != 0 {
+			t.Fatalf("created sync while %s was terminating", kind)
+		}
+		delete(meta, "deletionTimestamp")
+	}
 	if _, err = c.Sync(ctx, spec, inventory(), true); err != nil || len(synced) != len(bindings) {
 		t.Fatal(err)
 	}
@@ -128,6 +140,14 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 		}
 	}
 	b := bindings[0]
+	for kind, resource := range map[string]Object{"sync": synced[b.target], "secret": secrets[b.target]} {
+		meta := resource["metadata"].(Object)
+		meta["deletionTimestamp"] = deleting
+		if err := c.verifyBindings(ctx, b.status.Role); err == nil {
+			t.Errorf("accepted terminating %s before rollout", kind)
+		}
+		delete(meta, "deletionTimestamp")
+	}
 	b.expected["unexpected"] = "Zm9v"
 	if _, err = c.BindInfisical(ctx, spec, inventory()); err == nil {
 		t.Fatal("out-of-scope secret key accepted")
