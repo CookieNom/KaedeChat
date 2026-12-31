@@ -173,13 +173,26 @@ class S3Storage:
         self.storage_backend = settings.media_storage_backend
         self._capacity_settings = settings if isinstance(settings, Settings) else None
 
-    async def _check_put(self, response: httpx.Response) -> None:
+    async def _check_put(self, bucket: str, response: httpx.Response) -> None:
         if response.status_code in {200, 201, 204}:
             return
-        if self._capacity_settings and (
+        settings = self._capacity_settings
+        error = response.content[:4096]
+        if settings and (
             response.status_code == 507
+            # Garage reports bucket limits as AccessDenied. Evicting remote
+            # objects cannot free quota in a separate local upload bucket.
+            or (
+                bucket == settings.media_remote_cache_bucket
+                and response.status_code == 403
+                and b"<Code>AccessDenied</Code>" in error
+                and (
+                    b"<Message>Forbidden: Object quota is reached," in error
+                    or b"<Message>Forbidden: Bucket size quota is reached," in error
+                )
+            )
             or any(
-                token in response.content[:4096]
+                token in error
                 for token in (
                     b"<Code>QuotaExceeded</Code>",
                     b"<Code>StorageQuotaExceeded</Code>",
@@ -188,7 +201,7 @@ class S3Storage:
                 )
             )
         ):
-            await provider_full(self._capacity_settings)
+            await provider_full(settings)
         raise StorageError(f"object PUT failed with status {response.status_code}")
 
     def presign(
@@ -503,7 +516,7 @@ class S3Storage:
                 response = await client.put(target.url, headers=headers, content=body)
         except httpx.HTTPError as exc:
             raise StorageError("object PUT request failed") from exc
-        await self._check_put(response)
+        await self._check_put(bucket, response)
 
     async def put_file(
         self,
@@ -537,7 +550,7 @@ class S3Storage:
                 response = await client.put(target.url, headers=headers, content=body())
         except httpx.HTTPError as exc:
             raise StorageError("object PUT request failed") from exc
-        await self._check_put(response)
+        await self._check_put(bucket, response)
 
     async def delete(self, bucket: str, key: str) -> None:
         target = _target(self.endpoint, bucket, key, self.addressing_style)

@@ -171,17 +171,29 @@ async def test_provider_quota_does_not_infer_host_space(redis_scope, monkeypatch
     report = await capacity.capacity_report(conf)
     assert "garage" not in report["resources"]
     assert report["provider_capacity"] == "unknown"
-    with pytest.raises(StorageError):
-        await storage._check_put(httpx.Response(403, content=b"<Code>AccessDenied</Code>"))
+
+    async def denied(bucket, error):
+        with pytest.raises(StorageError):
+            await storage._check_put(bucket, httpx.Response(403, content=error))
+
+    cache = conf.media_remote_cache_bucket
+    garage = b"<Error><Code>AccessDenied</Code><Message>Forbidden: %s</Message></Error>"
+    objects = garage % b"Object quota is reached, maximum objects for this bucket: 1"
+    size = (
+        garage % b"Bucket size quota is reached, maximum total size of objects for this bucket: 8"
+    )
+    await denied(cache, garage % b"Permission denied")
+    await denied(conf.media_attachments_bucket, objects)
     assert not await capacity.cache_pressure(conf)
-    with pytest.raises(StorageError):
-        await storage._check_put(
-            httpx.Response(403, content=b"<Error><Code>QuotaExceeded</Code></Error>")
-        )
-    assert await capacity.cache_pressure(conf)
-    assert await capacity.cache_pressure(conf, eviction=True)
-    assert 0 < await redis.ttl(capacity.PREFIX + capacity.PROVIDER) <= 300
-    assert (await capacity.capacity_report(conf))["provider_capacity"] == "quota_exceeded"
+    marker = capacity.PREFIX + capacity.PROVIDER
+    for error in (objects, size, b"<Error><Code>QuotaExceeded</Code></Error>"):
+        await denied(cache, error)
+        assert await capacity.cache_pressure(conf)
+        assert await capacity.cache_pressure(conf, eviction=True)
+        assert 0 < await redis.ttl(marker) <= 300
+        assert (await capacity.capacity_report(conf))["provider_capacity"] == "quota_exceeded"
+        await redis.delete(marker)
+        assert not await capacity.cache_pressure(conf)
 
 
 async def test_managed_volume_identity_and_freshness():
