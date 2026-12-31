@@ -570,6 +570,8 @@ async def test_history_retry_replaces_expired_export_but_keeps_provenance(
             return httpx.Response(
                 200, json={"events": [], "cursor_seq": "41", "latest_seq": "41", "complete": True}
             )
+        if path.endswith("/complete") and calls.count("/2/complete") == 1:
+            return httpx.Response(503, headers={"Retry-After": "30"})
         return httpx.Response(204)
 
     monkeypatch.setattr(history, "signed_request", request)
@@ -617,6 +619,11 @@ async def test_history_retry_replaces_expired_export_but_keeps_provenance(
         assert (await session.get(Guild, (42, remote))).sync_status != "quota_paused"
         transfer = await session.get(GuildHistoryImport, (1, remote))
         assert transfer.status == "failed" and transfer.lease_owner is None
+        with pytest.raises(history.FederatedHistorySyncError) as ack:
+            await sync()
+        assert ack.value.retry_after_ms == 30_000
+        assert transfer.status == "completed" and transfer.remote_acknowledged_at is None
+        assert (await session.execute(candidates)).all() == [(42, remote, 7)]
         assert await sync() == 0
         assert calls == [
             "",
@@ -626,8 +633,24 @@ async def test_history_retry_replaces_expired_export_but_keeps_provenance(
             "/2/delta",
             "/2/delta",
             "/2/complete",
+            "/2/complete",
         ]
         assert transfer.status == "completed" and transfer.remote_acknowledged_at
+        assert not (await session.execute(candidates)).all()
+        # A crash after the merge can also leave no acknowledgement or error.
+        # If the export expired meanwhile, stop without claiming a successful ack.
+        transfer.remote_acknowledged_at = None
+        await session.commit()
+        assert (await session.execute(candidates)).all() == [(42, remote, 7)]
+        expired = AsyncMock(
+            return_value=httpx.Response(410, json={"code": "KAED_FED_HISTORY_EXPIRED"})
+        )
+        monkeypatch.setattr(history, "signed_request", expired)
+        assert await sync() == 0
+        assert await sync() == 0
+        expired.assert_awaited_once()
+        assert expired.await_args.args[4].endswith("/2/complete")
+        assert transfer.status == "completed" and transfer.remote_acknowledged_at is None
         assert not (await session.execute(candidates)).all()
         assert not await session.scalar(text("SELECT count(*) FROM guild_history_staged_messages"))
         assert (

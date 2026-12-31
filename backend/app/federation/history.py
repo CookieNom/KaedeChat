@@ -142,6 +142,7 @@ HISTORY_DELTA_EVENTS_PER_PAGE = 500
 HISTORY_DELTA_MAX_REQUESTS = 1_000
 HISTORY_TIMESTAMP_TOLERANCE_MS = 60_000
 ACTIVE_HISTORY_EXPORT_STATUSES = ("active", "completed")
+ACK_UNAVAILABLE = "history export no longer available for acknowledgement"
 
 HISTORY_CAPACITY_CODE = "KAED_FED_HISTORY_CAPACITY"
 HISTORY_TEMPORARILY_UNAVAILABLE_CODE = "FEDERATED_GUILD_HISTORY_TEMPORARILY_UNAVAILABLE"
@@ -3119,6 +3120,10 @@ def history_sync_candidates(local_domain: str) -> Select[tuple[int, str, int]]:
                         GuildHistoryImport.lease_expires_at > func.now(),
                         and_(
                             GuildHistoryImport.status == "completed",
+                            or_(
+                                GuildHistoryImport.remote_acknowledged_at.is_not(None),
+                                GuildHistoryImport.ack_error == ACK_UNAVAILABLE,
+                            ),
                             GuildHistoryImport.requester_member_version
                             == GuildMember.member_version,
                             GuildHistoryImport.permission_generation == Guild.permission_generation,
@@ -3185,6 +3190,35 @@ async def history_sweep_page[Ref: tuple[Any, ...]](
     return rows[:HISTORY_SWEEP_BATCH]
 
 
+async def _acknowledge_history(
+    session: AsyncSession, settings: Settings, transfer: GuildHistoryImport
+) -> None:
+    export_id = transfer.remote_export_id or transfer.export_id
+    response = await signed_request(
+        session,
+        settings,
+        "POST",
+        transfer.guild_domain,
+        f"/_kaede/v1/guilds/{transfer.guild_id}/history-exports/{export_id}/complete",
+        payload={},
+    )
+    if response.status_code == 204:
+        transfer.remote_acknowledged_at = datetime.now(UTC)
+        transfer.ack_error = None
+    elif (response.status_code, _history_response_detail(response).get("code")) in (
+        (404, "KAED_FED_HISTORY_NOT_FOUND"),
+        (409, "KAED_FED_HISTORY_GRANT_STALE"),
+        (410, "KAED_FED_HISTORY_EXPIRED"),
+        (410, "KAED_FED_HISTORY_REVOKED"),
+    ):
+        transfer.ack_error = ACK_UNAVAILABLE
+    else:
+        transfer.ack_error = "history export completion acknowledgement failed"
+        await session.commit()
+        raise history_response_error(response)
+    await session.commit()
+
+
 async def request_and_import_history(
     session: AsyncSession,
     settings: Settings,
@@ -3205,6 +3239,38 @@ async def request_and_import_history(
     peer = await ensure_peer(session, settings, guild.origin_domain)
     recent_first = HISTORY_RECENT_FIRST_CAPABILITY in peer.capabilities
     if not recent_first and HISTORY_CAPABILITY not in peer.capabilities:
+        return 0
+    membership = await session.get(
+        GuildMember, (guild.id, guild.origin_domain, user.id, user.origin_domain)
+    )
+    if membership is None:
+        return 0
+    grant_conditions = (
+        GuildHistoryImport.guild_id == guild.id,
+        GuildHistoryImport.guild_domain == guild.origin_domain,
+        GuildHistoryImport.requester_user_id == user.id,
+        GuildHistoryImport.requester_user_domain == user.origin_domain,
+        GuildHistoryImport.requester_member_version == membership.member_version,
+        GuildHistoryImport.permission_generation == guild.permission_generation,
+        GuildHistoryImport.history_policy_generation == guild.history_policy_generation,
+    )
+    # A lost completion response must never allocate a replacement export,
+    # consume replica quota again or cause another merge.
+    completed = await session.scalar(
+        select(GuildHistoryImport).where(
+            *grant_conditions, GuildHistoryImport.status == "completed"
+        )
+    )
+    if completed is not None:
+        if (
+            completed.remote_acknowledged_at is None
+            and completed.ack_error != ACK_UNAVAILABLE
+            and (
+                completed.lease_expires_at is None
+                or completed.lease_expires_at <= datetime.now(UTC)
+            )
+        ):
+            await _acknowledge_history(session, settings, completed)
         return 0
     response = await signed_request(
         session,
@@ -3236,15 +3302,6 @@ async def request_and_import_history(
         permission_generation=permission_generation,
         policy_generation=policy_generation,
         channels=channels,
-    )
-    grant_conditions = (
-        GuildHistoryImport.guild_id == guild.id,
-        GuildHistoryImport.guild_domain == guild.origin_domain,
-        GuildHistoryImport.requester_user_id == user.id,
-        GuildHistoryImport.requester_user_domain == user.origin_domain,
-        GuildHistoryImport.requester_member_version == member_version,
-        GuildHistoryImport.permission_generation == permission_generation,
-        GuildHistoryImport.history_policy_generation == policy_generation,
     )
     await session.execute(
         pg_insert(GuildHistoryImport)
@@ -3283,9 +3340,8 @@ async def request_and_import_history(
     if history_import is None:
         raise RuntimeError("history import state could not be claimed")
     old_export = history_import.remote_export_id or history_import.export_id
-    if (history_import.lease_expires_at is not None and history_import.lease_expires_at > now) or (
-        history_import.status == "completed"
-        and (history_import.remote_acknowledged_at is not None or old_export != export_id)
+    if history_import.status == "completed" or (
+        history_import.lease_expires_at is not None and history_import.lease_expires_at > now
     ):
         await session.commit()
         return 0
@@ -3384,21 +3440,7 @@ async def request_and_import_history(
                 tombstone_delivery_wakes=tombstone_delivery_wakes,
             )
             await session.commit()
-        completed = await signed_request(
-            session,
-            settings,
-            "POST",
-            guild.origin_domain,
-            f"/_kaede/v1/guilds/{guild.id}/history-exports/{export_id}/complete",
-            payload={},
-        )
-        if completed.status_code != 204:
-            history_import.ack_error = "history export completion acknowledgement failed"
-            await session.commit()
-            raise history_response_error(completed)
-        history_import.remote_acknowledged_at = datetime.now(UTC)
-        history_import.ack_error = None
-        await session.commit()
+        await _acknowledge_history(session, settings, history_import)
         return imported
     except Exception as exc:
         await session.rollback()
