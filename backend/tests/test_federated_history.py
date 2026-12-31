@@ -1537,11 +1537,12 @@ async def test_interactive_history_old_peer_preserves_local_rows(monkeypatch):
     monkeypatch.setattr(guild_pages, "peer_advertises", AsyncMock(return_value=False))
     session = AsyncMock()
     guild = Guild(id=42, origin_domain="home.example", replica_evicted_through_id=100)
+    channel = Channel(id=30, replica_snapshot_through_id=0)
     args = (
         session,
         settings(),
         guild,
-        Channel(id=30),
+        channel,
         SimpleNamespace(id=7, origin_domain="reader.example"),
     )
     local = [{"id": "95", "origin_domain": "home.example"}]
@@ -1551,6 +1552,17 @@ async def test_interactive_history_old_peer_preserves_local_rows(monkeypatch):
     with pytest.raises(HTTPException) as exc:
         await guild_pages.read_gap(*args, [], anchor, None, None, 10)
     assert exc.value.status_code == 503
+    # A short live tail above the eviction floor is still missing older history.
+    guild.sync_status = "ready"
+    tail = [{"id": "105", "origin_domain": "home.example"}]
+    result = await guild_pages.read_gap(*args, tail, None, None, None, 10)
+    assert result[0]["id"] == "105"
+    assert result[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+    guild.replica_evicted_through_id = None
+    complete = [{"id": "105", "origin_domain": "home.example"}]
+    result = await guild_pages.read_gap(*args, complete, None, None, None, 10)
+    assert result[0]["history_page_complete"] is True
+    assert "history_page_error_code" not in result[0]
     request.assert_not_awaited()
     assert not session.mock_calls
 

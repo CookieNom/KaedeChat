@@ -464,12 +464,11 @@ async def read_gap(
     ):
         # A short live tail can be followed by uncached history. Defer the
         # network round trip until the user explicitly scrolls back.
-        if (
-            direction == "latest"
-            and 0 < len(local) < limit
-            and await peer_advertises(session, guild.origin_domain, CAPABILITY)
-        ):
-            local[-1]["history_page_complete"] = False
+        if direction == "latest" and 0 < len(local) < limit:
+            if await peer_advertises(session, guild.origin_domain, CAPABILITY):
+                local[-1]["history_page_complete"] = False
+            elif boundary:
+                return unavailable(local)
         return local
     if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
         if mode == "proxy":
