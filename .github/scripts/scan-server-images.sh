@@ -32,20 +32,39 @@ garage_inventory() {
   jq -e --arg layer "sha256:$layer" '
     .Metadata.DiffIDs == [$layer] and .Metadata.ImageConfig.config.Cmd == ["/garage","server"]
     and (.Results == null or (.Results | type) == "array")' "$report" >/dev/null || return 1
-  mkdir -p garage-source || return 1
-  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 60 \
+  cargo_inventory garage 2.6.0 garage_rpc \
     https://git.deuxfleurs.fr/Deuxfleurs/garage/raw/commit/9a4a1a2bdb0641f859f4458ff1e19f00a378e25c/Cargo.lock \
-    -o garage-source/Cargo.lock || return 1
-  echo '7dd882d49e7cb72e06e19d0cc4d1fdcaea1cbece42053dea9a2c7422c3ac1478  garage-source/Cargo.lock' |
-    sha256sum -c - || return 1
+    7dd882d49e7cb72e06e19d0cc4d1fdcaea1cbece42053dea9a2c7422c3ac1478
+}
+
+meilisearch_inventory() {
+  local revision=a765263e32424145adc18fa44462fd82c5666c56
+  [[ "$image" == getmeili/meilisearch:v1.51.0@sha256:a9eb29ee09ab4943db3b4c68620bd6f3382e6b2b0ac4431c0e607b48dbcd4c14 ]] || return 1
+  jq -e --arg revision "$revision" '
+    .Metadata.ImageConfig.config.Labels["org.opencontainers.image.revision"] == $revision
+    and any(.Results[]?; .Class == "os-pkgs" and (.Packages | length) > 0)' "$report" >/dev/null || return 1
+  cargo_inventory meilisearch 1.51.0 milli \
+    "https://raw.githubusercontent.com/meilisearch/meilisearch/$revision/Cargo.lock" \
+    01f3a80fa64dd44e74e6d24bd1ee081979f1b85ede058e1e837922019420cd45
+}
+
+# Supplement the image scan with the full source lock, including build dependencies.
+cargo_inventory() {
+  local package=$1 version=$2 dependency=$3 url=$4 checksum=$5
+  local dir="$package-source"
+  mkdir -p "$dir" || return 1
+  curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 --max-time 60 \
+    "$url" -o "$dir/Cargo.lock" || return 1
+  echo "$checksum  $dir/Cargo.lock" | sha256sum -c - || return 1
   ./trivy fs --skip-version-check --timeout 12m --scanners vuln --list-all-pkgs \
-    --format json --output garage-lock.json garage-source || return 1
-  jq -e --slurpfile lock garage-lock.json '
+    --format json --output "$package-lock.json" "$dir" || return 1
+  jq -e --slurpfile lock "$package-lock.json" --arg package "$package" \
+    --arg version "$version" --arg dependency "$dependency" '
     select(($lock | length) == 1 and any($lock[0].Results[]?;
-      .Type == "cargo" and any(.Packages[]?; .Name == "garage" and .Version == "2.6.0")
-      and any(.Packages[]?; .Name == "garage_rpc"))) |
-    .Results += $lock[0].Results' "$report" > garage-combined.json || return 1
-  mv garage-combined.json "$report"
+      .Type == "cargo" and any(.Packages[]?; .Name == $package and .Version == $version)
+      and any(.Packages[]?; .Name == $dependency))) |
+    .Results += $lock[0].Results' "$report" > combined.json || return 1
+  mv combined.json "$report"
 }
 
 failed=0
@@ -61,6 +80,10 @@ while IFS=$'\t' read -r role image; do
   fi
   if [[ "$role" == garage ]] && ! garage_inventory; then
     echo "Cannot verify Garage layer and dependency inventory on $arch" >&2
+    failed=1
+  fi
+  if [[ "$role" == meilisearch ]] && ! meilisearch_inventory; then
+    echo "Cannot verify Meilisearch revision and dependency inventory on $arch" >&2
     failed=1
   fi
   # Static vendor binaries may have no OS packages. Application images
@@ -95,9 +118,10 @@ while IFS=$'\t' read -r role image; do
     failed=1
   fi
   # Filter vulnerabilities here so severity never suppresses secret matches.
-  jq -r '.Results[]?.Vulnerabilities[]? |
+  jq -r '.Results[]? | (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |
+    .Vulnerabilities[]? |
     select(.Severity == "HIGH" or .Severity == "CRITICAL") |
-    [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion] | @tsv' "$report" > findings.tsv
+    [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion, $source] | @tsv' "$report" > findings.tsv
   if [[ -s findings.tsv ]]; then
     cat findings.tsv
     failed=1

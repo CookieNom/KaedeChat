@@ -154,6 +154,14 @@ cp fixture.json "$report"
             self.assertNotEqual(unverified.returncode, 0)
             self.assertIn("Cannot verify Garage layer", unverified.stderr)
 
+            # Matching the approved image alone cannot establish which Rust
+            # lock to scan when the platform report lacks a source revision.
+            pins = json.loads((script.parents[2] / "deploy/server-images.json").read_text())
+            (root / "pins.json").write_text(json.dumps({"meilisearch": pins["meilisearch"]}))
+            unverified = run([inventory])
+            self.assertNotEqual(unverified.returncode, 0)
+            self.assertIn("Cannot verify Meilisearch revision", unverified.stderr)
+
     @patch.object(server_mirrors, "inspect_index")
     def test_controller_variants_require_the_scanned_index(self, inspect):
         digest = "sha256:" + "a" * 64
