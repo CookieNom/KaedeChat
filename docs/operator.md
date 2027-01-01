@@ -2425,8 +2425,8 @@ them separately after verifying the migration.
 For a Community conversion, verify the destination release first and
 preload its pinned images on the export host. Append
 `--community-release /path/to/release.json` to the export command. This
-compares the running Garage and Dragonfly image IDs with the local release
-images and checks their mounts before stopping containers. The option checks
+checks the Dragonfly image and mounts, and does the same for Garage when
+it stores the instance's media, before stopping containers. The option checks
 compatibility only. The converter verifies the signed release independently.
 
 Stop the update timer, put nginx in maintenance mode, then export.
@@ -2442,11 +2442,11 @@ the operator environment, and records checksums. If it's interrupted, the
 source stays stopped; fix the error and resume rather than starting both
 stacks. External S3 objects stay in place and need their own backup.
 
-For a legacy Garage export, convert the stopped source to an encrypted set
-with the matching Garage and Dragonfly images. The converter migrates a
-private PostgreSQL copy before verifying it. It leaves scanner signatures,
-search indexes and monitoring history in the source export. Keep that
-export for separate recovery. Use a private directory with enough scratch space.
+For Community, convert the stopped source to an encrypted recovery set.
+The converter migrates and verifies a private PostgreSQL copy. It leaves
+scanner signatures, search indexes and monitoring history in the source
+export. Keep the export for separate recovery. Use a private directory
+with enough scratch space.
 Verify the encrypted copy before following the isolated restore instructions.
 
 ```sh
@@ -2454,6 +2454,17 @@ kaedectl migrate from-compose /path/to/new-backup --project kaede-chat \
   --release release.json --server-version X.Y.Z --recipient PUBLIC_KEY \
   --archive /private/legacy.age --yes
 ```
+
+For external S3, add `--copy-external-s3 https://objects.example.org` to
+the conversion command, using the exact HTTPS endpoint from `operator.env`.
+Keep all three source buckets read-only from before export until cutover,
+including any outstanding upload URLs. Use credentials that can list the
+buckets and read every current object. The converter streams the objects
+into a fresh private Garage instance, checks them against the migrated
+database and includes them in the encrypted archive. Allow space for the
+copy and archive, and budget for provider read and transfer charges.
+Restore uses bundled Garage with new credentials. Keep your separate S3
+backup for version history and rollback.
 
 For a Community project already managed by `kaedectl`, use `kaedectl migrate
 compose-to-kubernetes` with the matching release, `--cluster`, `--destination`,

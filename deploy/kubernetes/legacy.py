@@ -89,11 +89,15 @@ def checksum(path: Path) -> str:
         return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
-def check_community_images(objects: dict, release: Path) -> dict[str, str]:
+def check_community_images(
+    objects: dict, release: Path, *, external_s3: bool = False
+) -> dict[str, str]:
     """Check local raw-volume compatibility before interrupting the source."""
     images = json.loads(release.read_text())["images"]
     checked = {}
     for role in ("dragonfly", "garage"):
+        if role == "garage" and external_s3:
+            continue
         pin = images.get(role, "")
         if role not in objects or not re.fullmatch(
             r"[a-z0-9][a-z0-9.:/_-]*@sha256:[a-f0-9]{64}", pin
@@ -152,9 +156,28 @@ def export(
                     f"Selected operator environment does not match the source {key}; no containers were stopped"
                 )
         check_federation_policy(source_env, values)
-    checked_images = (
-        check_community_images(objects, community_release) if community_release else {}
-    )
+        if source_env.get("KAEDE_MEDIA_STORAGE_BACKEND", "garage") != values.get(
+            "KAEDE_MEDIA_STORAGE_BACKEND", "garage"
+        ):
+            raise ValueError("Restore the source KAEDE_MEDIA_STORAGE_BACKEND before exporting")
+        if values.get("KAEDE_MEDIA_STORAGE_BACKEND") == "s3":
+            for key, default in (
+                ("KAEDE_MEDIA_S3_ENDPOINT", None),
+                ("KAEDE_MEDIA_S3_REGION", "kaede"),
+                ("KAEDE_MEDIA_S3_ADDRESSING_STYLE", "path"),
+                ("KAEDE_MEDIA_ATTACHMENTS_BUCKET", "kaede-attachments"),
+                ("KAEDE_MEDIA_DERIVED_BUCKET", "kaede-derived"),
+                ("KAEDE_MEDIA_REMOTE_CACHE_BUCKET", "kaede-remote-cache"),
+            ):
+                if source_env.get(key, default) != values.get(key, default):
+                    raise ValueError(f"Restore the source {key} before exporting")
+    checked_images = {}
+    if community_release:
+        checked_images = check_community_images(
+            objects,
+            community_release,
+            external_s3=values.get("KAEDE_MEDIA_STORAGE_BACKEND") == "s3",
+        )
     folder.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(env_file, folder / "operator.env")
     (folder / "operator.env").chmod(0o600)

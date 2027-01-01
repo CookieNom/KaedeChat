@@ -127,8 +127,8 @@ func (o *options) moveToKubernetes() *cobra.Command {
 
 func (o *options) fromCompose() *cobra.Command {
 	var images targetFlags
-	var project, archive, recipient string
-	cmd := &cobra.Command{Use: "from-compose EXPORT_DIRECTORY", Short: "Convert a checked legacy Garage export in disposable private volumes", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
+	var project, archive, recipient, endpoint string
+	cmd := &cobra.Command{Use: "from-compose EXPORT_DIRECTORY", Short: "Convert a checked legacy Compose export in disposable private volumes", Args: cobra.ExactArgs(1), RunE: func(cmd *cobra.Command, args []string) error {
 		if !o.yes || archive == "" || project == "" || recipient == "" {
 			return errors.New("supply --project, --recipient, --archive and --yes after stopping the legacy project")
 		}
@@ -143,13 +143,14 @@ func (o *options) fromCompose() *cobra.Command {
 		if images.local != "" {
 			version = "local"
 		}
-		receipt, err := backup.ConvertLegacy(cmd.Context(), args[0], project, archive, recipient, version, compose.Options{Images: refs, AllowLocalImages: images.local != "", SubnetPool: images.subnets, DockerGateway: images.gateway})
+		receipt, err := backup.ConvertLegacy(cmd.Context(), args[0], project, archive, recipient, version, endpoint, compose.Options{Images: refs, AllowLocalImages: images.local != "", SubnetPool: images.subnets, DockerGateway: images.gateway})
 		if err != nil {
 			return err
 		}
 		return o.recoveryOutput(cmd, receipt)
 	}}
 	images.bind(cmd)
+	cmd.Flags().StringVar(&endpoint, "copy-external-s3", "", "read all three stopped source buckets from this exact HTTPS endpoint")
 	cmd.Flags().StringVar(&project, "project", "", "exact project name in backup.json")
 	cmd.Flags().StringVar(&archive, "archive", "", "new encrypted archive filename")
 	cmd.Flags().StringVar(&recipient, "recipient", "", "age public recipient")

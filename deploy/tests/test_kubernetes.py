@@ -136,6 +136,13 @@ class KubernetesTests(unittest.TestCase):
             release.write_text(json.dumps({"images": pins}))
             with patch.object(legacy, "run", side_effect=["dragonfly", "garage"]):
                 self.assertEqual(legacy.check_community_images(objects, release), pins)
+            with patch.object(legacy, "run", side_effect=["dragonfly"]):
+                self.assertEqual(
+                    legacy.check_community_images(
+                        {"dragonfly": objects["dragonfly"]}, release, external_s3=True
+                    ),
+                    {"dragonfly": pins["dragonfly"]},
+                )
             backup = Path(root) / "backup"
             with (
                 patch.object(legacy, "containers", return_value=objects),

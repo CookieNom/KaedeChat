@@ -63,7 +63,7 @@ func rehearseLegacy(t *testing.T, ctx context.Context, p project, s *config.Snap
 	checked(os.WriteFile(filepath.Join(dir, "backup.json"), data, 0600))
 	opt.SubnetPool = "10.222.8.0/21"
 	archive := filepath.Join(dir, "legacy.age")
-	rec, err := ConvertLegacy(ctx, dir, p.Name, archive, recipient, "local", opt)
+	rec, err := ConvertLegacy(ctx, dir, p.Name, archive, recipient, "local", "", opt)
 	checked(err)
 	verified, err := Verify(archive, identity)
 	checked(err)
@@ -71,8 +71,55 @@ func rehearseLegacy(t *testing.T, ctx context.Context, p project, s *config.Snap
 		t.Fatal("converted archive verification mismatch")
 	}
 	checked(os.WriteFile(filepath.Join(dir, "garage-meta.tar"), []byte("corrupted"), 0600))
-	if _, err = loadLegacy(ctx, dir, p.Name, opt.Images); err == nil {
+	if _, err = loadLegacy(ctx, dir, p.Name, "", opt.Images); err == nil {
 		t.Fatal("modified legacy volume accepted")
 	}
 	return archive, rec
+}
+
+func TestLegacyExternalSource(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.Chmod(dir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	const endpoint = "https://objects.example.org"
+	s, err := config.New("community", "chat.example.org")
+	if err != nil {
+		t.Fatal(err)
+	}
+	env, err := s.Environment()
+	if err != nil {
+		t.Fatal(err)
+	}
+	env["KAEDE_MEDIA_STORAGE_BACKEND"] = "s3"
+	env["KAEDE_MEDIA_S3_ENDPOINT"] = endpoint
+	env["KAEDE_MEDIA_S3_CREATE_BUCKETS"] = "false"
+	delete(env, "GARAGE_RPC_SECRET")
+	delete(env, "GARAGE_ADMIN_TOKEN")
+	var data []byte
+	for k, v := range env {
+		data = fmt.Appendf(data, "%s=%s\n", k, v)
+	}
+	m := oldExport{Project: "legacy", Images: map[string]string{"postgres": "pg", "dragonfly": "df"}, Files: map[string]string{}}
+	for name, content := range map[string][]byte{"operator.env": data, "postgres.dump": []byte("db"), "dragonfly-data.tar": []byte("queue")} {
+		if err := os.WriteFile(filepath.Join(dir, name), content, 0600); err != nil {
+			t.Fatal(err)
+		}
+		m.Files[name] = fmt.Sprintf("%x", sha256.Sum256(content))
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = os.WriteFile(filepath.Join(dir, "backup.json"), raw, 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, wrong := range []string{"", "https://other.example.org"} {
+		if _, err := loadLegacy(t.Context(), dir, m.Project, wrong, m.Images); err == nil {
+			t.Fatal("unconfirmed external source accepted")
+		}
+	}
+	if _, err := loadLegacy(t.Context(), dir, m.Project, endpoint, m.Images); err != nil {
+		t.Fatal(err)
+	}
 }

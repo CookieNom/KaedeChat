@@ -19,7 +19,7 @@ from redis import Redis
 from sqlalchemy import select, text
 
 from app.bootstrap import verify_stored_identity
-from app.core.settings import get_settings
+from app.core.settings import StorageSettings, get_settings
 from app.db.models import Instance
 from app.db.schema_compatibility import assert_schema_compatible
 from app.db.session import create_engine_and_sessionmaker
@@ -28,14 +28,20 @@ from app.safety.models import ChildSafetyCase, ChildSafetyEvidence, ChildSafetyR
 from app.safety.service import read_evidence
 from app.safety.storage import PREFIX, decrypt, encrypt
 
-settings = get_settings()
+mode = sys.argv[1]
+if mode == "legacy-objects":
+    settings = StorageSettings(**json.load(sys.stdin))
+    if settings.media_storage_backend != "s3":
+        raise ValueError("expected external storage")
+    settings.validate_storage_transport()
+else:
+    settings = get_settings()
 storage = S3Storage(settings)
 buckets = (
     settings.media_attachments_bucket,
     settings.media_derived_bucket,
     settings.media_remote_cache_bucket,
 )
-mode = sys.argv[1]
 source = sys.stdin.buffer
 output = sys.stdout.buffer
 
@@ -726,10 +732,16 @@ class Capture:
         sys.stdout.buffer.write(trailer.encode("ascii"))
 
 
-if mode in {"objects", "save-broker"}:
+if mode in {"objects", "save-broker", "legacy-objects"}:
     output = Capture()
 
-if mode == "migrate-setup":
+if mode == "legacy-objects":
+    with httpx.Client(trust_env=False, timeout=120) as client:
+        for bucket in buckets:
+            for _ in capture_bucket(client, bucket):
+                pass
+            output.write(json.dumps([bucket]).encode() + b"\n")
+elif mode == "migrate-setup":
     migrate_setup()
 elif mode == "proof":
     recovery_proof()
