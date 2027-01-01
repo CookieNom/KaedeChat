@@ -16,8 +16,6 @@ import (
 	"slices"
 	"strings"
 	"time"
-
-	deploy "github.com/CookieNom/KaedeChat/deploy"
 )
 
 const operator = "ghcr.io/cloudnative-pg/cloudnative-pg:1.31.0"
@@ -39,9 +37,8 @@ func useWriter(v map[string]string) error {
 }
 
 func database(ns string, v map[string]string) ([]object, error) {
-	data, err := deploy.Assets.ReadFile("server-images.json")
-	var images map[string]string
-	if err != nil || json.Unmarshal(data, &images) != nil || images["cnpg-postgres"] == "" {
+	images, err := vendorImages()
+	if err != nil || images["cnpg-postgres"] == "" {
 		return nil, errors.New("missing CNPG image pin")
 	}
 	meta := func(name string) object {

@@ -19,6 +19,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/CookieNom/KaedeChat/deploy"
 	"github.com/CookieNom/KaedeChat/deploy/internal/config"
 	"github.com/CookieNom/KaedeChat/deploy/internal/legacy"
 	"github.com/CookieNom/KaedeChat/deploy/internal/render"
@@ -159,6 +160,15 @@ func (c Checkout) Render(env string, reload, cnpg bool, retain []string) (object
 	return object{"apiVersion": "v1", "kind": "List", "items": items}, nil
 }
 
+func vendorImages() (map[string]string, error) {
+	data, err := deploy.Assets.ReadFile("server-images.json")
+	var images map[string]string
+	if err != nil || json.Unmarshal(data, &images) != nil || len(images) == 0 {
+		return nil, errors.New("missing server image pins")
+	}
+	return images, nil
+}
+
 // Acceptance receives only explicit synthetic values from check.py, never
 // credentials from the caller's environment or the checkout.
 func Acceptance(in io.Reader) (object, error) {
@@ -171,7 +181,17 @@ func Acceptance(in io.Reader) (object, error) {
 	if d.Decode(&request) != nil || d.Decode(new(any)) != io.EOF || request.Values == nil || request.Backend == "" {
 		return nil, errors.New("invalid acceptance fixture")
 	}
-	return render.Kubernetes(request.Values, render.Options{Namespace: request.Namespace, Backend: request.Backend, Development: true, DisableReload: true})
+	// Exercise the release's vendor images with the locally built application.
+	images, err := vendorImages()
+	if err != nil {
+		return nil, err
+	}
+	images["backend"] = request.Backend
+	images["frontend"] = "kaede-frontend:development"
+	return render.Kubernetes(request.Values, render.Options{
+		Namespace: request.Namespace, Backend: request.Backend, Images: images,
+		Development: true, DisableReload: true,
+	})
 }
 
 func (c Checkout) verify(ctx context.Context) error {

@@ -108,3 +108,47 @@ func TestMigrationRequiresVerifiedCopy(t *testing.T) {
 		}
 	}
 }
+
+func TestAcceptancePinsDataServices(t *testing.T) {
+	fixture, err := values("../../.env.schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	const backend = "kaede-backend:test-build"
+	request, err := json.Marshal(object{"namespace": "kaede-validation", "backend": backend, "values": fixture})
+	if err != nil {
+		t.Fatal(err)
+	}
+	list, err := Acceptance(bytes.NewReader(request))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pins, err := vendorImages()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"api": backend}
+	for _, name := range []string{"postgres", "dragonfly", "garage", "clamav"} {
+		if !strings.Contains(pins[name], "@sha256:") {
+			t.Fatal("missing image digest", name)
+		}
+		want[name] = pins[name]
+	}
+	for _, item := range list["items"].([]object) {
+		if item["kind"] != "Deployment" && item["kind"] != "StatefulSet" {
+			continue
+		}
+		name := item["metadata"].(object)["name"].(string)
+		if ref, ok := want[name]; ok {
+			pod := item["spec"].(object)["template"].(object)["spec"].(object)
+			image := pod["containers"].([]object)[0]["image"].(string)
+			if image != ref {
+				t.Errorf("unexpected %s image %s", name, image)
+			}
+			delete(want, name)
+		}
+	}
+	if len(want) > 0 {
+		t.Fatal("missing acceptance workloads", want)
+	}
+}
