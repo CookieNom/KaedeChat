@@ -80,12 +80,17 @@ func TestAlertmanagerTarget(t *testing.T) {
 	}
 }
 
-func TestLegacyIsolation(t *testing.T) {
+func legacyFixture(t *testing.T) []byte {
+	t.Helper()
 	data, err := os.ReadFile("../../.env.schema")
 	if err != nil {
 		t.Fatal(err)
 	}
-	data = append(data, []byte("\nEXTRA='$HOME=a # PRIVATE'\nTURNSTILE_SECRET='  PRIVATE  '\n")...)
+	return append(data, []byte("\nEXTRA='$HOME=a # PRIVATE'\nTURNSTILE_SECRET='  PRIVATE  '\n")...)
+}
+
+func TestLegacyIsolation(t *testing.T) {
+	data := legacyFixture(t)
 	s, err := ImportLegacy(data, "production")
 	if err != nil {
 		t.Fatal(err)
@@ -113,6 +118,50 @@ func TestLegacyIsolation(t *testing.T) {
 		}
 	}
 }
+
+func TestLegacyFederationPolicy(t *testing.T) {
+	data := legacyFixture(t)
+	for _, assignment := range []string{
+		"KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED=true # PRIVATE",
+		"KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL=500000000 # PRIVATE",
+	} {
+		_, err := ImportLegacy(append(data, []byte(assignment)...), "production")
+		if err == nil || strings.Contains(err.Error(), "PRIVATE") {
+			t.Fatalf("expected a redacted error for a non-literal %s", strings.SplitN(assignment, "=", 2)[0])
+		}
+	}
+	const imports = "KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED"
+	const rows = "KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL"
+	t.Setenv(imports, "false")
+	t.Setenv(rows, "10000")
+	s, err := ImportLegacy(append(data, []byte(imports+"=YES\n"+rows+"='500000000'\n")...), "community")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "kaede.yaml")
+	if err = s.Save(path); err != nil {
+		t.Fatal(err)
+	}
+	s, err = Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Secrets["turnstile_secret"] != "  PRIVATE  " || s.Quarantine["EXTRA"] != "$HOME=a # PRIVATE" {
+		t.Fatal("legacy values changed during save")
+	}
+	for _, role := range []string{"api", "worker"} {
+		env, _, err := catalog.RoleEnvironment(role, s.Config.Settings, s.Config.Credentials)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, capped := env["KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL"]
+		_, leaked := env["EXTRA"]
+		if env[imports] != "true" || env[rows] != "500000000" || capped || leaked {
+			t.Fatalf("%s did not preserve imported federation policy and isolation", role)
+		}
+	}
+}
+
 func TestSnapshot(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "kaede.yaml")
 	s, err := New("community", "chat.example")

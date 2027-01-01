@@ -168,7 +168,9 @@ func fromValues(values map[string]string, profile string) (*Snapshot, error) {
 				}
 			}
 			val, err := decode([]byte(v))
-			if err != nil {
+			// Legacy assignments are literal. YAML must not consume part of
+			// the value as a comment or document marker.
+			if err != nil || val.Value != v {
 				return nil, fmt.Errorf("invalid legacy setting %s", k)
 			}
 			if _, ok := scalar(val, fields[path].kind); !ok {
