@@ -44,6 +44,8 @@ func setup(t *testing.T, id, stage string) Input {
 		e.Inventory = []Node{host(t, 0)}
 	}
 	switch id {
+	case "openstack":
+		r.Network = "46aa7a82-abaa-437a-a7b1-a654aff98b6c"
 	case "proxmoxve":
 		r.Firewall = ""
 		r.Size = ""
@@ -355,6 +357,15 @@ func TestProvisionFieldErrors(t *testing.T) {
 					t.Errorf("missing %s diagnostic: %v", field, err)
 				}
 				*value = orig
+			}
+			if id == "openstack" {
+				for _, network := range []string{"internal", "46aa7a82-abaa-437a-a7b1-a654aff98b6z"} {
+					bad := in
+					bad.Request.Network = network
+					if _, err := bad.Review(); err == nil || !strings.Contains(err.Error(), "request.network") {
+						t.Errorf("expected network UUID error for %q, got %v", network, err)
+					}
+				}
 			}
 			r.Subnets = []string{"invalid"}
 			if err := r.provision(); err == nil || !strings.Contains(err.Error(), "request.subnets") {

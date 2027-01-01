@@ -241,6 +241,7 @@ func uniqueJSON(d *json.Decoder, depth int) bool {
 }
 
 var name = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,126}$`)
+var networkUUID = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$`)
 var dnsName = regexp.MustCompile(`^[a-z]([a-z0-9-]{0,60}[a-z0-9])?$`)
 var username = regexp.MustCompile(`^[a-z_][a-z0-9_-]{0,30}$`)
 var device = regexp.MustCompile(`^/dev/[a-zA-Z0-9_./-]+$`)
@@ -538,8 +539,8 @@ func (r Request) provision() error {
 			}
 		}
 	case "openstack":
-		if !name.MatchString(r.Network) {
-			return errors.New("provide the OpenStack network ID in request.network")
+		if !networkUUID.MatchString(r.Network) {
+			return errors.New("provide the lowercase OpenStack network UUID in request.network")
 		}
 		if !name.MatchString(r.Firewall) {
 			return errors.New("provide a security group name in request.firewall")
