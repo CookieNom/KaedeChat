@@ -1431,6 +1431,8 @@ async def test_history_page_cursor_survives_staged_cache_eviction(monkeypatch, r
     queries = []
 
     async def request(*args, **kwargs):
+        assert 0 < kwargs["request_timeout"] <= 10
+        assert kwargs["max_response_bytes"] == 512 * 1024 - history_import.bytes_downloaded
         queries.append(kwargs["query"])
         complete = len(queries) > 1
         payload = {
@@ -1461,7 +1463,11 @@ async def test_history_page_cursor_survives_staged_cache_eviction(monkeypatch, r
     monkeypatch.setattr(history_module, "admit_replica_storage", admit)
     await history_module._stage_history_pages(
         session,
-        history_settings(federation_history_page_messages=100, media_max_attachment_bytes=1024),
+        history_settings(
+            federation_history_page_messages=100,
+            federation_history_max_bytes=512 * 1024,
+            media_max_attachment_bytes=1024,
+        ),
         guild,
         history_import,
         [(10, 200)],

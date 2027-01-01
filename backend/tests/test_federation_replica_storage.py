@@ -524,9 +524,14 @@ async def test_history_retry_replaces_expired_export_but_keeps_provenance(
             return_value=SimpleNamespace(capabilities=[history.HISTORY_RECENT_FIRST_CAPABILITY])
         ),
     )
-    monkeypatch.setattr(history, "check_import_capacity", AsyncMock())
-    monkeypatch.setattr(history, "history_channel_allowed", AsyncMock(return_value=True))
     calls = []
+    pressure_after = None
+
+    async def paused(_settings):
+        return bool(calls and calls[-1] == pressure_after)
+
+    monkeypatch.setattr(history, "imports_paused", paused)
+    monkeypatch.setattr(history, "history_channel_allowed", AsyncMock(return_value=True))
 
     async def request(session, settings, method, origin, path, **kwargs):
         calls.append(path.split("/history-exports")[-1])
@@ -613,6 +618,26 @@ async def test_history_retry_replaces_expired_export_but_keeps_provenance(
         assert (await session.get(GuildHistoryImport, (1, remote))).lease_owner == "interrupted"
         assert calls == [""]
         calls.clear()
+        # Pressure can begin while waiting for the grant or a page. Neither
+        # response may replace earlier work or advance a download cursor.
+        pressure_after = ""
+        with pytest.raises(history.FederatedHistorySyncError) as paused_grant:
+            await sync()
+        assert paused_grant.value.retry_after_ms == 60_000
+        assert await session.scalar(text("SELECT count(*) FROM guild_history_staged_messages")) == 1
+        assert (await session.get(GuildHistoryImport, (1, remote))).remote_export_id is None
+        calls.clear()
+        pressure_after = "/2/channels/10"
+        with pytest.raises(history.FederatedHistorySyncError) as paused_page:
+            await sync()
+        assert paused_page.value.retry_after_ms == 60_000
+        transfer = await session.get(GuildHistoryImport, (1, remote))
+        assert transfer.lease_owner is None and transfer.pages_downloaded == 0
+        complete = await session.scalar(text("SELECT complete FROM guild_history_import_channels"))
+        assert complete is False
+        assert calls == ["", "/2/channels/10"]
+        calls.clear()
+        pressure_after = None
         with pytest.raises(history.FederatedHistorySyncError) as err:
             await sync()
         assert err.value.retryable

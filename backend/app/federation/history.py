@@ -203,8 +203,11 @@ async def _lock_live_history_import(
     guild: Guild,
     history_import: GuildHistoryImport,
 ) -> tuple[Guild, GuildHistoryImport]:
-    """Fence a post-network history write against terminal guild deletion."""
+    """Recheck pressure and fence history writes against terminal guild deletion."""
 
+    # The peer can take long enough for a capacity reading to go stale
+    # or a different importer to consume the remaining free space.
+    await check_import_capacity(settings)
     await lock_terminal_room(session, "guild", guild.id, guild.origin_domain)
     terminal_receipt = await session.get(
         TerminalRoomDeletion,
@@ -1792,6 +1795,20 @@ async def check_import_capacity(settings: Settings) -> None:
         )
 
 
+def _history_request_limits(
+    settings: Settings, history_import: GuildHistoryImport, deadline: float
+) -> tuple[float, int]:
+    remaining_time = deadline - time.monotonic()
+    if remaining_time <= 0:
+        raise FederatedHistoryLimitExceeded("duration")
+    remaining_bytes = settings.federation_history_max_bytes - int(history_import.bytes_downloaded)
+    if remaining_bytes <= 0:
+        raise FederatedHistoryLimitExceeded("bytes")
+    return min(30.0, remaining_time), min(
+        settings.federation_history_page_bytes + 64 * 1024, remaining_bytes
+    )
+
+
 async def _stage_history_pages(
     session: AsyncSession,
     settings: Settings,
@@ -1846,8 +1863,7 @@ async def _stage_history_pages(
                 channel_state.complete = True
                 await session.commit()
                 break
-            if time.monotonic() >= deadline:
-                raise FederatedHistoryLimitExceeded("duration")
+            timeout, byte_limit = _history_request_limits(settings, history_import, deadline)
             if history_import.pages_downloaded >= settings.federation_history_max_pages:
                 raise FederatedHistoryLimitExceeded("pages")
             after = 0
@@ -1867,8 +1883,11 @@ async def _stage_history_pages(
                 guild.origin_domain,
                 (f"/_kaede/v1/guilds/{guild.id}/history-exports/{wire_id}/channels/{channel_id}"),
                 query=query,
-                request_timeout=30,
+                request_timeout=timeout,
+                max_response_bytes=byte_limit,
             )
+            if time.monotonic() >= deadline:
+                raise FederatedHistoryLimitExceeded("duration")
             guild, history_import = await _lock_live_history_import(
                 session,
                 settings,
@@ -2353,14 +2372,7 @@ async def _reconcile_history_delta(
         raise FederatedHistoryLimitExceeded(resource)
     for _page in range(request_limit):
         await check_import_capacity(settings)
-        remaining_time = deadline - time.monotonic()
-        if remaining_time <= 0:
-            raise FederatedHistoryLimitExceeded("duration")
-        remaining_bytes = settings.federation_history_max_bytes - int(
-            history_import.bytes_downloaded
-        )
-        if remaining_bytes <= 0:
-            raise FederatedHistoryLimitExceeded("bytes")
+        timeout, byte_limit = _history_request_limits(settings, history_import, deadline)
         response = await signed_request(
             session,
             settings,
@@ -2368,11 +2380,8 @@ async def _reconcile_history_delta(
             guild.origin_domain,
             f"/_kaede/v1/guilds/{guild.id}/history-exports/{wire_id}/delta",
             query={"after_seq": str(cursor)},
-            request_timeout=min(30.0, remaining_time),
-            max_response_bytes=min(
-                settings.federation_history_page_bytes + 64 * 1024,
-                remaining_bytes,
-            ),
+            request_timeout=timeout,
+            max_response_bytes=byte_limit,
         )
         if time.monotonic() >= deadline:
             raise FederatedHistoryLimitExceeded("duration")
@@ -3051,7 +3060,6 @@ async def _merge_history_import(
     guild_key = (guild.id, guild.origin_domain)
     lease_owner = history_import.lease_owner
     while True:
-        await check_import_capacity(settings)
         if time.monotonic() >= deadline:
             raise FederatedHistoryLimitExceeded("duration")
         try:
@@ -3303,6 +3311,9 @@ async def request_and_import_history(
         policy_generation=policy_generation,
         channels=channels,
     )
+    # Do not replace the previous grant and discard its staged pages when
+    # pressure began while fetching the new manifest.
+    await check_import_capacity(settings)
     await session.execute(
         pg_insert(GuildHistoryImport)
         .values(
