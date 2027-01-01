@@ -76,6 +76,7 @@ async def candidates(
     *,
     lock: bool = False,
     only_channel: int | None = None,
+    exclude_channel: int | None = None,
 ) -> list[Candidate]:
     if (
         not limits.rolling
@@ -151,6 +152,8 @@ async def candidates(
     )
     if only_channel is not None:
         query = query.where(Message.channel_id == only_channel)
+    if exclude_channel is not None:
+        query = query.where(Message.channel_id != exclude_channel)
     cutoff = datetime.now(UTC) - timedelta(days=limits.max_days or 0)
     if not extra and not over:
         query = query.where(Message.created_at < cutoff)
@@ -271,10 +274,18 @@ async def recoverable_batch(
     batch = await candidates(session, settings, guild, limits)
     proof = await prove(session, settings, guild, batch)
     if batch and not proof and await peer_advertises(session, guild.origin_domain, CAPABILITY):
+        if not automatic:
+            # Preview and confirmation need a stable second choice. Skip
+            # channels containing only protected rows without a network call.
+            alternate = await candidates(
+                session, settings, guild, limits, exclude_channel=batch[0].channel_id
+            )
+            if alternate and (proof := await prove(session, settings, guild, alternate)):
+                return alternate, proof, alternate[0].channel_id
+            return batch, None, None
         # Rotate the fallback across channels, without sorting message history
-        # or issuing an unbounded number of network requests. Only background
-        # sweeps rotate. Operator previews and approvals use a stable order.
-        window = int(datetime.now(UTC).timestamp() // 300) if automatic else 0
+        # or issuing an unbounded number of network requests.
+        window = int(datetime.now(UTC).timestamp() // 300)
         fallback = (
             select(
                 Channel.id,

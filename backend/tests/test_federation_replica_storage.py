@@ -1028,12 +1028,13 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
         text(
             "INSERT INTO channels (id,origin_domain,guild_id,guild_domain,type,name,"
             "created_floor_id) VALUES (11,'remote.example',42,'remote.example',0,'other',1),"
-            "(12,'remote.example',42,'remote.example',0,'blocked',1)"
+            "(9,'remote.example',42,'remote.example',0,'blocked',1)"
         )
     )
     await postgres_schema.execute(text("UPDATE messages SET channel_id=11 WHERE id IN (108,109)"))
-    await postgres_schema.execute(text("UPDATE messages SET channel_id=12 WHERE id=102"))
-    clock = SimpleNamespace(now=lambda tz: datetime.fromtimestamp(300, tz))
+    # The first alternate by channel ID holds only its protected head.
+    await postgres_schema.execute(text("UPDATE messages SET channel_id=9 WHERE id=102"))
+    clock = SimpleNamespace(now=lambda tz: datetime.fromtimestamp(600, tz))
     monkeypatch.setattr(rolling_cache, "datetime", clock)
     async with AsyncSession(bind=postgres_schema, expire_on_commit=False) as session:
         settings = quota_settings().model_copy(update={"domain": "local.example"})
@@ -1056,21 +1057,31 @@ async def test_rolling_cleanup_skips_unconfirmed_channel(postgres_schema, migrat
         assert await rolling_cache.sweep_guild(session, settings, guild) == 0
         assert attempts == [10]
         attempts.clear()
-        clock.now = lambda tz: datetime.fromtimestamp(600, tz)
         preview = await rolling_cache.preview_batch(session, settings, guild, limits, current=True)
         token = preview["cleanup_command"].split()[-1]
         clock.now = lambda tz: datetime.fromtimestamp(900, tz)
+        # A bookmark created after the preview must defeat its confirmation.
+        async with session.begin_nested() as pending:
+            await session.execute(
+                text(
+                    "INSERT INTO message_bookmarks (user_id,user_domain,message_id,message_domain) "
+                    "VALUES (7,'local.example',108,'remote.example')"
+                )
+            )
+            assert await rolling_cache.sweep_guild(session, settings, guild, confirm=token) == 0
+            assert await session.scalar(text("SELECT id FROM messages WHERE id=108")) == 108
+            await pending.rollback()
         assert await rolling_cache.sweep_guild(session, settings, guild, confirm=token) == 1
         assert guild.replica_evicted_through_id is None
         assert list(
             await session.execute(
                 text(
                     "SELECT id, replica_evicted_through_id FROM channels "
-                    "WHERE id IN (10,11,12) ORDER BY id"
+                    "WHERE id IN (9,10,11) ORDER BY id"
                 )
             )
-        ) == [(10, None), (11, 108), (12, None)]
-        assert attempts == [10, 11, 10, 11]
+        ) == [(9, None), (10, None), (11, 108)]
+        assert attempts == [10, 11, 10, 10, 11]
         assert list(
             await session.scalars(text("SELECT id FROM messages WHERE id IN (101,108)"))
         ) == [101]
