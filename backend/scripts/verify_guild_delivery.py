@@ -83,18 +83,47 @@ async def check_no_body(s: AsyncSession, marker: str) -> None:
         require(not await s.scalar(query), f"retained body in {table}")
 
 
-async def check_broker_streams(full: bytes, proxy: bytes) -> None:
-    # Gateway replays and pending worker jobs survive in the broker backup.
+async def check_broker_storage(full: bytes, proxy: bytes) -> None:
+    # Backups include caches and retry state as well as gateway and worker
+    # streams. Inspect logical values because a serialized dump can compress them.
     found_control = False
+    types: set[bytes] = set()
     async with Redis.from_url(BETA_DRAGONFLY_URL) as broker:
-        async for key in broker.scan_iter(_type="stream", count=256):
-            for _, fields in await broker.xrange(key):
-                for value in fields.values():
-                    require(proxy not in value, "proxy content retained in a subscriber stream")
-                    if key.startswith(b"dispatch:stream:") and full in value:
+        async for key in broker.scan_iter(count=256):
+            require(proxy not in key, "proxy content retained in a subscriber key")
+            kind = await broker.type(key)
+            if kind == b"none":  # Expired during SCAN.
+                continue
+            types.add(kind)
+            values: list[bytes] = []
+            if kind == b"stream":
+                for _, fields in await broker.xrange(key):
+                    if key.startswith(b"dispatch:stream:") and any(
+                        full in value for value in fields.values()
+                    ):
                         found_control = True
+                    values.extend(fields)
+                    values.extend(fields.values())
+            elif kind == b"string":
+                values.append(await broker.get(key) or b"")
+            elif kind == b"hash":
+                entries = await broker.hgetall(key)
+                values.extend(entries)
+                values.extend(entries.values())
+            elif kind == b"list":
+                values.extend(await broker.lrange(key, 0, -1))
+            elif kind == b"set":
+                values.extend(await broker.smembers(key))
+            elif kind == b"zset":
+                values.extend(await broker.zrange(key, 0, -1))
+            else:
+                raise AssertionError("Uninspected subscriber broker data type")
+            require(
+                all(proxy not in value for value in values),
+                "proxy content retained in subscriber broker data",
+            )
     require(found_control, "fully replicated message missing from subscriber replay streams")
-    print("PASS proxy broker stream check", flush=True)
+    print("PASS proxy broker storage check", sorted(types), flush=True)
 
 
 async def probe(mode: Literal["selective", "proxy", "full"], marker: str) -> Traffic:
@@ -828,7 +857,7 @@ async def rolling(phase: str) -> None:
                 await policy_change(s, settings, scope, None, str(removal["confirm"]))
             if phase in {"offline", "recover"}:
                 await check_no_body(s, marker)
-                await check_broker_streams(head[0]["content"].split()[0].encode(), marker.encode())
+                await check_broker_storage(head[0]["content"].split()[0].encode(), marker.encode())
                 print("PASS transient proxy", phase, flush=True)
             print(
                 "rolling",
@@ -855,7 +884,7 @@ async def main() -> None:
     full = await probe("full", full_marker)
     selective = await probe("selective", secrets.token_hex(16))
     proxy = await probe("proxy", proxy_marker)
-    await check_broker_streams(full_marker.encode(), proxy_marker.encode())
+    await check_broker_storage(full_marker.encode(), proxy_marker.encode())
     print(
         "Delivery for four idle, three warm and one reopened send",
         dict(full=full, selective=selective, proxy=proxy),
