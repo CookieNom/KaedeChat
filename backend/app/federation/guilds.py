@@ -5719,7 +5719,7 @@ async def synchronize_guild(
     total_events = 0
     total_bytes = 0
     fence_cursor: int | None = None
-    for _page in range(MAX_GUILD_SYNC_PAGES):
+    for page_index in range(MAX_GUILD_SYNC_PAGES):
         remaining_time = deadline - time.monotonic()
         remaining_bytes = MAX_GUILD_SYNC_BYTES - total_bytes
         if remaining_time <= 0:
@@ -5876,9 +5876,22 @@ async def synchronize_guild(
                     raise RuntimeError("guild event page did not reach snapshot")
                 continue
             return await quarantine_and_recover(replay_messages=True)
-        if guild.last_event_seq >= latest_seq:
-            guild.sync_status = "ready"
-            guild.unavailable = False
+        caught_up = guild.last_event_seq >= latest_seq
+        if not caught_up and (not events or guild.last_event_seq <= page_start_seq):
+            return await quarantine_and_recover()
+        # A snapshot omits message mutations. Keep a verified contiguous
+        # prefix when this run fills up, leaving room for quota admission
+        # instead of attempting another page that may not fit.
+        if (
+            caught_up
+            or page_index + 1 == MAX_GUILD_SYNC_PAGES
+            or total_events + GUILD_EVENTS_PER_PAGE > MAX_GUILD_SYNC_EVENTS
+            or total_bytes * 2 >= MAX_GUILD_SYNC_BYTES
+            or deadline - time.monotonic() <= MAX_GUILD_SYNC_SECONDS / 2
+        ):
+            guild.sync_status = "ready" if caught_up else "stale"
+            if caught_up:
+                guild.unavailable = False
             try:
                 await admit_replica_storage(
                     session,
@@ -5890,8 +5903,6 @@ async def synchronize_guild(
             except FederationReplicaQuotaExceeded as exc:
                 return await pause_for_quota(exc)
             return applied
-        if not events or guild.last_event_seq <= page_start_seq:
-            return await quarantine_and_recover()
     return await quarantine_and_recover()
 
 

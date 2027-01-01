@@ -1855,6 +1855,7 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
     }
     clear = event(9, "reaction.clear")
     clear["content"] = {"message": reaction["content"]["message"]}
+    final_delete = event(10, "message.delete")
     pages = [
         [event(1, "message.delete")],
         [
@@ -1865,6 +1866,7 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         [deleted],
         [unpin, reaction, vote, clear],
         [clear],  # The next sync starts at the installed snapshot boundary.
+        [final_delete],
     ]
 
     async def validated(_session, _settings, origin, raw, **kwargs):
@@ -1885,9 +1887,10 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         AsyncMock(
             side_effect=[
                 httpx.Response(
-                    200, json={"latest_seq": "9" if page[-1] is clear else "5", "events": page}
+                    200,
+                    json={"latest_seq": latest, "events": page},
                 )
-                for page in pages
+                for page, latest in zip(pages, ("5", "5", "5", "10", "10", "10"), strict=True)
             ]
         ),
     )
@@ -1917,10 +1920,18 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         count = text("SELECT count(*) FROM reactions WHERE message_id=106")
         assert await session.scalar(count) == 1
         await session.commit()
+        # Force the remaining changes into separate sync runs.
+        monkeypatch.setattr(guilds, "MAX_GUILD_SYNC_PAGES", 1)
         assert await guilds.synchronize_guild(session, quota_settings(), guild) == []
         assert guilds.signed_request.call_args.kwargs["query"] == {"after_seq": "8"}
-        assert guild.last_event_seq == 9 and guild.sync_status == "ready"
+        assert guild.last_event_seq == 9 and guild.sync_status == "stale"
         assert await session.scalar(count) == 0
+        await session.commit()
+        assert await guilds.synchronize_guild(session, quota_settings(), guild) == []
+        assert guilds.signed_request.call_args.kwargs["query"] == {"after_seq": "9"}
+        assert guild.last_event_seq == 10 and guild.sync_status == "ready"
+        assert await session.scalar(text("SELECT deleted_at FROM messages WHERE id=109"))
+        guilds.fetch_guild_snapshot.assert_awaited_once()
         # A later standalone redelivery cannot resurrect the cleared reaction.
         await guilds.apply_guild_mutation_event(session, quota_settings(), guild, reaction)
         assert await session.scalar(count) == 0
