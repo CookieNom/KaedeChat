@@ -90,8 +90,8 @@ try:
     key = "KAEDE_DRAGONFLY_URL_FILE"
     url = read_credential(key, os.environ[key])
     with Redis.from_url(url, socket_connect_timeout=5, socket_timeout=5) as broker:
-        if not broker.ping():
+        if not broker.ping() or broker.info("replication").get("role") != "master":
             raise ValueError
 except Exception:
-    raise SystemExit("external broker authentication check failed") from None
+    raise SystemExit("external broker authentication or primary role check failed") from None
 `

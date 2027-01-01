@@ -121,7 +121,19 @@ else:
     if role == "preflight":
         from app.cli import validate_external_secrets
         validate_external_secrets(settings.environment, credentials.preflight_values(settings), include_voice=settings.voice_enabled)
-`, root, role)
+        from unittest.mock import patch
+        with patch("redis.Redis.from_url") as connect:
+            broker = connect.return_value.__enter__.return_value
+            broker.ping.return_value = True
+            for status in ({"role": "master"}, {"role": "slave"}, {}):
+                broker.info.return_value = status
+                try:
+                    exec(sys.argv[3])
+                except SystemExit:
+                    assert status.get("role") != "master"
+                else:
+                    assert status.get("role") == "master"
+`, root, role, config.VerifyBroker)
 					cmd.Dir = "../../../backend"
 					cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "PYTHONPATH=" + os.Getenv("PYTHONPATH")}
 					for k, v := range env {

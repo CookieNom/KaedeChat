@@ -12,6 +12,12 @@ type installMarker struct {
 	Data     map[string]string
 }
 
+// HA omits bundled Dragonfly. Its external endpoint is available before
+// storage starts, while the operator can still correct the credentials.
+func externalBroker(desired map[Resource]Object) bool {
+	return desired[Resource{"Cluster", "kaede-pg"}] != nil && desired[Resource{"StatefulSet", "dragonfly"}] == nil
+}
+
 // PreviewInstall checks the same cluster checkpoint as Install without
 // changing it. A failed immutable preflight Job must be replaced, so it
 // cannot participate in the server-side apply dry run.
@@ -24,15 +30,22 @@ func (c *Client) PreviewInstall(ctx context.Context, items []Object, oldHash str
 	if err != nil {
 		return nil, err
 	}
-	if !found {
-		return c.Preview(ctx, nil, items)
-	}
-	if progress.Data["phase"] != "preflight" {
+	if found && progress.Data["phase"] != "preflight" {
 		return c.Preview(ctx, Workloads(items), Workloads(items))
 	}
 	desired, err := index(c.target.Namespace, items)
 	if err != nil {
 		return nil, err
+	}
+	preview := func(previous, target []Object) ([]Change, error) {
+		changes, err := c.Preview(ctx, previous, target)
+		if err == nil && externalBroker(desired) {
+			changes = append(changes, Change{Resource: Resource{"Job", "preflight"}, Action: "verify-broker"})
+		}
+		return changes, err
+	}
+	if !found {
+		return preview(nil, items)
 	}
 	if err := c.checkInitialResources(ctx, desired, progress.Data["inventory"] != hash); err != nil {
 		return nil, err
@@ -48,7 +61,7 @@ func (c *Client) PreviewInstall(ctx context.Context, items []Object, oldHash str
 			previous = append(previous, item)
 		}
 	}
-	changes, err := c.Preview(ctx, previous, target)
+	changes, err := preview(previous, target)
 	if err != nil {
 		return nil, err
 	}

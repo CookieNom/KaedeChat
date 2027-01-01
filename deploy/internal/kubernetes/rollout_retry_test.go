@@ -36,6 +36,41 @@ func TestCheckRetryGuards(t *testing.T) {
 	}
 }
 
+func TestInstallPreviewsExternalBrokerOnly(t *testing.T) {
+	c := Client{target: Target{Namespace: "lab", ClusterUID: "test"}}
+	c.run = func(_ context.Context, _ []byte, args ...string) ([]byte, error) {
+		if args[0] != "get" {
+			t.Fatal("unexpected preview operation", args)
+		}
+		if args[1] == "namespace" && args[2] == "kube-system" {
+			return []byte("test"), nil
+		}
+		return nil, nil
+	}
+	item := func(kind, name string) Object {
+		return Object{"kind": kind, "metadata": Object{"namespace": "lab", "name": name}}
+	}
+	items := []Object{item("Job", "preflight"), item("Cluster", "kaede-pg")}
+	for _, bundled := range []bool{false, true} {
+		if bundled {
+			items = append(items, item("StatefulSet", "dragonfly"))
+		}
+		changes, err := c.PreviewInstall(t.Context(), items, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		verify := false
+		for _, change := range changes {
+			if change.Action == "verify-broker" {
+				verify = true
+			}
+		}
+		if verify == bundled {
+			t.Fatalf("bundled=%t, unexpected broker checks: %v", bundled, changes)
+		}
+	}
+}
+
 func TestDisposableFailedPreflight(t *testing.T) {
 	file := os.Getenv("KAEDECTL_TEST_KUBECONFIG")
 	if file == "" {

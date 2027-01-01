@@ -1688,6 +1688,11 @@ ClamAV replicas, verified broker fencing and spare capacity. For a new
 installation pass `--broker-file PATH` to `kaedectl init --profile production`.
 Use a private 0600 file containing the authenticated external `rediss://`
 URL and a URL-safe password of at least 32 characters.
+Before storage initialization and on password rotation, the preflight Job
+checks TLS, authentication, `PING` and the primary role via `INFO replication`.
+Allow both commands for the application account. A replica can answer
+`PING` while refusing writes. If the check fails, confirm the endpoint routes
+to the primary and the previous primary is fenced before retrying.
 
 To rotate an external HA broker password, the broker must support two
 active passwords for the same account. Keep the old password active and
@@ -1696,8 +1701,8 @@ add a new one. Put the same URL with only the password changed in a new
 `kaedectl secrets rotate external-broker --file PATH --dry-run`, then
 repeat with `--yes` in place of `--dry-run`. If using Infisical, stage
 the updated role mappings. Plan and deploy with the installed release
-and HA platform. Deployment tests a TLS connection and PING from a
-preflight Job before replacing consumers. This does not test queue
+and HA platform. The preflight check runs before replacing consumers.
+It does not establish fencing or test queue
 permissions. Check job delivery, gateway traffic and capacity reporting
 before revoking the old password. If a check fails, retain both passwords
 while recovering. Re-enable the old password before rolling back to a

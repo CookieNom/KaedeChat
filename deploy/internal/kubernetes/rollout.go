@@ -420,6 +420,11 @@ func (c *Client) Install(ctx context.Context, items []Object, record map[string]
 					return err
 				}
 			}
+			if preflight && r == (Resource{"Job", "preflight"}) && externalBroker(desired) {
+				if _, err := c.oneOff(op, r.Name, desired[r], "python", "-c", config.VerifyBroker); err != nil {
+					return err
+				}
+			}
 			if err := c.write(op, "apply", desired[r]); err != nil {
 				return err
 			}
