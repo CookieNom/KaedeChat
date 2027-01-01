@@ -1702,6 +1702,20 @@ while recovering. Re-enable the old password before rolling back to a
 revision that uses it. This procedure cannot move queues or rotate
 bundled Dragonfly credentials.
 
+Before confirming `s3_resilience` for an external Garage cluster, rehearse
+node loss and replacement on a disposable cluster with the same topology.
+Write test objects larger than one block, record their checksums and delete
+one while a node is down. Check any timed-out writes by key after quorum
+returns. A timeout leaves the outcome uncertain.
+
+Before taking another node offline, check `garage layout history` for a
+stable layout **and** verify block replication on the replacement. A stable
+layout confirms metadata migration. An S3 read through the new node can
+still fetch blocks from a peer. Check the replacement's resync queue and
+errors with `garage stats`, then verify the test blocks locally. After the
+next simulated failure, compare object checksums and confirm the deleted
+key still returns 404.
+
 Multi-node LiveKit is blocked
 until shared state and failover are qualified. Exercise database failover,
 archive restoration, media authorization, broker isolation and reconnect
