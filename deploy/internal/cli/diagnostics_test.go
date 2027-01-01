@@ -26,10 +26,19 @@ func TestStorageIssues(t *testing.T) {
 	if issues := storageIssues([]byte(over), nil); len(issues) != 1 || !strings.Contains(issues[0], "reservations") {
 		t.Fatal("missing remote cache warning with reporters disabled", issues)
 	}
+	low := strings.Replace(healthy, `"state":"normal"`, `"state":"low","free_bytes":314572800,"total_bytes":3145728000`, 1)
+	warning := strings.Join(storageIssues([]byte(low), nil), " ")
+	if !strings.Contains(warning, "300 MiB free (10.0%)") || !strings.Contains(warning, "History imports") || strings.Contains(warning, "replica growth") {
+		t.Fatal("low space should only pause imports", warning)
+	}
+	stale := strings.Join(storageIssues([]byte(strings.Replace(low, "low", "stale", 1)), nil), " ")
+	if strings.Contains(stale, "MiB free") || !strings.Contains(stale, "replica growth") {
+		t.Fatal("stale readings must not appear current", stale)
+	}
 	full := strings.Replace(healthy, "unknown", "quota_exceeded", 1)
 	full = strings.Replace(full, "normal", "critical", 1)
 	issues := strings.Join(storageIssues([]byte(full), []byte(scratch)), " ")
-	for _, want := range []string{"PostgreSQL", "provider quota", "Worker scratch"} {
+	for _, want := range []string{"PostgreSQL", "replica growth", "provider quota", "Worker scratch", "video"} {
 		if !strings.Contains(issues, want) {
 			t.Fatal("missing recovery advice", want, issues)
 		}

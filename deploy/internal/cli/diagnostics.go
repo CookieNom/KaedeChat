@@ -27,7 +27,11 @@ type diagnosticTarget interface {
 // replica-usage also serves read-only previews, so a successful probe can
 // still describe blocked work. Keep all terminal messages local to the CLI.
 func storageIssues(usage, workers json.RawMessage) []string {
-	type reading struct{ State string }
+	type reading struct {
+		State string
+		Free  *uint64 `json:"free_bytes"`
+		Total uint64  `json:"total_bytes"`
+	}
 	var report struct {
 		Replicas struct {
 			Affected []struct{ Paused bool } `json:"affected_guilds"`
@@ -61,13 +65,19 @@ func storageIssues(usage, workers json.RawMessage) []string {
 	if !report.Capacity.Enabled {
 		return issues
 	}
-	check := func(label string, row reading) {
+	check := func(label, impact string, row reading) {
 		switch row.State {
 		case "normal":
+			return
 		case "critical", "low":
-			issues = append(issues, label+" storage is under pressure. Free space or expand the volume and allow two minutes for recovery.")
+			if row.Free != nil && row.Total > 0 && *row.Free <= row.Total {
+				label += fmt.Sprintf(" has %d MiB free (%.1f%%)", *row.Free>>20, 100*float64(*row.Free)/float64(row.Total))
+			} else {
+				label += " storage is under pressure"
+			}
+			issues = append(issues, label+". "+impact+" Free space or expand the volume and allow two minutes for recovery.")
 		default:
-			issues = append(issues, label+" capacity reading is missing or stale. Check the reporter and its broker connection.")
+			issues = append(issues, label+" capacity reading is missing or stale. "+impact+" Check the reporter and its broker connection.")
 		}
 	}
 	for _, resource := range []struct{ key, label string }{
@@ -75,7 +85,17 @@ func storageIssues(usage, workers json.RawMessage) []string {
 	} {
 		row, ok := report.Capacity.Resources[resource.key]
 		if ok || resource.key == "postgres" || resource.key == "wal" {
-			check(resource.label, row)
+			impact := "Remote cache writes are paused."
+			switch resource.key {
+			case "postgres", "wal":
+				impact = "History imports and replica growth are paused."
+				if row.State == "low" {
+					impact = "History imports are paused."
+				}
+			case "search":
+				impact = "Search indexing is paused."
+			}
+			check(resource.label, impact, row)
 		}
 	}
 	switch report.Capacity.Provider {
@@ -90,7 +110,7 @@ func storageIssues(usage, workers json.RawMessage) []string {
 	if json.Unmarshal(workers, &worker) == nil {
 		for _, row := range worker.Scratch {
 			if row.State != "normal" {
-				check("Worker scratch", row)
+				check("Worker scratch", "Affected workers defer history imports, image rendering and video processing.", row)
 				break
 			}
 		}
