@@ -50,14 +50,16 @@ class Telemetry:
         self.dropped = 0
         self.failed = 0
 
-    def record(self, method: str, route_template: str, status: int, elapsed: float) -> None:
+    def record(
+        self, method: str, route_template: str, status: int, elapsed: float, *, server_trace_id: str
+    ) -> None:
         # Accept route metadata only. Client headers (including trace IDs), raw
         # URLs, bodies, exception messages and user identifiers never enter the queue.
         event = Event(
             method if method in METHODS else "_OTHER",
             route_template[:256],
             status,
-            secrets.token_hex(16),
+            server_trace_id,
             time.time_ns(),
             max(0, round(elapsed * 1e9)),
         )

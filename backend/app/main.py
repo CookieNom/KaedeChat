@@ -122,12 +122,6 @@ log = structlog.get_logger()
 TRACE_ID_RE = re.compile(r"^[A-Za-z0-9._-]{1,64}$")
 
 
-def safe_trace_id(candidate: str | None) -> str:
-    if candidate is not None and TRACE_ID_RE.fullmatch(candidate):
-        return candidate
-    return secrets.token_hex(16)
-
-
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     engine, sessionmaker = create_engine_and_sessionmaker(
@@ -326,9 +320,13 @@ async def trace_request(
 ) -> Response:
     started_at = time.monotonic()
     status_code = 500
-    trace_id = safe_trace_id(request.headers.get("X-Kaede-Trace-Id"))
+    server_trace_id = secrets.token_hex(16)
+    candidate = request.headers.get("X-Kaede-Trace-Id")
+    trace_id = candidate if candidate and TRACE_ID_RE.fullmatch(candidate) else server_trace_id
     request.state.trace_id = trace_id
     structlog.contextvars.bind_contextvars(trace_id=trace_id)
+    if trace_id != server_trace_id and getattr(request.app.state, "telemetry", None) is not None:
+        structlog.contextvars.bind_contextvars(server_trace_id=server_trace_id)
     try:
         mutation = request.method in {
             "POST",
@@ -384,7 +382,13 @@ async def trace_request(
         telemetry = getattr(request.app.state, "telemetry", None)
         if telemetry is not None:
             template = getattr(request.scope.get("route"), "path", "unmatched")
-            telemetry.record(request.method, template, status_code, time.monotonic() - started_at)
+            telemetry.record(
+                request.method,
+                template,
+                status_code,
+                time.monotonic() - started_at,
+                server_trace_id=server_trace_id,
+            )
 
 
 @app.get("/health/live", include_in_schema=False)

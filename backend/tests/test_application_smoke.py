@@ -226,6 +226,13 @@ def test_api_and_gateway_register_all_routes() -> None:
                 assert missing.headers["Cache-Control"] == "no-store"
                 discovery = await client.get("/.well-known/kaede/server")
                 assert discovery.status_code == 200
+                generated = discovery.headers["X-Kaede-Trace-Id"]
+                assert app.state.telemetry.queue.get_nowait().trace_id == generated
+                # A caller can replay a server-shaped ID. It still must not
+                # choose the trace for a later request.
+                replay = await client.get("/health/live", headers={"X-Kaede-Trace-Id": generated})
+                assert replay.headers["X-Kaede-Trace-Id"] == generated
+                assert app.state.telemetry.queue.get_nowait().trace_id != generated
                 assert discovery.headers["Cache-Control"].startswith("public,")
                 assert discovery.json()["versions"] == ["1", "2"]
                 assert "request-nonce/1" in discovery.json()["capabilities"]

@@ -3454,8 +3454,10 @@ set `settings.KAEDE_OTLP_TRACES_ENDPOINT` to its HTTPS URL ending in
 to a trusted receiver. Both features default to off.
 
 Exports contain the method, route template, HTTP status, timing and fresh
-random IDs. The Loki summary and API span share a trace ID. Client trace
-headers are excluded. Requests continue when a receiver is down. Each API
+random IDs. Look up a server-generated `X-Kaede-Trace-Id` in both Loki
+and the API span. If the client supplied a valid ID, the API echoes it
+but exports a separate ID recorded as `server_trace_id` in the API process
+log. Requests continue when a receiver is down. Each API
 process buffers up to 512 summaries and sends each batch once. Check
 receiver health and connectivity for `KaedeTelemetryLoss`. The failed
 batch counter also includes [partial OTLP rejections](https://opentelemetry.io/docs/specs/otlp/#partial-success)

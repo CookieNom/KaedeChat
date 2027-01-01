@@ -20,7 +20,9 @@ async def test_bounded_request_export_during_partial_outage() -> None:
 
     telemetry = Telemetry(True, "https://collector.test/v1/traces")
     for _ in range(520):
-        telemetry.record("header-secret", "/webhooks/{path_token}", 403, 0.01)
+        telemetry.record(
+            "header-secret", "/webhooks/{path_token}", 403, 0.01, server_trace_id="a" * 32
+        )
     assert telemetry.dropped == 8
     async with httpx.AsyncClient(transport=httpx.MockTransport(receiver)) as client:
         await telemetry.flush(client)
@@ -30,7 +32,7 @@ async def test_bounded_request_export_during_partial_outage() -> None:
     stream = json.loads(deliveries["loki"])["streams"][0]
     event = json.loads(stream["values"][0][1])
     span = json.loads(deliveries["collector.test"])["resourceSpans"][0]["scopeSpans"][0]["spans"][0]
-    assert event["trace_id"] == span["traceId"]
+    assert event["trace_id"] == span["traceId"] == "a" * 32
     assert span["name"] == "_OTHER /webhooks/{path_token}"
     assert int(span["endTimeUnixNano"]) - int(span["startTimeUnixNano"]) == 10_000_000
     assert "private" not in telemetry.metrics()
@@ -52,7 +54,7 @@ async def test_trace_rejection_is_counted_without_retry_or_diagnostic_leak() -> 
     telemetry = Telemetry(False, "https://collector.test/v1/traces")
     async with httpx.AsyncClient(transport=httpx.MockTransport(receiver)) as client:
         for expected in (1, 1, 2, 2):
-            telemetry.record("GET", "/health", 200, 0.01)
+            telemetry.record("GET", "/health", 200, 0.01, server_trace_id="b" * 32)
             await telemetry.flush(client)
             assert telemetry.failed == expected
             assert telemetry.queue.empty()
