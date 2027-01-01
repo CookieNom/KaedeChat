@@ -688,29 +688,38 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
             if counts != [["Objects:", str(expected)]]:
                 raise RuntimeError(f"Expected {expected} objects in {namespace}/{bucket}")
         print("Proxy attachment stored only on the authority", flush=True)
-        # Inspect logical backups in memory, including tables outside the ORM.
-        # Prove that each marker is visible in the authority's export first.
-        for namespace in (runner, "kaede-beta"):
-            dump = kubectl(
-                dict(cfg, namespace=namespace), "exec", "statefulset/postgres", "--",
-                "pg_dump", "-U", "kaede", "-d", "kaede", "--data-only", capture=True,
+
+        def check_proxy_storage() -> None:
+            # Inspect logical backups in memory, including tables outside the ORM.
+            # Prove that each marker is visible in the authority's export first.
+            for namespace in (runner, "kaede-beta"):
+                dump = kubectl(
+                    dict(cfg, namespace=namespace), "exec", "statefulset/postgres", "--",
+                    "pg_dump", "-U", "kaede", "-d", "kaede", "--data-only", capture=True,
+                )
+                if namespace == runner:
+                    for suffix in (" 0 ", " outbound", "-pixel.png"):
+                        if marker + suffix not in dump:
+                            raise RuntimeError("Proxy fixture missing from authority backup")
+                    if marker + " offline" in dump:
+                        raise RuntimeError("Rejected proxy write reached the authority")
+                elif marker in dump:
+                    raise RuntimeError("Proxy content retained in subscriber backup")
+            logs = kubectl(
+                subscriber, "logs", "-l", "app in (api,gateway,public,worker,scheduler)",
+                "--all-containers=true", "--tail=-1", capture=True,
             )
-            if namespace == runner:
-                for suffix in (" 0 ", " outbound", "-pixel.png"):
-                    if marker + suffix not in dump:
-                        raise RuntimeError("Proxy fixture missing from authority backup")
-            elif marker in dump:
-                raise RuntimeError("Proxy content retained in subscriber backup")
-        # Read before the API restart removes the original pods and their logs.
-        logs = kubectl(
-            subscriber, "logs", "-l", "app in (api,gateway,public,worker,scheduler)",
-            "--all-containers=true", "--tail=-1", capture=True,
-        )
-        if not logs.strip() or marker in logs:
-            raise RuntimeError("Subscriber service logs unavailable or contain proxy content")
-        print("Proxy backup and service log checks passed", flush=True)
+            if not logs.strip() or marker in logs:
+                raise RuntimeError("Subscriber service logs unavailable or contain proxy content")
+            print("Proxy backup and service log checks passed", flush=True)
+
+        # The API restart removes the original pods and their logs.
+        check_proxy_storage()
         name = "rolling-cache-check"
-        apply(subscriber, [data_access_policy("kaede-beta", "postgres", 5432, [name], name=name)])
+        apply(subscriber, [
+            data_access_policy("kaede-beta", target, port, [name], name=f"{target}-{name}")
+            for target, port in (("postgres", 5432), ("dragonfly", 6379))
+        ])
         values = sets["kaede-beta"]
         home = dict(cfg, namespace="kaede-alpha")
         for phase in ("evict", "reopen", "offline", "recover"):
@@ -732,6 +741,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
                     backend,
                     extra | {
                         "KAEDE_DOMAIN": "beta.localhost",
+                        "PROXY_TEST_MARKER": marker,
                         "KAEDE_SECRET_KEY": values["KAEDE_SECRET_KEY"],
                         "KAEDE_DATABASE_URL": extra["BETA_DATABASE_URL"],
                         "KAEDE_DRAGONFLY_URL": extra["BETA_DRAGONFLY_URL"],
@@ -740,6 +750,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
                     },
                 ),
             )
+        check_proxy_storage()
 
 
 if __name__ == "__main__":

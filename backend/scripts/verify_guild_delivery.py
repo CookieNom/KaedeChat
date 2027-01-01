@@ -748,6 +748,9 @@ async def rolling(phase: str) -> None:
                 await beta.get(path, params={"around": f"{boundary}@{origin}"}, headers=bob)
             )
             hits = [m for m in messages if m["id"] == str(boundary)]
+            marker = os.environ["PROXY_TEST_MARKER"]
+            proxy = await find_channel("proxy")
+            proxy_path = f"/api/v1/channels/{proxy.id}@{origin}/messages"
             if phase in {"reopen", "recover"}:
                 require(
                     len(hits) == 1
@@ -757,6 +760,15 @@ async def rolling(phase: str) -> None:
                 )
                 print("rolling reopen ms", round(1000 * (time.perf_counter() - start)), flush=True)
                 if phase == "recover":
+                    restored = await request(await beta.get(proxy_path, headers=bob))
+                    bodies = [m for m in restored if marker in (m.get("content") or "")]
+                    require(
+                        len(bodies) == len({entity_ref(m) for m in bodies}) == 9
+                        and all(m.get("history_transient") for m in bodies)
+                        and sorted(m["content"].split()[1] for m in bodies)
+                        == [*(str(i) for i in range(8)), "outbound"],
+                        "proxy recovery lost, duplicated or replayed a rejected send",
+                    )
                     older = [
                         m["id"]
                         for m in messages
@@ -773,19 +785,16 @@ async def rolling(phase: str) -> None:
                     and messages[-1].get("history_page_error_code") == UNAVAILABLE,
                     "offline gap was hidden",
                 )
-                proxy = await find_channel("proxy")
-                proxy_path = f"/api/v1/channels/{proxy.id}@{origin}/messages"
                 denied = await beta.get(proxy_path, headers=bob)
                 require(
                     denied.status_code == 503 and denied.json().get("code") == UNAVAILABLE,
                     "offline proxy read must fail closed",
                 )
-                marker = secrets.token_hex(16)
                 failed = await beta.post(
                     proxy_path,
                     headers=bob,
                     json={
-                        "content": marker,
+                        "content": marker + " offline",
                         "client_nonce": "offline-" + secrets.token_hex(8),
                     },
                 )
@@ -794,7 +803,6 @@ async def rolling(phase: str) -> None:
                     and failed.json().get("code") == "FEDERATED_WRITE_UNAVAILABLE",
                     "offline proxy write was not rejected",
                 )
-                await check_no_body(s, marker)
                 usage = await s.get(FederationReplicaUsage, usage_key)
                 if usage is None:
                     raise AssertionError("missing offline usage")
@@ -818,6 +826,10 @@ async def rolling(phase: str) -> None:
                 # Avoid a scheduled sweep trimming the control after alpha restarts.
                 removal = await policy_change(s, settings, scope, None, None)
                 await policy_change(s, settings, scope, None, str(removal["confirm"]))
+            if phase in {"offline", "recover"}:
+                await check_no_body(s, marker)
+                await check_broker_streams(head[0]["content"].split()[0].encode(), marker.encode())
+                print("PASS transient proxy", phase, flush=True)
             print(
                 "rolling",
                 phase,
