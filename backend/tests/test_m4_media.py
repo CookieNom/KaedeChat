@@ -4,7 +4,7 @@ import struct
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 from urllib.parse import parse_qs, urlsplit
 
 import httpx
@@ -38,6 +38,7 @@ from app.media.photodna import PhotoDNAInputRejected, inspect_image_for_photodna
 from app.media.processing import (
     IMAGE_PIPELINE_VERSION,
     MediaValidationError,
+    clamav_scan,
     detect_audio_container,
     image_derivative_sizes,
     image_derivatives,
@@ -69,6 +70,21 @@ def settings(**overrides: object) -> Settings:
     }
     values.update(overrides)
     return Settings(**values)  # type: ignore[arg-type]
+
+
+async def test_clamav_requires_an_unambiguous_stream_verdict(monkeypatch) -> None:
+    reader = AsyncMock()
+    writer = Mock(drain=AsyncMock())
+    monkeypatch.setattr(asyncio, "open_connection", AsyncMock(return_value=(reader, writer)))
+    config = settings(media_scan_enabled=True)
+    reader.readuntil.return_value = b"stream: OK\0"
+    assert await clamav_scan(b"data", config) == "clean"
+    reader.readuntil.return_value = b"stream: Test.Signature FOUND\0"
+    assert await clamav_scan(b"data", config) == "infected"
+    for reply in (b"stream: NOT OK\0", b"other: OK\0", b"stream: ERROR\nstream: OK\0"):
+        reader.readuntil.return_value = reply
+        with pytest.raises(RuntimeError, match="indeterminate"):
+            await clamav_scan(b"data", config)
 
 
 def test_presigned_upload_is_deterministic_and_narrowly_scoped() -> None:

@@ -298,10 +298,9 @@ async def _clamav_scan_chunks(chunks: AsyncIterable[bytes], settings: Settings) 
             writer.close()
     except (OSError, TimeoutError, asyncio.IncompleteReadError, asyncio.LimitOverrunError) as exc:
         raise RuntimeError("malware scanner is unavailable") from exc
-    rendered = result.rstrip(b"\0").decode("utf-8", "replace")
-    if rendered.endswith(" OK"):
+    if result == b"stream: OK\0":
         return "clean"
-    if rendered.endswith(" FOUND"):
+    if result.startswith(b"stream: ") and result.endswith(b" FOUND\0"):
         return "infected"
     raise RuntimeError("malware scanner returned an indeterminate result")
 
