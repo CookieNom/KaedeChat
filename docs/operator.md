@@ -2417,6 +2417,11 @@ docker compose ls
 python3 deploy/kubernetes/legacy.py inspect --project kaede-chat
 ```
 
+Export checks the operator file against each source API container before
+stopping services. If a federation policy or quota differs, restore the
+source setting in the file. Keep those settings through restore and change
+them separately after verifying the migration.
+
 For a Community conversion, verify the destination release first and
 preload its pinned images on the export host. Append
 `--community-release /path/to/release.json` to the export command. This

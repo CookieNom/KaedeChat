@@ -25,6 +25,10 @@ from manage import (
     wait_workload,
 )
 from stack import ROOT, IMAGES, read_env_file, resource
+from validate_deploy_env import (
+    FEDERATION_INTEGER_DEFAULTS,
+    REMOTE_MEDIA_CACHE_BYTES_DEFAULT,
+)
 
 VOLUMES = {
     "worker": {"/models/rembg": "rembg-models"},
@@ -107,27 +111,55 @@ def check_community_images(objects: dict, release: Path) -> dict[str, str]:
     return checked
 
 
+def check_federation_policy(source: dict[str, str], target: dict[str, str]) -> None:
+    # Existing installations have no aggregate replica caps by default.
+    defaults = {
+        "KAEDE_FEDERATION_MODE": "open",
+        "KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED": "true",
+        "KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL": None,
+        "KAEDE_FEDERATION_REPLICA_MAX_ROWS_TOTAL": None,
+        "KAEDE_MEDIA_REMOTE_CACHE_BYTES": str(REMOTE_MEDIA_CACHE_BYTES_DEFAULT),
+        "KAEDE_MEDIA_REMOTE_CACHE_TTL_DAYS": "30",
+        **{key: str(value) for key, value in FEDERATION_INTEGER_DEFAULTS.items()},
+    }
+    for key, default in defaults.items():
+        old, new = source.get(key, default), target.get(key, default)
+        if key == "KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED":
+            old, new = old.lower(), new.lower()
+        if old != new:
+            raise ValueError(
+                f"Restore the source {key} in the operator environment before migration"
+            )
+
+
 def export(
     project: str, folder: Path, env_file: Path, community_release: Path | None = None
 ) -> None:
     objects = containers(project)
     if not objects["postgres"]["State"]["Running"]:
         raise ValueError("Start the legacy PostgreSQL container before exporting")
-    source_env = dict(
-        item.split("=", 1) for item in objects["api"]["Config"]["Env"] if "=" in item
-    )
     values = read_env_file(env_file)
-    for key in ("KAEDE_DOMAIN", "KAEDE_SECRET_KEY"):
-        if not values.get(key) or source_env.get(key) != values[key]:
-            raise ValueError(
-                f"Selected operator environment does not match the source {key}; no containers were stopped"
-            )
+    for role, obj in objects.items():
+        labels = obj.get("Config", {}).get("Labels", {})
+        if labels.get("com.docker.compose.service", role) != "api":
+            continue
+        source_env = dict(
+            item.split("=", 1) for item in obj["Config"]["Env"] if "=" in item
+        )
+        for key in ("KAEDE_DOMAIN", "KAEDE_SECRET_KEY"):
+            if not values.get(key) or source_env.get(key) != values[key]:
+                raise ValueError(
+                    f"Selected operator environment does not match the source {key}; no containers were stopped"
+                )
+        check_federation_policy(source_env, values)
     checked_images = (
         check_community_images(objects, community_release) if community_release else {}
     )
     folder.mkdir(mode=0o700, parents=True, exist_ok=False)
     shutil.copyfile(env_file, folder / "operator.env")
     (folder / "operator.env").chmod(0o600)
+    if read_env_file(folder / "operator.env") != values:
+        raise ValueError("Operator environment changed during export; no containers were stopped")
     # Quiesce all clients before the logical dump and the cache snapshot.
     stop(
         {
@@ -219,6 +251,7 @@ def restore(cfg: dict, folder: Path, env_file: Path, development: bool = False) 
                 f"Restore with the source {name} image version before upgrading"
             )
     source, values = read_env_file(folder / "operator.env"), read_env_file(env_file)
+    check_federation_policy(source, values)
     for key in (
         "KAEDE_DOMAIN",
         "KAEDE_SECRET_KEY",

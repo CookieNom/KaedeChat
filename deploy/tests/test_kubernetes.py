@@ -73,6 +73,50 @@ class ToolInstallerTests(unittest.TestCase):
 
 
 class KubernetesTests(unittest.TestCase):
+    def test_legacy_export_rejects_federation_drift_before_shutdown(self):
+        source = {"KAEDE_DOMAIN": "chat.example.org", "KAEDE_SECRET_KEY": "fixture"}
+        for key, value in (
+            ("KAEDE_FEDERATION_MODE", "allowlist"),
+            ("KAEDE_FEDERATION_HISTORY_IMPORT_ENABLED", "false"),
+            ("KAEDE_FEDERATION_REPLICA_MAX_BYTES_TOTAL", "549755813888"),
+        ):
+            env = [f"{k}={v}" for k, v in source.items()]
+            objects = {
+                "postgres": {"State": {"Running": True}},
+                "api": {"Config": {"Env": env}},
+                "api-deadbeef": {
+                    "Config": {
+                        "Labels": {"com.docker.compose.service": "api"},
+                        "Env": [*env, f"{key}={value}"],
+                    },
+                },
+            }
+            with (
+                self.subTest(key=key),
+                tempfile.TemporaryDirectory() as root,
+                patch.object(legacy, "containers", return_value=objects),
+                patch.object(legacy, "read_env_file", return_value=source),
+                patch.object(legacy, "stop") as stop,
+                self.assertRaisesRegex(ValueError, key),
+            ):
+                legacy.export("example", Path(root) / "backup", Path(root) / "operator.env")
+            stop.assert_not_called()
+
+    def test_legacy_restore_preserves_source_policy_before_creating_namespace(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = Path(root)
+            (folder / "backup.json").write_text('{"files":{},"images":{}}')
+            (folder / "operator.env").write_text("KAEDE_FEDERATION_MODE=allowlist\n")
+            target = folder / "target.env"
+            target.write_text("KAEDE_FEDERATION_MODE=open\n")
+            with (
+                patch.object(legacy, "verify_cluster"),
+                patch.object(legacy, "kubectl") as kubectl,
+                self.assertRaisesRegex(ValueError, "KAEDE_FEDERATION_MODE"),
+            ):
+                legacy.restore({}, folder, target)
+            kubectl.assert_not_called()
+
     def test_community_export_checks_running_images_before_stop(self):
         source = {"KAEDE_DOMAIN": "chat.example.org", "KAEDE_SECRET_KEY": "fixture"}
         objects = {
@@ -95,7 +139,9 @@ class KubernetesTests(unittest.TestCase):
             backup = Path(root) / "backup"
             with (
                 patch.object(legacy, "containers", return_value=objects),
-                patch.object(legacy, "read_env_file", return_value=source),
+                patch.object(
+                    legacy, "read_env_file", return_value={**source, "KAEDE_FEDERATION_MODE": "open"}
+                ),
                 patch.object(legacy, "run", side_effect=["dragonfly", "other"]),
                 patch.object(legacy, "stop") as stop,
                 self.assertRaisesRegex(ValueError, "garage"),
