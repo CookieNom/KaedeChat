@@ -614,6 +614,9 @@ async def local_search(
     if dm_authority is not None and request.scope != "dms":
         raise ValueError("a DM authority filter requires account-wide DM scope")
     authority, disabled = await authorize_scope(session, redis, settings, actor, request)
+    backfill = await session.get(SearchIndexState, 1)
+    if backfill is not None and backfill.reset_required:
+        raise SearchUnavailable("message search is awaiting an index reset")
     candidates, offset, total = await candidate_refs(
         settings,
         request,
@@ -632,7 +635,6 @@ async def local_search(
     )
     next_offset = offset + consumed
     more = next_offset <= 9_975 and next_offset < total
-    backfill = await session.get(SearchIndexState, 1)
     indexing = (backfill is not None and not backfill.backfill_completed) or bool(
         await session.scalar(select(exists().where(SearchIndexOutbox.attempts >= 0)))
     )

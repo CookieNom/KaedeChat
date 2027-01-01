@@ -2171,6 +2171,12 @@ older archives lack the marker. To activate one, also pass
 `--accept-data-loss` after accepting that all later writes may be lost.
 This flag never replaces `--source-fenced` or receipt verification.
 
+If private search is enabled, confirm the Meilisearch index belongs only to
+this installation before cutover. Restore queues a rebuild in the recovered
+database. After cutover the search worker recreates the index from restored
+messages, including when an external index survived. Search results may be
+incomplete until `kaedectl doctor` reports search as ready.
+
 Check the destination clock before restoring a non-final backup. Restore
 advances local guild event numbers to the current Unix time in microseconds
 to trigger a fresh snapshot when peers see the gap. It revokes history export

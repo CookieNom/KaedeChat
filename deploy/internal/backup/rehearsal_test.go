@@ -238,7 +238,9 @@ async def observe(delay, *args, **kwargs):
 asyncio.sleep = observe
 ` + transferScript("drain") + "\nassert len(waits) == 1 and 840 < waits[0] <= 902\n"
 	checked(p.run("in-flight upload", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", probe, "drain"))
-	sql(`UPDATE attachments SET upload_expires_at=now()-interval '17 minutes' WHERE id=203`)
+	sql(`UPDATE attachments SET upload_expires_at=now()-interval '17 minutes' WHERE id=203;
+	     UPDATE search_index_state SET enabled=true, reset_required=false, backfill_completed=true,
+	     backfill_after_id=208, backfill_after_domain='rehearsal.example.org' WHERE id=1`)
 	checked((config.Deployment{Profile: "community", Project: p.Name, Version: "local", Revision: source.Revision, Digest: p.Digest}).Record(opt.ConfigPath))
 	archive := filepath.Join(root, "set.age")
 	denied := strings.Repeat("c", 64)
@@ -351,9 +353,23 @@ asyncio.sleep = observe
 			t.Fatal("restore lost release history")
 		}
 	}
+	drill := project{target, ctx}
+	checkSearch := func(db project, want string) {
+		t.Helper()
+		var cursor bytes.Buffer
+		checked(db.database(nil, &cursor, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
+			"SELECT reset_required,backfill_completed,backfill_after_id,backfill_after_domain FROM search_index_state WHERE id=1"))
+		if cursor.String() != want {
+			t.Fatalf("unexpected search cursor for %s: %q", db.Name, cursor.String())
+		}
+	}
+	checkSearch(drill, "t|f||\n")
+	if os.Getenv("KAEDE_REHEARSAL_LEGACY") != "1" {
+		// The legacy export stops the original database.
+		checkSearch(p, "f|t|208|rehearsal.example.org\n")
+	}
 	// Check the same fingerprint used at cutover. Keep the stream ID, group,
 	// owner and pending count fixed while changing only the queued job.
-	drill := project{target, ctx}
 	checkpoint, err := config.ReadDeployment(restored.ConfigPath, true)
 	checked(err)
 	proof, err := recoveryProof(drill)

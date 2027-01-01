@@ -712,6 +712,15 @@ func load(dir string, p adapter, stopped bool, changes restoreChanges, startBrok
 			return err
 		}
 	}
+	// The archive contains the SQL cursor but not the derived index. A
+	// surviving external index can have the right schema and newer data.
+	// Queue the reset only on this copy. Workers run after cutover.
+	const resetSearch = `UPDATE search_index_state SET reset_required=true,
+		backfill_completed=false, backfill_after_id=NULL, backfill_after_domain=NULL,
+		updated_at=now() WHERE id=1 AND enabled`
+	if err = p.database(nil, nil, "psql", "-X", "-U", "kaede", "-d", "kaede", "-v", "ON_ERROR_STOP=1", "-c", resetSearch); err != nil {
+		return fmt.Errorf("queue restored search rebuild: %w", err)
+	}
 	broker, err := open("dragonfly.tar")
 	if err != nil {
 		return err

@@ -315,6 +315,24 @@ async def test_local_search_cursor_advances_only_past_consumed_candidates(
     assert page["next_cursor"] == search_service.encode_cursor(2)
 
 
+@pytest.mark.asyncio
+async def test_pending_search_reset_never_queries_the_previous_index(monkeypatch):
+    session = AsyncMock()
+    session.get.return_value = search_service.SearchIndexState(id=1, reset_required=True)
+    monkeypatch.setattr(search_service, "authorize_scope", AsyncMock(return_value=(None, [])))
+    candidates = AsyncMock()
+    monkeypatch.setattr(search_service, "candidate_refs", candidates)
+    with pytest.raises(search_service.SearchUnavailable, match="index reset"):
+        await search_service.local_search(
+            session,
+            AsyncMock(),
+            settings(search_enabled=True, search_master_key="s" * 32),
+            AsyncMock(),
+            MessageSearchRequest.model_validate({"query": "release", "scope": "dms"}),
+        )
+    candidates.assert_not_awaited()
+
+
 class SearchCursorRedis:
     def __init__(self) -> None:
         self.values: dict[str, str] = {}
