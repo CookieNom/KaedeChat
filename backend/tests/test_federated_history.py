@@ -1896,6 +1896,22 @@ async def test_interactive_history_authority_opt_in_and_revocation(
                 "retry_after_ms": 500,
             }
             request.side_effect = None
+            channel.federation_delivery = "selective"
+            await session.flush()
+            request.return_value = httpx.Response(
+                409, json={"code": "KAED_FED_INTERACTIVE_HISTORY_DISABLED"}
+            )
+            tail = {"id": str(mid + 2), "origin_domain": "home.example"}
+            args = (session, reader, guild, channel, actor)
+            for advertised in (True, False):
+                patch.setattr(guild_pages, "peer_advertises", AsyncMock(return_value=advertised))
+                full = await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 1)
+                assert full == [tail]
+                short = await guild_pages.read_gap(*args, [tail.copy()], None, None, None, 3)
+                assert short[0]["history_page_error_code"] == guild_pages.UNAVAILABLE
+            channel.federation_delivery = None
+            await session.flush()
+            patch.setattr(guild_pages, "peer_advertises", AsyncMock(return_value=True))
             for body in (b'{"code":"CHANNEL_NOT_FOUND"}', b"not json"):
                 request.return_value = httpx.Response(404, content=body)
                 with pytest.raises(HTTPException) as denied:

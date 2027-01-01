@@ -459,9 +459,13 @@ async def read_gap(
         )
     )
     renew = mode == "selective" and direction == "latest" and channel.encryption_mode == "plaintext"
-    if not (renew or had_checkpoints or missing_anchor or snapshot_gap) and not needs_page(
-        floor, local, direction, cursor, limit
-    ):
+    gap = (
+        had_checkpoints
+        or missing_anchor
+        or snapshot_gap
+        or needs_page(floor, local, direction, cursor, limit)
+    )
+    if not renew and not gap:
         # A short live tail can be followed by uncached history. Defer the
         # network round trip until the user explicitly scrolls back.
         if direction == "latest" and 0 < len(local) < limit:
@@ -470,9 +474,14 @@ async def read_gap(
             elif boundary:
                 return unavailable(local)
         return local
+    # A failed lease renewal alone doesn't make a full local page incomplete.
+    # A short tail above an eviction or snapshot boundary still needs paging.
+    renewal_only = renew and not gap and (not boundary or len(local) == limit)
     if not await peer_advertises(session, guild.origin_domain, CAPABILITY):
         if mode == "proxy":
             return unavailable([])
+        if renewal_only:
+            return local
         if direction == "latest" and not boundary and channel.last_message_id is None:
             return local
         return unavailable(local)
@@ -543,13 +552,7 @@ async def read_gap(
             },
         )
     if response is None or response.status_code != 200:
-        if (
-            renew
-            and not had_checkpoints
-            and local
-            and response is not None
-            and response.status_code == 409
-        ):
+        if renewal_only and response is not None and response.status_code == 409:
             return local
         if (
             response is not None
