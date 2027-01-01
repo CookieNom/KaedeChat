@@ -3,6 +3,7 @@
 set -euo pipefail
 inventory=$1
 arch=$2
+exceptions="$(dirname "$0")/../server-image-exceptions.json"
 [[ "$arch" == amd64 || "$arch" == arm64 ]]
 if [[ "$VENDORS" == true ]]; then
   export TRIVY_IMAGE_SRC=remote
@@ -58,12 +59,12 @@ cargo_inventory() {
   echo "$checksum  $dir/Cargo.lock" | sha256sum -c - || return 1
   ./trivy fs --skip-version-check --timeout 12m --scanners vuln --list-all-pkgs \
     --format json --output "$package-lock.json" "$dir" || return 1
-  jq -e --slurpfile lock "$package-lock.json" --arg package "$package" \
+  jq -e --slurpfile lock "$package-lock.json" --arg package "$package" --arg checksum "$checksum" \
     --arg version "$version" --arg dependency "$dependency" '
     select(($lock | length) == 1 and any($lock[0].Results[]?;
       .Type == "cargo" and any(.Packages[]?; .Name == $package and .Version == $version)
       and any(.Packages[]?; .Name == $dependency))) |
-    .Results += $lock[0].Results' "$report" > combined.json || return 1
+    .Results += ($lock[0].Results | map(.KaedeLockSHA256 = $checksum))' "$report" > combined.json || return 1
   mv combined.json "$report"
 }
 
@@ -136,14 +137,21 @@ while IFS=$'\t' read -r role image; do
     fi
   fi
   # Filter vulnerabilities here so severity never suppresses secret matches.
-  jq -r '.Results[]? | (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |
+  # Keep reviewed matches visible. Only the verified supplemental lock can
+  # carry KaedeLockSHA256, even if the image contains another Cargo.lock.
+  jq -r --slurpfile rules "$exceptions" --arg role "$role" --arg image "$image" '
+    $rules[0][$role] as $rule |
+    .Results[]? | . as $result |
+    (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |
     .Vulnerabilities[]? |
     select(.Severity == "HIGH" or .Severity == "CRITICAL") |
-    [.Severity, .VulnerabilityID, .PkgName, .InstalledVersion, .FixedVersion, $source] | @tsv' "$report" > findings.tsv
-  if [[ -s findings.tsv ]]; then
-    cat findings.tsv
-    failed=1
-  fi
+    .VulnerabilityID as $id |
+    (if $rule.image == $image and $rule.type == $result.Type and $rule.target == $result.Target
+        and $rule.lock_sha256 == $result.KaedeLockSHA256
+        and ($rule.packages[.PkgName + "@" + .InstalledVersion] // [] | index($id)) != null
+     then ["REVIEWED"] else [] end) +
+    [.Severity, $id, .PkgName, .InstalledVersion, .FixedVersion, $source] | @tsv' "$report" > findings.tsv
+  awk -F '\t' '{print; if ($1 != "REVIEWED") blocked=1} END {exit blocked}' findings.tsv || failed=1
   if ! jq -e 'all(.Results[]?; (.Secrets | length) == 0)' "$report" >/dev/null; then
     echo "Secret scan failed for $role on $arch (matches withheld)" >&2
     jq -r '[.Results[]?.Secrets[]? | .RuleID // "unknown" |

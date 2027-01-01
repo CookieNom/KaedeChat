@@ -175,6 +175,33 @@ cp fixture.json "$report"
             self.assertNotEqual(unverified.returncode, 0)
             self.assertIn("Cannot verify Meilisearch revision", unverified.stderr)
 
+            # An image may contain its own Cargo.lock. Only the supplemental,
+            # checksum-verified download qualifies for a runtime exception.
+            embedded = {"Type": "cargo", "Target": "Cargo.lock", "Vulnerabilities": [
+                {"Severity": "CRITICAL", "VulnerabilityID": "CVE-2026-115905",
+                 "PkgName": "zip", "InstalledVersion": "6.0.0"}]}
+            embedded_scan = run([inventory, embedded])
+            self.assertIn("CRITICAL\tCVE-2026-115905", embedded_scan.stdout)
+            self.assertNotIn("REVIEWED", embedded_scan.stdout)
+
+            rules = json.loads((script.parents[1] / "server-image-exceptions.json").read_text())
+            postgres = rules["postgres"]["image"]
+            (root / "pins.json").write_text(json.dumps({"postgres": postgres}))
+            tls = {"Severity": "CRITICAL", "VulnerabilityID": "CVE-2025-68121",
+                   "PkgName": "stdlib", "InstalledVersion": "v1.24.6"}
+            gosu = {"Type": "gobinary", "Target": "usr/local/bin/gosu", "Vulnerabilities": [tls]}
+            reviewed = run([inventory, gosu])
+            self.assertEqual(reviewed.returncode, 0, reviewed.stderr)
+            self.assertIn("REVIEWED\tCRITICAL\tCVE-2025-68121", reviewed.stdout)
+            for change in ({"Target": "other"}, {"Type": "other"},
+                           {"Vulnerabilities": [dict(tls, InstalledVersion="v1.24.7")]},
+                           {"Vulnerabilities": [dict(tls, VulnerabilityID="new-finding")]}):
+                blocked = run([inventory, gosu, gosu | change])
+                self.assertNotEqual(blocked.returncode, 0)
+                self.assertEqual(blocked.stdout.count("REVIEWED"), 1)
+            (root / "pins.json").write_text(json.dumps({"postgres": postgres.split("@")[0] + "@sha256:" + "b" * 64}))
+            self.assertNotEqual(run([inventory, gosu]).returncode, 0)
+
     @patch.object(server_mirrors, "inspect_index")
     def test_controller_variants_require_the_scanned_index(self, inspect):
         digest = "sha256:" + "a" * 64
