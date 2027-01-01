@@ -339,7 +339,10 @@ async def test_proxy_media_releases_stalled_scanner_without_serving_bytes(monkey
     writer.transport.abort.assert_called_once_with()
 
 
-async def test_remote_scanner_outage_removes_spool_without_cache_admission(monkeypatch):
+@pytest.mark.parametrize("failure", ["scanner", "storage"])
+async def test_remote_scan_failure_or_pressure_removes_spool_before_reservation(
+    monkeypatch, failure
+):
     session = CacheSession(None)
     install_direct_file_io(monkeypatch)
     body = b"%PDF-1.7\n"
@@ -351,12 +354,21 @@ async def test_remote_scanner_outage_removes_spool_without_cache_admission(monke
             200, headers={"Content-Type": "application/pdf"}, stream=ChunkStream([body])
         )
 
-    async def unavailable(path, settings):
+    async def scan(path, settings):
         paths.append(path)
-        raise RuntimeError("malware scanner is unavailable")
+        if failure == "scanner":
+            raise RuntimeError("malware scanner is unavailable")
+        return "clean"
 
+    async def pressure(settings):
+        return failure == "storage" and bool(paths)
+
+    storage = AsyncMock()
+    monkeypatch.setattr(media_api, "S3Storage", lambda _: storage)
+    monkeypatch.setattr(media_api, "cache_pressure", pressure)
+    monkeypatch.setattr(media_api, "enqueue_best_effort", AsyncMock())
     monkeypatch.setattr(media_api, "signed_stream_request", stream)
-    monkeypatch.setattr(media_api, "clamav_scan_file", unavailable)
+    monkeypatch.setattr(media_api, "clamav_scan_file", scan)
     with pytest.raises(HTTPException) as error:
         await media_api.cache_remote_media(
             session,
@@ -367,6 +379,7 @@ async def test_remote_scanner_outage_removes_spool_without_cache_admission(monke
         )
     assert error.value.status_code == 503
     assert len(paths) == 1 and not paths[0].exists()
+    storage.put_file.assert_not_awaited()
     assert not session.added and not session.commits
 
 

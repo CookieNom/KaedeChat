@@ -2638,6 +2638,10 @@ async def cache_remote_media(
                         detail={"code": "REMOTE_MEDIA_REJECTED"},
                     )
 
+        # Another upload can exhaust the provider quota during download or
+        # scanning. Recheck before reserving bytes, outside the shared SQL lock.
+        if await cache_pressure(settings):
+            raise HTTPException(status_code=503, detail={"code": "MEDIA_STORAGE_UNAVAILABLE"})
         digest = digest_builder.hexdigest()
         cache_key = f"{origin_domain}/{attachment_id}/{variant}/{digest}"
         storage = S3Storage(settings)
