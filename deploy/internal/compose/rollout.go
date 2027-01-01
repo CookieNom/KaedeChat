@@ -150,14 +150,46 @@ func (p *Project) Check(ctx context.Context) (err error) {
 }
 
 func (p *Project) Probe(ctx context.Context, command string) (json.RawMessage, error) {
-	switch command {
-	case "replica-usage", "worker-status", "scanner-status", "search-status", "monitoring-status":
-	default:
-		return nil, errors.New("unknown diagnostic")
-	}
+	data, _, err := p.probe(ctx, command)
+	return data, err
+}
+
+// The service address can select the same healthy scanner repeatedly.
+// Check each scaled container by its Compose DNS name before the service.
+// A nonzero index identifies the replica that needs attention.
+func (p *Project) probe(ctx context.Context, command string) (json.RawMessage, int, error) {
 	op, cancel := context.WithTimeout(ctx, 45*time.Second)
 	defer cancel()
-	result, err := p.Command(op, "exec", "-T", "api", "kaede", command).Output()
+	switch command {
+	case "scanner-status":
+		m, err := p.model()
+		if err != nil {
+			return nil, 0, err
+		}
+		if count, _ := m.Services["clamav"]["scale"].(int); count > 1 {
+			for i := 1; i <= count; i++ {
+				host := p.Name + "-clamav-" + strconv.Itoa(i)
+				data, err := p.diagnostic(op, command, "-e", "KAEDE_MEDIA_CLAMAV_HOST="+host)
+				var state struct {
+					Ready      bool
+					Signatures string
+				}
+				if err != nil || json.Unmarshal(data, &state) != nil || !state.Ready || state.Signatures != "fresh" {
+					return data, i, fmt.Errorf("clamav replica %d failed readiness", i)
+				}
+			}
+		}
+	case "replica-usage", "worker-status", "search-status", "monitoring-status":
+	default:
+		return nil, 0, errors.New("unknown diagnostic")
+	}
+	data, err := p.diagnostic(op, command)
+	return data, 0, err
+}
+
+func (p *Project) diagnostic(ctx context.Context, command string, options ...string) (json.RawMessage, error) {
+	args := append([]string{"exec", "-T"}, options...)
+	result, err := p.Command(ctx, append(args, "api", "kaede", command)...).Output()
 	// Health commands may return useful JSON with a failing exit status.
 	if !json.Valid(result) || len(result) > 8<<20 {
 		return nil, fmt.Errorf("%s unavailable", command)
@@ -397,19 +429,24 @@ func (p *Project) requireHealthy(ctx context.Context) error {
 		checks = append(checks, "monitoring-status")
 	}
 	for _, check := range checks {
-		reloaded := false
+		reloaded := make(map[int]bool)
 		for {
-			data, err := p.Probe(op, check)
+			data, replica, err := p.probe(op, check)
 			if err == nil {
 				break
 			}
-			if check == "scanner-status" && !reloaded {
+			if check == "scanner-status" && !reloaded[replica] {
 				var state struct{ Signatures string }
 				if json.Unmarshal(data, &state) == nil && state.Signatures == "stale" {
-					if err := p.run(op, "scanner reload", "exec", "-T", "clamav", "clamdscan", "--reload"); err != nil {
+					args := []string{"exec", "-T"}
+					if replica > 0 {
+						args = append(args, "--index", strconv.Itoa(replica))
+					}
+					if err := p.run(op, "scanner reload", append(args, "clamav", "clamdscan", "--reload")...); err != nil {
 						return err
 					}
-					reloaded = true
+					reloaded[replica] = true
+					continue
 				}
 			}
 			select {

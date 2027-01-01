@@ -343,3 +343,36 @@ func TestOfflineImages(t *testing.T) {
 		t.Fatalf("expected only the uncached job digest, got %v", err)
 	}
 }
+
+func TestScannerReplicaReadiness(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", dir)
+	p := &Project{Name: "test", File: filepath.Join(dir, "compose.yaml"), YAML: []byte("services:\n  api: {}\n  clamav: {scale: 2}\n")}
+	script := `#!/bin/sh
+case "$*" in
+  *"KAEDE_MEDIA_CLAMAV_HOST=test-clamav-2 "*)
+    if [ ! -f reloaded ]; then
+      echo '{"ready":true,"signatures":"stale"}'
+      exit 1
+    fi ;;
+  *"--index 2 clamav clamdscan --reload") : > reloaded; exit 0 ;;
+  *"clamdscan --reload") exit 2 ;;
+esac
+echo '{"ready":true,"signatures":"fresh"}'
+`
+	if err := os.WriteFile(filepath.Join(dir, "docker"), []byte(script), 0700); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	data, err := p.Probe(ctx, "scanner-status")
+	if err == nil || !bytes.Contains(data, []byte("stale")) {
+		t.Fatalf("healthy service hid stale replica: %s, %v", data, err)
+	}
+	if err := p.requireHealthy(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := p.Probe(ctx, "scanner-status"); err != nil {
+		t.Fatal(err)
+	}
+}
