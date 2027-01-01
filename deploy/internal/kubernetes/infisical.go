@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"maps"
 	"os"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -199,7 +200,10 @@ func (c *Client) checkBinding(ctx context.Context, b binding) (string, error) {
 	}
 	raw, _ := json.Marshal(b.cr)
 	var desired Object
-	if json.Unmarshal(raw, &desired) != nil || !projected(desired, existing) {
+	// Allow server metadata and status, but no extra sync instructions.
+	// The cached Secret may predate a folder or template change.
+	if json.Unmarshal(raw, &desired) != nil || !projected(desired, existing) ||
+		!reflect.DeepEqual(desired["spec"], existing["spec"]) {
 		return "", conflict
 	}
 	meta, _ := existing["metadata"].(Object)

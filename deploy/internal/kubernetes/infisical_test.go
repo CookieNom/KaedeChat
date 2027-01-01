@@ -140,6 +140,14 @@ func TestInfisicalScopeAndOutage(t *testing.T) {
 		}
 	}
 	b := bindings[0]
+	// The last synchronized data can still match after the operator policy
+	// changes. A new rollout must not accept the expanded source.
+	folderSource := synced[b.target]["spec"].(Object)["sources"].([]any)[0].(Object)
+	folderSource["recursive"] = true
+	if err := c.verifyBindings(ctx, b.status.Role); err == nil {
+		t.Error("accepted recursive folder sync with matching cached credentials")
+	}
+	delete(folderSource, "recursive")
 	for kind, resource := range map[string]Object{"sync": synced[b.target], "secret": secrets[b.target]} {
 		meta := resource["metadata"].(Object)
 		meta["deletionTimestamp"] = deleting
