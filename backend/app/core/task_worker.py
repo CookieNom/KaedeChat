@@ -10,12 +10,14 @@ import resource
 import time
 from collections.abc import AsyncGenerator, Awaitable, Callable
 from contextlib import suppress
+from contextvars import ContextVar
 from dataclasses import asdict
-from typing import Any, cast
+from typing import Any, NamedTuple, cast
 
 from redis.asyncio import Redis
 from redis.exceptions import RedisError, ResponseError
 from taskiq import AckableMessage, NoResultError, SimpleRetryMiddleware, TaskiqMessage, TaskiqResult
+from taskiq.formatters.proxy_formatter import ProxyFormatter
 from taskiq.message import BrokerMessage
 from taskiq_redis import RedisStreamBroker
 
@@ -32,6 +34,10 @@ logger = logging.getLogger(__name__)
 _ACK_AND_DELETE = """
 local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[2], ARGV[2], 1)
 if #pending == 0 or pending[1][2] ~= ARGV[3] then return 0 end
+if #KEYS == 3 then
+    redis.call('SET', KEYS[3], '1', 'EX', 100)
+    redis.call('XADD', KEYS[2], '*', 'data', ARGV[4])
+end
 if redis.call('XACK', KEYS[1], ARGV[1], ARGV[2]) == 1 then
     return redis.call('XDEL', KEYS[1], ARGV[2])
 end
@@ -54,6 +60,48 @@ redis.call('XADD', KEYS[1], '*', 'data', ARGV[2])
 redis.call('SET', KEYS[3], minute, 'EX', 120)
 return 1
 """
+
+
+class _Delivery(bytes):
+    """The receipt stays local and cannot be chosen by a producer."""
+
+    stream: str
+    identifier: str
+
+
+class _Receipt(NamedTuple):
+    consumer: str
+    task_id: str
+    attempt: int
+    stream: str
+    identifier: str
+
+
+_receipt: ContextVar[_Receipt | None] = ContextVar("taskiq_receipt", default=None)
+
+
+class _WorkerFormatter(ProxyFormatter):
+    def __init__(self, broker: WorkerBroker) -> None:
+        super().__init__(broker)
+        self.consumer = broker.consumer_name
+
+    def loads(self, message: bytes) -> TaskiqMessage:
+        decoded = super().loads(message)
+        # The listener can prefetch many jobs. Bind the receipt only when
+        # Taskiq decodes this delivery in its own execution coroutine.
+        if isinstance(message, _Delivery):
+            _receipt.set(
+                _Receipt(
+                    self.consumer,
+                    decoded.task_id,
+                    int(decoded.labels.get("_retries", 0)),
+                    message.stream,
+                    message.identifier,
+                )
+            )
+        else:
+            _receipt.set(None)
+        return decoded
 
 
 class WorkerBroker(RedisStreamBroker):
@@ -79,6 +127,8 @@ class WorkerBroker(RedisStreamBroker):
             additional_streams=dict.fromkeys(self.streams[1:], ">"),
             **(BROKER_TCP | kwargs),
         )
+
+        self.formatter = _WorkerFormatter(self)
 
     @property
     def readiness_key(self) -> str:
@@ -184,7 +234,30 @@ class WorkerBroker(RedisStreamBroker):
         route = "roles" if self.routing.publish_roles else "legacy"
         activity = f"{self.prefix}:recent-{route}"
         async with Redis(connection_pool=self.connection_pool) as client:
-            if scheduled:
+            receipt = _receipt.get()
+            if (
+                receipt is not None
+                and receipt.consumer == self.consumer_name
+                and receipt.task_id == message.task_id
+                and receipt.attempt + 1 == int(message.labels.get("_retries", 0))
+            ):
+                # Publish and retire the original under the same ownership
+                # check. A crash before Taskiq's later ack cannot fork retries.
+                await cast(
+                    Awaitable[int],
+                    client.eval(
+                        _ACK_AND_DELETE,
+                        3,
+                        receipt.stream,
+                        stream,
+                        activity,
+                        self.consumer_group_name,
+                        receipt.identifier,
+                        self.consumer_name,
+                        cast(Any, message.message),
+                    ),
+                )
+            elif scheduled:
                 await cast(
                     Awaitable[int],
                     client.eval(
@@ -213,6 +286,12 @@ class WorkerBroker(RedisStreamBroker):
         # supervisor restart acquisition. Pending entries remain reclaimable.
         if self.ready_check is not None and not await self.ready_check():
             raise RuntimeError("worker lease or video poller unavailable")
+
+    def _delivery(self, data: bytes, identifier: str, stream: str) -> AckableMessage:
+        payload = _Delivery(data)
+        payload.stream = stream
+        payload.identifier = identifier
+        return AckableMessage(data=payload, ack=self._ack_generator(identifier, stream))
 
     async def _listen_streams(self) -> AsyncGenerator[AckableMessage, None]:
         if not self.streams:
@@ -243,9 +322,7 @@ class WorkerBroker(RedisStreamBroker):
                         cursors[stream] = pending[0]
                         for identifier, values in pending[1]:
                             await self._require_consumer()
-                            yield AckableMessage(
-                                data=values[b"data"], ack=self._ack_generator(identifier, stream)
-                            )
+                            yield self._delivery(values[b"data"], identifier, stream)
                         if pending[0] != b"0-0":
                             next_claim = 0.0
                 await self._require_consumer()
@@ -259,9 +336,7 @@ class WorkerBroker(RedisStreamBroker):
                 for stream, entries in batches:
                     for identifier, values in entries:
                         await self._require_consumer()
-                        yield AckableMessage(
-                            data=values[b"data"], ack=self._ack_generator(identifier, stream)
-                        )
+                        yield self._delivery(values[b"data"], identifier, stream)
 
     async def listen(self) -> AsyncGenerator[AckableMessage, None]:
         # The receiver calls listen only after broker startup, including schema

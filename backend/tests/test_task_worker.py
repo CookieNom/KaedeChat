@@ -82,6 +82,49 @@ async def test_retry_preserves_task_identity_and_budget(monkeypatch, enabled, at
         assert result.error is error
 
 
+async def test_concurrent_retries_retire_only_their_own_claims(redis_scope, monkeypatch):
+    import asyncio
+
+    from taskiq.receiver import Receiver
+
+    redis, prefix = redis_scope
+    broker = task_worker.WorkerBroker(
+        os.environ["TEST_REDIS_URL"], queue_name=prefix, xread_count=2
+    ).with_middlewares(task_worker.WorkerMiddleware())
+    monkeypatch.setattr(task_worker, "retry_delay", lambda _: 0)
+    barrier = asyncio.Barrier(2)
+
+    @broker.task(task_name="presence.schedule_sweep", retry_on_error=True, max_retries=2)
+    async def fail(value: int) -> None:
+        await barrier.wait()
+        raise RuntimeError("retry")
+
+    await broker.startup()
+    listener = broker.listen()
+    try:
+        async with asyncio.timeout(10):
+            ids = {(await fail.kiq(value)).task_id: value for value in (1, 2)}
+            claims = [await anext(listener) for _ in ids]
+            # Simulate a crash after on_error but before the normal ack.
+            for claim in claims:
+                claim.ack = AsyncMock(side_effect=RuntimeError("ack interrupted"))
+            receiver = Receiver(broker)
+            results = await asyncio.gather(
+                *(receiver.callback(claim) for claim in claims), return_exceptions=True
+            )
+            assert [str(result) for result in results] == ["ack interrupted"] * 2
+            assert (await redis.xpending(prefix, "taskiq"))["pending"] == 0
+            retries = await redis.xrange(prefix)
+            assert len(retries) == 2
+            for _, fields in retries:
+                retry = broker.formatter.loads(fields["data"].encode())
+                assert retry.args == [ids.pop(retry.task_id)]
+                assert int(retry.labels["_retries"]) == 1
+    finally:
+        await listener.aclose()
+        await broker.shutdown()
+
+
 async def test_worker_waits_for_dragonfly_loading_before_starting_lease(monkeypatch):
     from unittest.mock import Mock
 
@@ -303,7 +346,8 @@ async def test_interrupted_pool_cutover_retries_and_rollback(redis_scope, monkey
             result = TaskiqResult(is_err=True, return_value=None, execution_time=1, error=error)
             await middleware.on_error(bridge.formatter.loads(claim.data), result, error)
             assert isinstance(result.error, NoResultError)
-            await claim.ack()
+            # The worker can die before Taskiq calls ack. A published retry
+            # must already have retired its source, even across streams.
             await draining.aclose()
             assert await redis.xlen(prefix) == 0
             assert await redis.xlen(prefix + ":role:chat") == 1
@@ -355,6 +399,11 @@ async def test_interrupted_pool_cutover_retries_and_rollback(redis_scope, monkey
             retry = await anext(resumed)
             decoded = merged.formatter.loads(retry.data)
             assert decoded.task_id == original.task_id and int(decoded.labels["_retries"]) == 1
+            # A slow handler that lost its claim cannot enqueue another retry.
+            stale = task_worker.WorkerMiddleware(default_retry_count=5)
+            chat.with_middlewares(stale)
+            await stale.on_error(chat.formatter.loads(pending.data), result, error)
+            assert await redis.xlen(prefix + ":role:chat") == 1
             await pending.ack()
             assert (await redis.xpending(prefix + ":role:chat", "taskiq"))["pending"] == 1
             await retry.ack()
