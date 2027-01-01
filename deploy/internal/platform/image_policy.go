@@ -21,13 +21,22 @@ func ImagePolicy(namespace string, enforce bool, manifests ...*release.Manifest)
 		return component, errors.New("select a namespace and one release or a compatible pair")
 	}
 	var identities []object
-	var api, web []string
+	var api, web, scanner []string
+	roles := map[string]string{}
 	for _, m := range manifests {
-		if m == nil || !version.MatchString(m.Version) || !image.MatchString(m.Images["backend"]) || !image.MatchString(m.Images["frontend"]) || m.Images["backend"] == m.Images["frontend"] {
-			return component, errors.New("expected distinct pinned backend and frontend images")
+		if m == nil || !version.MatchString(m.Version) {
+			return component, errors.New("expected a stable server release")
+		}
+		for _, role := range []string{"backend", "frontend", "clamav"} {
+			ref := m.Images[role]
+			if !image.MatchString(ref) || roles[ref] != "" && roles[ref] != role {
+				return component, errors.New("expected distinct pinned backend, frontend and scanner images")
+			}
+			roles[ref] = role
 		}
 		api = append(api, m.Images["backend"])
 		web = append(web, m.Images["frontend"])
+		scanner = append(scanner, m.Images["clamav"])
 		identities = append(identities, object{"subject": "https://github.com/CookieNom/KaedeChat/.github/workflows/server-release.yml@refs/tags/server-v" + m.Version, "issuer": "https://token.actions.githubusercontent.com"})
 	}
 	actions := []string{"Audit", "Warn"}
@@ -36,9 +45,10 @@ func ImagePolicy(namespace string, enforce bool, manifests ...*release.Manifest)
 	}
 	backend, _ := json.Marshal(api)
 	frontend, _ := json.Marshal(web)
+	clamav, _ := json.Marshal(scanner)
 	role := "object.metadata.labels['app']"
-	match := fmt.Sprintf("('app' in object.metadata.labels) && (%s in ['api','public','frontend','gateway','photodna','worker','scheduler','migrate','preflight','storage-init','cnpg-capacity'] || %s.startsWith('worker-'))", role, role)
-	pins := fmt.Sprintf("!has(object.spec.initContainers) && !has(object.spec.ephemeralContainers) && object.spec.containers.all(c, %s == 'frontend' ? c.image in %s : c.image in %s)", role, frontend, backend)
+	match := fmt.Sprintf("('app' in object.metadata.labels) && (%s in ['api','public','frontend','clamav','gateway','photodna','worker','scheduler','migrate','preflight','storage-init','cnpg-capacity'] || %s.startsWith('worker-'))", role, role)
+	pins := fmt.Sprintf("!has(object.spec.initContainers) && !has(object.spec.ephemeralContainers) && object.spec.containers.all(c, %s == 'frontend' ? c.image in %s : %s == 'clamav' ? c.image in %s : c.image in %s)", role, frontend, role, clamav, backend)
 	spec := object{
 		// Kyverno's background scanner cannot list the ephemeralcontainers
 		// subresource. Keep its admission rule without requiring extra RBAC.

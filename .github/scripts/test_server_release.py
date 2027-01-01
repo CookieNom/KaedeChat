@@ -99,7 +99,7 @@ cp fixture.json "$report"
                     ["bash", str(script), "pins.json", "amd64"], cwd=root,
                     env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": "",
                          "VENDORS": str(vendors).lower(), "BACKEND": "api",
-                         "FRONTEND": "web", "CAPACITY": "reporter"},
+                         "FRONTEND": "web", "CAPACITY": "reporter", "CLAMAV": "scanner"},
                     text=True, capture_output=True,
                 )
 
@@ -139,6 +139,18 @@ cp fixture.json "$report"
                 self.assertNotEqual(incomplete.returncode, 0)
                 self.assertIn(missing_package["Name"], incomplete.stderr)
             packages.extend(media)
+            inventory["Type"] = "ubuntu"
+            for package in ("clamav-daemon", "clamav-freshclam", "libxml2-16"):
+                incomplete = run([inventory, runtime], vendors=False)
+                self.assertNotEqual(incomplete.returncode, 0)
+                self.assertIn("Scanner inventory", incomplete.stderr)
+                inventory["Packages"].append({"Name": package})
+            xml = inventory["Packages"][-1]
+            xml["Version"] = "2.9.14"
+            old = run([inventory, runtime], vendors=False)
+            self.assertNotEqual(old.returncode, 0)
+            self.assertIn("ClamAV requires libxml2-16", old.stderr)
+            xml["Version"] = "2.15.2+dfsg-0.1ubuntu0.3"
             finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]
             self.assertEqual(run([inventory, runtime], vendors=False).returncode, 0)
@@ -341,7 +353,7 @@ cp fixture.json "$report"
                 (assets / name).write_text("{}")
             images = root / "images.json"
             base = json.loads((server.ROOT / "deploy/server-images.json").read_text())
-            for role in ("frontend", "backend", "capacity"):
+            for role in ("frontend", "backend", "capacity", "clamav"):
                 base[role] = "test/" + role + "@sha256:" + "e" * 64
             images.write_text(json.dumps(base))
             previous = root / "server-v1.2.3/migrations.json"

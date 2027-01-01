@@ -182,7 +182,13 @@ func (r Record) Items(namespace string) ([]kubernetes.Object, error) {
 	if err != nil {
 		return nil, err
 	}
-	list, err := render.Kubernetes(env, render.Options{Setup: r.Layout, Namespace: namespace, Backend: r.Release["backend"], Frontend: r.Release["frontend"], EdgePort: edge, APIPort: api, StorageSize: r.Setup.StorageSize, StorageClass: r.Setup.StorageClass, ImagePullSecret: r.Setup.Pull})
+	// Legacy releases predate the separate scanner build. Preserve their
+	// existing StatefulSet until the operator explicitly upgrades it.
+	scanner := r.Release["clamav"]
+	if scanner == "" && r.Layout == nil {
+		scanner = render.LegacyScanner
+	}
+	list, err := render.Kubernetes(env, render.Options{Setup: r.Layout, Namespace: namespace, Backend: r.Release["backend"], Frontend: r.Release["frontend"], ClamAV: scanner, EdgePort: edge, APIPort: api, StorageSize: r.Setup.StorageSize, StorageClass: r.Setup.StorageClass, ImagePullSecret: r.Setup.Pull})
 	if err != nil {
 		return nil, err
 	}

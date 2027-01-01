@@ -186,6 +186,8 @@ func TestComposeConfig(t *testing.T) {
 					Init        bool
 					Memory      string `json:"mem_limit"`
 					Tmpfs       []string
+					ReadOnly    bool     `json:"read_only"`
+					CapDrop     []string `json:"cap_drop"`
 					Ports       []any
 					Environment settings
 					Secrets     []object
@@ -200,6 +202,9 @@ func TestComposeConfig(t *testing.T) {
 				if svc.Memory != "4294967296" || len(svc.Tmpfs) != 1 || !strings.Contains(svc.Tmpfs[0], "size=2g") {
 					t.Fatalf("unexpected %s limits %q %v", name, svc.Memory, svc.Tmpfs)
 				}
+			}
+			if scanner := result.Services["clamav"]; !scanner.ReadOnly || len(scanner.CapDrop) != 1 || scanner.CapDrop[0] != "ALL" {
+				t.Fatal("scanner privileges changed")
 			}
 			if tmp := result.Services["clamav"].Tmpfs; len(tmp) != 1 || !strings.HasPrefix(tmp[0], "/tmp:") || !strings.Contains(tmp[0], "size=512m") {
 				t.Fatalf("unexpected scanner scratch %v", tmp)

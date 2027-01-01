@@ -71,6 +71,40 @@ func TestSignedHandoffPreservesNonApplicationResources(t *testing.T) {
 	}
 }
 
+func TestAdoptScannerLayout(t *testing.T) {
+	env, err := os.ReadFile("../../.env.schema")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, ref := range []string{"", "registry.example/clamav:123abc"} {
+		r := Record{Environment: env, Release: map[string]string{"backend": "back:test", "frontend": "front:test"}}
+		want := "clamav/clamav:1.5.5-debian"
+		if ref != "" {
+			r.Release["clamav"] = ref
+			want = ref
+		}
+		items, err := r.Items("test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		found := false
+		for _, obj := range items {
+			if obj["kind"] != "StatefulSet" || obj["metadata"].(kubernetes.Object)["name"] != "clamav" {
+				continue
+			}
+			found = true
+			pod := obj["spec"].(kubernetes.Object)["template"].(kubernetes.Object)["spec"].(kubernetes.Object)
+			ctr := pod["containers"].([]kubernetes.Object)[0]
+			if ctr["image"] != want || (pod["securityContext"] != nil) != (ref != "") || (ctr["securityContext"] != nil) != (ref != "") {
+				t.Fatal("scanner deployment changed during adoption", want)
+			}
+		}
+		if !found {
+			t.Fatal("missing adopted scanner")
+		}
+	}
+}
+
 func TestSetupLayouts(t *testing.T) {
 	// Fingerprints from each original Python renderer and its own schema fixture.
 	for _, tc := range []struct{ rev, base, monitored string }{

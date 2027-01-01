@@ -12,7 +12,7 @@ func TestReleaseMetadata(t *testing.T) {
 	image := "ghcr.io/cookienom/kaedechat/backend@sha256:" + hash([]byte("image"))
 	policy := Policy{Installer: "1.10.0"}
 	m := Manifest{Format: 1, Version: "1.12.0", Source: strings.Repeat("f", 40), MinimumInstaller: "1.9.0", MinimumUpgrade: "1.2.3",
-		Images: map[string]string{"backend": image, "frontend": image}, SettingsSHA256: digest, MigrationSHA256: hash(prev),
+		Images: map[string]string{"backend": image, "frontend": image, "clamav": image}, SettingsSHA256: digest, MigrationSHA256: hash(prev),
 		Paths: []MigrationPath{{hash(prev), hash(prev), []string{}}}, Artifacts: map[string]string{"kaede.schema.json": digest}}
 	data, err := json.Marshal(m)
 	if err != nil {
@@ -81,6 +81,11 @@ func TestReleaseMetadata(t *testing.T) {
 			t.Fatal("accepted invalid upgrade path")
 		}
 	}
+	delete(m.Images, "clamav")
+	if m.Check(policy) == nil {
+		t.Fatal("accepted missing scanner image")
+	}
+	m.Images["clamav"] = image
 	m.Images["backend"] = "registry.example/backend:latest"
 	if m.Check(policy) == nil {
 		t.Fatal("accepted mutable image")
@@ -91,7 +96,7 @@ func TestChannelBinding(t *testing.T) {
 	digest := hash([]byte("artifact"))
 	image := "ghcr.io/example/postgresql:16.15@sha256:" + hash([]byte("runtime"))
 	policy := Policy{Installer: "1.0.0"}
-	m := Manifest{Format: 1, Source: strings.Repeat("a", 40), Version: "1.0.0", MinimumUpgrade: "1.0.0", MinimumInstaller: "1.0.0", SettingsSHA256: digest, MigrationSHA256: digest, Images: map[string]string{"backend": image, "frontend": image}, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest}}
+	m := Manifest{Format: 1, Source: strings.Repeat("a", 40), Version: "1.0.0", MinimumUpgrade: "1.0.0", MinimumInstaller: "1.0.0", SettingsSHA256: digest, MigrationSHA256: digest, Images: map[string]string{"backend": image, "frontend": image, "clamav": image}, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest}}
 	raw, _ := json.Marshal(m)
 	channel := map[string]any{"format": 1, "version": m.Version, "source": m.Source, "manifest_sha256": hash(raw), "revoked": []string{}}
 	check := func() error {
@@ -137,6 +142,8 @@ func TestUpgradeAndRollbackBarriers(t *testing.T) {
 	if Transition(&prev, &next, false) == nil {
 		t.Fatal("accepted missing path")
 	}
+	prev.Images["clamav"] = "old-scanner"
+	next.Images["clamav"] = "new-scanner"
 	next.Paths = []MigrationPath{{prev.MigrationSHA256, next.MigrationSHA256, []string{"new"}}}
 	if Transition(&prev, &next, false) != nil || Transition(&next, &prev, true) != nil || Transition(&next, &prev, false) == nil {
 		t.Fatal("wrong release direction")

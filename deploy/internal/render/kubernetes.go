@@ -26,7 +26,11 @@ type settings = map[string]string
 // Never use these assets to provision or update platform components.
 type SetupLayout struct{ Caddyfile, Alerts, Prometheus, EnvironmentKeys string }
 
+// LegacyScanner reproduces pre-scanner-build manage.py installations for adoption.
+const LegacyScanner = "clamav/clamav:1.5.5-debian"
+
 type Options struct {
+	ClamAV                                                                   string
 	Setup                                                                    *SetupLayout
 	Bundled                                                                  *Bundled
 	Images                                                                   map[string]string
@@ -41,7 +45,7 @@ var images = settings{
 	"postgres":    "postgres:16.16-alpine",
 	"dragonfly":   "docker.dragonflydb.io/dragonflydb/dragonfly:v1.40.2",
 	"garage":      "dxflrs/garage:v2.6.0",
-	"clamav":      "clamav/clamav:1.5.5-debian",
+	"clamav":      "kaede-clamav:development",
 	"meilisearch": "getmeili/meilisearch:v1.51.0",
 	"caddy":       "caddy:2.11.9-alpine",
 	"livekit":     "livekit/livekit-server:v1.14.1",

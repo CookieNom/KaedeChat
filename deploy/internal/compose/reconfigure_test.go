@@ -423,6 +423,7 @@ func TestApplicationSwitchPreservesInstalledAssets(t *testing.T) {
 	images := maps.Clone(opt.Images)
 	images["backend"] = "backend@sha256:" + strings.Repeat("c", 64)
 	images["frontend"] = "frontend@sha256:" + strings.Repeat("d", 64)
+	images["clamav"] = "clamav@sha256:" + strings.Repeat("b", 64)
 	if _, err := prior.StageApplication(images, opt.Images); err == nil {
 		t.Fatal("accepted wrong source images")
 	}
@@ -436,6 +437,9 @@ func TestApplicationSwitchPreservesInstalledAssets(t *testing.T) {
 	next, err := prior.StageApplication(opt.Images, images)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if !strings.Contains(string(next.YAML), images["clamav"]) {
+		t.Fatal("application switch kept old scanner")
 	}
 	if next.Digest != preview.Digest || next.Digest == prior.Digest || next.auxiliaryDigest != prior.auxiliaryDigest {
 		t.Fatal("application switch lost installed configuration")

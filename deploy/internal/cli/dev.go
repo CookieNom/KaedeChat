@@ -35,7 +35,7 @@ func (o *options) dev() *cobra.Command {
 			cmd.Flags().StringSliceVar(&retain, "retain-postgres", nil, "verified migrated namespaces retaining their stopped StatefulSet")
 		case "build-image":
 			cmd.Short = "Build a Tilt development image and verify its k3d import"
-			cmd.Flags().StringVar(&service, "service", "", "backend or frontend")
+			cmd.Flags().StringVar(&service, "service", "", "backend, frontend or clamav")
 		case "prepare-db":
 			cmd.Short = "Check for migrated databases and prepare an optional development controller"
 		case "migrate-db":

@@ -233,11 +233,14 @@ def isolated_instances(env, path):
 
 def build(env, instances):
     images = {}
-    for service in ("backend", "frontend"):
-        command = ["docker", "build", "--target", "development", "--quiet"]
-        iid = (
-            run([*command, str(ROOT / service)], capture=True).strip().splitlines()[-1]
-        )
+    contexts = {"backend": ROOT / "backend", "frontend": ROOT / "frontend"}
+    if any(v.get("KAEDE_MEDIA_SCAN_ENABLED", "true") == "true" for v in instances.values()):
+        contexts["clamav"] = ROOT / "deploy/clamav"
+    for service, path in contexts.items():
+        command = ["docker", "build", "--quiet"]
+        if service != "clamav":
+            command.extend(["--target", "development"])
+        iid = run([*command, str(path)], capture=True).strip().splitlines()[-1]
         image = f"kaede-{service}:dev-{iid.removeprefix('sha256:')}"
         run(["docker", "tag", iid, image])
         images[service] = image
@@ -713,7 +716,7 @@ def prune_images(env):
     for image in images:
         tags = image.get("repoTags") or []
         if len(tags) != 1 or not re.fullmatch(
-            r"docker.io/library/kaede-(backend|frontend):dev-[0-9a-f]{64}", tags[0]
+            r"docker.io/library/kaede-(backend|frontend|clamav):dev-[0-9a-f]{64}", tags[0]
         ):
             continue
         if used.isdisjoint([image["id"], *tags, *(image.get("repoDigests") or [])]):

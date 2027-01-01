@@ -89,6 +89,7 @@ jobs:
           backend: ${{ steps.images.outputs.backend }}
           frontend: ${{ steps.images.outputs.frontend }}
           capacity: ${{ steps.images.outputs.capacity }}
+          clamav: ${{ steps.images.outputs.clamav }}
         env:
           TRIVY_IMAGE_SRC: docker
 
@@ -805,11 +806,12 @@ jobs:
       - name: Prepare the local API and pinned data services
         run: |
           docker build --target runtime -t kaede-recovery:local backend
+          docker build -t kaede-clamav:local deploy/clamav
           docker run --rm --network none -i kaede-recovery:local python - development < .github/scripts/smoke-backend.py
           for service in postgres dragonfly garage; do
             docker pull "$(jq -er --arg key "$service" '.[$key]' deploy/server-images.json)"
           done
-          jq '. + {backend:"kaede-recovery:local",frontend:"kaede-unused:local"}' \
+          jq '. + {backend:"kaede-recovery:local",frontend:"kaede-unused:local",clamav:"kaede-clamav:local"}' \
             deploy/server-images.json > "$RUNNER_TEMP/recovery-images.json"
       - name: Verify the planned PostgreSQL recovery time with complete and missing WAL
         run: |

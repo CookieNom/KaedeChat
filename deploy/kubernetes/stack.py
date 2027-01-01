@@ -24,7 +24,6 @@ IMAGES = {
     "postgres": "postgres:16.16-alpine",
     "dragonfly": "docker.dragonflydb.io/dragonflydb/dragonfly:v1.40.2",
     "garage": "dxflrs/garage:v2.6.0",
-    "clamav": "clamav/clamav:1.5.5-debian",
     "meilisearch": "getmeili/meilisearch:v1.51.0",
     "caddy": "caddy:2.11.9-alpine",
     "livekit": "livekit/livekit-server:v1.14.1",
@@ -107,19 +106,22 @@ def workload(
         "terminationGracePeriodSeconds": 120,
         "containers": [container],
     }
-    if hardened:
+    if hardened or name == "clamav":
+        scanner = name == "clamav"
         container["securityContext"] = {
             "allowPrivilegeEscalation": False,
-            "readOnlyRootFilesystem": not development,
+            "readOnlyRootFilesystem": scanner or not development,
             "capabilities": {"drop": ["ALL"]},
         }
-        if not development:
+        if scanner or not development:
+            uid = 1000 if scanner else 10001
             pod["securityContext"] = {
                 "runAsNonRoot": True,
-                "runAsUser": 10001,
-                "runAsGroup": 10001,
-                "fsGroup": 10001,
+                "runAsUser": uid,
+                "runAsGroup": uid,
+                "fsGroup": uid,
             }
+    if hardened:
         volumes = {**(volumes or {}), "tmp": {"path": "/tmp", "emptyDir": {}}}
     if volumes:
         pod["volumes"] = []
@@ -275,6 +277,7 @@ def render(
     development: bool = False,
     backend: str = "kaede-backend:development",
     frontend: str = "kaede-frontend:development",
+    clamav: str = "kaede-clamav:development",
     storage_class: str = "local-path",
     storage_size: str = "20Gi",
     edge_port: int = 0,
@@ -375,7 +378,7 @@ def render(
     if values.get("KAEDE_MEDIA_SCAN_ENABLED", "true") == "true":
         add(
             "clamav",
-            IMAGES["clamav"],
+            clamav,
             stateful=True,
             ports=[3310],
             volumes={
@@ -839,6 +842,7 @@ def main() -> None:
     parser.add_argument("--development", action="store_true")
     parser.add_argument("--backend-image", default="kaede-backend:development")
     parser.add_argument("--frontend-image", default="kaede-frontend:development")
+    parser.add_argument("--clamav-image", default="kaede-clamav:development")
     args = parser.parse_args()
     print(
         json.dumps(
@@ -848,6 +852,7 @@ def main() -> None:
                 development=args.development,
                 backend=args.backend_image,
                 frontend=args.frontend_image,
+                clamav=args.clamav_image,
             )
         )
     )

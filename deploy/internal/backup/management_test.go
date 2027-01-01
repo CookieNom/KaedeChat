@@ -26,7 +26,7 @@ func TestRecoverManagementRevision(t *testing.T) {
 		t.Fatal(err)
 	}
 	image := "registry/app@sha256:" + digest
-	m := &release.Manifest{Format: 1, Version: "1.0.1", MinimumInstaller: "1.0.0", MinimumUpgrade: "1.0.0", Source: strings.Repeat("a", 40), Digest: digest, Revoked: map[string]bool{}, MigrationSHA256: digest, SettingsSHA256: digest, Images: map[string]string{"backend": image, "frontend": image}, Artifacts: map[string]string{"kaede.schema.json": digest}}
+	m := &release.Manifest{Format: 1, Version: "1.0.1", MinimumInstaller: "1.0.0", MinimumUpgrade: "1.0.0", Source: strings.Repeat("a", 40), Digest: digest, Revoked: map[string]bool{}, MigrationSHA256: digest, SettingsSHA256: digest, Images: map[string]string{"backend": image, "frontend": image, "clamav": image}, Artifacts: map[string]string{"kaede.schema.json": digest}}
 	d := config.Deployment{Revision: strings.Repeat("b", 32), Digest: digest, Profile: "production", Version: m.Version, Project: s.Config.ClusterUID + "/kaede"}
 	set := opened{snapshot: s}
 	set.Manifest.Deployment = d

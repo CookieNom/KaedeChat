@@ -115,7 +115,8 @@ func TestAcceptancePinsDataServices(t *testing.T) {
 		t.Fatal(err)
 	}
 	const backend = "kaede-backend:test-build"
-	request, err := json.Marshal(object{"namespace": "kaede-validation", "backend": backend, "values": fixture})
+	const scanner = "kaede-clamav:test-build"
+	request, err := json.Marshal(object{"namespace": "kaede-validation", "backend": backend, "clamav": scanner, "values": fixture})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -127,8 +128,8 @@ func TestAcceptancePinsDataServices(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"api": backend}
-	for _, name := range []string{"postgres", "dragonfly", "garage", "clamav"} {
+	want := map[string]string{"api": backend, "clamav": scanner}
+	for _, name := range []string{"postgres", "dragonfly", "garage"} {
 		if !strings.Contains(pins[name], "@sha256:") {
 			t.Fatal("missing image digest", name)
 		}

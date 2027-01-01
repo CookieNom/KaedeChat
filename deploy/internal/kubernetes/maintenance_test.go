@@ -25,7 +25,8 @@ func TestBundledMaintenance(t *testing.T) {
 	// New releases keep the sidecar pinned while changing both application images.
 	stable := func(version string) map[Resource]Object {
 		images := map[string]string{"backend": "backend:" + version, "frontend": "frontend:" + version, "capacity": "reporter:stable"}
-		for _, role := range []string{"postgres", "garage", "dragonfly", "clamav", "caddy"} {
+		images["clamav"] = "scanner:" + version
+		for _, role := range []string{"postgres", "garage", "dragonfly", "caddy"} {
 			images[role] = role + ":stable"
 		}
 		list, err := render.KubernetesWithFiles(s, render.Options{Namespace: "test", Backend: images["backend"], Frontend: images["frontend"], Images: images})
@@ -38,9 +39,18 @@ func TestBundledMaintenance(t *testing.T) {
 		}
 		return items
 	}
-	updates, _, err := applicationChanges(stable("old"), stable("new"), false)
-	if err != nil || len(updates) == 0 {
-		t.Fatalf("backend-only release restarted storage: %v", err)
+	before, after := stable("old"), stable("new")
+	scanner := Resource{"StatefulSet", "clamav"}
+	updates, _, err := rolloutChanges(before, after, false, "scanner:old", "scanner:new")
+	if err != nil || len(updates) < 2 || updates[0] != scanner {
+		t.Fatalf("scanner must roll out before applications: %v, %v", updates, err)
+	}
+	if _, _, err = rolloutChanges(before, after, false, "scanner:unexpected", "scanner:new"); err == nil {
+		t.Fatal("unverified scanner change")
+	}
+	after[scanner]["spec"].(Object)["replicas"] = 2
+	if _, _, err = rolloutChanges(before, after, false, "scanner:old", "scanner:new"); err == nil {
+		t.Fatal("scanner rollout allowed a topology change")
 	}
 	var m Maintenance
 	m.Source, m.Previous = inventory("old")

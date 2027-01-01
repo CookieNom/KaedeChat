@@ -16,6 +16,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 	manifest := &release.Manifest{Version: "1.2.3", Images: map[string]string{
 		"backend":  "registry.invalid/backend@sha256:" + strings.Repeat("a", 64),
 		"frontend": "registry.invalid/frontend@sha256:" + strings.Repeat("b", 64),
+		"clamav":   "registry.invalid/clamav@sha256:" + strings.Repeat("c", 64),
 	}}
 	client := Client{target: Target{ClusterUID: "uid", Namespace: "chat"}}
 	var live Object
@@ -32,7 +33,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		meta["annotations"] = Object{"keep": "yes"}
 		live["status"] = Object{"conditionStatus": Object{"ready": ready}}
 		b, _ := json.Marshal(live)
-		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`, `"background":{"enabled":false}`, `"pods/ephemeralcontainers"`, "'public'"} {
+		for _, literal := range []string{manifest.Images["backend"], manifest.Images["frontend"], manifest.Images["clamav"], "== 'clamav'", "server-release.yml@refs/tags/server-v1.2.3", "https://token.actions.githubusercontent.com", `"kubernetes.io/metadata.name":"chat"`, `"mutateDigest":false`, `"background":{"enabled":false}`, `"pods/ephemeralcontainers"`, "'public'"} {
 			if !strings.Contains(string(b), literal) {
 				t.Fatal("policy lacks", literal)
 			}
@@ -91,8 +92,8 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 			return accepted, nil
 		}
 		expected := manifest.Images["backend"]
-		if role == "frontend" {
-			expected = manifest.Images["frontend"]
+		if role == "frontend" || role == "clamav" {
+			expected = manifest.Images[role]
 		}
 		if pod.Spec.Containers[0].Image != expected {
 			if negative == "" {
@@ -121,7 +122,7 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		}
 	}
 	negative = warned
-	for _, role := range []string{"api", "public", "frontend"} {
+	for _, role := range []string{"api", "public", "frontend", "clamav"} {
 		skippedRole = role
 		if review(true, false) == nil {
 			t.Fatalf("enforcement allowed while %s skipped admission", role)

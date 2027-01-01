@@ -56,7 +56,13 @@ func (r *renderer) dataServices() {
 			// clamd spools INSTREAM payloads, including proxy-only media, in /tmp.
 			mounts = append(mounts, mount{name: "tmp", path: "/tmp", source: object{"emptyDir": object{"medium": "Memory", "sizeLimit": "512Mi"}}})
 		}
-		scanner := r.add(workload{name: "clamav", stateful: true, ports: []int{3310}, mounts: mounts})
+		scanner := r.add(workload{name: "clamav", image: r.ClamAV, stateful: true, ports: []int{3310}, mounts: mounts})
+		if r.Setup == nil && (r.Images != nil || r.ClamAV != LegacyScanner) {
+			// The scanner only writes signatures and memory-backed scratch.
+			// Keep the previous image's database owner on existing claims.
+			scanner.pod["securityContext"] = object{"runAsNonRoot": true, "runAsUser": 1000, "runAsGroup": 1000, "fsGroup": 1000}
+			scanner.container["securityContext"] = object{"allowPrivilegeEscalation": false, "readOnlyRootFilesystem": true, "capabilities": object{"drop": []string{"ALL"}}}
+		}
 		if r.snapshot != nil && r.snapshot.Config.Scanners["clamav"].Replicas > 1 {
 			// A single RWO claim cannot be shared between scanner nodes.
 			delete(r.claims, "clamav-data")

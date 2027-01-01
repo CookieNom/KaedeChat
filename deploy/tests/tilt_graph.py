@@ -12,7 +12,8 @@ TOOLS = ROOT / ".kaede-tools/bin"
 
 def check(work, pair, cnpg):
     flags = [f"--federation={str(pair).lower()}", f"--cnpg={str(cnpg).lower()}"]
-    flags.append("--env-file=" + str(work / "missing.env"))
+    env = ROOT / "deploy/.env.schema" if not pair and not cnpg else work / "missing.env"
+    flags.append("--env-file=" + str(env))
     meta = json.loads(
         subprocess.check_output([TOOLS / "kaedectl", "dev", "metadata", *flags])
     )
@@ -51,6 +52,11 @@ def check(work, pair, cnpg):
     )
     manifests = {m["Name"]: m for m in json.loads(result)["Manifests"]}
     for namespace in meta["namespaces"]:
+        if not pair and not cnpg:
+            scanner = manifests["clamav-" + namespace]["ImageTargets"][0]
+            assert "--service=clamav" in scanner["BuildDetails"]["args"]
+        else:
+            assert "clamav-" + namespace not in manifests
         database = ("kaede-pg-" if cnpg else "postgres-") + namespace
         assert manifests[database]["DeployTarget"]["PodReadinessMode"] == "wait"
         assert database in manifests["migrate-" + namespace]["ResourceDependencies"]

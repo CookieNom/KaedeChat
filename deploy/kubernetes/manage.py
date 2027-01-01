@@ -152,11 +152,15 @@ def schema_digest() -> str:
     return h.hexdigest()
 
 
-def build(cfg: dict, values: dict, revision: str) -> tuple[str, str]:
-    images = []
-    for name in ("backend", "frontend"):
-        image = image_names(cfg, values, revision)[0 if name == "backend" else 1]
-        command = ["docker", "build", "--pull", "--target", "runtime", "-t", image]
+def build(cfg: dict, values: dict, revision: str) -> tuple[str, ...]:
+    images = image_names(cfg, values, revision)
+    for name, image in zip(("backend", "frontend", "clamav"), images):
+        command = ["docker", "build", "--pull", "-t", image]
+        context = ROOT / name
+        if name == "clamav":
+            context = ROOT / "deploy/clamav"
+        else:
+            command += ["--target", "runtime"]
         if name == "backend":
             version = revision
             if (ROOT / ".git").exists():
@@ -175,7 +179,7 @@ def build(cfg: dict, values: dict, revision: str) -> tuple[str, str]:
                     capture=True,
                 ).strip()
             command += ["--build-arg", f"KAEDE_SOFTWARE_VERSION={version}"]
-        run([*command, str(ROOT / name)])
+        run([*command, str(context)])
         if cfg.get("image_transport", "local") == "local":
             # Local imports are deliberately explicit; unattended updates require
             # the operator to provision permission for this import command.
@@ -190,15 +194,22 @@ def build(cfg: dict, values: dict, revision: str) -> tuple[str, str]:
                     )
         else:
             run(["docker", "push", image])
-        images.append(image)
-    return tuple(images)
+    return images
 
 
-def image_names(cfg: dict, values: dict, revision: str) -> tuple[str, str]:
-    return tuple(
-        f"{cfg['image_repository'].rstrip('/')}/{name}:{revision}"
-        for name in ("backend", "frontend")
-    )
+def image_names(cfg: dict, values: dict, revision: str) -> tuple[str, ...]:
+    repository = cfg["image_repository"].rstrip("/")
+    apps = (f"{repository}/backend:{revision}", f"{repository}/frontend:{revision}")
+    if values.get("KAEDE_MEDIA_SCAN_ENABLED", "true") != "true":
+        return apps
+    # ClamAV is a StatefulSet. Retagging it for every application revision
+    # would require a maintenance deployment on every update.
+    context = ROOT / "deploy/clamav"
+    files = {
+        str(path.relative_to(context)): hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(context.rglob("*")) if path.is_file()
+    }
+    return (*apps, f"{repository}/clamav:{digest(files)}")
 
 
 def infrastructure_digest(objects: list[dict]) -> str:
@@ -216,12 +227,13 @@ def infrastructure_digest(objects: list[dict]) -> str:
     )
 
 
-def deployment(cfg: dict, values: dict, images: tuple[str, str]) -> dict:
+def deployment(cfg: dict, values: dict, images: tuple[str, ...]) -> dict:
     result = render(
         values,
         cfg["namespace"],
         backend=images[0],
         frontend=images[1],
+        clamav=images[2] if len(images) > 2 else "kaede-clamav:development",
         storage_class=cfg.get("storage_class", "local-path"),
         storage_size=cfg.get("storage_size", "20Gi"),
         edge_port=int(values.get("KAEDE_CADDY_HOST_PORT", "18081")),
@@ -355,7 +367,7 @@ def rollout_apps(
 
 
 def deploy(
-    cfg: dict, values: dict, revision: str, images: tuple[str, str], maintenance: bool
+    cfg: dict, values: dict, revision: str, images: tuple[str, ...], maintenance: bool
 ) -> None:
     verify_cluster(cfg)
     objects = deployment(cfg, values, images)["items"]
@@ -529,6 +541,7 @@ def deploy_locked(cfg, values, revision, images, maintenance, objects):
                     "infrastructure": infra,
                     "backend": images[0],
                     "frontend": images[1],
+                    **({"clamav": images[2]} if len(images) > 2 else {}),
                 },
             )
         ],

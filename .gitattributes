@@ -11,6 +11,7 @@ deploy/go.mod text eol=lf
 deploy/go.sum text eol=lf
 deploy/internal/catalog/metadata.json text eol=lf
 deploy/server-images.json text eol=lf
+deploy/clamav/** text eol=lf
 deploy/Caddyfile text eol=lf
 deploy/garage.toml text eol=lf
 deploy/compose/** text eol=lf

@@ -4,6 +4,7 @@
 package development
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -173,8 +174,8 @@ func vendorImages() (map[string]string, error) {
 // credentials from the caller's environment or the checkout.
 func Acceptance(in io.Reader) (object, error) {
 	var request struct {
-		Namespace, Backend string
-		Values             map[string]string
+		Namespace, Backend, ClamAV string
+		Values                     map[string]string
 	}
 	d := json.NewDecoder(io.LimitReader(in, 8<<20))
 	d.DisallowUnknownFields()
@@ -188,6 +189,7 @@ func Acceptance(in io.Reader) (object, error) {
 	}
 	images["backend"] = request.Backend
 	images["frontend"] = "kaede-frontend:development"
+	images["clamav"] = cmp.Or(request.ClamAV, "kaede-clamav:development")
 	return render.Kubernetes(request.Values, render.Options{
 		Namespace: request.Namespace, Backend: request.Backend, Images: images,
 		Development: true, DisableReload: true,
@@ -202,7 +204,7 @@ func (c Checkout) verify(ctx context.Context) error {
 	return nil
 }
 
-var reference = regexp.MustCompile(`^(docker.io/(library/)?)?kaede-(backend|frontend):[A-Za-z0-9_.-]{1,128}$`)
+var reference = regexp.MustCompile(`^(docker.io/(library/)?)?kaede-(backend|frontend|clamav):[A-Za-z0-9_.-]{1,128}$`)
 
 func (c Checkout) Build(ctx context.Context, service, ref string, log io.Writer) error {
 	m := reference.FindStringSubmatch(ref)
@@ -217,7 +219,13 @@ func (c Checkout) Build(ctx context.Context, service, ref string, log io.Writer)
 		cmd.Stdout, cmd.Stderr = log, log
 		return cmd.Run()
 	}
-	if err := run("docker", "build", "--target", "development", "-t", ref, filepath.Join(c.Root, service)); err != nil {
+	build := []string{"build", "-t", ref}
+	if service == "clamav" {
+		build = append(build, filepath.Join(c.Root, "deploy", "clamav"))
+	} else {
+		build = append(build, "--target", "development", filepath.Join(c.Root, service))
+	}
+	if err := run("docker", build...); err != nil {
 		return err
 	}
 	for attempt := 0; attempt < 3; attempt++ {

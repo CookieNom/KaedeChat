@@ -179,6 +179,10 @@ scanners:
 		t.Fatal("replica configuration lost")
 	}
 	scanner := workloads["clamav"]["template"].(object)["spec"].(object)
+	container := scanner["containers"].([]object)[0]
+	if scanner["securityContext"].(object)["fsGroup"] != 1000 || container["image"] != "kaede-clamav:development" || container["securityContext"].(object)["readOnlyRootFilesystem"] != true {
+		t.Fatal("scanner needs a writable signature claim and a read-only root")
+	}
 	volumes := scanner["volumes"].([]object)
 	if len(volumes) != 1 || volumes[0]["name"] != "tmp" || volumes[0]["emptyDir"].(object)["medium"] != "Memory" {
 		t.Fatal("replicated scanners must keep temporary files in memory")

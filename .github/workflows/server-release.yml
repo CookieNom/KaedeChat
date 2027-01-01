@@ -141,6 +141,7 @@ jobs:
           backend: ${{ steps.images.outputs.backend }}
           frontend: ${{ steps.images.outputs.frontend }}
           capacity: ${{ steps.images.outputs.capacity }}
+          clamav: ${{ steps.images.outputs.clamav }}
       - uses: ./.github/actions/upload-artifact
         with:
           name: server-refs-${{ matrix.runner }}
@@ -211,7 +212,7 @@ jobs:
           python3 .github/scripts/server-release.py --tag "$GITHUB_REF_NAME" --source "$GITHUB_SHA" --assets assets --images images.json "${args[@]}"
           (cd assets && sha256sum -c SHA256SUMS)
           # Sign application indexes only after checking cumulative withdrawals.
-          for role in frontend backend capacity; do
+          for role in frontend backend capacity clamav; do
             pin=$(jq -er --arg role "$role" '.images[$role]' assets/release.json)
             cosign sign --yes "$pin"
             cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null
@@ -235,7 +236,7 @@ jobs:
               docker pull --platform "linux/$arch" "$pin"
             done
             case "$role" in
-              backend|frontend|capacity)
+              backend|frontend|capacity|clamav)
                 cosign verify --certificate-identity "$IDENTITY" --certificate-oidc-issuer "$ISSUER" "$pin" >/dev/null ;;
             esac
           done < image-pins
@@ -253,6 +254,11 @@ jobs:
         with:
           subject-name: ghcr.io/cookienom/kaedechat/frontend
           subject-digest: ${{ steps.assemble.outputs.frontend }}
+          push-to-registry: true
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
+        with:
+          subject-name: ghcr.io/cookienom/kaedechat/clamav
+          subject-digest: ${{ steps.assemble.outputs.clamav }}
           push-to-registry: true
       - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6
         if: needs.guard.outputs.capacity == ''

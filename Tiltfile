@@ -18,7 +18,7 @@ if options.get('environment', ''):
     disable_snapshots()
     docker_prune_settings(disable=True)
     args = ['python3', 'deploy/kubernetes/dev.py', 'deploy', '--name', name]
-    deps = ['backend', 'frontend', 'deploy/kubernetes', 'deploy/Caddyfile', 'deploy/garage.toml', 'deploy/.env.schema']
+    deps = ['backend', 'frontend', 'deploy/clamav', 'deploy/kubernetes', 'deploy/Caddyfile', 'deploy/garage.toml', 'deploy/.env.schema']
     if options.get('federation', False):
         args.append('--federation')
         deps += ['deploy/.env.alpha', 'deploy/.env.beta']
@@ -79,7 +79,10 @@ else:
     render_args = args
     if options.get('retain-postgres', ''):
         render_args = args + ['--retain-postgres=' + options['retain-postgres']]
-    k8s_yaml(local([tool, 'dev', 'render'] + render_args, quiet=True))
+    rendered = local([tool, 'dev', 'render'] + render_args, quiet=True)
+    if 'kaede-clamav:development' in str(rendered):
+        custom_build('kaede-clamav', [tool, 'dev', 'build-image', '--service=clamav'] + args, deps=['deploy/clamav'], disable_push=True, skips_local_docker=True)
+    k8s_yaml(rendered)
     database = 'kaede-pg-' if cnpg else 'postgres-'
     for ns in metadata['namespaces']:
         k8s_resource('preflight-' + ns)

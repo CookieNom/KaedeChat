@@ -1,0 +1,38 @@
+#!/bin/bash
+set -euo pipefail
+
+# A mounted database hides the image directory. Seed missing databases only,
+# leaving newer downloads and incrementally updated .cld files in place.
+cd /var/lib/clamav
+for db in main daily bytecode; do
+    if [[ ! -s $db.cvd && ! -s $db.cld ]]; then
+        for file in /opt/definitions/"$db"-*.cvd.sign /opt/definitions/"$db".cvd; do
+            temp=$(mktemp .seed.XXXXXXXX)
+            cp "$file" "$temp"
+            mv -f "$temp" "${file##*/}"
+        done
+    fi
+done
+
+# Let the runtime restart both processes if either daemon exits.
+stop() {
+    kill "$scanner" "$helper" 2>/dev/null || true
+    wait
+}
+clamd &
+scanner=$!
+# FreshClam sends one reload notification after updating. Wait for the
+# control socket so the first update cannot race the initial database load.
+clamdscan --ping=120:1 >/dev/null 2>&1 &
+helper=$!
+trap 'stop; exit 0' TERM INT
+if ! wait -n || ! kill -0 "$scanner" 2>/dev/null; then
+    echo "ClamAV did not become ready" >&2
+    stop
+    exit 1
+fi
+freshclam --daemon &
+helper=$!
+wait -n || true
+stop
+exit 1

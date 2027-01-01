@@ -17,8 +17,8 @@ if [[ "$VENDORS" == true ]]; then
     printf 'cnpg-controller\tghcr.io/cloudnative-pg/cloudnative-pg:1.31.0@%s\n' "$SERVER_CNPG_IMAGE_DIGEST" >> images.tsv
   fi
 else
-  [[ "$VENDORS" == false && -n "$BACKEND" && -n "$FRONTEND" && -n "$CAPACITY" ]]
-  printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" > images.tsv
+  [[ "$VENDORS" == false && -n "$BACKEND" && -n "$FRONTEND" && -n "$CAPACITY" && -n "$CLAMAV" ]]
+  printf '%s\t%s\n' backend "$BACKEND" frontend "$FRONTEND" capacity "$CAPACITY" clamav "$CLAMAV" > images.tsv
 fi
 # Garage ships one static binary without embedded Cargo metadata. These are
 # the sole layer DiffIDs whose /garage matched the vendor's v2.6.0 musl
@@ -95,6 +95,7 @@ while IFS=$'\t' read -r role image; do
       backend) runtime=uvicorn ;;
       frontend) runtime=nginx; runtime_class=os-pkgs ;;
       capacity) runtime=redis ;;
+      clamav) runtime=clamav-daemon; runtime_class=os-pkgs ;;
     esac
   fi
   if ! jq -se --arg arch "$arch" --arg runtime "$runtime" --arg runtime_class "$runtime_class" '
@@ -105,6 +106,9 @@ while IFS=$'\t' read -r role image; do
       and ($runtime == "" or (
         any(.Results[]; .Class == "os-pkgs" and (.Packages | length) > 0)
         and any(.Results[]; .Class == $runtime_class and any(.Packages[]?; .Name == $runtime))
+        and ($runtime != "clamav-daemon" or any(.Results[];
+          .Class == "os-pkgs" and .Type == "ubuntu" and
+          (["clamav-daemon", "clamav-freshclam", "libxml2-16"] - [.Packages[]?.Name] == [])))
         and ($runtime != "uvicorn" or
           ([.Results[] | select(.Class == "os-pkgs") | .Packages[]?.Name] |
             (["ffmpeg", "libvips42"] - .) == []) and
@@ -114,8 +118,21 @@ while IFS=$'\t' read -r role image; do
     echo "Missing inventory or incorrect platform for $role on $arch (required package: ${runtime:-any})" >&2
     if [[ "$runtime" == uvicorn ]]; then
       echo "Backend inventory requires ffmpeg and libvips42 OS packages plus onnxruntime, pillow, pyvips and rembg Python packages" >&2
+    elif [[ "$runtime" == clamav-daemon ]]; then
+      echo "Scanner inventory requires Ubuntu clamav-daemon, clamav-freshclam and libxml2-16 packages" >&2
     fi
     failed=1
+  fi
+  if [[ "$runtime" == clamav-daemon ]]; then
+    # CVE-2026-6653 affects the old XML parser. Require Ubuntu's newer ABI
+    # and fail closed on missing or ambiguous package versions.
+    if ! xml=$(jq -er '[.Results[]? | select(.Class == "os-pkgs" and .Type == "ubuntu") |
+        .Packages[]? | select(.Name == "libxml2-16") | .Version] |
+        select(length == 1) | .[0] | strings' "$report") ||
+        ! dpkg --compare-versions "$xml" ge 2.11.0; then
+      echo "ClamAV requires libxml2-16 >= 2.11.0 on $arch" >&2
+      failed=1
+    fi
   fi
   # Filter vulnerabilities here so severity never suppresses secret matches.
   jq -r '.Results[]? | (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |

@@ -62,7 +62,8 @@ func (m Maintenance) inventory(ns string) (map[Resource]Object, []Resource, erro
 	var order []Resource
 	for r, item := range next {
 		if r.Kind == "StatefulSet" && before[r] != nil && !sameResource(before[r], item) {
-			if !capacityOnly(before[r], item, capacity.Image(m.Source.Images), capacity.Image(m.Target.Images)) {
+			scanner := r.Name == "clamav" && containerImageOnly(before[r], item, r.Name, m.Source.Images[r.Name], m.Target.Images[r.Name])
+			if !scanner && !capacityOnly(before[r], item, capacity.Image(m.Source.Images), capacity.Image(m.Target.Images)) {
 				return nil, nil, fmt.Errorf("unsupported data changes to %s", r.Name)
 			}
 			before[r] = item

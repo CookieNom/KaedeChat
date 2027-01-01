@@ -622,6 +622,38 @@ class KubernetesTests(unittest.TestCase):
             manage.infrastructure_digest(before), manage.infrastructure_digest(apps)
         )
 
+    def test_scanner_build_and_rollout_follow_scanner_inputs(self):
+        cfg = {
+            "namespace": "kaede-test",
+            "image_repository": "registry.test/kaede",
+            "image_transport": "registry",
+        }
+        with tempfile.TemporaryDirectory() as tmp, patch.object(manage, "ROOT", Path(tmp)):
+            scanner = Path(tmp) / "deploy/clamav"
+            scanner.mkdir(parents=True)
+            recipe = scanner / "Dockerfile"
+            recipe.write_text("FROM example:v1")
+            with patch.object(manage, "run") as run:
+                images = manage.build(cfg, self.values, "first")
+            self.assertTrue(images[2].startswith("registry.test/kaede/clamav:"))
+            self.assertIn(
+                ["docker", "build", "--pull", "-t", images[2], str(scanner)],
+                [call.args[0] for call in run.call_args_list],
+            )
+            self.assertEqual(images[2], manage.image_names(cfg, self.values, "second")[2])
+            recipe.write_text("FROM example:v2")
+            self.assertNotEqual(images[2], manage.image_names(cfg, self.values, "second")[2])
+            disabled = self.values | {"KAEDE_MEDIA_SCAN_ENABLED": "false"}
+            self.assertEqual(images[:2], manage.image_names(cfg, disabled, "first"))
+        items = manage.deployment(cfg, self.values, images)["items"]
+        pod = next(
+            item["spec"]["template"]["spec"] for item in items
+            if item["kind"] == "StatefulSet" and item["metadata"]["name"] == "clamav"
+        )
+        self.assertEqual(images[2], pod["containers"][0]["image"])
+        self.assertTrue(pod["containers"][0]["securityContext"]["readOnlyRootFilesystem"])
+        self.assertEqual(1000, pod["securityContext"]["fsGroup"])
+
     def test_development_is_one_instance_and_federation_is_explicit(self):
         with (
             patch(

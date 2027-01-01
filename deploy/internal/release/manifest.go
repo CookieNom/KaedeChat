@@ -97,7 +97,7 @@ func (m Manifest) Check(policy Policy) error {
 	if !sha256hex.MatchString(m.MigrationSHA256) || !sha256hex.MatchString(m.SettingsSHA256) || m.Artifacts["kaede.schema.json"] != m.SettingsSHA256 {
 		return errors.New("missing migration or settings metadata")
 	}
-	if m.Images["backend"] == "" || m.Images["frontend"] == "" {
+	if m.Images["backend"] == "" || m.Images["frontend"] == "" || m.Images["clamav"] == "" {
 		return errors.New("missing application images")
 	}
 	for key, image := range m.Images {
@@ -371,7 +371,7 @@ func transition(installed, candidate *Manifest, rollback, reporter bool) error {
 	}
 	for _, pair := range [][2]*Manifest{{older, newer}, {newer, older}} {
 		for k, image := range pair[0].Images {
-			if k != "backend" && k != "frontend" && !(reporter && k == "capacity") && pair[1].Images[k] != image {
+			if k != "backend" && k != "frontend" && k != "clamav" && !(reporter && k == "capacity") && pair[1].Images[k] != image {
 				return errors.New("data or infrastructure image changes require maintenance")
 			}
 		}

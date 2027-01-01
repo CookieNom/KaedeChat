@@ -29,10 +29,14 @@ from stack import (
 COMMANDS = json.loads((Path(__file__).parent / "checks.json").read_text())
 
 
-def acceptance_items(values: dict, namespace: str, backend: str) -> list[dict]:
+def acceptance_items(
+    values: dict, namespace: str, backend: str, clamav: str
+) -> list[dict]:
     # Keep fixture values out of argv and logs. Render with the same Go
     # engine as Tilt, omitting development NodePorts and reload processes.
-    request = json.dumps(dict(values=values, namespace=namespace, backend=backend))
+    request = json.dumps(
+        dict(values=values, namespace=namespace, backend=backend, clamav=clamav)
+    )
     output = run(
         [str(ROOT / ".kaede-tools/bin/kaedectl"), "dev", "render", "--acceptance"],
         data=request,
@@ -114,31 +118,27 @@ def test_job(
 def run_check(action: str) -> None:
     name = f"kaede-check-{time.time_ns():x}"
     backend, frontend = f"kaede-check-backend:{name}", f"kaede-check-frontend:{name}"
-    run(
-        [
-            "bash",
-            str(ROOT / ".github/scripts/retry-network.sh"),
-            "docker",
-            "build",
-            "--target",
-            "development",
-            "-t",
-            backend,
-            str(ROOT / "backend"),
-        ]
-    )
+    pair = instances(True) if action.startswith("federation") else {}
+    contexts = {backend: ROOT / "backend"}
     if action in {"check", "test", "audit"}:
+        contexts[frontend] = ROOT / "frontend"
+    clamav = ""
+    if action == "media-check" or any(
+        v.get("KAEDE_MEDIA_SCAN_ENABLED", "true") == "true" for v in pair.values()
+    ):
+        clamav = f"kaede-check-clamav:{name}"
+        contexts[clamav] = ROOT / "deploy/clamav"
+    for image, context in contexts.items():
         run(
             [
                 "bash",
                 str(ROOT / ".github/scripts/retry-network.sh"),
                 "docker",
                 "build",
-                "--target",
-                "development",
+                *([] if image == clamav else ["--target", "development"]),
                 "-t",
-                frontend,
-                str(ROOT / "frontend"),
+                image,
+                str(context),
             ]
         )
     with tempfile.TemporaryDirectory(prefix="kaede-check-") as temporary:
@@ -186,17 +186,14 @@ def run_check(action: str) -> None:
             created = True
             kubeconfig.write_text(run(["k3d", "kubeconfig", "get", name], capture=True))
             kubeconfig.chmod(0o600)
-            images = (
-                [backend, frontend]
-                if action in {"check", "test", "audit"}
-                else [backend]
-            )
-            import_images(name, images)
-            if action.startswith("federation"):
-                federation(cfg, backend, action.endswith("tls-check"), Path(temporary))
+            import_images(name, list(contexts))
+            if pair:
+                federation(
+                    cfg, backend, action.endswith("tls-check"), Path(temporary), pair, clamav
+                )
                 return
             values = read_env_file(ROOT / "deploy/.env.schema")
-            objects = acceptance_items(values, cfg["namespace"], backend)
+            objects = acceptance_items(values, cfg["namespace"], backend, clamav)
             apply(
                 cfg,
                 [
@@ -434,8 +431,9 @@ def measure_proxy_reads(authority: dict, name: str) -> None:
           f"mean {sum(durations) / readers:.1f}ms, max {max(durations):.1f}ms", flush=True)
 
 
-def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
-    sets = instances(True)
+def federation(
+    cfg: dict, backend: str, tls: bool, temporary: Path, sets: dict, clamav: str
+) -> None:
     tls_data = {}
     address = ""
     if tls:
@@ -506,7 +504,7 @@ def federation(cfg: dict, backend: str, tls: bool, temporary: Path) -> None:
                 {f"{peer}.localhost": f"https://{peer}.localhost"}
             )
             values["KAEDE_FEDERATION_CA_FILE"] = "/tls/ca.crt"
-        objects = acceptance_items(values, namespace, backend)
+        objects = acceptance_items(values, namespace, backend, clamav)
         apply(
             cfg,
             [

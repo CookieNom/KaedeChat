@@ -9,12 +9,15 @@ case "$1" in
     else
       version=0.0.0
     fi
-    for role in frontend backend capacity; do
+    for role in frontend backend capacity clamav; do
       build=(docker buildx build --platform "linux/$arch" --target runtime --build-arg "KAEDE_SOFTWARE_VERSION=$version")
       context=$role
       if [[ "$role" == capacity ]]; then
         context=backend
         build=(docker buildx build --platform "linux/$arch" -f backend/Dockerfile.capacity)
+      elif [[ "$role" == clamav ]]; then
+        context=deploy/clamav
+        build=(docker buildx build --platform "linux/$arch")
       fi
       if [[ "$role" == capacity && "$1" == native && -n "${CAPACITY_IMAGE:-}" ]]; then
         pin=$CAPACITY_IMAGE
@@ -50,6 +53,8 @@ PYVERIFY
       fi
       if [[ "$role" == capacity ]]; then
         docker run --rm --network none --read-only "$pin" python -m app.core.capacity --help
+      elif [[ "$role" == clamav ]]; then
+        bash deploy/tests/scanner.sh "$pin"
       elif [[ "$role" == backend ]]; then
         docker run --rm --network none --read-only --tmpfs /tmp:rw,nosuid,nodev,mode=1777,size=512m \
           -i "$pin" python - "$version" < .github/scripts/smoke-backend.py
@@ -79,7 +84,7 @@ PYVERIFY
     ;;
   index)
     : > image-pins
-    for role in frontend backend capacity; do
+    for role in frontend backend capacity clamav; do
       name="ghcr.io/cookienom/kaedechat/$role"
       amd64=$(cat "refs/$role-amd64")
       arm64=$(cat "refs/$role-arm64")
@@ -106,7 +111,8 @@ PYVERIFY
       printf '%s %s\n' "$role" "$pin" >> image-pins
     done
     python3 .github/scripts/server_mirrors.py >> image-pins
-    jq -Rn '[inputs | split(" ") | {(.[0]): .[1]}] | add' image-pins > images.json
+    jq -Rn '[inputs | split(" ")] | if length != (unique_by(.[0]) | length)
+      then error("duplicate image role") else map({(.[0]): .[1]}) | add end' image-pins > images.json
     ;;
   *) exit 2 ;;
 esac

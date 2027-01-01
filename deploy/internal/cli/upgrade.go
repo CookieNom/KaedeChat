@@ -225,7 +225,7 @@ func (o *options) transition(rollback bool) *cobra.Command {
 				if pending != nil {
 					after.Phase = pending.Phase
 				}
-				if err = client.Upgrade(ctx, items, desired, *d, after, next, kubernetes.UpgradeOptions{Baseline: baseline, Rollback: rollback}, func(op context.Context, state config.Deployment) error {
+				if err = client.Upgrade(ctx, items, desired, *d, after, next, kubernetes.UpgradeOptions{Baseline: baseline, Rollback: rollback, PreviousScanner: old.Images["clamav"]}, func(op context.Context, state config.Deployment) error {
 					if err := op.Err(); err != nil {
 						return err
 					}

@@ -22,7 +22,7 @@ func MaintenanceTransition(source, target *Manifest, rollback bool) error {
 	for _, pair := range [][2]*Manifest{{source, target}, {target, source}} {
 		for role, image := range pair[0].Images {
 			switch role {
-			case "backend", "frontend", "capacity", "caddy", "nginx":
+			case "backend", "frontend", "clamav", "capacity", "caddy", "nginx":
 				if pair[1].Images[role] == "" {
 					return errors.New("missing maintenance image")
 				}

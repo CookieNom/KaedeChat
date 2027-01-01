@@ -30,6 +30,9 @@ from validate_deploy_env import (
     REMOTE_MEDIA_CACHE_BYTES_DEFAULT,
 )
 
+# The original Compose export records the vendor tag even though fresh
+# deployments now build the scanner alongside the application.
+LEGACY_IMAGES = {**IMAGES, "clamav": "clamav/clamav:1.5.5-debian"}
 VOLUMES = {
     "worker": {"/models/rembg": "rembg-models"},
     "clamav": {"/var/lib/clamav": "clamav-data"},
@@ -215,7 +218,7 @@ def export(
         if role not in objects:
             continue
         obj = objects[role]
-        if role in IMAGES:
+        if role in LEGACY_IMAGES:
             images[role] = obj["Config"]["Image"]
         mounted = {m["Destination"] for m in obj["Mounts"]}
         for path, claim in paths.items():
@@ -269,7 +272,7 @@ def restore(cfg: dict, folder: Path, env_file: Path, development: bool = False) 
         if Path(name).name != name or checksum(folder / name) != expected:
             raise ValueError("Backup checksum mismatch")
     for name, image in manifest["images"].items():
-        if IMAGES.get(name) != image:
+        if LEGACY_IMAGES.get(name) != image:
             raise ValueError(
                 f"Restore with the source {name} image version before upgrading"
             )

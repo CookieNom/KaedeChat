@@ -49,5 +49,8 @@ for mode in audit enforce; do
     > "$work/policy.yaml"
   check_image api backend pass
   check_image frontend frontend pass
+  check_image clamav clamav pass
+  check_image clamav backend fail
+  check_image api clamav fail
   check_image api frontend fail
 done

@@ -75,7 +75,7 @@ func (m Maintenance) Apply(ctx context.Context, path string) (result error) {
 			result = errors.Join(config.ErrRecovery, result, p.fenceApplication(ctx))
 		}
 	}()
-	if err := p.start(ctx, "capacity"); err != nil {
+	if err := p.start(ctx, "capacity", "clamav"); err != nil {
 		return err
 	}
 	if err := p.activate(ctx, nil); err != nil {

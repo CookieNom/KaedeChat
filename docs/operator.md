@@ -656,6 +656,13 @@ failed API probes. `KaedeScannerSignaturesUnhealthy` warns when stale or
 unreadable signatures recur over five minutes. Check each replica’s
 `freshclam` logs and loaded database version if results alternate.
 
+The Kaede scanner runs as UID and GID 1000. Keep `/var/lib/clamav` writable
+by that account. Each scanner seeds missing databases from the image and
+preserves existing downloads. Allow DNS and outbound HTTPS to
+`database.clamav.net` for FreshClam updates. In an isolated installation,
+keep the mounted databases current and check signature freshness after
+startup. A successful ping alone only confirms the daemon is responding.
+
 ClamAV writes incoming streams to temporary files, including proxy-only
 attachments. New kaedectl deployments mount a memory-backed `/tmp` capped at
 512 MiB per scanner. Allow for that memory in addition to the signature
@@ -1026,6 +1033,13 @@ keyed by role with `license` and `source`. The source must match the entire
 pinned reference. Review every digest change before renewing the approval.
 Copies go to `ghcr.io/cookienom/kaedechat-upstream` and preserve the
 original index digest.
+
+Build the scanner with `docker build --pull --no-cache -t kaede-clamav:local deploy/clamav`
+and test it with `bash deploy/tests/scanner.sh kaede-clamav:local`.
+Refresh both image digests in `deploy/clamav/Dockerfile` when preparing a release.
+The ClamAV stage supplies only signed virus databases. The Ubuntu stage
+supplies the engine, updater and XML parser. Check both architectures with
+the release rehearsal and verify FreshClam separately with network access.
 
 The `capacity` image runs beside bundled Kubernetes data services. When its
 inputs are unchanged, the workflow verifies the preceding signed release,
@@ -1771,7 +1785,7 @@ headroom allow imports to resume automatically.
 
 On Production clusters with Kyverno 1.20.0 use the
 [ImageValidatingPolicy](https://kyverno.io/docs/policy-types/image-validating-policy/)
-integration to verify the signed backend and frontend indexes again at
+integration to verify the signed backend, frontend and ClamAV indexes at
 admission. It requires the original registry references and access to
 their signatures. Use CLI digest verification alone for disconnected
 mirrors. Protect the workload labels and namespace with Kubernetes RBAC.
@@ -1791,12 +1805,12 @@ kaedectl infra image-policy --mode audit --cluster TARGET.json \
    `--namespace NAME` in place of both cluster flags to inspect the policy
    itself without contacting Kubernetes.
 2. Wait for readiness and repeat the preview with `--check`. Signed images
-   must pass. A frontend image in an API or signed-out public service Pod
-   and a backend image in a frontend Pod must each trigger a warning.
+   must pass in their assigned roles. Expect warnings when the probes swap
+   the backend and frontend images or the backend and ClamAV images.
    The probes use server-side dry runs
    and create no Pods.
 3. Review the audit reports. Repeat the preview, approval and check with
-   `--mode enforce`. All three role mismatches must now be denied. An
+   `--mode enforce`. All five role mismatches must now be denied. An
    unavailable webhook or registry blocks the check.
 4. Before an upgrade include `--from-release OLD/release.json --from-version
    "$OLD_VERSION"` throughout both modes to cover the compatible rollback

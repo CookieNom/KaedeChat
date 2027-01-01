@@ -30,7 +30,7 @@ func TestChannelPersistsFloorAndRevocations(t *testing.T) {
 	image := "registry/app@sha256:" + digest
 	m := Manifest{Format: 1, Version: "1.10.0", MinimumInstaller: "1.0.0", MinimumUpgrade: "1.0.0", Source: strings.Repeat("a", 40),
 		Digest: hash([]byte("first")), Revoked: map[string]bool{denied: true}, MigrationSHA256: digest, SettingsSHA256: digest,
-		Images: map[string]string{"backend": image, "frontend": image}, Artifacts: map[string]string{"kaede.schema.json": digest}}
+		Images: map[string]string{"backend": image, "frontend": image, "clamav": image}, Artifacts: map[string]string{"kaede.schema.json": digest}}
 	if err := check(m); err != nil {
 		t.Fatal(err)
 	}
@@ -91,7 +91,7 @@ func TestLeaveWithdrawnRelease(t *testing.T) {
 		return Manifest{Format: 1, Version: version, Source: strings.Repeat("a", 40), MinimumInstaller: "1.0.0", MinimumUpgrade: "1.0.0", QueueProtocol: 1,
 			Digest: hash([]byte(version)), ChannelDigest: hash([]byte("channel" + version)), Revoked: map[string]bool{},
 			MigrationSHA256: schema, SettingsSHA256: schema, Artifacts: map[string]string{"kaede.schema.json": schema},
-			Images: map[string]string{"backend": "registry/api@sha256:" + hash([]byte("api"+version)), "frontend": "registry/web@sha256:" + schema},
+			Images: map[string]string{"backend": "registry/api@sha256:" + hash([]byte("api"+version)), "frontend": "registry/web@sha256:" + schema, "clamav": "registry/clamav@sha256:" + schema},
 			Paths:  []MigrationPath{{schema, schema, []string{}}}}
 	}
 	t.Run("newer notice during interrupted switch", func(t *testing.T) {

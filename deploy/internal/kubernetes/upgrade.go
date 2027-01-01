@@ -146,10 +146,11 @@ func (c *Client) verifyStorage(ctx context.Context, next map[Resource]Object) er
 }
 
 type UpgradeOptions struct {
-	Baseline    []byte
-	Rollback    bool
-	CheckS3     bool
-	CheckBroker bool
+	Baseline        []byte
+	PreviousScanner string
+	Rollback        bool
+	CheckS3         bool
+	CheckBroker     bool
 }
 
 func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before, after config.Deployment, target *release.Manifest, options UpgradeOptions, journal func(context.Context, config.Deployment) error) error {
@@ -163,7 +164,7 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 		return err
 	}
 	settings := before.Version == after.Version && (before.Revision != after.Revision || before.Infisical != after.Infisical)
-	updates, inputs, err := applicationChanges(old, next, settings)
+	updates, inputs, err := rolloutChanges(old, next, settings, options.PreviousScanner, target.Images["clamav"])
 	if err != nil {
 		return err
 	}
@@ -214,7 +215,11 @@ func (c *Client) Upgrade(ctx context.Context, previous, desired []Object, before
 			}
 		}
 		// The migration Job may run on a different node from dedicated workers.
-		if err = c.CheckImages(op, desired, map[string]string{"frontend": target.Images["frontend"], "backend": target.Images["backend"]}); err != nil {
+		required := map[string]string{"frontend": target.Images["frontend"], "backend": target.Images["backend"]}
+		if slices.Contains(updates, Resource{"StatefulSet", "clamav"}) {
+			required["clamav"] = target.Images["clamav"]
+		}
+		if err = c.CheckImages(op, desired, required); err != nil {
 			return err
 		}
 		// Only create new versioned inputs. Keep old revisions for rollback.
@@ -376,6 +381,20 @@ func managedSetting(r Resource, old, next map[Resource]Object) bool {
 		return false
 	}
 	return sameResource(expected, next[r])
+}
+
+// The scanner StatefulSet stores replaceable antivirus signatures. Roll it
+// out before application pods only when both pins match the signed releases
+// and claims, privileges and all other settings remain exactly as installed.
+func rolloutChanges(old, next map[Resource]Object, settings bool, source, target string) ([]Resource, []Resource, error) {
+	scanner := Resource{"StatefulSet", "clamav"}
+	if settings || source == "" || target == "" || source == target || !containerImageOnly(old[scanner], next[scanner], scanner.Name, source, target) {
+		return applicationChanges(old, next, settings)
+	}
+	before := maps.Clone(old)
+	before[scanner] = next[scanner]
+	updates, inputs, err := applicationChanges(before, next, false)
+	return append([]Resource{scanner}, updates...), inputs, err
 }
 
 func applicationChanges(old, next map[Resource]Object, settings bool) (updates, inputs []Resource, err error) {

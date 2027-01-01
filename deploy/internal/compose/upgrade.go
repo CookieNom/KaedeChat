@@ -16,7 +16,7 @@ import (
 )
 
 // StageApplication preserves the installed template and its companion files.
-// Only the two signed application image references may change. In particular,
+// Only signed application and scanner image references may change. In particular,
 // a new installer must not silently replace edge rules or storage options.
 func (p *Project) StageApplication(source, target map[string]string) (*Project, error) {
 	return p.stageImages(source, target, false, true)
@@ -64,7 +64,7 @@ func (p *Project) stageImages(source, target map[string]string, maintenance, per
 		if !ok || !pinned.MatchString(source[role]) || svc["image"] != source[role] || !pinned.MatchString(target[role]) || svc["pull_policy"] == "never" {
 			return nil, fmt.Errorf("installed service %s does not match the signed release", name)
 		}
-		if role != "backend" && role != "frontend" && !(maintenance && (role == "caddy" || role == "nginx")) && target[role] != source[role] {
+		if role != "backend" && role != "frontend" && role != "clamav" && !(maintenance && (role == "caddy" || role == "nginx")) && target[role] != source[role] {
 			return nil, config.ErrMaintenance
 		}
 		svc["image"] = target[role]
@@ -95,7 +95,7 @@ func (p *Project) switchApplication(ctx context.Context) error {
 			workers = append(workers, name)
 		}
 	}
-	for _, group := range [][]string{{"capacity", "photodna"}, workers, {"api"}, {"gateway"}, {"public"}, {"scheduler"}, {"frontend"}} {
+	for _, group := range [][]string{{"capacity", "photodna", "clamav"}, workers, {"api"}, {"gateway"}, {"public"}, {"scheduler"}, {"frontend"}} {
 		if !slices.ContainsFunc(group, func(name string) bool { return slices.Contains(p.Services, name) }) {
 			continue
 		}

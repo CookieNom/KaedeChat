@@ -27,16 +27,17 @@ func testBundle(t *testing.T, garage string) (string, string, string, Options) {
 	trust := filepath.Join(dir, "root.json")
 	mirrors := filepath.Join(dir, "mirrors.json")
 	write(t, trust, []byte("{}"))
-	write(t, mirrors, []byte(`{"frontend":"registry.invalid/frontend","backend":"registry.invalid/backend"}`))
+	write(t, mirrors, []byte(`{"clamav":"registry.invalid/clamav","frontend":"registry.invalid/frontend","backend":"registry.invalid/backend"}`))
 	pin, layer := fixture(t, filepath.Join(bundle, "images", "backend"))
 	fixture(t, filepath.Join(bundle, "images", "frontend"))
+	fixture(t, filepath.Join(bundle, "images", "clamav"))
 	hash := func(b []byte) string { return fmt.Sprintf("%x", sha256.Sum256(b)) }
 	body := []byte("{}")
 	digest := hash(body)
 	version := "1.0.0"
 	m := release.Manifest{Format: 1, Version: version, Source: strings.Repeat("a", 40), MinimumInstaller: version, MinimumUpgrade: version,
 		MigrationSHA256: digest, SettingsSHA256: digest, Artifacts: map[string]string{"kaede.schema.json": digest, "migrations.json": digest, "pulumi-cli": digest},
-		Images: map[string]string{"backend": "ghcr.io/app/backend@" + pin, "frontend": "ghcr.io/app/frontend@" + pin}}
+		Images: map[string]string{"backend": "ghcr.io/app/backend@" + pin, "frontend": "ghcr.io/app/frontend@" + pin, "clamav": "ghcr.io/app/clamav@" + pin}}
 	if garage != "" {
 		oras, err := exec.LookPath("oras")
 		if err != nil {
@@ -160,7 +161,7 @@ func TestOfflineMirror(t *testing.T) {
 	}
 	bundle, mirrors, _, opts := testBundle(t, os.Getenv("KAEDE_TEST_OCI_LAYOUT"))
 	host := "localhost:" + port + "/kaede/"
-	mapping, _ := json.Marshal(map[string]string{"backend": host + "backend", "frontend": host + "frontend", "garage": host + "garage"})
+	mapping, _ := json.Marshal(map[string]string{"backend": host + "backend", "frontend": host + "frontend", "clamav": host + "clamav", "garage": host + "garage"})
 	write(t, mirrors, mapping)
 	version := opts.Policy.Installer
 	m, err := Import(t.Context(), bundle, version, mirrors, opts)

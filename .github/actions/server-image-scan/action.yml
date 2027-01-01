@@ -10,6 +10,9 @@ inputs:
   capacity:
     description: Storage capacity sidecar image
     required: false
+  clamav:
+    description: Antivirus scanner image
+    required: false
   frontend:
     description: Frontend runtime image
     required: false
@@ -21,6 +24,7 @@ runs:
       env:
         VENDORS: ${{ inputs.vendors }}
         CAPACITY: ${{ inputs.capacity }}
+        CLAMAV: ${{ inputs.clamav }}
         BACKEND: ${{ inputs.backend }}
         FRONTEND: ${{ inputs.frontend }}
       run: |
