@@ -126,10 +126,11 @@ while IFS=$'\t' read -r role image; do
   if [[ "$runtime" == clamav-daemon ]]; then
     # CVE-2026-6653 affects the old XML parser. Require Ubuntu's newer ABI
     # and fail closed on missing or ambiguous package versions.
-    if ! xml=$(jq -er '[.Results[]? | select(.Class == "os-pkgs" and .Type == "ubuntu") |
+    if ! jq -e '[.Results[]? | select(.Class == "os-pkgs" and .Type == "ubuntu") |
         .Packages[]? | select(.Name == "libxml2-16") | .Version] |
-        select(length == 1) | .[0] | strings' "$report") ||
-        ! dpkg --compare-versions "$xml" ge 2.11.0; then
+        select(length == 1) | .[0] | strings | select(contains("really") | not) |
+        capture("^(?<major>[0-9]+)[.](?<minor>[0-9]+)[.][0-9]+([+-]|$)") |
+        ([.major, .minor] | map(tonumber)) >= [2, 11]' "$report" >/dev/null; then
       echo "ClamAV requires libxml2-16 >= 2.11.0 on $arch" >&2
       failed=1
     fi

@@ -146,10 +146,11 @@ cp fixture.json "$report"
                 self.assertIn("Scanner inventory", incomplete.stderr)
                 inventory["Packages"].append({"Name": package})
             xml = inventory["Packages"][-1]
-            xml["Version"] = "2.9.14"
-            old = run([inventory, runtime], vendors=False)
-            self.assertNotEqual(old.returncode, 0)
-            self.assertIn("ClamAV requires libxml2-16", old.stderr)
+            for version in ("2.9.14", "2.12.7+dfsg+really2.9.14-2.1+deb13u3", "unknown"):
+                xml["Version"] = version
+                old = run([inventory, runtime], vendors=False)
+                self.assertNotEqual(old.returncode, 0)
+                self.assertIn("ClamAV requires libxml2-16", old.stderr)
             xml["Version"] = "2.15.2+dfsg-0.1ubuntu0.3"
             finding = {"Severity": "MEDIUM", "VulnerabilityID": "test-finding"}
             runtime["Vulnerabilities"] = [finding]
