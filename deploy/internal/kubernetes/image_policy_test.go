@@ -77,13 +77,24 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		return nil, nil
 	}
 	var negative admissionResult
-	publicCovered := true
+	skippedRole := ""
 	client.admit = func(_ context.Context, raw []byte) (admissionResult, error) {
-		public := strings.Contains(string(raw), `"app":"public"`)
-		if public && !publicCovered {
+		var pod struct {
+			Metadata struct{ Labels map[string]string }
+			Spec     struct{ Containers []struct{ Image string } }
+		}
+		if json.Unmarshal(raw, &pod) != nil || len(pod.Spec.Containers) != 1 {
+			t.Fatal("invalid admission probe")
+		}
+		role := pod.Metadata.Labels["app"]
+		if role == skippedRole {
 			return accepted, nil
 		}
-		if (public || strings.Contains(string(raw), `"app":"api"`)) && strings.Contains(string(raw), manifest.Images["frontend"]) {
+		expected := manifest.Images["backend"]
+		if role == "frontend" {
+			expected = manifest.Images["frontend"]
+		}
+		if pod.Spec.Containers[0].Image != expected {
 			if negative == "" {
 				return "", errors.New("webhook timeout")
 			}
@@ -110,11 +121,13 @@ func TestRequireAuditedImagePolicy(t *testing.T) {
 		}
 	}
 	negative = warned
-	publicCovered = false
-	if review(true, false) == nil {
-		t.Fatal("enforcement allowed while the public service skipped admission")
+	for _, role := range []string{"api", "public", "frontend"} {
+		skippedRole = role
+		if review(true, false) == nil {
+			t.Fatalf("enforcement allowed while %s skipped admission", role)
+		}
 	}
-	publicCovered = true
+	skippedRole = ""
 	if err := review(true, false); err != nil {
 		t.Fatal(err)
 	}
