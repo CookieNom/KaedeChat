@@ -32,7 +32,7 @@ func verifyOutput(out auto.OutputMap, in infra.Input) error {
 		id, _ := fields["id"].(string)
 		zone, _ := fields["zone"].(string)
 		links, _ := fields["interfaces"].([]any)
-		if strings.TrimSpace(id) == "" || seen[id] || zone != n.Zone || len(n.Addresses) != 1 || !hasAddress(r.Provider, links, n.Addresses[0]) {
+		if strings.TrimSpace(id) == "" || seen[id] || zone != n.Zone || len(n.Addresses) != 1 || !hasAddress(r, links, n.Addresses[0]) {
 			return invalid
 		}
 		seen[id] = true
@@ -40,12 +40,12 @@ func verifyOutput(out auto.OutputMap, in infra.Input) error {
 	return nil
 }
 
-func hasAddress(provider string, links []any, expected string) bool {
+func hasAddress(r infra.Request, links []any, expected string) bool {
 	for _, v := range links {
 		network, _ := v.(map[string]any)
-		switch provider {
+		switch r.Provider {
 		case "openstack":
-			if network["fixedIpV4"] == expected {
+			if network["uuid"] == r.Network && network["fixedIpV4"] == expected {
 				return true
 			}
 		case "hcloud":
