@@ -349,3 +349,34 @@ async def test_cancelled_renewal_fences_the_generator() -> None:
     with pytest.raises(asyncio.CancelledError):
         await request
     assert not generator.available
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stage", ["reserve", "activate", "renew"])
+async def test_missing_lease_reply_does_not_block_recovery(
+    monkeypatch: pytest.MonkeyPatch, stage: str
+) -> None:
+    class SilentRedis(FakeRedis):
+        async def set(self, name: str, value: str, *, nx: bool, ex: int) -> object:
+            result = await super().set(name, value, nx=nx, ex=ex)
+            if stage == "reserve":
+                await asyncio.Future()
+            return result
+
+        async def eval(self, script: str, numkeys: int, *args: Any) -> object:
+            result = await super().eval(script, numkeys, *args)
+            if stage == "activate" or script == snowflake_module.RENEW_SCRIPT:
+                await asyncio.Future()
+            return result
+
+    monkeypatch.setattr(snowflake_module, "LEASE_COMMAND_TIMEOUT", 0)
+    redis = SilentRedis()
+    async with asyncio.timeout(1):
+        if stage == "renew":
+            generator = SnowflakeGenerator(active_lease(redis))
+            with pytest.raises(RuntimeError, match="uncertain"):
+                await generator.mint()
+            assert not generator.available
+        else:
+            with pytest.raises(TimeoutError):
+                await WorkerLease.acquire(redis, sleep=skip_sleep)

@@ -62,11 +62,14 @@ class Endpoint:
 
     def __init__(self, port: int):
         self.port: int | None = port
+        self.drop_replies = False
 
     async def accept(self, reader, writer):
         async def forward(source, target):
             try:
                 while chunk := await source.read(65536):
+                    if target is writer and self.drop_replies:
+                        continue
                     target.write(chunk)
                     await target.drain()
             finally:
@@ -98,7 +101,7 @@ async def test_fenced_promotion_and_cold_restart(stores):
 
     (primary, port), (standby, alternate), password = stores
     endpoint = Endpoint(port)
-    async with AsyncExitStack() as stack, asyncio.timeout(300):
+    async with AsyncExitStack() as stack, asyncio.timeout(420):
         listener = await stack.enter_async_context(
             await asyncio.start_server(endpoint.accept, "127.0.0.1", 0)
         )
@@ -194,13 +197,13 @@ async def test_fenced_promotion_and_cold_restart(stores):
             await asyncio.to_thread(container.reload)
             assert container.status == "exited"
 
-        async def recover():
+        async def recover(target_port):
             start = time.monotonic()
             for generator in generators:
                 with pytest.raises(RuntimeError, match="lease"):
                     await generator.mint()
                 assert not generator.available
-            endpoint.port = alternate
+            endpoint.port = target_port
             await ready(client)
             for generator in generators:
                 with pytest.raises(RuntimeError, match="lease"):
@@ -215,10 +218,21 @@ async def test_fenced_promotion_and_cold_restart(stores):
             print(f"Recovered after {elapsed:.1f}s, {len(minted)} unique IDs", flush=True)
 
         await traffic()
+        # The broker still accepts renewals and TCP keepalives, but no
+        # application response gets back to the issuer.
+        endpoint.drop_replies = True
+        async with asyncio.timeout(30):
+            outcomes = await asyncio.gather(*(g.mint() for g in generators), return_exceptions=True)
+        assert all(isinstance(outcome, RuntimeError) for outcome in outcomes)
+        assert all(lease.lost for lease in leases)
+        endpoint.drop_replies = False
+        await recover(port)
+        print("Recovered from lost broker replies", flush=True)
+
         await interrupt(primary)
         await replica.execute_command("REPLICAOF", "NO", "ONE")
         assert (await replica.info("replication"))["role"] == "master"
-        await recover()
+        await recover(alternate)
         assert all(lease.lost for lease in leases)
         assert await stream_state(client) == expected_state
         await asyncio.gather(*(reconnect(entry, True) for entry in established))
@@ -243,7 +257,7 @@ async def test_fenced_promotion_and_cold_restart(stores):
         async with Redis(host="127.0.0.1", port=alternate, password=password) as empty:
             await ready(empty)
             assert await empty.dbsize() == 0
-        await recover()
+        await recover(alternate)
         started = time.monotonic()
         await asyncio.gather(*(reconnect(entry, False) for entry in established))
         fresh = await burst("fresh")

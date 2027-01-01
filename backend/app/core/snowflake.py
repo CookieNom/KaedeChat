@@ -24,6 +24,9 @@ MAX_SEQUENCE = (1 << SEQUENCE_BITS) - 1
 MAX_TIMESTAMP = (1 << 41) - 1
 LEASE_TTL_SECONDS = 60
 HEARTBEAT_SECONDS = 20
+# A proxy can acknowledge TCP traffic indefinitely while dropping broker
+# replies. Bound lease operations independently of blocking stream reads.
+LEASE_COMMAND_TIMEOUT = 10
 
 ACTIVATE_SCRIPT = """
 if redis.call('GET', KEYS[1]) == ARGV[1] then
@@ -92,14 +95,15 @@ class WorkerLease:
             key = f"snowflake:worker:{worker_id}"
             quarantine_value = f"quarantine:{owner}"
             active_value = f"active:{owner}"
-            acquired = await client.set(
-                key,
-                quarantine_value,
-                nx=True,
-                # Leave enough time for the full quarantine and activation.
-                # Any excessive response delay simply makes activation fail.
-                ex=lease_ttl_seconds * 3,
-            )
+            async with asyncio.timeout(LEASE_COMMAND_TIMEOUT):
+                acquired = await client.set(
+                    key,
+                    quarantine_value,
+                    nx=True,
+                    # Leave enough time for the full quarantine and activation.
+                    # Any excessive response delay simply makes activation fail.
+                    ex=lease_ttl_seconds * 3,
+                )
             if acquired:
                 # A missing key may mean Dragonfly was flushed while its former
                 # owner still has a locally cached deadline. During quarantine,
@@ -108,14 +112,15 @@ class WorkerLease:
                 # before this worker ID becomes active again.
                 await sleep(lease_ttl_seconds)
                 requested_at = time.monotonic()
-                activated = await client.eval(
-                    ACTIVATE_SCRIPT,
-                    1,
-                    key,
-                    quarantine_value,
-                    active_value,
-                    lease_ttl_seconds,
-                )
+                async with asyncio.timeout(LEASE_COMMAND_TIMEOUT):
+                    activated = await client.eval(
+                        ACTIVATE_SCRIPT,
+                        1,
+                        key,
+                        quarantine_value,
+                        active_value,
+                        lease_ttl_seconds,
+                    )
                 valid_until = requested_at + lease_ttl_seconds
                 if int(cast(int, activated)) != 1:
                     continue
@@ -144,7 +149,9 @@ class WorkerLease:
             try:
                 return await cls.acquire(client)
             except Exception as exc:
-                if not recovering and (attempt >= 5 or not isinstance(exc, RedisError)):
+                if not recovering and (
+                    attempt >= 5 or not isinstance(exc, (RedisError, TimeoutError))
+                ):
                     raise
                 delay = retry_delay(attempt)
                 attempt += 1
@@ -185,13 +192,14 @@ class WorkerLease:
                 raise RuntimeError("snowflake worker lease was lost")
             requested_at = time.monotonic()
             try:
-                renewed = await self.client.eval(
-                    RENEW_SCRIPT,
-                    1,
-                    self.key,
-                    self.active_value,
-                    self._lease_ttl_seconds,
-                )
+                async with asyncio.timeout(LEASE_COMMAND_TIMEOUT):
+                    renewed = await self.client.eval(
+                        RENEW_SCRIPT,
+                        1,
+                        self.key,
+                        self.active_value,
+                        self._lease_ttl_seconds,
+                    )
                 ownership_confirmed = int(cast(int, renewed)) == 1
             except asyncio.CancelledError:
                 # A cancelled request may already have reached the broker.

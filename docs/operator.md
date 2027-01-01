@@ -2754,6 +2754,8 @@ gate is idempotent.
 The API, public pages and Taskiq workers wait 60 seconds before using a new
 Snowflake worker ID. Allow for this delay at startup and after broker loss.
 They verify lease ownership with Dragonfly before reporting readiness.
+If a renewal gets no reply within 10 seconds, the process stops using that
+worker ID. Check broker latency and proxy connections even if PING succeeds.
 After a failover, confirm the old primary is fenced and leave time for
 failure detection and the full 60-second wait. If the broker lost its data,
 clients may need to refresh their tokens or sign in and load fresh history.
