@@ -5523,6 +5523,7 @@ async def synchronize_guild(
     # Preserve only validated body changes within the existing work limits.
     retained: list[dict[str, Any]] = []
     initial_seq = guild.last_event_seq
+    advertised_latest = initial_seq
     fenced_snapshot: dict[str, Any] | None = None
     snapshot_end: int | None = None
 
@@ -5657,6 +5658,10 @@ async def synchronize_guild(
                         ),
                         removals_only=all(event["type"] in REPLICA_REMOVALS for event in retained),
                     )
+                # Later pages can advertise events beyond the pinned snapshot.
+                # The sweep must resume there even if no live delivery follows.
+                if replay_messages and restored.last_event_seq < advertised_latest:
+                    restored.sync_status = "stale"
         except FederationReplicaQuotaExceeded as exc:
             return await pause_for_quota(exc)
         except (FederationIdentityQuotaExceeded, FederationInstanceQuotaExceeded) as exc:
@@ -5713,7 +5718,6 @@ async def synchronize_guild(
 
     total_events = 0
     total_bytes = 0
-    advertised_latest = guild.last_event_seq
     fence_cursor: int | None = None
     for _page in range(MAX_GUILD_SYNC_PAGES):
         remaining_time = deadline - time.monotonic()

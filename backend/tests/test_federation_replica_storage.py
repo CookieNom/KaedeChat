@@ -1864,6 +1864,7 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         ],
         [deleted],
         [unpin, reaction, vote, clear],
+        [clear],  # The next sync starts at the installed snapshot boundary.
     ]
 
     async def validated(_session, _settings, origin, raw, **kwargs):
@@ -1911,12 +1912,14 @@ async def test_snapshot_fence_replays_cached_message_deletions_from_gap_pages(
         assert (
             await session.scalar(text("SELECT answer_id FROM poll_votes WHERE message_id=108")) == 1
         )
-        assert guild.last_event_seq == 8 and guild.sync_status == "ready"
+        assert guild.last_event_seq == 8 and guild.sync_status == "stale"
         assert not await session.scalar(text("SELECT count(*) FROM pins WHERE message_id=104"))
         count = text("SELECT count(*) FROM reactions WHERE message_id=106")
         assert await session.scalar(count) == 1
-        await guilds.apply_guild_mutation_event(session, quota_settings(), guild, clear)
-        assert guild.last_event_seq == 9
+        await session.commit()
+        assert await guilds.synchronize_guild(session, quota_settings(), guild) == []
+        assert guilds.signed_request.call_args.kwargs["query"] == {"after_seq": "8"}
+        assert guild.last_event_seq == 9 and guild.sync_status == "ready"
         assert await session.scalar(count) == 0
         # A later standalone redelivery cannot resurrect the cleared reaction.
         await guilds.apply_guild_mutation_event(session, quota_settings(), guild, reaction)
