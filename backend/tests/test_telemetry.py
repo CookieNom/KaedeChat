@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -35,7 +36,23 @@ async def test_bounded_request_export_during_partial_outage() -> None:
     assert event["trace_id"] == span["traceId"] == "a" * 32
     assert span["name"] == "_OTHER /webhooks/{path_token}"
     assert int(span["endTimeUnixNano"]) - int(span["startTimeUnixNano"]) == 10_000_000
-    assert "private" not in telemetry.metrics()
+    redis = AsyncMock()
+    totals: dict[str, int] = {}
+
+    async def add(key: str, count: int) -> None:
+        totals[key] = totals.get(key, 0) + count
+
+    redis.incr.side_effect = add
+    redis.mget.side_effect = lambda *keys: [totals.get(key) for key in keys]
+    peer = Telemetry(True, "")
+    await telemetry.publish_losses(redis)
+    await telemetry.publish_losses(redis)
+    assert await peer.metrics(redis) == (
+        "\nkaede_telemetry_dropped_total 8\nkaede_telemetry_failed_batches_total 1\n"
+    )
+    peer.failed = 2
+    await peer.publish_losses(redis)
+    assert "kaede_telemetry_failed_batches_total 3" in await telemetry.metrics(redis)
 
 
 async def test_trace_rejection_is_counted_without_retry_or_diagnostic_leak() -> None:
@@ -58,7 +75,9 @@ async def test_trace_rejection_is_counted_without_retry_or_diagnostic_leak() -> 
             await telemetry.flush(client)
             assert telemetry.failed == expected
             assert telemetry.queue.empty()
-    assert "private" not in telemetry.metrics()
+    redis = AsyncMock()
+    await telemetry.publish_losses(redis)
+    redis.incr.assert_awaited_once_with("metrics:counter:telemetry_failed_batches", 2)
 
 
 def test_trace_export_endpoint_rejects_credentials() -> None:

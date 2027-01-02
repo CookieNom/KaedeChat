@@ -3607,7 +3607,10 @@ random IDs. Look up a server-generated `X-Kaede-Trace-Id` in both Loki
 and the API span. If the client supplied a valid ID, the API echoes it
 but exports a separate ID recorded as `server_trace_id` in the API process
 log. Requests continue when a receiver is down. Each API
-process buffers up to 512 summaries and sends each batch once. Check
+process buffers up to 512 summaries and sends each batch once. API workers
+share the dropped and failed batch counters through Dragonfly. Every API
+replica reports the same totals, so use the maximum across replicas when
+graphing them. A broker outage can leave gaps in those counts. Check
 receiver health and connectivity for `KaedeTelemetryLoss`. The failed
 batch counter also includes [partial OTLP rejections](https://opentelemetry.io/docs/specs/otlp/#partial-success)
 and invalid collector replies. Use uncompressed OTLP/HTTP JSON responses

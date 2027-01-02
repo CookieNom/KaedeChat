@@ -10,6 +10,9 @@ from dataclasses import asdict, dataclass
 from typing import Any
 
 import httpx
+from redis.asyncio import Redis
+
+from app.core.metrics import increment_metric
 
 LOKI = "http://loki:3100"
 PROMETHEUS = "http://prometheus:9090/api/v1"
@@ -68,10 +71,24 @@ class Telemetry:
         except asyncio.QueueFull:
             self.dropped += 1
 
-    def metrics(self) -> str:
+    async def publish_losses(self, redis: Redis) -> None:
+        # Scrapes can land on any API worker. Drain only new losses, outside
+        # the request path, before yielding to concurrent record() calls.
+        dropped, failed = self.dropped, self.failed
+        self.dropped = self.failed = 0
+        if dropped:
+            await increment_metric(redis, "telemetry_dropped", dropped)
+        if failed:
+            await increment_metric(redis, "telemetry_failed_batches", failed)
+
+    @staticmethod
+    async def metrics(redis: Redis) -> str:
+        dropped, failed = await redis.mget(
+            "metrics:counter:telemetry_dropped", "metrics:counter:telemetry_failed_batches"
+        )
         return (
-            f"\nkaede_telemetry_dropped_total {self.dropped}\n"
-            f"kaede_telemetry_failed_batches_total {self.failed}\n"
+            f"\nkaede_telemetry_dropped_total {int(dropped or 0)}\n"
+            f"kaede_telemetry_failed_batches_total {int(failed or 0)}\n"
         )
 
     async def _post(self, client: httpx.AsyncClient, url: str, data: dict[str, Any]) -> None:
@@ -105,11 +122,12 @@ class Telemetry:
             calls.append(self._post(client, self.traces, {"resourceSpans": [spans]}))
         await asyncio.gather(*calls)
 
-    async def run(self) -> None:
+    async def run(self, redis: Redis) -> None:
         async with httpx.AsyncClient(trust_env=False, timeout=2, follow_redirects=False) as client:
             while True:
                 await asyncio.sleep(0.25)
                 await self.flush(client)
+                await self.publish_losses(redis)
 
 
 async def _accepted_spans(response: httpx.Response) -> bool:

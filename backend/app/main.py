@@ -165,7 +165,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
         if settings.request_logs_enabled or settings.otlp_traces_endpoint:
             telemetry = Telemetry(settings.request_logs_enabled, settings.otlp_traces_endpoint)
             app.state.telemetry = telemetry
-            background_tasks.append(asyncio.create_task(telemetry.run(), name="api-telemetry"))
+            background_tasks.append(asyncio.create_task(telemetry.run(redis), name="api-telemetry"))
         log.info("service_started", service="api", domain=settings.domain)
         yield
     finally:
@@ -430,6 +430,6 @@ async def metrics(request: Request) -> PlainTextResponse:
     telemetry = getattr(request.app.state, "telemetry", None)
     data = await render_metrics(request.app.state.redis, request.app.state.sessionmaker)
     return PlainTextResponse(
-        data + (telemetry.metrics() if telemetry else ""),
+        data + (await telemetry.metrics(request.app.state.redis) if telemetry else ""),
         media_type="text/plain; version=0.0.4",
     )
