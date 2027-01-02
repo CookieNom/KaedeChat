@@ -5530,14 +5530,16 @@ async def proxy_remote_guild_message_create(
         if queued is not None:
             return queued
     except (KeyError, TypeError, ValueError) as exc:
-        log.exception(
+        # Validation tracebacks can include the peer's raw message, even
+        # when the outer error is generic. Keep only routing and stage data.
+        log.warning(
             "federated_message_proxy_response_invalid",
             guild_id=str(guild.id),
             guild_domain=guild.origin_domain,
             channel_id=str(channel.id),
             channel_domain=channel.origin_domain,
             validation_stage=response_validation_stage,
-            reason=str(exc),
+            error_type=type(exc).__name__,
         )
         raise HTTPException(
             status_code=502,

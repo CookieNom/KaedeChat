@@ -1473,6 +1473,52 @@ async def test_checkpoint_preserves_order_and_mentions_without_payload(
 
 
 @pytest.mark.asyncio
+async def test_proxy_invalid_event_keeps_peer_content_out_of_logs(monkeypatch):
+    import io
+    import json
+
+    import httpx
+    import structlog
+    from fastapi import HTTPException, Response
+
+    from app.api import channels
+    from app.federation import subscriptions
+
+    marker = "private-proxy-body"
+    # Missing envelope fields make validation errors include the raw input.
+    reply = {"message": {"content": marker}, "seq": 1, "event": {"content": marker}}
+    output = io.StringIO()
+    logger = structlog.wrap_logger(
+        structlog.PrintLogger(file=output),
+        wrapper_class=structlog.stdlib.BoundLogger,
+        processors=[structlog.processors.format_exc_info, structlog.processors.JSONRenderer()],
+    )
+    monkeypatch.setattr(channels, "log", logger)
+    monkeypatch.setattr(subscriptions, "require_support", AsyncMock())
+    monkeypatch.setattr(channels, "federated_message_create_payload", lambda *_: {})
+    monkeypatch.setattr(
+        channels, "signed_request", AsyncMock(return_value=httpx.Response(200, json=reply))
+    )
+    with pytest.raises(HTTPException) as rejected:
+        await channels.proxy_remote_guild_message_create(
+            AsyncMock(),
+            AsyncMock(),
+            quota_settings(),
+            Response(),
+            SimpleNamespace(guild=remote_guild()),
+            User(),
+            SimpleNamespace(id=10, origin_domain="remote.example", federation_delivery="proxy"),
+            SimpleNamespace(client_nonce="attempt"),
+            channels.MessageAdmissionOptions(),
+            SimpleNamespace(message_attachments=[]),
+        )
+    assert rejected.value.status_code == 502
+    assert rejected.value.detail == {"code": "FEDERATED_WRITE_RESPONSE_INVALID"}
+    assert marker not in output.getvalue()
+    assert json.loads(output.getvalue())["validation_stage"] == "event_signature"
+
+
+@pytest.mark.asyncio
 async def test_proxy_inbox_rejects_payload_outside_redacted_content(postgres_schema, migrate_to):
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
     from sqlalchemy import select, text
