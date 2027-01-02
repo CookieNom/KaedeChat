@@ -749,7 +749,7 @@ func load(dir string, p adapter, stopped bool, changes restoreChanges, startBrok
 	if logical {
 		err = p.transfer("restore-broker", broker, nil)
 	} else {
-		err = p.transfer("check-broker", &queues, nil)
+		err = p.transfer("finalize-broker", &queues, nil)
 	}
 	if err != nil {
 		return err

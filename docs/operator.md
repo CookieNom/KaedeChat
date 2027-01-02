@@ -2127,6 +2127,15 @@ bundled archives retain their original queue count checks. Use an installer
 that supports the new fingerprint when restoring new archives. The restored
 services stay isolated.
 
+Restore clears access grants, gateway sessions, connection ownership and
+gateway cache readiness on the destination. Clients must refresh their
+tokens or sign in again and reconnect with a fresh session. Database-backed
+refresh tokens reflect the backup time. Review any sessions revoked since
+capture before reopening access. Login throttles, replay guards, expiring
+worker leases and pending jobs retain their captured state and expirations.
+If a previous installer left stale gateway or access keys on an isolated
+destination, repeat the restore in a new directory before cutover.
+
 To replace bundled service credentials, add `--rotate-bundled-credentials`
 to the restore command for a fresh destination. It generates PostgreSQL
 and Dragonfly passwords with matching application URLs, plus new Garage

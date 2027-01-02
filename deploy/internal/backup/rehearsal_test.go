@@ -73,6 +73,11 @@ from app.core.settings import get_settings
 from app.media.storage import S3Storage
 s=get_settings()
 r=Redis.from_url(s.dragonfly_url.get_secret_value())
+r.set("auth:access:restore-probe", "expired-grant")
+r.sadd("auth:session_access:probe", "restore-probe")
+r.hset("gateway:session:probe", "sequence", 1)
+r.set("gateway:cache:ready", "ready")
+r.set("auth:lock:account:probe", "locked")
 r.xadd('taskiq:role:test',{'data':'pending'})
 r.xgroup_create('taskiq:role:test','taskiq',id='0')
 r.xreadgroup('taskiq','test',{'taskiq:role:test':'>'},count=1)
@@ -152,6 +157,20 @@ asyncio.run(seed_records())
 	_, err = rand.Read(password)
 	checked(err)
 	checked(p.run("synthetic objects", bytes.NewReader(password), nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", seed))
+	checkSessions := func(site project, expected string) {
+		t.Helper()
+		const script = `
+import sys
+from redis import Redis
+from app.core.settings import get_settings
+r = Redis.from_url(get_settings().dragonfly_url.get_secret_value())
+assert r.exists("auth:access:restore-probe", "auth:session_access:probe",
+                "gateway:session:probe", "gateway:cache:ready") == int(sys.argv[1])
+assert r.get("auth:lock:account:probe") == b"locked"
+assert r.xpending("taskiq:role:test", "taskiq")["pending"] == 1
+`
+		checked(site.run("verify session isolation", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", script, expected))
+	}
 	// Exercise the external broker format on an isolated local network.
 	// Only the source transport differs from the HA TLS endpoint.
 	func() {
@@ -176,6 +195,8 @@ asyncio.run(seed_records())
 		checked(dest.transfer("empty-broker", nil, nil))
 		checked(dest.run("start broker", nil, nil, "start", "dragonfly"))
 		checked(dest.transfer("restore-broker", bytes.NewReader(stream.Bytes()), nil))
+		checkSessions(dest, "0")
+		checkSessions(p, "4")
 		if dest.transfer("restore-broker", bytes.NewReader(stream.Bytes()), nil) == nil {
 			t.Fatal("restored over populated broker")
 		}
@@ -378,6 +399,7 @@ asyncio.sleep = observe
 		t.Fatal("unchanged restore failed cutover verification")
 	}
 	t.Logf("Community: %d-byte archive restored and isolated recovery proof verified in %s before cutover", info.Size(), time.Since(started))
+	checkSessions(drill, "0")
 	const replaceJob = `
 from redis import Redis
 from app.core.settings import get_settings

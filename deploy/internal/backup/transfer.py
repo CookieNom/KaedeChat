@@ -366,6 +366,35 @@ def export_broker(client, metadata, destination):
         add("end", str(len(seen)).encode())
 
 
+def stale_sessions(client):
+    # Read raw keys in one pass. Keep throttles, replay guards, expiring
+    # worker leases and Taskiq delivery state, including pending claims.
+    prefixes = (
+        b"auth:access:",
+        b"auth:session_access:",
+        b"gateway:session:",
+        b"gateway:connection-owner:",
+        b"gateway:user-sessions:",
+        b"gateway:cache:",
+    )
+    for key in client.scan_iter(count=512):
+        if key.startswith(prefixes) or key == b"gateway:presence-reaper":
+            yield key
+
+
+def invalidate_sessions(client):
+    pending = []
+    for key in stale_sessions(client):
+        pending.append(key)
+        if len(pending) == 256:
+            client.delete(*pending)
+            pending.clear()
+    if pending:
+        client.delete(*pending)
+    require(next(stale_sessions(client), None) is None)
+    require(client.save())
+
+
 def import_broker(client, stream):
     require(client.dbsize() == 0)
     with tarfile.open(fileobj=stream, mode="r|") as archive:
@@ -397,7 +426,6 @@ def import_broker(client, stream):
                 require(client.dump(key) == payload)
         else:
             raise ValueError("missing broker trailer")
-    require(client.save())
     return expected
 
 
@@ -443,7 +471,7 @@ def broker():
             export_broker(client, metadata, output)
         require(queues(redis) == metadata)
         return
-    if mode in {"check-broker", "restore-broker"}:
+    if mode in {"check-broker", "finalize-broker", "restore-broker"}:
         require(re.fullmatch(r"redis://:[A-Za-z0-9_-]+@dragonfly:6379/0", url))
         expected = None if mode == "restore-broker" else json.load(source)
         # Older native archives carry only the taskiq stream counts.
@@ -470,6 +498,10 @@ def broker():
             require(json.loads(json.dumps(queues(redis))) == expected)
         elif digest is not None:
             require(queue_digest(url) == digest)
+        if mode != "check-broker":
+            # Only the fenced, freshly loaded destination may be changed.
+            with Redis.from_url(url) as client:
+                invalidate_sessions(client)
         return
     digest = queue_digest(url)
     require(redis.save())
@@ -703,6 +735,7 @@ def recovery_proof():
     proof = hashlib.sha256()
     asyncio.run(verify_database(proof))
     with Redis.from_url(settings.dragonfly_url.get_secret_value()) as redis:
+        require(next(stale_sessions(redis), None) is None)
         queue_proof(redis, proof)
     with httpx.Client(trust_env=False, timeout=120) as client:
         for bucket in buckets:
@@ -753,6 +786,7 @@ elif mode in {
     "restore-broker",
     "load-broker",
     "check-broker",
+    "finalize-broker",
 }:
     broker()
 elif mode in {"objects", "load-objects", "rekey-objects"}:
