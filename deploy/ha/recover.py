@@ -142,9 +142,12 @@ def fenced_candidate(nodes, live, state, token):
     target = candidate(nodes, survivors, state)
     if not target:
         return None
+    # Both replicas may agree within each snapshot while their common offset
+    # changes between probes. Wait for a stable pair before promoting either.
+    offset = survivors[target]["slave_repl_offset"]
     if returning is None:
         if powered_off(old, nodes[old], token):
-            return target, "provider confirmed power off"
+            return target, offset, "provider confirmed power off"
         return None
 
     # A fast host reboot can occur entirely between passes. Require a new
@@ -165,7 +168,11 @@ def fenced_candidate(nodes, live, state, token):
         and returning.get("master_sync_in_progress") == "0"
         and returning.get("master_replid") == ""
     ):
-        return target, f"quarantined after reboot {after} ({returning['run_id']})"
+        return (
+            target,
+            offset,
+            f"quarantined after reboot {after} ({returning['run_id']})",
+        )
     return None
 
 
@@ -234,7 +241,7 @@ def reconcile(nodes, state, token, path):
             decision = fenced_candidate(nodes, live, state, token)
             if not decision:
                 raise RuntimeError("no fenced primary with two eligible replicas")
-            target, evidence = decision
+            target, offset, evidence = decision
             if fenced_candidate(nodes, snapshot(nodes), state, token) != decision:
                 raise RuntimeError("replication state changed before promotion")
             # Record an uncertain outcome before sending the command. A later
@@ -261,7 +268,9 @@ def reconcile(nodes, state, token, path):
                 raise RuntimeError(
                     "promoted process changed, refusing to reparent replicas"
                 )
-            print(f"promoted {target}, former primary {primary} {evidence}")
+            print(
+                f"promoted {target} at offset {offset}, former primary {primary} {evidence}"
+            )
             primary = target
         elif leaders != [primary] or runs[primary] != state["runs"][primary]:
             raise RuntimeError("unexpected writable process, refusing to reconfigure")
@@ -340,13 +349,14 @@ def repair_storage(nodes, path, token=None):
     current = dict(nodes=nodes, starts=starts)
     if current == previous:
         return
+    endpoints = {f"{addr}:3901" for addr in nodes.values()}
     for node in nodes:
         status = ssh(node, "docker exec garage /garage status")
         if (
             "FAILED NODES" in status
             or "NO ROLE ASSIGNED" in status
             or "N/A" in status
-            or any(f"{addr}:3901" not in status for addr in nodes.values())
+            or not endpoints.issubset(status.split())
         ):
             raise RuntimeError("waiting for Garage membership")
     # An accepted repair can run for hours. Resume at the first unconfirmed

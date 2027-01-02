@@ -96,6 +96,21 @@ class RecoveryTest(unittest.TestCase):
                 broker.assert_not_called()
                 self.assertFalse(self.path.exists())
 
+    def test_matching_replica_offsets_must_be_stable_across_fencing_checks(self):
+        changed = {
+            node: dict(info, slave_repl_offset="101")
+            for node, info in self.live.items()
+        }
+        with (
+            patch.object(recover, "snapshot", side_effect=[self.live, changed]),
+            patch.object(recover, "powered_off", return_value=True),
+            patch.object(recover, "broker") as broker,
+        ):
+            with self.assertRaisesRegex(RuntimeError, "changed before promotion"):
+                self.run_pass()
+            broker.assert_not_called()
+            self.assertFalse(self.path.exists())
+
     def test_promote_only_once_and_reattach_survivor(self):
         with (
             patch.object(
@@ -219,9 +234,16 @@ class RecoveryTest(unittest.TestCase):
             patch.object(recover, "garage_start", return_value="boot"),
             patch.object(recover, "ssh", return_value=members + " FAILED NODES") as ssh,
         ):
-            with self.assertRaises(RuntimeError):
-                recover.repair_storage(self.nodes, path)
-            self.assertFalse(path.exists())
+            for status in (
+                members + " FAILED NODES",
+                members.replace("10.0.0.1:3901", "110.0.0.1:3901"),
+                members.replace("10.0.0.1:3901", "10.0.0.1:39010"),
+            ):
+                with self.subTest(status=status):
+                    ssh.return_value = status
+                    with self.assertRaises(RuntimeError):
+                        recover.repair_storage(self.nodes, path)
+                    self.assertFalse(path.exists())
             ssh.reset_mock()
             ssh.return_value = members
             recover.repair_storage(self.nodes, path)
