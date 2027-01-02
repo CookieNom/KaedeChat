@@ -140,9 +140,17 @@ while IFS=$'\t' read -r role image; do
   # base score across providers and CVSS versions. Secrets are independent.
   # Keep reviewed matches visible. Only the verified supplemental lock can
   # carry KaedeLockSHA256, even if the image contains another Cargo.lock.
-  jq -r --slurpfile rules "$exceptions" --arg role "$role" --arg image "$image" '
+  jq -r --slurpfile rules "$exceptions" --arg role "$role" --arg image "$image" \
+    --arg arch "$arch" --argjson vendor "$VENDORS" '
     $rules[0][$role] as $rule |
+    $rules[0]._temporary as $temp |
+    $temp.images[$role] as $pin |
+    ($vendor and $pin.image == $image and now < ($temp.expires | fromdateiso8601)) as $active |
     .Results[]? | . as $result |
+    # Temporary vendor acceptances also expire on score or fix changes.
+    [ $pin.targets[]? | select($active and .type == $result.Type
+        and (.target | split("{arch}") | join($arch)) == $result.Target
+        and .lock_sha256 == $result.KaedeLockSHA256) | .matches[] ] as $accepted |
     (if .Type == "cargo" then "Cargo.lock" else "image" end) as $source |
     .Vulnerabilities[]? |
     ([.CVSS | select(. != null) | to_entries[] | .value | to_entries[] |
@@ -150,10 +158,13 @@ while IFS=$'\t' read -r role image; do
       if type == "number" and . >= 0 and . <= 10 then .
       else error("invalid CVSS score") end] | max) as $score |
     .VulnerabilityID as $id |
+    [.PkgName, .InstalledVersion, $id, $score, (.FixedVersion // "")] as $match |
     (if $rule.image == $image and $rule.type == $result.Type and $rule.target == $result.Target
         and $rule.lock_sha256 == $result.KaedeLockSHA256
         and ($rule.packages[.PkgName + "@" + .InstalledVersion] // [] | index($id)) != null
-     then ["REVIEWED"] elif $score > 6 then ["BLOCKING"] else ["INFO"] end) +
+     then ["REVIEWED"]
+     elif any($accepted[]; . == $match) then ["TEMPORARY until " + $temp.expires]
+     elif $score > 6 then ["BLOCKING"] else ["INFO"] end) +
     [.Severity, $id, .PkgName, .InstalledVersion, .FixedVersion, $source, ($score // "unscored")] |
     @tsv' "$report" > findings.tsv
   awk -F '\t' '{print; if ($1 == "BLOCKING") blocked=1} END {exit blocked}' findings.tsv || failed=1

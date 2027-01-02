@@ -211,6 +211,32 @@ cp fixture.json "$report"
             (root / "pins.json").write_text(json.dumps({"postgres": postgres.split("@")[0] + "@sha256:" + "b" * 64}))
             self.assertNotEqual(run([inventory, gosu]).returncode, 0)
 
+            # Exercise expiry independently of the dates in the live exception file.
+            (root / "scripts").mkdir()
+            local = root / "scripts" / script.name
+            local.write_bytes(script.read_bytes())
+            script = local
+            (root / "pins.json").write_text(json.dumps({"postgres": postgres}))
+            match = ["stdlib", "v1.24.6", "test-temp", 7.5, ""]
+            target = {"type": "gobinary", "target": "usr/local/bin/gosu", "matches": [match]}
+            pin = {"image": postgres, "targets": [target]}
+            temporary = {"expires": "2099-01-01T00:00:00Z", "images": {"postgres": pin}}
+            policy = root / "server-image-exceptions.json"
+            policy.write_text(json.dumps({"_temporary": temporary}))
+            issue = dict(tls, VulnerabilityID="test-temp", CVSS={"nvd": {"V3Score": 7.5}})
+            report = gosu | {"Vulnerabilities": [issue]}
+            accepted = run([inventory, report])
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertIn("TEMPORARY until 2099-01-01", accepted.stdout)
+            for change in ({"FixedVersion": "v1.24.7"}, {"CVSS": {"nvd": {"V3Score": 9.1}}},
+                           {"InstalledVersion": "v1.24.5"}, {"VulnerabilityID": "other"}):
+                rejected = run([inventory, report | {"Vulnerabilities": [issue | change]}])
+                self.assertIn("BLOCKING", rejected.stdout)
+            self.assertIn("BLOCKING", run([inventory, report | {"Target": "other"}]).stdout)
+            temporary["expires"] = "2000-01-01T00:00:00Z"
+            policy.write_text(json.dumps({"_temporary": temporary}))
+            self.assertIn("BLOCKING", run([inventory, report]).stdout)
+
     @patch.object(server_mirrors, "inspect_index")
     def test_controller_variants_require_the_scanned_index(self, inspect):
         digest = "sha256:" + "a" * 64
