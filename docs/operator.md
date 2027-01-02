@@ -2588,6 +2588,10 @@ kaedectl migrate from-compose /path/to/new-backup --project kaede-chat \
   --archive /private/legacy.age --yes
 ```
 
+The conversion recipient applies only to this archive. For the next backup,
+pass `--recipient` again or configure `backup.recipient` on the restored
+installation.
+
 For external S3, add `--copy-external-s3 https://objects.example.org` to
 the conversion command, using the exact HTTPS endpoint from `operator.env`.
 Keep all three source buckets read-only from before export until cutover,

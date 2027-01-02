@@ -284,8 +284,8 @@ asyncio.sleep = observe
 		archive, rec = rehearseLegacy(t, ctx, p, source, opt, recipient, identity)
 	}
 	// A second, final capture after recovery cannot revive credentials
-	// invalidated on the first restore.
-	keepSessions := rec.Manifest.StayStopped
+	// or federation grants invalidated on the first restore.
+	originalHandoff := rec.Manifest.StayStopped
 	rotation := RestorePolicy{RotateBundled: true, RotateEvidence: true, RotateApplication: true}
 	checkRotation := func(before, after *config.Snapshot) {
 		t.Helper()
@@ -348,7 +348,8 @@ asyncio.sleep = observe
 		deployed.Phase = ""
 		checked(deployed.Record(option.ConfigPath))
 		archive = filepath.Join(root, "production.age")
-		rec, err = Create(ctx, option.ConfigPath, archive, "", Offsite{}, true, cluster)
+		// The recipient used for a legacy conversion isn't a saved setting.
+		rec, err = Create(ctx, option.ConfigPath, archive, recipient, Offsite{}, true, cluster)
 		checked(err)
 		if Health(option.ConfigPath).State != "complete" {
 			t.Fatal("production backup status missing")
@@ -407,7 +408,7 @@ asyncio.sleep = observe
 	if checkpoint == nil || proof != checkpoint.RecoverySHA256 {
 		t.Fatal("unchanged restore failed cutover verification")
 	}
-	if keepSessions {
+	if originalHandoff {
 		if _, err := recoveryProof(drill, false); err == nil {
 			t.Fatal("disaster recovery accepted captured sessions from a handoff")
 		}
@@ -494,13 +495,13 @@ async def check():
 asyncio.run(check())
 `
 	capture := "recovery"
-	if keepSessions {
+	if originalHandoff {
 		capture = "handoff"
 	}
 	checked((project{target, ctx}).run("verify rotated secrets", nil, nil, "run", "--no-deps", "--rm", "-T", "api", "python", "-c", verifySecrets, capture))
 	var result bytes.Buffer
 	expected := "last_event_seq>1000000000000000"
-	if rec.Manifest.StayStopped {
+	if originalHandoff {
 		expected = "last_event_seq=0"
 	}
 	checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
@@ -512,7 +513,7 @@ asyncio.run(check())
 	checked((project{target, ctx}).database(nil, &result, "psql", "-XAt", "-U", "kaede", "-d", "kaede", "-c",
 		"SELECT status FROM guild_history_exports WHERE id IN (105,106) ORDER BY id"))
 	grants := "revoked\nrevoked\n"
-	if rec.Manifest.StayStopped {
+	if originalHandoff {
 		grants = "active\ncompleted\n"
 	}
 	if result.String() != grants {
