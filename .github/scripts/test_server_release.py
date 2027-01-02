@@ -112,7 +112,7 @@ cp fixture.json "$report"
                 return subprocess.run(
                     ["bash", str(script), "pins.json", "amd64"], cwd=root,
                     env={**os.environ, "SERVER_CNPG_IMAGE_DIGEST": "",
-                         "SERVER_CNPG_BUILD_PATCHED": str(patched).lower(), "CNPG": "cnpg",
+                         "SERVER_CNPG_BUILD_PATCHED": str(patched).lower(), "CNPG": "cnpg" if patched else "",
                          "VENDORS": str(vendors).lower(), "BACKEND": "api",
                          "FRONTEND": "web", "CAPACITY": "reporter", "CLAMAV": "scanner",
                          "LIVEKIT": "voice", "PROMETHEUS": "metrics"},
